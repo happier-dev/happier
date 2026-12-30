@@ -645,13 +645,13 @@ async function startHostedMachineAndCommit(row: Parameters<typeof runHostedLifec
     }
 }
 
-async function markHostedStartWorkFailed(row: Pick<StoredManagedMachine, 'custodianAccountId' | 'intentRevision'>,
+async function markHostedStartWorkFailed(row: Pick<StoredManagedMachine, 'custodianAccountId' | 'intentRevision' | 'admittedInput' | 'admittedActionRequestId'>,
     targets: readonly ManagedWakeTargetV1[], refused: boolean): Promise<void> {
     for (const target of targets) {
         if (target.origin.kind === 'webhook-delivery' && refused) {
             await publishHostedTelegramWakeFailure({
                 deliveryId: target.origin.deliveryId, endpointId: target.origin.endpointId, machineId: target.enrolledMachineId,
-                status: { notice: 'wakeFailed' },
+                wakeOperationId: readManagedCurrentRequestId(row), status: { notice: 'wakeFailed' },
             });
         }
         if (target.origin.kind !== 'session-input') continue;
@@ -668,7 +668,8 @@ async function markHostedStartWorkFailed(row: Pick<StoredManagedMachine, 'custod
 
 /** The same Start and refusal path serves accepted work, explicit Starts and restart recovery. */
 async function startOwnerKeyHostedMachine(
-    row: Parameters<typeof startHostedMachineAndCommit>[0] & Pick<StoredManagedMachine, 'custodianAccountId'>,
+    row: Parameters<typeof startHostedMachineAndCommit>[0]
+        & Pick<StoredManagedMachine, 'custodianAccountId' | 'admittedInput' | 'admittedActionRequestId'>,
     input: Parameters<typeof startHostedMachineAndCommit>[1],
     acceptedTargets: readonly ManagedWakeTargetV1[] = [],
 ): Promise<void> {

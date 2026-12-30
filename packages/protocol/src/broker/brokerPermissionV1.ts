@@ -87,7 +87,12 @@ const scheduledPermission = () => z.strictObject({
 
 export const BrokerPermissionV1Schema = lazyZodSchema(() => z.union([
     scheduledPermission(),
-    z.strictObject({ ...permissionFields(), subject: personSubject() }),
+    z.strictObject({
+        ...permissionFields(),
+        subject: personSubject(),
+        /** The entry owner explicitly grants this member paid Computer Start. */
+        computerStart: z.optional(z.literal(true)),
+    }),
 ]).check(z.refine(permission => permission.issuedAt <= permission.startsAt
     && (!('endsAt' in permission) || (permission.startsAt < permission.endsAt
         && (!permission.withdrawsPredecessor || permission.replaces !== undefined)))

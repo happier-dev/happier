@@ -7,7 +7,40 @@ import type { JsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { LiveWorkProducerV1 } from '../lifecycle/managedActivity';
 import type { RestrictedWorkflowFirstStart } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import type { AutomationClaimedRunPayload } from '../automation/automationTypes';
 import type { RunStorageSnapshot } from './production';
+
+/** Carry the admitted claim into the coordinator on both Full and Restricted installations. */
+export function toWorkflowClaimForCoordination(claim: AutomationClaimedRunPayload): WorkflowClaimForCoordination {
+  const { run } = claim;
+  const common = {
+    runId: run.id,
+    attempt: run.attempt,
+    expectedRevision: run.revision,
+    ...(run.workflowResumeRequestedRevision === undefined ? {} : {
+      workflowResumeRequestedRevision: run.workflowResumeRequestedRevision,
+    }),
+    accountCurrentness: claim.accountCurrentness,
+    ...(run.machineAdmission ? { machineAdmission: run.machineAdmission } : {}),
+    acceptedEnvelope: run.workflowAcceptedSnapshotEnvelope,
+    ...(claim.workflowSnapshot ? { workflowSnapshot: claim.workflowSnapshot } : {}),
+  };
+  if (claim.automation === null) return common;
+  return {
+    ...common,
+    automationId: claim.run.automationId,
+    automationName: claim.automation.name,
+    definitionEnvelope: claim.run.executionInputEnvelope ?? undefined,
+    workflowDefinitionId: claim.automation.workflowDefinitionId,
+    scopeSessionId: claim.automation.scopeSessionId,
+    causeWorkDepth: claim.run.causeWorkDepth,
+    lastSucceededRun: claim.run.lastSucceededRun,
+    automationEvidenceEnvelope: claim.run.automationEvidenceEnvelope,
+    ...(claim.run.triggerDefinitionEnvelope === undefined ? {} : { triggerDefinitionEnvelope: claim.run.triggerDefinitionEnvelope }),
+    automationCause: claim.run.cause,
+    ...(claim.run.invokedByOwner ? { invokedByOwner: true } : {}),
+  };
+}
 
 export type PlainRestrictedWorkflowFirstStart = Readonly<{
   mode: 'plain';

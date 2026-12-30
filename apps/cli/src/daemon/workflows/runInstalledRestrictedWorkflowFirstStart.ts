@@ -39,7 +39,7 @@ import {
   deriveKeptWorkflowObservationKeyV1, openAutomationKeptStartMaterialV1, readRestrictedWorkflowRunClaimPlaintext, useArmedWorkflowRunClaimV1,
   type KeptWorkflowSessionV1, type RestrictedWorkflowFirstStart,
 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
-import type { WorkflowClaimForCoordination } from './worker';
+import { toWorkflowClaimForCoordination, type WorkflowClaimForCoordination } from './worker';
 import { openClaimedPlainWorkflowSignIns, openClaimedRestrictedWorkflowBirth, sealKeptRunStartEnvironments } from './restrictedWorkflowRunClaimPlaintext';
 import { readKeptSignInsForStart } from '../connectedServices/sessionGrants/lendConnectedAccounts';
 
@@ -51,7 +51,7 @@ type RegisteredInstallation = Readonly<{
   machineId: string;
   installationId: string;
 }>;
-type ClaimedRun = Readonly<{ run: Readonly<{ id: string; attempt: number }>; accountCurrentness: AutomationAccountCurrentnessWitnessV1; keptStart?: true }>;
+type ClaimedRun = Readonly<{ run: Readonly<{ id: string; attempt: number }>; accountCurrentness: AutomationAccountCurrentnessWitnessV1; pressedWorkflowRun?: true }>;
 /** One time this computer has the Run. The Home may take it away meanwhile, or the lease ends. */
 type RunHold = { claim?: ClaimedRun; readonly lost: AbortController; readonly takenAway: AbortController };
 /** The start broke off without an answer about it, so this computer takes the Run again once its lease has ended. */
@@ -149,7 +149,7 @@ export async function runInstalledRestrictedWorkflowFirstStart(input: PrivateFir
     input.signal?.throwIfAborted();
     const report = { protocol: 'v3' as const, runId: claimed.run.id, machineId: input.machineId, attempt: claimed.run.attempt,
       accountCurrentness: claimed.accountCurrentness, errorDetailEnvelope: null,
-      ...(claimed.keptStart ? { pressedWorkflowRun: true } : {}), ...outcome };
+      ...(claimed.pressedWorkflowRun ? { pressedWorkflowRun: true } : {}), ...outcome };
     try {
       await input.failRun(report).catch(error => {
         // Older Homes reject the new codes on this credential before recording any outcome.
@@ -270,10 +270,10 @@ export async function openPressedWorkflowClaim(claim: AutomationClaimedRunPayloa
 ): Promise<PressedRestrictedWorkflowStart | null | undefined> {
   const { machineId, homeId, installationId, accountId, signal } = input;
   const { run, accountCurrentness, pressedWorkflowStart, workflowRunProviderSignIns } = claim;
-  if (claim.automation !== null || run.automationId !== null || !pressedWorkflowStart) return undefined;
-  const { machineAdmission } = run;
-  const binding = pressedWorkflowStart?.binding;
-  if (!machineAdmission || !pressedWorkflowStart || !binding || !isRestrictedWorkflowStartBindingV1(binding)
+  if (!pressedWorkflowStart) return undefined;
+  const { machineAdmission, workflowAcceptedSnapshotEnvelope } = run;
+  const binding = pressedWorkflowStart.binding;
+  if (!machineAdmission || !workflowAcceptedSnapshotEnvelope || !isRestrictedWorkflowStartBindingV1(binding)
     || binding.workflowRequesterConfirmation?.runId !== run.id || binding.serverIdentityId !== homeId
     || binding.machineId !== machineId || binding.installationId !== installationId
     || binding.accountId !== machineAdmission.actorAccountId || binding.custodianAccountId !== accountId
@@ -369,29 +369,17 @@ async function runInstalledPressedFirstStart(input: PrivateFirstStartTransport &
   if (!claim?.run) return null;
   const { run, accountCurrentness } = claim;
   if (claim.keptStart && claim.automation && run.automationId !== null && run.machineAdmission) {
-    hold.claim = { run, accountCurrentness, keptStart: true };
-    return await withRunClaim(input, hold, run, controls => coordinateInstalledKeptWorkflowClaim(claim, input, {
-      runId: run.id, automationId: run.automationId, automationName: claim.automation.name, attempt: run.attempt,
-      expectedRevision: run.revision, accountCurrentness, workflowResumeRequestedRevision: run.workflowResumeRequestedRevision,
-      acceptedEnvelope: run.workflowAcceptedSnapshotEnvelope, workflowSnapshot: claim.workflowSnapshot,
-      definitionEnvelope: run.executionInputEnvelope ?? undefined, workflowDefinitionId: claim.automation.workflowDefinitionId,
-      scopeSessionId: claim.automation.scopeSessionId, causeWorkDepth: run.causeWorkDepth, automationCause: run.cause,
-      lastSucceededRun: run.lastSucceededRun, automationEvidenceEnvelope: run.automationEvidenceEnvelope,
-      triggerDefinitionEnvelope: run.triggerDefinitionEnvelope, ...controls.claim,
-    }, input.coordinate), run.machineAdmission.actorAccountId);
+    hold.claim = { run, accountCurrentness, pressedWorkflowRun: true };
+    return await withRunClaim(input, hold, run, controls => coordinateInstalledKeptWorkflowClaim(claim, input,
+      { ...toWorkflowClaimForCoordination(claim), ...controls.claim }, input.coordinate), run.machineAdmission.actorAccountId);
   }
-  if (claim.automation !== null || !claim.pressedWorkflowStart) return null;
+  if (!claim.pressedWorkflowStart) return null;
   const start = await openPressedWorkflowClaim(claim, input);
   if (start === undefined) return null;
-  hold.claim = { run, accountCurrentness };
+  hold.claim = { run, accountCurrentness, ...(claim.automation ? { pressedWorkflowRun: true } : {}) };
   if (!start) return unavailable;
-  return await withRunClaim(input, hold, run, controls => input.coordinate({
-    runId: run.id, attempt: run.attempt, expectedRevision: run.revision, accountCurrentness,
-    acceptedEnvelope: run.workflowAcceptedSnapshotEnvelope,
-    ...(claim.workflowSnapshot ? { workflowSnapshot: claim.workflowSnapshot } : {}),
-    ...(run.workflowResumeRequestedRevision === undefined ? {} : { workflowResumeRequestedRevision: run.workflowResumeRequestedRevision }),
-    ...controls.claim,
-  }, start), start.machineAdmission.actorAccountId);
+  return await withRunClaim(input, hold, run, controls => input.coordinate(
+    { ...toWorkflowClaimForCoordination(claim), ...controls.claim }, start), start.machineAdmission.actorAccountId);
 }
 
 async function withRunClaim<T>(input: PrivateFirstStartTransport, hold: RunHold,
@@ -412,7 +400,7 @@ async function withRunClaim<T>(input: PrivateFirstStartTransport, hold: RunHold,
     heartbeatMs: leaseDurationMs / 2, leaseExpiresAtMs: run.leaseExpiresAt,
     onHeartbeat: (onProgress, renewalDeadlineAtMs, renewalSignal) => heartbeatRun({ protocol: 'v3', runId: run.id, machineId,
       attempt: run.attempt, leaseDurationMs, renewalDeadlineAtMs, signal: renewalSignal, onProgress,
-      ...(hold.claim?.keptStart ? { pressedWorkflowRun: true } : {}) }),
+      ...(hold.claim?.pressedWorkflowRun ? { pressedWorkflowRun: true } : {}) }),
     onError: error => lease.abort(error),
   });
   try {
@@ -437,6 +425,7 @@ async function withRunClaim<T>(input: PrivateFirstStartTransport, hold: RunHold,
 /** The registered guest receives the exact assignment over its existing Machine socket. */
 export function createInstalledRestrictedWorkflowFirstStartWorker(input:
   PrivateFirstStartTransport & (ManagedFirstStart | PressedFirstStart) & Readonly<{
+    pressedRunId?: string;
     canStart: () => boolean | Promise<boolean>;
     reportResult: (result: WorkflowClaimCoordinationResult) => void;
     reportError: (error: unknown) => void;
@@ -447,7 +436,7 @@ export function createInstalledRestrictedWorkflowFirstStartWorker(input:
   const publishActivity: LiveWorkListenerV1 = change => { for (const listener of listeners) listener(change); };
   const attribution = { serverId: input.homeId, accountId: input.accountId,
     machineId: input.machineId, installationId: input.installationId };
-  const runId = input.managedEnrollment?.requestId;
+  const runId = input.managedEnrollment?.requestId ?? input.pressedRunId;
   const capacity = runId === undefined ? DEFAULT_AUTOMATION_V3_MAX_ACTIVE_RUNS_PER_MACHINE : 1;
   type StartAttempt = { completion: Promise<void>; active?: { run: ActiveAutomationRun; accountId: string } };
   const attempts = new Set<StartAttempt>();

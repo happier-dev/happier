@@ -15,7 +15,10 @@ import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/sett
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { sealMachineSecretGrantBoxV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 
-import type { AutomationClaimClient } from '../automation/automationClaimClient';
+import axios from '@/api/client/credentialAxios';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+
+import { createAutomationClaimClient, type AutomationClaimClient } from '../automation/automationClaimClient';
 import type { WorkflowClaimCoordinationResult } from './production';
 import type { WorkflowClaimForCoordination } from './worker';
 import { createInstalledRestrictedWorkflowFirstStartWorker, describeRestrictedStartError, type PressedRestrictedWorkflowStart } from './runInstalledRestrictedWorkflowFirstStart';
@@ -31,7 +34,7 @@ const answered = (status: number, error: string) => new AxiosError(error, 'ERR_B
 const lostConnection = () => new AxiosError('connect ECONNREFUSED', 'ECONNREFUSED');
 
 beforeEach(() => { vi.useFakeTimers(); });
-afterEach(() => { vi.useRealTimers(); });
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
 type Home = { attempt: number; state: string; heldUntil: number; begun: boolean; reachable: boolean };
 /** A computer that the Home made for one Run. The Home and the steps are stand-ins; the claim is opened for real. */
@@ -99,6 +102,7 @@ async function createComputer(
 function createPressedComputer(
   claimNext: () => { runId: string; attempt: number } | null,
   coordinate: (claim: WorkflowClaimForCoordination, start: PressedRestrictedWorkflowStart) => Promise<WorkflowClaimCoordinationResult>,
+  automationId?: string,
 ) {
   const custodianAccountId = 'installed-account';
   const actorAccountId = 'workflow-requester';
@@ -108,7 +112,9 @@ function createPressedComputer(
   const acceptedEnvelope = JSON.stringify({ t: 'plain', v: { title: 'Water the balcony plants' } });
   const accountCurrentness = { mode: 'plain' as const, version: 1, contentKeyFingerprint: null };
   const workflowRunProviderSignIns = { providerKeys: [{ ref: formatSharedSavedSecretRefV1('only-for-this-run'), content: { value: 'scoped-plain-key' } }] };
-  const claimRun = vi.fn(async () => {
+  const automation = automationId ? { id: automationId, name: 'Evening', enabled: true } : null;
+  const cause = { kind: 'manual', invokedAt: 1 } as const;
+  const takeClaim = () => {
     const next = claimNext();
     if (!next) return { protocol: 'v3' as const, run: null, automation: null, accountCurrentness };
     const { runId, attempt } = next;
@@ -129,12 +135,30 @@ function createPressedComputer(
         origin: { kind: 'direct' as const }, workflowAcceptedSnapshotEnvelope: acceptedEnvelope, triggerId: null,
         machineAdmission: { actorAccountId, custodianAccountId, machineId, installationId, role: 'use' as const, encryptionMode: 'plain' as const } },
     };
-  });
+  };
+  const makeClaimClient = () => {
+    const client = runWithServerHttpBaseUrl('https://home.example.test', () =>
+      createAutomationClaimClient({ token: 'installed-token', createPublisherHeader: async () => null }));
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+      expect(url).toBe('https://home.example.test/v3/automations/runs/claim');
+      expect(body).toEqual({ machineId, scope: 'workflow', leaseDurationMs: lease });
+      const { protocol: _protocol, ...claim } = takeClaim();
+      if (!claim.run) return { data: { ...claim, accountCurrentness: null } };
+      const { origin: _origin, ...run } = claim.run;
+      return { data: { ...claim, automation,
+        run: { ...run, automationId, recipeKind: 'workflow-v2', triggerRetired: false,
+          cause, executionInputEnvelope: null, automationEvidenceEnvelope: null, invokedByOwner: true },
+      } };
+    });
+    return client;
+  };
+  const claimRun = vi.fn<AutomationClaimClient['claimRun']>(automation ? makeClaimClient().claimRun : async () => takeClaim());
   const loadInstallationXWingSeed = vi.fn(async () => { throw new Error('A plain Workflow has no sealed Run key'); });
   const reportResult = vi.fn();
   const reportError = vi.fn();
   const start = () => createInstalledRestrictedWorkflowFirstStartWorker({
     serverId: 'server-1', homeId, accountId: custodianAccountId, machineId, installationId, leaseDurationMs: lease,
+    ...(automationId ? { pressedRunId: runId } : {}),
     loadInstallationXWingSeed, claimRun, failRun: vi.fn(),
     heartbeatRun: async () => Date.now() + lease, coordinate, canStart: () => true, reportResult, reportError,
   });
@@ -142,19 +166,28 @@ function createPressedComputer(
     acceptedEnvelope, actorAccountId, workflowRunProviderSignIns };
 }
 
-it('reclaims a pressed plain Workflow on the same Restricted installation after restart', async () => {
+it.each(['direct', 'automation'] as const)('reclaims a pressed Plain Workflow (%s) on the same Restricted installation after restart', async origin => {
+  const automationId = origin === 'automation' ? 'rented-automation' : undefined;
   let attempt = 0;
   let queued = true;
   const coordinate = vi.fn(async (_claim: WorkflowClaimForCoordination, _start: PressedRestrictedWorkflowStart) => ({ state: 'paused' as const }));
-  const { start, acceptedEnvelope, actorAccountId, workflowRunProviderSignIns, loadInstallationXWingSeed, reportError } =
+  const { start, claimRun, acceptedEnvelope, actorAccountId, workflowRunProviderSignIns, loadInstallationXWingSeed, reportError } =
     createPressedComputer(() => {
       if (!queued) return null;
       queued = false;
       return { runId, attempt: ++attempt };
-    }, coordinate);
+    }, coordinate, automationId);
   const before = start();
   try {
-    await before.catchUp();
+    if (automationId) {
+      const announce = (announcedRunId: string) => before.handleServerUpdate({ id: announcedRunId, seq: 1, createdAt: 1,
+        body: { t: 'automation-run-updated', runId: announcedRunId, automationId, state: 'queued', scheduledAt: 1,
+          updatedAt: 1, targetMachineId: 'shared-machine' } });
+      announce(otherRunId);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(claimRun).not.toHaveBeenCalled();
+      announce(runId);
+    } else await before.catchUp();
     await vi.advanceTimersByTimeAsync(0);
   } finally { await before.stop(); }
   queued = true;
@@ -163,16 +196,17 @@ it('reclaims a pressed plain Workflow on the same Restricted installation after 
     await after.catchUp();
     await vi.advanceTimersByTimeAsync(0);
   } finally { await after.stop(); }
+  const expectedClaim = (attempt: number) => ({
+    runId, acceptedEnvelope, attempt, requester: actorAccountId, birth: null, providerSignIns: workflowRunProviderSignIns,
+    automationId, cause: automationId ? { kind: 'manual', invokedAt: 1 } : undefined,
+    invokedByOwner: automationId ? true : undefined, content: undefined, omissions: ['project_setup', 'skill'],
+  });
   expect(coordinate.mock.calls.map(([claim, start]) => ({
     runId: claim.runId, acceptedEnvelope: claim.acceptedEnvelope, attempt: claim.attempt,
-    requester: start.machineAdmission.actorAccountId, birth: start.birth,
-    providerSignIns: start.providerSignIns,
-    content: start.signIns?.startContent,
-    omissions: start.signIns?.startContentOmissions,
-  }))).toEqual([1, 2].map(attempt => ({
-    runId, acceptedEnvelope, attempt, requester: actorAccountId, birth: null,
-    providerSignIns: workflowRunProviderSignIns, content: undefined, omissions: ['project_setup', 'skill'],
-  })));
+    requester: start.machineAdmission.actorAccountId, birth: start.birth, providerSignIns: start.providerSignIns,
+    automationId: claim.automationId, cause: claim.automationCause, invokedByOwner: claim.invokedByOwner,
+    content: start.signIns?.startContent, omissions: start.signIns?.startContentOmissions,
+  }))).toEqual([1, 2].map(expectedClaim));
   expect(loadInstallationXWingSeed).not.toHaveBeenCalled();
   expect(reportError).not.toHaveBeenCalled();
 });

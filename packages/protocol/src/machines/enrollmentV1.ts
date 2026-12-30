@@ -114,13 +114,16 @@ export const ManagedSealedBootstrapRegistrationV1Schema = lazyZodSchema(() => z.
 }));
 export type ManagedSealedBootstrapRegistrationV1 = z.infer<typeof ManagedSealedBootstrapRegistrationV1Schema>;
 
-/** Only the Broker adds the admitted renter's keys to the private guest stdin. */
+/** Only the Broker adds the mode and any renter keys pinned by the admitted Start. */
 const ManagedBrokerSealedBootstrapRegistrationV1Schema = lazyZodSchema(() => z.strictObject({
   ...ManagedSealedBootstrapRegistrationV1Schema.shape,
-  renterTrust: z.strictObject({
-    accountMlDsa65Pk: AccountPqEnrollmentBindingV1Schema.shape.mlDsa65Pk,
-    accountXWingPk: AccountPqEnrollmentBindingV1Schema.shape.xWingDraft11Pk,
-  }),
+  renterTrust: z.union([
+    z.strictObject({
+      accountMlDsa65Pk: AccountPqEnrollmentBindingV1Schema.shape.mlDsa65Pk,
+      accountXWingPk: AccountPqEnrollmentBindingV1Schema.shape.xWingDraft11Pk,
+    }),
+    z.strictObject({ kind: z.literal('plain') }),
+  ]),
 }));
 export type ManagedBrokerSealedBootstrapRegistrationV1 = z.infer<typeof ManagedBrokerSealedBootstrapRegistrationV1Schema>;
 
@@ -136,6 +139,11 @@ export const ManagedBootstrapRegistrationV1Schema = lazyZodSchema(() => z.union(
 ]));
 export type ManagedBootstrapRegistrationV1 = z.infer<typeof ManagedBootstrapRegistrationV1Schema>;
 
+const BrokerComputerRegistrationV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  ManagedAccountMachineEnrollmentRegistrationV1Schema, ManagedHostedPlainEnrollmentRegistrationV1Schema,
+]));
+type BrokerComputerRegistrationV1 = z.output<typeof BrokerComputerRegistrationV1Schema>;
+
 type SealedBootstrapFacts = Omit<ManagedSealedBootstrapRegistrationV1, 'kind' | 'sealedContent'>;
 
 function sealedBootstrapContext(facts: SealedBootstrapFacts): Uint8Array {
@@ -146,11 +154,14 @@ function sealedBootstrapContext(facts: SealedBootstrapFacts): Uint8Array {
 
 function matchesSealedBootstrapRegistration(
   facts: SealedBootstrapFacts,
-  registration: ManagedAccountMachineEnrollmentRegistrationV1,
+  registration: BrokerComputerRegistrationV1,
 ): boolean {
+  if (facts.managedId !== registration.managedId || facts.installationId !== registration.installationId) return false;
+  if (registration.kind === 'hosted-plain') {
+    return facts.machineId === registration.machineId && facts.installationEd25519Pk === registration.installationEd25519Pk;
+  }
   const { installationBinding } = registration;
-  return facts.managedId === registration.managedId && facts.installationId === registration.installationId
-    && facts.homeId === installationBinding.homeId && facts.machineId === installationBinding.machineId
+  return facts.homeId === installationBinding.homeId && facts.machineId === installationBinding.machineId
     && facts.installationId === installationBinding.installationId
     && facts.installationEd25519Pk === installationBinding.installationEd25519Pk
     && facts.installationXWingPk === installationBinding.installationXWingPk;
@@ -159,13 +170,14 @@ function matchesSealedBootstrapRegistration(
 /** Seal for the installation named by the receipt verified by the Account's App. */
 export async function sealBrokerComputerSignIn(input: Readonly<{
   receipt: BrokerRentalReceiptV1;
-  registration: ManagedAccountMachineEnrollmentRegistrationV1;
+  registration: BrokerComputerRegistrationV1;
   expiresAt: number;
   randomBytes: (length: number) => Uint8Array;
 }>): Promise<ManagedSealedBootstrapRegistrationV1 | null> {
   const { receipt, registration, expiresAt, randomBytes } = input;
   const { homeId, managedId, operationId, installation } = receipt;
-  const facts = { ...installation, homeId, managedId, operationId, expiresAt, machineId: registration.installationBinding.machineId };
+  const machineId = registration.kind === 'hosted-plain' ? registration.machineId : registration.installationBinding.machineId;
+  const facts = { ...installation, homeId, managedId, operationId, expiresAt, machineId };
   if (!matchesSealedBootstrapRegistration(facts, registration)) return null;
   const recipientXWingPublicKey = decodeCanonicalBase64UrlFixedLength(installation.installationXWingPk, XWING_DRAFT11_PUBLIC_KEY_BYTES);
   if (!recipientXWingPublicKey) return null;
@@ -184,7 +196,7 @@ export async function sealBrokerComputerSignIn(input: Readonly<{
 export async function openManagedSealedBootstrapRegistrationV1(input: Readonly<{
   registration: ManagedSealedBootstrapRegistrationV1;
   recipientXWingSeed: Uint8Array;
-}>): Promise<ManagedAccountMachineEnrollmentRegistrationV1 | null> {
+}>): Promise<BrokerComputerRegistrationV1 | null> {
   const { registration, recipientXWingSeed } = input;
   const plaintext = await openMachineSecretGrantBoxV1({
     sealedContent: registration.sealedContent, recipientXWingSeed,
@@ -192,7 +204,7 @@ export async function openManagedSealedBootstrapRegistrationV1(input: Readonly<{
   });
   if (!plaintext) return null;
   try {
-    const opened = ManagedAccountMachineEnrollmentRegistrationV1Schema.safeParse(
+    const opened = BrokerComputerRegistrationV1Schema.safeParse(
       JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(plaintext)),
     );
     return opened.success && matchesSealedBootstrapRegistration(registration, opened.data) ? opened.data : null;

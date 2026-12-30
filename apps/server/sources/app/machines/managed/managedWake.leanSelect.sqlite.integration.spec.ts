@@ -7,6 +7,7 @@ import {
     encodePlainMachineStoredContent,
 } from '@happier-dev/protocol';
 
+import { MANAGED_POWER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { buildAutomationRunSummaryChangeEntityIdV1 } from '@happier-dev/protocol/changes';
 
 import { projectAdmittedAutomationPresetPlacement } from '@/app/automations/automationRunPresetPlacement';
@@ -20,6 +21,7 @@ import { ManagedMachineError, storeOpaquePresetLaunch } from './managedRows';
 import {
     bindPresetAcquiredMachineToAutomationRunInTx,
     publishManagedReplyHandoffWakeInTx,
+    readEventWakeOutcome,
 } from './managedWake';
 
 type ObservedQuery = Readonly<{
@@ -370,6 +372,33 @@ describe('managedWake preset bind minimal select (SQLite integration)', () => {
         const replayManagedSqls = selectPrimaryManagedMachineByIdSqls(replay.sqlStatements);
         expect(replayManagedSqls).toHaveLength(1);
         assertSqlOmitsColumns(replayManagedSqls[0]!, UNUSED_MANAGED_MACHINE_RUN_BIND_JSON_COLUMNS, 'ManagedMachine replay');
+    });
+
+    it('reads one retained event wake refusal for the original requester and operation', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const machine = await createMachineFixture({ accountId: account.id, host: 'event-guest' });
+        const managed = await createManagedSandboxFixture({ custodianAccountId: account.id,
+            enrolledMachineId: machine.id, presetId: randomUUID(), requestId: randomUUID(), desired: 'stop' });
+        const wakeOperationId = randomUUID();
+        const key = { homeId, requesterAccountId: account.id, machineId: machine.id, wakeOperationId };
+        const intentRevision = managed.intentRevision + 2;
+        await db.managedMachine.update({ where: { id: managed.id }, data: {
+            intentRevision,
+            admittedInput: { currentAdmission: { kind: 'control', actorAccountId: account.id,
+                request: { action: MANAGED_POWER_SET_ACTION_ID_V1, requestId: wakeOperationId, input: { homeId, managedId: managed.id,
+                    when: 'now', intent: 'start', expectedRevision: managed.intentRevision } } },
+                refusedStart: { intentRevision, errorCode: 'provider_unavailable' } },
+        } });
+
+        const outcome = await observeBind(() => readEventWakeOutcome(key));
+        expect(outcome.result).toEqual({ kind: 'failed', errorCode: 'provider_unavailable' });
+        expect(outcome.queries.filter(q => q.model === 'ManagedMachine')).toHaveLength(1);
+        for (const other of [{ homeId: randomUUID() }, { requesterAccountId: randomUUID() },
+            { machineId: randomUUID() }, { wakeOperationId: randomUUID() }]) {
+            expect(await readEventWakeOutcome({ ...key, ...other })).toBeNull();
+        }
+        await db.managedMachine.update({ where: { id: managed.id }, data: { intentRevision: intentRevision + 1 } });
+        expect(await readEventWakeOutcome(key)).toBeNull();
     });
 
     it('publishes the accepted reply wake before an in-flight stop finishes', async () => {

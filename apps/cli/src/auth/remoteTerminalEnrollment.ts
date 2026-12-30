@@ -176,7 +176,10 @@ async function openSealedBootstrapRegistration(
   const seed = await readOrCreateInstallationXWingSeed(identity);
   try {
     const opened = await openManagedSealedBootstrapRegistrationV1({ registration, recipientXWingSeed: seed });
-    if (!opened || opened.accountMlDsa65Pk !== renterTrust.accountMlDsa65Pk
+    if (!opened) throw mismatch();
+    if ('kind' in renterTrust) {
+      if (opened.kind !== 'hosted-plain') throw mismatch();
+    } else if (opened.kind !== 'account-machine' || opened.accountMlDsa65Pk !== renterTrust.accountMlDsa65Pk
       || opened.accountXWingPk !== renterTrust.accountXWingPk) throw mismatch();
     return opened;
   } finally {
@@ -216,11 +219,11 @@ export async function runRemoteTerminalEnrollment(params: Readonly<{
     if (!params.target.descriptor || !managedEnrollment || !('managedId' in managedEnrollment)) {
       throw enrollmentError('AUTH_ENROLL_REMOTE_IDENTITY_MISMATCH', 'Bootstrap registration requires the admitted managed Home.');
     }
-    const registration = 'kind' in bootstrapRegistration && bootstrapRegistration.kind === 'sealed-registration'
-      ? await openSealedBootstrapRegistration(bootstrapRegistration, managedEnrollment)
+    const brokerSealed = 'kind' in bootstrapRegistration && bootstrapRegistration.kind === 'sealed-registration';
+    const registration = brokerSealed ? await openSealedBootstrapRegistration(bootstrapRegistration, managedEnrollment)
       : bootstrapRegistration;
     if ('kind' in registration && registration.kind === 'hosted-plain') {
-      return await verifyHostedPlainBootstrapEnrollment({ registration, enrollment: managedEnrollment });
+      return await verifyHostedPlainBootstrapEnrollment({ registration, enrollment: managedEnrollment, brokerSealed });
     }
     return await verifyRestrictedBootstrapEnrollment({ registration, enrollment: managedEnrollment });
   })() : undefined;

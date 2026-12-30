@@ -19,7 +19,7 @@ import type { ComputePayerSpendLimitsV1 } from '@happier-dev/protocol/home/gover
 import { readStoredTeamComputeMemberLimit, readTeamComputeHoursForMember } from '@/app/teams/storedPolicyDocument';
 import { readHomeEffectiveEnv } from '@/app/features/catalog/serverFeatureGate';
 import { isHomeComputeStartAllowedInTx, readHomeComputeAccess, readHomeComputePayerSpendLimits, resolveHomeComputerPlans } from './homeComputeSettings';
-import { countActiveHomeProviderLeasesInTx, readBrokerRentalLeaseResource, readComputeLeaseEntryInTx, readComputeProviderSlotsInTx, teamOwnsStandingComputeProviderInTx } from './homeComputeProviderStorage';
+import { countActiveHomeProviderLeasesInTx, matchesSignedBrokerRentalTerms, readBrokerRentalLeaseResource, readComputeLeaseEntryInTx, readComputeProviderSlotsInTx, teamOwnsStandingComputeProviderInTx } from './homeComputeProviderStorage';
 import type { ResolvedAllowance } from '@/app/plans/accountLimits';
 
 // Keep the stored names of the first two tiers readable.
@@ -449,7 +449,10 @@ export async function extendHostedSandboxLeaseInTx(tx: Tx, input: Readonly<{
     const env = input.env ?? await readHomeEffectiveEnv({ tx });
     const holder = await readComputeLeaseEntryInTx(tx, lease, env);
     const { kind, entry } = holder;
-    if (readBrokerRentalLeaseResource(lease.resource) && (kind !== 'home' || !entry)) throw new SandboxCreditError('lease_unavailable');
+    const rental = readBrokerRentalLeaseResource(lease.resource);
+    if (rental && (!entry || kind === 'team' && (!rental.entryDigest
+        || entry.broker?.signedEntry.entry.settings.rentalTeamId !== lease.teamId
+        || !matchesSignedBrokerRentalTerms(entry, rental.entryDigest)))) throw new SandboxCreditError('lease_unavailable');
     if (input.ifExpiresAt && input.ifExpiresAt.getTime() !== lease.expiresAt.getTime()) return { expiresAt: lease.expiresAt };
     const baseAt = Math.max(lease.expiresAt.getTime(), input.now.getTime());
     const maxSeconds = input.latestEndAt === undefined ? undefined : Math.floor((input.latestEndAt - baseAt) / 1000);
@@ -861,6 +864,8 @@ export async function settleLoadedHostedSandboxLeaseInTx(
         fenceToken: string;
         endedAt: Date;
         status: 'settled' | 'hibernated' | 'failed';
+        /** A confirmed absence ends a failed Wake without charging the reservation. */
+        confirmedAbsent?: true;
         /** The computer never became usable: the operator pays for that time. */
         unusable?: boolean;
     }>,
@@ -872,11 +877,12 @@ export async function settleLoadedHostedSandboxLeaseInTx(
     if (lease.fenceToken !== input.fenceToken || !activeStatuses.includes(lease.status as typeof activeStatuses[number]))
         throw new SandboxCreditError('lease_unavailable');
     if (input.status === 'failed' && lease.status !== 'reserved') throw new SandboxCreditError('lease_unavailable');
-    // A failed wake of an already hibernated Machine releases the hold and preserves hibernation.
+    // A failed Wake releases the hold. Confirmed absence also ends retained storage.
     if (input.status === 'failed' && lease.hibernatedAt !== null) {
         const reverted = await tx.hostedSandboxLease.updateMany({
             where: { id: lease.id, fenceToken: input.fenceToken, status: 'reserved' },
-            data: { status: 'hibernated', endedAt: lease.hibernatedAt },
+            data: input.confirmedAbsent ? { status: 'settled', endedAt: input.endedAt }
+                : { status: 'hibernated', endedAt: lease.hibernatedAt },
         });
         if (reverted.count !== 1) throw new SandboxCreditError('lease_unavailable');
         return options?.skipReadback ? undefined : await tx.hostedSandboxLease.findUniqueOrThrow({ where: { id: lease.id } });

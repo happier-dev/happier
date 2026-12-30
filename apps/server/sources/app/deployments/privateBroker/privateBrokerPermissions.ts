@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod/mini';
 
 import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -360,6 +361,33 @@ export async function admitPrivateBrokerScopedPermission(
     return { ok: true as const, permission, entry, permissionResourceId: permissionResourceId(scope.permissionId) };
 }
 
+/** Paid Start and Wake consume an already enrolled B7 grant for the exact signed offer and renter. */
+export async function admitPrivateBrokerRentalPerson(
+    database: Pool | PoolClient, settings: BrokerPressTimeSettings,
+    { homeId, brokerId, ownerAccountId, teamId, accountId, signingPublicKey, entryDigest }: Readonly<{
+        homeId: string; brokerId: string; ownerAccountId: string; teamId: string;
+        accountId: string; signingPublicKey: string; entryDigest: string;
+    }>,
+) {
+    const { rows } = await database.query<{ resource_id: string; withdrawn: boolean; issued_at: string }>(`
+        SELECT resource_id, withdrawn, target #>> '{permission,issuedAt}' AS issued_at
+        FROM broker_credential_binding
+        WHERE scope = $1::jsonb AND target->>'kind' = 'permission'
+          AND target->'permission' @> $2::jsonb
+          AND (target #>> '{permission,startsAt}')::bigint <= $3
+        ORDER BY withdrawn, (target #>> '{permission,issuedAt}')::bigint DESC, resource_id
+        LIMIT 1 FOR UPDATE
+    `, [{ homeId, brokerId, accountId: ownerAccountId }, {
+        computerStart: true, subject: { kind: 'person', teamId, accountId, signingPublicKey },
+        entries: [{ entryDigest }],
+    }, Date.now()]);
+    const grant = rows[0];
+    if (!grant) return signerUnavailable();
+    if (grant.withdrawn) return withdrawn();
+    if (!isAfterBrokerRestore(Number(grant.issued_at), settings.restoredAt)) return brokerUnavailable();
+    return { ok: true as const, permissionResourceId: grant.resource_id };
+}
+
 /** Resolve the signed subject once before opening the member operand or any entry. */
 export async function admitPrivateBrokerPersonPermission(
     store: Store, job: BrokerPersonJobV1, settings: BrokerPressTimeSettings & BrokerEntryKeyring,
@@ -370,7 +398,8 @@ export async function admitPrivateBrokerPersonPermission(
     const { permission } = row.target;
     const { subject, startsAt, issuedAt, entries } = permission;
     const now = Date.now();
-    if (subject.kind !== 'person' || subject.teamId !== job.teamId || subject.resourceId !== job.resourceId || subject.accountId !== request.requester.accountId
+    if (subject.kind !== 'person' || ('computerStart' in permission && permission.computerStart === true)
+        || subject.teamId !== job.teamId || subject.resourceId !== job.resourceId || subject.accountId !== request.requester.accountId
         || entries.length !== request.entries.length
         || entries.some(({ entryDigest }, index) => entryDigest !== request.entries[index]?.entryDigest)) {
         return signerUnavailable();

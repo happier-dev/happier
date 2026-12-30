@@ -197,6 +197,76 @@ function readCurrentManagedWakeGuest(row: Readonly<{
         ? row.enrolledMachine : null;
 }
 
+function readRetainedHomeStartRefusal(row: Pick<StoredManagedMachine, 'desired' | 'intentRevision'>,
+    startRevision: number, admitted: ReturnType<typeof readManagedAdmissionState>): string | undefined {
+    return row.desired === 'stop' && row.intentRevision === startRevision + 1
+        && admitted.refusedStart?.intentRevision === row.intentRevision ? admitted.refusedStart.errorCode : undefined;
+}
+
+type EventWakeOutcomeLookup = Readonly<{
+    homeId: string; requesterAccountId: string; machineId: string; wakeOperationId: string;
+    /** A finite Action already carries this proof. Accepted inputs are bound to their stored origin. */
+    actionOriginToken?: string;
+}>;
+
+async function matchesPolicyWakeRequesterInTx(tx: Tx, input: EventWakeOutcomeLookup, origin: ManagedWakeTargetV1['origin']): Promise<boolean> {
+    const accountId = input.requesterAccountId;
+    const select = { id: true } as const;
+    switch (origin.kind) {
+        case 'session-input':
+            return origin.session.homeId === input.homeId
+                && !!await tx.session.findUnique({ where: { id: origin.session.sessionId, accountId }, select });
+        case 'webhook-delivery':
+            return !!await tx.pluginWebhookDelivery.findUnique({ where: { id: origin.deliveryId, endpointId: origin.endpointId, accountId }, select });
+        case 'workflow-assignment':
+        case 'reply-handoff':
+        case 'context-delivery':
+            return !!await tx.automationRun.findUnique({ where: { id: origin.kind === 'context-delivery' ? origin.delivery.runId : origin.runId,
+                accountId }, select });
+        case 'finite-command': {
+            if (!input.actionOriginToken) return false;
+            const binding = await auth.verifyExternalActionExecutionAuthorization(input.actionOriginToken);
+            return binding !== null && binding.accountId === accountId && binding.serverIdentityId === input.homeId
+                && binding.machineId === input.machineId && binding.requestId === origin.actionRequestId
+                && isExternalActionManagedWakeRootV1(binding);
+        }
+    }
+}
+
+/** Event continuations can read only the still-current failure for their own admitted wake. */
+export async function readEventWakeOutcome(input: EventWakeOutcomeLookup): Promise<Readonly<{ kind: 'failed'; errorCode: string }> | null> {
+    return inReadSnapshot(async tx => {
+        const row = await tx.managedMachine.findUnique({
+            where: { enrolledMachineId: input.machineId, homeId: input.homeId },
+            select: { desired: true, intentRevision: true, admittedInput: true },
+        });
+        if (!row) return null;
+        const admitted = readManagedAdmissionState(row.admittedInput);
+        const current = admitted.currentAdmission;
+        if (!current || current.request.requestId !== input.wakeOperationId) return null;
+
+        let errorCode: string | undefined;
+        if (current.kind === 'policy') {
+            const { request } = current;
+            if (request.homeId === input.homeId && request.purpose.kind === 'accepted-input-start'
+                && !current.wakeSettled && row.intentRevision === request.expectedIntentRevision + 1
+                && admitted.refusedStart?.intentRevision === row.intentRevision
+                && await matchesPolicyWakeRequesterInTx(tx, input, request.purpose.target.origin)) {
+                errorCode = admitted.refusedStart.errorCode;
+            }
+        } else {
+            const { request } = current;
+            if (current.actorAccountId === input.requesterAccountId
+                && request.action === MANAGED_POWER_SET_ACTION_ID_V1 && request.input.homeId === input.homeId
+                && (request.input.intent === 'start' || request.input.intent === 'resume')
+                && request.input.when === 'now' && request.input.expectedRevision !== undefined) {
+                errorCode = readRetainedHomeStartRefusal(row, request.input.expectedRevision + 1, admitted);
+            }
+        }
+        return errorCode ? { kind: 'failed', errorCode } : null;
+    });
+}
+
 /** The Home's worker carries this Start out like one from the computer's page; taking it back ends the caller's wait. */
 async function startHomeRunMachine(target: ManagedWakeTargetV1, actorAccountId: string, signal: AbortSignal): Promise<FiniteWakePreparation | null> {
     const row = await db.managedMachine.findUnique({ where: { id: target.managedId } });
@@ -221,10 +291,10 @@ async function startHomeRunMachine(target: ManagedWakeTargetV1, actorAccountId: 
             where: { id: target.managedId }, select: { desired: true, intentRevision: true, admittedInput: true,
                 enrolledMachineId: true, enrolledMachine: { select: managedWakeGuestSelect } },
         });
-        if (current?.desired === 'stop' && current.intentRevision === startRevision + 1) {
-            const refused = readManagedAdmissionState(current.admittedInput).refusedStart;
-            if (refused?.intentRevision === current.intentRevision) {
-                failureCause = projectManagedFiniteWakeFailureCause({ kind: 'unavailable', controllerErrorCode: refused.errorCode });
+        if (current?.desired === 'stop') {
+            const errorCode = readRetainedHomeStartRefusal(current, startRevision, readManagedAdmissionState(current.admittedInput));
+            if (errorCode) {
+                failureCause = projectManagedFiniteWakeFailureCause({ kind: 'unavailable', controllerErrorCode: errorCode });
                 return false;
             }
         }

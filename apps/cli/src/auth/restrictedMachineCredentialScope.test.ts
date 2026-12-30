@@ -1,8 +1,8 @@
-import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { describe, expect, it } from 'vitest';
 
-import { matchesInstalledRestrictedWorkflowStartScope } from './restrictedMachineCredentialScope';
+import { matchesInstalledRestrictedSpawnBinding, matchesInstalledRestrictedWorkflowStartScope } from './restrictedMachineCredentialScope';
 
 const machineId = 'owners-full-computer';
 const installationId = '11c4d65c-d3b7-4868-a416-b18d9ee29c1c';
@@ -58,5 +58,43 @@ describe('installed pressed Workflow start admission', () => {
     const scope = { v: 1, homeId, machineId, installationId } as const;
     expect(matchesInstalledRestrictedWorkflowStartScope(scope, guestStart)).toBe(true);
     expect(matchesInstalledRestrictedWorkflowStartScope({ ...scope, installationId: 'other-installation' }, guestStart)).toBe(false);
+  });
+});
+
+describe('installed Workflow step Session birth', () => {
+  const runId = guestStart.binding.workflowRequesterConfirmation!.runId;
+  const scope = { v: 1, homeId, machineId, installationId,
+    managedEnrollment: { managedId: 'managed-rental', requestId: runId, pressedWorkflow: true },
+  } as const;
+
+  it.each(['plain', 'e2ee'] as const)('keeps a pressed %s step in the exact enrolled rental Run', accountEncryptionMode => {
+    const child = ExternalActionExecutionAuthorizationV1Schema.parse({
+      v: 1,
+      token: 'test-home-step-authorization',
+      binding: {
+        serverIdentityId: homeId, machineId, installationId, accountEncryptionMode,
+        accountId: 'workflow-requester', custodianAccountId: owner,
+        authentication: { kind: 'account', tokenEpoch: 0 },
+        actionId: SESSION_SPAWN_NEW_ACTION_ID_V1,
+        requestId: `workflow:${runId}:step-record`,
+        requestEnvelopeDigest: 'a'.repeat(43),
+        target: { kind: 'machine', machineId },
+        restrictedTarget: true,
+        enrolledWorkflowRunStep: { runId, creationKey: `workflow:${runId}:step-record`, pressed: true },
+        ...(accountEncryptionMode === 'e2ee' ? {
+          restrictedSessionSpawnCodec: true, restrictedSpawnBeforeActionSelection: [],
+        } : {}),
+      },
+    }).binding;
+
+    expect(matchesInstalledRestrictedSpawnBinding(scope, child)).toBe(true);
+    expect(matchesInstalledRestrictedSpawnBinding({ ...scope, machineId: 'other-machine' }, child)).toBe(false);
+    expect(matchesInstalledRestrictedSpawnBinding({ ...scope, installationId: 'other-installation' }, child)).toBe(false);
+    expect(matchesInstalledRestrictedSpawnBinding({ ...scope, managedEnrollment: { ...scope.managedEnrollment,
+      requestId: 'a4e4d65c-d3b7-4868-a416-b18d9ee29c1c' } }, child)).toBe(false);
+    const scheduled = { ...scope, managedEnrollment: { managedId: scope.managedEnrollment.managedId, requestId: runId } };
+    expect(matchesInstalledRestrictedSpawnBinding(scheduled, child)).toBe(false);
+    expect(matchesInstalledRestrictedSpawnBinding(scheduled, { ...child,
+      enrolledWorkflowRunStep: { runId, creationKey: child.requestId } })).toBe(true);
   });
 });

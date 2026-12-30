@@ -31,6 +31,7 @@ import { createSessionDataKeyCipher } from '@/api/encryption';
 import { requireOwnAccountSealRecipient } from '@/api/encryption/resourceDataKey';
 import { mintExternalActionExecutionAuthorization } from '@/api/externalActionAuthorizationHttp';
 import { projectExternalActionRequesterHttpAuthorization, type ExternalActionMachineRequestSigningKey } from '@/api/externalActionExecutionAuthorization';
+import { matchesRestrictedPressedWorkflowRunV1 } from '@happier-dev/protocol/auth/authToken';
 import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
@@ -126,7 +127,7 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
   const ownScope = readRestrictedMachineCredentialScope(token);
   const admission = input.admission.context.machineAdmission;
   const accountId = pressed ? admission?.actorAccountId : readAccountIdFromToken(token);
-  if (!accountId || (pressed ? pressed.runId !== runId || ownScope?.managedEnrollment
+  if (!accountId || (pressed ? pressed.runId !== runId || (ownScope && !matchesRestrictedPressedWorkflowRunV1(ownScope, runId))
     || !admission || admission.custodianAccountId !== readAccountIdFromToken(token) || admission.installationId !== installation.installationId
     || admission.machineId !== machineId || admission.encryptionMode !== pressed.accountCurrentness.mode
     : ownScope !== undefined && ownScope?.managedEnrollment?.requestId !== runId)) {

@@ -905,8 +905,12 @@ export async function submitManagedIntent(canonical: ManagedControllerCurrentnes
         if (row.desired === 'rebuild' && admitted.currentAdmission?.kind === 'control' && admitted.currentAdmission.rebuildSettled) {
             return { machine: projectManagedMachine(row), submitted: false };
         }
+        const { refusedStart, ...retained } = admitted;
+        const clearsWakeRefusal = (row.desired === 'start' || row.desired === 'resume')
+            && refusedStart?.intentRevision === row.intentRevision
+            && admitted.currentAdmission?.kind === 'policy' && admitted.currentAdmission.request.purpose.kind === 'accepted-input-start';
         const changed = await tx.managedMachine.updateMany({ where: { id: row.id, intentRevision: canonical.expectedIntentRevision, admittedInput: { equals: readManagedJsonEqualityOperand(row.admittedInput) } },
-            data: { admittedInput: { ...admitted, submittedEffect: { ...canonical, intent: row.desired,
+            data: { admittedInput: { ...(clearsWakeRefusal ? retained : admitted), submittedEffect: { ...canonical, intent: row.desired,
                 ...(rebuild ? { reviewedEffectDigest: rebuild.reviewedEffectDigest } : {}) } } } });
         const current = await tx.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
         if (changed.count) await invalidateManagedMachineInTx(tx, row);
@@ -974,10 +978,13 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
         const settleSubmittedEffect = (observation: ManagedControllerIntentReportV1['observation']) => {
             const { submittedEffect: _settled, ...retained } = admitted;
             const current = retained.currentAdmission;
-            if (observation?.availability === 'present' && observation.power === 'running' && observation.storage !== 'lost'
-                && canonical.result.kind !== 'refused'
-                && current?.kind === 'policy' && current.request.purpose.kind === 'accepted-input-start'
-                && current.request.requestId === pending.requestId && row.intentRevision === pending.expectedIntentRevision) {
+            if (current?.kind !== 'policy' || current.request.purpose.kind !== 'accepted-input-start'
+                || current.request.requestId !== pending.requestId || row.intentRevision !== pending.expectedIntentRevision
+                || (pending.intent !== 'start' && pending.intent !== 'resume')) return retained;
+            if (canonical.result.kind === 'refused') {
+                return { ...retained, refusedStart: { intentRevision: row.intentRevision, errorCode: canonical.result.code } };
+            }
+            if (observation?.availability === 'present' && observation.power === 'running' && observation.storage !== 'lost') {
                 return { ...retained, currentAdmission: { ...current, wakeSettled: true as const } };
             }
             return retained;
@@ -1024,7 +1031,7 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
             // Only now: one that never reported counts as such once it is offline, and then costs nothing.
             if (hostedLeaseEndedAt && confirmedAbsent) {
                 await settleActiveHostedSandboxLeaseForMachineInTx(tx, {
-                    managedMachineId: row.id, endedAt: hostedLeaseEndedAt, activeStatus: 'settled',
+                    managedMachineId: row.id, endedAt: hostedLeaseEndedAt, activeStatus: 'settled', confirmedAbsent: true,
                 });
                 if (row.allocation !== 'confirmed-absent') await scheduleHostedHomeComputeChangeInTx(tx, row);
             }
@@ -1046,7 +1053,7 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
             if (result.kind !== 'refused' && !(result.kind === 'unknown' && providerError)) return;
             afterTx(tx, () => {
                 void publishHostedTelegramWakeFailure({
-                    deliveryId: origin.deliveryId, endpointId: origin.endpointId, machineId,
+                    deliveryId: origin.deliveryId, endpointId: origin.endpointId, machineId, wakeOperationId: pending.requestId,
                     status: { notice: 'wakeFailed', providerError },
                 });
             });

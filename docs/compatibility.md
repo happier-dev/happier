@@ -188,6 +188,23 @@ An older computer still reads the private part without that time, but for a plai
 Account the Home then refuses what it saves there. Update and restart it.
 No stored data changes and no migration is needed.
 
+## Private Broker computer Start (unreleased 0.3)
+
+A Team rental needs a signed provider entry addressed to the Team and an
+owner-signed permission for the member with `computerStart: true`. Existing
+signed permissions retain their original scope. The owner shares again to
+permit a computer Start. Withdrawal removes access to new Starts and Wake.
+The renter can still delete their own computer. Earlier strict Brokers refuse
+the new permission field.
+
+The Broker passes the Account mode from the signed Start to the installed
+guest reader. The request signing key is always bound. A signed X-Wing key
+requires encrypted registration with those exact keys. Its absence requires
+Plain registration, with the restricted Machine and Account identities bound.
+Update the Broker and guest CLI together. Plain paid Start from the App also
+requires the Plain Account signing directory on a self-hosted Home. There is
+no database migration.
+
 ## Broker-funded Workflow Machines (unreleased 0.3)
 
 Load matching Home, Broker, app and CLI builds. The signed arm covers the size,
@@ -14817,6 +14834,13 @@ for the file bound to a viewer. The App negotiates the method on eligible
 mounts. Older hosts still serve `statOpenableContent` and `readOpenableContent`.
 The bundled Office renderer and the App use matching builds for the mount's
 composer chooser command, `mentionInComposer`.
+
+In unreleased 0.3, bundled machine provisioner reconciliation by correlation
+accepts the same optional `finiteRun: true` as acquisition. The Broker passes
+this fact with the paid deadline. E2B pauses a retained computer at that deadline
+and ends a finite Run. Pending native-operation handles already carry the
+provider's selected timeout behavior. The Broker and its bundled provider
+declarations load together. Stored formats and the wire epoch stay the same.
 
 In unreleased 0.3, the closed eligible Event declaration can include an optional
 assignment setup binding for a source. The guided Workflow trigger authoring

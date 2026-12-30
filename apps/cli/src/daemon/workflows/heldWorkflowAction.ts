@@ -17,6 +17,7 @@ import { deriveArmedActionKeyV1 } from '@happier-dev/protocol/crypto/keyDerivati
 
 import { mintExternalActionExecutionAuthorization } from '@/api/externalActionAuthorizationHttp';
 import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
+import { matchesRestrictedPressedWorkflowRunV1 } from '@happier-dev/protocol/auth/authToken';
 import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import type { StoredCredentials } from '@/persistence';
@@ -154,7 +155,7 @@ async function signEnrolledRunAction(deps: Parameters<typeof prepareEnrolledRunA
   const { credentials: { token, heldWorkflowRun }, runId, serverIdentityId, serverHttpBaseUrl, machineId } = deps;
   const pressed = deps.admission?.pressed;
   const accountId = pressed ? deps.admission?.machineAdmission.actorAccountId : readAccountIdFromToken(token);
-  const scopeMatches = pressed ? !scope?.managedEnrollment
+  const scopeMatches = pressed ? (!scope || matchesRestrictedPressedWorkflowRunV1(scope, runId))
     && pressed.runId === runId && deps.admission?.machineAdmission.custodianAccountId === readAccountIdFromToken(token)
     && deps.admission?.machineAdmission.machineId === machineId
     : scope?.managedEnrollment?.requestId === runId && heldWorkflowRun?.runId === runId && Boolean(actionKeySeed);

@@ -33,8 +33,14 @@ export async function fetchCloudComputerOffer(scope: ServerAccountScope, signal?
         if (encrypted && custody.kind === 'bound' && custody.pin.rentalReceiptPublicKey) return { ...offer, encrypted };
         const directSizes = new Set(offer.providers.filter(provider => !provider.entryDigest).flatMap(provider => provider.sizes ?? []));
         const sizes = offer.sizes.filter(size => directSizes.has(size));
-        const hasTeamStart = offer.sources.some(source => source.directTeamProviderSizes?.length);
-        if (sizes.length || hasTeamStart || !encrypted) return { ...offer, sizes, encrypted };
-        return { ...offer, encrypted, encryptedStartReady: false };
+        const sources = offer.sources.map(source => {
+            if (!source.team || !source.directTeamProviderSizes?.length) return source;
+            const brokerSizes = offer.providers?.filter(({ signedTerms }) => signedTerms?.entry.settings.rentalTeamId === source.team?.id)
+                .flatMap(provider => provider.sizes ?? []) ?? [];
+            return { ...source, directTeamProviderSizes: source.directTeamProviderSizes.filter(size => !brokerSizes.includes(size)) };
+        });
+        const hasTeamStart = sources.some(source => source.directTeamProviderSizes?.length);
+        if (sizes.length || hasTeamStart || !encrypted) return { ...offer, sizes, sources, encrypted };
+        return { ...offer, sources, encrypted, encryptedStartReady: false };
     });
 }

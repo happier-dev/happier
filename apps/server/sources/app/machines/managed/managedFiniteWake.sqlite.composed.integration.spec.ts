@@ -48,7 +48,7 @@ import { holdSqliteWriteLock } from '@/testkit/sqliteWriteLock';
 import { setEligibleMachineAccessGrantInTx as setMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
 import { createMachineTerminalTokenForTests } from '@/testkit/machineTerminal.testkit';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
-import { admitManagedWakeOriginInTx, assertManagedWakeOriginCurrentInTx, prepareManagedFiniteActionWake, readCurrentManagedFiniteWakeCustodyInTx, readManagedWakeTargets, resolveManagedWakeTargetInTx } from './managedWake';
+import { admitManagedWakeOriginInTx, assertManagedWakeOriginCurrentInTx, prepareManagedFiniteActionWake, readCurrentManagedFiniteWakeCustodyInTx, readEventWakeOutcome, readManagedWakeTargets, resolveManagedWakeTargetInTx } from './managedWake';
 import { readManagedWakeTargetBindingsInTx } from './managedWakeBinding';
 import { projectManagedMachine } from './managedRows';
 import { createExternalActionDaemonDispatcher, EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1,
@@ -121,7 +121,7 @@ import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { preparePlainAccountApiTokenLabel, prepareCurrentE2eeAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 import { resolveMachinePool } from '@/app/machines/pools/machinePoolService';
-import { admitManagedPolicy, prepareManagedPolicy, reportManagedIntent } from './managedMutations';
+import { admitManagedPolicy, prepareManagedPolicy, reportManagedIntent, submitManagedIntent } from './managedMutations';
 import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 
 describe('finite managed wake original Action authority (real storage)', () => {
@@ -291,6 +291,17 @@ describe('finite managed wake original Action authority (real storage)', () => {
             expect(await db.session.findUniqueOrThrow({ where: { id: session.id }, select: { pendingActivationRequestId: true } }))
                 .toEqual({ pendingActivationRequestId: null });
             if (retirement === 'Stop') {
+                await publishWakeDeclaration(test);
+                const input = { homeId, managedId: test.row.id, controller: request.controller, requestId: randomUUID(),
+                    expectedIntentRevision: target.expectedIntentRevision, purpose: { kind: 'accepted-input-start' as const, target } };
+                const policy = await admitManagedPolicy({ custodianAccountId: accountId, input });
+                const effect = { homeId, managedId: input.managedId, controller: input.controller, requestId: policy.requestId,
+                    expectedIntentRevision: policy.machine.intentRevision };
+                expect(await submitManagedIntent(effect)).toMatchObject({ submitted: true });
+                await reportManagedIntent({ ...effect, result: { kind: 'refused', code: 'provider_unavailable' } });
+                const lookup = { homeId, requesterAccountId: accountId, machineId, wakeOperationId: policy.requestId };
+                expect(await readEventWakeOutcome(lookup)).toEqual({ kind: 'failed', errorCode: 'provider_unavailable' });
+                expect(await readEventWakeOutcome({ ...lookup, requesterAccountId: randomUUID() })).toBeNull();
                 const stop = await presence.captureExplicitMachineStop({ binding: { accountId, machineId, sessionId: session.id } });
                 if (stop.status !== 'captured') throw new Error('Expected to capture the Stop');
                 expect(await presence.finalizeExplicitMachineStop({ target: stop.target })).toMatchObject({ status: 'closed' });
@@ -2063,8 +2074,23 @@ describe('finite managed wake original Action authority (real storage)', () => {
             const retiredReplay = await invoke(preparePath, actionOrigin, preparePath, currentInput);
             expect(retiredReplay.statusCode).not.toBe(200);
             expect(await db.managedMachine.findUniqueOrThrow({ where: { id: test.row.id } })).toEqual(afterAdmission);
+            const wake = { homeId, machineId: test.guest.id, requesterAccountId: requester.id, wakeOperationId: input.requestId };
+            const lookup = { ...wake, actionOriginToken: actionOrigin.token };
+            const effect = { homeId, managedId: test.row.id, controller: input.controller, requestId: input.requestId,
+                expectedIntentRevision: afterAdmission.intentRevision };
+            expect(await submitManagedIntent(effect)).toMatchObject({ submitted: true });
+            await reportManagedIntent({ ...effect, result: { kind: 'refused', code: 'provider_unavailable' } });
+            expect(await readEventWakeOutcome(lookup)).toEqual({ kind: 'failed', errorCode: 'provider_unavailable' });
+            expect(await readEventWakeOutcome(wake)).toBeNull();
+            expect(await readEventWakeOutcome({ ...lookup, requesterAccountId: test.account.id })).toBeNull();
+            expect(await readEventWakeOutcome({ ...lookup, wakeOperationId: randomUUID() })).toBeNull();
+            expect(await submitManagedIntent(effect)).toMatchObject({ submitted: true });
+            expect(await readEventWakeOutcome(lookup)).toBeNull();
+            await reportManagedIntent({ ...effect, result: { kind: 'refused', code: 'permission_denied' } });
+            expect(await readEventWakeOutcome(lookup)).toEqual({ kind: 'failed', errorCode: 'permission_denied' });
             await db.account.update({ where: { id: requester.id }, data: { tokenEpoch: requester.tokenEpoch } });
             await db.managedMachine.update({ where: { id: test.row.id }, data: { intentRevision: { increment: 1 } } });
+            expect(await readEventWakeOutcome(lookup)).toBeNull();
             const beforeAdmission = await db.managedMachine.findUniqueOrThrow({ where: { id: test.row.id } });
             const staleInput = { ...input, requestId: randomUUID(), expectedIntentRevision: afterAdmission.intentRevision };
             const staleAdmission = await invoke(admitPath, actionOrigin, admitPath, staleInput);

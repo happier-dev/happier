@@ -33,7 +33,7 @@ import { describeBrokerRentalGuest } from './privateBrokerRentalGuest';
 import { createBrokerRentalControl } from './privateBrokerRentalControl';
 import { admitBrokerPress } from './privateBrokerJobs';
 import { registerManualRentalCompletion } from './privateBrokerManualRental';
-import { admitPrivateBrokerScheduledJob } from './privateBrokerPermissions';
+import { admitPrivateBrokerRentalPerson, admitPrivateBrokerScheduledJob } from './privateBrokerPermissions';
 import { signBrokerReceipt } from './privateBrokerReceiptSigning';
 import { readAuthorizedRentalWorkflow, registerScheduledRentalCompletion } from './privateBrokerScheduledRental';
 import { sealPrivateProvisionWorkflowDelivery } from './privateProvisionBrokerEffect';
@@ -103,7 +103,7 @@ export function createPrivateBrokerRentalPress(store: Store, settings: BrokerRen
         const { homeId } = scope;
         const routing = job.rentalRouting;
         const authenticatedHome = settings.authenticatedHome(request);
-        if (!parsed.success || !parsed.data.renterEncryptionPublicKey || !routing || parsed.data.home.homeServerIdentityId !== homeId
+        if (!parsed.success || ('occurrence' in job && !parsed.data.renterEncryptionPublicKey) || !routing || parsed.data.home.homeServerIdentityId !== homeId
             || scope.homeId !== authenticatedHome || scope.brokerId !== settings.brokerId) {
             return reply.code(403).send(brokerUnavailable());
         }
@@ -169,8 +169,30 @@ export function createPrivateBrokerRentalPress(store: Store, settings: BrokerRen
             const owner = readBrokerOwnerV1(entry.scope);
             const ownsEntry = owner.kind === 'account' && owner.accountId === accountId
                 && entry.scope.ownerSigningPublicKey === body.renterSigningPublicKey;
-            if (!recovering && !ownsEntry && (terms.data.authority !== 'operator' || entry.scope.ownerSigningPublicKey !== settings.rentalOperatorSigningPublicKey)) {
-                return reply.code(403).send(brokerFailure('broker_signer_unavailable'));
+            let permissionResourceId = authority.permissionResourceId;
+            if (!recovering) {
+                const teamId = entry.scope.settings.rentalTeamId;
+                const operator = terms.data.authority === 'operator'
+                    && entry.scope.ownerSigningPublicKey === settings.rentalOperatorSigningPublicKey;
+                if (terms.data.authority === 'team' && (typeof teamId !== 'string' || body.funding.teamId !== teamId)) {
+                    return reply.code(403).send(brokerFailure('broker_signer_unavailable'));
+                }
+                if (!ownsEntry) {
+                    if (!body.renterEncryptionPublicKey || (!operator && (
+                        terms.data.authority !== 'team' || typeof teamId !== 'string' || owner.kind !== 'account'
+                        || owner.accountId === accountId || Boolean(rentalScope)
+                    ))) {
+                        return reply.code(403).send(brokerFailure('broker_signer_unavailable'));
+                    }
+                    if (!operator && typeof teamId === 'string' && owner.kind === 'account') {
+                        const permission = await admitPrivateBrokerRentalPerson(store.pool, settings, {
+                            homeId, brokerId: settings.brokerId, ownerAccountId: owner.accountId, teamId, accountId,
+                            signingPublicKey: body.renterSigningPublicKey, entryDigest: entry.entry_digest,
+                        });
+                        if (!permission.ok) return reply.code(403).send(permission);
+                        permissionResourceId = permission.permissionResourceId;
+                    }
+                }
             }
             const { provider } = terms.data;
             const { providerId, presetLaunchDigest } = body.entries[entryIndex]!;
@@ -221,7 +243,7 @@ export function createPrivateBrokerRentalPress(store: Store, settings: BrokerRen
                     store, operationId: attemptId, digest, signal, success: BrokerJobSuccessV1Schema,
                     consume: () => retained ? Promise.resolve(entry) : consumeBrokerRentalStart(store, { body: { ...body, retention }, choices, provider: provider.provider, entryDigest: entry.entry_digest,
                         homeId, accountId, pressOperationId: operationId, operationId: attemptId, routing, entryIndex, digest,
-                        permissionResourceId: authority.permissionResourceId }),
+                        permissionResourceId }),
                     readOutcome: async () => (await decideRouting()).kind === 'replay' ? store.readOutcome(attemptId) : undefined,
                     preInvocationFailure: brokerUnavailable,
                     settle: async settled => {

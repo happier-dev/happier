@@ -1572,9 +1572,12 @@ describe('saving an unattended trigger held by Happier', () => {
 
             // A newer version that isn't surely the owner's: the start keeps the old one, and the trigger says so.
             home.rows.set(automationId, armedWithFirst);
-            const dataKey = await home.encryption.decryptEncryptionKey(second.dataEncryptionKey!, { dataKeyPurpose: 'artifact' });
+            const dataKey = await home.encryption.decryptEncryptionKey(second.dataEncryptionKey!, {
+                dataKeyPurpose: 'library-item', artifactId: childId,
+            });
+            if (!dataKey) throw new Error('The saved child Workflow did not contain a readable data key');
             // The same key and content, in an envelope the Home could have made too.
-            const foreignKey = await encryptDataKeyForRecipientV0(dataKey!, encodeBase64(home.encryption.contentDataKey, 'base64'));
+            const foreignKey = await encryptDataKeyForRecipientV0(dataKey, encodeBase64(home.encryption.contentDataKey, 'base64'));
             // The last one says the owner saved it, under their own key, but an editor may have written it: the Home names nobody.
             for (const row of [{ ...second, provenance: null, provenanceDataEncryptionKey: null }, { ...second, dataEncryptionKey: foreignKey },
                 { ...second, bodyWrittenBy: undefined }]) {

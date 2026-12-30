@@ -33,7 +33,7 @@ export function registerManualRentalCompletion(app: FastifyInstance, store: Stor
         }
         const [rental] = await readBrokerRentals(store.pool, homeId, [managedId]);
         if (!rental || rental.press_operation_id !== operationId || rental.gone || rental.abandoned || rental.paused_at !== null
-            || rental.native_result?.kind !== 'bound' || !rental.home_descriptor || !rental.installation || !rental.renter_encryption_public_key) {
+            || rental.native_result?.kind !== 'bound' || !rental.home_descriptor || !rental.installation) {
             return reply.code(409).send(brokerUnavailable());
         }
         const { retention, home_descriptor: descriptor, installation } = rental;
@@ -71,7 +71,7 @@ export function registerManualRentalCompletion(app: FastifyInstance, store: Stor
                     executor: provisioned.nativeExecutor, service: provisioned.service,
                     homeTargetInput: { kind: 'descriptor', descriptor, authority: 'trusted_enrollment' },
                     managedEnrollment: { homeId, managedId, expectedIntentRevision: intentRevision, requestId: operationId },
-                    registration: { ...registration, renterTrust: {
+                    registration: { ...registration, renterTrust: rental.renter_encryption_public_key === null ? { kind: 'plain' } : {
                         accountMlDsa65Pk: rental.renter_signing_public_key,
                         accountXWingPk: rental.renter_encryption_public_key,
                     } },

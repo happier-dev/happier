@@ -78,6 +78,11 @@ function toWorkerClaimResponse(response: AutomationV3WorkerClaimResponse): Autom
   if (response.run === null || response.accountCurrentness === null) {
     throw new Error('Automation V3 claim response did not contain Run and Account currentness together');
   }
+  const workflow = {
+    ...(response.pressedWorkflowStart ? { pressedWorkflowStart: response.pressedWorkflowStart } : {}),
+    ...(response.workflowRunProviderSignIns ? { workflowRunProviderSignIns: response.workflowRunProviderSignIns } : {}),
+    ...(response.workflowSnapshot ? { workflowSnapshot: response.workflowSnapshot } : {}),
+  };
   if (response.run.automationId === null) {
     if (response.automation !== null) throw new Error('Direct Workflow claim unexpectedly contained an Automation');
     return {
@@ -97,9 +102,7 @@ function toWorkerClaimResponse(response: AutomationV3WorkerClaimResponse): Autom
         triggerId: null,
       },
       automation: null,
-      ...(response.pressedWorkflowStart ? { pressedWorkflowStart: response.pressedWorkflowStart } : {}),
-      ...(response.workflowRunProviderSignIns ? { workflowRunProviderSignIns: response.workflowRunProviderSignIns } : {}),
-      ...(response.workflowSnapshot ? { workflowSnapshot: response.workflowSnapshot } : {}),
+      ...workflow,
       accountCurrentness: response.accountCurrentness,
     };
   }
@@ -143,7 +146,7 @@ function toWorkerClaimResponse(response: AutomationV3WorkerClaimResponse): Autom
       ...(response.automation.workflowDefinitionId !== undefined ? { workflowDefinitionId: response.automation.workflowDefinitionId } : {}),
       ...(response.automation.scopeSessionId !== undefined ? { scopeSessionId: response.automation.scopeSessionId } : {}),
     },
-    ...(response.workflowSnapshot ? { workflowSnapshot: response.workflowSnapshot } : {}),
+    ...workflow,
     ...(response.restrictedRunGrant ? { restrictedRunGrant: response.restrictedRunGrant } : {}),
     ...(response.keptStart ? { keptStart: response.keptStart } : {}),
     ...(response.sealedRunSignIns ? { sealedRunSignIns: response.sealedRunSignIns } : {}),

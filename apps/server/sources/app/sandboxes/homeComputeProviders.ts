@@ -13,7 +13,7 @@ import { isPaidComputeTeamGuestInTx, readSeatedComputeTeamsInTx } from '@/app/pl
 import { acquireTeamMutationLockInTx } from '@/app/teams/actorContext';
 import { readStoredTeamComputeMemberLimit } from '@/app/teams/storedPolicyDocument';
 import type { ComputePayerSpendLimitsV1 } from '@happier-dev/protocol/home/governance';
-import { openComputeLeaseKeyInTx, readComputeLeaseEntryInTx, readComputeLeaseProvidersInTx, readComputeProviderSlotsInTx, readHomeComputeProviderSlots, teamOwnsStandingComputeProviderInTx } from './homeComputeProviderStorage';
+import { matchesSignedBrokerRentalTerms, openComputeLeaseKeyInTx, readComputeLeaseEntryInTx, readComputeLeaseProvidersInTx, readComputeProviderSlotsInTx, readHomeComputeProviderSlots, teamOwnsStandingComputeProviderInTx } from './homeComputeProviderStorage';
 import { readHomeComputePayerSpendLimits, resolveHomeComputerPlans } from './homeComputeSettings';
 import { computeSpendingLimitError, createHostedSandboxReservationInTx, hostedComputeSizeForTier, moveHostedSandboxReservationInTx, planHostedSandboxStartInTx, readHomeComputeSpendInTx, readStandingComputePayerInTx, reserveHostedSandboxLeaseInTx, resolveSandboxResourceTier, SandboxCreditError, settleHostedSandboxLeaseInTx,
     withinHomeProviderMonthlySpend } from './sandboxLedger';
@@ -132,13 +132,22 @@ async function selectHomeComputeProviderInTx(tx: Tx, home: HomeCompute, input: R
     size: HomeComputeSizeV1; now: Date; after?: string; recordInvalid?: boolean; encryptedStart?: boolean;
     mode?: 'placement' | 'privateBroker';
     accountId?: string; presetLaunchDigests?: ReadonlyMap<string, string>;
+    rentalEntryDigests?: ReadonlyMap<string, string>;
 }>): Promise<
     | { kind: 'ready'; provider: HomeComputerProvider }
     | { kind: 'refused'; error: ManagedMachineError | SandboxCreditError }
     | { kind: 'count_reached'; error: SandboxCreditError }
 > {
     const { order, entries, teamId } = home;
-    const providers = input.mode === 'privateBroker' ? home.providers : home.providers.filter(({ entry }) => !entry.broker);
+    const pins = input.rentalEntryDigests;
+    const providers = input.mode !== 'privateBroker' ? home.providers.filter(({ entry }) => !entry.broker)
+        : !pins ? home.providers
+        : [...pins].flatMap(([providerId, digest]) => {
+            const provider = home.providers.find(({ entry }) => entry.id === providerId
+                && entry.broker?.signedEntry.entry.settings.rentalTeamId === teamId
+                && matchesSignedBrokerRentalTerms(entry, digest));
+            return provider ? [provider] : [];
+        });
     if (input.recordInvalid) {
         for (const id of home.invalidEntries ?? []) {
             await recordHomeProviderRefusalInTx(tx, { provider: id, code: INVALID_COMPUTE_PROVIDER_ENTRY, at: input.now });
@@ -207,6 +216,7 @@ export async function planHomeComputerStartInTx(tx: Tx, home: HomeCompute, input
     accountId: string; teamId?: string; size: HomeComputeSizeV1; now: Date; maxSeconds?: number; env?: NodeJS.ProcessEnv;
     mode?: 'placement' | 'privateBroker';
     retryTeamProvider?: string; encryptedStart?: boolean; presetLaunchDigests?: ReadonlyMap<string, string>;
+    rentalEntryDigests?: ReadonlyMap<string, string>;
 }>) {
     const { accountId, now, maxSeconds, mode, retryTeamProvider } = input;
     const teamId = input.teamId ?? null;
@@ -214,7 +224,7 @@ export async function planHomeComputerStartInTx(tx: Tx, home: HomeCompute, input
     let env = input.env;
     let seatedTeams: Awaited<ReturnType<typeof readSeatedComputeTeamsInTx>> | undefined;
     let teamRefusal: { kind: 'refused' | 'count_reached'; error: ManagedMachineError | SandboxCreditError } | undefined;
-    if (teamId !== null && mode !== 'privateBroker') {
+    if (teamId !== null && (mode !== 'privateBroker' || input.rentalEntryDigests !== undefined)) {
         if (mode !== 'placement') await acquireTeamMutationLockInTx(tx, teamId);
         let managedDefaults: unknown;
         if (retryTeamProvider === undefined) {
@@ -230,7 +240,7 @@ export async function planHomeComputerStartInTx(tx: Tx, home: HomeCompute, input
         }
         const team = await loadTeamComputeInTx(tx, teamId, home, managedDefaults);
         const teamSelection = await selectHomeComputeProviderInTx(tx, team, {
-            size: input.size, now, after: retryTeamProvider, recordInvalid: mode !== 'placement', encryptedStart: input.encryptedStart,
+            ...input, after: retryTeamProvider, recordInvalid: mode !== 'placement',
         });
         if (teamSelection.kind === 'ready') {
             const reservation = await planHostedSandboxStartInTx(tx, {

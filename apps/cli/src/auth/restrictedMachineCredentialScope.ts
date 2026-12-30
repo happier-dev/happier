@@ -103,7 +103,7 @@ export function matchesInstalledRestrictedSpawnBinding(
       ? binding.accountId !== binding.custodianAccountId || binding.restrictedTarget === true
       : startsWithoutRequesterAccountKeyV1(binding))
     && (!binding.enrolledWorkflowRunStep || (binding.enrolledWorkflowRunStep.pressed
-      ? scope === undefined || (scope !== null && !scope.managedEnrollment)
+      ? scope === undefined || (scope !== null && matchesRestrictedPressedWorkflowRunV1(scope, binding.enrolledWorkflowRunStep.runId))
       : scope?.managedEnrollment?.requestId === binding.enrolledWorkflowRunStep.runId))
     && binding.target.kind === 'machine' && binding.target.machineId === binding.machineId
     && (binding.accountEncryptionMode === 'plain'

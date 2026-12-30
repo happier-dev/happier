@@ -1030,6 +1030,11 @@ function defineRebuildResult<I, O>(resource: ProtocolComposableSchema<I, O>) {
     }) : { success: false, error: native.error };
   });
 }
+const acquisitionDurationFields = {
+  finiteRun: defineProtocolLiteral(true).optional(),
+  deadlineAt: defineProtocolNumber({ minimum: 0 }).optional(),
+};
+
 /** The same declared result is used by acquire and read-only pending reconciliation. */
 export function defineMachineProvisionerReconciliationSchemas<LI, LO, RI, RO, NI, NO>(schemas: Readonly<{
   launch: ProtocolComposableSchema<LI, LO>; resource: ProtocolComposableSchema<RI, RO>; nativeOperation: ProtocolComposableSchema<NI, NO>;
@@ -1039,7 +1044,7 @@ export function defineMachineProvisionerReconciliationSchemas<LI, LO, RI, RO, NI
   return Object.freeze({
     input: defineProtocolUnion([pending, defineProtocolObject({ correlation: defineProtocolObject({
       managedId: defineProtocolString({ minLength: 1 }), requestId: defineProtocolString({ minLength: 1 }), launch: schemas.launch,
-      deadlineAt: defineProtocolNumber({ minimum: 0 }).optional(),
+      ...acquisitionDurationFields,
     }, closed) }, closed)]),
     destroyInput: defineProtocolUnion([defineProtocolObject({ resource: schemas.resource }, closed), pending]),
     destroyResult: defineDestroyResult(schemas.nativeOperation),
@@ -1129,8 +1134,8 @@ export function defineMachineProvisionerSchemas<TLaunchInput, TLaunch, TResource
   return Object.freeze({
     checkInput: MachineProvisionerCheckInputV1Schema,
     nativeCredentialApplyInput: defineNativeCredentialApplyInput(schemas.resource),
-    acquireInput: defineProtocolObject({ launch: schemas.launch, managedId: defineProtocolString({ minLength: 1 }).optional(), finiteRun: defineProtocolLiteral(true).optional(),
-      deadlineAt: defineProtocolNumber({ minimum: 0 }).optional(), bootstrapPublicKey: defineProtocolString({ minLength: 1 }).optional(), guestHostPublicKey, guestHome,
+    acquireInput: defineProtocolObject({ launch: schemas.launch, managedId: defineProtocolString({ minLength: 1 }).optional(), ...acquisitionDurationFields,
+      bootstrapPublicKey: defineProtocolString({ minLength: 1 }).optional(), guestHostPublicKey, guestHome,
       reviewedEffectDigest: defineProtocolString({ minLength: 1 }).optional(),
       ...(schemas.homeComputeOwnership ? { homeCompute: homeComputeOwnershipInput.optional() } : {}),
       ...(schemas.continueAcquire ? { resource: schemas.resource.optional() } : {}) }, closed),

@@ -204,6 +204,7 @@ export async function settleActiveHostedSandboxLeaseForMachineInTx(
         managedMachineId: string;
         endedAt: Date;
         activeStatus: 'settled' | 'hibernated';
+        confirmedAbsent?: true;
         confirmedProviderResource?: JsonValue;
     }>,
 ): Promise<void> {
@@ -229,6 +230,7 @@ export async function settleActiveHostedSandboxLeaseForMachineInTx(
         fenceToken: lease.fenceToken,
         endedAt: input.endedAt,
         status: lease.status === 'running' ? input.activeStatus : 'failed',
+        confirmedAbsent: input.confirmedAbsent,
     }, { skipReadback: true });
 }
 

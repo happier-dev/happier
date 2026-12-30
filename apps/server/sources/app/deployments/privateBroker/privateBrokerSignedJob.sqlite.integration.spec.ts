@@ -1,6 +1,9 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 
-import { BROKER_PERMISSIONS_PATH_V1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
+import {
+    BROKER_PERMISSIONS_PATH_V1, computeBrokerPermissionDelegateDigestV1,
+    createBrokerPermissionDelegateContextV1, createBrokerPermissionSigningInputV1,
+} from '@happier-dev/protocol/broker/brokerPermissionV1';
 
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID } from '@happier-dev/plugins-social';
@@ -33,11 +36,12 @@ import {
     type SelectedBrokerEntry,
 } from '../../../../../ui/sources/sync/ops/actions/actionAccountAutomationArming';
 
-import { prepareInstalledBrokerPermission, signInstalledBrokerPermissionWithdrawal } from '../../../../../ui/sources/sync/ops/actions/actionBrokerSchedulePermission';
+import { prepareInstalledBrokerPermission, prepareInstalledBrokerPersonPress, signInstalledBrokerPermissionWithdrawal } from '../../../../../ui/sources/sync/ops/actions/actionBrokerSchedulePermission';
 
 import type { BrokerEntryRow } from './privateBrokerStore';
 import { createPrivateDeploymentBroker } from './privateDeploymentBroker';
 import { createBrokerTestDatabase } from './privateBroker.testFixture';
+import { sealBrokerEntrySecret } from './privateBrokerEntrySecret';
 import { defineBrokerHostedOperation } from './privateBrokerJobs';
 import { readPrivateDeploymentBrokerOrigin } from './submitPrivateBrokerOperation';
 
@@ -927,6 +931,58 @@ describe('signed Broker jobs', () => {
                 return entry;
             };
             const entry = await makeEntry();
+            const memberAccountId = 'plugin-member';
+            const memberSecret = randomBytes(32);
+            const memberAuthority = { ...authority, accountId: memberAccountId, credentials: {
+                token: createAppTokenFixture(memberAccountId, { currentAccount: true }),
+                secret: encodeBase64(memberSecret, 'base64url'),
+            } };
+            const memberPublicKey = encodeBase64(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(memberSecret)), 'base64url');
+            const teamId = randomUUID();
+            const resourceId = randomUUID();
+            const ownerSigningPublicKey = entry.signedEntry.entry.ownerSigningPublicKey;
+            for (const computerStart of [false, true]) {
+                const receiptSeed = randomBytes(32);
+                const now = Date.now();
+                const header = {
+                    v: 1 as const, homeId, brokerId, permissionId: randomUUID(), ownerAccountId: accountId,
+                    subject: { kind: 'person' as const, rule: 'entry_hosted_operations' as const,
+                        teamId, resourceId, accountId: memberAccountId, signingPublicKey: memberPublicKey },
+                    entries: [{ entryDigest: entry.entryDigest }], issuedAt: now, startsAt: now,
+                    withdrawalPublicKey: ownerSigningPublicKey,
+                    receiptPublicKey: encodeBase64(await deriveAccountMlDsa65PublicKey(receiptSeed), 'base64url'),
+                    ...(computerStart ? { computerStart: true as const } : {}),
+                };
+                const sealedDelegate = await sealBrokerEntrySecret(oldKey, createBrokerPermissionDelegateContextV1(header, keyId),
+                    { receiptSeed: encodeBase64(receiptSeed, 'base64url') });
+                const permission = { ...header, sealedDelegateDigest: computeBrokerPermissionDelegateDigestV1(sealedDelegate) };
+                const signature = await signInstalledPrivateBrokerProof(authority, ownerSigningPublicKey,
+                    createBrokerPermissionSigningInputV1(permission));
+                if (!signature) throw new Error('Expected the App to sign the member permission');
+                const enrollment = { permission, signature, sealedDelegate };
+                const enrolled = await send(BROKER_PERMISSIONS_PATH_V1, enrollment);
+                expect(enrolled.statusCode, enrolled.body).toBe(201);
+
+                const input = { text: 'Read through member permission' };
+                const prepared = await prepareInstalledBrokerPersonPress(memberAuthority, {
+                    enrollment, ownerSigningPublicKey, wrappingKey: { keyId, publicKey: encodeBase64(publicKey, 'base64url') },
+                    actionId: readId, operationId: randomUUID(), sessionId: null, input, expiresAt: Date.now() + proofLifetimeMs,
+                });
+                if (!prepared) throw new Error('Expected the same member to sign a hosted read press');
+                try {
+                    const response = await send(BROKER_JOBS_PATH_V1, prepared.job);
+                    if (computerStart) {
+                        expect(response.statusCode).toBe(403);
+                        expect(response.json()).toMatchObject({ ok: false, errorCode: 'broker_signer_unavailable' });
+                    } else {
+                        expect(response.statusCode, response.body).toBe(200);
+                        expect(prepared.openResult(response.json().result)).toEqual({ result: { ...input, labels: ['fixture-grant'] } });
+                    }
+                } finally {
+                    prepared.close();
+                }
+            }
+
             const interval = 60_000;
             const initialNow = Date.now();
             const startsAt = initialNow + interval;

@@ -5,13 +5,14 @@ import { deriveHomeBrokerRentalManagedIdV1, type BrokerRentalStartV1 } from '@ha
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { PRIVATE_PROVISION_BROKER_MAX_LEASE_SECONDS_V1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 
+import { reportHostedPresetProviderAbsence } from '@/app/machines/managed/hostedMachineCleanup';
 import { ManagedMachineError } from '@/app/machines/managed/managedRows';
 import { reportRefusedComputeSpendingLimit } from '@/app/sandboxes/computeNotices';
-import { BROKER_RENTAL_LEASE_KIND, matchesSignedBrokerRentalTerms, readBrokerRentalLeaseResource } from '@/app/sandboxes/homeComputeProviderStorage';
+import { BROKER_RENTAL_LEASE_KIND, matchesSignedBrokerRentalTerms, readBrokerRentalLeaseResource, readTeamComputeProviderSlotsInTx } from '@/app/sandboxes/homeComputeProviderStorage';
 import { loadHomeCompute, requireHomeComputerStartInTx, reserveHomeComputerInTx } from '@/app/sandboxes/homeComputeProviders';
 import { SandboxCreditError, sandboxReserveTx, settleLoadedHostedSandboxLeaseInTx } from '@/app/sandboxes/sandboxLedger';
 import { db } from '@/storage/db';
-import { inTx, type Tx } from '@/storage/inTx';
+import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { warn } from '@/utils/logging/log';
 
 import { recordHomeBrokerRentalLease } from './homeBrokerRentalLifecycle';
@@ -37,10 +38,16 @@ export async function routeHomeBrokerRentalHold(
 ) {
     const { homeId, accountId, operationId, entries, funding, retention } = input;
     const managedIds = entries.map((_, index) => deriveHomeBrokerRentalManagedIdV1(homeId, accountId, operationId, index));
-    const home = await loadHomeCompute();
-    const offered = entries.map(pin => home.providers.find(({ entry }) => entry.id === pin.providerId
+    const teamId = funding.teamId;
+    const home = await loadHomeCompute(undefined, teamId !== undefined);
+    const teamEntries = teamId === undefined ? [] : await inReadSnapshot(async tx =>
+        ((await readTeamComputeProviderSlotsInTx(tx, [teamId])).get(teamId) ?? [])
+            .flatMap(({ entry }) => entry?.broker?.signedEntry.entry.settings.rentalTeamId === teamId ? [entry] : []));
+    const allEntries = [...teamEntries, ...home.entries];
+    const eligible = [...teamEntries, ...home.providers.map(({ entry }) => entry)];
+    const offered = entries.map(pin => eligible.find(entry => entry.id === pin.providerId && entry.state === 'active'
         && matchesSignedBrokerRentalTerms(entry, pin.entryDigest)));
-    const changed = entries.findIndex((pin, index) => !offered[index] && home.entries.some(entry =>
+    const changed = entries.findIndex((pin, index) => !offered[index] && allEntries.some(entry =>
         entry.id === pin.providerId && entry.broker && !entry.broker.withdrawn
         && !matchesSignedBrokerRentalTerms(entry, pin.entryDigest)));
     let nextIndex: number | undefined;
@@ -89,16 +96,18 @@ export async function routeHomeBrokerRentalHold(
             if (replay && resumeIndex === undefined) return replay;
             const next = index ?? resumeIndex;
             if (changed >= 0 && (next === undefined || next === changed)) throw new ManagedMachineError('broker_rental_entry_changed');
-            const candidates = (next === undefined ? offered : offered.slice(next, next + 1)).flatMap(row => row ? [row] : []);
+            const candidates = (next === undefined ? entries : entries.slice(next, next + 1));
+            const homeProviders = candidates.flatMap(({ providerId }) => home.providers.filter(({ entry }) => entry.id === providerId));
             const now = new Date();
             const maxSeconds = retention.kind === 'run' ? Math.min(PRIVATE_PROVISION_BROKER_MAX_LEASE_SECONDS_V1,
                 Math.floor((retention.endsAt - now.getTime()) / 1000)) : PRIVATE_PROVISION_BROKER_MAX_LEASE_SECONDS_V1;
             if (maxSeconds <= 0) throw new SandboxCreditError('lease_unavailable');
-            const start = await requireHomeComputerStartInTx(tx, { ...home, providers: candidates,
-                order: candidates.map(({ entry }) => entry.id) }, { ...funding, maxSeconds, encryptedStart: true,
+            const start = await requireHomeComputerStartInTx(tx, { ...home, providers: homeProviders,
+                order: homeProviders.map(({ entry }) => entry.id) }, { ...funding, maxSeconds, encryptedStart: true,
                 accountId, mode: 'privateBroker', now,
-                presetLaunchDigests: new Map(entries.flatMap(pin => pin.presetLaunchDigest === undefined ? [] : [[pin.providerId, pin.presetLaunchDigest]])) });
-            const selected = offered.findIndex(row => row?.entry.id === start.provider.id);
+                rentalEntryDigests: new Map(candidates.map(({ providerId, entryDigest }) => [providerId, entryDigest])),
+                presetLaunchDigests: new Map(candidates.flatMap(pin => pin.presetLaunchDigest === undefined ? [] : [[pin.providerId, pin.presetLaunchDigest]])) });
+            const selected = entries.findIndex(pin => pin.providerId === start.provider.id);
             const managedId = managedIds[selected]!;
             await callbacks.admitInTx(tx, managedId);
             const hold = await reserveHomeComputerInTx(tx, managedId, start);
@@ -131,6 +140,23 @@ export async function admitHomeBrokerRental(job: BrokerJobV1) {
 export async function projectHomeBrokerRentalControl(job: BrokerJobV1, response: { status: number; body: unknown }) {
     const control = BrokerRentalControlV1Schema.safeParse(job.input).data;
     if (!control || (control.command !== 'delete' && control.command !== 'wake') || control.managedIds.length !== 1) return response;
+    if (control.command === 'wake') {
+        const refusal = ActionExecuteFailureSchema.safeParse(response.body).data;
+        const details = refusal?.details;
+        if (response.status === 409 && refusal?.errorCode === 'managed_not_found'
+            && details && typeof details === 'object' && 'definiteAbsence' in details && details.definiteAbsence === true) {
+            try {
+                const machine = await db.managedMachine.findFirst({ where: {
+                    id: control.managedIds[0], homeId: job.press.request.homeId, archivedAt: null,
+                } });
+                if (machine && !await reportHostedPresetProviderAbsence(machine, new Date())) {
+                    warn({ module: 'home-broker-rental' }, 'Could not record the Broker-confirmed rental absence');
+                }
+            } catch {
+                warn({ module: 'home-broker-rental' }, 'Could not record the Broker-confirmed rental absence');
+            }
+        }
+    }
     const result = BrokerJobSuccessV1Schema.safeParse(response.body).data?.result;
     if (control.command === 'wake' && result && typeof result === 'object' && 'rentals' in result && Array.isArray(result.rentals)) {
         const [rental] = result.rentals;

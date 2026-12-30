@@ -59,9 +59,10 @@ async function runSourceGuest(args: readonly string[], stdin: string | undefined
 }
 
 /** E2B's web address. Every sandbox runs its own guest; deleting one here is what a person does in the provider's console. */
-export function createE2bWeb(homeId: string) {
+export function createE2bWeb(homeId: string, clock?: () => number) {
     const sandboxes = new Map<string, { metadata: Record<string, string>; state: 'running' | 'paused'; guest: ReturnType<typeof createHostedPlainGuest>;
         sourceGuestHome?: string; sourceMachineId?: string; sourceDaemon?: SourceGuestDaemon }>();
+    const lifecycles = new Map<string, { endAt: number; autoPause: boolean; files: Map<string, string> }>();
     const calls: string[] = [];
     const state: { failure?: Failure; acceptedKey?: string; losesCreate?: boolean; seesNothing?: boolean; failsWhileDeleting: boolean; created: number; connected?: () => void; sourceGuest?: SourceGuest } = { failsWhileDeleting: false, created: 0 };
     const frame = (value: unknown, flags = 0) => {
@@ -71,7 +72,19 @@ export function createE2bWeb(homeId: string) {
         return Buffer.concat([header, bytes]);
     };
     const request: typeof fetch = async (url, init) => {
-        const { origin, pathname, hostname } = new URL(String(url));
+        const { origin, pathname, hostname, searchParams } = new URL(String(url));
+        const now = clock?.();
+        if (now !== undefined) {
+            for (const [id, lifecycle] of lifecycles) {
+                const sandbox = sandboxes.get(id);
+                if (sandbox?.state !== 'running' || now < lifecycle.endAt) continue;
+                if (lifecycle.autoPause) sandbox.state = 'paused';
+                else {
+                    sandboxes.delete(id);
+                    lifecycles.delete(id);
+                }
+            }
+        }
         calls.push(`${init?.method ?? 'GET'} ${pathname}`);
         if (origin === 'https://api.e2b.app') {
             if (state.failure === 'unreachable') throw new TypeError('fetch failed');
@@ -86,8 +99,9 @@ export function createE2bWeb(homeId: string) {
                 builds: [{ buildID: 'build-1', status: 'ready', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' }] });
             if (pathname === '/v2/sandboxes' && init?.method === 'POST') {
                 const sandboxID = `sandbox-${++state.created}`;
-                const { metadata } = JSON.parse(new TextDecoder().decode(init.body as Uint8Array));
+                const { metadata, timeout, autoPause } = JSON.parse(new TextDecoder().decode(init.body as Uint8Array));
                 sandboxes.set(sandboxID, { metadata, state: 'running', guest: createHostedPlainGuest(homeId) });
+                if (now !== undefined) lifecycles.set(sandboxID, { endAt: now + timeout * 1000, autoPause, files: new Map() });
                 if (state.losesCreate) { state.losesCreate = false; return new Response(null, { status: 502 }); }
                 return Response.json({ sandboxID });
             }
@@ -98,12 +112,18 @@ export function createE2bWeb(homeId: string) {
             if (init?.method === 'DELETE') {
                 await sandbox.sourceDaemon?.stop();
                 sandboxes.delete(id);
+                lifecycles.delete(id);
                 return new Response(null, { status: 204 });
             }
             if (action === 'pause') {
                 await sandbox.sourceDaemon?.pause();
                 sandbox.state = 'paused';
                 return new Response(null, { status: 204 });
+            }
+            const lifecycle = lifecycles.get(id);
+            if (now !== undefined && lifecycle && (action === 'connect' || action === 'timeout')) {
+                const { timeout } = JSON.parse(new TextDecoder().decode(init?.body as Uint8Array));
+                lifecycle.endAt = now + timeout * 1000;
             }
             if (action === 'timeout') return new Response(null, { status: 204 });
             if (action === 'connect') {
@@ -119,12 +139,26 @@ export function createE2bWeb(homeId: string) {
                 }
                 return Response.json({ sandboxID: id, envdAccessToken: 'guest-token' });
             }
-            return Response.json({ sandboxID: id, state: sandbox.state, endAt: new Date(Date.now() + 3_600_000).toISOString(),
+            return Response.json({ sandboxID: id, state: sandbox.state,
+                endAt: new Date(lifecycle?.endAt ?? Date.now() + 3_600_000).toISOString(),
                 envdAccessToken: 'guest-token', metadata: sandbox.metadata });
         }
         if (pathname.startsWith('/v1/runtime/guest-cli/payloads/')) return new Response('archive');
-        const sandbox = sandboxes.get(/sandbox-\d+/.exec(hostname)?.[0] ?? '');
-        if (sandbox && pathname === '/files') return Response.json([{ path: new URL(String(url)).searchParams.get('path') }]);
+        const sandboxId = /sandbox-\d+/.exec(hostname)?.[0] ?? '';
+        const sandbox = sandboxes.get(sandboxId);
+        if (pathname === '/files' && sandbox && (now === undefined || sandbox.state === 'running')) {
+            const path = searchParams.get('path');
+            const lifecycle = lifecycles.get(sandboxId);
+            if (lifecycle && path !== null) {
+                if (init?.method === 'POST') lifecycle.files.set(path, await new Response(init.body).text());
+                else {
+                    const contents = lifecycle.files.get(path);
+                    return contents === undefined ? new Response(null, { status: 404 }) : new Response(contents);
+                }
+            }
+            return Response.json([{ path }]);
+        }
+        if (clock && pathname === '/files') return new Response(null, { status: 404 });
         if (pathname !== '/process.Process/Start' || !sandbox) throw new Error(`Unexpected E2B request: ${String(url)}`);
         const { process: command } = JSON.parse(new TextDecoder().decode((init?.body as Uint8Array).subarray(5)));
         const shell: string = command.args.join(' ');

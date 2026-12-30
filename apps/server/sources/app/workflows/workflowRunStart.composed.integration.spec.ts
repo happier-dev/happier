@@ -39,7 +39,11 @@ import { SESSION_LIST_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happ
 import { WORKFLOW_TRIGGER_LIST_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { matchesInstalledRestrictedSpawnScope, readRestrictedMachineCredentialScope } from '../../../../cli/src/auth/restrictedMachineCredentialScope';
+import { createAutomationClaimClient } from '../../../../cli/src/daemon/automation/automationClaimClient';
 import { createProductionWorkflowRunCoordinator } from '../../../../cli/src/daemon/workflows/production';
+import { runInstalledRestrictedWorkflowFirstStart, type PressedRestrictedWorkflowStart } from '../../../../cli/src/daemon/workflows/runInstalledRestrictedWorkflowFirstStart';
+import type { WorkflowClaimForCoordination } from '../../../../cli/src/daemon/workflows/worker';
 import { prepareHeldWorkflowSessionStart } from '../../../../cli/src/daemon/workflows/heldWorkflowSessionStart';
 import { bindPressedRestrictedStartToCredentials, openClaimedRestrictedWorkflowBirth } from '../../../../cli/src/daemon/workflows/restrictedWorkflowRunClaimPlaintext';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
@@ -258,6 +262,7 @@ describe("composed saved Workflow start admission", () => {
         { mode: 'plain', miswired: false, omitCleanup: false, pressed: true, fullWorker: 'owner-skips-first' },
         { mode: 'plain', miswired: false, omitCleanup: false, pressed: true, fullWorker: 'skip-undeliverable' },
         { mode: 'e2ee', miswired: false, omitCleanup: false, pressed: true },
+        { mode: 'plain', miswired: false, omitCleanup: false, pressed: true, rentalHistory: true },
         { mode: 'e2ee', miswired: false, omitCleanup: false, pressed: true, rentalHistory: true },
     ] as const)("starts through materialization, signed Action storage and exact Get ($mode, publisher mis-bound: $miswired, legacy admission: $omitCleanup, pressed: $pressed, other Task requester: $otherTaskRequester, rental history: $rentalHistory, Full worker: $fullWorker, access: $accessAfterAdmission, placement: $teamPlacement, Cloud credential: $cloudCredential)", async fixture => {
         const { mode, miswired, omitCleanup } = fixture;
@@ -734,8 +739,10 @@ describe("composed saved Workflow start admission", () => {
                             } } : {}) } },
                             { kind: 'restricted_machine', authority: 'account_automation', signIn: { existing: signIn.id } });
                     };
+                    const leaseDurationMs = 30_000;
                     const claim = async (identity: { machineId: string; installationId: string; keyPair: tweetnacl.SignKeyPair }, bearer: string, nonce = randomUUID(), issuedAt = Date.now()) => {
-                        const payload = { machineId: identity.machineId, scope: fullWorker && identity.machineId === machineId ? 'execution' : 'workflow' };
+                        const payload = { machineId: identity.machineId, scope: fullWorker && identity.machineId === machineId ? 'execution' : 'workflow',
+                            ...(rental ? { leaseDurationMs } : {}) };
                         return await app.inject({ method: 'POST', url: AUTOMATION_WORKER_CLAIM_HTTP_PATH, payload,
                             headers: { authorization: `Bearer ${bearer}`, [AUTOMATION_V3_WORKFLOW_CLAIM_SNAPSHOT_HEADER]: '1',
                                 [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPluginInstallationPublisherHeader({
@@ -867,20 +874,6 @@ describe("composed saved Workflow start admission", () => {
                     if (!rentalHistory) expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId,
                         principal: { kind: 'account', accountId: account.id }, level: 'view',
                         ...(fullWorker ? { accessClass: 'restricted' } : {}) }))).toMatchObject({ kind: 'saved' });
-                    const claimedBirth = encryptedPressed && claimedRun.pressedWorkflowStart
-                        ? await openClaimedRestrictedWorkflowBirth({ authorization: claimedRun.pressedWorkflowStart,
-                            machineId, installationId, serverIdentityId: serverId, loadInstallationXWingSeed: loadSeed }) : null;
-                    if (encryptedPressed && !claimedBirth) throw new Error('The claimed Workflow did not carry its sealed start');
-                    if (rentalHistory) {
-                        expect(claimedBirth?.birth).toBeDefined();
-                        return;
-                    }
-                    const credentials = bindPressedRestrictedStartToCredentials({ token: workerBearer, encryption: null },
-                        runId, account.id, claimedBirth, claimedRun.workflowRunProviderSignIns);
-                    const pressedRun = { runId, accountCurrentness,
-                        ...(claimedBirth ? { recipientFingerprint: claimedBirth.accountXWingPublicKeyFingerprint } : {}) };
-                    const enrolledRunAdmission = { machineAdmission: claimedWorkflow.machineAdmission, pressed: pressedRun,
-                        verifyMachineAdmissionCurrent: async () => true };
                     const controllerContext = { surface: 'cli' as const, authority: 'account_automation' as const };
                     const childBindings = new Map<string, ExternalActionExecutionAuthorizationV1['binding']>();
                     const sessionSteps = new Map<string, Awaited<ReturnType<typeof birthPressedWorkflowStepSession>>>();
@@ -899,7 +892,13 @@ describe("composed saved Workflow start admission", () => {
                     });
                     let begunReclaim: Awaited<ReturnType<typeof claim>> | undefined;
                     const previousWorkerLostLease = new Error('The previous worker lost its lease');
-                    const result = await runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
+                    const coordinatePressed = async (workflow: WorkflowClaimForCoordination, start: PressedRestrictedWorkflowStart) => {
+                        const credentials = bindPressedRestrictedStartToCredentials({ token: workerBearer, encryption: null },
+                            workflow.runId, start.machineAdmission.actorAccountId, start.birth, start.providerSignIns, start.signIns);
+                        const pressedRun = { runId: workflow.runId, accountCurrentness: workflow.accountCurrentness,
+                            ...(start.birth ? { recipientFingerprint: start.birth.accountXWingPublicKeyFingerprint } : {}) };
+                        const enrolledRunAdmission = { machineAdmission: start.machineAdmission, pressed: pressedRun,
+                            verifyMachineAdmissionCurrent: async () => true };
                         const coordinate = createProductionWorkflowRunCoordinator({
                             accountId: account.id, machineId, token: workerBearer,
                             resolveAccountEncryption: () => readRunEncryption(credentials.heldWorkflowRun),
@@ -946,6 +945,10 @@ describe("composed saved Workflow start admission", () => {
                                         pressed: pressedRun, serverId, serverIdentityId: serverId, serverHttpBaseUrl, machineId, installation,
                                         isCurrent: async () => true, isAcceptedStep, signal: request.signal,
                                     });
+                                    if (rental) {
+                                        expect(matchesInstalledRestrictedSpawnScope(readRestrictedMachineCredentialScope(workerBearer),
+                                            child.authorization)).toBe(true);
+                                    }
                                     childBindings.set(SESSION_SPAWN_NEW_ACTION_ID_V1, child.authorization.binding);
                                     expect(child.authorization.requesterAccountContext).toBeUndefined();
                                     const stepSession = await birthPressedWorkflowStepSession({
@@ -966,11 +969,39 @@ describe("composed saved Workflow start admission", () => {
                                 },
                             },
                         });
-                        return await coordinate({
+                        return await coordinate(workflow);
+                    };
+                    const machineAdmission = claimedWorkflow.machineAdmission;
+                    const result = await runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
+                        if (rental && automation) {
+                            const claimClient = createAutomationClaimClient({ token: workerBearer, createPublisherHeader: async ({ method, path, body }) =>
+                                createSignedPluginInstallationPublisherHeader({ method, path, body, machineId, installationId, keyPair,
+                                    ...(path === AUTOMATION_WORKER_CLAIM_HTTP_PATH ? { nonce: claimNonce, issuedAt: claimIssuedAt } : { nonce: randomUUID() }),
+                                }),
+                            });
+                            return await runInstalledRestrictedWorkflowFirstStart({
+                                serverId, homeId: serverId, accountId: custodian.id, machineId, installationId, leaseDurationMs,
+                                loadInstallationXWingSeed: loadSeed, claimRun: claimClient.claimRun, heartbeatRun: claimClient.heartbeatRun,
+                                failRun: claimClient.failRun, coordinate: async (workflow, start) => {
+                                    expect(workflow).toMatchObject({ runId, automationId: automation.id, attempt: claimedWorkflow.attempt,
+                                        automationCause: { kind: 'manual' }, invokedByOwner: true });
+                                    expect(start.machineAdmission).toEqual(claimedWorkflow.machineAdmission);
+                                    if (mode === 'plain') expect(start.providerSignIns).toEqual(workflowRunProviderSignIns);
+                                    else expect(start.birth?.birth).toBeDefined();
+                                    return await coordinatePressed(workflow, start);
+                                },
+                            });
+                        }
+                        const claimedBirth = encryptedPressed && claimedRun.pressedWorkflowStart
+                            ? await openClaimedRestrictedWorkflowBirth({ authorization: claimedRun.pressedWorkflowStart,
+                                machineId, installationId, serverIdentityId: serverId, loadInstallationXWingSeed: loadSeed }) : null;
+                        if (encryptedPressed && !claimedBirth) throw new Error('The claimed Workflow did not carry its sealed start');
+                        return await coordinatePressed({
                             runId, attempt: claimedWorkflow.attempt, expectedRevision: claimedWorkflow.revision, accountCurrentness,
                             acceptedEnvelope: claimedWorkflow.workflowAcceptedSnapshotEnvelope,
                             ...(workflowSnapshot ? { workflowSnapshot } : {}),
-                        });
+                        }, { machineAdmission, birth: claimedBirth,
+                            providerSignIns: claimedRun.workflowRunProviderSignIns });
                     }).catch(error => {
                         if (error !== previousWorkerLostLease) throw error;
                     });
@@ -982,18 +1013,29 @@ describe("composed saved Workflow start admission", () => {
                         return;
                     }
                     expect(result, JSON.stringify({ result, stepMintResponses })).toMatchObject({ state: 'succeeded' });
-                    const migration = AccountEncryptionMigrateAutomationsInventoryResponseSchema.parse(
-                        await inTx(tx => readAutomationAccountEncryptionMigrationInventoryInTx({ tx, accountId: account.id })));
-                    const migrationRun = migration.runs.find(run => run.runId === runId);
-                    expect(migrationRun?.workflow?.invocations.length).toBeGreaterThan(1);
-                    if (mode === 'e2ee') {
-                        const converted = await convertWorkflowRunAccountEncryptionV1({
-                            accountId: account.id, homeId: serverId, run: migrationRun!, sourceEncryption: encryption,
-                            targetEncryption: { kind: 'available', witness: { mode: 'plain', version: witness.version + 1, contentKeyFingerprint: null } },
-                            randomBytes: tweetnacl.randomBytes,
-                        });
-                        expect(AccountEncryptionMigrateWorkflowRunDirectiveSchema.parse(converted.workflow).invocations)
-                            .toHaveLength(migrationRun!.workflow!.invocations.length);
+                    if (rental && automation) {
+                        const history = await app.inject({ method: 'GET', url: `/v3/automations/${automation.id}/runs`,
+                            headers: { authorization: `Bearer ${token}` } });
+                        expect(history.statusCode, history.payload).toBe(200);
+                        expect(history.json()).toMatchObject({ runs: [{
+                            id: runId, automationId: automation.id, state: 'succeeded', cause: { kind: 'manual' },
+                        }] });
+                        expect(history.payload).not.toContain(scopedProviderKey);
+                    }
+                    if (!rental) {
+                        const migration = AccountEncryptionMigrateAutomationsInventoryResponseSchema.parse(
+                            await inTx(tx => readAutomationAccountEncryptionMigrationInventoryInTx({ tx, accountId: account.id })));
+                        const migrationRun = migration.runs.find(run => run.runId === runId);
+                        expect(migrationRun?.workflow?.invocations.length).toBeGreaterThan(1);
+                        if (mode === 'e2ee') {
+                            const converted = await convertWorkflowRunAccountEncryptionV1({
+                                accountId: account.id, homeId: serverId, run: migrationRun!, sourceEncryption: encryption,
+                                targetEncryption: { kind: 'available', witness: { mode: 'plain', version: witness.version + 1, contentKeyFingerprint: null } },
+                                randomBytes: tweetnacl.randomBytes,
+                            });
+                            expect(AccountEncryptionMigrateWorkflowRunDirectiveSchema.parse(converted.workflow).invocations)
+                                .toHaveLength(migrationRun!.workflow!.invocations.length);
+                        }
                     }
                     expect(stepMintResponses).toEqual([
                         { actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, lifecycle: 'pending', status: 200 },

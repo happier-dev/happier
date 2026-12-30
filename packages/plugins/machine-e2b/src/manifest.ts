@@ -124,12 +124,12 @@ export const PLUGIN = definePlugin({
         // Create leaves nothing to finish on a sandbox that exists.
         if (input.resource) return { kind: 'bound', resource: { ...reference(input.resource), origin: 'created' } };
         const template = await preparationRuntime(context).resolveLaunchTemplate(input.launch, () => context.services.machineProvisioners.waitForNativeObservation());
-        return template.kind === 'ready' ? runtime(context).acquire(input.launch, input.managedId, template.templateId, input.deadlineAt, input.homeCompute) : template; } },
+        return template.kind === 'ready' ? runtime(context).acquire(input.launch, input.managedId, template.templateId, input) : template; } },
     reconcile: { ...defaults, title: { key: 'plugins.machine.e2b.actions.reconcile', fallback: 'Recover E2B sandbox' }, dangerLevel: 'safe', inputSchema: RECONCILIATION.input, resultSchema: RECONCILIATION.result,
       async run(input, context) { const client = runtime(context);
         if ('nativeOperation' in input) return client.recover(input.nativeOperation);
-        const { managedId, launch, deadlineAt } = input.correlation;
-        return client.recover({ kind: 'acquire', managedId, launch }, deadlineAt); } },
+        const { managedId, launch } = input.correlation;
+        return client.recover({ kind: 'acquire', managedId, launch }, input.correlation); } },
     bootstrap: { ...defaults, title: { key: 'plugins.machine.e2b.actions.bootstrap', fallback: 'Prepare E2B guest' }, dangerLevel: 'writesRemote', confirmation, inputSchema: ROLE_SCHEMAS.bootstrapInput, resultSchema: MachineProvisionerBootstrapCarrierV1Schema,
       async run(input, context) { return runtime(context).bootstrap(input.resource); } },
     inspect: { ...defaults, title: { key: 'plugins.machine.e2b.actions.inspect', fallback: 'Inspect E2B sandbox' }, dangerLevel: 'safe', inputSchema: ROLE_SCHEMAS.resourceInput, resultSchema: MachineProvisionerObservationV1Schema,

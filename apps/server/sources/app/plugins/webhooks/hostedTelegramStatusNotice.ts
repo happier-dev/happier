@@ -44,6 +44,7 @@ export async function publishHostedTelegramWakeFailure(input: Readonly<{
     endpointId: string;
     status: WakeFailureStatus;
     machineId: string;
+    wakeOperationId: string;
 }>): Promise<void> {
     try {
         const delivery = await inReadSnapshot(tx => tx.pluginWebhookDelivery.findFirst({
@@ -64,7 +65,7 @@ export async function publishHostedTelegramWakeFailure(input: Readonly<{
             deliveryId: input.deliveryId, accountId: delivery.accountId, pluginId: delivery.targetPluginId,
             bindingId: input.endpointId, binding: binding.data,
         }, { chatId: chat.chatId, messageThreadId: chat.messageThreadId ?? undefined },
-        input.status, { expiresAt: delivery.metadataDeleteAt });
+        input.status, { expiresAt: delivery.metadataDeleteAt }, input.wakeOperationId);
     } catch {
         logNoticeFailure(input.deliveryId);
     }
@@ -86,9 +87,10 @@ async function sendAndRecordHostedNotice(
     address: Readonly<{ chatId: string; messageThreadId?: string }>,
     status: TelegramHostedStatusNotice,
     budget: NoticeBudget,
+    jobId = job.deliveryId,
 ): Promise<void> {
     const result = await runHostedTelegramStatusNotice({
-        requesterAccountId: job.accountId, jobId: job.deliveryId, bindingId: job.bindingId,
+        requesterAccountId: job.accountId, jobId, bindingId: job.bindingId,
         binding: job.binding, ...address, status, ...budget,
     });
     const receipt = status.notice === 'wakeFailed'

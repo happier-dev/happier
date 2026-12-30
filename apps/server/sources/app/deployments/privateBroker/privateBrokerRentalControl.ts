@@ -7,7 +7,7 @@ import { BROKER_SSH_CUSTODY_UNVERIFIED } from '@/app/workers/hostedServerSshKeys
 import { restartBrokerRentalGuest } from './privateBrokerRentalGuest';
 import { ManagedMachineNativeRefusal } from '@happier-dev/cli-common/machines/managed/controllerErrors';
 import { ACCOUNT_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/accountLifecycleActionIdsV1';
-import { BrokerJobSuccessV1Schema, type BrokerJobV1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { BrokerJobSuccessV1Schema, readBrokerOwnerV1, type BrokerJobV1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import {
     BROKER_RENTAL_CLOSE_PREVIEW_PATH_V1, BrokerRentalClosePreviewRequestV1Schema, type BrokerRentalCloseSigningProjectionV1,
 } from '@happier-dev/protocol/broker/brokerRentalCloseV1';
@@ -31,6 +31,7 @@ import { openManagedMachineProviderEffectHost } from '@/app/workers/hostedMachin
 
 import { admitBrokerAccount, inBrokerTransaction } from './privateBrokerAccountStore';
 import { admitBrokerPress } from './privateBrokerJobs';
+import { admitPrivateBrokerRentalPerson } from './privateBrokerPermissions';
 import {
     abandonBrokerRentalEntry, confirmBrokerRentalGone, confirmBrokerRentalNeverOrdered, listBrokerRentalEntryVersions, listUnconfirmedBrokerRentalEntry, readAccountBrokerRentals,
     readBrokerRentals, recordBrokerRentalNative, type BrokerRentalRow,
@@ -136,7 +137,7 @@ export function createBrokerRentalControl(store: Store, settings: BrokerRentalSe
             operation: { actionId: actionByCommand[input.command], allowsSessionRequester: true },
             resolveSigningKey: () => key, ...(closeUntil === undefined ? {} : { proofLifetimeMs: closeUntil - job.press.request.issuedAt }),
             ...(expiredClose ? { verificationTime: job.press.request.expiresAt - 1 } : {}) });
-        return admission.ok ? { ...admission, rentals, allowWithdrawn } : admission;
+        return admission.ok ? { ...admission, rentals, allowWithdrawn, renterSigningPublicKey: key } : admission;
     }
 
     async function runSigned(input: SignedControl, job: BrokerJobV1,
@@ -146,16 +147,37 @@ export function createBrokerRentalControl(store: Store, settings: BrokerRentalSe
         if (input.command === 'inspect' || input.command === 'lookup') {
             return runBatch(rentals, new Map(admission.entries.map(row => [row.entry_digest, row])), input, signal);
         }
-        return runConsumedPrivateBrokerOperation({
+        let permissionFailure: Exclude<Awaited<ReturnType<typeof admitPrivateBrokerRentalPerson>>, { ok: true }> | undefined;
+        const result = await runConsumedPrivateBrokerOperation({
             store, operationId, digest: admission.digest, signal, success: BrokerJobSuccessV1Schema,
             consume: async () => {
-                const consume = (client: PoolClient) => store.consumeEntries(digests, operationId, admission.digest, { database: client, allowWithdrawn, standingRental: true });
+                const consume = async (client: PoolClient) => {
+                    if (input.command === 'wake') {
+                        // Lock grants in the same digest order as the standing rental pins.
+                        for (const entry of admission.entries) {
+                            const teamId = entry.scope.settings.rentalTeamId;
+                            const owner = readBrokerOwnerV1(entry.scope);
+                            if (typeof teamId !== 'string' || owner.kind !== 'account' || owner.accountId === accountId
+                                || !rentals.some(rental => rental.entry_digest === entry.entry_digest && rental.funding.teamId === teamId)) continue;
+                            const permission = await admitPrivateBrokerRentalPerson(client, settings, {
+                                homeId, brokerId: settings.brokerId, teamId, ownerAccountId: owner.accountId, accountId,
+                                signingPublicKey: admission.renterSigningPublicKey, entryDigest: entry.entry_digest,
+                            });
+                            if (!permission.ok) {
+                                permissionFailure = permission;
+                                return undefined;
+                            }
+                        }
+                    }
+                    return store.consumeEntries(digests, operationId, admission.digest, { database: client, allowWithdrawn, standingRental: true });
+                };
                 return allowWithdrawn ? inBrokerTransaction(store.pool, consume)
                     : (await admitBrokerAccount(store.pool, { homeId, accountId }, consume)) ?? undefined;
             },
             readOutcome: () => store.readOutcome(operationId), preInvocationFailure: brokerUnavailable,
             run: entries => runBatch(rentals, new Map(entries.map(row => [row.entry_digest, row])), input, signal),
         });
+        return permissionFailure && !result.ok && result.errorCode === 'broker_operation_unavailable' ? permissionFailure : result;
     }
 
     async function abandon(input: ReturnType<typeof BrokerRentalAbandonmentV1Schema.parse>, job: BrokerJobV1,
@@ -278,7 +300,10 @@ export function createBrokerRentalControl(store: Store, settings: BrokerRentalSe
             if (!provider) return brokerFailure('credential_unavailable');
             return success(await restartBrokerRentalGuest(settings, provider, rental, signal));
         }
-        if (rental.gone) return success({ availability: 'absent' });
+        const absent = () => command === 'wake'
+            ? { ...brokerFailure('managed_not_found'), details: { definiteAbsence: true } }
+            : success({ availability: 'absent' });
+        if (rental.gone) return absent();
         if (rental.abandoned || !entry?.envelope) return brokerFailure('credential_unavailable');
         const pausedAt = rental.paused_at === null ? null : Number(rental.paused_at);
         const deleteAt = rental.retention.kind === 'run' ? rental.retention.endsAt
@@ -288,11 +313,12 @@ export function createBrokerRentalControl(store: Store, settings: BrokerRentalSe
         const withdrawn = entry.withdrawn && (command === 'due' || command === 'pause' || command === 'run-finished');
         const dueDelete = withdrawn || command === 'due' && (rental.deletion_operation !== null || deleteAt !== null && now >= deleteAt);
         const paidThrough = Number(rental.ends_at);
-        const dueStop = command === 'due' && pausedAt === null && now >= paidThrough;
         const lease = command === 'due' ? input.lease : undefined;
         if (lease && (lease.id !== rental.lease_id
             || rental.retention.kind === 'run' && lease.endsAt > rental.retention.endsAt)) return brokerFailure('lease_unavailable');
-        const renewThrough = lease && !dueStop && pausedAt === null && lease.endsAt > paidThrough ? lease.endsAt : undefined;
+        // A funded extension can reach the Broker after its recorded end.
+        const renewThrough = lease && pausedAt === null && lease.endsAt > Math.max(paidThrough, now) ? lease.endsAt : undefined;
+        const dueStop = command === 'due' && pausedAt === null && renewThrough === undefined && now >= paidThrough;
         const deleting = command === 'delete' || command === 'close' || dueDelete;
         const checkingRetention = command === 'due' && !dueDelete && !dueStop;
         if (checkingRetention && pausedAt === null && renewThrough === undefined) return success({ deleteAt,
@@ -326,12 +352,15 @@ export function createBrokerRentalControl(store: Store, settings: BrokerRentalSe
             native = AcquireResultV1Schema.parse(await invoke(provisioner.reconciliation.action, native?.kind === 'pending'
                 ? { nativeOperation: native.nativeOperationRef.value }
                 : { correlation: { managedId: rental.managed_id, requestId: rental.start_operation_id,
-                    launch: rental.choices, deadlineAt: Number(rental.ends_at) } }));
+                    launch: rental.choices, deadlineAt: Number(rental.ends_at),
+                    ...(rental.retention.kind === 'run' ? { finiteRun: true } : {}) } }));
             if (command !== 'inspect' && command !== 'lookup' && native.kind === 'bound') await recordBrokerRentalNative(store.pool, rental.managed_id, native);
         }
         const gone = async () => {
-            if (deleting || command === 'due' || command === 'run-finished') await confirmBrokerRentalGone(store.pool, rental);
-            return success({ availability: 'absent' });
+            if (deleting || command === 'due' || command === 'run-finished' || command === 'wake') {
+                await confirmBrokerRentalGone(store.pool, rental);
+            }
+            return absent();
         };
         if (native?.kind === 'rejected') return native.code === 'managed_not_found' && Date.now() >= Number(rental.ends_at)
             ? gone() : brokerFailure(native.code);

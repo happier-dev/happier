@@ -526,6 +526,7 @@ async function acquireHostedSandbox(input: SandboxProvisionInput, { context, pro
     choices: SandboxProvisionInput['choices'] | ManagedMachinePresetPreparationExecutionV1['launch']['choices'], allowContinuation: boolean, execution?: ManagedMachinePresetPreparationExecutionV1) {
     const server = input.guest?.server;
     const deadline = input.brokerDeadlineAt === undefined ? {} : { deadlineAt: input.brokerDeadlineAt };
+    const finiteRun = input.retention.kind === 'until-delete' ? {} : { finiteRun: true as const };
     const report = async (value: unknown, recovery?: { previous?: AcquireResultV1 }) => {
         const result = AcquireResultV1Schema.parse(value);
         if (recovery && result.kind === 'rejected' && result.code !== 'managed_not_found') {
@@ -539,15 +540,14 @@ async function acquireHostedSandbox(input: SandboxProvisionInput, { context, pro
     const recoverByCorrelation = async (previous: AcquireResultV1 | undefined) => {
         if (!provisioner.reconciliation?.action || !input.requestId) throw new PluginError({ code: 'provider_unavailable' });
         return await report(await invoke(provisioner.reconciliation.action, { correlation: {
-            managedId: input.managedId, requestId: input.requestId, launch: choices, ...deadline,
+            managedId: input.managedId, requestId: input.requestId, launch: choices, ...deadline, ...finiteRun,
         } }), { previous });
     };
     const acquireAction = provisioner.actions?.acquire;
     if (!acquireAction) throw new PluginError({ code: 'provider_unavailable' });
     const acquire = async () => await report(await invoke(acquireAction,
-        { managedId: input.managedId, launch: choices, ...deadline,
+        { managedId: input.managedId, launch: choices, ...deadline, ...finiteRun,
             ...(input.homeCompute ? { homeCompute: input.homeCompute } : {}),
-            ...(input.retention.kind === 'until-delete' ? {} : { finiteRun: true }),
             ...(server ? { bootstrapPublicKey: server.keys.active.login.publicKey, guestHostPublicKey: server.keys.active.host.publicKey } : {}) }));
     const retained = input.retainedResult;
     const recover = retained?.kind === 'unknown' || input.recoverUnreportedSubmission === true

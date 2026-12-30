@@ -234,7 +234,7 @@ export const defineMachineProvisionerSchemas: <
 }>) => Readonly<{
   checkInput: typeof MachineProvisionerCheckInputV1Schema;
   nativeCredentialApplyInput: ProtocolComposableSchema<MachineProvisionerNativeCredentialApplyInputV1<RI>, MachineProvisionerNativeCredentialApplyInputV1<RO>>;
-  /** Absolute delete deadline from the admitted retention rule, when present. */
+  /** The admitted paid deadline bounds runtime. Finite Runs end at that deadline. */
   acquireInput: ProtocolComposableSchema<Readonly<{ launch: LI; managedId?: string; finiteRun?: true; deadlineAt?: number; bootstrapPublicKey?: string; guestHostPublicKey?: string; guestHome?: MachineProvisionerGuestHomeV1; reviewedEffectDigest?: string }> & (C extends true ? Readonly<{ resource?: RI }> : {})
       & (H extends true ? Readonly<{ homeCompute?: MachineProvisionerHomeComputeInputV1 }> : {}),
     Readonly<{ launch: LO; managedId?: string; finiteRun?: true; deadlineAt?: number; bootstrapPublicKey?: string; guestHostPublicKey?: string; guestHome?: MachineProvisionerGuestHomeV1; reviewedEffectDigest?: string }>
@@ -270,8 +270,8 @@ export const defineMachineProvisionerReconciliationSchemas: <LI, LO, RI, RO, NI,
   launch: ProtocolComposableSchema<LI, LO>; resource: ProtocolComposableSchema<RI, RO>; nativeOperation: ProtocolComposableSchema<NI, NO>;
 }>) => Readonly<{
   input: ProtocolComposableSchema<
-    Readonly<{ nativeOperation: NI }> | Readonly<{ correlation: Readonly<{ managedId: string; requestId: string; launch: LI; deadlineAt?: number }> }>,
-    Readonly<{ nativeOperation: NO }> | Readonly<{ correlation: Readonly<{ managedId: string; requestId: string; launch: LO; deadlineAt?: number }> }>>;
+    Readonly<{ nativeOperation: NI }> | Readonly<{ correlation: Readonly<{ managedId: string; requestId: string; launch: LI; finiteRun?: true; deadlineAt?: number }> }>,
+    Readonly<{ nativeOperation: NO }> | Readonly<{ correlation: Readonly<{ managedId: string; requestId: string; launch: LO; finiteRun?: true; deadlineAt?: number }> }>>;
   destroyInput: ProtocolComposableSchema<Readonly<{ resource: RI }> | Readonly<{ nativeOperation: NI }>,
     Readonly<{ resource: RO }> | Readonly<{ nativeOperation: NO }>>;
   destroyResult: ProtocolComposableSchema<MachineProvisionerDestroyResultV1<NI>, MachineProvisionerDestroyResultV1<NO>>;

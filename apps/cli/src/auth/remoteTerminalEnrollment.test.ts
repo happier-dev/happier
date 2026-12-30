@@ -50,9 +50,10 @@ describe('managed remote terminal enrollment', () => {
     { matches: false, run: false, hosted: false },
     { matches: true, run: false, hosted: true },
     { matches: true, run: false, hosted: false, sealed: true },
+    { matches: true, run: false, hosted: false, sealed: true, plain: true },
     { matches: false, run: false, hosted: true },
     { matches: false, run: false, hosted: false, foreignApprover: true },
-  ])('admits a Restricted bootstrap only for its installed guest (matches=$matches, run=$run, hosted=$hosted, foreignApprover=$foreignApprover, sealed=$sealed)', async ({ matches, run, hosted, foreignApprover, sealed }) => {
+  ])('admits a Restricted bootstrap only for its installed guest (matches=$matches, run=$run, hosted=$hosted, foreignApprover=$foreignApprover, sealed=$sealed, plain=$plain)', async ({ matches, run, hosted, foreignApprover, sealed, plain }) => {
     await withTempDir('happier-restricted-enrollment-', async homeDir => {
       env.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: descriptor.canonicalServerUrl, HAPPIER_API_TOKEN: undefined });
       vi.resetModules();
@@ -74,7 +75,10 @@ describe('managed remote terminal enrollment', () => {
       const installation = { installationId: local.installationId, installationEd25519Pk: local.publicKey,
         installationXWingPk: matches || foreignApprover ? await readInstallationXWingPublicKey(local) : key(recipient.publicKey) };
       recipient.secretKey.fill(0);
-      const payload = { homeId: correlation.homeId, accountId: 'account', machineId: 'machine', ...installation };
+      const { deriveManagedRestrictedMachineIdV1 } = await import('@happier-dev/protocol/machines/enrollmentV1');
+      const plainMachineId = deriveManagedRestrictedMachineIdV1({ homeId: correlation.homeId, accountId: 'account',
+        managedId: correlation.managedId, installationId: installation.installationId });
+      const payload = { homeId: correlation.homeId, accountId: 'account', machineId: plain ? plainMachineId : 'machine', ...installation };
       // The paired computer that Home names as controller signs for the Restricted computer it creates.
       const approverKeys = tweetnacl.sign.keyPair();
       const approver = await signMachineInstallationBindingV1({ payload: { v: 1, ...payload, ...correlation.controller,
@@ -153,7 +157,7 @@ describe('managed remote terminal enrollment', () => {
         expect(options?.headers?.Authorization).toBe(`Bearer ${token}`);
         return httpResult({ machine: { id: payload.machineId, accessClass: 'restricted', installationId: local.installationId,
           installationPublicKey: Buffer.from(local.publicKey, 'base64url').toString('base64'), metadata: 'encrypted', metadataVersion: 0,
-          daemonState: null, daemonStateVersion: 0, storageMode: 'e2ee' } });
+          daemonState: null, daemonStateVersion: 0, storageMode: plain ? 'plain' : 'e2ee' } });
       });
       const { configuration } = await import('@/configuration');
       const readRecordedKeys = async (): Promise<string | null> =>
@@ -164,7 +168,9 @@ describe('managed remote terminal enrollment', () => {
         sent = { recordedKeys: await readRecordedKeys(),
           machineKeyEnvelope: (body as { installationDataEncryptionKey?: string }).installationDataEncryptionKey };
         expect(options?.headers?.Authorization).toBe(`Bearer ${token}`);
-        if (hosted) expect(body).toEqual({ id: payload.machineId, installationId: local.installationId, managedEnrollment,
+        if (plain) expect(body).toMatchObject({ id: payload.machineId, installationId: local.installationId, managedEnrollment,
+          installationProof: expect.anything() });
+        else if (hosted) expect(body).toEqual({ id: payload.machineId, installationId: local.installationId, managedEnrollment,
           installationBinding, installationProof: expect.anything(), installationXWingKeySignature: expect.any(String) });
         else expect(body).toMatchObject({ id: payload.machineId, managedEnrollment, installationBinding: accountBinding ?? installationBinding,
           dataEncryptionKey: expect.any(String), installationDataEncryptionKey: expect.any(String) });
@@ -195,6 +201,26 @@ describe('managed remote terminal enrollment', () => {
         const expiresAt = Date.now() + 60_000;
         const receipt = { v: 1 as const, homeId: correlation.homeId, managedId: correlation.managedId, operationId: correlation.requestId,
           brokerId: 'broker', entryDigest: 'entry-digest', retention: { kind: 'run' as const, endsAt: expiresAt }, size: 'standard' as const, installation };
+        if (plain) {
+          const registration = { kind: 'hosted-plain' as const, token, managedId: correlation.managedId,
+            machineId: payload.machineId, installationId: installation.installationId, installationEd25519Pk: local.publicKey };
+          const outer = await sealBrokerComputerSignIn({ receipt, registration, expiresAt, randomBytes });
+          if (!outer) throw new Error('Expected the sealed Plain registration');
+          await expect(enrollFromStdin({ ...outer, renterTrust })).rejects.toMatchObject({ code: 'AUTH_ENROLL_REMOTE_IDENTITY_MISMATCH' });
+
+          const plainTrust = { kind: 'plain' };
+          const foreignToken = `header.${key(Buffer.from(JSON.stringify({ sub: 'other-account', sid: 'managed-sign-in',
+            provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' },
+            restrictedMachine: { v: 1, homeId: payload.homeId, machineId: payload.machineId, installationId: payload.installationId,
+              managedEnrollment: { managedId: correlation.managedId, requestId: correlation.requestId } },
+          })))}.signature`;
+          const unauthorized = await sealBrokerComputerSignIn({ receipt, registration: { ...registration, token: foreignToken }, expiresAt, randomBytes });
+          if (!unauthorized) throw new Error('Expected the sealed wrong-Account sign-in');
+          await expect(enrollFromStdin({ ...unauthorized, renterTrust: plainTrust })).rejects.toMatchObject({ code: 'AUTH_ENROLL_REMOTE_IDENTITY_MISMATCH' });
+          expect(fetch).not.toHaveBeenCalled();
+          expect(post).not.toHaveBeenCalled();
+          return await enrollFromStdin({ ...outer, renterTrust: plainTrust });
+        }
         const registration = { kind: 'account-machine' as const, token, managedId: correlation.managedId,
           installationId: installation.installationId, installationBinding: accountBinding,
           accountMlDsa65Pk, accountXWingPk: key(recipient.publicKey) };
@@ -247,7 +273,7 @@ describe('managed remote terminal enrollment', () => {
         expect((await readdir(homeDir, { recursive: true })).filter(path => path.endsWith('access.key'))).toEqual([]);
       } else {
         const result = await enroll();
-        expect(result).toMatchObject({ success: true, machineId: payload.machineId, encryptionType: 'tokenOnly', pairingAuthentication: 'restrictedBootstrap' });
+        expect(result).toMatchObject({ success: true, machineId: payload.machineId, encryptionType: 'tokenOnly', pairingAuthentication: plain ? 'hostedPlain' : 'restrictedBootstrap' });
         const { readStoredCredentialsForServerId } = await import('@/persistence');
         expect(await readStoredCredentialsForServerId(result.remoteProfileId)).toMatchObject({ token, encryption: null });
         const { readInstalledRestrictedRunGrant } = await import('@/daemon/machineIdentity/machineRegistrationStore');
@@ -257,9 +283,11 @@ describe('managed remote terminal enrollment', () => {
         const { readConfirmedRestrictedMachineInstallation } = await import('@/daemon/machineIdentity/pairedInstallationBinding');
         const confirmedScope = { v: 1 as const, homeId: payload.homeId, machineId: payload.machineId,
           installationId: local.installationId, managedEnrollment: { managedId: correlation.managedId, requestId: correlation.requestId } };
-        await expect(readConfirmedRestrictedMachineInstallation({ scope: confirmedScope, token, serverId: result.remoteProfileId }))
-          .resolves.toMatchObject({ accountId: payload.accountId, installation: { installationId: local.installationId } });
-        if (hosted) {
+        if (!plain) {
+          await expect(readConfirmedRestrictedMachineInstallation({ scope: confirmedScope, token, serverId: result.remoteProfileId }))
+            .resolves.toMatchObject({ accountId: payload.accountId, installation: { installationId: local.installationId } });
+        }
+        if (hosted || plain) {
           expect(await readRecordedKeys()).toBeNull();
         } else {
           // The key this computer made is on record before the Home sees it.

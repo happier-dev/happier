@@ -1060,6 +1060,7 @@ export function createDaemonMachineBootstrapRuntime(
           }, bindRestrictedStartToCredentials(params.credentials, claim.runId, start), start.launchFacts),
         }) : createInstalledRestrictedWorkflowFirstStartWorker({
           ...installed,
+          pressedRunId: scope.managedEnrollment?.requestId,
           coordinate: coordinatePressed,
         });
         params.onAutomationWorkerStarted?.(worker);

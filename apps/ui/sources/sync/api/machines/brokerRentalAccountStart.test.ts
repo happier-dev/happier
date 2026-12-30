@@ -197,7 +197,7 @@ it('sends Computer sign-in only to the same installation verified by a second Ap
                     const registration = await openManagedSealedBootstrapRegistrationV1({
                         registration: brokerRentalEnrollment.registration, recipientXWingSeed: installationXWingSeed,
                     });
-                    if (!registration || registration.token !== signIns.at(-1) || registeredInstallation) {
+                    if (registration?.kind !== 'account-machine' || registration.token !== signIns.at(-1) || registeredInstallation) {
                         return Response.json({ code: 'enrollment_retired' }, { status: 409 });
                     }
                     const verified = await verifyMachineInstallationBindingV1({ binding: registration.installationBinding,

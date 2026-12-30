@@ -1144,6 +1144,64 @@ it('offers exact provider sizes and admits an ordinary Home Start using only a d
     }
 }, 60_000);
 
+it('offers a Broker-held Team provider and reserves only the seated member’s Team funding', async () => {
+    process.env.HAPPIER_PLANS__CONFIG = 'cloud';
+    const team = await db.team.create({ data: { name: 'Renting Team', paidSeats: 2 } });
+    const owner = await db.account.create({ data: { encryptionMode: 'e2ee' } });
+    const { account: member, offer } = await openHome([], undefined, {}, { teamId: team.id });
+    await worker.stop();
+    await db.account.update({ where: { id: member.id }, data: { plan: 'pro', planSource: 'admin', encryptionMode: 'e2ee' } });
+    await db.teamMembership.createMany({ data: [
+        { teamId: team.id, accountId: owner.id, role: 'owner' },
+        { teamId: team.id, accountId: member.id, role: 'member' },
+    ] });
+    const offered = entry(randomUUID(), { allowedSizes: ['small'], standardHourUsd: 1 });
+    const seed = deriveAccountSigningSeedV2(randomBytes(32));
+    try {
+        const terms = {
+            v: 1, brokerId: 'broker-test', homeId, accountId: owner.id, entryId: offered.id, entryVersion: 1,
+            ref: { service: { pluginId: offered.provider.pluginId, localId: 'rental-account' }, accountId: offered.id },
+            authenticationModeId: 'token', destination: null,
+            ownerSigningPublicKey: Buffer.from(await deriveAccountMlDsa65PublicKey(seed)).toString('base64url'),
+            sealedSecretDigest: randomBytes(32).toString('base64url'),
+            settings: { rentalTeamId: team.id, rental: { authority: 'team', provider: offered } },
+        } satisfies BrokerEntryV1;
+        const signature = Buffer.from(await signAccountMlDsa65(createBrokerEntrySigningInputV1(terms), seed, randomBytes)).toString('base64url');
+        const entryDigest = computeBrokerEntryDigestV1(terms);
+        await db.teamComputeProvider.create({ data: { id: offered.id, teamId: team.id, position: 0, revision: 1,
+            entry: { ...offered, broker: { entryDigest, signedEntry: { entry: terms, signature } } },
+            encryptedSecrets: new Uint8Array() } });
+
+        const advertised = await offer(BROKER_CLOUD_COMPUTER_START_OFFER_PATH_V1);
+        expect(advertised).toMatchObject({
+            encryptedStartReady: true,
+            sources: expect.arrayContaining([expect.objectContaining({ team: { id: team.id, name: team.name }, directTeamProviderSizes: ['small'] })]),
+            providers: [{ providerId: offered.id, entryDigest, sizes: ['small'] }],
+        });
+        expect(await offer()).not.toHaveProperty('providers');
+        const routedIds: string[] = [];
+        const run = () => routeHomeBrokerRentalHold({ homeId, accountId: member.id, operationId: randomUUID(),
+            entries: [{ providerId: offered.id, entryDigest }], funding: { kind: 'home', teamId: team.id, size: 'small' },
+            retention: { kind: 'run', endsAt: Date.now() + 120_000 },
+        }, new AbortController().signal, {
+            admitInTx: async () => {},
+            submit: async ({ managedId }) => { routedIds.push(managedId); return { status: 200, body: {} }; },
+            onDefiniteAbsenceInTx: async () => {},
+        });
+        await expect(run()).resolves.toMatchObject({ hold: { accountId: member.id, teamId: team.id, provider: offered.id } });
+        await db.team.update({ where: { id: team.id }, data: {
+            managedDefaults: { computeMemberLimit: { revision: 1, standardHoursPerMemberPerMonth: null, payerSpendLimits: { dailySpendUsd: 0 } } },
+        } });
+        await expect(run()).rejects.toMatchObject({ code: 'spend_limit_reached' });
+        await db.teamMembership.deleteMany({ where: { teamId: team.id, accountId: member.id } });
+        await expect(run()).rejects.toMatchObject({ code: 'insufficient_credits' });
+        expect(routedIds).toHaveLength(1);
+        expect(await db.hostedSandboxLease.count()).toBe(1);
+    } finally {
+        seed.fill(0);
+    }
+}, 60_000);
+
 it('releases the Home hold on a definitive old guest refusal without trying another provider', async () => {
     const { account, configure, lease } = await openHome([]);
     await worker.stop();

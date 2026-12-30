@@ -132,8 +132,14 @@ export async function prepareUiBrokerRentalStart({ account, funding, operationId
         offer = CloudComputerOfferV1Schema.parse(await response.json());
     }
     const source = offer.sources.find(source => source.team?.id === funding.teamId);
-    if (!workflow && source?.directTeamProviderSizes?.includes(funding.size)) return null;
-    const presetProviders = selectedLaunch && offer.providers?.filter(({ signedTerms, presetSizes }) => {
+    const offeredProviders = offer.providers?.filter(({ signedTerms }) => {
+        const team = signedTerms?.entry.settings.rentalTeamId;
+        return team === undefined || !workflow && team === funding.teamId;
+    });
+    const offeredByTeam = offeredProviders?.some(({ signedTerms, sizes }) => funding.teamId !== undefined
+        && signedTerms?.entry.settings.rentalTeamId === funding.teamId && sizes?.includes(funding.size));
+    if (!workflow && !offeredByTeam && source?.directTeamProviderSizes?.includes(funding.size)) return null;
+    const presetProviders = selectedLaunch && offeredProviders?.filter(({ signedTerms, presetSizes }) => {
         if (!presetSizes?.includes(funding.size)) return false;
         const terms = BrokerHomeComputeTermsV1Schema.safeParse(signedTerms?.entry.settings.rental);
         return terms.success && terms.data.provider.provider.pluginId === selectedLaunch.provider.pluginId
@@ -142,7 +148,7 @@ export async function prepareUiBrokerRentalStart({ account, funding, operationId
     const presetLaunch = presetProviders && presetProviders.length ? selectedLaunch : undefined;
     const sizedProviders = presetLaunch && presetProviders
         ? presetProviders.filter(provider => provider.sizes?.includes(funding.size))
-        : offer.providers?.filter(provider => provider.sizes?.includes(funding.size) && !provider.presetSizes?.includes(funding.size));
+        : offeredProviders?.filter(provider => provider.sizes?.includes(funding.size) && !provider.presetSizes?.includes(funding.size));
     const firstBroker = workflow || presetLaunch ? sizedProviders?.findIndex(provider => provider.entryDigest) ?? -1 : 0;
     const providers = firstBroker < 0 ? undefined : sizedProviders?.slice(firstBroker);
     if (!providers?.[0]?.entryDigest) {

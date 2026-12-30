@@ -38,6 +38,8 @@ const detailSchema = defineProtocolObject({ sandboxID: text,
 }, open);
 type Acquisition = ReturnType<typeof RECONCILIATION.result.parse>;
 type Destruction = ReturnType<typeof RECONCILIATION.destroyResult.parse>;
+type AcquisitionDuration = Readonly<{ deadlineAt?: number; finiteRun?: true }>;
+type AcquisitionOptions = AcquisitionDuration & Readonly<{ homeCompute?: Readonly<{ homeId: string; connectionId: string }> }>;
 // E2B refuses a longer timeout than the plan's longest run, which is one hour on
 // the smallest plan (docs.e2b.dev/billing, 2026-12-24). Setup fits inside it,
 // and `renew` moves the end on while the Home or a device wants the machine on.
@@ -162,15 +164,15 @@ export function createE2bNativeClient(request: typeof fetch, signal: AbortSignal
   }
   const timeoutForDeadline = (deadlineAt?: number) => deadlineAt === undefined ? RUN_SECONDS
     : Math.max(1, Math.min(RUN_SECONDS, Math.ceil((deadlineAt - observedAt) / 1000)));
-  const launchWithDeadline = (launch: E2bLaunch, deadlineAt?: number): E2bLaunch => deadlineAt === undefined ? launch
-    : { ...launch, onTimeout: 'kill', timeoutSeconds: timeoutForDeadline(deadlineAt) };
+  const launchWithDeadline = (launch: E2bLaunch, { deadlineAt, finiteRun }: AcquisitionDuration): E2bLaunch => deadlineAt === undefined ? launch
+    : { ...launch, onTimeout: finiteRun ? 'kill' : 'pause', timeoutSeconds: timeoutForDeadline(deadlineAt) };
 
-  async function recover(operation: E2bOperation, deadlineAt?: number): Promise<Acquisition> {
+  async function recover(operation: E2bOperation, duration: AcquisitionDuration = {}): Promise<Acquisition> {
     try {
       const matches = await listManagedSandboxes(operation.managedId);
       if (matches.size === 0) return unknown(operation, MANAGED_NATIVE_NO_MATCH_V1);
       if (matches.size !== 1) return unknown(operation);
-      return { kind: 'bound', resource: { ...reference(resourceOf([...matches][0]!, operation.managedId, launchWithDeadline(operation.launch, deadlineAt))), origin: 'created' as const } };
+      return { kind: 'bound', resource: { ...reference(resourceOf([...matches][0]!, operation.managedId, launchWithDeadline(operation.launch, duration))), origin: 'created' as const } };
     } catch (error) {
       return projectE2bNativeFailure(error, () =>
         unknown(operation, safeCode(error) === 'credential_unavailable' ? 'credential_unavailable' : undefined));
@@ -326,17 +328,18 @@ export function createE2bNativeClient(request: typeof fetch, signal: AbortSignal
       } catch (error) { signal.throwIfAborted(); return projectE2bNativeFailure(error, () => ({ available: false, code: safeCode(error), status: 'E2B unavailable' })); }
     },
     /** `templateId` is the template that has the launch's size. */
-    async acquire(choices: E2bLaunch, managedId: string, templateId = choices.templateId, deadlineAt?: number,
-        homeCompute?: Readonly<{ homeId: string; connectionId: string }>): Promise<Acquisition> {
+    async acquire(choices: E2bLaunch, managedId: string, templateId = choices.templateId,
+        options: AcquisitionOptions = {}): Promise<Acquisition> {
       // Vendor Idempotency-Key: lowercase letters/digits/hyphens, 1–255.
       if (!/^[a-z0-9-]{1,255}$/u.test(managedId)) return { kind: 'rejected', code: 'invalid_request' };
-      const launch = launchWithDeadline(choices, deadlineAt);
+      const launch = launchWithDeadline(choices, options);
+      const { deadlineAt, homeCompute } = options;
       const operation: E2bOperation = { kind: 'acquire', managedId, launch };
       const pauseAtTimeout = launch.onTimeout !== 'kill';
       try {
             const response = await http('/v2/sandboxes', 'POST', {
                 templateID: templateId,
-                timeout: pauseAtTimeout ? RUN_SECONDS : launch.timeoutSeconds ?? RUN_SECONDS,
+                timeout: deadlineAt === undefined && pauseAtTimeout ? RUN_SECONDS : launch.timeoutSeconds ?? RUN_SECONDS,
                 autoPause: pauseAtTimeout,
                 ...(pauseAtTimeout ? { autoPauseMemory: true } : {}),
                 autoResume: { enabled: false },
