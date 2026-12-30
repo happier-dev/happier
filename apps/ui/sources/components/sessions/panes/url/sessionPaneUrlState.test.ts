@@ -55,7 +55,8 @@ describe('sessionPaneUrlState', () => {
     it('keeps exact revision range endpoints in comparison and file deep links', () => {
         const before = 'a'.repeat(40);
         const after = 'b'.repeat(40);
-        const target = { kind: 'scmReview' as const, comparison: { kind: 'revisionRange' as const, baseOid: before, headOid: after }, view: 'files' as const };
+        const target = { kind: 'scmReview' as const, comparison: { kind: 'revisionRange' as const, baseOid: before, headOid: after },
+            view: 'files' as const, originRunId: 'experiment-run' };
         const params = serializeSessionPaneUrlState({ details: target });
         expect(parseSessionPaneUrlState(params)?.details).toEqual(target);
         const tab = createSessionPaneDetailsTab(target)!;

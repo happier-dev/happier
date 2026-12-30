@@ -5,6 +5,7 @@ import { PrincipalRefV1Schema } from '@happier-dev/protocol/teams/principal';
 import { admitReviewRequestedReviewersInTx, reviewRequestedReviewerAdmissionOrder } from './reviewReviewerAdmission';
 import { buildSessionAccessWhere } from '@/app/session/access/sessionAccessWhere';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
+import { assertReadableWorkflowRunInTx } from '@/app/workflows/workflowRunAccess';
 import { workflowRunAttentionWhere } from '@/app/workflows/workflowRunAttention';
 import { cancelWorkflowRun, setWorkflowRunReadState } from '@/app/workflows/workflowRunService';
 import { warn } from '@/utils/logging/log';
@@ -110,6 +111,11 @@ export async function writeReviewRoundState(tx: Tx, input: Readonly<{ isCreate?:
         select: { currentRoundOrdinal: true, state: true, startedAt: true, finishedAt: true },
     });
     if ('startedAt' in metadata) {
+        if (metadata.originRunId !== undefined) {
+            if (!input.isCreate) notAdmitted();
+            await assertReadableWorkflowRunInTx(tx, { runId: metadata.originRunId, actorAccountId: input.actorAccountId,
+                authentication: input.authentication });
+        }
         const workflowRun = metadata.workflowRunId
             ? { roundOrdinal: metadata.currentRoundOrdinal, runId: metadata.workflowRunId }
             : null;
@@ -144,7 +150,7 @@ export async function writeReviewRoundState(tx: Tx, input: Readonly<{ isCreate?:
             }); });
         }
         else await tx.reviewMetadata.create({ data: { artifactId: reviewId, projectSourceId: metadata.projectSourceId,
-            workflowId: metadata.workflowId,
+            workflowId: metadata.workflowId, originRunId: metadata.originRunId,
             subjectKind: metadata.subjectKind, sourceKind: metadata.sourceKind, ...data } });
         return true;
     }

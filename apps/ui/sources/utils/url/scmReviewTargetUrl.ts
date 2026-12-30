@@ -19,7 +19,11 @@ export function serializeScmReviewTarget(target: SessionScmReviewTarget): Record
             if (comparison.evidence) out.evidence = comparison.evidence;
         }
         if (comparison.kind === 'branch') { out.head = comparison.head; out.base = comparison.base; }
-        if (comparison.kind === 'revisionRange') { out.baseOid = comparison.baseOid; out.headOid = comparison.headOid; }
+        if (comparison.kind === 'revisionRange') {
+            out.baseOid = comparison.baseOid;
+            out.headOid = comparison.headOid;
+            if (target.originRunId) out.originRunId = target.originRunId;
+        }
         if (comparison.kind === 'commit') {
             out.commit = comparison.commit;
             if (comparison.parent) out.parent = comparison.parent;

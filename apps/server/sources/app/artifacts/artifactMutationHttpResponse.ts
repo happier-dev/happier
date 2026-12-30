@@ -128,6 +128,7 @@ export async function createArtifactHttpMutation(userId: string, input: Artifact
                 if (result.error === 'artifact_access_forbidden' || result.error === 'team_authentication_required'
                     || result.error === 'team_authentication_unavailable') return { statusCode: 403 as const, body: { error: result.error } };
                 if (result.error === 'artifact_content_unavailable') return { statusCode: 503 as const, body: { error: result.error } };
+                if (result.error === 'run_not_found') return { statusCode: 404 as const, body: { error: result.error } };
                 const decisionFailure = memoryDecisionHttpFailure(result.error);
                 if (decisionFailure) return decisionFailure;
                 if (result.error === 'quota_exceeded') return { statusCode: 413 as const, body: { error: result.error, budget: result.budget, limitBytes: result.limitBytes, usedBytes: result.usedBytes } };

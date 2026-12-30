@@ -67,6 +67,9 @@ export const UI_FEATURE_REGISTRY = {
     'workflows.hostedEscrow': {
         settingsToggle: undefined,
     },
+    'workflows.reviewOriginRun': {
+        settingsToggle: undefined,
+    },
     'execution.runs': {
         settingsToggle: {
             showInSettings: true,

@@ -2494,6 +2494,10 @@ export function createAccountArtifactStore(params: Readonly<{
     const sourceError = MemoryDecisionSourceErrorCodeV1Schema.safeParse(response.data?.error);
     if ((response.status < 200 || response.status >= 300) && sourceError.success)
       throw createActionExecuteFailureError({ ok: false, errorCode: sourceError.data, error: sourceError.data, effectAttempted: false });
+    const code: unknown = response.data?.error;
+    if (response.status === 404 && input.reviewMetadata && 'originRunId' in input.reviewMetadata && code === 'run_not_found') {
+      throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code, effectAttempted: false });
+    }
     if (response.status === 404 && input.memoryDecisionSource)
       throw createActionExecuteFailureError({ ok: false, errorCode: 'memory_decision_source_unsupported', error: 'memory_decision_source_unsupported', effectAttempted: false });
     if (response.status < 200 || response.status >= 300) {

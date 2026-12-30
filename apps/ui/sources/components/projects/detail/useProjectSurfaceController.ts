@@ -74,7 +74,7 @@ export function useProjectSurfaceController(params: Readonly<{
     const activeTab = pane.scopeState.activeTabId ?? resolveProjectRightTabId(null);
 
     const navigate = React.useCallback((surface: ProjectMobileSurface, nextPage: ProjectPageV1, layoutId?: string | null,
-        nextSelection?: ProjectPageSelection) => {
+        nextSelection?: ProjectPageSelection, clearDetails = false) => {
         const details = paneContext?.getSnapshot().state.scopes[params.scopeId]?.details;
         routerRef.current.replace(buildProjectRouteHref({
             workspaceRefId: params.workspaceRef.id,
@@ -88,7 +88,9 @@ export function useProjectSurfaceController(params: Readonly<{
             activeRootPath: params.activeRootPath,
             activeWorktreeId: params.activeWorktreeId,
             defaultRootPath: params.workspaceRef.rootPath,
-            initialResource: readProjectSelectedRouteResource(details ? buildDetailsWorkspaceStateView(details) : null) ?? null,
+            ...(clearDetails ? { details: null } : {
+                initialResource: readProjectSelectedRouteResource(details ? buildDetailsWorkspaceStateView(details) : null) ?? null,
+            }),
         }));
     }, [paneContext, params.scopeId, params.activeRootPath, params.activeWorktreeId, params.workspaceRef.id, params.workspaceRef.rootPath, params.workspaceRef.serverId, routeParams, routerRef]);
     const navigateToPage = React.useCallback((nextPage: ProjectPageV1) => navigate(nextPage, nextPage), [navigate]);
@@ -106,7 +108,9 @@ export function useProjectSurfaceController(params: Readonly<{
         routerRef.current.push(buildProjectRouteHref({
             workspaceRefId: params.workspaceRef.id, serverId: params.workspaceRef.serverId,
             segment: 'changes', activeRootPath: params.activeRootPath, defaultRootPath: params.workspaceRef.rootPath,
-            activeWorktreeId: params.activeWorktreeId, routeParams, initialResource: null, codeLocation: location,
+            activeWorktreeId: params.activeWorktreeId, routeParams,
+            ...(routeParams.originRunId ? { details: null } : { initialResource: null }),
+            codeLocation: location,
         }));
     }, [params.activeRootPath, params.activeWorktreeId, params.workspaceRef.id, params.workspaceRef.rootPath,
         params.workspaceRef.serverId, routeParams, routerRef, setActiveGitSubTab, setPersistedReviewTabState]);
@@ -114,8 +118,8 @@ export function useProjectSurfaceController(params: Readonly<{
     const openRepositoryCommit = React.useCallback(() => {
         setPersistedReviewTabState({ projectChangesMode: 'git' });
         setActiveGitSubTab('commit');
-        navigateToPage('changes');
-    }, [navigateToPage, setActiveGitSubTab, setPersistedReviewTabState]);
+        navigate('changes', 'changes', undefined, undefined, Boolean(routeParams.originRunId));
+    }, [navigate, routeParams.originRunId, setActiveGitSubTab, setPersistedReviewTabState]);
     const selectDashboard = React.useCallback((layoutId: string | null) => {
         navigate(normalizeProjectMobileSurface(readProjectRouteStringParam(routeParams.mobileSurface)) ?? page, page, layoutId);
     }, [navigate, page, routeParams.mobileSurface]);

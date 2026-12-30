@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { prepareReviewHumanRoundV1, prepareReviewRoundV1, preparedReviewTitleV1 } from './prepareReviewRoundV1.js';
+import { createReviewRecordPortV1 } from './reviewArtifactV1.js';
 import { createInMemoryReviewRecordPortV1 } from './reviewArtifactV1.testkit.js';
 import { reviewReviewerIdsForStartV1, ReviewStartInputSchema, type ReviewStartInput } from './reviewStart.js';
 import type { ScmComparison, ScmComparisonSource } from '../scm/comparison.js';
@@ -14,6 +15,30 @@ const start = (input: Record<string, unknown>) =>
     reviewers: [{ kind: 'engine', engineId: 'codex' }],
     ...input,
   });
+
+it('records the Run a detached comparison Review came from at creation', async () => {
+  const source = { kind: 'revisionRange', baseOid: oid('1'), headOid: oid('2') } as const;
+  const comparison: ScmComparison = { id: 'a'.repeat(64), source, repository: { rootPath: '/repo' },
+    endpoints: { before: source.baseOid, after: source.headOid },
+    inventory: { state: 'complete', files: [changedFile], reasons: [] } };
+  const writes: unknown[] = [];
+  const reviewRecords = createReviewRecordPortV1({
+    read: async () => null,
+    create: async input => {
+      writes.push(input.reviewMetadata);
+      return { artifactId: input.artifactId, body: input.body, header: input.header, revision: { headerVersion: 1, bodyVersion: 1 } };
+    },
+    update: async () => { throw new Error('Expected to create a Review'); },
+  });
+  const result = await prepareReviewRoundV1({
+    reviewInput: start({ target: { kind: 'detached' }, originRunId: 'experiment-run' }), comparison,
+    reviewStart: { reviewId: 'review', subjectKind: 'comparison', sourceKind: 'direct', reviewerIds: ['codex'] },
+  }, { reviewRecords, startedAt: 1, captureComparison: async () => comparison });
+
+  expect(writes).toEqual([expect.objectContaining({ originRunId: 'experiment-run' })]);
+  expect(writes[0]).not.toHaveProperty('workflowRunId');
+  expect(result.updateHandle?.reviewMetadata).not.toHaveProperty('originRunId');
+});
 
 it('retains the captured PR head per round, including a person-only reround', async () => {
   const records = createInMemoryReviewRecordPortV1();

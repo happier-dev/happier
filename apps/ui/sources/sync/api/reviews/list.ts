@@ -1,17 +1,22 @@
 import { projectReviewResultEvidenceV1, reviewRoundEvidenceKeyV1, REVIEW_LIST_PAGE_LIMIT_DEFAULT_V1, ReviewListResponseV1Schema, type ReviewResultEvidenceV1, type ReviewRoundEvidenceAddressV1, type ReviewListRequestV1, type ReviewListResponseV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
-import type { ReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { readReviewRoundRangeV1, type ReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
 import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
 import { homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
 import type { HomeActionFailure } from '@/sync/ops/home/homeActionOutcome';
+import { supportsReviewOriginRun } from './originRun';
 
 export type OpenedReviewListRow = Omit<ReviewListResponseV1['items'][number], 'roundEvidence'> & {
     evidence?: ReviewResultEvidenceV1;
     /** Opened evidence for the current edition. SCM observations can change without reopening the Artifact. */
     evidenceInput?: Pick<Parameters<typeof projectReviewResultEvidenceV1>[0], 'address' | 'record' | 'facts'>;
     openedTitle?: string;
+    roundComparisons?: readonly Readonly<{
+        roundOrdinal: number;
+        comparison: NonNullable<ReturnType<typeof readReviewRoundRangeV1>>;
+    }>[];
     comparisonSubjectKind?: ReviewArtifactV1['comparisonSubjectKind'];
 };
 export type OpenedReviewListPage = Omit<ReviewListResponseV1, 'items'> & {
@@ -42,7 +47,7 @@ async function openListedReviewRecords(scope: ServerAccountScope, page: ReviewLi
 }
 
 async function openReviewListPage(scope: ServerAccountScope, page: ReviewListResponseV1,
-    demand: ReviewListRequestV1['includeRoundEvidence'], signal: AbortSignal): Promise<OpenedReviewListPage> {
+    demand: ReviewListRequestV1['includeRoundEvidence'], includeRoundComparisons: boolean, signal: AbortSignal): Promise<OpenedReviewListPage> {
     if (!demand) return page;
     const records = await openListedReviewRecords(scope, page, signal);
     const evidenceByRound = new Map<string, ReviewResultEvidenceV1>();
@@ -71,6 +76,12 @@ async function openReviewListPage(scope: ServerAccountScope, page: ReviewListRes
             ...(record
                 ? { openedTitle: record.title, comparisonSubjectKind: record.comparisonSubjectKind }
                 : {}),
+            ...(includeRoundComparisons && record ? {
+                roundComparisons: record.rounds.flatMap(round => {
+                    const comparison = readReviewRoundRangeV1(round);
+                    return comparison ? [{ roundOrdinal: round.ordinal, comparison }] : [];
+                }),
+            } : {}),
         };
     });
     return { cursor: page.cursor, items, evidenceByRound };
@@ -93,6 +104,11 @@ async function readReviewListPage<T>(scope: ServerAccountScope, input: ReviewLis
         hostActionApprovalLifetime: { actionId: 'reviews.list', signal, surface: 'ui' },
     });
     try {
+        if (input.originRunId !== undefined && !await supportsReviewOriginRun(scope.serverId, signal)) {
+            return { kind: 'failed', failure: homeDomainFailureFromActionFailure(
+                { errorCode: 'unsupported_action' }, 'reviews.list',
+            ) };
+        }
         const context = { surface: 'ui', authority: 'present_user', serverId: scope.serverId, signal } as const;
         const result = await execute('reviews.list', input, context);
         // The factory-bound lifetime retains read approvals until settlement. The shared
@@ -149,5 +165,8 @@ export function readReviewList(scope: ServerAccountScope,
     input: ReviewListRequestV1 | Readonly<{ documentArtifactId: string }>,
     signal: AbortSignal): Promise<ReviewListReadResult | DocumentReviewListReadResult> {
     if ('documentArtifactId' in input) return readDocumentReviewList(scope, input.documentArtifactId, signal);
-    return readReviewListPage(scope, input, signal, page => openReviewListPage(scope, page, input.includeRoundEvidence, signal));
+    const includeRoundComparisons = input.originRunId !== undefined;
+    const request = includeRoundComparisons ? { ...input, includeRoundEvidence: true as const } : input;
+    return readReviewListPage(scope, request, signal,
+        page => openReviewListPage(scope, page, request.includeRoundEvidence, includeRoundComparisons, signal));
 }

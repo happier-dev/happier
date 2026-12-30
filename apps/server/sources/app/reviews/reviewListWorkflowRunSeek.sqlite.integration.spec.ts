@@ -99,6 +99,7 @@ describe('Review list workflowRunId index seek, short-circuit, and access/pagina
 
         const projectSourceId = randomUUID();
         const directRunId = `run-direct-${randomUUID()}`;
+        const originRunId = `run-origin-${randomUUID()}`;
         const composedRunId = `run-composed-${randomUUID()}`;
         const myWorkRunId = `run-mywork-${randomUUID()}`;
         const reviewKind = encodeArtifactKindV1({ kind: 'other', kindHint: REVIEW_ARTIFACT_KIND_V1 });
@@ -108,6 +109,7 @@ describe('Review list workflowRunId index seek, short-circuit, and access/pagina
             atMs: number;
             deletedAt?: Date | null;
             runId?: string;
+            originRunId?: string;
             composedWorkflowRunId?: string | null;
             shareWithTeamId?: string;
             shareWithAccountId?: string;
@@ -128,6 +130,7 @@ describe('Review list workflowRunId index seek, short-circuit, and access/pagina
                     reviewMetadata: {
                         create: {
                             projectSourceId,
+                            originRunId: opts.originRunId,
                             subjectKind: 'comparison',
                             sourceKind: 'workflow',
                             state: 'completed',
@@ -176,6 +179,7 @@ describe('Review list workflowRunId index seek, short-circuit, and access/pagina
             accountId: owner.id,
             atMs: 1_700_000_010_000,
             runId: directRunId,
+            originRunId,
             shareWithTeamId: team.id,
         });
         const composedId = await makeReview({
@@ -481,33 +485,29 @@ describe('Review list workflowRunId index seek, short-circuit, and access/pagina
         }));
         expect(outsiderTeamList).toEqual({ items: [], cursor: null });
 
-        // 6. Space membership modes: manual_only ignores workflowRunId; filter_or_manual merges both.
-        const manualSpaceList = await db.$transaction(tx => listReviewsInTx(tx, {
-            actorAccountId: owner.id,
-            workflowRunId: directRunId,
-            spaceId,
-            spaceMembershipMode: 'manual_only',
-            limit: 10,
-        }));
-        expect(manualSpaceList.items.map(item => item.reviewId)).toEqual([manualOnlyId]);
+        // 6. Manual members stay in a Space regardless of either Run filter.
+        for (const [runFilter, emptyRunFilter] of [
+            [{ workflowRunId: directRunId }, { workflowRunId: `missing-${directRunId}` }],
+            [{ originRunId }, { originRunId: `missing-${originRunId}` }],
+        ] as const) {
+            const readSpace = (spaceMembershipMode: 'manual_only' | 'filter_or_manual', filter: typeof runFilter | typeof emptyRunFilter) =>
+                db.$transaction(tx => listReviewsInTx(tx, {
+                    actorAccountId: owner.id,
+                    ...filter,
+                    spaceId,
+                    spaceMembershipMode,
+                    limit: 10,
+                }));
 
-        const filterOrManualList = await db.$transaction(tx => listReviewsInTx(tx, {
-            actorAccountId: owner.id,
-            workflowRunId: directRunId,
-            spaceId,
-            spaceMembershipMode: 'filter_or_manual',
-            limit: 10,
-        }));
-        expect(filterOrManualList.items.map(item => item.reviewId)).toEqual([directId, manualOnlyId]);
+            const manualSpaceList = await readSpace('manual_only', runFilter);
+            expect(manualSpaceList.items.map(item => item.reviewId), JSON.stringify(runFilter)).toEqual([manualOnlyId]);
 
-        const filterOrManualEmptyWf = await db.$transaction(tx => listReviewsInTx(tx, {
-            actorAccountId: owner.id,
-            workflowRunId: `missing-${randomUUID()}`,
-            spaceId,
-            spaceMembershipMode: 'filter_or_manual',
-            limit: 10,
-        }));
-        expect(filterOrManualEmptyWf.items.map(item => item.reviewId)).toEqual([manualOnlyId]);
+            const filterOrManualList = await readSpace('filter_or_manual', runFilter);
+            expect(filterOrManualList.items.map(item => item.reviewId), JSON.stringify(runFilter)).toEqual([directId, manualOnlyId]);
+
+            const filterOrManualEmpty = await readSpace('filter_or_manual', emptyRunFilter);
+            expect(filterOrManualEmpty.items.map(item => item.reviewId), JSON.stringify(emptyRunFilter)).toEqual([manualOnlyId]);
+        }
 
         // 7. reviewIds intersection + disjoint short-circuit.
         const intersected = await db.$transaction(tx => listReviewsInTx(tx, {

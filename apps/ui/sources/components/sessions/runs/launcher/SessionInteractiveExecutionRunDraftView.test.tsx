@@ -263,6 +263,7 @@ let answerCountReview: unknown;
 let reviewInventoryBoundary: ((request: ServedHomeRequest) => Promise<Response>) | undefined;
 /** Every Review start the app relayed to the Machine. Its daemon owns the Review record, people, Workflow and Runs. */
 let relayedReviewStarts: ReviewStartInput[];
+let reviewOriginRunSupported: boolean;
 let answerReviewStart: (input: ReviewStartInput, requestId: string | undefined) => unknown;
 /** The Home lost the daemon's acknowledgement after it dispatched the Review start. */
 let loseReviewStartAcknowledgement = false;
@@ -589,6 +590,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         countedReviews = [];
         answerCountReview = { count: 2, unit: 'slices' };
         relayedReviewStarts = [];
+        reviewOriginRunSupported = false;
         answerReviewStart = acceptedReviewStart;
         loseReviewStartAcknowledgement = false;
         reviewReply = undefined;
@@ -837,7 +839,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                             createdAt: 1, updatedAt: 1, discardedAt: null, discardedReason: null } });
                 }
                 if (request.path === '/v1/features') return Response.json(FeaturesResponseSchema.parse({
-                    features: { workflows: { enabled: true }, execution: { runs: { enabled: true } }, teams: { enabled: true, credentialResources: { enabled: true } }, encryption: { plaintextStorage: { enabled: true }, accountOptOut: { enabled: true } } },
+                    features: { workflows: { enabled: true, ...(reviewOriginRunSupported ? { reviewOriginRun: { enabled: true } } : {}) }, execution: { runs: { enabled: true } }, teams: { enabled: true, credentialResources: { enabled: true } }, encryption: { plaintextStorage: { enabled: true }, accountOptOut: { enabled: true } } },
                     // As the server's connected-services feature advertises them (apps/server connectedServicesFeature.ts).
                     capabilities: { connectedServices: { qualifiedAccounts: { protocolVersion: 4 } },
                         session: { pendingInput: { protocolVersion: 3 } }, accountStoredContentCompatibility: { v: 1, currentProtocolVersion: 3, minimumProtocolVersion: 3, declarationTransport: 'http-header-and-socket-auth-v1' } },
@@ -4401,10 +4403,17 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             .toEqual([canonicalTargetKey(kept!)]);
         expect(reviewRouterPush).toHaveBeenCalledWith(reviewViewRoute(acceptedReviewRound().reviewId, { serverId }));
     });
-    it.each(['session', 'workspace', 'saved Walkthrough'] as const)('keeps the displayed Changes capture from %s after the checkout advances', async owner => {
+    it.each(['session', 'workspace', 'saved Walkthrough', 'experiment on current Home', 'experiment on older Home'] as const)(
+        'keeps the displayed Changes capture from %s after the checkout advances', async owner => {
+        const experiment = owner.startsWith('experiment');
+        const detached = owner === 'workspace' || experiment;
+        reviewOriginRunSupported = owner === 'experiment on current Home';
+        const originRunId = experiment ? 'ended-experiment-run' : undefined;
         const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
-        const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
+        const { AppPaneContext } = await import('@/components/appShell/panes/AppPaneContext');
         const { WorkspaceScmReviewDetailsView } = await import('@/components/projects/panes/details/views/WorkspaceScmReviewDetailsView');
+        const { ProjectGitSurface } = await import('@/components/projects/detail/surfaces/ProjectGitSurface');
+        const { buildProjectRouteHref } = await import('@/components/projects/detail/projectRouteState');
         const { SessionScmReviewDetailsView } = await import('@/components/sessions/files/views/SessionScmReviewDetailsView');
         const { WorkspaceScmReviewBody } = await import('@/components/projects/scm/WorkspaceScmReviewBody');
         const { ComparisonReviewDraftInputSchema } = await import('./useExecutionRunLauncherDraft');
@@ -4412,7 +4421,9 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             ScmDiffSummaryResultResponseSchema, ScmDiffSummaryResultSchema } = await import('@happier-dev/protocol/scm/diffSummaryResult');
         const savedWalkthrough = owner === 'saved Walkthrough';
         if (savedWalkthrough) await import('@/components/sessions/files/walkthrough/ScmWalkthroughView');
-        const branch = { kind: 'branch', base: 'main', head: 'feature/selected' } as const;
+        let branch: NonNullable<ReturnType<typeof ScmComparisonCaptureInputSchema.parse>['source']>
+            = { kind: 'branch', base: 'main', head: 'feature/selected' };
+        if (experiment) branch = { kind: 'revisionRange', baseOid: 'a'.repeat(40), headOid: 'b'.repeat(40) };
         const source = savedWalkthrough ? { kind: 'workingTree' as const } : branch;
         const captured = { id: capturedBranchComparisonId, head: 'captured-head', paths: ['src/captured.ts'] };
         const advanced = { id: capturedWorkingComparisonId, head: 'advanced-head',
@@ -4461,11 +4472,33 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                 metadata: { source: comparison.source, sourceKey: comparison.id } });
         });
         const open = vi.fn();
-        const scopeId = owner === 'workspace' ? 'project:branch-capture' : 'session:session_1';
-        let pane!: ReturnType<typeof useAppPaneScope>;
-        function ReadWorkspacePane() { pane = useAppPaneScope(scopeId); return null; }
+        const scopeId = detached ? 'project:branch-capture' : 'session:session_1';
+        let readScope: () => import('@/components/appShell/panes/model/appPaneReducer').PaneScopeState | undefined;
+        function ReadWorkspacePane() {
+            const panes = React.useContext(AppPaneContext);
+            readScope = () => panes?.getSnapshot().getReadState().scopes[scopeId];
+            return null;
+        }
+        const noop = () => {};
+        const href = buildProjectRouteHref({ workspaceRefId: 'branch-capture', serverId, segment: 'changes',
+            activeRootPath: '/repo', defaultRootPath: '/repo', details: { kind: 'scmReview', comparison: branch, view: 'files', originRunId } });
+        const pathname = new URL(href, 'https://app.example').pathname;
+        const route = { tabId: 'project-tab', pathname, focused: true, visible: true, isFocused: () => true,
+            navigation: { push: noop, replace: noop, back: noop },
+            ref: { kind: 'project' as const, params: {
+                projectId: 'branch-capture', ...Object.fromEntries(new URL(href, 'https://app.example').searchParams),
+            } } };
+        if (experiment) {
+            const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+            await getServerFeaturesSnapshot({ serverId, force: true });
+        }
         const changes = await renderScreen(<AppPaneProvider>
-            {owner === 'workspace' ? <>
+            {experiment ? <DestinationInstanceContext.Provider value={route}>
+                <ReadWorkspacePane />
+                <ProjectGitSurface scopeId={scopeId} machineId="machine_1" rootPath="/repo" serverId={serverId}
+                    onOpenFile={noop} onOpenFilePinned={noop} onOpenReviewAllChanges={noop} onOpenStashDetails={noop}
+                    onOpenCommit={noop} onSelectWorkspacePath={noop} onRequestCreateWorktreeFromAnotherBranch={noop} onRevealInFilesTree={noop} />
+            </DestinationInstanceContext.Provider> : detached ? <>
                 <ReadWorkspacePane />
                 <WorkspaceScmReviewDetailsView scopeId={scopeId} machineId="machine_1" rootPath="/repo"
                     comparison={branch} view="files" serverId={serverId} />
@@ -4473,6 +4506,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                 target={{ comparison: source, view: savedWalkthrough ? 'walkthrough' : 'files' }} onOpenDetailsTab={open} />}
         </AppPaneProvider>);
         let comparisonDraft: ReturnType<typeof ComparisonReviewDraftInputSchema.parse>;
+        let restoredTab: import('@/components/appShell/panes/details/workspace/detailsWorkspaceTypes').DetailsTabState | undefined;
         let workspace: React.ComponentProps<typeof SessionInteractiveExecutionRunDraftView>['workspace'];
         try {
             // Supply the viewport's measured demand at the renderer boundary.
@@ -4513,11 +4547,23 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                 });
             }
             await changes.pressByTestIdAsync('scm-comparison-start-review');
-            const tab = owner === 'workspace' ? pane.scopeState?.details.tabs.find(tab => tab.kind === 'executionRunLauncher')
-                : open.mock.calls[0]?.[0];
+            let tab = open.mock.calls[0]?.[0];
+            if (detached) {
+                const { normalizePersistedPaneScopes, serializePersistedPaneScope } = await import('@/components/appShell/panes/model/paneScopePersistence');
+                const { PersistedPaneScopeSchema } = await import('@/components/appShell/panes/model/paneScopePersistenceSchema');
+                const scope = readScope!();
+                if (!scope) throw new Error('Expected the workspace scope from the Changes draft');
+                const persisted = serializePersistedPaneScope(scope, { preserveDesktopVisibility: false });
+                const restored = normalizePersistedPaneScopes({
+                    [scopeId]: PersistedPaneScopeSchema.parse(JSON.parse(JSON.stringify(persisted))),
+                }, true)[scopeId];
+                restoredTab = Object.values(restored?.details.tabsByKey ?? {}).find(tab => tab.kind === 'executionRunLauncher');
+                tab = restoredTab;
+            }
             const resource = record(record(tab).resource);
             comparisonDraft = ComparisonReviewDraftInputSchema.parse(resource.comparisonReview);
-            if (owner === 'workspace') {
+            if (detached) {
+                expect(comparisonDraft.originRunId).toBe(originRunId);
                 expect(resource.sessionId).toBeNull();
                 const target = record(resource.workspace);
                 if (typeof target.machineId !== 'string' || typeof target.cwd !== 'string') {
@@ -4531,10 +4577,23 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         } finally {
             await changes.unmount();
         }
-        await mount({ intent: 'review', comparisonReview: comparisonDraft,
-            ...(workspace ? { sessionId: null, workspace } : {}),
-            initialActionInput: { reviewers: [{ kind: 'engine', engineId: 'claude' }] } },
-            content => <AppPaneProvider>{content}</AppPaneProvider>);
+        if (experiment) {
+            const tab = restoredTab;
+            if (!tab) throw new Error('Expected the held draft after reopening the pane');
+            const { createExecutionRunDetailsSurfaceRenderers } = await import('./executionRunDetailsSurfaceRenderers');
+            const [renderer] = createExecutionRunDetailsSurfaceRenderers({ owner: 'workspace', sessionId: null, serverId });
+            const scope = { kind: 'project', workspaceRefId: 'branch-capture', serverId, machineId: 'machine_1', rootPath: '/repo' } as const;
+            const descriptor = { surfaceId: renderer.id, resourceKey: tab.key, scope, region: 'details', status: 'available' } as const;
+            await mount({}, () => <AppPaneProvider>{renderer.render({
+                tab, descriptor, scope, region: 'details', active: true, callbacks: {},
+            })}</AppPaneProvider>);
+            await reviewers(['claude']);
+        } else {
+            await mount({ intent: 'review', comparisonReview: comparisonDraft,
+                ...(workspace ? { sessionId: null, workspace } : {}),
+                initialActionInput: { reviewers: [{ kind: 'engine', engineId: 'claude' }] } },
+                content => <AppPaneProvider>{content}</AppPaneProvider>);
+        }
         // "Fix in this session" needs a Session, so a start without one doesn't ask what follows.
         expect(screen.findHostByTestId('review-start-then') !== null).toBe(!workspace);
         const visibleSubject = screen.findByTestId('review-start-subject-field');
@@ -4548,6 +4607,10 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             await send();
             expect(relayedReviewStarts).toHaveLength(1);
             expect(relayedReviewStarts[0]).toMatchObject({ comparisonId: captured.id });
+            if (experiment) {
+                expect(relayedReviewStarts[0]?.originRunId).toBe(reviewOriginRunSupported ? originRunId : undefined);
+                expect(relayedReviewStarts[0]?.sessionId ?? null).toBeNull();
+            }
             expect(captures).toEqual([captured.id]);
         }
         expect(visibleSubject).not.toBeNull();

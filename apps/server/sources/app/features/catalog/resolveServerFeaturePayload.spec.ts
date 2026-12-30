@@ -121,6 +121,13 @@ describe("resolveServerFeaturePayload", () => {
         expect(defaults?.iconifyApiUrl).toBeUndefined();
     });
 
+    it('advertises Review origin support through the Workflow feature decision', () => {
+        expect(readServerEnabledBit(resolveServerFeaturePayload({}, serverFeatureRegistry), 'workflows.reviewOriginRun')).toBe(true);
+        expect(readServerEnabledBit(resolveServerFeaturePayload({
+            HAPPIER_FEATURE_WORKFLOWS__ENABLED: '0',
+        }, serverFeatureRegistry), 'workflows.reviewOriginRun')).toBe(false);
+    });
+
     it('advertises compact Usage delivery through the existing Usage producer and Home feature registry', () => {
         const direct = resolveServerFeaturePayload({}, [resolveServerUsageAnalyticsCapabilitiesFeature]);
         const registered = resolveServerFeaturePayload({}, serverFeatureRegistry);

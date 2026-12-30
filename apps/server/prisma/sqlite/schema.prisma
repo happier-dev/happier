@@ -4675,6 +4675,8 @@ model ReviewMetadata {
     /// message seq when the round started: later turns are not covered by it.
     sourceSessionId String?
     sourceSessionSeq Int?
+    /// Run whose comparison the person opened to start this Review; set only at creation.
+    originRunId String?
 
     @@index([projectSourceId, state, artifactId])
     @@index([workflowId, startedAt, artifactId])
@@ -4682,6 +4684,7 @@ model ReviewMetadata {
     @@index([finishedAt, artifactId])
     @@index([workflowRunId])
     @@index([sourceSessionId, state, startedAt, artifactId])
+    @@index([originRunId])
 }
 
 /// A server-readable reverse link for an admitted Workflow Run on a Review round.

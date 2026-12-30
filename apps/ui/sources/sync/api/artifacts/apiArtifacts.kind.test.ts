@@ -16,6 +16,16 @@ const row = { id: 'skill', ownerAccountId: 'account', access: 'owner', encryptio
     dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, seq: 0, createdAt: 1, updatedAt: 1 } as const;
 
 describe('Artifact coarse-kind transport', () => {
+    it('preserves the typed refusal when a Review cannot access its origin Run', async () => {
+        await expect(createArtifact({ token: 't' }, {
+            id: 'review', header: 'header', body: 'body', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+            reviewMetadata: { projectSourceId: null, workflowId: null, subjectKind: 'comparison', sourceKind: 'direct',
+                state: 'running', currentRoundOrdinal: 1, startedAt: 1, finishedAt: null, originRunId: 'experiment-run' },
+        }, {
+            retry: 'none', request: async () => Response.json({ error: 'run_not_found' }, { status: 404 }),
+        })).rejects.toMatchObject({ code: 'run_not_found', status: 404, canTryAgain: false });
+    });
+
     it('passes through the exact Artifact read refusal for a Plain recipient', async () => {
         await expect(fetchArtifact({ token: 'plain-recipient' }, 'shared-workflow', {
             retry: 'none', request: async () => Response.json({ error: 'recipient_key_unavailable', reason: 'plain_account' }, { status: 409 }),

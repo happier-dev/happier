@@ -429,6 +429,7 @@ export const ReviewStartInputFieldsSchema = lazyZodSchema(() => z.looseObject({
     // The explicit scope makes older hosts refuse a Document request before any SCM work.
     scope: z._default(z.union([ReviewScopeSchema, z.literal('document')]), 'changes'),
     sourceSession: z.optional(ActionSessionAddressV1Schema),
+    originRunId: z.optional(z.string().check(z.trim(), z.minLength(1))),
     outputs: z.optional(ReviewOutputSelectionSchema.shape.outputs),
     comparisonId: z.optional(z.string().check(z.minLength(1))),
     narrator: ReviewOutputSelectionSchema.shape.narrator,

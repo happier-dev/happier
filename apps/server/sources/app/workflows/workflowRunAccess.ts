@@ -972,6 +972,15 @@ async function readAdmittedWorkflowRunInTx<R extends RunFacts>(
     return { run, access };
 }
 
+/** An origin reference needs the exact Run's read admission without loading its content. */
+export async function assertReadableWorkflowRunInTx(tx: Tx, input: Readonly<{
+    actorAccountId: string; runId: string; authentication?: SessionAccessAuthentication;
+}>): Promise<void> {
+    await readAdmittedWorkflowRunInTx(tx, input, where => tx.automationRun.findUnique({
+        where, select: workflowRunAccessFactsSelect,
+    }));
+}
+
 /** The exact read admits the same retained parent row that its caller projects. */
 export async function readWorkflowRunWithKeyProjectionInTx<R extends RunFacts & RunStoredProjectionSource & Readonly<{
     account: (RecipientReadinessRow & Readonly<{ seq: number }>) | null;

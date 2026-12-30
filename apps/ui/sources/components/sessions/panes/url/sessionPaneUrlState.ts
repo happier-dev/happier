@@ -65,7 +65,7 @@ export type SessionPaneUrlDetailsTarget =
  */
 export const SESSION_PANE_URL_PARAM_KEYS = [
     'right', 'bottom', 'details', 'path', 'sha', 'terminalInstanceId', 'terminalPaneInstanceKey', 'discussionId', 'machineId', 'boardItemId',
-    'comparison', 'area', 'comparisonId', 'scmResultId', 'scmResultCwd', 'turnId', 'checkpointReceiptId', 'evidence', 'head', 'base', 'baseOid', 'headOid', 'commit', 'parent', 'view', 'explain', 'pullRequest', 'evidenceSessionId',
+    'comparison', 'area', 'comparisonId', 'scmResultId', 'scmResultCwd', 'turnId', 'checkpointReceiptId', 'evidence', 'head', 'base', 'baseOid', 'headOid', 'commit', 'parent', 'view', 'explain', 'pullRequest', 'evidenceSessionId', 'originRunId',
     'fileView', 'fileViewer', 'filePosition', 'blame', 'fileOpenAs', 'rootPath', 'galleryScope', 'artifactId', 'bodyVersion',
     ...FILE_TARGET_ANCHOR_PARAM_KEYS,
 ] as const;
@@ -151,12 +151,14 @@ function parseScmReviewTarget(params: Readonly<Record<string, unknown>>): Sessio
     const explainRaw = read('explain');
     const explain = explainRaw === 'true' ? true : explainRaw === 'false' ? false : undefined;
     const evidenceSessionId = read('evidenceSessionId');
+    const originRunId = comparison?.kind === 'revisionRange' ? read('originRunId') : null;
     return {
         ...(comparison ? { comparison: { ...comparison, ...(comparisonId ? { comparisonId } : {}),
             ...(comparisonId && savedResult.success ? { savedResult: savedResult.data } : {}) } } : null),
         ...(view ? { view } : null),
         ...(typeof explain === 'boolean' ? { explain } : null),
         ...(evidenceSessionId ? { evidenceSessionId } : null),
+        ...(originRunId ? { originRunId } : null),
     };
 }
 
@@ -168,7 +170,7 @@ export function readFileTabChanges(resource: unknown): SessionScmReviewCompariso
 
 /** A stored tab's comparison and view, validated by the same reader a link goes through. */
 export function readSessionScmReviewTarget(resource: unknown): SessionScmReviewTarget {
-    const record = resource && typeof resource === 'object' ? resource as { comparison?: unknown; view?: unknown; explain?: unknown; evidenceSessionId?: unknown } : {};
+    const record = resource && typeof resource === 'object' ? resource as { comparison?: unknown; view?: unknown; explain?: unknown; evidenceSessionId?: unknown; originRunId?: unknown } : {};
     const comparison = record.comparison && typeof record.comparison === 'object' ? record.comparison as SessionScmReviewComparison : undefined;
     const view = typeof record.view === 'string' ? record.view as SessionScmReviewView : undefined;
     return parseScmReviewTarget(serializeScmReviewTarget({
@@ -176,6 +178,7 @@ export function readSessionScmReviewTarget(resource: unknown): SessionScmReviewT
         ...(view ? { view } : null),
         ...(typeof record.explain === 'boolean' ? { explain: record.explain } : null),
         ...(typeof record.evidenceSessionId === 'string' ? { evidenceSessionId: record.evidenceSessionId } : null),
+        ...(typeof record.originRunId === 'string' ? { originRunId: record.originRunId } : null),
     }));
 }
 
@@ -472,12 +475,7 @@ export function createSessionPaneDetailsTab(
             tab = createSessionCommitDetailsTab(target.sha);
             break;
         case 'scmReview':
-            tab = createSessionScmReviewDetailsTab({
-                ...(target.comparison ? { comparison: target.comparison } : null),
-                ...(target.view ? { view: target.view } : null),
-                ...(typeof target.explain === 'boolean' ? { explain: target.explain } : null),
-                ...(target.evidenceSessionId ? { evidenceSessionId: target.evidenceSessionId } : null),
-            });
+            tab = createSessionScmReviewDetailsTab(target);
             break;
         case 'scmStash':
             tab = createSessionScmStashDetailsTab();

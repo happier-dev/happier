@@ -27,6 +27,7 @@ import {
 export const ComparisonReviewDraftInputSchema = z.strictObject({
     cwd: z.string().check(z.minLength(1)), comparison: ScmReviewComparisonSelectorSchema,
     comparisonId: z.optional(z.nullable(z.string())), scopeLabel: z.string(),
+    originRunId: z.optional(z.string().check(z.minLength(1))),
     scopeDetail: z.optional(z.nullable(z.string())), defaultWalkthrough: z.boolean(),
     preselectedEngineIds: z.optional(z.array(z.string())),
     origin: z.optional(z.strictObject({ scopeId: z.string().check(z.minLength(1)),

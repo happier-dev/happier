@@ -1397,6 +1397,17 @@ retain their existing formats.
 
 ## Review start and replay (unreleased 0.3)
 
+A Review started from a Run comparison can store the optional creation field
+`originRunId`. The App sends it on `review.start` only when the target Home
+advertises `workflows.reviewOriginRun`. On an older Home, the comparison can
+still start a Review and its Run history is unavailable. The App also requires
+the gate before sending an `originRunId` filter to `reviews.list`, whose
+older Home readers do not recognize that filter. Upgraded Homes accept older
+starts and keep existing Review list and detail response shapes. The App opens
+comparison revisions from the existing Review Artifact content. Only the App
+checks the bit, so an older Home refuses a CLI or agent `review.start` that
+includes `originRunId`.
+
 The existing `review.get` Action response can carry published findings for plain
 Reviews. An empty `reviewFindings` array represents a readable result with no
 findings. Older Homes omit the field. Machine-forwarded Action reads request the

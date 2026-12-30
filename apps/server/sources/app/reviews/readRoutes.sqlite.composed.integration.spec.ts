@@ -49,6 +49,7 @@ import { featuresRoutes } from '@/app/api/routes/features/featuresRoutes';
 import { registerReviewHumanRoutes } from './reviewHumanRoutes';
 import { createProjectSourceInTx, updateProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { inTx } from '@/storage/inTx';
+import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { setArtifactAccessGrantInTx } from '@/app/artifacts/artifactAccessService';
 import { setTeamPolicyInTx } from '@/app/teams/policy';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
@@ -111,7 +112,9 @@ import { ScmComparisonCaptureInputSchema, ScmComparisonCaptureOutputSchema } fro
 import { TargetedActionRpcRequestV1Schema } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import { createSignedDiscussionHttpFixture } from '@/app/api/routes/actions/discussionExecutionAuthorization.testkit';
-import { projectExternalActionRequesterHttpAuthorization } from '../../../../cli/src/api/externalActionExecutionAuthorization';
+import { prepareExternalActionRequesterAccountAuthorizationResult, projectExternalActionRequesterHttpAuthorization } from '../../../../cli/src/api/externalActionExecutionAuthorization';
+import { SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/socketRpc';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 
 describe('Review read Actions through authenticated HTTP', () => {
     let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
@@ -415,6 +418,137 @@ describe('Review read Actions through authenticated HTTP', () => {
             expect(headers.map(header => header.status === 'fulfilled' ? header.value?.header.title : header.reason)).toEqual([
                 '#17 Rename the settings panel · acme/desktop', '#29 Rename the settings panel · acme/web',
             ]);
+        });
+    });
+
+    it('finds detached Reviews by their origin Run across rounds using only the Review audience', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const receiver = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const tokenFor = (id: string) => auth.createToken(id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const ownerToken = await tokenFor(owner.id);
+        const receiverToken = await tokenFor(receiver.id);
+        const endedAt = new Date();
+        const run = await db.automationRun.create({ data: { accountId: owner.id, linkedAccountId: owner.id,
+            originKind: 'direct', causeKind: null, state: 'succeeded', workflowCustodyState: 'settled',
+            workflowAcceptedSnapshotEnvelope: JSON.stringify({ t: 'plain', v: {} }),
+            scheduledAt: endedAt, dueAt: endedAt, finishedAt: endedAt } });
+        const machineId = randomUUID();
+        const target = { kind: 'machine', machineId, project: { machineId, directory: harness.baseDir } } as const;
+        const context = { surface: 'cli', authority: 'present_user', serverId: origin, bypassApprovals: true,
+            callerPermissionMode: 'read-only', sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } as const;
+        const baseOid = 'c'.repeat(40);
+        const firstHead = 'a'.repeat(40);
+        const latestHead = 'b'.repeat(40);
+        const storeFor = (token: string) => createCredentialedAccountArtifactStore({ token, encryption: null });
+        const recordsFor = (token: string) => createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport(storeFor(token)));
+        const executorFor = (token: string) => createActionExecutor({
+            ...createAccountServerActionDeps({ token, serverId: origin, serverHttpBaseUrl: origin }),
+            reviewRecords: () => recordsFor(token),
+            // SCM capture crosses the remote Machine boundary. Artifact creation and list requests use mounted Home routes.
+            scmActionExecute: async ({ input }) => {
+                const { source } = ScmComparisonCaptureInputSchema.parse(input);
+                if (source?.kind !== 'revisionRange') throw new Error('Expected the selected revision pair');
+                const comparison = ScmComparisonSchema.parse({ id: source.headOid.padEnd(64, '0'), source,
+                    repository: { rootPath: harness.baseDir }, endpoints: { before: source.baseOid, after: source.headOid },
+                    inventory: { state: 'complete', reasons: [], files: [{
+                        path: 'settings.ts', changeKind: 'modified', binary: false, generated: false, lockfile: false,
+                        evidence: { state: 'deferred', reason: 'index_projection' }, occurrences: [],
+                    }] } });
+                return ScmComparisonCaptureOutputSchema.parse({ success: true, comparison,
+                    metadata: { source: comparison.source, sourceKey: comparison.id } });
+            },
+            executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: machineId }),
+        });
+        const reviewersFor = (accountId: string) => [{ kind: 'person' as const, principal: { kind: 'account' as const, accountId }, required: true }];
+        const { buildProjectRouteHref } = await import('../../../../ui/sources/components/projects/detail/projectRouteState');
+        const { parseSessionPaneUrlState } = await import('../../../../ui/sources/components/sessions/panes/url/sessionPaneUrlState');
+        const { createComparisonReviewExecutionRunDraftDetailsTab } = await import('../../../../ui/sources/components/sessions/runs/launcher/executionRunLauncherModel');
+        const { ComparisonReviewDraftInputSchema } = await import('../../../../ui/sources/components/sessions/runs/launcher/useExecutionRunLauncherDraft');
+        const start = (executor: ReturnType<typeof executorFor>, accountId: string, headOid: string, originRunId?: string) => {
+            const comparison = { kind: 'revisionRange', baseOid, headOid } as const;
+            const href = buildProjectRouteHref({ workspaceRefId: 'experiment-project', serverId: origin, segment: 'changes',
+                activeRootPath: harness.baseDir, defaultRootPath: harness.baseDir,
+                details: { kind: 'scmReview', comparison, view: 'files', ...(originRunId === undefined ? {} : { originRunId }) } });
+            const page = parseSessionPaneUrlState(Object.fromEntries(new URL(href, origin).searchParams))?.details;
+            if (page?.kind !== 'scmReview' || page.comparison?.kind !== 'revisionRange') throw new Error('Expected the experiment comparison page');
+            const tab = createComparisonReviewExecutionRunDraftDetailsTab({ cwd: harness.baseDir,
+                comparison: page.comparison, originRunId: page.originRunId, scopeLabel: 'Changes', defaultWalkthrough: false },
+                { machineId, cwd: harness.baseDir });
+            const draft = ComparisonReviewDraftInputSchema.parse(JSON.parse(JSON.stringify(tab.resource)).comparisonReview);
+            return executor.execute('review.start', { target: { kind: 'detached' }, cwd: draft.cwd,
+                source: draft.comparison, instructions: 'Review the experiment.', reviewers: reviewersFor(accountId),
+                ...(draft.originRunId === undefined ? {} : { originRunId: draft.originRunId }) }, { ...context, externalActionTarget: target });
+        };
+        const list = async (token: string, limit = 10, cursor?: string) => {
+            const response = await app.inject({ method: 'POST', url: '/v1/reviews/list', headers: { authorization: `Bearer ${token}` },
+                payload: { originRunId: run.id, limit, ...(cursor === undefined ? {} : { cursor }) } });
+            expect(response.statusCode, response.body).toBe(200);
+            return ReviewListResponseV1Schema.parse(response.json());
+        };
+
+        await runWithServerHttpBaseUrl(origin, async () => {
+            const executor = executorFor(ownerToken);
+            const create = async (headOid: string, originRunId?: string) => {
+                const result = await start(executor, owner.id, headOid, originRunId);
+                if (!result.ok) throw new Error(result.error);
+                const receipt = readReviewStartActionResultV1(result.result, { reviewers: reviewersFor(owner.id) });
+                if (receipt.kind !== 'native' || !receipt.reviewRound) throw new Error('Expected the admitted Review');
+                return receipt.reviewRound.reviewId;
+            };
+            const first = await create(firstHead, run.id);
+            const latest = await create(latestHead, run.id);
+            const repeated = await create(latestHead, run.id);
+            const unrelated = await create(latestHead);
+            // Make keyset order independent of the test clock's resolution.
+            for (const [index, id] of [first, latest, repeated, unrelated].entries()) {
+                await db.artifact.update({ where: { id }, data: { updatedAt: new Date(index + 1) } });
+            }
+            expect.soft((await list(ownerToken)).items.map(item => item.reviewId)).toEqual([repeated, latest, first]);
+            expect(await executor.execute('review.new_round', { reviewId: first }, context)).toMatchObject({
+                ok: true, result: { reviewRound: { reviewId: first, roundOrdinal: 2 } },
+            });
+            const page = await list(ownerToken, 1);
+            expect(page.items).toMatchObject([{ reviewId: first, currentRoundOrdinal: 2, state: 'completed',
+                sourceSessionId: null, workflowRunId: null }]);
+            expect(page.items[0]).not.toHaveProperty('originRunId');
+            expect(page.items[0]).not.toHaveProperty('reviewedHead');
+            expect(page.cursor).toEqual(expect.any(String));
+            const continuation = await list(ownerToken, 2, page.cursor ?? undefined);
+            expect(continuation).toMatchObject({ items: [{ reviewId: repeated }, { reviewId: latest }], cursor: null });
+            expect((await recordsFor(ownerToken).read(first))?.rounds[0]?.reviewedHead).toBe(firstHead);
+            expect((await recordsFor(ownerToken).read(latest))?.rounds[0]?.reviewedHead).toBe(latestHead);
+
+            const spaceId = randomUUID();
+            const pin = await app.inject({ method: 'POST', url: '/v2/session-organization/resource-space-memberships',
+                headers: { authorization: `Bearer ${ownerToken}` }, payload: { resourceKind: 'artifact', resourceId: unrelated, operation: 'add', spaceId } });
+            expect(pin.statusCode, pin.body).toBe(200);
+            const mixed = await app.inject({ method: 'POST', url: '/v1/reviews/list', headers: { authorization: `Bearer ${ownerToken}` },
+                payload: { originRunId: run.id, state: 'completed', spaceId, spaceMembershipMode: 'filter_or_manual' } });
+            expect(mixed.statusCode, mixed.body).toBe(200);
+            expect(ReviewListResponseV1Schema.parse(mixed.json()).items.map(item => item.reviewId)).toEqual([first, unrelated, repeated, latest]);
+
+            const otherExecutor = executorFor(receiverToken);
+            for (const inaccessible of [run.id, randomUUID()]) {
+                expect.soft(await start(otherExecutor, receiver.id, firstHead, inaccessible)).toMatchObject({
+                    ok: false, errorCode: 'run_not_found', effectAttempted: false,
+                });
+            }
+            expect.soft(await db.artifact.count({ where: { accountId: receiver.id } })).toBe(0);
+            expect(await list(receiverToken)).toEqual({ items: [], cursor: null });
+
+            await makeShareEligibleForTest(owner.id, receiver.id);
+            expect(await storeFor(ownerToken).accessGrants.set({ artifactId: latest,
+                principal: { kind: 'account', accountId: receiver.id }, accessLevel: 'view' })).toMatchObject({ changed: true });
+            expect((await list(receiverToken)).items.map(item => item.reviewId)).toEqual([latest]);
+            const readSource = await app.inject({ method: 'POST', url: WORKFLOW_RUN_STORAGE_HTTP_PATH,
+                headers: { authorization: `Bearer ${receiverToken}` }, payload: { operation: 'get', runId: run.id } });
+            expect(readSource.statusCode, readSource.body).toBe(404);
+            expect(readSource.json()).toEqual({ error: 'run_not_found' });
+            expect(await db.automationRun.findUnique({ where: { id: run.id } })).toEqual(run);
+
+            await db.automationRun.delete({ where: { id: run.id } });
+            expect((await list(ownerToken)).items.map(item => item.reviewId)).toEqual([first, repeated, latest]);
+            expect((await list(receiverToken)).items.map(item => item.reviewId)).toEqual([latest]);
         });
     });
 
@@ -1168,6 +1302,83 @@ describe('Review read Actions through authenticated HTTP', () => {
         expect(await reviewIdsFor(outsiderToken, originalWorkflowRunId)).toEqual([]);
         expect(await reviewIdsFor(outsiderToken, nextWorkflowRunId)).toEqual([]);
         expect(await reviewIdsFor(ownerToken, nextWorkflowRunId)).toEqual([reviewId]);
+    });
+
+    it('uses the Agent Session requester to admit a Review origin through signed Home storage', async () => {
+        const installed = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const fixture = await createSignedDiscussionHttpFixture(undefined, [], false, installed.id, { artifactReads: true });
+        onTestFinished(() => fixture.app.close());
+        const signedOrigin = await fixture.app.listen({ host: '127.0.0.1', port: 0 });
+        const { account: requester, machine } = fixture;
+        const { installationId } = machine;
+        if (!installationId) throw new Error('Expected the installed Machine identity');
+        expect(machine.accountId).toBe(installed.id);
+        expect(requester.id).not.toBe(installed.id);
+        const homeId = await getOrCreateServerIdentityId();
+        const session = await db.session.create({ data: { accountId: requester.id, tag: randomUUID(),
+            metadata: JSON.stringify({ t: 'plain', v: {} }), encryptionMode: 'plain' } });
+        await db.accessKey.create({ data: { accountId: requester.id, machineId: machine.id,
+            sessionId: session.id, data: 'opaque-session-key' } });
+        const requesterToken = await auth.createToken(requester.id, undefined, {
+            signIn: { none: 'readiness' }, kind: 'terminal', authority: 'account_automation',
+        });
+        const installedToken = await auth.createToken(installed.id, undefined, {
+            signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
+        });
+        const deps = createCliActionDeps({ mode: 'plain', ctx: null, sessionId: session.id, serverId: homeId,
+            token: installedToken, credentials: { token: installedToken, encryption: null }, serverHttpBaseUrl: signedOrigin,
+            serverIdentityId: homeId, externalActionMachineRequestPrivateKey: fixture.keyPair.secretKey,
+            externalActionMachineInstallationId: installationId,
+            resolveServerFeaturesSnapshot: async () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
+                features: { artifacts: { queryHints: { enabled: true } } }, capabilities: {},
+            }) }),
+        });
+        const target = { kind: 'machine', machineId: machine.id } as const;
+        const endedAt = new Date();
+        const createRun = (accountId: string) => db.automationRun.create({ data: { accountId, linkedAccountId: accountId,
+            originKind: 'direct', causeKind: null, state: 'succeeded', workflowCustodyState: 'settled',
+            workflowAcceptedSnapshotEnvelope: JSON.stringify({ t: 'plain', v: {} }),
+            scheduledAt: endedAt, dueAt: endedAt, finishedAt: endedAt } });
+        const requesterRun = await createRun(requester.id);
+        const installedRun = await createRun(installed.id);
+        const start = async (reviewId: string, originRunId: string) => {
+            const requestId = randomUUID();
+            const sessionActionOrigin = SessionActionRpcOriginV1Schema.parse({ v: 1,
+                caller: { kind: 'session', sessionId: session.id, starterDepth: 0, turnDepth: 1 },
+                sourceTurnId: 'review-origin-turn', callerPermissionMode: 'read-only', requestId,
+                causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only' } });
+            const prepared = await prepareExternalActionRequesterAccountAuthorizationResult({
+                actionId: 'review.start', input: { scope: 'repository', instructions: 'Review the selected changes.',
+                    reviewers: [{ kind: 'engine', engineId: 'codex' }], originRunId },
+                requestId, target, machineId: machine.id, sourceMachineId: machine.id, sessionActionOrigin,
+                accountId: requester.id, accountEncryptionMode: 'plain', tokenEpochHint: requester.tokenEpoch,
+                token: requesterToken, serverId: homeId, serverIdentityId: homeId, serverHttpBaseUrl: signedOrigin,
+                installationId, privateKey: fixture.keyPair.secretKey,
+            });
+            if (!('authorization' in prepared)) throw new Error(`Session Review admission failed: ${JSON.stringify(prepared)}`);
+            const authorization = await projectExternalActionRequesterHttpAuthorization({ authorization: prepared.authorization,
+                serverId: homeId, serverIdentityId: homeId, serverHttpBaseUrl: signedOrigin, target,
+                installationId, privateKey: fixture.keyPair.secretKey });
+            if (!authorization) throw new Error('Expected current signed Session requester authorization');
+            expect(authorization.binding).toMatchObject({ accountId: requester.id, sessionActionOrigin });
+            const records = deps.reviewRecords?.({ surface: 'agent', authority: 'account_automation',
+                runtimeAccountId: requester.id, actionCaller: sessionActionOrigin.caller,
+                externalActionExecutionAuthorization: authorization, externalActionTarget: authorization.binding.target });
+            if (!records) throw new Error('Expected the signed Agent Review record transport');
+            return records.start({ reviewId, title: 'Review from the Session', startedAt: endedAt.getTime(),
+                sourceKind: 'direct', subjectKind: 'repository', reviewerIds: ['engine-slot'], originRunId });
+        };
+
+        const reviewId = randomUUID();
+        await start(reviewId, requesterRun.id);
+        expect(await db.artifact.findUnique({ where: { id: reviewId }, select: { accountId: true } }))
+            .toEqual({ accountId: requester.id });
+        expect(await db.reviewMetadata.findUnique({ where: { artifactId: reviewId }, select: { originRunId: true } }))
+            .toEqual({ originRunId: requesterRun.id });
+
+        const refusedReviewId = randomUUID();
+        await expect(start(refusedReviewId, installedRun.id)).rejects.toMatchObject({ errorCode: 'run_not_found' });
+        expect(await db.artifact.findUnique({ where: { id: refusedReviewId } })).toBeNull();
     });
 
     it.each(['linked', 'refused'] as const)('writes a signed requester Review through its own Home result (%s)', async outcome => {

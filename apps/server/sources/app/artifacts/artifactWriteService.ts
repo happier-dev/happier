@@ -5,6 +5,7 @@ import { withdrawBoundApiTokenGrantsInTx, type ProfileRulesUpdate } from '@/app/
 import { removeHostedDataViewsForArtifactInTx } from '@/app/dataViews/hostedDataViewRemovalService';
 import { REVIEW_ARTIFACT_KIND_V1, type ReviewMetadataWriteV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { InvalidReviewRoundStateError, linkReviewWorkflowRunInTx, writeReviewRoundState } from '@/app/reviews/reviewRecordService';
+import { WorkflowRunAccessError } from '@/app/workflows/workflowRunAccess';
 import { resolveReviewCreationPolicyInTx } from '@/app/reviews/reviewCreationPolicy';
 import { isTransactionStorageError, readDatabaseErrorCode } from '@/storage/transactionErrors';
 import { readArtifactReviewGraphsInTx, artifactReviewGraphMatches, artifactReviewGraphReplacementValid, writeArtifactReviewGraphInTx } from './artifactReviewGraphAccountEncryptionMigration';
@@ -1009,6 +1010,7 @@ export type CreateArtifactResult =
             | "team_authentication_required"
             | "team_authentication_unavailable"
             | MemoryDecisionAdmissionError
+            | "run_not_found"
             | "internal";
       };
 
@@ -1114,6 +1116,7 @@ export async function createArtifact(params: {
             }
         }
         if (error instanceof InvalidReviewRoundStateError) return { ok: false, error: 'invalid-params' };
+        if (error instanceof WorkflowRunAccessError && error.code === 'run_not_found') return { ok: false, error: error.code };
         // inTx already owns conflict/acquisition recovery. Preserve its terminal
         // typed refusal for HTTP callers rather than starting another budget.
         if (isTransactionStorageError(error) || error instanceof PrivateStorageUnavailableError) throw error;

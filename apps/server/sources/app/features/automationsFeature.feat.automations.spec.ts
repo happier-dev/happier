@@ -4,12 +4,12 @@ import { resolveWorkflowsFeature } from './workflowsFeature';
 
 describe('resolveWorkflowsFeature', () => {
     it('advertises approved Workflow activation by default', () => {
-        expect(resolveWorkflowsFeature({} as NodeJS.ProcessEnv).features?.workflows).toEqual({ enabled: true, hostedEscrow: { enabled: false } });
+        expect(resolveWorkflowsFeature({} as NodeJS.ProcessEnv).features?.workflows).toEqual({ enabled: true, reviewOriginRun: { enabled: true }, hostedEscrow: { enabled: false } });
     });
 
     it('supports an explicit operator opt-out', () => {
         expect(resolveWorkflowsFeature({ HAPPIER_FEATURE_WORKFLOWS__ENABLED: '0' } as NodeJS.ProcessEnv).features?.workflows)
-            .toEqual({ enabled: false, hostedEscrow: { enabled: false } });
+            .toEqual({ enabled: false, reviewOriginRun: { enabled: true }, hostedEscrow: { enabled: false } });
     });
 
     it('accepts the released Automations env alias only when the canonical value is unset', () => {

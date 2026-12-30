@@ -64,6 +64,12 @@ const FEATURE_CATALOG_DEFINITION = {
     dependencies: ['workflows'],
     representation: 'server',
   },
+  'workflows.reviewOriginRun': {
+    description: 'This Home accepts and filters Review provenance by the Run that opened the comparison.',
+    defaultFailMode: 'fail_closed',
+    dependencies: ['workflows'],
+    representation: 'server',
+  },
   deployments: {
     description: 'Deployment preparation, publishing, and new deployment work.',
     defaultFailMode: 'fail_closed',

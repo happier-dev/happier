@@ -307,7 +307,7 @@ describe('project route state', () => {
         const href = buildProjectRouteHref({ workspaceRefId: 'wr_1', segment: 'changes', serverId: 'home-a',
             activeRootPath: '/repo/feature', defaultRootPath: '/repo', activeWorktreeId: 'feature-checkout',
             routeParams: { layoutId: 'named-dashboard', right: 'git', bottom: 'terminal', initialFile: 'old.ts', initialCommit: 'old-commit',
-                details: 'file', path: 'old.ts', comparison: 'branch', head: 'old-head', base: 'old-base', comparisonId: 'old-comparison',
+                details: 'file', path: 'old.ts', comparison: 'branch', head: 'old-head', base: 'old-base', comparisonId: 'old-comparison', originRunId: 'old-experiment',
                 anchor: 'range', startLine: '7' },
             details: { kind: 'scmReview', comparison: { kind: 'workingTree' }, view: 'files' } });
         expect(Object.fromEntries(new URL(href, 'https://happier.test').searchParams)).toEqual({ serverId: 'home-a',

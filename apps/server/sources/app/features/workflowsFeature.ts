@@ -9,6 +9,7 @@ export function resolveWorkflowsFeature(env: NodeJS.ProcessEnv): FeaturesPayload
         features: {
             workflows: {
                 enabled,
+                reviewOriginRun: { enabled: true },
                 // Holding a Workflow for an Account seals it with this Home's storage keyring. Happier Cloud holds none it could read.
                 hostedEscrow: { enabled: hasServerStorageKeyring(env) && !isHappierCloudCredentialDeployment(env) },
             },

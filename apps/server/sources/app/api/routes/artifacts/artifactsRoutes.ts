@@ -805,7 +805,7 @@ export function artifactsRoutes(app: Fastify) {
             response: {
                 200: ArtifactCreateHttpResponseV1Schema,
                 403: z.object({ error: z.string() }),
-                404: z.object({ error: z.literal('memory_decision_source_unavailable') }),
+                404: z.object({ error: z.enum(['memory_decision_source_unavailable', 'run_not_found']) }),
                 409: z.object({ error: z.enum(['Artifact with this ID already exists for another account', 'memory_decision_source_unsupported']) }),
                 413: ArtifactQuotaExceededV1Schema,
                 400: z.object({

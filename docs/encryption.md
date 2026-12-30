@@ -116,6 +116,7 @@ details; this list is the overview.
   everybody the Home lists for it. A dishonest Home could name a Team at that moment, also for
   a personal Project, and list readers nobody chose. It can't change the Project or Team named
   in a Review later. See [Encryption for sharing](encryption-sharing.md).
+- For encrypted Accounts, the Home can tell which Run a Review was started from.
 - **The Home keeps wait metadata for Usage.** For a recorded Turn, the request
   identifier, whether it was an approval or a question, and the request and
   decision times are stored in clear metadata. Only the Session owner can

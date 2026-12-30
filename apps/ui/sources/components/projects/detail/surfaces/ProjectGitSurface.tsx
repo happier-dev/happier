@@ -15,7 +15,8 @@ import { useScmReviewTabState } from '@/components/sessions/files/comparison/use
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { t } from '@/text';
 import { useDestinationParamsSelector } from '@/components/appShell/workspace/DestinationInstanceHost';
-import { parseSessionPaneUrlState } from '@/components/sessions/panes/url/sessionPaneUrlState';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { parseSessionPaneUrlState, serializeSessionPaneUrlState } from '@/components/sessions/panes/url/sessionPaneUrlState';
 import { useProjectSessions, useSessionListRowRenderablesForItems, useWorkspaceRefs } from '@/sync/domains/state/storage';
 import { findWorkspaceRefByScope } from '@/sync/domains/workspaces/workspaceRefs';
 import { tryBuildWorkspaceCacheKey, type WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
@@ -67,6 +68,7 @@ export const ProjectGitSurface = React.memo((props: WorkspaceScopeBase & Readonl
         gitTabState: scope?.right.tabState.git,
         reviewTabState: scope?.details.tabState[SESSION_DETAILS_SCM_REVIEW_TAB_KEY],
     }));
+    const router = useRouter();
     const routeResource = useDestinationParamsSelector(selectReviewRoute, areSnapshotProjectionsEquivalent);
     const { activeGitSubTab, setActiveGitSubTab } = useWorkspaceScmTabState({
         scopeState: { right: { tabState: { git: pane.scopeState.gitTabState } } }, setRightTabState: pane.setRightTabState,
@@ -75,15 +77,22 @@ export const ProjectGitSurface = React.memo((props: WorkspaceScopeBase & Readonl
     const { persistedReviewTabState, setPersistedReviewTabState } = useScmReviewTabState(
         reviewHost, { patchDetailsTabState: pane.patchDetailsTabState },
         SESSION_DETAILS_SCM_REVIEW_TAB_KEY, pane.scopeState.reviewTabState);
-    const mode = persistedReviewTabState?.projectChangesMode === 'git' ? 'git' : 'review';
+    const mode = !routeResource?.originRunId && persistedReviewTabState?.projectChangesMode === 'git' ? 'git' : 'review';
+    const selectMode = React.useCallback((next: string) => {
+        if (next === 'git' && routeResource?.originRunId) {
+            const params = serializeSessionPaneUrlState({ details: routeResource });
+            router.setParams(Object.fromEntries(Object.keys(params).map(key => [key, undefined])));
+        }
+        setPersistedReviewTabState({ projectChangesMode: next });
+    }, [routeResource, router, setPersistedReviewTabState]);
     // Review | Git leads the review's own comparison bar (one line of chrome); in Git it heads Git's pane.
     const reviewLabel = t('files.toolbar.review');
     const gitLabel = t('session.rightPanel.tabs.git');
     const modeSwitch = React.useMemo(() => <SegmentedTabBar tabs={[{ id: 'review', label: reviewLabel }, { id: 'git', label: gitLabel }]}
-        activeTabId={mode} onSelectTab={(next) => setPersistedReviewTabState({ projectChangesMode: next })}
-        testIDPrefix="project-changes-mode" segmentSizing="content" />, [gitLabel, mode, reviewLabel, setPersistedReviewTabState]);
-    const showInGit = React.useCallback(() => { setPersistedReviewTabState({ projectChangesMode: 'git' }); setActiveGitSubTab('commit'); },
-        [setActiveGitSubTab, setPersistedReviewTabState]);
+        activeTabId={mode} onSelectTab={selectMode}
+        testIDPrefix="project-changes-mode" segmentSizing="content" />, [gitLabel, mode, reviewLabel, selectMode]);
+    const showInGit = React.useCallback(() => { selectMode('git'); setActiveGitSubTab('commit'); },
+        [selectMode, setActiveGitSubTab]);
     const { binding: reviewBinding } = useServerCredentialAccountScopeBinding(props.serverId);
     const reviewRouteKey = workspaceScmReviewRouteKey(routeResource);
     const openReviewAllChanges = props.onOpenReviewAllChanges;

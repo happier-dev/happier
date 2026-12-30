@@ -78,7 +78,7 @@ type ReviewReader = Readonly<{ actorAccountId: string; authentication?: SessionA
 async function readReviewCandidatesInTx(tx: Tx, input: ReviewListRequestV1 & { actorAccountId: string }, before?: Readonly<{ id: string; updatedAt: Date }>): Promise<ReviewCandidateRow[]> {
     const { sql: runtime, identifier: name, dialect: provider, mysql } = storageSql();
     const { col } = dialect();
-    const { actorAccountId, limit, updated, needsDecision, workflowRunId, reviewIds, spaceId, spaceMembershipMode, sharedWithTeamId, scope } = input;
+    const { actorAccountId, limit, updated, needsDecision, workflowRunId, originRunId, reviewIds, spaceId, spaceMembershipMode, sharedWithTeamId, scope } = input;
     const usesSmart = spaceId === undefined || spaceMembershipMode === 'filter_or_manual';
     let workflowRunReviewIds: string[] | undefined;
     if (workflowRunId !== undefined && usesSmart) {
@@ -117,7 +117,7 @@ async function readReviewCandidatesInTx(tx: Tx, input: ReviewListRequestV1 & { a
     const updatedAt = col('a', 'updatedAt');
     const artifact = name('Artifact');
     const metadata = { projectSourceId: input.projectSourceId, subjectKind: input.subjectKind, sourceKind: input.sourceKind,
-        state: input.state, workflowId: input.workflowId };
+        state: input.state, workflowId: input.workflowId, originRunId };
     const smart = Object.entries(metadata).flatMap(([key, value]) => value === undefined ? [] : [sql`${col('m', key)} = ${value}`]);
     const { sourceSessionId, sourceSessionIds } = input;
     let selectedSessions = sourceSessionIds;
@@ -204,13 +204,11 @@ async function readReviewCandidatesInTx(tx: Tx, input: ReviewListRequestV1 & { a
         let candidateQuery;
         if (team === null) {
             const received = resourceGrantReceivedIdsSql({ actorAccountId, resourceTablePrefix: 'Artifact', resourceIdColumn: 'artifactId' });
-            // When the branch already narrows Artifact by primary-key IDs (pre-resolved workflowRunId),
-            // evaluate folder access directly on the outer Artifact row instead of materializing an
-            // uncorrelated `SELECT a.id FROM Artifact a WHERE a.sharedFolderId IN (...)` subquery
-            // (which SQLite turns into a full-table `SCAN a` after ANALYZE when sharedFolderId is mostly NULL).
+            // A linked Run or indexed origin already bounds the candidate rows. Check folder and Team access
+            // on those rows so SQLite doesn't scan the entire Artifact table for sparse folder memberships.
             const folderAccess = artifactFolderAccessSqlPredicate(actorAccountId);
             const teamOwnerAccess = artifactTeamOwnerMembershipSqlPredicate(actorAccountId);
-            const receivedAccess = branch.hasIdFilter
+            const receivedAccess = branch.hasIdFilter || (originRunId !== undefined && manual === undefined)
                 ? sql`(${artifactId} IN (${received}) OR ${folderAccess} OR ${teamOwnerAccess})`
                 : sql`${artifactId} IN (${received}
                     UNION ALL SELECT ${artifactId} FROM ${artifact} a WHERE ${folderAccess}

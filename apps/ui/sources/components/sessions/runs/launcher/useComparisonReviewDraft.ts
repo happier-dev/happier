@@ -17,6 +17,7 @@ export type ComparisonReviewDraftInput = Readonly<{
     cwd: string;
     comparison: ScmReviewComparisonSelector;
     comparisonId?: string | null;
+    originRunId?: string;
     scopeLabel: string;
     scopeDetail?: string | null;
     defaultWalkthrough: boolean;

@@ -83,7 +83,8 @@ const { workflowRunId: _workflowRunId, sourceSessionId: _sourceSessionId, source
 const reviewRoundStartShape = { ...reviewRoundStartIdentityShape,
   workflowRunId: z.optional(z.string().check(z.minLength(1))),
   composedWorkflowRunId: z.optional(z.string().check(z.minLength(1))),
-  sourceSessionId: z.optional(z.string().check(z.minLength(1))) };
+  sourceSessionId: z.optional(z.string().check(z.minLength(1))),
+  originRunId: z.optional(z.string().check(z.trim(), z.minLength(1))) };
 export const ReviewRoundStartMetadataV1Schema = z.union([
   z.strictObject({ ...reviewRoundStartShape, state: z.literal('running'), finishedAt: z.null() }),
   z.strictObject({ ...reviewRoundStartShape, state: z.literal('completed'), finishedAt: z.number() }),
@@ -267,7 +268,7 @@ export type ReviewRoundStartV1 = Readonly<{ reviewId: string; title: string; sub
   workflowId?: string; workflowRunId?: string; comparisonId?: string;
   /** The composed round can run in a child of the source Workflow. */
   roundWorkflowRunId?: string;
-  comparisonCapture?: ReviewRoundComparisonCaptureV1; sourceSessionId?: string; reviewedHead?: string;
+  comparisonCapture?: ReviewRoundComparisonCaptureV1; sourceSessionId?: string; originRunId?: string; reviewedHead?: string;
   reviewerIds: readonly string[]; reviewerDisplayNames?: Readonly<Record<string, string>>;
   reviewerAgentIds?: Readonly<Record<string, string>>; reviewerEngineIds?: Readonly<Record<string, ReviewEngineId>>;
   startedAt: number; initialState?: 'running' | 'completed'; newRound?: boolean;
@@ -454,7 +455,12 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
         let revision: Revision;
         if (!row) {
           try {
-            const created = await transport.create({ artifactId: input.reviewId, ...nextContent, reviewMetadata, signal: input.signal });
+            const created = await transport.create({
+              artifactId: input.reviewId,
+              ...nextContent,
+              reviewMetadata: { ...reviewMetadata, ...(input.originRunId ? { originRunId: input.originRunId } : {}) },
+              signal: input.signal,
+            });
             // Same-id creates may acknowledge an incumbent rather than our proposed content.
             const retained = created.body === nextContent.body ? next : openReviewArtifactV1(created);
             const roundOrdinal = retained.rounds.at(-1)?.ordinal ?? 0;

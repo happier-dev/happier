@@ -110,7 +110,7 @@ export class ArtifactQuotaExceededError extends HappyError {
 }
 
 /** A write refusal keeps the budget or availability cause at the HTTP boundary. */
-async function readWriteRefusal(response: Response, fallback: string): Promise<HappyError> {
+async function readWriteRefusal(response: Response, fallback: string, hasReviewOrigin = false): Promise<HappyError> {
     const value: unknown = await response.json().catch(() => null);
     const quota = response.status === 413 ? ArtifactQuotaExceededV1Schema.safeParse(value) : null;
     if (quota?.success) return new ArtifactQuotaExceededError({ budget: quota.data.budget, limitBytes: quota.data.limitBytes, usedBytes: quota.data.usedBytes });
@@ -129,6 +129,7 @@ async function readWriteRefusal(response: Response, fallback: string): Promise<H
         return new HappyError(refusal.error, true, { ...refusal, code: refusal.errorCode, status: response.status });
     }
     const code = sourceError.success ? sourceError.data
+        : response.status === 404 && hasReviewOrigin && message === 'run_not_found' ? message
         : response.status === 403 ? readArtifactWriteAccessRefusalV1(message) : undefined;
     // Every Action that saves a document shows this refusal, not only the generic document Actions.
     const cause = code ? { ok: false as const, errorCode: code, error: code, effectAttempted: false } : undefined;
@@ -1004,7 +1005,9 @@ export async function createArtifact(
 
         if (!response.ok) {
             if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) {
-                const refusal = await readWriteRefusal(response, 'Failed to create artifact');
+                const metadata = request.reviewMetadata;
+                const refusal = await readWriteRefusal(response, 'Failed to create artifact',
+                    Boolean(metadata && 'originRunId' in metadata && metadata.originRunId));
                 if (response.status === 404 && request.memoryDecisionSource && !MemoryDecisionSourceErrorCodeV1Schema.safeParse(refusal.code).success)
                     throw new HappyError('memory_decision_source_unsupported', false, { status: 404, code: 'memory_decision_source_unsupported' });
                 if (response.status === 409 && !MemoryDecisionSourceErrorCodeV1Schema.safeParse(refusal.code).success)

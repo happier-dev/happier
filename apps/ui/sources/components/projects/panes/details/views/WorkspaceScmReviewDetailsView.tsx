@@ -11,6 +11,7 @@ import { useWorkspaceScmSnapshotController } from '@/hooks/workspaces/scm/useWor
 import { NotSourceControlRepositoryState } from '@/components/workspaces/scm/states/NotSourceControlRepositoryState';
 import { SourceControlUnavailableState } from '@/components/workspaces/scm/states/SourceControlUnavailableState';
 import { SourceControlStaleSnapshotNotice } from '@/components/workspaces/scm/states/SourceControlStaleSnapshotNotice';
+import { scmComparisonSourceMatches } from '@happier-dev/protocol/scm/comparison';
 import { MANAGED_POWER_REQUIRED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import { SCM_REVIEW_LIMITS } from '@/scm/review/scmReviewLimits';
 import { useSessionSelector, useSetting, useWorkspaceRefs, useWorkspaceReviewCommentsDrafts, useWorkspaceScmCommitSelectionPatches, useWorkspaceScmCommitSelectionPaths } from '@/sync/domains/state/storage';
@@ -84,6 +85,7 @@ export type WorkspaceScmReviewDetailsViewProps = WorkspaceScopeBase & Readonly<{
     explain?: boolean;
     /** Independently authorized Session evidence; never inferred from Machine/Project access. */
     evidenceSessionId?: string;
+    originRunId?: string;
     evidenceSessions?: readonly Readonly<{ sessionId: string; label: string; latestTurnId?: string | null }>[];
     onLoadMoreEvidenceSessions?: () => void;
     onShowInGit?: () => void;
@@ -94,7 +96,7 @@ export type WorkspaceScmReviewDetailsViewProps = WorkspaceScopeBase & Readonly<{
     onExplain?: (input: Readonly<{ comparison: ScmComparison; result: ScmDiffSummaryResult | null; isCurrent: () => boolean }>) => void;
 }>;
 
-type WorkspaceReviewTarget = Readonly<{ comparison: SessionScmReviewComparison; view: SessionScmReviewView; explain: boolean; evidenceSessionId?: string }>;
+type WorkspaceReviewTarget = Readonly<{ comparison: SessionScmReviewComparison; view: SessionScmReviewView; explain: boolean; evidenceSessionId?: string; originRunId?: string }>;
 
 /** The branch a working-tree review is on; other comparisons name their own endpoints. */
 function pendingComparisonBranch(comparison: Readonly<{ kind: string }>, snapshot: Readonly<{ branch: Readonly<{ head?: string | null; detached?: boolean }> }> | null | undefined): string | null {
@@ -103,7 +105,8 @@ function pendingComparisonBranch(comparison: Readonly<{ kind: string }>, snapsho
 }
 
 export function workspaceScmReviewRouteKey(target?: Partial<WorkspaceReviewTarget> | null): string {
-    return JSON.stringify([target?.comparison, target?.view, target?.explain, target?.evidenceSessionId]);
+    return JSON.stringify([target?.comparison, target?.view, target?.explain, target?.evidenceSessionId,
+        ...(target?.originRunId ? [target.originRunId] : [])]);
 }
 
 export const WorkspaceScmReviewDetailsView = React.memo((props: WorkspaceScmReviewDetailsViewProps) => {
@@ -118,8 +121,9 @@ export const WorkspaceScmReviewDetailsView = React.memo((props: WorkspaceScmRevi
             ? readSessionScmReviewTarget(persistedReviewTabState.workspaceReviewTarget) : undefined;
         return { comparison: saved?.comparison ?? props.comparison ?? { kind: 'workingTree' },
             view: saved?.view ?? props.view ?? 'files', explain: saved?.explain ?? props.explain === true,
-            evidenceSessionId: saved?.evidenceSessionId ?? props.evidenceSessionId };
-    }, [hostKey, routeKey, props.onSelectTarget, props.comparison, props.view, props.explain, props.evidenceSessionId,
+            evidenceSessionId: saved?.evidenceSessionId ?? props.evidenceSessionId,
+            originRunId: saved ? saved.originRunId : props.originRunId };
+    }, [hostKey, routeKey, props.onSelectTarget, props.comparison, props.view, props.explain, props.evidenceSessionId, props.originRunId,
         persistedReviewTabState?.workspaceReviewHost, persistedReviewTabState?.workspaceReviewRouteKey, persistedReviewTabState?.workspaceReviewTarget]);
     const selectTarget = React.useCallback((next: WorkspaceReviewTarget) => {
         setPersistedReviewTabState({ workspaceReviewHost: hostKey, workspaceReviewRouteKey: routeKey, workspaceReviewTarget: next });
@@ -215,7 +219,12 @@ const WorkspaceReviewBody = React.memo((props: WorkspaceScmReviewDetailsViewProp
     const onFilePress = useEventCallback((file: ScmFileStatus) => props.onOpenFile?.(file.fullPath));
     const onFilePressPinned = useEventCallback((file: ScmFileStatus) => props.onOpenFilePinned?.(file.fullPath));
     const selectTarget = useEventCallback((patch: Partial<WorkspaceReviewTarget>) => {
-        const next = { comparison, view, explain, evidenceSessionId: props.evidenceSessionId, ...patch };
+        const next = { comparison, view, explain, evidenceSessionId: props.evidenceSessionId, originRunId: props.originRunId, ...patch };
+        if (next.originRunId && patch.comparison && !scmComparisonSourceMatches(
+            scmComparisonSourceOf(comparison, ''), scmComparisonSourceOf(patch.comparison, ''),
+        )) {
+            next.originRunId = undefined;
+        }
         if ((next.comparison.kind === 'session' || next.comparison.kind === 'turnCheckpoint')
             && (!next.evidenceSessionId || (props.evidenceSessions
                 && !props.evidenceSessions.some(choice => choice.sessionId === next.evidenceSessionId)))) return;
@@ -347,11 +356,14 @@ const WorkspaceReviewBody = React.memo((props: WorkspaceScmReviewDetailsViewProp
         ? persistedReviewTabState.reviewRunIds.filter((id): id is string => typeof id === 'string') : null;
     const startReview = useEventCallback(() => {
         if (props.workspace || !bound.scope || !bound.machine || !bound.isCurrent()) return;
+        const originRunId = displayedSelector.kind === 'revisionRange' && !props.host.sessionId
+            ? props.originRunId : undefined;
         pane.openDetailsTab(createComparisonReviewExecutionRunDraftDetailsTab({
+            originRunId,
             cwd: props.rootPath, comparison: displayedSelector, scopeLabel,
             scopeDetail: capturedFileCount === null ? scopeDetail : t('scmComparison.fileCount', { count: capturedFileCount }),
             defaultWalkthrough: Boolean(props.host.sessionId),
-            origin: { scopeId: props.scopeId, tab: createSessionScmReviewDetailsTab({ comparison, view, explain, evidenceSessionId: props.evidenceSessionId }) },
+            origin: { scopeId: props.scopeId, tab: createSessionScmReviewDetailsTab({ comparison, view, explain, evidenceSessionId: props.evidenceSessionId, originRunId }) },
         }, props.host.sessionId ? undefined : { machineId: props.machineId, cwd: props.rootPath },
         props.host.sessionId ?? undefined), { intent: 'preview', start: true });
     });

@@ -115,10 +115,12 @@ export function createComparisonReviewExecutionRunDraftDetailsTab(
     sessionId?: string,
 ): DetailsTab {
     const tab = createExecutionRunLauncherDetailsTab('review');
-    const { cwd, comparison, comparisonId } = comparisonReview;
+    const { cwd, comparison, comparisonId, originRunId } = comparisonReview;
     const comparisonKey = scmComparisonKey(comparisonId ? { ...comparison, comparisonId } : comparison);
     // A Project pane can open the same comparison selector for two evidence Sessions before either is captured.
-    const key = `${tab.key}:${JSON.stringify([cwd, comparisonKey, ...(sessionId ? [sessionId] : [])])}`;
+    const comparisonAddress = [cwd, comparisonKey, ...(sessionId ? [sessionId] : []),
+        ...(originRunId ? [{ originRunId }] : [])];
+    const key = `${tab.key}:${JSON.stringify(comparisonAddress)}`;
     return { ...tab, key, resource: { kind: 'executionRunLauncher', intent: 'review', comparisonReview,
         ...(detachedWorkspace ? { sessionId: null, workspace: detachedWorkspace } : {}),
         ...(sessionId ? { sessionId } : {}) } };

@@ -75,7 +75,10 @@ export const FeatureGatesSchema = lazyZodSchema(() => z.object({
     // Keep an absent bit distinguishable from a Home's explicit disablement.
     enabled: z.optional(z.boolean()),
     hostedEscrow: z.catch(z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED), DEFAULT_GATE_DISABLED),
-  })), { hostedEscrow: DEFAULT_GATE_DISABLED }), { hostedEscrow: DEFAULT_GATE_DISABLED }),
+    reviewOriginRun: z.catch(z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED), DEFAULT_GATE_DISABLED),
+  })), { hostedEscrow: DEFAULT_GATE_DISABLED, reviewOriginRun: DEFAULT_GATE_DISABLED }), {
+    hostedEscrow: DEFAULT_GATE_DISABLED, reviewOriginRun: DEFAULT_GATE_DISABLED,
+  }),
   deployments: z.catch(z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED), DEFAULT_GATE_DISABLED),
   bots: z.catch(z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED), DEFAULT_GATE_DISABLED),
   connectedServices: z._default(z.optional(z

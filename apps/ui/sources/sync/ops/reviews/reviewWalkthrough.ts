@@ -6,6 +6,7 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions/execut
 import { readReviewStartActionResultV1 } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
 import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 
+import { supportsReviewOriginRun } from '@/sync/api/reviews/originRun';
 import { createLazyDefaultActionExecutor } from '@/sync/ops/actions/lazyDefaultActionExecutor';
 import { readActionExecutionFailureRecord, resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { captureScmComparisonForSession } from '@/sync/ops/scmDiffSummary/generate';
@@ -141,6 +142,7 @@ export async function startReviewOfComparison(params: Readonly<{
     cwd: string;
     comparison: ScmReviewComparisonSelector;
     comparisonId?: string | null;
+    originRunId?: string;
     plan: ReviewWalkthroughPlan;
     instructions: string;
     launchInput?: Record<string, unknown>;
@@ -159,10 +161,15 @@ export async function startReviewOfComparison(params: Readonly<{
         plan: params.plan, instructions: params.instructions, comparisonId: captured.comparisonId,
         pending: params.comparison.kind === 'workingTree',
     });
+    const { originRunId: _originRunId, ...launchInput } = params.launchInput ?? {};
+    const serverId = params.authority?.scope.serverId ?? params.serverId;
+    const originRunId = params.originRunId && params.sessionId === null && params.comparison.kind === 'revisionRange'
+        && serverId && await supportsReviewOriginRun(serverId, params.authority?.signal) ? params.originRunId : undefined;
     const input = {
-        ...params.launchInput,
+        ...launchInput,
         ...walkthroughInput,
-        reviewers: params.launchInput?.reviewers ?? walkthroughInput.reviewers,
+        reviewers: launchInput.reviewers ?? walkthroughInput.reviewers,
+        ...(originRunId ? { originRunId } : {}),
     };
     const result = await params.start(input);
     if (!result.ok) return failure(result, 'review_start_failed');

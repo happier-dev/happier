@@ -99,7 +99,8 @@ export const ReviewWorkflowLinkArtifactMutationV1Schema = lazyZodSchema(() => z.
     expectedHeaderVersion: z.nonoptional(ArtifactJsonUpdateHttpInputV1Schema.shape.expectedHeaderVersion),
     expectedBodyVersion: z.nonoptional(ArtifactJsonUpdateHttpInputV1Schema.shape.expectedBodyVersion),
     reviewMetadata: ReviewRoundStartMetadataV1Schema,
-}).check(z.refine(value => value.reviewMetadata.workflowRunId !== undefined)));
+}).check(z.refine(value => value.reviewMetadata.workflowRunId !== undefined
+    && value.reviewMetadata.originRunId === undefined)));
 
 export function bindReviewWorkflowLinkArtifactMutationV1(input: ReviewWorkflowLinkV1) {
     return { path: `/v1/artifacts/${encodeURIComponent(input.artifactId)}`, body: {
