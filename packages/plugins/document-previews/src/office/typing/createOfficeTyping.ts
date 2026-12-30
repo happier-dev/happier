@@ -404,6 +404,23 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
         await saveEdition(as, opened, savedBytes ?? await adapter.save(), submitted, answer);
     }
 
+    /** Puts the person's changes into the edition they were compared with and saves that. */
+    async function saveMine(shown: Comparison) {
+        const edits = [];
+        const savedEntries = [];
+        for (const [key, entry] of entries) {
+            const place = shown.places.get(key);
+            if (!place) continue;
+            const edit = editAt(place, entry.value);
+            await adapter.edit(edit);
+            edits.push(edit);
+            savedEntries.push(entry);
+        }
+        if (!savedEntries.length) return;
+        const answer = savedEntries.some(({ draft }) => draft.words) ? readFollowing(edits) : undefined;
+        await saveEdition('replace', shown.edition, await adapter.save(), savedEntries, answer, shown);
+    }
+
     function editablePhase() {
         return !['changed', 'saving', 'unconfirmed'].includes(state.phase.kind) && !comparison;
     }
@@ -521,11 +538,14 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
             });
         },
         save() {
+            const pressedAt = state.phase;
+            // This press belongs to the save that is under way; its answer decides what the next press does.
+            if (pressedAt.kind === 'saving') return work;
             const answer = following;
             const typed = closeField();
             return enqueue(async () => {
                 if (pending && state.phase.kind === 'unconfirmed' && state.phase.current === 'original' && !state.phase.canApplyAgain) {
-                    if (pending.request.as === 'replace') await submit(pending);
+                    if (pending.request.as === 'replace' && state.phase === pressedAt) await submit(pending);
                     return;
                 }
                 if (!entries.size) {
@@ -541,11 +561,15 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
                     else await saveDraft(attempt.request.as, attempt.request.as === 'replace' ? answer : undefined);
                     return;
                 }
+                // The answer failed before anything was sent: the same press again repeats that answer.
+                if (comparison && state.phase.kind === 'refused') return saveMine(comparison);
                 if (!typed && !editablePhase()) return;
                 await saveDraft('replace', answer);
             });
         },
         saveCopy() {
+            const pressedAt = state.phase;
+            if (pressedAt.kind === 'saving') return work;
             const typed = closeField();
             return enqueue(async () => {
                 if (!entries.size) {
@@ -553,7 +577,7 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
                     return;
                 }
                 if (pending) {
-                    if (pending.request.as === 'copy') await submit(pending);
+                    if (pending.request.as === 'copy' && state.phase === pressedAt) await submit(pending);
                     return;
                 }
                 await saveDraft('copy');
@@ -565,19 +589,7 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
             return enqueue(async () => {
                 // The press answers the values it was shown beside, never a version that arrived since.
                 if (state.phase.kind !== 'changed' || !state.phase.reviewing || !comparison || comparison !== shown) return;
-                const edits = [];
-                const savedEntries = [];
-                for (const [key, entry] of entries) {
-                    const place = comparison.places.get(key);
-                    if (!place) continue;
-                    const edit = editAt(place, entry.value);
-                    await adapter.edit(edit);
-                    edits.push(edit);
-                    savedEntries.push(entry);
-                }
-                if (!savedEntries.length) return;
-                const answer = savedEntries.some(({ draft }) => draft.words) ? readFollowing(edits) : undefined;
-                await saveEdition('replace', comparison.edition, await adapter.save(), savedEntries, answer, comparison);
+                await saveMine(comparison);
             });
         },
         useLatest() {

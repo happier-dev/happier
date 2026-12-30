@@ -644,6 +644,24 @@ it('retries Use mine against the reviewed edition after the host refuses it', as
     expect(typing.get().phase.kind).toBe('saved');
 });
 
+it('repeats Use mine when the file could not be made the first time', async () => {
+    const { typing, host, adapter, external, file } = await setup();
+    await typing.begin(cell('B6'));
+    typing.type('19');
+    external({ ...blank, cells: { B6: 11, B7: 25, C6: 16 } });
+    await typing.save();
+    await typing.reviewLatest();
+    host.saveOpenableContent.mockClear();
+    vi.spyOn(adapter, 'save').mockRejectedValueOnce(new Error('the viewer could not write the file'));
+    await typing.useMine();
+    expect(typing.get().phase.kind).toBe('refused');
+    expect(host.saveOpenableContent).not.toHaveBeenCalled();
+    await Promise.all([typing.save(), typing.save()]);
+    expect(host.saveOpenableContent).toHaveBeenCalledTimes(1);
+    expect(file().cells).toEqual({ B6: 19, B7: 25, C6: 24 });
+    expect(typing.get().phase.kind).toBe('saved');
+});
+
 it.each([false, true])('retries a refused copy without replacing the open file (reviewed: %s)', async reviewed => {
     const { typing, host, external, file, copies } = await setup();
     await typing.begin(cell('B6'));
@@ -699,6 +717,41 @@ it('describes a lost copy explicitly and lets the person save a copy again', asy
     await typing.saveCopy();
     expect(copies.map(copy => decode(copy).cells.B6)).toEqual([19]);
     expect(file().cells.B6).toBe(7);
+});
+
+it.each(['save', 'saveCopy'] as const)('writes once when %s is pressed twice and its reply is lost or refused', async action => {
+    for (const reply of [{ status: 'unconfirmed', current: 'original', canApplyAgain: false },
+        { status: 'refused', errorCode: 'approval_required', approvalArtifactId: 'approval' }] as const) {
+        const { typing, host } = await setup();
+        await typing.begin(cell('B6'));
+        typing.type('19');
+        host.saveOpenableContent.mockResolvedValueOnce(reply);
+        await Promise.all([typing[action](), typing[action]()]);
+        expect(typing.get().phase.kind).toBe(reply.status);
+        expect(typing.get().drafts).toMatchObject([{ typed: '19' }]);
+        expect(host.saveOpenableContent).toHaveBeenCalledTimes(1);
+
+        // Seeing that answer and pressing again twice is one more try.
+        await Promise.all([typing[action](), typing[action]()]);
+        expect(host.saveOpenableContent).toHaveBeenCalledTimes(2);
+        expect(typing.get().phase.kind).toBe('saved');
+    }
+});
+
+it('repeats a failed save with what the person typed last', async () => {
+    const { typing, host, file } = await setup();
+    await typing.begin(cell('B6'));
+    typing.type('19');
+    host.saveOpenableContent.mockRejectedValueOnce(new Error('connection lost'));
+    host.statOpenableContent.mockResolvedValueOnce({ status: 'unavailable' });
+    await typing.save();
+    await typing.checkAgain();
+    expect(typing.get().drafts).toMatchObject([{ typed: '19' }]);
+    await typing.checkAgain();
+    expect(typing.get().phase).toMatchObject({ kind: 'unconfirmed', current: 'original' });
+    await Promise.all([typing.save(), typing.save()]);
+    expect(file().cells.B6).toBe(19);
+    expect(host.saveOpenableContent).toHaveBeenCalledTimes(2);
 });
 
 it('adopts the approved bytes observed by refresh without a host read or another save', async () => {
