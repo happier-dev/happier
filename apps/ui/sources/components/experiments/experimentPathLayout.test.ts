@@ -65,6 +65,19 @@ describe('layoutExperimentPath', () => {
         expect(narrow.posts.at(-1)!.x + narrow.posts.at(-1)!.width).toBeLessThanOrEqual(480);
     });
 
+    it('keeps a long figure whole, and stands the number of a try only where nothing else stands', () => {
+        const words = measure({ format: (value) => `${value} ms`, formatChange: (from, to) => `−${from - to} ms` });
+        const draw = (rest: readonly ExperimentTry[]) => layoutExperimentPath(view([attempt('kept', 42, 'kept'), attempt('worse', 100, 'worse', 'kept'), ...rest], 'kept',
+            { measure: words, before: { value: 400, readings: [] } }), { ...size, width: 648 })!;
+        const unmeasured = Array.from({ length: 10 }, (_, index) => attempt(`none-${index}`, null, 'unmeasured', 'kept'));
+        const free = draw(unmeasured);
+        expect(free.steps[1]!.ownWidth).toBeGreaterThanOrEqual(105);
+        expect(free.posts.find(({ id }) => id === 'worse')!.value).toMatchObject({ text: '100 ms', side: 'right' });
+        // Beside marks at every column there is no room for a number at its right, and the step's words or the mark before it are at its left.
+        const crowded = draw(unmeasured.map((item) => ({ ...item, value: 100, outcome: 'worse' as const })));
+        expect(crowded.posts.slice(0, -1).map(({ value }) => value)).toEqual(crowded.posts.slice(0, -1).map(() => null));
+    });
+
     it('keeps room below the ground only for words that are drawn there', () => {
         const some = layoutExperimentPath(view([attempt('worse', 11, 'worse')], null), size)!;
         const none = layoutExperimentPath(view([attempt('one', 9, 'kept')], 'one'), size)!;

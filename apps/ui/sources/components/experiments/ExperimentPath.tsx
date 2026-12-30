@@ -12,12 +12,9 @@ import { capitalizeExperimentWords, describeExperimentOutcome, describeExperimen
 import { EXPERIMENT_PATH_METRICS as M, layoutExperimentPath } from './experimentPathLayout';
 import { EXPERIMENT_BEFORE_ID, isExperimentTryRefused, readExperimentBaseValue, readExperimentBestValue, type ExperimentView } from './experimentView';
 
-const MARK_RADIUS = 7;
+const MARK_RADIUS = M.markRadius;
 /** In a list a narrower step carries only its number; its name would be two letters. */
 const SMALL_NAME_MIN_PX = 96;
-/** Right of its mark a value needs this much of its column; the last one of a step has no neighbour to reach into. In a narrower column it stands left. */
-const VALUE_BESIDE_MIN_PX = 60;
-const LAST_VALUE_BESIDE_MIN_PX = 88;
 
 /**
  * The path of an experiment on a wide page: every try that helped is a step one can stand on, as high as what
@@ -166,20 +163,19 @@ export const ExperimentPath = React.memo(function ExperimentPath(props: Readonly
                             {small || currentNumber === view.current.name ? null : <Text variant="meta" style={styles.quiet}>{currentNumber}</Text>}
                         </HappierPressable>
                     ) : null}
-                    {layout.posts.map((post, index) => {
+                    {layout.posts.map((post) => {
                         const broke = post.item.outcome === 'broke';
                         const refused = isExperimentTryRefused(post.item);
                         const top = post.y === null ? layout.groundY : Math.min(post.y, post.fromY) - MARK_RADIUS;
                         const reason = describeExperimentReason(post.item, view);
-                        const showValue = !small && post.y !== null && post.item.value !== null && Math.abs(post.y - post.fromY) >= 1;
                         return (
                             <HappierPressable key={post.id} testID={`experiment-post-${post.id}`} accessibilityRole="button" selected={openId === post.id}
                                 accessibilityLabel={[post.item.name, post.item.value === null ? null : measure.format(post.item.value), reason].filter(Boolean).join(', ')}
                                 onPress={() => onOpen(post.id)} style={[styles.post, { left: post.x, width: post.width, top, height: size.height - top }]}>
-                                {showValue ? (
-                                    <Text variant="meta" emphasis="semiBold" numberOfLines={1} style={[styles.postValue, post.width < (layout.posts[index + 1]?.fromY === post.fromY ? VALUE_BESIDE_MIN_PX : LAST_VALUE_BESIDE_MIN_PX) ? { right: post.width / 2 + MARK_RADIUS + 4 } : { left: post.width / 2 + MARK_RADIUS + 4 }, {
-                                        top: post.y! - top - 8, backgroundColor: post.y! < post.fromY ? theme.colors.surface.base : 'transparent', color: refused ? danger : theme.colors.text.secondary }]}>
-                                        {measure.format(post.item.value!)}
+                                {post.value ? (
+                                    <Text variant="meta" emphasis="semiBold" numberOfLines={1} style={[styles.postValue, post.value.side === 'left' ? { right: post.width / 2 + MARK_RADIUS + 4, textAlign: 'right' } : { left: post.width / 2 + MARK_RADIUS + 4 }, {
+                                        width: post.value.width, maxWidth: post.value.width, top: post.y! - top - 8, backgroundColor: post.y! < post.fromY ? theme.colors.surface.base : 'transparent', color: refused ? danger : theme.colors.text.secondary }]}>
+                                        {post.value.text}
                                     </Text>
                                 ) : null}
                                 {layout.dense ? null : (

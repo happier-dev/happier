@@ -19,6 +19,8 @@ export type ExperimentPathPost = Readonly<{
     fromY: number;
     /** Null without a valid measurement: only its place and its reason. */
     y: number | null;
+    /** Its number beside its mark, or null where the words of its step or a neighbour leave no room: the open try and the list say it. */
+    value: Readonly<{ text: string; width: number; side: 'left' | 'right' }> | null;
     item: ExperimentTry;
 }>;
 export type ExperimentPathLayout = Readonly<{
@@ -43,6 +45,7 @@ export const EXPERIMENT_PATH_METRICS = Object.freeze({
     depthX: 14,
     depthY: 9,
     minimumTopRoom: 44,
+    markRadius: 7,
 });
 
 /** In a list: only what a step brought stands on it, and nothing below the ground. */
@@ -58,14 +61,22 @@ const MINIMUM_UNITS_SETTLED = 4.6;
 /** A narrower column can't hold the words of a try. */
 const MINIMUM_CAPTION_PX = 60;
 /** The figure of a step ("−0.2 s") is never cut: its widest character and the room at its sides. */
-const FIGURE_CHARACTER_PX = 11;
+const FIGURE_CHARACTER_PX = 14;
 const FIGURE_ROOM_PX = 14;
 const LONGEST_FIGURE = 10;
-/** What words keep free before a hanging mark: half of it and a gap, and on the page its value at its left. */
-const HANGING_MARK_ROOM_PX = Object.freeze({ small: 12, page: 48 });
+/** What words keep free before a hanging mark: half of it and a gap. */
+const HANGING_MARK_ROOM_PX = 12;
+/** Beside a mark stands its number: how far from the middle of the mark, and how wide it is. */
+const VALUE_GAP_PX = 4;
+const VALUE_CHARACTER_PX = 8;
+const VALUE_INSETS_PX = 6;
+const VALUE_LINE_PX = 16;
 /** A target further away than this many times what was gained would flatten the picture. */
 const FAR_TARGET_RATIO = 2.4;
 const BELOW_TARGET_PX = 5;
+
+const valueWidth = (text: string) => VALUE_INSETS_PX + VALUE_CHARACTER_PX * text.length;
+const valueReach = (text: string) => EXPERIMENT_PATH_METRICS.markRadius + VALUE_GAP_PX + valueWidth(text);
 
 export function layoutExperimentPath(view: ExperimentView, size: Readonly<{ width: number; height: number; topRoom: number; small?: boolean }>): ExperimentPathLayout | null {
     const before = view.before.value;
@@ -123,16 +134,41 @@ export function layoutExperimentPath(view: ExperimentView, size: Readonly<{ widt
         return short ? Math.max(y, targetY! + depthY + BELOW_TARGET_PX) : y;
     };
 
+    /** What hangs below its step or stands above it says its number where neither the step's words nor a neighbour's mark or number stand. */
+    const placePosts = (items: readonly ExperimentTry[], startX: number, fromY: number) => {
+        const drawn = items.flatMap((item, index) => item.value === null ? [] : [{ index, center: startX + (index + 0.5) * unit, y: placeOf(item.value) }]);
+        const own: ExperimentPathPost[] = [];
+        items.forEach((item, index) => {
+            const mark = drawn.find((other) => other.index === index);
+            const text = size.small || !mark || Math.abs(mark.y - fromY) < 1 ? null : view.measure.format(item.value!);
+            let value: ExperimentPathPost['value'] = null;
+            if (mark && text !== null) {
+                // A neighbour is in the way with its mark and with the line it hangs from.
+                const near = drawn.filter(({ y }) => mark.y > Math.min(y, fromY) - VALUE_LINE_PX && mark.y < Math.max(y, fromY) + VALUE_LINE_PX);
+                const next = near.find((other) => other.index > index);
+                const before = near.filter((other) => other.index < index).at(-1);
+                const beforeValue = before && own[before.index]!.value;
+                const free = next ? next.center - EXPERIMENT_PATH_METRICS.markRadius : startX + items.length * unit;
+                const taken = before ? before.center + (beforeValue?.side === 'right' ? valueReach(beforeValue.text) : EXPERIMENT_PATH_METRICS.markRadius) : startX;
+                const reach = valueReach(text);
+                if (mark.center + reach <= free) value = { text, width: valueWidth(text), side: 'right' };
+                else if (mark.center - reach >= taken) value = { text, width: valueWidth(text), side: 'left' };
+            }
+            own.push({ id: item.id, item, x: startX + index * unit, width: unit, fromY, y: mark?.y ?? null, value });
+        });
+        return own;
+    };
+
     let x = 0;
     const steps: ExperimentPathStep[] = [];
     const posts: ExperimentPathPost[] = [];
     for (const group of groups) {
         const width = stepWidth + group.posts.length * unit;
         const y = placeOf(group.value);
-        const own = group.posts.map((item, index): ExperimentPathPost => ({ id: item.id, item, x: x + stepWidth + index * unit, width: unit, fromY: y,
-            y: item.value === null ? null : placeOf(item.value) }));
+        const own = placePosts(group.posts, x + stepWidth, y);
         const hanging = own.find((post) => post.y !== null && post.y > y + 1);
-        steps.push({ id: group.id, x, width, ownWidth: hanging ? Math.max(stepWidth, hanging.x + hanging.width / 2 - HANGING_MARK_ROOM_PX[size.small ? 'small' : 'page'] - x) : width, y, item: group.item,
+        const wordsEnd = hanging ? hanging.x + hanging.width / 2 - (hanging.value?.side === 'left' ? valueReach(hanging.value.text) : HANGING_MARK_ROOM_PX) - x : width;
+        steps.push({ id: group.id, x, width, ownWidth: hanging ? Math.max(stepWidth, wordsEnd) : width, y, item: group.item,
             best: view.bestId === null ? group.item === null : group.id === view.bestId });
         posts.push(...own);
         x += width;
