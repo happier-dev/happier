@@ -925,7 +925,8 @@ export function readArtifactForCallerInTx(tx: Tx, input: Readonly<{ actorAccount
     pinnedContent?: DeploymentArtifactContentReferenceV1 }>):
     Promise<ArtifactFullReadResult>;
 export function readArtifactForCallerInTx(tx: Tx, input: Readonly<{ actorAccountId: string; authentication?: SessionAccessAuthentication; artifactId: string; projection?: 'headers';
-    admittedContent?: ArtifactContentReadAdmission; projectSourceId?: string; captureHistoryWriterBasis?: ArtifactHistoryWriterCapture }>):
+    admittedContent?: ArtifactContentReadAdmission; projectSourceId?: string; captureHistoryWriterBasis?: ArtifactHistoryWriterCapture;
+    pinnedContent?: DeploymentArtifactContentReferenceV1 }>):
     Promise<Readonly<{ ok: true; artifact: ArtifactListItemForCaller }> | ArtifactReadFailure>;
 export async function readArtifactForCallerInTx(tx: Tx, input: Readonly<{
     actorAccountId: string; authentication?: SessionAccessAuthentication; artifactId: string; projection?: 'headers'; admittedContent?: ArtifactContentReadAdmission; projectSourceId?: string;
