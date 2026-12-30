@@ -29,8 +29,9 @@ export function describeSessionWorkEvent(
 ): string {
     const names = joinList(event.helpers.map(helper => helper.name), locale);
     const count = event.helpers.length;
+    const time = () => formatWithCachedDateTimeFormatter(new Date(event.atMs), locale, { hour: 'numeric', minute: '2-digit' });
     switch (event.kind) {
-        case 'stopped_all': return words.stoppedAll({ who, time: formatWithCachedDateTimeFormatter(new Date(event.atMs), locale, { hour: 'numeric', minute: '2-digit' }) });
+        case 'stopped_all': return words.stoppedAll({ who, time: time() });
         case 'went_on_all': return count === 0 ? words.wentOnAll({ who }) : words.wentOnWithout({ names });
         case 'stopped': return words.stopped({ who, names });
         case 'went_on': return words.wentOn({ names, count });
@@ -40,6 +41,7 @@ export function describeSessionWorkEvent(
         case 'answered': return event.answer ? words.answeredWith({ who, names, answer: event.answer }) : words.answered({ who, names });
         case 'dismissed': return words.dismissed({ who, names });
         case 'saved_as_tasks': return words.savedAsTasks({ who });
+        case 'lead_changed': return words.leadsSince({ names, time: time() });
     }
 }
 
@@ -55,10 +57,13 @@ export function recordSessionWorkEvent(input: SessionWorkEventInput & Readonly<{
     const event: SessionWorkEventV1 = { v: 1, kind, accountId: scope.accountId, helpers, ...(requestId ? { requestId } : {}) };
     const profile = storage.getState().profile;
     const name = profile.id === scope.accountId ? [profile.firstName, profile.lastName].filter(Boolean).join(' ') || profile.username : null;
+    // Who leads is read long after the press, so its plain sentence leaves the time to the row.
+    const message = kind === 'lead_changed' ? `${joinList(helpers.map(helper => helper.name), 'en')} leads from now on`
+        : describeSessionWorkEvent({ ...event, atMs: Date.now() }, name || 'Somebody', undefined, 'en');
     fireAndForget(persistSessionEventMessage({
         scope, sessionId: leadSessionId, isCurrent: lifetime.isCurrent,
         localId: `${SESSION_WORK_EVENT_LOCAL_ID_PREFIX}${input.key ?? randomUUID()}`,
-        data: { type: 'message', message: describeSessionWorkEvent({ ...event, atMs: Date.now() }, name || 'Somebody', undefined, 'en'), [SESSION_WORK_EVENT_SIDECAR_KEY]: event },
+        data: { type: 'message', message, [SESSION_WORK_EVENT_SIDECAR_KEY]: event },
     }), { tag: 'recordSessionWorkEvent' });
 }
 

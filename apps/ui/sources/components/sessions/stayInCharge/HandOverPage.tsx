@@ -31,6 +31,7 @@ import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSession
 import { readSavedTaskHandoverSelections } from '@/components/sessions/work/sessionWorkTaskItems';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useSession } from '@/sync/domains/state/storage';
+import { recordSessionWorkEvent } from '@/sync/ops/sessions/sessionWorkEvents';
 import { setSessionManager } from '@/sync/ops/relations/setSessionManager';
 import { t } from '@/text';
 import { formatMoment } from '@/utils/datetime/formatMoment';
@@ -149,6 +150,9 @@ function HandOverForm({ sessionId, title, agentId, lifetime, accountId, facts, l
         }));
         if (!leadsSavedJob && job === null && !settled.some(outcome => outcome.state === 'over')) return;
         setEndedAtMs(current => current ?? Date.now());
+        // An agent of the same name says nothing new, so its chat is named.
+        const name = to.agentId && to.agentId !== agentId ? formatAgentLikeIdForDisplay(to.agentId) : to.title;
+        recordSessionWorkEvent({ lifetime, leadSessionId: sessionId, kind: 'lead_changed', helpers: [{ name, sessionId: to.sessionId }], key: `lead_changed:${noteId}:${to.sessionId}` });
         if (told?.state !== 'over') await tell(to);
     };
     const candidates = React.useRef(new Map<string, SessionSelectionCandidate>());

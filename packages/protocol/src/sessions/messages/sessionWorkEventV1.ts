@@ -20,10 +20,10 @@ export function getGeneratedSessionEventNoticePrefix(event: Readonly<{ type: str
 
 export const SessionWorkEventV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
-  kind: z.enum(['stopped_all', 'went_on_all', 'stopped', 'went_on', 'paused', 'allowed', 'wrote', 'answered', 'dismissed', 'saved_as_tasks']),
+  kind: z.enum(['stopped_all', 'went_on_all', 'stopped', 'went_on', 'paused', 'allowed', 'wrote', 'answered', 'dismissed', 'saved_as_tasks', 'lead_changed']),
   /** Who pressed. */
   accountId: z.string().check(z.minLength(1)),
-  /** The helpers it was about, named as they were then. For `went_on_all`: those that did not go on. */
+  /** The helpers it was about, named as they were then. For `went_on_all`: those that did not go on. For `lead_changed`: the new lead. */
   helpers: z.array(z.strictObject({
     name: z.string().check(z.minLength(1)),
     sessionId: z.optional(z.string().check(z.minLength(1))),

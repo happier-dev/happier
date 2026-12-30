@@ -18,6 +18,8 @@ import type { WorkPiece } from '@/components/sessions/work/workPieces';
 import { stayInChargeWorkSources } from '@/components/dev/stayInCharge/stayInChargeFixture';
 import { buildWorkBoardItemKeyV1 } from '@happier-dev/protocol/boards/workBoardV1';
 import { Modal } from '@/modal';
+import { RawRecordSchema } from '@happier-dev/session-core/raw';
+import { TranscriptEventRow } from '@/components/sessions/transcript/events/TranscriptEventRow';
 import { profileDefaults } from '@/sync/domains/profiles/profile';
 import { captureActiveServerAccountScopeLifetime, retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { getStorage } from '@/sync/domains/state/storage';
@@ -47,6 +49,9 @@ const told: { localId: string; content: unknown }[] = [];
 // The note passes through the real send, which reads the chat first.
 const SLOW = { timeout: 15_000 };
 let lostAnswers = 0;
+/** What the old chat keeps, by the row's own id. */
+const written: { url: string; localId: string; content: { v: unknown } }[] = [];
+let refusals = 0;
 const base = stayInChargeWorkSources({ limited: false });
 let work: SessionWorkSources = base;
 const workOf = (facts: Partial<SessionWorkSources['projection']>): SessionWorkSources => ({ ...base, projection: { ...base.projection,
@@ -65,6 +70,8 @@ beforeEach(async () => {
     moved.clear();
     told.length = 0;
     lostAnswers = 0;
+    written.length = 0;
+    refusals = 0;
     work = workOf({});
     editJob.mockReset().mockResolvedValue({ ok: true, result: { status: 'applied' } });
     vi.mocked(Modal.show).mockClear();
@@ -82,8 +89,19 @@ beforeEach(async () => {
         const helper = /^\/v1\/sessions\/(page|tests)\/manager$/.exec(path)?.[1];
         if (helper) {
             const input = JSON.parse(String(init?.body)) as { managerSessionId: string };
+            if (refusals > 0) { refusals -= 1; return Response.json({ error: 'unavailable' }, { status: 503 }); }
             moved.set(helper, input);
             return Response.json({ ok: true, sessionId: helper, managerSessionId: input.managerSessionId, attachedAt: 1 });
+        }
+        const row = /^\/v2\/sessions\/lead\/messages\/by-local-id\/(.+)$/.exec(path)?.[1];
+        if (row) {
+            const kept = written.find(({ localId }) => localId === decodeURIComponent(row));
+            return kept ? Response.json({ message: { id: 'line', seq: 1, localId: kept.localId, createdAt: 1, updatedAt: 1, content: kept.content } }) : Response.json({}, { status: 404 });
+        }
+        if (/^\/v2\/sessions\/[^/]+\/messages$/.test(path) && init?.method === 'POST') {
+            const body = JSON.parse(String(init.body)) as (typeof written)[number];
+            written.push({ url: path, localId: body.localId, content: body.content });
+            return Response.json({ didWrite: true, message: { id: 'line', seq: 1, localId: body.localId, createdAt: 1 } });
         }
         if (path === '/v2/sessions/next-lead/pending' && init?.method === 'POST') {
             const body = JSON.parse(String(init.body)) as { localId: string; requestedAction: unknown; content: unknown };
@@ -204,4 +222,25 @@ it('hands a saved job over where no helper is left', async () => {
     await vi.waitFor(() => expect(told).toHaveLength(1), SLOW);
     expect(editJob).toHaveBeenCalledTimes(1);
     expect(moved.size).toBe(0);
+});
+
+it.each([['a helper alone', false], ['a saved job', true]])('keeps one line in the old chat about who leads now, with %s', async (_name, saved) => {
+    if (saved) work = withSavedJob(work); else refusals = 1;
+    const screen = await handOver();
+    await vi.waitFor(() => expect(written).toHaveLength(1), SLOW);
+    if (!saved) {
+        // One helper did not go over at first: handing it over later is the same hand over.
+        const again = screen.findAll(node => typeof node.type === 'string' && /^hand-over:.*:again$/.test(String(node.props.testID)))[0];
+        await screen.pressByTestIdAsync(String(again!.props.testID));
+        await vi.waitFor(() => expect(moved.size).toBe(2), SLOW);
+    }
+    await screen.unmount();
+    expect(written.map(({ url }) => url)).toEqual(['/v2/sessions/lead/messages']);
+    const record = RawRecordSchema.parse(written[0]!.content.v);
+    if (record.role !== 'agent' || record.content.type !== 'event' || record.content.data.type !== 'message') throw new Error('Expected a line of the chat');
+    expect(record.content.data.message).toContain('leads from now on');
+    const reopened = await renderScreen(<TranscriptEventRow event={record.content.data} messageId="line" sessionId="lead" serverId={account.home.id} createdAt={new Date(2026, 0, 2, 14, 32).getTime()} />, {
+        wrapper: ({ children }) => <InjectedAuthProvider credentials={null}>{children}</InjectedAuthProvider>,
+    });
+    expect(reopened.getTextContent()).toMatch(/leads since .*2:32/);
 });

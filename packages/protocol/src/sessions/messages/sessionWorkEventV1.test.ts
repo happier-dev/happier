@@ -14,6 +14,8 @@ const stored = (sidecar: unknown) => {
 describe('session work event', () => {
   it('comes back from a stored row', () => {
     expect(readSessionWorkEventV1(stored(stopped))).toEqual(stopped);
+    const led: SessionWorkEventV1 = { ...stopped, kind: 'lead_changed', helpers: [{ name: 'Codex', sessionId: 'next' }] };
+    expect(readSessionWorkEventV1(stored(led))).toEqual(led);
   });
 
   it('does not make the lead\'s chat unread, also where only its id can be read', () => {
