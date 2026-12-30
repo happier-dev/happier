@@ -29,7 +29,7 @@ import { LocalServicePublicPreviewCreateRefusal, type LocalServicePublicPreviewR
 
 export type LocalServicesRuntimeActionRoutes = Readonly<{
     inventoryRoutes?: Pick<LocalServiceInventoryRoutes, 'getSnapshot' | 'refreshSnapshot'> & Partial<Pick<LocalServiceInventoryRoutes, 'getSummary' | 'watchSessionProgramSummary'>>;
-    launcherRoutes?: Pick<LocalServiceLauncherRoutes, 'getSnapshot'> & Partial<Pick<LocalServiceLauncherRoutes, 'startTarget' | 'leaves'>>;
+    launcherRoutes?: Pick<LocalServiceLauncherRoutes, 'getSnapshot'> & Partial<Pick<LocalServiceLauncherRoutes, 'startTarget' | 'leaves' | 'stopRunDatabase'>>;
     previewRoutes?: Pick<LocalServicePreviewRoutes, 'getSnapshot'> & Partial<Pick<LocalServicePreviewRoutes, 'openOrCreate' | 'revoke'>>;
     actionRoutes?: Pick<LocalServiceActionRoutes, 'execute'> & Partial<Pick<LocalServiceActionRoutes, 'prepareRestart'>>;
     publicPreviewRoutes?: LocalServicePublicPreviewRoutes;

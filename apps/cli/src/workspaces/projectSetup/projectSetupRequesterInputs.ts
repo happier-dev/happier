@@ -98,8 +98,8 @@ export async function resolveProjectRequesterSecretEnvironment(runtime: ProjectR
  * A Run's admitted private references supersede its Project's ordinary database
  * config. Keep those names out of the config layers for every child effect.
  */
-export function projectInvocationEnvironmentRequirements(requirements: readonly EnvVarRequirement[],
-    bindings: SecretReferenceOverlayV1 | undefined, context: ActionExecutorContext | undefined): readonly EnvVarRequirement[] {
+export function projectInvocationEnvironmentRequirements<T extends ProjectSecretReferenceEnvironmentInput['requirements'][number]>(requirements: readonly T[],
+    bindings: SecretReferenceOverlayV1 | undefined, context: ActionExecutorContext | undefined): readonly (T | EnvVarRequirement)[] {
     if (!bindings || !context || context.workflowSessionInput?.purpose !== 'invocation'
         || readActionWorkflowOriginRunIdV1(context) !== context.workflowSessionInput.runId) return requirements;
     const discoveryNames = new Set(databaseDiscoveryEnvironmentNames(requirements));

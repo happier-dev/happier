@@ -21,7 +21,7 @@ type ProjectDotenvAvailable = Omit<Extract<ProjectDotenvResult, { kind: 'ready' 
 }>;
 
 /** The names a checkout's databases are looked for under: declared config, and the usual database address capture also reads. */
-export function databaseDiscoveryEnvironmentNames(requirements: readonly EnvVarRequirement[]): string[] {
+export function databaseDiscoveryEnvironmentNames(requirements: readonly (Pick<EnvVarRequirement, 'name'> & Partial<Pick<EnvVarRequirement, 'kind'>>)[]): string[] {
     return [...requirements.filter(requirement => requirement.kind === 'config').map(requirement => requirement.name),
         ...LOCAL_CAPTURE_DATABASE_ENVIRONMENT_NAMES.filter(name => !requirements.some(requirement => requirement.name === name))];
 }

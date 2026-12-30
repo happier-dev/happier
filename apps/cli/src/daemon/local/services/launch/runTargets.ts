@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { join, relative, resolve } from 'node:path';
 import type { MachineWorkspaceRefV1, WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { createProjectServiceDeclarationTargetIdV1, type ProjectServiceDeclarationRefV1 } from '@happier-dev/protocol/local/services/actions/v1';
+import type { ProjectNativeRefV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
 import { databaseDiscoveryEnvironmentNames } from '@/workspaces/projectSetup/projectDotenv';
 import { readProjectManifest } from '@/workspaces/projectSetup/projectManifestFile';
 import { readProjectEffectiveDefinition } from '@/workspaces/projectSetup/projectEffectiveDefinition';
@@ -49,7 +50,7 @@ export type LocalServiceDeclarationRunTarget = Readonly<{
     title: string;
     databaseFindingMembers?: readonly string[];
     composeDatabaseSource?: Readonly<{
-        source: Extract<ProjectServiceDeclarationRefV1['selection'], { kind: 'native' }>['source'];
+        source: Extract<ProjectNativeRefV1, { kind: 'native' }>;
         variableNames: readonly string[];
     }>;
     /** Naming evidence only; it never gives a detected process managed custody. */
@@ -241,7 +242,7 @@ export async function discoverLocalServiceRunTargets(input: Readonly<{
             // One named declaration owns its native source even when renamed in project.json.
             if (entry.usage === 'service' && !isDeclared(entry.source)) {
                 declarations.push({ ...declarationTarget(workspace, { kind: 'native', source: entry.source }),
-                    ...(entry.source.tool === 'compose'
+                    ...(entry.source.kind === 'native' && entry.source.tool === 'compose'
                         ? { composeDatabaseSource: { source: entry.source, variableNames: databaseFindingMembers } } : {}) });
             }
         }

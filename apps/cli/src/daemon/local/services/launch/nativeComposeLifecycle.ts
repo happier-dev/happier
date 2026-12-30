@@ -34,7 +34,6 @@ import { machineNativeEffectAdmission, MachineNativeEffectAdmissionError } from 
 import { inspectProjectNativeCommand, projectNativeServiceScope, resolveEnvironmentComposeProjectName } from '@/workspaces/projectSetup/projectNativeResolution';
 import { createProjectNativeIo } from '@/workspaces/projectSetup/projectNativeIo';
 import { createProjectDotenvPreparation } from '@/workspaces/projectSetup/projectDotenv';
-import type { ProjectServiceDeclarationRefV1 } from '@happier-dev/protocol/local/services/actions/v1';
 import { readNativeComposeSourceBytes } from './nativeComposeSource';
 import { assertStoredComposeToolSupport } from '@/workspaces/projectSetup/nativeComposeSource';
 import { nativeComposeSourceVariables } from '@/workspaces/projectSetup/nativeComposeInterpolation';
@@ -357,17 +356,17 @@ export async function removeNativeComposeRunDatabase(input: NativeComposeRunData
 function readComposeDatabaseConnection(service: Record<string, unknown>, value: string) {
     let connection: URL;
     try { connection = new URL(value); }
-    catch { return; }
+    catch { return undefined; }
     const defaultPort = connection.protocol === 'postgres:' || connection.protocol === 'postgresql:' ? 5432
         : connection.protocol === 'mysql:' || connection.protocol === 'mariadb:' ? 3306 : undefined;
     if (!defaultPort || !['localhost', '127.0.0.1', '[::1]'].includes(connection.hostname.toLowerCase())
-        || [...connection.searchParams.keys()].some(key => /^(?:host|hostaddr|port|service|socket|socketpath)$/iu.test(key))) return;
+        || [...connection.searchParams.keys()].some(key => /^(?:host|hostaddr|port|service|socket|socketpath)$/iu.test(key))) return undefined;
     const matches = Array.isArray(service.ports) ? service.ports.filter(port => record(port)
         && (port.protocol === undefined || port.protocol === 'tcp')
         && Number(port.published) === Number(connection.port || defaultPort)
         && (port.host_ip === undefined || ['0.0.0.0', '::', '127.0.0.1', '::1'].includes(String(port.host_ip)))) : [];
     const target = matches.length === 1 ? matches[0].target : undefined;
-    if (typeof target === 'number') return { connection, target };
+    return typeof target === 'number' ? { connection, target } : undefined;
 }
 
 const composeDatabaseModelError = () => new PluginError({ code: 'test_database_service_unavailable',
@@ -396,7 +395,7 @@ export async function readNativeComposeRunDatabaseVariables(input: NativeCompose
 /** An already-visible launcher declaration reads its own checkout's connection candidates. */
 export async function inspectNativeComposeRunDatabaseVariables(input: Readonly<{
     root: string;
-    source: Extract<ProjectServiceDeclarationRefV1['selection'], { kind: 'native' }>['source'];
+    source: Parameters<typeof inspectProjectNativeCommand>[0]['source'];
     variableNames: readonly string[];
     requester?: Readonly<{ serverId: string; accountId: string }>;
     signal?: AbortSignal;

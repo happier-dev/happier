@@ -141,7 +141,7 @@ export type PreparedProjectSetupPlan = Readonly<{
     project: QualifiedProjectTrustProjectV1;
     purpose: 'setup' | 'teardown';
     manifest: ProjectManifestV1 | null;
-    invocationEnvironmentRequirements?: NonNullable<ProjectManifestV1['environmentVariables']>;
+    invocationEnvironmentRequirements?: Readonly<NonNullable<ProjectManifestV1['environmentVariables']>>;
     fileBasis: ProjectManifestFileSnapshot['basis'];
     commands: readonly PreparedProjectSetupCommand[];
     setupHold?: ProjectSetupEnvironmentHold;
