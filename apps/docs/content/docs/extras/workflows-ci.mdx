@@ -179,7 +179,7 @@ also when the start is refused. Its exit code tells CI what happened:
 | Exit code | Meaning | What to do |
 | --- | --- | --- |
 | `0` | The Run succeeded | Nothing |
-| `20` | The start was refused | Read the code in the printed line. No confirmed Run |
+| `20` | The start was refused, or no answer came back | Read the printed line. After `start response unavailable` the Run may exist: repeat the job with the same `HAPPIER_RUN_ID` |
 | `21` | A test failed | Open the Run to see which one |
 | `22` | The test couldn't be set up, so it says nothing about your app | Fix the setup, Machine or approval it names |
 | `23` | No test matched the selection | Check the changed files or the chosen tests |
@@ -207,10 +207,20 @@ Workflow. To run only some of its tests, set `HAPPIER_TEST_SELECTION_JSON`:
 # Only the tests that failed in an earlier Run
 export HAPPIER_TEST_SELECTION_JSON='{"kind":"failed_in_run","runId":"<run-uuid>"}'
 
-# Only the tests whose paths match the files this commit changed
-export HAPPIER_TEST_SELECTION_JSON="$(git diff --name-only -z "$BASE_COMMIT" HEAD |
-  jq -Rsc '{kind: "changed_files", complete: true, paths: (split("\u0000") | map(select(. != "")))}')"
+# Only the tests whose paths match the files changed since BASE_COMMIT
+if ! selection=$(
+  set -o pipefail
+  git diff --no-renames --name-only -z "$BASE_COMMIT" HEAD -- |
+    jq -Rsc '{kind: "changed_files", complete: true, paths: (split("\u0000") | map(select(. != "")))}'
+); then
+  # The changed files are unknown, so run every test
+  selection='{"kind":"changed_files","complete":false}'
+fi
+export HAPPIER_TEST_SELECTION_JSON="$selection"
 ```
+
+The checkout needs `BASE_COMMIT` in its history. In a shallow checkout it can be
+missing; the example then runs every test instead of skipping some.
 
 Two settings in a suite's definition decide what follows a result:
 
