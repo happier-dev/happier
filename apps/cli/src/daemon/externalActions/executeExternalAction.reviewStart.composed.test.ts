@@ -237,7 +237,7 @@ async function startReview(request: ReviewRequest = {}) {
       : { ok: false, errorCode: 'method_not_found', error: 'method_not_found' });
   }));
   try { return await withConfiguredDaemonTestHome({ prefix: 'happier-admitted-review-', machineId,
-    env: { HAPPIER_SERVER_URL: homeUrl, HAPPIER_EXPERIMENTAL_EXECUTION_RUNS: '1' } }, async ({ homeDir }) => {
+    env: { HAPPIER_SERVER_URL: homeUrl, HAPPIER_ACTIVE_SERVER_ID: homeId, HAPPIER_EXPERIMENTAL_EXECUTION_RUNS: '1' } }, async ({ homeDir }) => {
     resetServerFeaturesClientForTests();
     const cwd = join(homeDir, 'review-repository');
     const nativeEngine = request.detachedEngine || request.attachedEngine;
