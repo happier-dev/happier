@@ -291,7 +291,11 @@ export function createOutboundMcpTransport(
         }
       }
       if (typeof uri === 'string' && message.method === 'resources/unsubscribe') {
-        await Promise.all([...watches].flatMap(([id, watch]) => watch.kind === 'legacy' && watch.uri === uri ? [cancelWatch(id)] : []));
+        await Promise.all([...watches].flatMap(([id, watch]) => {
+          if (watch.kind !== 'legacy' || watch.uri !== uri) return [];
+          if (!watch.acknowledged) rejectWatch(id, 'MCP resource watch was stopped before acknowledgement');
+          return [cancelWatch(id)];
+        }));
         acknowledgeRequest(message.id);
         return;
       }

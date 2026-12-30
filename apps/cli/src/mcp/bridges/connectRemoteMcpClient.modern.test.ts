@@ -27,6 +27,7 @@ const fixtureTool = { name: 'say_hello', inputSchema: { type: 'object' }, descri
 const stdioPeer = String.raw`
 const fs = require('node:fs');
 const active = new Map();
+let holdAcknowledgement = process.argv[2] === 'hold-first-watch';
 const send = payload => process.stdout.write(JSON.stringify({jsonrpc:'2.0', ...payload}) + '\n');
 require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
   const { id, method, params } = JSON.parse(line);
@@ -45,9 +46,12 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
   }});
   if (method === 'server/discover') return result({supportedVersions: ['2026-07-28'], capabilities: {tools: {}, resources: {}},
     _meta: {'io.modelcontextprotocol/serverInfo': {name: 'stdio-fixture', version: '1'}}});
-  if (method === 'tools/list') return result({tools: [${JSON.stringify(fixtureTool)}]});
+  if (method === 'tools/list') return result({
+    tools: [${JSON.stringify(fixtureTool)}], _meta: { activeWatches: [...active.values()] },
+  });
   if (method === 'subscriptions/listen') {
     active.set(id, params.notifications.resourceSubscriptions[0]);
+    if (holdAcknowledgement) { holdAcknowledgement = false; return; }
     return notify(id, 'notifications/subscriptions/acknowledged', {notifications: params.notifications});
   }
   if (method === 'tools/call') {
@@ -137,8 +141,9 @@ async function withMcpEndpoint(
             ...params, _meta: { 'io.modelcontextprotocol/subscriptionId': body.id },
           } })}\r\n\r\n`);
         };
-        send('notifications/subscriptions/acknowledged', { notifications: body.params.notifications });
+        const acknowledge = () => send('notifications/subscriptions/acknowledged', { notifications: body.params.notifications });
         const uri = body.params.notifications?.resourceSubscriptions?.[0];
+        if (!uri || !events.emit('hold-watch-acknowledgement')) acknowledge();
         if (uri) events.once('update', () => send('notifications/resources/updated', { uri }));
         if (uri) {
           const update = () => send('notifications/resources/updated', { uri });
@@ -274,6 +279,102 @@ it('keeps a legacy resource subscription idempotent on the public stdio bridge',
     }
   });
 }, 30_000);
+
+it.each(['pending stop', 'acknowledged stop', 'request cancellation'] as const)(
+  'settles a legacy watch through the public bridge on %s and lets it reopen',
+  async ending => {
+    await withMcpEndpoint('modern', async (url, _wire, peer) => {
+      const client = new LegacyClient({ name: 'legacy-watch-client', version: '1' });
+      const bridge = new LegacyStdioClientTransport(publicStdioBridgeParameters(url));
+      const controller = new AbortController();
+      const uri = 'test://held-watch';
+      const notifications = new EventEmitter();
+      client.setNotificationHandler(ResourceUpdatedNotificationSchema, ({ params }) => { notifications.emit('update', params.uri); });
+      try {
+        await client.connect(bridge);
+        const replies: Array<{ id: string | number; code: number | null }> = [];
+        const receive = bridge.onmessage;
+        bridge.onmessage = message => {
+          if ('id' in message && message.id !== undefined) {
+            if ('error' in message) replies.push({ id: message.id, code: message.error.code });
+            else if ('result' in message) replies.push({ id: message.id, code: null });
+          }
+          receive?.(message);
+        };
+        if (ending !== 'acknowledged stop') peer.once('hold-watch-acknowledgement', () => {});
+        const opened = once(peer, 'watch-opened');
+        let outcome: unknown = 'pending';
+        const first = client.subscribeResource({ uri }, { signal: controller.signal }).then(
+          () => { outcome = 'subscribed'; },
+          (error: unknown) => { outcome = error; },
+        );
+        await opened;
+        if (ending === 'acknowledged stop') {
+          await first;
+          expect(outcome).toBe('subscribed');
+        }
+        const closed = once(peer, 'stream-closed');
+        if (ending === 'request cancellation') controller.abort();
+        else await client.unsubscribeResource({ uri });
+        await closed;
+        expect(peer.listenerCount(`update:${uri}`)).toBe(0);
+
+        await client.subscribeResource({ uri });
+        const updated = once(notifications, 'update');
+        peer.emit(`update:${uri}`);
+        await expect(updated).resolves.toEqual([uri]);
+        expect(peer.listenerCount(`update:${uri}`)).toBe(1);
+
+        if (ending === 'pending stop') {
+          expect(outcome).toMatchObject({ code: -32600 });
+          expect(replies.map(reply => reply.code)).toEqual([-32600, null, null]);
+        } else if (ending === 'acknowledged stop') {
+          expect(replies.map(reply => reply.code)).toEqual([null, null, null]);
+        } else {
+          expect(outcome).toMatchObject({ code: -32001 });
+          expect(replies.map(reply => reply.code)).toEqual([null]);
+        }
+        expect(new Set(replies.map(reply => reply.id)).size).toBe(replies.length);
+      } finally {
+        controller.abort();
+        await client.close();
+      }
+    });
+  },
+);
+
+it('cancels the pending listen of a real stdio peer before reopening the same resource', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'happier-pending-mcp-stdio-'));
+  const clientInfo = { name: 'happier-plugin-mcp', version: '1' };
+  const wire = join(directory, 'wire');
+  const bridge = new StdioClientTransport({ command: process.execPath, args: ['-e', stdioPeer, wire, 'hold-first-watch'] });
+  const transport = createOutboundMcpStdioTransport(bridge, { clientInfo, capabilities: {} });
+  const client = new Client(clientInfo);
+  const updated = new EventEmitter();
+  const uri = 'test://held-stdio-watch';
+  client.setNotificationHandler('notifications/resources/updated', { params: McpSubscriptionUpdatedNotificationSchema.shape.params },
+    params => { updated.emit('resource', params.uri); });
+  try {
+    await client.connect(transport);
+    let outcome: unknown = 'pending';
+    void client.subscribeResource({ uri }).then(
+      () => { outcome = 'subscribed'; },
+      (error: unknown) => { outcome = error; },
+    );
+    expect((await client.listTools())._meta?.activeWatches).toEqual([uri]);
+    await client.unsubscribeResource({ uri });
+    expect((await client.listTools())._meta?.activeWatches).toEqual([]);
+
+    await client.subscribeResource({ uri });
+    const update = once(updated, 'resource');
+    await client.callTool({ name: fixtureTool.name });
+    await expect(update).resolves.toEqual([uri]);
+    expect(outcome).toMatchObject({ code: -32600 });
+  } finally {
+    await client.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
 
 it.each(['success', 'eof'] as const)('reopens a provider watch after %s while its unrelated stdio neighbour stays live', async terminal => {
   await withMcpEndpoint('modern', async (url, _wire, peer) => {
