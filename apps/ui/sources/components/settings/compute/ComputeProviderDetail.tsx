@@ -105,9 +105,17 @@ function ProviderSections(props: Readonly<{ owner: ComputeOwner; read: ComputeRe
     if (key === 'standardHourUsd' && value === null && entry.monthlySpendUsd !== undefined) return t('homeGovernance.compute.spendLimitFirst');
     return computeRefusal(await saveTerms(({ [key]: _previous, ...item }) => ({ ...item, ...(value === null ? {} : { [key]: value }) }) as HomeComputeProviderV1));
   };
+  const changeState = async (state: HomeComputeProviderV1['state']) => {
+    setChoosing(state);
+    const result = await save((item) => ({ ...item, state }));
+    setChoosing(null);
+    await alertComputeFailure(result);
+  };
   const sizes = computeProviderSizes(read, row);
   const machines = row.running + row.stopped;
   const isTakingOut = !!entry.broker && !withdrawn;
+  // Once it only drains, letting its computers go on is no longer a choice.
+  const asksAboutComputers = isTakingOut && isKeyOwner && machines > 0 && entry.state !== 'draining';
   const removeTitle = t(isTakingOut ? 'homeGovernance.compute.takeOutProvider' : 'homeGovernance.compute.removeProvider', { name });
   const remove = async () => {
     setIsRemoving(true);
@@ -120,6 +128,12 @@ function ProviderSections(props: Readonly<{ owner: ComputeOwner; read: ComputeRe
       }
       const removal = confirmation?.removal;
       const takingOut = isTakingOut && removal?.kind !== 'homeOnly';
+      if (takingOut && asksAboutComputers) {
+        const choice = await chooseTakeOut(removeTitle, machines);
+        if (choice === null) return;
+        if (choice === 'letGoOn') return await changeState('draining');
+        return await alertComputeFailure(await owner.remove(entry.id, confirmation));
+      }
       const body = removal?.kind === 'homeOnly' ? t('homeGovernance.compute.removeWithoutBrokerWithdrawalBody')
         : takingOut ? t('homeGovernance.compute.takeOutBody')
           : removal?.kind === 'abandonment' && removal.managedIds.length
@@ -148,13 +162,7 @@ function ProviderSections(props: Readonly<{ owner: ComputeOwner; read: ComputeRe
           options={COMPUTE_STATES.map((id) => ({ id, label: computeStateLabel(id), description: computeStateDescription(id) }))}
           value={choosing ?? entry.state}
           disabled={disabled || choosing !== null || withdrawn}
-          onChange={async (state) => {
-            if (state === entry.state) return;
-            setChoosing(state);
-            const result = await save((item) => ({ ...item, state }));
-            setChoosing(null);
-            await alertComputeFailure(result);
-          }}
+          onChange={(state) => { if (state !== entry.state) void changeState(state); }}
         />
         <Item testID={`${testID}-last-start`} mode="info" title={t('homeGovernance.compute.lastStart')} showChevron={false}
           subtitle={computeStartRefusal(row) ?? undefined}
@@ -210,7 +218,7 @@ function ProviderSections(props: Readonly<{ owner: ComputeOwner; read: ComputeRe
           testID={`${testID}-remove`}
           destructive
           title={removeTitle}
-          subtitle={isTakingOut ? t('homeGovernance.compute.takeOutBody')
+          subtitle={asksAboutComputers ? t('homeGovernance.compute.takeOutChoiceBody') : isTakingOut ? t('homeGovernance.compute.takeOutBody')
             : !entry.broker && machines > 0 ? t('homeGovernance.compute.removeFirst', { count: machines })
               : t('homeGovernance.compute.removeBody', { name })}
           subtitleLines={0}
@@ -222,4 +230,15 @@ function ProviderSections(props: Readonly<{ owner: ComputeOwner; read: ComputeRe
       </ItemGroup>
     </>
   );
+}
+
+/** What happens to the computers of a provider that is taken out of use; null when the person closes the question. */
+async function chooseTakeOut(title: string, count: number): Promise<'letGoOn' | 'delete' | null> {
+  let choice: 'letGoOn' | 'delete' | null = null;
+  await Modal.alertAsync(title, t('homeGovernance.compute.takeOutAsk', { count }), [
+    { text: t('homeGovernance.compute.takeOutLetGoOn'), onPress: () => { choice = 'letGoOn'; } },
+    { text: t('homeGovernance.compute.takeOutDelete', { count }), style: 'destructive', onPress: () => { choice = 'delete'; } },
+    { text: t('common.cancel'), style: 'cancel' },
+  ]);
+  return choice;
 }
