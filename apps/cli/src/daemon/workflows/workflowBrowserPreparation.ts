@@ -141,7 +141,7 @@ export function inheritedBrowserPreparation(scope: BrowserPreparationScope): Pre
   return inherited?.rules ? { ...inherited, rules: inherited.rules } : undefined;
 }
 
-export function selectBrowserPreparation(scope: BrowserPreparationScope, browserSessionId: string) {
+export function selectBrowserPreparation(scope: BrowserPreparationScope, browserSessionId: string): Preparation | undefined {
   const direct = scope.byBrowser.get(browserSessionId);
   if (direct) return direct;
   // A named Browser cannot bypass the policy carried into this frame.

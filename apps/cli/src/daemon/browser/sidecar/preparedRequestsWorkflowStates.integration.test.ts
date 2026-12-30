@@ -977,11 +977,11 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
         const first = t.def([...(withPopup ? [t.leaf('override', BROWSER_REQUEST_RULES_ACTION_IDS_V1.set, { rules: changed })] : []),
           firstOpen, browser.list, t.msg('firstChecked')], { purpose: 'test' });
         const second = t.def([secondOpen, browser.list, t.msg('secondChecked')], { purpose: 'test' });
-        const members = [
+        const members: Extract<WorkflowDefinitionV1['blocks'][number], { kind: 'workflow' }>[] = [
           { kind: 'workflow', id: 'firstTest', workflowRef: t.childRef, input: {}, onFailure: { then: 'continue' } },
           { kind: 'workflow', id: 'secondTest', workflowRef: otherRef, input: {}, onFailure: { then: 'continue' } },
         ];
-        const calls = scenario === 'parallel' ? [{
+        const calls: WorkflowDefinitionV1['blocks'] = scenario === 'parallel' ? [{
           kind: 'parallel', id: 'tests', maxConcurrent: 2, failurePolicy: 'collect_outcomes',
           branches: members.map((member, index) => ({ id: 'branch' + index, blocks: [member] })),
         }] : members;
@@ -1011,7 +1011,7 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
           if (scenario === 'one missing answer' && firstView) await t.requestMissing(browserId, viewId, '/missing');
         });
         const definition = t.def([
-          ...(scenario === 'no suite Set' ? [] : [{ kind: 'group', id: 'setup', purpose: 'setup', body: [set] }]),
+          ...(scenario === 'no suite Set' ? [] : [{ kind: 'group' as const, id: 'setup', purpose: 'setup' as const, body: [set] }]),
           ...calls,
         ], { purpose: 'suite' });
         const snapshot = await t.accept(definition, first, { id: otherRef, definition: second });

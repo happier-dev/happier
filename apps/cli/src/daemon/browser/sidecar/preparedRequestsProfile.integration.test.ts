@@ -47,7 +47,7 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared answers with real saved 
             if (!runtime.ok || !runtime.requestRules) throw new Error('Managed Chromium is required');
             const open = (id: string) => runtime.adapter.dispatchCommand({
                 kind: 'openView', commandId: id, browserSessionId: id, viewId: 'v', platform: 'web',
-                engineOverride: 'managed', profileId, target: { kind: 'externalUrl', targetId: 'page', url: origin },
+                engineOverride: 'managed', focus: true, profileId, target: { kind: 'externalUrl', targetId: 'page', url: origin },
             });
             expect(await open('control')).toMatchObject({ status: 'dispatched' });
             await vi.waitFor(() => expect(arrivals).toContain('/from-extension'));
@@ -135,7 +135,7 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared answers with real saved 
             const capture = runtime.contextCapture;
             const open = (id: string, url: string) => runtime.adapter.dispatchCommand({
                 kind: 'openView', commandId: id, browserSessionId: id, viewId: 'v', platform: 'web',
-                engineOverride: 'managed', profileId, target: { kind: 'externalUrl', targetId: 'page', url },
+                engineOverride: 'managed', focus: true, profileId, target: { kind: 'externalUrl', targetId: 'page', url },
             });
             async function evaluate(browserSessionId: string, expression: string) {
                 const handle = capture.resolvePageHandle({ browserSessionId, viewId: 'v' });
