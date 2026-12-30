@@ -27,11 +27,12 @@ import { ReviewReviewerSelectionV1Schema, type ReviewStartInput } from '../../re
 import { readSessionStartConnectedAccountLayersV1, type SessionStartConnectedAccountLayersV1 } from '../../sessions/creation/sessionStartConnectedServicesV1.js';
 import { carryActionFailureDiagnostic } from './actionFailureDiagnostic.js';
 import { isApiTokenGrantActionAllowedV1, isModelRefGrantedByConstraintsV1, isPermissionModeGrantedV1, type CallerInputConstraintsV1 } from '../../auth/apiTokenGrant.js';
-import { resolveBackendTargetKeyV2, type BackendTargetRefV2Input } from '../../backends/targets/backendTargetRefV2.js';
+import { readBackendTargetKeyV2, resolveBackendTargetKeyV2, type BackendTargetRefV2Input } from '../../backends/targets/backendTargetRefV2.js';
 import type { ProviderBoundModelRef } from '../../providers/selection/v1.js';
 import { PersonalSessionModelRefSchema, projectSessionModelRefToExecutionModelSelection } from '../../providers/selection/v2.js';
 import type { SessionModelRefV2 } from '../../providers/selection/v2.js';
 import { resolveInheritedApprovalProfileIdV1 } from '../approvalProfiles.js';
+import { readInitiatingActionCallerV1 } from '../invocationAuthority.js';
 import { actionStartTargetUnavailableV1, captureRowPresetSecretBindingsV1, limitAgentStartToCallerV1, openCrewRunStartV1, openPersonAgentStartV1, stampAgentStartSelectionV1 } from './agentStartAdmission.js';
 import { refuseAgentStartWhenNotReadyV1 } from './agents/agentBackendReadiness.js';
 import { prepareSessionStartV1, projectSessionStartPresetV1 } from '../../sessions/creation/resolveSessionStartV1.js';
@@ -319,7 +320,21 @@ export async function startExecutionRunWithSelectionV1(
   const leaveProfileToHost = input.approvalProfileId === undefined && (sessionId === null
     ? !input.resumeHandle && context.approvalProfileId == null
     : context.approvalProfileId === undefined);
-  const { approvalProfileId, ...startInput } = input;
+  const parentTarget = current?.baseline.configuration?.agentTarget;
+  const usesRequesterDefault = parentTarget && current?.initiator !== 'user' && current?.caller.kind === 'session'
+    && !current.attachedCallerRunId && current.caller.sessionId === sessionId
+    && !context.runtimeRunId
+    && !context.startedCrewRunRow && input.roleId === undefined && !input.resumeHandle
+    && (input.intent === 'delegate' || input.intent === 'agent')
+    && input.childSelection === undefined && input.modelId === undefined && input.modelSelection === undefined
+    && input.teamCredentialModel === undefined && input.connectedServices === undefined
+    && input.connectedServicesDefaultServiceIds === undefined;
+  const caller = usesRequesterDefault ? readInitiatingActionCallerV1(context.actionCaller) : undefined;
+  const targetKey = caller?.kind === 'session' && caller.sessionId === sessionId
+    ? readBackendTargetKeyV2(input.runnerAgentTarget ?? input.backendTarget) : null;
+  const { approvalProfileId, ...authored } = input;
+  const startInput = parentTarget && targetKey && targetKey !== buildBackendTargetKeyV2(parentTarget)
+    ? { ...authored, childSelection: 'agentDefault' as const } : authored;
   const request = leaveProfileToHost ? startInput : { ...startInput,
     approvalProfileId: resolveInheritedApprovalProfileIdV1(approvalProfileId, context.approvalProfileId) };
   const admitted = limitAgentStartToCallerV1(current && !context.startedCrewRunRow

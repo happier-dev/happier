@@ -4479,18 +4479,21 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             approvalProfileTeamOrGroupDerived: roleSessionMetadata?.approvalProfileTeamOrGroupDerived === true,
           };
           nativeSandbox = roleSessionMetadata?.nativeSandbox;
-        } else {
-          const machineMetadata = this.readMachineMetadataSnapshot?.();
+        }
+        const detached = params.sessionId === null;
+        if (detached || params.childSelection === 'agentDefault') {
+          const machineMetadata = detached ? this.readMachineMetadataSnapshot?.() : undefined;
           const openedMachineMetadata = machineMetadata?.status === 'ready' ? machineMetadata.metadata : undefined;
-          const agent = resolution.engineRegistry?.contributions.agentDefinitionsById
-            .get(resolveExecutionRunRuntimeBackendId(params.backendTarget));
-          const agentSandboxContext = {
+          const agent = detached ? resolution.engineRegistry?.contributions.agentDefinitionsById
+            .get(resolveExecutionRunRuntimeBackendId(params.backendTarget)) : undefined;
+          const agentSandboxContext = detached ? {
             machineIsolation: readMachineIsolationV1(openedMachineMetadata),
             machineIsolationPolicy: readMachineIsolationPolicyV1(openedMachineMetadata ?? {}),
             nativeSandboxAvailable: readAgentNativeSandboxCapabilities(agent?.richDefinition?.definition)?.off === true,
-          };
+          } : undefined;
           const defaults = await resolveDetachedRunManagedDefaults(params, {
             machineId: this.machineId, agentSandbox: agentSandboxContext, engineRegistry: resolution.engineRegistry,
+            sessionProjectKey: detached ? undefined : this.sessionInteractionHost?.session.getProjectKey?.(),
           }).catch((error: unknown) => {
             throw markExecutionRunStartPreparationFailure(error, 'execution_run_profile_preparation_failed');
           });
@@ -4499,30 +4502,35 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             connectedServicesDefaultWarning = managedDefaults.connectedServicesDefaultWarning;
             params = { ...params,
               childSelection: managedDefaults.childSelection,
-              approvalProfileId: managedDefaults.approvalProfileId,
-              approvalProfileTeamOrGroupDerived: params.approvalProfileId === undefined
-                ? managedDefaults.approvalProfileTeamOrGroupDerived : params.approvalProfileTeamOrGroupDerived === true,
-              permissionMode: usesBackgroundTaskRunner ? params.permissionMode : managedDefaults.permissionMode ?? params.permissionMode,
+              ...(detached ? {
+                approvalProfileId: managedDefaults.approvalProfileId,
+                approvalProfileTeamOrGroupDerived: params.approvalProfileId === undefined
+                  ? managedDefaults.approvalProfileTeamOrGroupDerived : params.approvalProfileTeamOrGroupDerived === true,
+                permissionMode: usesBackgroundTaskRunner ? params.permissionMode : managedDefaults.permissionMode ?? params.permissionMode,
+              } : {}),
               connectedServices: managedDefaults.connectedServices,
               ...(usesBackgroundTaskRunner ? {} : {
                 teamCredentialModel: managedDefaults.teamCredentialModel,
-                modelSelection: managedDefaults.modelSelection,
+                modelSelection: managedDefaults.modelSelection
+                  ?? (!detached && !managedDefaults.teamCredentialModel ? null : undefined),
                 modelId: managedDefaults.modelSelection?.modelId,
               }),
             };
           } else if (defaults?.connectedServices !== undefined) {
             params = { ...params, connectedServices: defaults.connectedServices };
           }
-          const agentSandbox = managedDefaults?.agentSandbox ?? resolveManagedAgentSandbox({
-            ...agentSandboxContext, explicitAgentSandbox: params.nativeSandbox,
-          });
-          if (agentSandbox.availability?.status === 'unavailable') {
-            throw markExecutionRunStartPreparationFailure(Object.assign(
-              createExecutionRunCodedError('target_unavailable', 'Agent native sandbox is unavailable'), {
-                details: { issues: [{ code: agentSandbox.availability.reason, path: ['configuration', 'nativeSandbox'] }] },
-              }), 'execution_run_profile_preparation_failed');
+          if (agentSandboxContext) {
+            const agentSandbox = managedDefaults?.agentSandbox ?? resolveManagedAgentSandbox({
+              ...agentSandboxContext, explicitAgentSandbox: params.nativeSandbox,
+            });
+            if (agentSandbox.availability?.status === 'unavailable') {
+              throw markExecutionRunStartPreparationFailure(Object.assign(
+                createExecutionRunCodedError('target_unavailable', 'Agent native sandbox is unavailable'), {
+                  details: { issues: [{ code: agentSandbox.availability.reason, path: ['configuration', 'nativeSandbox'] }] },
+                }), 'execution_run_profile_preparation_failed');
+            }
+            nativeSandbox = agentSandbox.value;
           }
-          nativeSandbox = agentSandbox.value;
         }
       }
       params = { ...params, nativeSandbox, roleSessionMetadata,

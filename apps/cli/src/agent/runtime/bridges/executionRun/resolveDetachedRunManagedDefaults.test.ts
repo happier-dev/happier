@@ -4,6 +4,8 @@ import tweetnacl from 'tweetnacl';
 import { randomBytes } from 'node:crypto';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { decodeBase64 } from '@/api/encryption';
 import { prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
@@ -222,7 +224,22 @@ it('reads a local child Run’s defaults from its admitted requester Home, not t
     installationId: f.installation.installationId, actionId: 'execution.run.start', admittedMachineRole: 'use',
     requestId: 'local-child-defaults', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine' } } });
   const purpose = { kind: 'external_action' } as const;
-  vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { ok: true } });
+  const targetKey = buildBackendTargetKeyV2({ kind: 'agent', identity: { pluginId: 'happier.agent.muse', localId: 'muse' } });
+  const projectReads: string[] = [];
+  vi.spyOn(axios, 'post').mockImplementation(async (input, body, config) => {
+    const url = new URL(input);
+    if (url.pathname !== '/v1/account/project-rows/read') return { status: 200, data: { ok: true } };
+    projectReads.push(url.origin);
+    expect(config?.headers?.Authorization).toBe(`Bearer ${f.bootstrap.credentials.token}`);
+    const key = { kind: 'project-session-defaults' as const, serverId: 'requester-home', projectKey: 'lead-project' };
+    expect(body).toEqual({ key });
+    const cipher = createProjectAccountRowCipherV1({ mode: 'plain', material: null, randomBytes });
+    return { status: 200, data: { status: 'present', row: { key, revision: 1, content: cipher.seal({ key, value: {
+      modelByAgentTargetKey: { [targetKey]: { v: 1, updatedAt: 1, ref: {
+        agentTargetKey: targetKey, providerConnectionId: null, modelId: 'requester-project-model',
+      } } },
+    } }) } } };
+  });
   const prepared = await prepareRequesterAccountActionContext({
     authorization: sealExternalActionRequesterAccountContextV1({ authorization: root, purpose,
       credentials: { token: f.bootstrap.credentials.token },
@@ -256,6 +273,20 @@ it('reads a local child Run’s defaults from its admitted requester Home, not t
     [`${service.pluginId}/${service.localId}`]: { source: 'connected', selection: 'profile', profileId: 'requester-muse' },
   } } });
   expect(new Set(purposeReads)).toEqual(new Set([requesterHome]));
+
+  await expect(resolveDetachedRunManagedDefaults({
+    sessionId: 'lead-session', intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'muse' },
+    childSelection: 'agentDefault', permissionMode: 'read_only',
+    retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response',
+    requesterExecutionAuthorization: prepared.authorization,
+    promptCredentials: bindRequesterSessionCredentialScope({ ...f.bootstrap.credentials }, {
+      serverId: 'requester-home', serverHttpBaseUrl: requesterHome,
+    }),
+    signal: f.signal,
+  }, { machineId: 'machine', sessionProjectKey: 'lead-project' })).resolves.toMatchObject({
+    modelSelection: { agentTargetKey: targetKey, modelId: 'requester-project-model' },
+  });
+  expect(projectReads).toEqual([requesterHome]);
 
   const stopBeforeOpeningAccount = new Error('Stopped at connected-account materialization');
   const onConnectedServicesSelection = vi.fn(() => { throw stopBeforeOpeningAccount; });

@@ -958,6 +958,30 @@ it('does not turn an omitted attached Review selection into an explicit Account-
   expect(received[0]).not.toHaveProperty('childSelection');
 });
 
+it.each(['execution.run.start', 'subagents.delegate.start'] as const)(
+  'uses the other Agent’s default when the Session requests an unconfigured child through %s', async actionId => {
+    const target = parseBackendTargetKeyV2(START_TARGET_KEY);
+    const lead = parseBackendTargetKeyV2('agent:happier.agent.claude/claude');
+    const context = { ...START_CONTEXT, baseline: { ...START_CONTEXT.baseline, configuration: { agentTarget: lead } } };
+    const received: unknown[] = [];
+    const deps = createDeps({ resolveAgentStartContext: async () => context,
+      executionRunStart: async (_id, input) => {
+        received.push(input);
+        return { runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' };
+      } });
+    const action = createActionExecutor(deps);
+    const caller = { ...RUN_DISPATCHER_CALLER, actionCaller: context.caller, agentStartContext: context };
+    const input = actionId === 'execution.run.start' ? { ...RUN_START_BASE, backendTarget: target }
+      : { sessionId: 's1', instructions: 'Do the work', backendTargetKeys: [START_TARGET_KEY] };
+
+    expect(await action.execute(actionId, input, caller)).toMatchObject({ ok: true });
+    expect(received[0]).toMatchObject({ childSelection: 'agentDefault' });
+    expect(await action.execute(actionId, { ...input, connectedServices: 'native' }, caller)).toMatchObject({ ok: true });
+    expect(received[1]).toMatchObject({ connectedServices: null });
+    expect(received[1]).not.toHaveProperty('childSelection');
+  },
+);
+
 it.each(['execution.run.start', 'review.start', 'subagents.delegate.start'] as const)(
   'leaves the model, Provider and sign-ins of its own Session to the Run host through %s', async actionId => {
     const connectedServices = { v: 2 as const, bindingsByServiceId: {

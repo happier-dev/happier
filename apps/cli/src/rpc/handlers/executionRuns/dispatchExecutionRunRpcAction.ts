@@ -423,6 +423,11 @@ export function readRpcRunRequestedBy(host: ExecutionRunRpcActionContext, caller
   return readRunRequestAttribution(host, host.sessionId, context, readRunAdmission(host.sessionId, context).admittedAccountId);
 }
 
+function runDefaultAccountNotLent() {
+  return { ok: false as const, errorCode: 'connected_account_not_lent', effectAttempted: false as const,
+    error: "Your default AI account for this Agent isn't known on this computer. Choose an AI account for the Run, or the Agent's own sign-in there." };
+}
+
 /** Reconcile an attached start's admitted requester with this host. Launch consumes the result. */
 async function qualifyAttachedRunRequester(
   host: ExecutionRunRpcActionContext,
@@ -737,12 +742,6 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
     const invocation = readRunInvocation(actionOptions?.runtimeAccountContext);
     const projectLaunchContext = readProjectLaunchContext(actionOptions?.runtimeAccountContext);
     const projectSetupOperation = invocation?.projectSetupOperation ?? params.context.projectSetupOperation;
-    let accountSettings: Record<string, unknown> | null;
-    try {
-      accountSettings = invocation?.protectedSettings ?? await params.context.resolveAccountSettings?.() ?? null;
-    } catch (error) {
-      return beforeStart(executionRunSetupFailure(error), error);
-    }
 
     try {
       const permissionRequestStore = readPermissionRequestStore(actionOptions?.permissionRequestStore);
@@ -770,9 +769,12 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         ? await params.manager.getForRequest(callingRunId, sessionId, requesterScope, { scopedWorkProof: undefined }) : null;
       const callingRunRequester = sessionId !== null || callingRun?.guestWorkKey
         ? readCallingRunRequester(callingRun, caller, params.context.runtimeAccountId) : undefined;
+      const usesAttachedAgentDefault = sessionId !== null && parsed.data.childSelection === 'agentDefault' && !parsed.data.resumeHandle;
       const admittedRequester = params.context.admittedReplayRequester ?? callingRunRequester;
+      const authorizationRequester = usesAttachedAgentDefault ? admittedRequester : callingRunRequester;
       const attachedRequesterAuthorization = sessionId === null || invocation?.appliedSessionSelection ? undefined : params.context.attachedRequesterAuthorization
-        ?? (callingRunRequester ? callingRunRequester.executionAuthorization : actionOptions?.externalActionExecutionAuthorization);
+        ?? (authorizationRequester ? authorizationRequester.executionAuthorization
+          : actionOptions?.externalActionExecutionAuthorization ?? (usesAttachedAgentDefault ? caller?.callerInputAuthorization : undefined));
       const starterAccountId = callingRunRequester ? callingRunRequester.personStarterAccountId : caller?.[personRunStarterAccountId];
       const claimedWorkflow = readClaimedWorkflowWorkProof(caller);
       const admittedWorkflowRun = caller && readActionWorkflowOriginRunIdV1(caller);
@@ -832,6 +834,27 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const runAdmission = admittedRequester ? { admittedAccountId: admittedRequester.admittedAccountId,
         admittedWithoutAccount: admittedRequester.admittedWithoutAccount } : readRunAdmission(sessionId, caller,
         attachedRequesterAuthorization ?? actionOptions?.externalActionExecutionAuthorization);
+      const requestedBy = readRunRequestAttribution(params.context, sessionId, caller, runAdmission.admittedAccountId);
+      const turnRequester = typeof requestedBy === 'object' ? requestedBy.requester : undefined;
+      const hostHomeId = params.context.readHomeServerIdentityId?.() ?? params.context.serverId;
+      const requesterBinding = openedRequester?.authorization.binding;
+      const requesterUnidentified = typeof requestedBy === 'object' && requestedBy.fromAnotherPerson === true;
+      const usesRequesterCustody = usesAttachedAgentDefault && (requesterBinding !== undefined
+        || !!turnRequester && (turnRequester.accountId !== params.context.runtimeAccountId || turnRequester.serverId !== hostHomeId)
+        || requesterUnidentified);
+      if (usesRequesterCustody && (!requesterBinding
+        || (requesterUnidentified && requesterBinding.accountId === params.context.runtimeAccountId)
+        || (turnRequester && (turnRequester.accountId !== requesterBinding.accountId || turnRequester.serverId !== requesterBinding.serverIdentityId)))) {
+        return beforeStart(runDefaultAccountNotLent());
+      }
+      let accountSettings: Record<string, unknown> | null;
+      try {
+        accountSettings = usesRequesterCustody
+          ? await openedRequester?.readAccountSettings?.(actionOptions?.signal) ?? null
+          : invocation?.protectedSettings ?? await params.context.resolveAccountSettings?.() ?? null;
+      } catch (error) {
+        return beforeStart(executionRunSetupFailure(error), error);
+      }
       if (parsed.data.teamCredentialSessionBindingConsent?.sessionId !== undefined
           && parsed.data.teamCredentialSessionBindingConsent.sessionId !== sessionId) {
         return beforeStart(invalidParams());
@@ -919,10 +942,12 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       if (promptCredentials && !promptCredentials.requesterSessionCredentialScope) {
         // Ordinary Session credentials also need their captured Home. Missing
         // custody stays unavailable; memory preparation must not select ambient state.
-        promptCredentials = params.context.serverId && params.context.serverUrl
+        const credentialsServerId = usesRequesterCustody ? requesterBinding?.serverIdentityId : params.context.serverId;
+        const credentialsServerUrl = usesRequesterCustody ? openedRequester?.serverHttpBaseUrl : params.context.serverUrl;
+        promptCredentials = credentialsServerId && credentialsServerUrl
           ? bindRequesterSessionCredentialScope({ ...promptCredentials }, {
-            serverId: params.context.serverId,
-            serverHttpBaseUrl: normalizeServerHttpBaseUrl(params.context.serverUrl),
+            serverId: credentialsServerId,
+            serverHttpBaseUrl: normalizeServerHttpBaseUrl(credentialsServerUrl),
           })
           : undefined;
       }
@@ -939,7 +964,6 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
           isRecord(reviewRound) ? reviewRound : undefined));
       const requesterReviewPorts = reviewAuthorization ? bindAdmittedReviewRunPorts(reviewAuthorization)
         : invocation?.heldReviewRunKey ? bindRequesterReviewRunPorts({ held: invocation.heldReviewRunKey }) : undefined;
-      const requestedBy = readRunRequestAttribution(params.context, sessionId, caller, runAdmission.admittedAccountId);
       // Somebody the Session is shared with, whom the Home can't name now, must not start as its owner.
       const contributorReceipt = readRunSessionWriteReceipt(sessionId, caller?.rpcSessionAuthorization);
       if (requestedBy === 'not_named' && contributorReceipt && contributorReceipt.authority !== 'sessionOwner') {
@@ -2011,8 +2035,7 @@ export function createExecutionRunRpcActionExecutor(
             const agentTarget = readBackendTargetKeyV2(start?.runnerAgentTarget ?? start?.backendTarget);
             if (protectedSettings?.settingsWithheld && startsRunOnAgentDefaultAccountV1(EXECUTION_RUN_START_ACTION_ID_V1, start)
               && agentTarget && resolveCatalogAgentConnectedAccountServiceIds(resolveExecutionRunRuntimeBackendId(agentTarget)).length > 0) {
-              throw createActionExecuteFailureError({ ok: false, errorCode: 'connected_account_not_lent', effectAttempted: false,
-                error: "Your default AI account for this Agent isn't known on this computer. Choose an AI account for the Run, or the Agent's own sign-in there." });
+              throw createActionExecuteFailureError(runDefaultAccountNotLent());
             }
           }
         } catch (error) {

@@ -371,6 +371,30 @@ describe('execution-run RPC Action settings provider', () => {
     await expect(run(undefined).execute('execution.run.start', onDefault, caller)).resolves.toMatchObject({ ok: true });
   });
 
+  it('refuses a contributor’s Agent-default Run when only the Session owner’s settings are available', async () => {
+    const start = vi.fn<ExecutionRunHostBridgeContract['start']>(async () => ({
+      runId: 'run_started', callId: 'call_started', sidechainId: 'sidechain_started', status: 'running', startedAtMs: 1,
+    }));
+    const executor = createExecutionRunRpcActionExecutor({
+      manager: createExecutionRunBridgeWithRun({ start }),
+      context: { sessionId: 'sess_1', cwd: '/workspace', serverId: 'home', runtimeAccountId: 'owner',
+        resolveAccountSettings: async () => accountSettingsParse({}) },
+      policy: resolveExecutionRunPolicy(),
+      isExecutionRunsEnabled: () => true,
+    });
+    const run = async (accountId: string) => await executor.execute('execution.run.start',
+      { ...AGENT_EXECUTION_RUN_START_REQUEST, childSelection: 'agentDefault', permissionMode: 'read_only' },
+      { ...APPROVED_INTERNAL_RUNTIME_ACTION_CONTEXT, agentStartContext: CURRENT_SESSION_AGENT_START_CONTEXT,
+        callerPermissionMode: 'yolo', causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' },
+        actionRequestAttributionV1: { requestRef: 'turn-2', requester: { serverId: 'home', accountId },
+          persona: { serverId: 'home', sessionId: 'sess_1' }, origin: null } });
+
+    await expect(run('contributor')).resolves.toMatchObject({ ok: false, errorCode: 'connected_account_not_lent',
+      details: { executionRunStart: { runCreation: 'noRunCreated' } } });
+    expect(start).not.toHaveBeenCalled();
+    await expect(run('owner')).resolves.toMatchObject({ ok: true, result: { runId: 'run_started' } });
+  });
+
   it('uses scoped runtime enablement when the endpoint environment permits the Action', async () => {
     vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', JSON.stringify({ v: 1, actions: {} }));
     const listPublicForRequest = vi.fn(() => ({ runs: [] }));

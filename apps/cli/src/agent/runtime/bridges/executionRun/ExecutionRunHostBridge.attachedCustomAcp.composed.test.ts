@@ -40,6 +40,8 @@ function admittedRunActions(fixture: AdmittedSessionRunFixture) {
         ...fixture.requesterWorkAttributionV1,
         runtimeAccountId: fixture.requesterWorkAttributionV1.accountId,
         readRequesterWorkAttributionV1: async () => fixture.requesterWorkAttributionV1,
+        serverUrl: fixture.serverHttpBaseUrl,
+        readPromptCredentials: async () => fixture.credentials,
         resolveAccountSettings: () => getActiveAccountSettingsSnapshot()?.rawSettings ?? null,
     };
     const actions = createExecutionRunRpcActionExecutor({ manager: bridge, context,
@@ -53,18 +55,35 @@ function admittedRunActions(fixture: AdmittedSessionRunFixture) {
 it('offers the selected configured Agent’s default while the Session’s applied model is unavailable', { timeout: 75_000 }, async () => {
     await withAdmittedSessionRun({
         directOwner: true,
-        accountSettings: {},
+        accountSettings: { providerDefaultModelSelectionsByAgentTargetKeyV1: {
+            'agent:happier.agent.custom-acp/custom-acp:definition:previous-acp': { v: 1, updatedAt: 1, ref: {
+                agentTargetKey: 'agent:happier.agent.custom-acp/custom-acp:definition:previous-acp',
+                providerConnectionId: null, modelId: 'saved-model',
+            } },
+        } },
         parentMetadata: { acpConfiguredBackendV1: { v: 1, backendId: 'current-acp', title: 'Current ACP', updatedAt: 2 } },
         runtimePluginIds: ['happier.agent.custom-acp'],
         acpCatalog(directory) {
             const script = writeAcpTestAgentScript({ dir: directory, fileName: 'handoff-acp.mjs', source: `
+                import { appendFileSync } from 'node:fs';
                 import { createInterface } from 'node:readline';
                 const send = message => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\\n');
+                let modelId = 'automatic';
                 for await (const line of createInterface({ input: process.stdin })) {
                     const { id, method, params } = JSON.parse(line);
                     if (method === 'initialize') send({ id, result: { protocolVersion: 1, authMethods: [], agentCapabilities: {} } });
-                    else if (method === 'session/new') send({ id, result: { sessionId: 'handoff-thread' } });
+                    else if (method === 'session/new') send({ id, result: { sessionId: 'handoff-thread', models: {
+                        currentModelId: modelId, availableModels: [
+                            { modelId: 'automatic', name: 'Automatic' }, { modelId: 'saved-model', name: 'Saved model' },
+                            { modelId: 'explicit-model', name: 'Explicit model' },
+                        ],
+                    } } });
+                    else if (method === 'session/set_model') {
+                        modelId = params.modelId;
+                        send({ id, result: {} });
+                    }
                     else if (method === 'session/prompt') {
+                        appendFileSync(${JSON.stringify(join(directory, 'handoff-models.jsonl'))}, JSON.stringify(modelId) + '\\n');
                         send({ method: 'session/update', params: { sessionId: params.sessionId, update: {
                             sessionUpdate: 'agent_message_chunk',
                             content: { type: 'text', text: JSON.stringify({ summary: 'The other Agent answered.', deliverables: [] }) },
@@ -103,11 +122,40 @@ it('offers the selected configured Agent’s default while the Session’s appli
                     childChoice: { agentTargetKey: 'agent:happier.agent.custom-acp/custom-acp:definition:previous-acp', parentModelSelection: null, parentRouteCompatibility: 'incompatible' },
                 },
             });
+
+            const caller = { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } as const;
+            const leadStart = (modelId?: string) => actions.execute(EXECUTION_RUN_START_ACTION_ID_V1, {
+                sessionId, intent: 'delegate', backendTarget: { kind: 'configuredAcpBackend', backendId: 'previous-acp' },
+                instructions: 'Hand off this task.', permissionMode: 'read_only', retentionPolicy: 'ephemeral',
+                runClass: 'bounded', ioMode: 'request_response', ...(modelId ? {
+                    modelSelection: {
+                        agentTargetKey: 'agent:happier.agent.custom-acp/custom-acp:definition:previous-acp',
+                        providerConnectionId: null, modelId,
+                    },
+                    connectedServices: 'native',
+                } : {}),
+            }, { surface: 'agent', authority: 'account_automation', actionCaller: caller,
+                callerPermissionMode: 'read-only', defaultSessionId: sessionId,
+                agentStartContext: { caller, baseline: { machineId: fixture.requesterWorkAttributionV1.machineId,
+                    directory: fixture.directory, configuration: { agentTarget: {
+                        kind: 'agent', identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, definitionId: 'current-acp',
+                    } } }, ledSubtreeSessionIds: [], workDepthLimit: 4, roles: {}, callerPermissionCeiling: 'read-only' } });
+
             const retried = await start('previous-acp', 'agentDefault');
             if (!retried.ok) throw new Error(JSON.stringify(retried));
             const { runId } = ExecutionRunStartResponseSchema.parse(retried.result);
             await bridge.waitForTerminal(runId);
             expect(bridge.get(runId)).toMatchObject({ status: 'succeeded', summary: 'The other Agent answered.' });
+            for (const modelId of [undefined, 'explicit-model']) {
+                const child = await leadStart(modelId);
+                if (!child.ok) throw new Error(JSON.stringify(child));
+                const { runId: childId } = ExecutionRunStartResponseSchema.parse(child.result);
+                await bridge.waitForTerminal(childId);
+                expect(bridge.get(childId)).toMatchObject({ status: 'succeeded', launch: { modelId: modelId ?? 'saved-model' } });
+            }
+            const promptModels = (await readFile(join(fixture.directory, 'handoff-models.jsonl'), 'utf8'))
+                .trim().split('\n').map(line => JSON.parse(line));
+            expect(promptModels).toEqual(['saved-model', 'saved-model', 'explicit-model']);
         },
     });
 });
