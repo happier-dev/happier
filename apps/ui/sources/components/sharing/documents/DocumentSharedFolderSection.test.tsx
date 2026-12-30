@@ -7,10 +7,10 @@ import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/enc
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { editItemShareV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { makeClassicalAccountResourceRecipient, makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accountResourceRecipient';
-import { ArtifactSharedFolderGrantSetInputV1Schema, type ArtifactSharedFolderGrantsV1, type ArtifactSharedFolderV1 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
+import { ArtifactSharedFolderGrantRemoveInputV1Schema, ArtifactSharedFolderGrantSetInputV1Schema, type ArtifactSharedFolderGrantsV1, type ArtifactSharedFolderV1 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
 
 import { findAllHostTestInstances, renderScreen, standardCleanup } from '@/dev/testkit';
-import { act, renderHook } from '@/dev/testkit/hooks/renderHook';
+import { act } from '@/dev/testkit/hooks/renderHook';
 import { createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
 import { namedArtifactHeadersResponse } from '@/dev/testkit/harness/artifactShareHome';
@@ -47,7 +47,7 @@ vi.mock('@legendapp/list/react-native', async () => {
 });
 
 const { useDocumentSharedFolderSections } = await import('./DocumentSharedFolderSection');
-const { useSharedFolderShareController } = await import('../folders/useSharedFolderShareController');
+const { SharedFolderShareSheet } = await import('../folders/showSharedFolderShareSheet');
 const { SelectionList } = await import('@/components/ui/selectionList');
 const { PresentationNoticeHost } = await import('@/components/sessions/presentation/PresentationNoticeHost');
 const { retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
@@ -534,7 +534,7 @@ describe('DocumentSharedFolderSection', () => {
     } finally { await screen.unmount(); }
   });
 
-  it('retries E2EE key delivery without repeating a committed move or grant', async () => {
+  it('retries E2EE key delivery after another grant changes without repeating a committed move or grant', async () => {
     const ownerSecret = new Uint8Array(32).fill(9);
     const ownerCredentials = {
       token: 'unused-override',
@@ -557,13 +557,20 @@ describe('DocumentSharedFolderSection', () => {
     const currentness = await createSealingLegacyAccountEncryptionCurrentnessFixture({ secret: ownerSecret, homeId, accountId });
     let failKeyCommit = false;
     let placementWrites = 0;
-    let grantWrites = 0;
+    const grantWrites: ServedHomeRequest[] = [];
     let parentWrites = 0;
     const recipientReads: Record<string, number> = {};
     const committed: ServedHomeRequest[] = [];
     const recipient = { kind: 'account', accountId: 'acct-bob' } as const;
     const grant = { principal: recipient, accessLevel: 'view', createdByAccountId: accountId, createdAt: 1,
       display: { name: 'Bob', username: null } };
+    const lena = { kind: 'account', accountId: 'acct-lena' } as const;
+    let lenaGrant: ArtifactSharedFolderGrantsV1['grants'][number] = {
+      principal: lena, accessLevel: 'view', createdByAccountId: accountId, createdAt: 1,
+      display: { name: 'Lena Park', username: null },
+    };
+    let grantedToBob = false;
+    const folderGrants = () => grantedToBob ? [grant, lenaGrant] : [lenaGrant];
     let accessGained = [{ accountId: 'acct-bob', displayName: 'Bob Rivera' }];
     let accessLost: typeof accessGained = [];
     let insideOthersFolder: true | undefined = true;
@@ -629,15 +636,32 @@ describe('DocumentSharedFolderSection', () => {
             prepare: [{ artifactId: 'art-1', recipientAccountIds: ['acct-bob'] }], accessGained, insideOthersFolder,
           });
         }
+        if (request.path === '/v1/user/search' && request.home === 'home') {
+          return Response.json({ users: [{ id: 'acct-bob', firstName: 'Bob', lastName: null,
+            username: 'bob', avatar: null, bio: null, status: 'none', publicKey: null }], nextCursor: null });
+        }
         if (request.path === '/v1/artifact-folders/folder-2/access/grants') {
-          if (request.method === 'GET') return Response.json({ folder: folder2, grants: grantWrites ? [grant] : [] });
+          if (request.method === 'GET') return Response.json({ folder: folder2, grants: folderGrants() });
+          if (request.method === 'DELETE') {
+            const change = ArtifactSharedFolderGrantRemoveInputV1Schema.parse(request.body);
+            expect(change.principal).toEqual(recipient);
+            grantedToBob = false;
+            return Response.json({ folder: folder2, grants: folderGrants(), prepare: [] });
+          }
           if (request.method === 'PUT') {
-            grantWrites += 1;
-            return Response.json({ folder: folder2, grants: [grant],
-              prepare: grantWrites === 1 ? [
+            grantWrites.push(request);
+            const change = ArtifactSharedFolderGrantSetInputV1Schema.parse(request.body);
+            if (change.principal.kind === 'account' && change.principal.accountId === recipient.accountId && !grantedToBob) {
+              grantedToBob = true;
+              return Response.json({ folder: folder2, grants: folderGrants(), prepare: [
                 { artifactId: 'art-granted-ready', recipientAccountIds: ['acct-bob'] },
                 { artifactId: 'art-granted', recipientAccountIds: ['acct-bob'] },
-              ] : [] });
+              ] });
+            }
+            if (change.principal.kind === 'account' && change.principal.accountId === lena.accountId) {
+              lenaGrant = { ...lenaGrant, accessLevel: change.accessLevel };
+            }
+            return Response.json({ folder: folder2, grants: folderGrants(), prepare: [] });
           }
         }
         if (request.path === '/v1/artifact-folders/folder-3/access/grants' && request.method === 'GET') {
@@ -741,26 +765,38 @@ describe('DocumentSharedFolderSection', () => {
       await vi.waitFor(() => expect(screen.findByTestId('document-shared-folder.keys-pending-action')).toBeNull());
 
       failKeyCommit = true;
-      const share = await renderHook(() => useSharedFolderShareController({ scope, folderId: 'folder-2' }));
+      const share = await renderScreen(<ModalProvider><SharedFolderShareSheet scope={scope} folderId="folder-2" /></ModalProvider>);
       try {
-        await vi.waitFor(() => expect(share.getCurrent().model.editable).toBe(true));
-        await act(async () => share.getCurrent().actions.addPrincipal(recipient));
-        await vi.waitFor(() => expect(share.getCurrent().notice?.code).toBe('artifact_folder_keys_pending'));
-        expect(share.getCurrent().model.grants[0]?.grant).toEqual(recipient);
+        const lenaRole = 'shared-folder-share:shared-folder-share-level:account:acct-lena';
+        const bobRole = 'shared-folder-share:shared-folder-share-level:account:acct-bob';
+        await vi.waitFor(() => expect(share.findByTestId(lenaRole)).not.toBeNull());
+        await act(async () => share.changeTextByTestId('shared-folder-share:shared-folder-share-search', 'bob'));
+        const addBob = 'shared-folder-share:shared-folder-share-add:account:acct-bob';
+        await vi.waitFor(() => expect(share.findByTestId(addBob)).not.toBeNull());
+        await share.pressByTestIdAsync(addBob);
+        const grantRetry = 'shared-folder-share.notice-action';
+        await vi.waitFor(() => expect(share.findByTestId(grantRetry)).not.toBeNull());
+        expect(share.findByTestId(bobRole)).not.toBeNull();
         expect(committed).toHaveLength(3);
 
+        await share.pressByTestIdAsync(lenaRole);
+        await share.pressByTestIdAsync(`${lenaRole}:edit`);
+        await vi.waitFor(() => expect(share.findByTestId(lenaRole)?.props.accessibilityLabel).toContain('Can edit'));
+        expect(committed).toHaveLength(3);
+        expect(share.findByTestId(grantRetry)).not.toBeNull();
+
         failKeyCommit = false;
-        await act(async () => share.getCurrent().notice?.action?.onPress());
-        // Either the expected retry writes the envelope, or the regression replays the grant.
-        await vi.waitFor(() => expect(grantWrites + committed.length).toBe(5), { timeout: 5000 });
-        expect(grantWrites).toBe(1);
-        expect(committed).toHaveLength(4);
+        await share.pressByTestIdAsync(grantRetry);
+        await vi.waitFor(() => expect(committed).toHaveLength(4), { timeout: 5000 });
+        expect(grantWrites.map(request => request.body)).toEqual([
+          { principal: recipient, accessLevel: 'view' }, { principal: lena, accessLevel: 'edit' },
+        ]);
         expect(committed.map(request => [request.home, request.accountId])).toEqual([
           ['home', accountId], ['home', accountId], ['home', accountId], ['home', accountId],
         ]);
         expect(recipientReads['art-granted-ready']).toBe(1);
         expect(recipientReads['art-granted']).toBe(2);
-        await vi.waitFor(() => expect(share.getCurrent().notice).toBeUndefined(), { timeout: 5000 });
+        await vi.waitFor(() => expect(share.findByTestId(grantRetry)).toBeNull(), { timeout: 5000 });
         const retried = committed[3]!.body as typeof body;
         expect(retried.artifactId).toBe('art-granted');
         expect(retried.recipientKeyEnvelopes.map(row => row.recipientAccountId)).toEqual(['acct-bob']);
@@ -768,10 +804,26 @@ describe('DocumentSharedFolderSection', () => {
         expect(bob ? openEncryptedDataKeyEnvelopeV1({ envelope: sealed, purpose: 'artifact',
           recipient: await createXWingDraft11Recipient(bob.xWingSeed), kem: await loadXWingDraft11(),
         }) : openEncryptedDataKeyEnvelopeV1({ envelope: sealed, recipientSecretKeyOrSeed: bobKeys.secretKey })).toEqual(dataKey);
+
+        const removeBob = async () => {
+          await share.pressByTestIdAsync(bobRole);
+          await share.pressByTestIdAsync('shared-folder-share:shared-folder-share-remove:account:acct-bob');
+          await share.pressByTestIdAsync('shared-folder-share:shared-folder-share-remove-confirm:account:acct-bob');
+          await vi.waitFor(() => expect(share.findByTestId(bobRole)).toBeNull());
+        };
+        await removeBob();
+        failKeyCommit = true;
+        await act(async () => share.changeTextByTestId('shared-folder-share:shared-folder-share-search', 'bob'));
+        await vi.waitFor(() => expect(share.findByTestId(addBob)).not.toBeNull());
+        await share.pressByTestIdAsync(addBob);
+        await vi.waitFor(() => expect(share.findByTestId(grantRetry)).not.toBeNull());
+        await removeBob();
+        expect(share.findByTestId(grantRetry)).toBeNull();
       } finally {
         await share.unmount();
       }
 
+      const commitsBeforeParent = committed.length;
       failKeyCommit = true;
       await screen.pressByTestIdAsync('document-shared-folder.change-on-folder');
       const parentChoice = 'shared-folder-share.parent.folder-2';
@@ -781,14 +833,14 @@ describe('DocumentSharedFolderSection', () => {
       await vi.waitFor(() => expect(screen.findByTestId(parentRetry)).not.toBeNull());
       expect(folder3.parentId).toBe('folder-2');
       expect(screen.findByTestId('shared-folder-share.parent.gained')).not.toBeNull();
-      expect(committed).toHaveLength(4);
+      expect(committed).toHaveLength(commitsBeforeParent);
       failKeyCommit = false;
       await screen.pressByTestIdAsync(parentRetry);
-      await vi.waitFor(() => expect(committed).toHaveLength(5));
+      await vi.waitFor(() => expect(committed).toHaveLength(commitsBeforeParent + 1));
       await vi.waitFor(() => expect(screen.findByTestId(parentRetry)).toBeNull());
       expect(parentWrites).toBe(1);
       expect(recipientReads['art-reparented']).toBe(2);
-      expect(committed[4]).toMatchObject({ home: 'home', accountId, body: { artifactId: 'art-reparented' } });
+      expect(committed.at(-1)).toMatchObject({ home: 'home', accountId, body: { artifactId: 'art-reparented' } });
 
       // In the owner's own folder, somebody only the Home lists there is named as waiting: before the move when it asks, and after it.
       insideOthersFolder = undefined;

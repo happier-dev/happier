@@ -198,9 +198,11 @@ type PendingKeyPreparation = Readonly<{
   retrying?: true;
 }>;
 
+type KeyPreparationNotice = PendingKeyPreparation | { reason: ShareUiReason };
+
 /** A failed delivery can be tried again. An item that waits needs its owner, so nothing here can finish it. */
 function readPendingKeyPreparation(outcome: SharedFolderKeyPreparationOutcome | undefined, onRetried: (() => void) | undefined, waiting: readonly string[]):
-  PendingKeyPreparation | { reason: ShareUiReason } | undefined {
+  KeyPreparationNotice | undefined {
   if (outcome?.failedArtifactIds.length) return { outcome, onRetried, waiting };
   const message = waiting[0] ?? (outcome?.waitingArtifactIds?.length ? t('shareSheet.folders.errors.keysWaiting') : undefined);
   return message ? { reason: { code: 'artifact_folder_keys_waiting', message } } : undefined;
@@ -208,14 +210,28 @@ function readPendingKeyPreparation(outcome: SharedFolderKeyPreparationOutcome | 
 
 /** Present delivery recovery for a folder mutation that already committed. */
 export function useSharedFolderKeyPreparationNotice() {
-  const [pending, setPending] = React.useState<PendingKeyPreparation | { reason: ShareUiReason }>();
-  const explain = React.useCallback((reason: ShareUiReason) => setPending({ reason }), []);
+  // Placements use the unkeyed notice. Grant deliveries belong to the principal whose write produced them.
+  const [pendingByPrincipal, setPendingByPrincipal] = React.useState<ReadonlyMap<string | undefined, KeyPreparationNotice>>(() => new Map());
+  const explain = React.useCallback((reason: ShareUiReason) => {
+    setPendingByPrincipal(current => new Map(current).set(undefined, { reason }));
+  }, []);
   const showKeyPreparation = React.useCallback((outcome?: SharedFolderKeyPreparationOutcome, onRetried?: () => void,
-    waiting?: readonly ArtifactSharedFolderPersonV1[]) => {
-    setPending(readPendingKeyPreparation(outcome, onRetried, explainWaitingPeople(waiting)));
+    waiting?: readonly ArtifactSharedFolderPersonV1[], grant?: Readonly<{ key: string; removed: boolean }>) => {
+    const pending = readPendingKeyPreparation(outcome, onRetried, explainWaitingPeople(waiting));
+    const key = grant?.key;
+    setPendingByPrincipal(current => {
+      const next = new Map(current);
+      next.delete(undefined);
+      if (pending || grant?.removed) next.delete(key);
+      if (pending) next.set(key, pending);
+      return next;
+    });
   }, []);
   const notice = React.useMemo<ShareUiReason | undefined>(() => {
-    if (!pending) return undefined;
+    const entries = [...pendingByPrincipal].reverse();
+    const active = entries.find(([key, pending]) => key === undefined || !('reason' in pending)) ?? entries[0];
+    if (!active) return undefined;
+    const [key, pending] = active;
     if ('reason' in pending) return pending.reason;
     if (pending.retrying) return undefined;
     const retry = pending.outcome.retry;
@@ -226,17 +242,21 @@ export function useSharedFolderKeyPreparationNotice() {
         label: t('common.retry'),
         onPress: async () => {
           const retrying = { ...pending, retrying: true } as const;
-          setPending(retrying);
+          setPendingByPrincipal(current => new Map(current).set(key, retrying));
           const outcome = await retry();
           pending.onRetried?.();
-          setPending(current => {
-            if (current !== retrying) return current;
-            return readPendingKeyPreparation(outcome, pending.onRetried, pending.waiting);
+          setPendingByPrincipal(current => {
+            if (current.get(key) !== retrying) return current;
+            const next = new Map(current);
+            const remaining = readPendingKeyPreparation(outcome, pending.onRetried, pending.waiting);
+            if (remaining) next.set(key, remaining);
+            else next.delete(key);
+            return next;
           });
         },
       } } : {}),
     };
-  }, [pending]);
+  }, [pendingByPrincipal]);
   return { notice, showKeyPreparation, explain };
 }
 
@@ -360,7 +380,7 @@ export function useSharedFolderShareController(
       // Access is granted; a key the device could not seal yet stays visible with its retry.
       showKeyPreparation(result.value.keyPreparation, () => {
         if (mounted.current) clearKeyProgress(key);
-      });
+      }, undefined, { key, removed: intent.level === null });
     },
     [clearKeyProgress, folderId, onFolderChanged, scope, showKeyPreparation],
   );
