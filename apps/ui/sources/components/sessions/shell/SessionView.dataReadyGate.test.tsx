@@ -548,9 +548,6 @@ describe('SessionView (data ready gating)', () => {
             expect(canonicalStorage.getState().sessions.s1.active).toBe(false);
             const ownerMetadata = canonicalStorage.getState().sessions.s1.metadata;
             const ownerReads = () => eligibility.mock.calls.filter(([input]) => input.metadata === ownerMetadata).length;
-            const initialReads = ownerReads();
-            expect(initialReads).toBeGreaterThan(0);
-
             const lifetime = await waitForCurrentComposerAccount();
             // The initial pending read can still publish after credential binding.
             // Finish that real owner operation before measuring settings locality.
@@ -558,6 +555,8 @@ describe('SessionView (data ready gating)', () => {
                 const { sync } = await import('@/sync/sync');
                 await sync.fetchPendingMessages('s1', lifetime.scope);
             });
+            const initialReads = ownerReads();
+            expect(initialReads).toBeGreaterThan(0);
             const initialComposerRenders = agentInputPropsSpy.mock.calls.length;
             const { rememberLastNewSessionAgentPickerView, rememberLastUsedBackendSelection } = await import('@/sync/domains/state/newSessionTargetUiState');
             await act(async () => {

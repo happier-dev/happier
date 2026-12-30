@@ -84,7 +84,7 @@ import { useExistingSessionCapabilitiesChip } from "@/components/sessions/capabi
 import { SESSION_CAPABILITIES_CHIP_KEY } from "@/components/sessions/capabilities/capabilitiesActionChipPlacement";
 import { useSessionCapabilitiesOpenRequest } from "@/components/sessions/capabilities/sessionCapabilitiesRoute";
 import { executeSessionLifecycleAction } from "@/components/sessions/actions/sessionActionExecution";
-import { createSessionActionTarget } from '@/components/sessions/actions/sessionActionContext';
+import { createSessionActionTarget, readSessionCanStop } from '@/components/sessions/actions/sessionActionContext';
 import { listVisibleSessionActionIds } from '@/components/sessions/actions/sessionActionAvailability';
 import { SESSION_ACTION_STOP_ID } from '@/components/sessions/actions/sessionActionIds';
 import { stopSessionAndRunAction, type SessionStopRetryPresentation } from '@/components/sessions/sessionStopArchiveFlow';
@@ -6689,8 +6689,8 @@ export function useSessionComposerController({
         });
         const mayKeepSessionStopped = React.useMemo(() => !!sessionAccountLifetime && !embedded
             && isSessionAccessOwner(session.access, session.accessLevel)
-            && createSessionActionTarget({ session, serverId: sessionRouteServerId ?? null }).canStop,
-        [embedded, session, sessionAccountLifetime, sessionRouteServerId]);
+            && readSessionCanStop(session),
+        [embedded, session, sessionAccountLifetime]);
         const keepSessionStopped = useEventCallback(async () => {
             const lifetime = sessionAccountLifetime;
             if (!lifetime) return;

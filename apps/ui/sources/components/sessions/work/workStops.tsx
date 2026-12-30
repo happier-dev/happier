@@ -10,7 +10,7 @@ import { readSessionExplicitStopV1FromMetadata } from '@happier-dev/protocol/ses
 import { useResumeCapabilityOptions } from '@/agents/hooks/useResumeCapabilityOptions';
 import { resolveAgentIdFromFlavor } from '@/agents/registry/registryCore';
 import type { ResumeCapabilityOptions } from '@/agents/runtime/resumeCapabilities';
-import { createSessionActionTarget } from '@/components/sessions/actions/sessionActionContext';
+import { createSessionActionTarget, readSessionCanStop } from '@/components/sessions/actions/sessionActionContext';
 import { executeSessionAction } from '@/components/sessions/actions/sessionActionExecution';
 import { SESSION_ACTION_RESUME_ID } from '@/components/sessions/actions/sessionActionIds';
 import { selectedTargetActionFailure } from '@/components/sessions/actions/selectedTargetOutcome';
@@ -289,8 +289,8 @@ export function WorkStopsProvider(props: React.PropsWithChildren<Readonly<{
     const { binding, leadStatus, sessionId } = props;
     const lead = React.useMemo<SelectedWorkStopLead | null>(() => binding?.isCurrent() && sessionId
         ? { sessionId, serverId: binding.scope.serverId, expectedAccountId: binding.scope.accountId } : null, [binding, sessionId]);
-    const leadCanStop = useSessionSelector(sessionId ?? '', binding?.scope.serverId, session => session !== null
-        && createSessionActionTarget({ session, serverId: binding?.scope.serverId ?? null }).canStop);
+    const leadCanStop = useSessionSelector(sessionId ?? '', binding?.scope.serverId,
+        session => session !== null && readSessionCanStop(session));
     const rows = React.useMemo(() => {
         const row = lead && leadStatus ? leadWorkItem(lead, leadStatus, leadCanStop) : null;
         return row ? new Map(props.rows).set(row.key, row) : props.rows;

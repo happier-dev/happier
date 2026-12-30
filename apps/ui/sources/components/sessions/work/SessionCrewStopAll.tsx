@@ -4,7 +4,7 @@ import { HAPPIER_WORK_PANE_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-import { createSessionActionTarget } from '@/components/sessions/actions/sessionActionContext';
+import { readSessionCanStop } from '@/components/sessions/actions/sessionActionContext';
 import { selectSessionViewShellSessionForRouteState } from '@/components/sessions/shell/sessionViewStableSession';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
@@ -70,7 +70,7 @@ export function SessionCrewStopAll(props: Readonly<{
     const states = useStorage(state => ids.map(id => {
         const session = selectSessionViewShellSessionForRouteState(state, id, serverId);
         if (!session?.active) return 'off';
-        return createSessionActionTarget({ session, serverId }).canStop ? 'stop' : 'keep';
+        return readSessionCanStop(session) ? 'stop' : 'keep';
     }).join(' '), { sessions: ids }).split(' ');
     // Its words stay while it stops, although the count falls with each Session that ends.
     const [asked, setAsked] = React.useState('');

@@ -34,7 +34,7 @@ import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGen
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
-import { createSessionActionTarget } from '@/components/sessions/actions/sessionActionContext';
+import { readSessionCanStop } from '@/components/sessions/actions/sessionActionContext';
 import { deriveTranscriptInteractionFromSession } from '@/utils/sessions/deriveTranscriptInteraction';
 import {
     createSessionListPresentationSource, readSessionListPresentationDisplay, readSessionPresentationRecord, readSessionPresentationInputSource, readSessionPresentationInputDisplay,
@@ -221,11 +221,11 @@ export function toWorkReportSessionSource(
     const statusFacts = readSessionWorkStatusFacts(session, nowMs, presentationSource);
     const title = sessionDisplayTitle(display);
     const update = context.workerUpdate;
-    const stop = createSessionActionTarget({
-        session, serverId: input.serverId, ownerSession: 'record' in input ? input.baseSession : undefined,
-    });
-    const canStop = stop.isActive && !stop.isArchived && stop.canStop
-        && !('historicalContentReadOnly' in session && session.historicalContentReadOnly);
+    const canStop = session.active === true && session.archivedAt == null
+        && !('historicalContentReadOnly' in session && session.historicalContentReadOnly)
+        && readSessionCanStop(session, 'record' in input && input.baseSession
+            ? readSessionOwnerMetadataView(input.baseSession)
+            : undefined);
     const catalog = canStop && agentId && context.stopScopeLifetime ? readObservedDaemonMergedProjectionCacheEntry({
         machineId, serverId: context.stopScopeLifetime.scope.serverId,
         accountLifetime: context.stopScopeLifetime, sections: DAEMON_AGENT_CATALOG_SECTIONS,
