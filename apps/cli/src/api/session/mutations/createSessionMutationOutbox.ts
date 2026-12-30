@@ -163,10 +163,11 @@ export type SessionMutationOutbox = Readonly<{
         mutation: TranscriptMessageAppendMutationV1,
         options?: Readonly<{ awaitDelivery?: boolean; observeCommitSignal?: AbortSignal }>,
     ): Promise<SessionMutationEnqueueResult & Readonly<{ whenCommitted?: Promise<TranscriptCommit | null> }>>;
-    /** onRetained runs when the batch has entered the queue, before its durable save. */
-    enqueueLiveTranscriptMessages(batch: readonly LiveTranscriptAdmission[], onRetained?: () => void): Promise<readonly (
-        Promise<TranscriptCommit | null> | undefined
-    )[] | null>;
+    /** onRetained receives commit receipts for the queued observations before their durable save. */
+    enqueueLiveTranscriptMessages(
+        batch: readonly LiveTranscriptAdmission[],
+        onRetained: (commits: readonly (Promise<TranscriptCommit | null> | undefined)[]) => void,
+    ): Promise<boolean>;
     enqueueRecoveredTranscriptMessages(mutations: readonly TranscriptMessageAppendMutationV1[]): Promise<boolean>;
     enqueueRuntimeActivitySnapshot(mutation: RuntimeActivitySnapshotMutationV1): Promise<Readonly<{
         persisted: boolean;
@@ -455,7 +456,7 @@ export function createSessionMutationJournal(params: CreateSessionMutationJourna
             { persisted: false, delivered: false },
         ),
         enqueueLiveTranscriptMessages: async (batch, onRetained) => await enqueueIfOpen(
-            () => sharedEntry.outbox.enqueueLiveTranscriptMessages(batch, onRetained), null,
+            () => sharedEntry.outbox.enqueueLiveTranscriptMessages(batch, onRetained), false,
         ),
         enqueueRecoveredTranscriptMessages: async (mutations) => await enqueueIfOpen(
             () => sharedEntry.outbox.enqueueRecoveredTranscriptMessages(mutations),
@@ -1756,18 +1757,21 @@ function createSessionMutationOutboxInstance(params: CreateSessionMutationJourna
         async enqueueLiveTranscriptMessages(batch, onRetained) {
             await ready;
             await waitForPendingEnqueuePersistence();
-            if (closed) return null;
+            if (closed) return false;
             const queued = batch.map(({ mutation }) => createTranscriptAdmission(mutation));
             const observers = queued.map((entry, index) => {
                 const signal = batch[index]?.observeCommitSignal;
                 return signal ? observeTranscriptCommit(entry, signal) : undefined;
             });
+            let retained = false;
             try {
-                await admitTranscriptBatch(queued, false, onRetained);
-                return observers.map(observer => observer?.promise);
-            } catch (error) {
-                for (const observer of observers) observer?.cancel();
-                throw error;
+                const result = await admitTranscriptBatch(queued, false, () => {
+                    retained = true;
+                    onRetained(observers.map(observer => observer?.promise));
+                });
+                return result.persisted;
+            } finally {
+                if (!retained) for (const observer of observers) observer?.cancel();
             }
         },
         async enqueueRecoveredTranscriptMessages(batch) {

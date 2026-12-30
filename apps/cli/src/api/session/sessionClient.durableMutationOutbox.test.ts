@@ -1781,7 +1781,7 @@ describe('ApiSessionClient durable mutation outbox', () => {
     { order: 'file-first', connected: true, writes: 2 },
     { order: 'live-first', connected: true, writes: 1 },
     { order: 'same-batch', connected: true, writes: 1 },
-    { order: 'live-with-journal-write-failure', connected: false, writes: 1 },
+    { order: 'live-with-journal-write-failure', connected: false, writes: 2 },
   ] as const)('preserves the live Claude sidechain result ($order, connected: $connected)', async ({ order, connected, writes }) => {
     vi.mocked(axios.post).mockRejectedValue(new Error('server offline'));
     const observed: SessionTranscriptObservationV1[] = [];
@@ -1812,6 +1812,12 @@ describe('ApiSessionClient durable mutation outbox', () => {
     const fileRow = { ...identity, message: { role: 'user', content: [toolResult] } };
     const permissions = { date: 1_000, result: 'approved' };
     const liveRow = { ...identity, message: { role: 'user', content: [{ ...toolResult, permissions }] } };
+    const assistantRow = {
+      ...identity,
+      type: 'assistant' as const,
+      uuid: 'subagent-answer',
+      message: { id: 'subagent-inference', model: 'claude-opus-4-5', usage: { input_tokens: 10, output_tokens: 5 } },
+    };
     try {
       if (order === 'file-first') {
         queue.enqueue(fileRow, { meta: { importedFrom: 'claude-subagent-file' }, sidechainSource: 'archive' });
@@ -1830,19 +1836,25 @@ describe('ApiSessionClient durable mutation outbox', () => {
           await rename(from, to);
         });
         try {
-          await expect(client.enqueueClaudeTranscriptMessages([{ message: liveRow, sidechainSource: 'live' }])).rejects.toThrow('journal temporarily unavailable');
+          await expect(client.enqueueClaudeTranscriptMessages([
+            { message: assistantRow, sidechainSource: 'live' },
+            { message: liveRow, sidechainSource: 'live' },
+          ])).rejects.toThrow('journal temporarily unavailable');
         } finally {
           disk.mockRestore();
         }
+        queue.enqueue(assistantRow, { sidechainSource: 'archive' });
       } else {
         queue.enqueue(liveRow, { sidechainSource: 'live' });
         if (order !== 'same-batch') await queue.flush();
       }
       queue.enqueue(fileRow, { meta: { importedFrom: 'claude-taskoutput' }, sidechainSource: 'archive' });
       await queue.flush();
+      const readUsageReports = () => socket.emit.mock.calls.filter(([event]) => event === 'usage-report');
       if (!connected) {
-        expect(await readPersistedOutboxMutations(sessionId)).toHaveLength(1);
+        expect(await readPersistedOutboxMutations(sessionId)).toHaveLength(order === 'live-with-journal-write-failure' ? 2 : 1);
         expect(observed).toEqual([]);
+        expect(readUsageReports()).toEqual([]);
         socket.connected = true;
       }
       await client.flush();
@@ -1850,9 +1862,14 @@ describe('ApiSessionClient durable mutation outbox', () => {
       expect(observed.at(-1)).toMatchObject({ content: { t: 'plain', v: { content: { data: {
         message: { content: [{ type: 'tool_result', tool_use_id: 'read-tool', permissions }] },
       } } } } });
-      if (writes === 2) {
+      if (order === 'file-first' && connected) {
         expect(observed[1].createdAt).toBe(observed[0].createdAt);
         expect(observed[1].updatedAt).toBeGreaterThan(observed[0].updatedAt);
+      }
+      if (order === 'live-with-journal-write-failure') {
+        expect(readUsageReports()).toEqual([['usage-report', expect.objectContaining({
+          tokens: { total: 15, input: 10, output: 5, cache_creation: 0, cache_read: 0 },
+        })]]);
       }
     } finally {
       queue.destroy();
