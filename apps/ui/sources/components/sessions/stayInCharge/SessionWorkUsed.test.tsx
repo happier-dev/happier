@@ -28,11 +28,18 @@ import { t } from '@/text';
 import { formatUsageCost } from '@/utils/format/usageNumbers';
 
 import { DetailsTabHeaderActionsCompactContext } from '@/components/appShell/panes/details/header/DetailsTabHeader';
+import type { WorkSpendingJob } from '../work/sessionWorkTaskItems';
 import { useSessionWorkUsed, WorkUsed } from './SessionWorkUsed';
 import { SessionWorkUsedInHead } from './SessionWorkUsedInHead';
 
 vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
+
+// The call that changes the job's Task in the Home.
+const editTask = vi.hoisted(() => vi.fn());
+vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async importOriginal => ({
+    ...await importOriginal<typeof import('@/sync/ops/actions/frontDoorRuntimeActionExecutor')>(), createFrontDoorActionExecute: () => editTask,
+}));
 
 const row = (sessionId: string, total: number): UsageAnalyticsContribution => ({
     id: `${sessionId}-${total}`, observedAtMs: 1, sessionId, turnId: null, agentId: 'claude', modelId: null,
@@ -46,14 +53,14 @@ const sum = { amount: 3_000_000, bound: 'at_least' as const };
 const nothing = { amount: null, bound: 'unknown' as const };
 const billed = (amount: number) => t('stayInCharge.usedBilled', { amount: formatUsageCost(amount, 'USD') });
 
-function WorkMenu({ scope, inHead = false }: Readonly<{ scope: ServerAccountScope; inHead?: boolean }>) {
+function WorkMenu({ scope, inHead = false, job }: Readonly<{ scope: ServerAccountScope; inHead?: boolean; job?: WorkSpendingJob | null }>) {
     const address = { sessionId: 'lead', serverId: scope.serverId };
     const agentActivity = useSessionAgentActivity(address);
     const sources = useSessionWorkSourcesOwner({ ...address, accountScope: scope, agentActivity, ownerMetadata: null });
     const { action, amount, page, close } = useSessionWorkUsed({
         sessionId: address.sessionId, agentId: 'claude', reportIds: sources.reportIds,
         recordingPrivacyWithheld: sources.recordingPrivacyWithheld === true,
-        archivedReports: { coverageComplete: true, readingMembership: false }, scope,
+        archivedReports: { coverageComplete: true, readingMembership: false }, scope, job,
     });
     return <>
         {action ? <Pressable testID="work-used-action" onPress={action.onPress} /> : null}
@@ -345,6 +352,85 @@ describe('What it used', () => {
         } finally {
             await home.dispose();
             resetConnectedMetadataCatalogSnapshotsForTests();
+        }
+    });
+
+    it('sets, moves and removes the limit of the saved job, allows new work again, and says why a change was refused', async () => {
+        const home = await setupHome();
+        try {
+            installJob(home.scope, { lead: report('lead', 'Lead', null, null), helper: report('helper', 'Visible helper', 'lead', null) });
+            const address = { ownerAccountId: home.scope.accountId, taskId: 'job' };
+            // The Home's Task, as the live list tells it after each change.
+            let saved: WorkSpendingJob = { address, mine: true, limit: null, reached: false, held: false };
+            const answers: (() => void)[] = [];
+            editTask.mockReset().mockImplementation(async (_action: string, input: { fields: { workSpendingLimit?: WorkSpendingJob['limit']; hold?: null } }) => {
+                await new Promise<void>(resolve => answers.push(resolve));
+                const { fields } = input;
+                saved = 'hold' in fields ? { ...saved, held: false } : { ...saved, limit: fields.workSpendingLimit ?? null, reached: false };
+                return { ok: true, result: { status: 'applied' } };
+            });
+            const fields = () => editTask.mock.calls.map(call => call[1].fields);
+            const screen = await renderScreenWithHappierUi(<WorkMenu scope={home.scope} inHead job={saved} />);
+            const amount = () => screen.findByTestId('session-work-limit-amount')?.props.children;
+            const tokens = (words: string) => t('stayInCharge.limitTokens', { amount: words });
+            const settle = async () => {
+                for (let answer = answers.shift(); answer; answer = answers.shift()) await React.act(async () => { answer!(); await Promise.resolve(); });
+                await screen.update(<WorkMenu scope={home.scope} inHead job={saved} />);
+            };
+            await screen.pressByTestIdAsync('work-used-action');
+            await expect.poll(() => screen.findByTestId('session-work-limit-set')).not.toBeNull();
+
+            await screen.pressByTestIdAsync('session-work-limit-set');
+            // Shown at once; further presses wait, and only the last of them is sent.
+            expect(amount()).toBe(tokens('100 thousand'));
+            await screen.pressByTestIdAsync('session-work-limit-more');
+            await screen.pressByTestIdAsync('session-work-limit-more');
+            expect(amount()).toBe(tokens('300 thousand'));
+            await settle();
+            await settle();
+            const terms = { basis: 'tokens', unit: 'total_tokens', period: { kind: 'job' }, response: 'ask' };
+            expect(fields()).toEqual([{ workSpendingLimit: { ...terms, amount: '100000' } }, { workSpendingLimit: { ...terms, amount: '300000' } }]);
+            expect(amount()).toBe(tokens('300 thousand'));
+            expect(screen.findByTestId('session-work-used-amount')?.props.accessibilityLabel)
+                .toBe(`${t('stayInCharge.usedTitle')}, ${t('stayInCharge.usedOf', { used: '0', limit: '300 thousand' })}`);
+
+            await screen.pressByTestIdAsync('session-work-limit-when:pause');
+            await settle();
+            expect(saved.limit?.response).toBe('pause');
+
+            // It was reached: the job holds new work until the person allows it.
+            saved = { ...saved, reached: true, held: true };
+            await settle();
+            expect(screen.getTextContent()).toContain(t('stayInCharge.limitPaused'));
+            await screen.pressByTestIdAsync('session-work-limit-allow');
+            await settle();
+            expect(fields().at(-1)).toEqual({ hold: null });
+            expect(screen.getTextContent()).toContain(t('stayInCharge.limitReached'));
+            expect(screen.findByTestId('session-work-limit-allow')).toBeNull();
+
+            // Somebody who doesn't own the job reads its limit and has nothing to press.
+            await screen.update(<WorkMenu scope={home.scope} inHead job={{ ...saved, mine: false, held: true }} />);
+            expect(amount()).toBe(tokens('300 thousand'));
+            expect(screen.getTextContent()).toContain(t('stayInCharge.limitPaused'));
+            for (const id of ['remove', 'less', 'more', 'when:pause', 'allow']) expect(screen.findByTestId(`session-work-limit-${id}`)).toBeNull();
+            await screen.update(<WorkMenu scope={home.scope} inHead job={saved} />);
+
+            // Closed and opened again it says the same.
+            await screen.pressByTestIdAsync('work-used-close');
+            await screen.pressByTestIdAsync('work-used-action');
+            await expect.poll(amount).toBe(tokens('300 thousand'));
+
+            editTask.mockResolvedValueOnce({ ok: true, result: { status: 'refused', reason: 'task_version_conflict' } });
+            await screen.pressByTestIdAsync('session-work-limit-remove');
+            await expect.poll(() => screen.getTextContent()).toContain(t('session.planOutput.saveConflict'));
+            expect(amount()).toBe(tokens('300 thousand'));
+            await screen.pressByTestIdAsync('session-work-limit-remove');
+            await settle();
+            expect(fields().at(-1)).toEqual({ workSpendingLimit: null });
+            expect(screen.findByTestId('session-work-limit-set')).not.toBeNull();
+            await screen.unmount();
+        } finally {
+            await home.dispose();
         }
     });
 

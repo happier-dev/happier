@@ -108,7 +108,7 @@ import { WorkItemRow, WorkViewportContext, useWorkScrollViewport } from './WorkI
 import { useSessionWorkUsed } from '@/components/sessions/stayInCharge/SessionWorkUsed';
 import { SaveWorkAsTasksContext, WriteToLeadContext } from './WorkRowEnd';
 import { readHandOverHelpers } from '@/components/sessions/stayInCharge/handOverFacts';
-import { readSavedTaskHandoverSelections } from './sessionWorkTaskItems';
+import { readSavedTaskHandoverSelections, readWorkSpendingJob } from './sessionWorkTaskItems';
 import { openHandOver } from '@/components/sessions/stayInCharge/handOverPageState';
 import { useSessionCockpitSurfaceNavigation } from '@/components/workspaceCockpit/session/SessionCockpitSurfaceNavigation';
 import { WorkGoOnLine } from './WorkGoOnLine';
@@ -540,7 +540,9 @@ export const SessionWorkView = React.memo((props: Readonly<{
             } }); },
         }]
         : roleMenuActions, [canConfigureReviewer, canHandOver, cockpit, deviceType, lifetime, props.sessionId, roleMenuActions, sessionServerId]);
+    const spendingJob = React.useMemo(() => readWorkSpendingJob(sources?.taskItems), [sources?.taskItems]);
     const { action: usedAction, amount: usedAmount, page: usedPage, close: closeUsed } = useSessionWorkUsed({
+        job: spendingJob,
         sessionId: props.sessionId, agentId: sessionAgentId, reportIds: sources?.reportIds,
         recordingPrivacyWithheld: sources?.recordingPrivacyWithheld === true,
         archivedReports, scope: canConfigureReviewer ? lifetime?.scope ?? null : null,
@@ -858,7 +860,10 @@ export const SessionWorkView = React.memo((props: Readonly<{
 
     if (usedPage) return (
         <View style={styles.container}>
-            <ScrollView testID="session-work-used-scroll" style={styles.scroll} contentContainerStyle={[styles.content, styles.usedContent, { maxWidth: columnMaxWidth }]}>{usedPage}</ScrollView>
+            <ScrollView testID="session-work-used-scroll" style={styles.scroll} contentContainerStyle={[styles.content, styles.usedContent, { maxWidth: columnMaxWidth }]}>
+                <SaveWorkAsTasksContext.Provider value={saveWorkAction?.onPress ?? null}>{usedPage}</SaveWorkAsTasksContext.Provider>
+            </ScrollView>
+            {savedWorkLine}
         </View>
     );
 

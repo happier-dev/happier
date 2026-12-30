@@ -9,6 +9,8 @@ import { Text } from '@/components/ui/text/Text';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { SessionWorkSourcesProvider } from '@/components/sessions/work/sessionWorkSources';
 import { SessionUsageLimitRecoveryCard } from '@/components/sessions/usageLimitRecovery/SessionUsageLimitRecoveryBanner';
+import { WorkSpendingLimit } from '@/components/sessions/stayInCharge/WorkSpendingLimit';
+import { firstWorkSpendingLimit } from '@/components/sessions/stayInCharge/spendingLimitTerms';
 import { WorkUsed } from '@/components/sessions/stayInCharge/SessionWorkUsed';
 import { HandOverBoard, type HandOverGood } from '@/components/sessions/stayInCharge/HandOverBoard';
 import { WorkItemRow } from '@/components/sessions/work/WorkItemRow';
@@ -18,6 +20,8 @@ import { UsageLimitWays } from '@/components/sessions/usageLimitRecovery/UsageLi
 import { UsageLimitWentOn } from '@/components/sessions/usageLimitRecovery/UsageLimitWentOn';
 import { SelectionTiles } from '@/components/ui/forms/SelectionTiles';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
+import { usePaneHeaderSlotContent } from '@/components/appShell/panes/paneHeaderSlot';
+import { SessionCockpitFullscreenSurface } from '@/components/workspaceCockpit/session/SessionCockpitFullscreenSurface';
 import { t } from '@/text';
 
 import { FIXTURE_NOW, FIXTURE_RESET_AT, stayInChargeWorkSources } from './stayInChargeFixture';
@@ -73,6 +77,21 @@ const usedRows = [usedRow('lead', 'claude', 480_000, true), usedRow('lead', 'cla
     usedRow('checkout', 'claude', 740_000, true), usedRow('checkout', 'claude', 1_300_000, false), usedRow('email', 'codex', 740_000, true),
     usedRow('codes', 'codex', 1_730_000, true), usedRow('tests', 'codex', 12_000, true)];
 
+/** The job's limit as the page draws it; a press changes it here only. */
+function SpendScene({ reached = false, paused = false }: Readonly<{ reached?: boolean; paused?: boolean }>) {
+    const first = firstWorkSpendingLimit({ rows: usedRows, tokens: 7_062_000, money: null });
+    const [limit, setLimit] = React.useState<typeof first | null>(reached ? { ...first, amount: '7000000', response: 'pause' } : first);
+    const [allowed, setAllowed] = React.useState(false);
+    return <WorkUsed rows={usedRows} workers={usedWorkers} tokens={{ amount: 7_062_000, bound: 'exact' }} money={{ amount: 2.4, bound: 'exact' }} elsewhere={0} readAtMs={FIXTURE_NOW}
+        limit={<WorkSpendingLimit limit={limit} first={first} used={7_062_000} reached={reached} paused={paused && !allowed} onChange={setLimit} onAllow={() => setAllowed(true)} />} />;
+}
+
+/** The page as a phone's Session screen shows it: its name and the way back to Work above it. */
+function UsedOnPhone() {
+    usePaneHeaderSlotContent(React.useMemo(() => ({ subpage: { title: t('stayInCharge.usedTitle'), onBack: noop, closes: true } }), []));
+    return <View style={styles.phonePage}><SpendScene /></View>;
+}
+
 /** Dev-only: the moments of staying in charge (Agents at Work lab, story 12), drawn by their real owners over fixture facts. */
 export function StayInChargeSpecimen({ only }: Readonly<{ only: string | null }>) {
     const shows = (scene: string) => only === null || only === scene;
@@ -107,6 +126,9 @@ export function StayInChargeSpecimen({ only }: Readonly<{ only: string | null }>
             {shows('used') ? [usedRows, []].map((rows, index) => <View key={index} style={styles.scene}>
                 <WorkUsed rows={rows} workers={usedWorkers} tokens={{ amount: 7_062_000, bound: 'at_least' }} money={{ amount: 2.4, bound: 'exact' }} elsewhere={1} readAtMs={FIXTURE_NOW} />
             </View>) : null}
+            {shows('spend') ? [{}, { reached: true, paused: true }].map((moment, index) => <View key={index} style={styles.scene}><SpendScene {...moment} /></View>) : null}
+            {shows('phone') ? <View style={styles.phone}><SessionCockpitFullscreenSurface screenTestID="stay-in-charge-phone" safeAreaPadding={false}
+                header={{ slotKey: 'work', title: t('session.rightPanel.tabs.agents') }}><UsedOnPhone /></SessionCockpitFullscreenSurface></View> : null}
             {shows('pause') ? <View style={styles.scene}>{pausing.map(item => <WorkItemRow key={item.key} item={item} onOpen={noop} />)}</View> : null}
             {shows('hand') ? ['here', 'over'].map(state => <View key={state} style={styles.scene}>
                 <HandOverBoard goods={state === 'here' ? goods('here') : partly} onToggleHelper={noop}
@@ -125,5 +147,7 @@ export function StayInChargeSpecimen({ only }: Readonly<{ only: string | null }>
 const styles = StyleSheet.create(theme => ({
     page: { flex: 1, backgroundColor: theme.colors.surface.base },
     content: { paddingVertical: theme.space.s20, alignItems: 'center', gap: theme.space.s32 },
+    phone: { width: 390, height: 760 },
+    phonePage: { paddingHorizontal: 20 },
     scene: { width: '100%', maxWidth: 740, paddingHorizontal: theme.space.s8 },
 }));

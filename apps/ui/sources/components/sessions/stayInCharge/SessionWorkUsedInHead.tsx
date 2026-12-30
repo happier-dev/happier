@@ -2,6 +2,7 @@ import * as React from 'react';
 
 import { useSessionSurfacePresence } from '@/components/sessions/shell/sessionSurfacePresence';
 import { useSessionWorkSources } from '@/components/sessions/work/sessionWorkSources';
+import { readWorkSpendingJob } from '@/components/sessions/work/sessionWorkTaskItems';
 import { useSessionArchivedReports } from '@/components/sessions/work/useSessionArchivedReports';
 
 import { askForWorkUsed, useSessionWorkUsedAmount } from './SessionWorkUsed';
@@ -18,7 +19,9 @@ function JobAmount({ sources, onOpenWork }: Readonly<{ sources: NonNullable<Retu
     const { focused } = useSessionSurfacePresence();
     // Archived helpers count too, as they do in Work. A chat in the background keeps the amount it had.
     const archived = useSessionArchivedReports({ sessionId, serverId, enabled: focused });
+    const job = React.useMemo(() => readWorkSpendingJob(sources.taskItems), [sources.taskItems]);
     return useSessionWorkUsedAmount({
+        job,
         sessionId, reportIds: sources.reportIds, scope: sources.operationBinding?.scope ?? null,
         recordingPrivacyWithheld: sources.recordingPrivacyWithheld === true,
         archivedReports: { coverageComplete: archived.coverageComplete, readingMembership: !focused || archived.readingMembership },

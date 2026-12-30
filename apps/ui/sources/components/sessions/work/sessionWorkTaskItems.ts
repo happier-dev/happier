@@ -3,6 +3,7 @@ import { buildWorkBoardItemKeyV1, type BoardItemRefV1 } from '@happier-dev/proto
 import type { PluginWorkItemV1 } from '@happier-dev/protocol/plugins/contributions/workItems';
 import type { TodoReadinessV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import type { TaskResourceAddressV1 } from '@happier-dev/protocol/todos/taskResourceV1';
+import type { WorkSpendingLimitV1 } from '@happier-dev/protocol/usage/workSpendingLimitV1';
 
 import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import type { BoardTaskItems } from '@/components/boards/model/boardTaskItems';
@@ -133,18 +134,44 @@ export function readTaskPieceBases(taskItems: PresentedSessionTaskItems | null |
     return bases;
 }
 
+function readLedJobs({ sessionId, items: { items, linkedRefs } }: PresentedSessionTaskItems) {
+    return linkedRefs.flatMap(ref => {
+        const task = items.get(buildWorkBoardItemKeyV1(ref))?.task;
+        const handover = task?.savedTaskHandover;
+        return task && handover?.leadSessionId === sessionId ? [{ task, expectedVersion: handover.expectedVersion }] : [];
+    });
+}
+
 export function readSavedTaskHandoverSelections(
     taskItems: PresentedSessionTaskItems | null | undefined,
 ): readonly SavedTaskHandoverSelection[] {
     if (!taskItems || taskItems.items.linkedRefs.length === 0) return EMPTY_HANDOVER_SELECTIONS;
-    const { items, linkedRefs } = taskItems.items;
-    return linkedRefs.flatMap(ref => {
-        const task = items.get(buildWorkBoardItemKeyV1(ref))?.task;
-        const handover = task?.savedTaskHandover;
-        return task && handover?.leadSessionId === taskItems.sessionId
-            ? [{ ...task.address, expectedVersion: handover.expectedVersion }]
-            : [];
-    });
+    return readLedJobs(taskItems).map(({ task, expectedVersion }) => ({ ...task.address, expectedVersion }));
+}
+
+/** The saved job this chat leads, as its Task says it now. */
+export type WorkSpendingJob = Readonly<{
+    address: TaskResourceAddressV1;
+    /** Only the job's owner may change its limit. */
+    mine: boolean;
+    limit: WorkSpendingLimitV1 | null;
+    /** This limit was reached and acted once. */
+    reached: boolean;
+    /** The limit holds new work, and nobody has allowed it again. */
+    held: boolean;
+}>;
+
+/** Undefined while the saved jobs aren't known; null when this chat leads none. Of several, the one that has a limit. */
+export function readWorkSpendingJob(taskItems: PresentedSessionTaskItems | null | undefined): WorkSpendingJob | null | undefined {
+    if (!taskItems) return undefined;
+    const jobs = readLedJobs(taskItems);
+    const task = (jobs.find(({ task }) => task.workSpendingLimit) ?? jobs[0])?.task;
+    if (!task) return taskItems.items.complete ? null : undefined;
+    // Work saved as a single Task has nothing beneath it that a limit could hold back.
+    if (!task.group) return undefined;
+    const reachedAt = task.workSpendingLimitReachedAt;
+    return { address: task.address, mine: task.address.ownerAccountId === taskItems.scope.accountId, limit: task.workSpendingLimit ?? null, reached: reachedAt !== undefined,
+        held: reachedAt !== undefined && task.hold?.at === reachedAt };
 }
 
 export function projectSessionWorkTaskPieces(taskItems: PresentedSessionTaskItems | null): readonly WorkPieceSource[] | undefined {
