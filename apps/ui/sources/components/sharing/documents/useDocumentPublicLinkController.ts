@@ -127,7 +127,8 @@ export function useDocumentPublicLinkController(input: Readonly<{
         setGone(false);
     }, [scopeKey]);
 
-    const apply = React.useCallback((value: StoredContentPublicShareV1 | null, facts?: PublicationFacts) => {
+    const apply = React.useCallback((value: StoredContentPublicShareV1 | null, facts?: PublicationFacts,
+        readFailure?: Readonly<{ failure: unknown }>) => {
         if (!isReadCurrent()) return;
         const issuedLink = issued.current;
         if (issuedLink) {
@@ -144,7 +145,8 @@ export function useDocumentPublicLinkController(input: Readonly<{
         }
         publication.current = value;
         setState(state => ({
-            publication: value, loaded: true, loading: false, error: false,
+            publication: value, loaded: value !== null || !readFailure, loading: false,
+            ...(readFailure ? { error: true, failure: readFailure.failure } : { error: false }),
             ...(facts ?? (value?.id === state.publication?.id ? {
                 unsplashPhotoDelivery: state.unsplashPhotoDelivery, frozen: state.frozen, publishedVersion: state.publishedVersion,
             } : {})),
@@ -267,8 +269,8 @@ export function useDocumentPublicLinkController(input: Readonly<{
                     }
                 }
             } catch (failure) {
-                if (current() && publicationRead) apply(publicationRead.active, facts);
-                throw failure;
+                if (current()) apply(publicationRead?.active ?? null, facts, { failure });
+                return;
             }
             apply(publicationRead?.active ?? null, facts && { ...facts, workflowDisclosure: disclosure });
         } catch (failure) {

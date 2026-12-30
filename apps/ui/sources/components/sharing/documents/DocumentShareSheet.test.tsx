@@ -4809,7 +4809,7 @@ describe('DocumentShareSheet', () => {
         expect(host.documentUpdates).toEqual([]);
     });
 
-    it('can turn off the listed Workflow link when the source body cannot be opened', async () => {
+    it.each(['locally', 'on another device'])('reflects a Workflow link turned off %s while the preview is unavailable', async (where) => {
         seedWorkflowPublication({ id: 'existing-share', subject: { kind: 'artifact', id: 'wf-1' },
             expiresAt: null, maxUses: null, useCount: 0, isConsentRequired: false, networkOff: false,
             createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' });
@@ -4821,9 +4821,15 @@ describe('DocumentShareSheet', () => {
             expect(screen.findByTestId('session-public-link-turn-off')).not.toBeNull();
             expect(screen.findByTestId('session-public-link-new')).toBeNull();
             expect(screen.findByTestId('document-share-public-link-refresh-workflow')).toBeNull();
-            await screen.pressByTestIdAsync('session-public-link-turn-off');
-            await answerNativeReview();
-            await vi.waitFor(() => expect(host.publicShare).toBeNull());
+            if (where === 'locally') {
+                await screen.pressByTestIdAsync('session-public-link-turn-off');
+                await answerNativeReview();
+                await vi.waitFor(() => expect(host.publicShare).toBeNull());
+            } else {
+                host.publicShare = null;
+                await screen.pressByTestIdAsync('session-public-link-retry-action');
+            }
+            await vi.waitFor(() => expect(screen.findByTestId('session-public-link-turn-off')).toBeNull());
             await vi.waitFor(() => expect(screen.findByTestId('session-public-link-retry')).not.toBeNull());
             expect(screen.findByTestId('session-public-link-options')).toBeNull();
         } finally {
