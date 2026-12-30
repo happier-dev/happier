@@ -36,6 +36,37 @@ describe('createClaudeGoalWorkStateSource', () => {
       status: 'active', title: 'Idle objective', vendorRef: 'idle-sentinel',
     })] })] : []);
   });
+  it('publishes only where the earlier rows of a resumed transcript end, not every Goal on the way', () => {
+    const published: Array<readonly [string | undefined, string | undefined]> = [];
+    const source = createClaudeGoalWorkStateSource({ backendId: 'claude', getCurrentClaudeSessionId: () => 's1',
+      publishWorkStateSnapshot(snapshot) { published.push([snapshot.items[0]?.title, snapshot.items[0]?.status]); } });
+    const at = (offsetMs: number) => new Date(Date.now() + offsetMs).toISOString();
+    const goal = (uuid: string, timestamp: string, condition: string, met: boolean) => source.observeTranscriptMessage({
+      type: 'attachment', uuid, sessionId: 's1', timestamp,
+      attachment: { type: 'goal_status', sentinel: true, met, condition } });
+    goal('first', at(-90_000), 'Write the release note', false);
+    source.observeTranscriptMessage({ type: 'user', uuid: 'earlier-prompt', sessionId: 's1', timestamp: at(-80_000) });
+    goal('second', at(-70_000), 'Plan the spring sale', false);
+    goal('cleared', at(-60_000), 'Plan the spring sale', true);
+    // The live stream reports the command list while the file is still being read.
+    source.observeTranscriptMessage({ type: 'system', subtype: 'init', session_id: 's1', slash_commands: ['goal'] });
+    expect(published).toEqual([]);
+
+    source.observeTranscriptMessage({ type: 'user', uuid: 'new-prompt', sessionId: 's1', timestamp: at(1_000) });
+    expect(published).toEqual([['Plan the spring sale', 'cancelled']]);
+
+    goal('third', at(2_000), 'Plan the summer sale', false);
+    expect(published.slice(1)).toEqual([['Plan the summer sale', 'active']]);
+  });
+  it('publishes a new Goal instead of the earlier one when nothing came between them', () => {
+    const { published, source } = createHarness('s1');
+    const goal = (uuid: string, offsetMs: number, condition: string) => source.observeTranscriptMessage({
+      type: 'attachment', uuid, sessionId: 's1', timestamp: new Date(Date.now() + offsetMs).toISOString(),
+      attachment: { type: 'goal_status', sentinel: true, met: false, condition } });
+    goal('earlier', -60_000, 'Write the release note');
+    goal('new', 1_000, 'Plan the spring sale');
+    expect(published.map(snapshot => snapshot.items[0]?.title)).toEqual(['Plan the spring sale']);
+  });
   it.each([true, false])('joins the R58 pre-echo sentinel only through its native parent identity (matching: %s)', matching => {
     const admitted: SessionWorkStateV1[] = [];
     const source = createClaudeGoalWorkStateSource({ backendId: 'claude', getCurrentClaudeSessionId: () => 's1',

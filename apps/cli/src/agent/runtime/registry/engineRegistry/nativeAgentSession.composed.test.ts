@@ -1909,7 +1909,10 @@ describe('native Agent session host adapter', () => {
                         if (scenario === 'sdk-history-active') {
                             // A native file rewrite can replay old rows after this
                             // observer has already seen the new command's echo.
-                            await writeFile(capturedTranscript, `${JSON.stringify({ ...goalRow('older-goal-after-reset'), timestamp: '2026-01-01T00:00:00.000Z' })}\n`);
+                            await writeFile(capturedTranscript, `${[{ ...goalRow('older-goal-after-reset'), timestamp: '2026-01-01T00:00:00.000Z' },
+                                // A row of the running conversation ends the earlier ones.
+                                { type: 'user', uuid: 'row', sessionId: 'exact-sdk-native-conversation', timestamp: new Date().toISOString() },
+                            ].map(row => JSON.stringify(row)).join('\n')}\n`);
                             await vi.waitFor(async () => {
                                 await expect(session.rpcHandlerManager.invokeLocal(SESSION_RPC_METHODS.SESSION_GOAL_GET, {})).resolves.toMatchObject({
                                     workState: { items: [expect.objectContaining({ vendorRef: 'older-goal-after-reset' })] },

@@ -195,6 +195,12 @@ export function createClaudeGoalWorkStateSource(params: Readonly<{
   // person's conditions with the publication marked 'set', so this Goal waits for its echo instead
   // of being saved first without them.
   let preEchoGoal: Readonly<{ uuid: string; snapshot: SessionWorkStateV1 }> | null = null;
+  // An SDK query that resumes a conversation reads its whole file again. Each earlier Goal on the way
+  // would be saved as a change nobody made, so only the state they end in goes out, with the first row
+  // written since. The terminal leaves those rows out itself.
+  const holdsEarlierRows = params.observeTerminalGoalAdmission !== true;
+  const startedAtMs = now();
+  let earlierGoal: SessionWorkStateV1 | null = null;
   let lastInjectedClaudeSessionId = params.getCurrentClaudeSessionId();
   const resolveCurrentClaudeSessionId = (): string | null => {
     const current = params.getCurrentClaudeSessionId();
@@ -260,6 +266,7 @@ export function createClaudeGoalWorkStateSource(params: Readonly<{
   /** A refresh of the waiting Goal waits with it. */
   const publishRefreshedGoal = (snapshot: SessionWorkStateV1 | null): void => {
     if (snapshot && preEchoGoal) preEchoGoal = { ...preEchoGoal, snapshot };
+    else if (snapshot && earlierGoal) earlierGoal = snapshot;
     else publish(snapshot);
   };
 
@@ -339,6 +346,7 @@ export function createClaudeGoalWorkStateSource(params: Readonly<{
         releasePreEchoGoal(isCommandGoal ? 'set' : undefined);
       }
 
+      const writtenAtMs = Date.parse(String(record?.timestamp));
       const event = parseClaudeGoalStatusAttachment(message);
       if (event) {
         const snapshot = tracker.applyAttachment(event, {
@@ -348,7 +356,7 @@ export function createClaudeGoalWorkStateSource(params: Readonly<{
         });
         // A row from before the command is an earlier Goal, read again.
         const waitsForEcho = goalCommandUserMessageId !== null && !goalCommandObserved
-          && !(Date.parse(String(record?.timestamp)) < goalCommandSentAtMs)
+          && !(writtenAtMs < goalCommandSentAtMs)
           && record?.isSidechain !== true && event.attachment.sentinel === true
           && !event.attachment.met && event.sourceSessionId === params.getCurrentClaudeSessionId()
           && snapshot?.items.some(item => item.kind === 'goal' && item.status === 'active');
@@ -357,8 +365,15 @@ export function createClaudeGoalWorkStateSource(params: Readonly<{
         const observedSet = (goalCommandObserved || terminalGoalAdmission)
           && snapshot?.items.some(item => item.kind === 'goal' && item.status === 'active');
         if (observedSet) terminalGoalAdmission = false;
+        const isEarlier = holdsEarlierRows && writtenAtMs < startedAtMs && !observedSet;
+        if (snapshot) earlierGoal = isEarlier ? snapshot : null;
         if (waitsForEcho) goalSetAtMs ??= now();
-        else publish(snapshot, observedSet ? 'set' : undefined);
+        else if (!isEarlier) publish(snapshot, observedSet ? 'set' : undefined);
+      }
+      if (earlierGoal && writtenAtMs >= startedAtMs && (event || recordSessionId)) {
+        const ended = earlierGoal;
+        earlierGoal = null;
+        publish(ended);
       }
       // The system/init record carries the `slash_commands` list on the same
       // transcript stream; gate `/goal` capability (fail-closed) from it.
@@ -370,6 +385,7 @@ export function createClaudeGoalWorkStateSource(params: Readonly<{
     },
     clearGoalWorkState() {
       terminalGoalAdmission = false;
+      earlierGoal = null;
       tracker.recordGoalControlIntent({ kind: 'clear' });
       publish(buildEmptyClaudeGoalWorkStateSnapshot({
         backendId: params.backendId,
