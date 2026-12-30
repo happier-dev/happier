@@ -53,6 +53,7 @@ import {
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import {
     createSessionPersonalProjectionSelect,
+    loadSessionLatestFailureSequencesInTx,
     projectAdmittedSessionViewersInTx,
     type SessionPersonalProjectionRow,
 } from "./projection";
@@ -1054,6 +1055,93 @@ export async function applyViewerMarkReadBatchInTx(
     return new Map([...results].map(([id, result]) => [id, result.ok ? { ok: true } : result]));
 }
 
+type ViewerReadAdvance = Readonly<{ sessionId: string; nextCursor: number; clearUnread: boolean }>;
+
+async function advanceViewerReadStatesInTx(tx: Tx, accountId: string, toAdvance: readonly ViewerReadAdvance[]) {
+    const advanced = new Map<string, number>();
+    const refreshed = new Map<string, ViewerReadStateRow>();
+    const { sql, identifier } = storageSql();
+    const table = identifier("AccountSessionReadState");
+    const accountIdCol = identifier("accountId");
+    const sessionIdCol = identifier("sessionId");
+    const lastViewedCol = identifier("lastViewedSessionSeq");
+    const unreadSinceCol = identifier("unreadSince");
+    for (const chunk of portableQueryChunks({ values: toAdvance, bindingsPerValue: 5, fixedBindings: 1 })) {
+        const cases = sql.join(chunk.map(item => sql.sql`WHEN ${item.sessionId} THEN ${item.nextCursor}`), " ");
+        const clearedIds = chunk.filter(item => item.clearUnread).map(item => item.sessionId);
+        const unreadSince = clearedIds.length > 0
+            ? sql.sql`CASE WHEN ${sessionIdCol} IN (${sql.join(clearedIds)}) THEN NULL ELSE ${unreadSinceCol} END`
+            : sql.sql`${unreadSinceCol}`;
+        const predicates = sql.join(chunk.map(item => sql.sql`(${sessionIdCol} = ${item.sessionId} AND ${lastViewedCol} < ${item.nextCursor})`), " OR ");
+        const count = Number(await tx.$executeRaw(sql.sql`
+            UPDATE ${table}
+            SET ${lastViewedCol} = CASE ${sessionIdCol} ${cases} ELSE ${lastViewedCol} END, ${unreadSinceCol} = ${unreadSince}
+            WHERE ${accountIdCol} = ${accountId} AND (${predicates})
+        `));
+        if (count === chunk.length) {
+            for (const item of chunk) advanced.set(item.sessionId, item.nextCursor);
+            continue;
+        }
+        const rows = await tx.accountSessionReadState.findMany({
+            where: { accountId, sessionId: { in: chunk.map(item => item.sessionId) } },
+            select: { sessionId: true, lastViewedSessionSeq: true, unreadSince: true },
+        });
+        for (const row of rows) refreshed.set(row.sessionId, row);
+        for (const item of chunk) {
+            if (count > 0 && refreshed.get(item.sessionId)?.lastViewedSessionSeq === item.nextCursor) {
+                advanced.set(item.sessionId, item.nextCursor);
+            }
+        }
+    }
+    return { advanced, refreshed };
+}
+
+async function publishViewerReadAdvancesInTx(tx: Tx, accountId: string, advanced: ReadonlyMap<string, number>) {
+    if (advanced.size === 0) return;
+    await markAccountProjectionChanges(tx, "session", new Map([...advanced.keys()].map(id => [id, [accountId]])),
+        { teamSharedResourcesAffect: false });
+}
+
+/** Advance tracked step cursors to their committed failure anchors for this viewer. */
+export async function acknowledgeRunStepFailuresInTx(tx: Tx, params: Readonly<{
+    accountId: string;
+    runId: string;
+    failedAt: Date;
+    authentication: SessionAccessAuthentication;
+}>): Promise<void> {
+    const { accountId, runId, failedAt, authentication } = params;
+    const steps = await tx.session.findMany({
+        where: { accountId, originKind: "run_step", originRunId: runId,
+            latestTurnStatus: "failed", latestTurnStatusObservedAt: { lte: BigInt(failedAt.getTime()) } },
+        select: {
+            ...buildSessionAccessProjectionSelect(accountId, { withoutTeamMemberships: true }),
+            latestTurnId: true, latestTurnStatus: true,
+            accountReadStates: { where: { accountId }, select: { lastViewedSessionSeq: true } },
+        },
+    });
+    const access = await resolveSessionAccessForRowsInTx(tx, {
+        accountId, authentication, capability: "readTranscript",
+    }, steps);
+    const readableSteps = steps.filter(step => access.get(step.id)?.status === "allowed" && step.accountReadStates.length > 0);
+    const sequences = await loadSessionLatestFailureSequencesInTx(tx, readableSteps);
+    const toAdvance: ViewerReadAdvance[] = [];
+    for (const step of readableSteps) {
+        const failureSeq = sequences.get(step.id);
+        const visibleSeq = resolveVisibleSessionSeq(step);
+        if (failureSeq === undefined || failureSeq > visibleSeq) continue;
+        const resolved = resolveSessionReadCursorOperation({
+            sessionSeq: visibleSeq,
+            currentLastViewedSessionSeq: step.accountReadStates[0]!.lastViewedSessionSeq,
+            operation: { kind: "advance", lastViewedSessionSeq: failureSeq },
+        });
+        if (resolved.didChange && resolved.nextLastViewedSessionSeq !== null) {
+            toAdvance.push({ sessionId: step.id, nextCursor: resolved.nextLastViewedSessionSeq, clearUnread: resolved.readState === "read" });
+        }
+    }
+    const { advanced } = await advanceViewerReadStatesInTx(tx, accountId, toAdvance);
+    await publishViewerReadAdvancesInTx(tx, accountId, advanced);
+}
+
 /** One mark-read writer for explicit acknowledgments and composed mutations. */
 async function applyMarkReadBatchInTx(
     tx: Tx,
@@ -1089,7 +1177,7 @@ async function applyMarkReadBatchInTx(
     }>>();
     const requests: { sessionId: string; notifyOnce: string; shownSessionSeq?: number }[] = [];
     const toCreate: Array<ViewerReadStateRow & { accountId: string; sessionId: string }> = [];
-    const toAdvance: Array<{ sessionId: string; nextCursor: number; clearUnread: boolean }> = [];
+    const toAdvance: ViewerReadAdvance[] = [];
     for (const sessionId of uniqueIds) {
         const row = rowById.get(sessionId);
         const decision = access.get(sessionId);
@@ -1135,41 +1223,9 @@ async function applyMarkReadBatchInTx(
         await tx.accountSessionReadState.createMany({ data: [...data] });
     }
     const cleared = await clearFulfilledAccountSessionFollowOnceBatchInTx(tx, { accountId, requests });
+    const { advanced: updated, refreshed } = await advanceViewerReadStatesInTx(tx, accountId, toAdvance);
     const advanced = new Map<string, number>(toCreate.map(row => [row.sessionId, row.lastViewedSessionSeq]));
-    const refreshed = new Map<string, ViewerReadStateRow>();
-    const { sql, identifier } = storageSql();
-    const table = identifier("AccountSessionReadState");
-    const accountIdCol = identifier("accountId");
-    const sessionIdCol = identifier("sessionId");
-    const lastViewedCol = identifier("lastViewedSessionSeq");
-    const unreadSinceCol = identifier("unreadSince");
-    for (const chunk of portableQueryChunks({ values: toAdvance, bindingsPerValue: 5, fixedBindings: 1 })) {
-        const cases = sql.join(chunk.map(item => sql.sql`WHEN ${item.sessionId} THEN ${item.nextCursor}`), " ");
-        const clearedIds = chunk.filter(item => item.clearUnread).map(item => item.sessionId);
-        const unreadSince = clearedIds.length > 0
-            ? sql.sql`CASE WHEN ${sessionIdCol} IN (${sql.join(clearedIds)}) THEN NULL ELSE ${unreadSinceCol} END`
-            : sql.sql`${unreadSinceCol}`;
-        const predicates = sql.join(chunk.map(item => sql.sql`(${sessionIdCol} = ${item.sessionId} AND ${lastViewedCol} < ${item.nextCursor})`), " OR ");
-        const count = Number(await tx.$executeRaw(sql.sql`
-            UPDATE ${table}
-            SET ${lastViewedCol} = CASE ${sessionIdCol} ${cases} ELSE ${lastViewedCol} END, ${unreadSinceCol} = ${unreadSince}
-            WHERE ${accountIdCol} = ${accountId} AND (${predicates})
-        `));
-        if (count === chunk.length) {
-            for (const item of chunk) advanced.set(item.sessionId, item.nextCursor);
-            continue;
-        }
-        const rows = await tx.accountSessionReadState.findMany({
-            where: { accountId, sessionId: { in: chunk.map(item => item.sessionId) } },
-            select: { sessionId: true, lastViewedSessionSeq: true, unreadSince: true },
-        });
-        for (const row of rows) refreshed.set(row.sessionId, row);
-        for (const item of chunk) {
-            if (count > 0 && refreshed.get(item.sessionId)?.lastViewedSessionSeq === item.nextCursor) {
-                advanced.set(item.sessionId, item.nextCursor);
-            }
-        }
-    }
+    for (const [sessionId, nextCursor] of updated) advanced.set(sessionId, nextCursor);
 
     let pointPublication: AccountChangePublication | undefined;
     if (advanced.size > 0) {
@@ -1182,8 +1238,7 @@ async function applyMarkReadBatchInTx(
                 ...(mode === "single" ? { currentViewForAccount: () => true } : {}),
             });
         } else {
-            await markAccountProjectionChanges(tx, "session", new Map([...advanced.keys()].map(id => [id, [accountId]])),
-                { teamSharedResourcesAffect: false });
+            await publishViewerReadAdvancesInTx(tx, accountId, advanced);
         }
     }
 

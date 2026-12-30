@@ -87,8 +87,10 @@ describe("Workflow Run live Team access (real SQLite)", () => {
     afterAll(async () => { if (harness) await harness.close(); });
 
     async function fixture(withApprovedOperation = false, subjectIndex?: ReturnType<typeof projectTriageEntryAutomationSubjectV1>,
-        sourceOwner: "account" | "team" = "account") {
-        const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+        sourceOwner: "account" | "team" = "account", ownerId?: string) {
+        const owner = ownerId
+            ? await db.account.findUniqueOrThrow({ where: { id: ownerId } })
+            : await db.account.create({ data: { encryptionMode: "plain" } });
         const viewer = await db.account.create({ data: { encryptionMode: "plain" } });
         const team = await db.team.create({ data: { name: "Workflow viewers" } });
         const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: viewer.id, role: "member" } });
@@ -777,6 +779,52 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         await db.automationRun.update({ where: { id: f.runId }, data: { finishedAt: new Date('2026-10-23T11:00:00.000Z'), revision: 4 } });
         expect((await getWorkflowRun({ accountId: f.owner.id, runId: f.runId })).run).toMatchObject({ failureUnseen: true });
         await expect(setWorkflowRunReadState({ ...observed, accountId: f.owner.id })).rejects.toMatchObject({ code: 'currentness_conflict' });
+    });
+
+    it('publishes the covered step failure as seen only for the Run owner', async () => {
+        const f = await fixture();
+        const failedAt = new Date('2026-10-23T10:00:00.000Z');
+        await db.automationRun.update({ where: { id: f.runId },
+            data: { state: 'failed', revision: 2, startedAt: failedAt, finishedAt: failedAt } });
+        const otherRun = await fixture(false, undefined, 'account', f.owner.id);
+
+        const failedStep = async (accountId: string, originRunId: string, observedAt: number, tag: string) => {
+            const step = await db.session.create({ data: {
+                accountId, tag, originKind: 'run_step', originRunId, metadata: 'opaque', seq: 5,
+                latestTurnId: 'failed-turn', latestTurnStatus: 'failed', latestTurnStatusObservedAt: BigInt(observedAt),
+                accountReadStates: { create: { accountId, lastViewedSessionSeq: 0 } },
+            } });
+            await db.sessionTurn.create({ data: { sessionId: step.id, turnId: 'failed-turn',
+                status: 'failed', startedAt: BigInt(observedAt - 1), updatedAt: BigInt(observedAt),
+                transcriptAnchorsJson: JSON.stringify({ endSeqInclusive: 3 }) } });
+            return step.id;
+        };
+        const covered = await failedStep(f.owner.id, f.runId, failedAt.getTime(), 'covered');
+        const later = await failedStep(f.owner.id, f.runId, failedAt.getTime() + 1, 'later');
+        const unrelated = await failedStep(f.owner.id, otherRun.runId, failedAt.getTime(), 'unrelated');
+        await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: covered,
+            createdByAccountId: f.owner.id, accountId: f.viewer.id, accessLevel: 'view' } });
+        await db.accountSessionReadState.create({ data: {
+            accountId: f.viewer.id, sessionId: covered, lastViewedSessionSeq: 1,
+        } });
+        const cursor = (accountId: string, sessionId: string) => db.accountSessionReadState.findUniqueOrThrow({
+            where: { accountId_sessionId: { accountId, sessionId } }, select: { lastViewedSessionSeq: true },
+        });
+        expect(await cursor(f.owner.id, covered)).toEqual({ lastViewedSessionSeq: 0 });
+        const observed = { runId: f.runId, revision: 2, failedAt: failedAt.toISOString() };
+        await withAuthenticatedTestApp(app => registerWorkflowRunStorageRoutes(app), async app => {
+            const response = await app.inject({ method: 'POST', url: '/v3/automations/runs/workflow-storage',
+                headers: { 'x-test-user-id': f.owner.id }, payload: { operation: 'read_state.set', ...observed } });
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.json()).toEqual({ runId: f.runId, attentionSeenFailureAt: observed.failedAt });
+        });
+        expect(await cursor(f.owner.id, covered)).toEqual({ lastViewedSessionSeq: 3 });
+        expect(await cursor(f.owner.id, later)).toEqual({ lastViewedSessionSeq: 0 });
+        expect(await cursor(f.owner.id, unrelated)).toEqual({ lastViewedSessionSeq: 0 });
+        expect(await cursor(f.viewer.id, covered)).toEqual({ lastViewedSessionSeq: 1 });
+        expect(await db.accountChange.findMany({
+            where: { kind: 'session', entityId: { in: [covered, later, unrelated] } }, select: { accountId: true, entityId: true },
+        })).toEqual([{ accountId: f.owner.id, entityId: covered }]);
     });
 
     it('admits a Workflow Discussion destination only at its committed frontier with current grants, keys and Session disclosure', async () => {

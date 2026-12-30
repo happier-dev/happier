@@ -60,7 +60,8 @@ import { type WorkflowRunWaitConditionV1 } from '@happier-dev/protocol/workflows
 import { admitWorkflowRunExecutionInTx, resolveWorkflowRunAdmissionRecipientAccountIdsInTx, resolveWorkflowRunAdmissionVisibilityInTx, storeWorkflowRunInitialKeyEnvelopesInTx, assertWorkflowDiscussionAdmissionInTx, workflowInvocationObservationRunWhere, workflowRunConsentSourceSelect, readWorkflowRunConsentFor } from "./workflowRunAccess";
 import { isWorkerLeaseExpired, workerLeaseActiveWhere, workerLeaseExpiredWhere } from "@/app/workers/workerLeaseContract";
 import type { TeamOperationAuthenticationContext } from "@/app/teams/actorContext";
-import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
+import { acknowledgeRunStepFailuresInTx } from "@/app/session/personal/readState";
+import { backgroundDeliveryAuthentication, type SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { SessionManagedCreationV1Schema, type SessionManagedCreationV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import type { WorkflowRunUpdateKindV1 } from '@happier-dev/protocol/activity/webhookPayload';
 import { submitRunAlert } from '@/app/activity/remoteAlerts/submitRunAlert';
@@ -1977,9 +1978,11 @@ export async function setWorkflowRunReadState(params: Readonly<{ accountId: stri
             data: { attentionSeenFailureAt: readAt, updatedAt: row.updatedAt },
         });
         if (changed.count !== 1) throw new WorkflowRunServiceError('currentness_conflict');
-        // Seen changes only this owner's notice, flipping workflowRunFailureUnseen and attention
-        // membership. The operational publication path also admits lifecycle Automations and
-        // changes delivery revisions, so it does not own this write.
+        await acknowledgeRunStepFailuresInTx(tx, {
+            accountId: params.accountId, runId: params.runId, failedAt,
+            authentication: params.authentication ?? backgroundDeliveryAuthentication(),
+        });
+        // Use the notice publication; acknowledging a failure has no operational lifecycle effects.
         await publishWorkflowRunChangeTx(tx, [params.accountId], params.runId, {
             summary: workflowRunSummaryTarget(row), attentionChanged: true,
         });
