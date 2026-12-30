@@ -1936,7 +1936,7 @@ it.each(['cooldown', 'recovery', 'retargeting', 'recovery from cooldown', 'faile
     expect(send).toHaveBeenCalledTimes(beforeRecovery + 1);
     expect(send.mock.lastCall?.[0]).toMatchObject({
       channelId: send.mock.calls[0]?.[0].channelId, title: 'Back to normal: Metric changed',
-      body: expect.stringContaining(`period ending ${new Date((normalPeriod + 1) * day).toISOString()}. Observed value: 10.`),
+      body: expect.stringContaining(`period ${new Date(normalPeriod * day).toISOString().slice(0, 10)}. Observed value: 10.`),
     });
     expect(observations).toBe(3);
     const completedRecovery = storage.rows().some(({ index, contentEnvelope }) => {
