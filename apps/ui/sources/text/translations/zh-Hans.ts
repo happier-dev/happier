@@ -10905,7 +10905,7 @@ export const zhHans: TranslationStructure = {
           ambiguousTerminalDelivery: '代理可能已经收到了这条消息。请检查终端后再发送。',
           terminalHostUnreachable: '未发送：无法连接到终端。请确认终端正在运行后再试。',
           runtimeDisposedBeforeDelivery: '会话在确认送达前已停止。请检查代理是否收到了消息。',
-          hostRetiredBeforeDispatch: '未发送：会话已停止。请恢复会话以继续。',
+          hostRetiredBeforeDispatch: '尚未发送：会话当前未运行。如果它没有自动重新启动，请恢复会话。',
           targetUnavailable: '未发送：代理对话不可用。如果会话已停止，请继续该会话。',
           startNotPossible: '未发送：此会话无法再在那台电脑上启动。请复制你的消息并开始新会话。',
           savedSecretUnavailable: '未发送：此会话使用的已保存机密已更改或删除。请复制你的消息并开始新会话。',

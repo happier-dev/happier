@@ -11529,7 +11529,7 @@ localTailscale: {
           ambiguousTerminalDelivery: 'すでにエージェントに届いている可能性があります。再送する前に端末を確認してください。',
           terminalHostUnreachable: '未送信：端末に接続できません。端末が動作していることを確認してからやり直してください。',
           runtimeDisposedBeforeDelivery: '配信が確認される前にセッションが停止しました。エージェントに届いたか確認してください。',
-          hostRetiredBeforeDispatch: '未送信：セッションが停止しました。続けるにはセッションを再開してください。',
+          hostRetiredBeforeDispatch: 'まだ送信されていません：セッションは実行中ではありません。自動で再開しない場合は、セッションを再開してください。',
           targetUnavailable: '未送信：エージェントとの会話を利用できません。セッションが停止している場合は再開してください。',
           startNotPossible: '未送信：このセッションはそのコンピューターではもう開始できません。メッセージをコピーして、新しいセッションを開始してください。',
           savedSecretUnavailable: '未送信：このセッションが使う保存済みシークレットが変更または削除されました。メッセージをコピーして、新しいセッションを開始してください。',

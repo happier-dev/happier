@@ -12002,7 +12002,7 @@ const enSession = {
       ambiguousTerminalDelivery: 'This may already have reached the agent. Check the terminal before sending it again.',
       terminalHostUnreachable: 'Not sent: the terminal can’t be reached. Check that it’s running before trying again.',
       runtimeDisposedBeforeDelivery: 'The session stopped before delivery was confirmed. Check whether the agent received it.',
-      hostRetiredBeforeDispatch: 'Not sent: the session stopped. Resume the session to continue.',
+      hostRetiredBeforeDispatch: 'Not sent yet: the session isn’t running. Resume it if it doesn’t restart by itself.',
       targetUnavailable:
         'Not sent: the agent conversation isn’t available. If the session has stopped, resume it.',
       startNotPossible: 'Not sent: this session can’t be started on that computer any more. Copy your message and start a new session.',

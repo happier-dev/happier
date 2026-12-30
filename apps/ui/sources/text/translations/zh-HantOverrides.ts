@@ -9527,7 +9527,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                     ambiguousTerminalDelivery: '代理程式可能已收到這則訊息。請檢查終端機後再傳送。',
                     terminalHostUnreachable: '未傳送：無法連線到終端機。請確認終端機正在執行後再試。',
                     runtimeDisposedBeforeDelivery: '工作階段在確認送達前已停止。請確認代理程式是否收到訊息。',
-                    hostRetiredBeforeDispatch: '未傳送：工作階段已停止。請恢復工作階段以繼續。',
+                    hostRetiredBeforeDispatch: '尚未傳送：工作階段目前未執行。如果它沒有自動重新啟動，請恢復工作階段。',
                     targetUnavailable: '未傳送：代理對話無法使用。如果工作階段已停止，請繼續該工作階段。',
                     startNotPossible: '未傳送：此工作階段無法再在那台電腦上啟動。請複製你的訊息並開始新的工作階段。',
                     savedSecretUnavailable: '未傳送：此工作階段使用的已儲存密鑰已變更或刪除。請複製你的訊息並開始新的工作階段。',
