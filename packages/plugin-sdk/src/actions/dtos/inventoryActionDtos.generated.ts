@@ -12,7 +12,7 @@ export type InventoryActionInputById = {
             connectedServices: ActionDtoShape_cb0f5cb91fd807af;
         };
         purpose?: 'llm_task_runner' | 'scm_diff_summary' | undefined;
-        task?: 'deploy_suggestion' | 'memory_hints' | 'scm_commit_message' | 'scm_diff_summary' | 'session_replay_summary' | 'session_title' | 'side_question' | 'voice_cleanup' | undefined;
+        task?: 'deploy_suggestion' | 'memory_hints' | 'page_part' | 'scm_commit_message' | 'scm_diff_summary' | 'session_replay_summary' | 'session_title' | 'side_question' | 'voice_cleanup' | undefined;
         choice?: unknown;
         sessionAgentTargetKey?: string | undefined;
         discoveryTargetKey?: string | undefined;
