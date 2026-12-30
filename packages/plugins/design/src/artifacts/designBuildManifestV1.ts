@@ -15,7 +15,7 @@ const capture = z.discriminatedUnion('kind', [
     z.strictObject({ kind: z.literal('desktop'), provider: ComputerProviderIdV1Schema,
         target: ComputerTargetV1Schema,
         captureId: designId, targetLabel: z.string().optional() }),
-    z.strictObject({ kind: z.literal('simulator'), platform: z.enum(['ios', 'android']), deviceId: designId }),
+    z.strictObject({ kind: z.literal('simulator'), platform: z.enum(['ios', 'android']), deviceId: designId, targetLabel: z.string().optional() }),
 ]);
 const builtPictureFacts = {
     capture: capture.optional(),
@@ -30,10 +30,15 @@ const viewFacts = {
     frameTitle: z.string().optional(), label: z.string().optional(), state: z.string().optional(),
     missing: z.strictObject({ reference: z.string().optional(), built: z.string().optional() }).optional(),
 };
-const place = z.number().min(0).max(1);
+const pictureFraction = z.number().min(0).max(1);
+const picturePoint = z.strictObject({ x: pictureFraction, y: pictureFraction });
+const place = picturePoint.extend({ width: pictureFraction, height: pictureFraction });
+const look = z.strictObject({ ...position, width: z.number().positive() });
 export const DesignBuildObservationV1Schema = z.strictObject({
     id: designId, number: z.int().positive(), viewId: designId, text: z.string().min(1), reason: z.string().optional(),
-    place: z.strictObject({ x: place, y: place, width: place, height: place }).optional(),
+    place: place.optional(), at: picturePoint.optional(),
+    look: look.optional(), designLook: look.optional(),
+    also: z.array(z.strictObject({ viewId: designId, place })).optional(),
     continuity: z.strictObject({ placeId: designId, conditionId: designId }).optional(),
 });
 const buildFacts = {
@@ -43,7 +48,7 @@ const buildFacts = {
         z.strictObject({ kind: z.literal('repo'), ref: DesignRepoRefSchema, revision: DesignRepoSaveBasisSchema }),
     ]),
     source: z.strictObject({ commit: z.string().optional(), workFolder: z.string().optional() }).optional(),
-    title: z.string().optional(), note: z.string().optional(),
+    title: z.string().optional(), note: z.string().optional(), pictureBy: z.literal('person').optional(),
     observations: z.array(DesignBuildObservationV1Schema).optional(),
 };
 export const DesignBuildManifestV1Schema = z.strictObject({

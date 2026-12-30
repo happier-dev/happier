@@ -31,7 +31,7 @@ async function saveDesignBuild(input: z.infer<typeof DesignBuildSaveInputV1Schem
     const observations = facts.observations ?? [];
     if (viewIds.size !== views.length || !views.some(view => view.reference && view.built)
         || views.some(view => (!view.reference && !view.missing?.reference) || (!view.built && !view.missing?.built))
-        || observations.some(observation => !viewIds.has(observation.viewId))
+        || observations.some(({ viewId, also }) => !viewIds.has(viewId) || also?.some(other => !viewIds.has(other.viewId)))
         || new Set(observations.map(observation => observation.id)).size !== observations.length
         || new Set(observations.map(observation => observation.number)).size !== observations.length) {
         fail('artifact_design_build_input_invalid');
@@ -78,8 +78,9 @@ async function saveDesignBuild(input: z.infer<typeof DesignBuildSaveInputV1Schem
 async function listDesignBuilds({ designArtifactRef }: z.infer<typeof DesignBuildAddressV1Schema>, context: PluginAccountActionContext) {
     const builds = await buildHost(context).list(designArtifactRef);
     return { builds: builds.map(({ number, createdAt, bytes, manifest }) => {
-        const { title } = readManifest(manifest);
-        return { number, createdAt, bytes, ...(title === undefined ? {} : { title }) };
+        const { title, author, pictureBy } = readManifest(manifest);
+        return { number, createdAt, bytes, author, ...(title === undefined ? {} : { title }),
+            ...(pictureBy === undefined ? {} : { pictureBy }) };
     }) };
 }
 
