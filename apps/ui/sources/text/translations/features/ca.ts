@@ -17082,8 +17082,6 @@ const ca: ReviewWalkthroughTranslations = {
           sawNotRun: ({ name }) => `${name} no ho ha provat`,
           expected: 'S’esperava',
           whatHappened: 'Què ha passat',
-          whyStopped: 'Per què s’ha aturat',
-          whyNotRun: 'Per què no s’ha provat',
           personSaw: ({ name }) => `${name} ha vist`,
           asExpected: 'Com s’esperava',
           seenUnchecked: ({ names }) => `Vist per ${names}, sense comprovar`,

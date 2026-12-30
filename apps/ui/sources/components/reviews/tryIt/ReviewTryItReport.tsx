@@ -21,6 +21,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { LabelledWords } from '@/components/ui/text/LabelledWords';
 import { Text } from '@/components/ui/text/Text';
 import { formatPlaybackTime } from '@/components/workspaces/files/file/filePageMediaFacts';
+import { Typography } from '@/constants/Typography';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { useKeyboardShortcutHandlers } from '@/keyboard/KeyboardShortcutProvider';
@@ -30,7 +31,7 @@ import { t } from '@/text';
 import { joinList } from '@/utils/text/joinList';
 
 import { nudgeTryIt, ReviewTryItPlayer, tryItTargetLabel, useTryItRecordingMedia, type TryItTrackPart } from './ReviewTryItPlayer';
-import { readAttempt, ReviewTryItOutline, tryItExpectationTitle, type KeepTest } from './ReviewTryItOutline';
+import { readAttempt, ReviewTryItOutline, tryItExpectationTitle } from './ReviewTryItOutline';
 import {
   countTryIt, findTryItFinding, firstTryItSelection, isTryItOnlyTold, projectTryItExpectations, readTryItAddress, readTryItDuration, readTryItMoment,
   readTryItRecordingEnd, readTryItSelection, sameTryItStep,
@@ -47,6 +48,11 @@ const OUTLINE_WIDTH = 352;
 const PANEL_HEIGHT = 74;
 const PANEL_HEIGHT_WITH_TOLD_LINE = 88;
 const PANEL_HEIGHT_WITH_FAILURE = 159;
+/** What "Save as test…" adds under a step with nothing to decide. */
+const PANEL_KEEP_HEIGHT = 40;
+
+/** Turns what one tester did for an expectation, in the attempt on screen, into a saved test. */
+type KeepTest = (expectationKey: string, reviewerId: string, attempt: number) => void;
 
 export type ReviewTryItReportProps = Readonly<{
   testers: readonly TryItTester[];
@@ -210,7 +216,7 @@ function OpenedTryItReport(props: ReviewTryItReportProps & Readonly<{
   const hasToldStep = expectations.some(item => item.results.some(result => result.steps.some(isTryItOnlyTold)));
   const canDecide = React.useMemo(() => findings.some(item => item.decision !== null && item.steps.length > 0), [findings]);
   const outline = <ReviewTryItOutline expectations={targetExpectations} reviewerId={tester.rowId} openKey={expectation.key} step={step}
-    recordingId={recordingId} mediaUri={media.uri} onSelectExpectation={goToExpectation} onSelectStep={goToStep} onSelectAttempt={goToAttempt} onKeepTest={props.onKeepTest}
+    recordingId={recordingId} mediaUri={media.uri} onSelectExpectation={goToExpectation} onSelectStep={goToStep} onSelectAttempt={goToAttempt} stacked={stacked}
     reveals={!stacked && recording !== null} />;
   return <View onLayout={measure} style={styles.report} testID="review-try-it">
     <View style={styles.lead}><Text variant="heading" accessibilityRole="header" testID="review-try-it:lead" style={styles.primary}>
@@ -222,9 +228,10 @@ function OpenedTryItReport(props: ReviewTryItReportProps & Readonly<{
           {recording ? <ReviewTryItPlayer recording={recording} target={target} address={address} title={step.title} media={media}
             playback={playback} parts={parts} isActive={props.isActive} />
             : <View style={[styles.note, styles.noteAlone]}><SurfaceStateCard kind="empty" size="line" iconName="image" testID="review-try-it:no-recording" title={t('reviewWalkthrough.detail.tryIt.noRecording')} /></View>}
-          {recording?.coverage === 'partial' ? <View style={styles.note}><SurfaceStateCard kind="empty" size="line" iconName="image" testID="review-try-it:partial-recording"
+          {recording?.coverage === 'partial' ? <View style={styles.note}><SurfaceStateCard kind="warning" size="line" testID="review-try-it:partial-recording"
             title={t('reviewWalkthrough.detail.tryIt.partialRecording', { time: formatPlaybackTime(durationMs / 1000) })} /></View> : null}
-          <TryItStepPanel tester={tester} expectation={expectation} step={step} finding={finding} stacked={stacked} minHeight={stacked ? 0 : canDecide ? PANEL_HEIGHT_WITH_FAILURE : hasToldStep ? PANEL_HEIGHT_WITH_TOLD_LINE : PANEL_HEIGHT}
+          <TryItStepPanel tester={tester} expectation={expectation} step={step} finding={finding} stacked={stacked} onKeepTest={props.onKeepTest}
+            minHeight={stacked ? 0 : canDecide ? PANEL_HEIGHT_WITH_FAILURE : (hasToldStep ? PANEL_HEIGHT_WITH_TOLD_LINE : PANEL_HEIGHT) + (props.onKeepTest ? PANEL_KEEP_HEIGHT : 0)}
             onDecide={props.onDecide} onOpenFinding={onOpenFinding} />
         </View>
         <View style={stacked ? styles.outlineBelow : styles.outlineBeside}>
@@ -312,9 +319,9 @@ const TryItSwitches = React.memo(function TryItSwitches(props: Readonly<{
 /** What happened at this moment, and what can be done about it. */
 const TryItStepPanel = React.memo(function TryItStepPanel(props: Readonly<{
   tester: TryItTester; expectation: TryItExpectation; step: ReviewTryItStepResultV1; finding: TryItFinding | null; stacked: boolean; minHeight: number;
-  onDecide: (findingId: string, decision: ReviewFindingDecision) => void; onOpenFinding: (findingId: string) => void;
+  onKeepTest?: KeepTest; onDecide: (findingId: string, decision: ReviewFindingDecision) => void; onOpenFinding: (findingId: string) => void;
 }>) {
-  const { expectation, finding, onDecide, step, tester } = props;
+  const { expectation, finding, onDecide, onKeepTest, step, tester } = props;
   const findingId = finding?.rowId;
   const decide = React.useCallback((decision: ReviewFindingDecision) => { if (findingId) onDecide(findingId, decision); }, [findingId, onDecide]);
   const words = step.observed ?? step.reason ?? null;
@@ -328,15 +335,18 @@ const TryItStepPanel = React.memo(function TryItStepPanel(props: Readonly<{
   const passed = step.verdict === 'passed' && others.length === 0;
   const toldBy = [...(isTryItOnlyTold(step) ? [tester.name] : []), ...others.flatMap(other => other.told ? [other.name] : [])];
   const label = others.length > 0 ? t('reviewWalkthrough.detail.tryIt.personSaw', { name: tester.name })
-    : t(step.verdict === 'could_not_do' ? 'reviewWalkthrough.detail.tryIt.whyStopped' : step.verdict === 'not_run' ? 'reviewWalkthrough.detail.tryIt.whyNotRun'
-      : 'reviewWalkthrough.detail.tryIt.whatHappened');
+    : t('reviewWalkthrough.detail.tryIt.whatHappened');
   const openFinding = finding ? <TextLinkButton testID="review-try-it:open-finding" size="row" tone="strong" trailingIcon="caret-right"
     label={t('reviewWalkthrough.detail.tryIt.openFinding')} onPress={() => props.onOpenFinding(finding.rowId)} /> : null;
   const decidable = finding && finding.decision !== null;
+  // Lab `qsave/from`: under the picture. Where a decision leads, it stays a quiet link beside it.
+  const keepLabel = t('reviewTests.open', { count: 1 });
+  const keepName = `${keepLabel} ${tryItExpectationTitle(expectation)}`;
+  const keep = () => onKeepTest?.(expectation.key, tester.rowId, step.attempt);
   return <View style={[styles.panel, { minHeight: props.minHeight }]} testID="review-try-it:step-panel">
     <View style={styles.panelHead}>
       <View style={styles.panelGlyph}><TryItVerdictGlyph verdict={step.verdict} /></View>
-      <Text variant="label" emphasis="semiBold" style={[styles.primary, styles.fill]}>{step.title}</Text>
+      <Text variant="label" emphasis={passed ? 'medium' : 'semiBold'} style={[styles.primary, styles.fill]}>{step.title}</Text>
       {decidable && !props.stacked ? null : openFinding}
     </View>
     <View style={styles.panelBody}>
@@ -351,7 +361,12 @@ const TryItStepPanel = React.memo(function TryItStepPanel(props: Readonly<{
       {toldBy.length > 0 ? <Text variant="meta" testID="review-try-it:only-told" style={styles.told}>{t('reviewWalkthrough.detail.tryIt.seenUnchecked', { names: joinList(toldBy) })}</Text> : null}
       {decidable ? <View style={styles.decision}>
         <View style={styles.decisionControl}><ReviewFindingDecisionControl testIDPrefix="review-try-it:decision" decision={finding.decision ?? 'undecided'} disabled={!finding.decidable} onDecide={decide} /></View>
-        {props.stacked ? null : openFinding}
+        <View style={styles.decisionLinks}>
+          {onKeepTest ? <TextLinkButton testID="review-try-it:keep-test" size="row" label={keepLabel} accessibilityLabel={keepName} onPress={keep} /> : null}
+          {props.stacked ? null : openFinding}
+        </View>
+      </View> : onKeepTest ? <View style={styles.keep}>
+        <RoundButton size="small" display="secondary" testID="review-try-it:keep-test" title={keepLabel} accessibilityLabel={keepName} onPress={keep} />
       </View> : null}
     </View>
   </View>;
@@ -376,13 +391,19 @@ const TryItFacts = React.memo(function TryItFacts(props: Readonly<{
   const facts = React.useMemo((): readonly FactStripFact[] => [
     ...(address ? [{ key: 'app', label: t('reviewWalkthrough.detail.tryIt.app'), value: address, name: true }] : []),
     ...(code ? [{ key: 'code', label: t('reviewWalkthrough.detail.tryIt.code'), value: code.label, name: true,
-      ...(code.commit ? { detail: t('reviewWalkthrough.detail.tryIt.commit', { sha: code.commit }) } : {}) }] : []),
+      ...(code.commit ? { detail: commitLine(code.commit) } : {}) }] : []),
     ...(target ? [{ key: 'on', label: t('reviewWalkthrough.detail.tryIt.triedOn'), value: tryItTargetLabel(target), name: true, ...(machineName ? { detail: machineName } : {}) }] : []),
     { key: 'by', label: t('reviewWalkthrough.detail.tryIt.triedBy'), value: joinList(testers.map(item => item.name)), name: true,
       ...(tester.finishedAt === null ? {} : { detail: <TriedAt at={tester.finishedAt} /> }) },
   ], [address, code, machineName, target, tester.finishedAt, testers]);
   return <View style={[styles.lead, styles.facts]}><FactStrip facts={facts} layout="columns" narrow={props.narrow} testID="review-try-it:facts" /></View>;
 });
+
+/** The commit reads as an identifier, in its sentence. An element, not a component: the strip reads its words aloud. */
+function commitLine(sha: string) {
+  const [before, after] = t('reviewWalkthrough.detail.tryIt.commit', { sha: '\u0000' }).split('\u0000');
+  return <>{before}<Text variant="meta" style={styles.commit}>{sha}</Text>{after}</>;
+}
 
 function TriedAt(props: Readonly<{ at: number }>) {
   return <>{useRelativeTime(props.at)}</>;
@@ -400,6 +421,7 @@ const styles = StyleSheet.create(theme => ({
   report: { gap: theme.space.s12 },
   lead: { paddingHorizontal: resolveItemGroupContentHorizontalInsetPx() + PAGE_LIST_METRICS.headingOpticalInsetPx },
   facts: { paddingTop: theme.space.s8 },
+  commit: { ...Typography.mono(), color: theme.colors.text.secondary },
   primary: { color: theme.colors.text.primary },
   secondary: { color: theme.colors.text.secondary },
   fill: { flex: 1, minWidth: 0 },
@@ -428,5 +450,7 @@ const styles = StyleSheet.create(theme => ({
   answerWide: { flexBasis: '100%', minWidth: 0 },
   decision: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: theme.space.s8 },
   decisionControl: { flexShrink: 1 },
+  decisionLinks: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s16 },
+  keep: { alignSelf: 'flex-start' },
   lines: { gap: theme.space.s4 },
 }));

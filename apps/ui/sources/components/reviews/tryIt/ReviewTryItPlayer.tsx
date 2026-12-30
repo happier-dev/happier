@@ -25,8 +25,12 @@ import type { TryItPlayback } from './tryItPlayback';
 /** Lab `q-card`: the stage's own geometry; nothing else on the surface shares these lengths. */
 const STAGE_RATIO = 0.625;
 const PORTRAIT_STAGE_RATIO = 0.8;
-const STAGE_PADDING = 15;
+const STAGE_PADDING = 16;
 const FRAME_BAR_HEIGHT = 28;
+/** A phone's stage gives its room to the picture. */
+const COMPACT_STAGE_MAX_WIDTH = 500;
+const COMPACT_STAGE_PADDING = 10;
+const COMPACT_FRAME_BAR_HEIGHT = 24;
 /** A narrower window drops its size, which already stands in the switch and the facts, and keeps its address whole. */
 const FRAME_SIZE_MIN_WIDTH = 320;
 const DEFAULT_VIEWPORT = { width: 1440, height: 900 } as const;
@@ -81,10 +85,12 @@ export const ReviewTryItPlayer = React.memo(function ReviewTryItPlayer(props: Re
   const lifecycle = useMediaPlaybackLifecycle({ isActive: props.isActive, isFullscreen: false, pause: playback.pause });
   const failed = media.failed || media.uri !== null && undecodable === media.uri;
   const viewport = target?.viewport ?? DEFAULT_VIEWPORT;
-  const barHeight = target?.kind === 'simulator' ? 0 : FRAME_BAR_HEIGHT;
+  const compact = stageWidth < COMPACT_STAGE_MAX_WIDTH;
+  const padding = compact ? COMPACT_STAGE_PADDING : STAGE_PADDING;
+  const barHeight = target?.kind === 'simulator' ? 0 : compact ? COMPACT_FRAME_BAR_HEIGHT : FRAME_BAR_HEIGHT;
   const stageHeight = Math.round(stageWidth * (viewport.width < viewport.height ? PORTRAIT_STAGE_RATIO : STAGE_RATIO));
-  const width = Math.max(0, Math.floor(Math.min(stageWidth - STAGE_PADDING * 2,
-    (stageHeight - STAGE_PADDING * 2 - barHeight) * (viewport.width / viewport.height))));
+  const width = Math.max(0, Math.floor(Math.min(stageWidth - padding * 2,
+    (stageHeight - padding * 2 - barHeight) * (viewport.width / viewport.height))));
   const height = Math.floor(width * (viewport.height / viewport.width));
   const stage = useMediaStage();
   const openFullScreen = useEventCallback(() => {
@@ -95,7 +101,7 @@ export const ReviewTryItPlayer = React.memo(function ReviewTryItPlayer(props: Re
   return <>
     <View style={[styles.stage, { height: stageHeight }]} onLayout={measure} testID="review-try-it:stage">
       {width > 0 ? <View style={[styles.frame, target?.kind === 'simulator' ? styles.phone : null, { width, height: height + barHeight }]}>
-        {barHeight > 0 ? <FrameBar target={target} address={props.address} upright={viewport.width < viewport.height} showSize={width >= FRAME_SIZE_MIN_WIDTH} /> : null}
+        {barHeight > 0 ? <FrameBar height={barHeight} compact={compact} target={target} address={props.address} upright={viewport.width < viewport.height} showSize={width >= FRAME_SIZE_MIN_WIDTH} /> : null}
         <View style={styles.screen}>
           {failed ? <SurfaceStateCard kind="error" size="line" testID="review-try-it:recording-failed" title={t('reviewWalkthrough.detail.tryIt.recordingFailed')}
             action={{ label: t('common.retry'), onPress: () => { setUndecodable(null); media.retry(); } }} />
@@ -119,15 +125,15 @@ function TryItVideo(props: Readonly<{ uri: string; title: string; playback: TryI
 }
 
 /** The window the tester saw: a browser with the app's address, or a computer's window. */
-function FrameBar(props: Readonly<{ target: ReviewTryItTargetV1 | undefined; address: string | null; upright: boolean; showSize: boolean }>) {
+function FrameBar(props: Readonly<{ height: number; compact: boolean; target: ReviewTryItTargetV1 | undefined; address: string | null; upright: boolean; showSize: boolean }>) {
   const { target } = props;
   const browser = target?.kind === 'browser';
-  return <View style={styles.bar}>
-    <View style={styles.dots}>{props.upright ? null : <><View style={styles.dot} /><View style={styles.dot} /><View style={styles.dot} /></>}</View>
-    <View style={styles.addressRoom}>
+  return <View style={[styles.bar, { height: props.height }]}>
+    <View style={[styles.dots, props.compact ? styles.barEndFit : null]}>{props.upright ? null : <><View style={styles.dot} /><View style={styles.dot} /><View style={styles.dot} /></>}</View>
+    <View style={[styles.addressRoom, props.compact ? styles.addressRoomCompact : null]}>
       {browser && props.address ? <Text variant="micro" numberOfLines={1} style={styles.address}>{props.address}</Text> : null}
     </View>
-    <Text variant="micro" numberOfLines={1} style={styles.size}>{target && props.showSize ? tryItTargetLabel(target) : ''}</Text>
+    <Text variant="micro" numberOfLines={1} style={[styles.size, props.compact ? styles.barEndFit : null]}>{target && props.showSize ? tryItTargetLabel(target) : ''}</Text>
   </View>;
 }
 
@@ -147,7 +153,7 @@ const Controls = React.memo(function Controls(props: Readonly<{ playback: TryItP
       accessibilityLabel={playing ? t('files.viewer.pause') : t('files.viewer.play')} />
     <Readout clock={playback.clock} durationMs={props.durationMs} />
     <Track playback={playback} durationMs={props.durationMs} parts={props.parts} />
-    <IconButton size={PLAY_SIZE} testID="review-try-it:full-screen" disabled={props.disabled} onPress={props.onFullScreen} iconName="arrows-out"
+    <IconButton variant="plain" size={PLAY_SIZE} testID="review-try-it:full-screen" disabled={props.disabled} onPress={props.onFullScreen} iconName="arrows-out"
       accessibilityLabel={t('files.viewer.viewFullScreen')} />
   </View>;
 });
@@ -203,11 +209,14 @@ const styles = StyleSheet.create(theme => ({
   frame: { borderRadius: theme.borderRadius.lg, overflow: 'hidden', backgroundColor: theme.colors.surface.base,
     borderWidth: StyleSheet.hairlineWidth, borderColor: theme.colors.border.default },
   phone: { borderRadius: theme.borderRadius.xxl, borderWidth: theme.space.s2, borderColor: theme.colors.border.strong },
-  bar: { height: FRAME_BAR_HEIGHT, flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, paddingHorizontal: theme.space.s10,
+  bar: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, paddingHorizontal: theme.space.s10,
     borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.colors.border.default },
   dots: { flexDirection: 'row', gap: theme.space.s4, flexGrow: 1, flexBasis: 0 },
   dot: { width: 8, height: 8, borderRadius: 4, backgroundColor: theme.colors.border.strong },
   addressRoom: { flexShrink: 1, minWidth: 0 },
+  /** A narrow frame has no room for equal ends: the address gives way, the size stays whole. */
+  barEndFit: { flexGrow: 0, flexShrink: 0, flexBasis: 'auto', maxWidth: '60%' },
+  addressRoomCompact: { flexGrow: 1, alignItems: 'center' },
   address: { ...Typography.mono(), color: theme.colors.text.secondary, backgroundColor: theme.colors.surface.inset, borderRadius: theme.borderRadius.sm,
     paddingHorizontal: theme.space.s10, paddingVertical: theme.space.s2, overflow: 'hidden' },
   size: { color: theme.colors.text.secondary, flexGrow: 1, flexBasis: 0, textAlign: 'right' },

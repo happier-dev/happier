@@ -4,7 +4,6 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierPressable, joinHappierFacts, type HappierPressableStyleState } from '@happier-dev/plugin-ui/presentation';
 import type { ReviewTryItStepResultV1, ReviewTryItVerdictV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 
-import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Text } from '@/components/ui/text/Text';
@@ -53,9 +52,6 @@ export function useTryItPictures(uri: string | null, timesKey: string): Readonly
 }
 const NO_PICTURES: ReadonlyMap<number, string> = new Map();
 
-/** Turns what one tester did for an expectation, in the attempt on screen, into a saved test. */
-export type KeepTest = (expectationKey: string, reviewerId: string, attempt: number) => void;
-
 /** What was tried and where the person stands: expectations, what needs them first; the open one shows its steps. */
 export const ReviewTryItOutline = React.memo(function ReviewTryItOutline(props: Readonly<{
   expectations: readonly TryItExpectation[];
@@ -69,7 +65,8 @@ export const ReviewTryItOutline = React.memo(function ReviewTryItOutline(props: 
   onSelectExpectation: (key: string) => void;
   onSelectStep: (step: ReviewTryItStepResultV1) => void;
   onSelectAttempt: (attempt: number) => void;
-  onKeepTest?: KeepTest;
+  /** The outline stands under the recording, where a finger presses its rows. */
+  stacked: boolean;
   /** The outline scrolls on its own, so the current step is brought into view. */
   reveals: boolean;
 }>) {
@@ -94,9 +91,9 @@ export const ReviewTryItOutline = React.memo(function ReviewTryItOutline(props: 
           const timeMs = times.get(expectation.key);
           return <React.Fragment key={expectation.key}>
             <ExpectationRow expectation={expectation} open={open} timeMs={timeMs} picture={timeMs === undefined ? undefined : pictures.get(timeMs)}
-              pictured={props.mediaUri !== null} onPress={props.onSelectExpectation} />
+              pictured={props.mediaUri !== null} stacked={props.stacked} onPress={props.onSelectExpectation} />
             {open ? <Steps expectation={expectation} reviewerId={reviewerId} step={props.step} onSelectStep={props.onSelectStep}
-              onSelectAttempt={props.onSelectAttempt} onKeepTest={props.onKeepTest} reveals={props.reveals} /> : null}
+              onSelectAttempt={props.onSelectAttempt} stacked={props.stacked} reveals={props.reveals} /> : null}
           </React.Fragment>;
         })}
       </View>;
@@ -109,13 +106,13 @@ export function tryItExpectationTitle(expectation: Pick<TryItExpectation, 'title
 }
 
 const ExpectationRow = React.memo(function ExpectationRow(props: Readonly<{
-  expectation: TryItExpectation; open: boolean; timeMs: number | undefined; picture: string | undefined; pictured: boolean; onPress: (key: string) => void;
+  expectation: TryItExpectation; open: boolean; timeMs: number | undefined; picture: string | undefined; pictured: boolean; stacked: boolean; onPress: (key: string) => void;
 }>) {
-  const { expectation, open, timeMs } = props;
+  const { expectation, open, stacked, timeMs } = props;
   const rowStyle = useRowStyle();
   return <HappierPressable testID={`review-try-it:expectation:${expectation.scenarioId}`} expanded={open}
     accessibilityLabel={joinHappierFacts(tryItExpectationTitle(expectation), t(GROUP_KEYS[expectation.verdict], { count: 1 }))}
-    onPress={() => props.onPress(expectation.key)} style={state => [rowStyle(state, false), styles.expectation]}>
+    onPress={() => props.onPress(expectation.key)} style={state => [rowStyle(state, false), styles.expectation, open ? styles.expectationOpen : null, stacked ? styles.touchRow : null]}>
     <View style={styles.glyph}><TryItVerdictGlyph verdict={expectation.verdict} /></View>
     <View style={styles.words}>
       <Text variant="body" emphasis={open ? 'semiBold' : undefined} style={styles.title}>{tryItExpectationTitle(expectation)}</Text>
@@ -132,9 +129,8 @@ const ExpectationRow = React.memo(function ExpectationRow(props: Readonly<{
 function Steps(props: Readonly<{
   expectation: TryItExpectation; reviewerId: string; step: ReviewTryItStepResultV1;
   onSelectStep: (step: ReviewTryItStepResultV1) => void; onSelectAttempt: (attempt: number) => void;
-  onKeepTest?: KeepTest; reveals: boolean;
+  stacked: boolean; reveals: boolean;
 }>) {
-  const { onKeepTest } = props;
   const result = props.expectation.results.find(item => item.tester.rowId === props.reviewerId);
   const attempt = props.step.attempt;
   const steps = React.useMemo(() => result ? attempt === result.attempts.at(-1) ? result.steps : readAttempt(result, attempt) : [], [attempt, result]);
@@ -144,9 +140,7 @@ function Steps(props: Readonly<{
       accessibilityLabel={tryItExpectationTitle(props.expectation)} activeTabId={String(attempt)} onSelectTab={id => props.onSelectAttempt(Number(id))}
       tabs={result.attempts.map(number => ({ id: String(number), label: t('reviewWalkthrough.detail.tryIt.attempt', { number }) }))} /></View> : null}
     {steps.map(step => <StepRow key={`${step.stepId}:${step.occurrence}`} step={step} current={sameTryItStep(step, props.step)}
-      atMs={readTryItMoment(result.tester.report, step)?.atMs} reveals={props.reveals} onPress={props.onSelectStep} />)}
-    {onKeepTest ? <View style={styles.keep}><TextLinkButton testID="review-try-it:keep-test" size="row" label={t('reviewTests.open', { count: 1 })}
-      accessibilityLabel={`${t('reviewTests.open', { count: 1 })} ${tryItExpectationTitle(props.expectation)}`} onPress={() => onKeepTest(props.expectation.key, props.reviewerId, attempt)} /></View> : null}
+      atMs={readTryItMoment(result.tester.report, step)?.atMs} stacked={props.stacked} reveals={props.reveals} onPress={props.onSelectStep} />)}
   </View>;
 }
 
@@ -156,7 +150,7 @@ export function readAttempt(result: TryItResult, attempt: number): readonly Revi
     && step.row === first.row && step.attempt === attempt);
 }
 
-const StepRow = React.memo(function StepRow(props: Readonly<{ step: ReviewTryItStepResultV1; current: boolean; atMs: number | undefined; reveals: boolean;
+const StepRow = React.memo(function StepRow(props: Readonly<{ step: ReviewTryItStepResultV1; current: boolean; atMs: number | undefined; stacked: boolean; reveals: boolean;
   onPress: (step: ReviewTryItStepResultV1) => void }>) {
   const { current, step } = props;
   const ink = tryItVerdictInk(step.verdict);
@@ -165,9 +159,9 @@ const StepRow = React.memo(function StepRow(props: Readonly<{ step: ReviewTryItS
   const revealed = current && props.reveals;
   React.useEffect(() => { if (revealed) row.current?.scrollIntoView?.({ block: 'nearest' }); }, [revealed]);
   return <HappierPressable testID={`review-try-it:step:${step.stepId}`} selected={current} current={current ? true : undefined}
-    controlRef={node => { row.current = node as typeof row.current; }} onPress={() => props.onPress(step)} style={state => rowStyle(state, current)}>
+    controlRef={node => { row.current = node as typeof row.current; }} onPress={() => props.onPress(step)} style={state => [rowStyle(state, current), props.stacked ? styles.touchRow : null]}>
     <View style={styles.glyph}>{ink ? <View style={[styles.dot, step.verdict === 'failed' ? styles.dotFailed : styles.dotBlocked]} /> : null}</View>
-    <Text variant="body" emphasis={current ? 'semiBold' : undefined} style={[styles.words, current ? styles.title : styles.quiet, ink]}>{step.title}</Text>
+    <Text variant="body" emphasis={current ? ink ? 'semiBold' : 'medium' : undefined} style={[styles.words, current ? styles.title : styles.quiet, ink]}>{step.title}</Text>
     {props.atMs === undefined ? null : <Text variant="meta" style={styles.time}>{formatPlaybackTime(props.atMs / 1000)}</Text>}
   </HappierPressable>;
 });
@@ -186,6 +180,9 @@ const styles = StyleSheet.create(theme => ({
   row: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s10, paddingHorizontal: theme.space.s10, paddingVertical: theme.space.s4,
     borderRadius: theme.borderRadius.md },
   expectation: { paddingVertical: theme.space.s8 },
+  // Its steps follow close under it.
+  expectationOpen: { paddingBottom: theme.space.s4 },
+  touchRow: { paddingVertical: theme.space.s10 },
   hovered: { backgroundColor: theme.colors.surface.hover },
   current: { backgroundColor: theme.colors.surface.selected },
   glyph: { width: GLYPH_COLUMN, height: 20, alignItems: 'center', justifyContent: 'center' },
@@ -195,7 +192,6 @@ const styles = StyleSheet.create(theme => ({
   time: { color: theme.colors.text.tertiary, fontVariant: ['tabular-nums'], lineHeight: 20 },
   steps: { paddingBottom: theme.space.s8 },
   attempts: { paddingLeft: GLYPH_COLUMN + theme.space.s20, paddingBottom: theme.space.s4 },
-  keep: { alignSelf: 'flex-start', paddingLeft: GLYPH_COLUMN + theme.space.s20, paddingTop: theme.space.s4 },
   dot: { width: 6, height: 6, borderRadius: 3 },
   dotFailed: { backgroundColor: theme.colors.state.danger.foreground },
   dotBlocked: { backgroundColor: theme.colors.state.attention.foreground },

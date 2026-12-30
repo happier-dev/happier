@@ -17076,8 +17076,6 @@ const pt: ReviewWalkthroughTranslations = {
           sawNotRun: ({ name }) => `${name} não testou`,
           expected: 'Esperado',
           whatHappened: 'O que aconteceu',
-          whyStopped: 'Por que parou',
-          whyNotRun: 'Por que não foi testado',
           personSaw: ({ name }) => `${name} viu`,
           asExpected: 'Como esperado',
           seenUnchecked: ({ names }) => `Visto por ${names}, sem verificação`,

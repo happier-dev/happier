@@ -16975,8 +16975,6 @@ const zhHans: ReviewWalkthroughTranslations = {
           sawNotRun: ({ name }) => `${name} 未试用`,
           expected: '预期',
           whatHappened: '实际情况',
-          whyStopped: '停止原因',
-          whyNotRun: '未试用原因',
           personSaw: ({ name }) => `${name} 看到`,
           asExpected: '符合预期',
           seenUnchecked: ({ names }) => `${names} 看到，未经检查`,

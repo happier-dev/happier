@@ -17115,8 +17115,6 @@ const pl: ReviewWalkthroughTranslations = {
           sawNotRun: ({ name }) => `${name}: nie wypróbowano`,
           expected: 'Oczekiwano',
           whatHappened: 'Co się stało',
-          whyStopped: 'Dlaczego się zatrzymało',
-          whyNotRun: 'Dlaczego nie wypróbowano',
           personSaw: ({ name }) => `Wynik: ${name}`,
           asExpected: 'Zgodnie z oczekiwaniami',
           seenUnchecked: ({ names }) => `Tak widzi to ${names}, bez sprawdzenia`,

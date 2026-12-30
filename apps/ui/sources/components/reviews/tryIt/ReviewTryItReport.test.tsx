@@ -293,6 +293,8 @@ it('hands over the expectation, tester and attempt on screen to be kept as a tes
   const screen = await renderScreen(<ReviewTryItReport {...props(testers, { onKeepTest })} />);
   await layout(screen);
   await screen.pressByTestIdAsync('review-try-it:expectation:save');
+  // Lab `qsave/from`: under the picture, with the step it is about.
+  expect(screen.findByTestId('review-try-it:step-panel')!.findAll(node => node.props.testID === 'review-try-it:keep-test')).not.toHaveLength(0);
   await screen.pressByTestIdAsync('review-try-it:keep-test');
   expect(onKeepTest).toHaveBeenCalledWith(projectTryItExpectations(testers).find(item => item.scenarioId === 'save')!.key, 'qa', 1);
   await screen.unmount();

@@ -17035,8 +17035,6 @@ const ja: ReviewWalkthroughTranslations = {
           sawNotRun: ({ name }) => `${name}は未実行`,
           expected: '期待',
           whatHappened: '起きたこと',
-          whyStopped: '止まった理由',
-          whyNotRun: '試していない理由',
           personSaw: ({ name }) => `${name}の結果`,
           asExpected: '期待どおり',
           seenUnchecked: ({ names }) => `${names}が見た結果（未確認）`,

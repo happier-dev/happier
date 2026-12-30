@@ -234,8 +234,6 @@ export type ReviewWalkthroughTranslations = {
           sawNotRun: (params: Readonly<{ name: string }>) => string;
           expected: string;
           whatHappened: string;
-          whyStopped: string;
-          whyNotRun: string;
           personSaw: (params: Readonly<{ name: string }>) => string;
           asExpected: string;
           seenUnchecked: (params: Readonly<{ names: string }>) => string;
@@ -730,8 +728,6 @@ export const en: ReviewWalkthroughTranslations = {
           sawNotRun: ({ name }) => `${name} didn’t try it`,
           expected: 'Expected',
           whatHappened: 'What happened',
-          whyStopped: 'Why it stopped',
-          whyNotRun: 'Why it wasn’t tried',
           personSaw: ({ name }) => `${name} saw`,
           asExpected: 'As expected',
           seenUnchecked: ({ names }) => `Seen by ${names}, not checked`,
