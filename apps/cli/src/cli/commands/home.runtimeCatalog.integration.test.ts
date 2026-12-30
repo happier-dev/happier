@@ -2419,7 +2419,7 @@ describe('handleHomeCommand', () => {
     const { deps, start } = createDeps([genericStatus]);
 
     await expect(handleHomeCommand(['status'], deps)).rejects.toMatchObject({
-      code: 'purpose_not_personal_home', message: expect.stringContaining('self-host-runtime#upgrading-a-02-managed-home-to-03'),
+      code: 'purpose_not_personal_home', message: expect.stringContaining('self-host-runtime#moving-a-managed-home-to-another-computer'),
     });
     expect(start).toHaveBeenCalledOnce();
   });

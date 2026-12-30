@@ -513,7 +513,7 @@ function purposeNotPersonalHome(): Error {
   const cli = readCliToolName();
   return Object.assign(new Error([
     `The Home on this computer was set up with \`${cli} relay host install\`. This command works only for a Home made with \`${cli} home create\`.`,
-    'To back it up or move it, stop it and copy its configuration and data: https://docs.happier.dev/self-hosting/self-host-runtime#upgrading-a-02-managed-home-to-03',
+    'To back it up or move it, stop it and copy its configuration and data: https://docs.happier.dev/self-hosting/self-host-runtime#moving-a-managed-home-to-another-computer',
   ].join('\n')), { code: 'purpose_not_personal_home' });
 }
 

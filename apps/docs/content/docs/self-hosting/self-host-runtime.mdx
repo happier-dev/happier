@@ -75,6 +75,19 @@ If your 0.2 standalone `hstack self-host` installation used custom install paths
 
 Happier 0.2 has no `happier home backup` command. The filesystem copy is an operator backup you can restore offline with your original configuration and matching runtime. `happier home restore` expects a Personal Home backup archive.
 
+### Moving a managed Home to another computer
+
+These steps are for a Home installed with `happier relay host install`. For a Home made with `happier home create`, use `happier home relocate`.
+
+They cover a user install on Linux that keeps the same home folder path and the same address. The configuration contains full paths, so another user name or folder needs changes in `server.env`.
+
+1. Update the old computer's Home to the version you will install on the new one.
+2. On the new computer, install the same Happier version and run `happier relay host install` with the mode, channel, host, and port you used on the old one.
+3. On both computers, run `happier relay host stop` with that mode and channel. Keep the old Home stopped from now on, and keep its files until the new one works.
+4. On the new computer, rename `~/.happier/self-host`. Then copy the whole `~/.happier/self-host` folder from the old computer to the same place, for example over SSH. A preview install uses `~/.happier/self-host-preview` instead. Keep its owner and permissions. It contains the database, stored files, configuration, and the Home's master secret, so don't send it through a shared folder or chat.
+5. In a terminal on the new computer itself, run `happier relay host restart` with the same mode and channel, then `happier relay host status`. The restart takes over the copied configuration. A restart sent over SSH from another computer's Happier doesn't.
+6. Point the Home's address at the new computer and sign in. Have your recovery key ready. Check that your Sessions are there before you delete the old copy.
+
 ### Connecting the CLI to a local relay
 
 After installing a local relay, save or activate its matching profile:
