@@ -2,6 +2,7 @@ import { normalizeCapturedScreen, stripTerminalControlSequences } from '@/integr
 
 import { hasComposerLineStyleEvidence, SGR_SEQUENCE_PREFIX } from './composerStyleEvidence';
 import { parseClaudeNativeQuestionScreen, type ClaudeNativeQuestionPresentation } from './nativeQuestionScreen';
+import { matchesClaudeRenderedLines } from './nativeScreenCapture';
 import { parseClaudeNativePermissionScreen } from './nativePermissionScreen';
 import type { ClaudeTuiModeMarker } from './types';
 
@@ -650,6 +651,7 @@ type SelectionBlock = Readonly<{
   end: number;
   focusedIndex: number | null;
   heading: readonly string[];
+  hasValidOptions: boolean;
   presentation: ClaudeUnifiedDialogSelectionPresentation;
 }>;
 
@@ -658,7 +660,16 @@ export const CLAUDE_SWITCH_MODEL_LABELS = {
   cancel: /^(?:no|keep|cancel)\b/iu,
 } as const;
 
-type NumberedOptionRow = Readonly<{ index: number; number: number; label: string; focused: boolean }>;
+const LEGACY_MODEL_CACHE_STATUS = 'Reading cached conversation to re-evaluate context window…';
+
+type NumberedOptionRow = {
+  index: number;
+  end: number;
+  number: number;
+  label: string;
+  focused: boolean;
+  labelColumn: number;
+};
 
 function readNumberedSelectionBlocks(lines: readonly string[]): SelectionBlock[] {
   const blocks: NumberedOptionRow[][] = [];
@@ -666,42 +677,58 @@ function readNumberedSelectionBlocks(lines: readonly string[]): SelectionBlock[]
   for (const [index, line] of lines.entries()) {
     const match = NUMBERED_DIALOG_OPTION_LINE.exec(line);
     if (!match?.[1] || !match[2]) {
+      const previous = current.at(-1);
+      const column = line.search(/\S/u);
+      if (previous && column >= previous.labelColumn && !isSelectionBoundary(line) && !FOCUSED_SELECTION_LINE.test(line)) {
+        previous.label += ` ${line.trim()}`;
+        previous.end = index;
+        continue;
+      }
       if (current.length > 0) blocks.push(current);
       current = [];
       continue;
     }
     current.push({
       index,
+      end: index,
       number: Number(match[1]),
       label: match[2].trim(),
       focused: FOCUSED_SELECTION_LINE.test(line),
+      labelColumn: line.trimEnd().length - match[2].length,
     });
   }
   if (current.length > 0) blocks.push(current);
 
   const candidates: SelectionBlock[] = [];
   for (const block of blocks) {
-    if (block.length > 9 || block.some((option, index) => option.number !== index + 1)) continue;
     const focused = block.filter((option) => option.focused);
-    if (focused.length > 1 || !hasValidSelectionLabels(block)) continue;
     const start = block[0]!.index;
-    const end = block.at(-1)!.index;
+    const end = block.at(-1)!.end;
     const heading = readMenuHeading(lines, start);
     // The recorded 2.1.170 switch used an unfocused indexed menu between the cache status
     // and a bare prompt glyph. Retain that known layout without promoting other unfocused lists.
     const followingRows = lines.slice(end + 1);
     const legacyPrompt = focused.length === 0
-      && block.length === 2
-      && heading.at(-2) === 'Reading cached conversation to re-evaluate context window…'
       && SWITCH_MODEL_DIALOG.test(heading.at(-1) ?? '')
-      && CLAUDE_SWITCH_MODEL_LABELS.confirm.test(block[0]!.label)
-      && CLAUDE_SWITCH_MODEL_LABELS.cancel.test(block[1]!.label)
-      && followingRows.filter((line) => line.trim()).join('\n').trim() === '>';
-    if (focused.length === 0 && !legacyPrompt) continue;
+      && followingRows.filter((line) => line.trim()).join('\n').trim() === '>'
+      && heading.slice(0, -1).some((line, index) => LEGACY_MODEL_CACHE_STATUS.startsWith(line)
+        && matchesClaudeRenderedLines(heading.slice(index, -1), LEGACY_MODEL_CACHE_STATUS));
+    // Older Claude can show a permission prompt with no focus glyph. It blocks other menus
+    // but does not provide enough evidence for the generic chooser to answer it.
+    const focuslessPermission = focused.length === 0
+      && PERMISSION_PROMPT.test(heading.at(-1) ?? '')
+      && /^yes\b/iu.test(block[0]!.label)
+      && /^no\b/iu.test(block.at(-1)!.label);
+    if (focused.length === 0 && !legacyPrompt && !focuslessPermission) continue;
     candidates.push({
       end: legacyPrompt ? end + 1 + followingRows.findIndex((line) => line.trim() === '>') : end,
       heading,
-      focusedIndex: focused[0]?.index ?? null,
+      focusedIndex: focused.length === 1 ? focused[0]!.index : null,
+      hasValidOptions: !focuslessPermission && focused.length <= 1 && block.length <= 9
+        && block.every((option, index) => option.number === index + 1) && hasValidSelectionLabels(block)
+        && (!legacyPrompt || (block.length === 2
+          && CLAUDE_SWITCH_MODEL_LABELS.confirm.test(block[0]!.label)
+          && CLAUDE_SWITCH_MODEL_LABELS.cancel.test(block[1]!.label))),
       presentation: {
         kind: 'indexed',
         options: block.map(({ label, number, focused }) => ({ label, shortcut: String(number), focused })),
@@ -767,6 +794,7 @@ function readFocusedSelectionBlocks(lines: readonly string[]): SelectionBlock[] 
     candidates.push({
       end, focusedIndex,
       heading: readMenuHeading(lines, start),
+      hasValidOptions: true,
       presentation: { kind: 'focused', options },
     });
   }
@@ -842,17 +870,18 @@ export function parseClaudeScreenState(rawText: string, context?: ClaudeScreenPa
         && block.presentation.options.some((option) => USAGE_LIMIT_AUTOMATIC_OPTION.test(option.label))
       )
     );
-  const eligible = choices.filter((block) => block.presentation.kind === 'focused'
-    || block.presentation.options.length >= 2 || isUsageLimit(block));
-  // Both encodings share the same ownership decision. A cursor can disambiguate competing blocks,
-  // but a focus glyph alone is not proof that one of several visible menus owns the keyboard.
-  const selection = (cursorLine === null ? undefined : eligible.find((block) => block.focusedIndex === cursorLine))
-    ?? (eligible.length === 1 ? eligible[0] : undefined);
-  // An unstyled, populated frame without a cursor can leave the foreground uncertain.
-  // Keep the input veto without presenting the older menu as answerable.
-  const activeSelection = ambiguousComposerEndLine !== null && selection && selection.end < ambiguousComposerEndLine
-    ? undefined
-    : selection;
+  // Choose the owner before checking whether its options can be offered. A clipped foreground
+  // chooser still owns input, and several candidates without cursor evidence are ambiguous.
+  const selection = (cursorLine === null ? undefined : choices.find((block) => block.focusedIndex === cursorLine))
+    ?? (choices.length === 1 ? choices[0] : undefined);
+  const selectionHasEnoughOptions = selection !== undefined && (
+    selection.presentation.kind === 'focused' || selection.presentation.options.length >= 2 || isUsageLimit(selection)
+  );
+  // An unstyled, populated frame without a cursor can also leave the foreground uncertain.
+  const activeSelection = selection?.hasValidOptions && selectionHasEnoughOptions
+    && (ambiguousComposerEndLine === null || selection.end >= ambiguousComposerEndLine)
+    ? selection
+    : undefined;
   const visibleDialogSelection = activeSelection?.presentation ?? null;
   const selectionDialog = activeSelection ? describeSelectionBlock(activeSelection) : null;
   const visibleNumberedDialog = visibleDialogSelection?.kind === 'indexed' ? selectionDialog : null;
