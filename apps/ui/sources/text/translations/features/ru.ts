@@ -9939,6 +9939,7 @@ const ru: typeof en = {
             ended: ({ date }: { date: string }) => `Завершён ${date}`,
             noEndDate: 'Без даты окончания',
             payerRenews: ({ source, date }: { source: string; date: string }) => `${source} продлевается ${date}`,
+            thenPlan: ({ plan }: { plan: string }) => `Затем ${plan}`,
             payerEnds: ({ source, date }: { source: string; date: string }) => `${source} заканчивается ${date}`,
             grantEnds: ({ plan, date }: { plan: string; date: string }) => `${plan} выдан до ${date}`,
             grantOpen: ({ plan }: { plan: string }) => `${plan} выдан, без даты окончания`,

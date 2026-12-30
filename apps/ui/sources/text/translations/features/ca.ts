@@ -9902,6 +9902,7 @@ const ca: typeof en = {
             ended: ({ date }: { date: string }) => `Va acabar el ${date}`,
             noEndDate: 'Sense data de fi',
             payerRenews: ({ source, date }: { source: string; date: string }) => `${source} es renova el ${date}`,
+            thenPlan: ({ plan }: { plan: string }) => `Després ${plan}`,
             payerEnds: ({ source, date }: { source: string; date: string }) => `${source} acaba el ${date}`,
             grantEnds: ({ plan, date }: { plan: string; date: string }) => `${plan} concedit fins al ${date}`,
             grantOpen: ({ plan }: { plan: string }) => `${plan} concedit, sense data de fi`,

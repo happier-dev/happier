@@ -911,6 +911,7 @@ export const en = {
             ended: ({ date }: { date: string }) => `Ended ${date}`,
             noEndDate: 'No end date',
             payerRenews: ({ source, date }: { source: string; date: string }) => `${source} renews ${date}`,
+            thenPlan: ({ plan }: { plan: string }) => `Then ${plan}`,
             payerEnds: ({ source, date }: { source: string; date: string }) => `${source} ends ${date}`,
             grantEnds: ({ plan, date }: { plan: string; date: string }) => `${plan} granted until ${date}`,
             grantOpen: ({ plan }: { plan: string }) => `${plan} granted, no end date`,

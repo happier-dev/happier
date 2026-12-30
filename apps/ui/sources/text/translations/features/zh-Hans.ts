@@ -9799,6 +9799,7 @@ const zhHans: typeof en = {
             ended: ({ date }: { date: string }) => `已于 ${date} 结束`,
             noEndDate: '无结束日期',
             payerRenews: ({ source, date }: { source: string; date: string }) => `${source} 将于 ${date} 续订`,
+            thenPlan: ({ plan }: { plan: string }) => `之后 ${plan}`,
             payerEnds: ({ source, date }: { source: string; date: string }) => `${source} 将于 ${date} 结束`,
             grantEnds: ({ plan, date }: { plan: string; date: string }) => `${plan} 授予至 ${date}`,
             grantOpen: ({ plan }: { plan: string }) => `${plan} 已授予，无结束日期`,

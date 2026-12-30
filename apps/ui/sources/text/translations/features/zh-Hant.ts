@@ -9820,6 +9820,7 @@ const zhHant: typeof en = {
             ended: ({ date }: { date: string }) => `已於 ${date} 結束`,
             noEndDate: '無結束日期',
             payerRenews: ({ source, date }: { source: string; date: string }) => `${source} 將於 ${date} 續訂`,
+            thenPlan: ({ plan }: { plan: string }) => `之後 ${plan}`,
             payerEnds: ({ source, date }: { source: string; date: string }) => `${source} 將於 ${date} 結束`,
             grantEnds: ({ plan, date }: { plan: string; date: string }) => `${plan} 授予至 ${date}`,
             grantOpen: ({ plan }: { plan: string }) => `${plan} 已授予，無結束日期`,

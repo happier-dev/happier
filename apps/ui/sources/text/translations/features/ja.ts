@@ -9859,6 +9859,7 @@ const ja: typeof en = {
             ended: ({ date }: { date: string }) => `${date} に終了済み`,
             noEndDate: '終了日なし',
             payerRenews: ({ source, date }: { source: string; date: string }) => `${source} は ${date} に更新`,
+            thenPlan: ({ plan }: { plan: string }) => `その後 ${plan}`,
             payerEnds: ({ source, date }: { source: string; date: string }) => `${source} は ${date} に終了`,
             grantEnds: ({ plan, date }: { plan: string; date: string }) => `${plan} を ${date} まで付与`,
             grantOpen: ({ plan }: { plan: string }) => `${plan} を付与（終了日なし）`,

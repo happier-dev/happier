@@ -9797,6 +9797,7 @@ const es: typeof en = {
             ended: ({ date }: { date: string }) => `Terminó el ${date}`,
             noEndDate: 'Sin fecha de fin',
             payerRenews: ({ source, date }: { source: string; date: string }) => `${source} se renueva el ${date}`,
+            thenPlan: ({ plan }: { plan: string }) => `Después ${plan}`,
             payerEnds: ({ source, date }: { source: string; date: string }) => `${source} termina el ${date}`,
             grantEnds: ({ plan, date }: { plan: string; date: string }) => `${plan} concedido hasta el ${date}`,
             grantOpen: ({ plan }: { plan: string }) => `${plan} concedido, sin fecha de fin`,

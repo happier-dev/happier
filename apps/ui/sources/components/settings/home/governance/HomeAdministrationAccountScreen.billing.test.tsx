@@ -277,6 +277,24 @@ describe('a person’s Plan & usage', () => {
     expect(hasTestId(screen, 'home-billing-person-limits')).toBe(true);
   });
 
+  it.each([
+    { name: 'a smaller plan', payer: { nextPlan: { planId: 'plus', interval: 'month' } }, then: 'plan=Plus · ' },
+    { name: 'monthly billing', payer: { interval: 'year', nextInterval: 'month' }, then: 'plan=Pro · ' },
+  ])('says that the next renewal moves to $name', async ({ payer, then }) => {
+    const person = polarPerson();
+    const home = await addHome({
+      person: { ...person, providerPlans: [{ ...person.providerPlans[0], ...payer }] },
+      plans: { body: homePlansFixture({ planIds: ['plus', 'pro'] }) },
+    });
+    const screen = await renderWithBilling(home);
+    const plan = screen.tree.root.findByProps({ testID: 'home-billing-person-plan' });
+    const facts = String(plan.props.subtitle);
+    expect(facts.indexOf('homeGovernance.billing.person.renews(')).toBeGreaterThan(-1);
+    const next = facts.split('homeGovernance.billing.person.thenPlan(')[1];
+    expect(next).toContain(then);
+    expect(next).toMatch(/homeGovernance\.billing\.sheets\.perMonth\(.*\d/);
+  });
+
   it('offers the same Polar tier monthly at renewal while the payer is on the yearly tier', async () => {
     const home = await addHome({
       person: {
