@@ -10727,6 +10727,8 @@ export const zhHans: TranslationStructure = {
       leadsWithHelpers: ({ name, count }: { name: string; count: number }) => count === 1 ? `${name} 负责，1 个智能体协助` : `${name} 负责，${count} 个智能体协助`,
       youStarted: '已开始',
       changed: '已更改',
+      startedByYou: '你已开始',
+      changedBelow: '已在下方更改',
       taskTaken: '其中一项任务已有其他人在处理。尚未开始任何工作。',
       tasksUnavailable: '目前无法访问这些任务。尚未开始任何工作。请重试。',
       howWeKnow: '如何判断已经成功',

@@ -11588,6 +11588,8 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       leadsWithHelpers: ({ name, count }: { name: string; count: number }) => count === 1 ? `Ведёт ${name}, помогает 1 агент` : `Ведёт ${name}, помощников: ${count}`,
       youStarted: 'Начато',
       changed: 'Изменён',
+      startedByYou: 'вы начали работу',
+      changedBelow: 'изменён ниже',
       taskTaken: 'Кто-то другой уже работает над одной из этих задач. Ничего не запущено.',
       tasksUnavailable: 'Эти задачи сейчас недоступны. Ничего не запущено. Повторите попытку.',
       howWeKnow: 'Как мы поймём, что всё получилось',

@@ -364,6 +364,8 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
         : undefined,
         [historicalAgentId, interaction.permissionDisabledReason, isBodyVisible, normalizedToolName, props.metadata, shouldHideBodyPermanently, statusKind, toolForRendering],
     );
+    // An answered plan is one folded card that says what became of it, so no row stands above it.
+    const planCardSaysIt = planAnswer !== null && isBodyVisible && !shouldHideBodyPermanently && inlineDetailLevel !== 'full';
     const bodyShowsReason = errorDisplay?.reasonInRenderer || (errorDisplay?.reasonOnly && errorDisplay.append !== null);
     const terminalStatusSummary =
         isBodyVisible && !shouldHideBodyPermanently && questionBodySaysItEnded(toolForRendering, normalizedToolName) ? null
@@ -545,7 +547,7 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
             radius={TOOL_TIMELINE_ROW_HIGHLIGHT_RADIUS}
             style={styles.container}
         >
-            {projectCommandCall ? (
+            {planCardSaysIt ? null : projectCommandCall ? (
                 <ProjectCommandToolTimelineRowHeader
                     header={headerProps}
                     call={projectCommandCall}
@@ -556,7 +558,7 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
 
             {shouldHideBodyPermanently ? null : (
                 <TranscriptCollapsible id={collapsibleId} createdAt={toolForRendering.createdAt} expanded={isBodyVisible}>
-                    <View testID="tool-timeline-body" style={styles.body}>
+                    <View testID="tool-timeline-body" style={[styles.body, planCardSaysIt ? styles.bodyAlone : null]}>
                         {showSidechainHydrationStatus ? (
                             <SidechainHydrationInlineStatus
                                 testID="tool-sidechain-loading"
@@ -618,6 +620,10 @@ const styles = StyleSheet.create((theme) => ({
         paddingRight: theme.space.s10,
         paddingBottom: theme.space.s12,
         paddingTop: theme.space.s2,
+    },
+    bodyAlone: {
+        paddingLeft: 0,
+        paddingRight: 0,
     },
     headerRightContent: {
         flexDirection: 'row',

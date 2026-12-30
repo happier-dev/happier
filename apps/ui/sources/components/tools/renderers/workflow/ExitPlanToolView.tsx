@@ -4,6 +4,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { ToolViewProps } from '../core/_registry';
 import { ToolSectionView } from '../../shell/presentation/ToolSectionView';
+import { PlanAnswerWords } from '../../shell/presentation/ToolOutcomeStatus';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { resolvePermissionRequestId } from '../core/resolvePermissionRequestId';
 import { normalizeToolNameForView } from '@/components/tools/normalization/policy/normalizeToolNameForView';
@@ -23,7 +24,7 @@ import { PermissionAnswerWaitingNotice } from '@/components/tools/shell/permissi
 import { PermissionFeedbackInput } from '@/components/tools/shell/permissions/PermissionFeedbackInput';
 import { readExitPlanInput } from '@/components/sessions/plans/exitPlanApproval';
 import { shouldShowGenericPermissionPromptForRequest } from '@/utils/sessions/permissions/permissionPromptPolicy';
-import { changedPlanAnswer } from '@/components/sessions/plans/offeredPlanAnswer';
+import { changedPlanAnswer, declinedPlanAnswer, readOfferedPlanAnswer } from '@/components/sessions/plans/offeredPlanAnswer';
 import { NativePlanApprovalScope, useNativePlanAnsweredByCard, useScopedNativePlanApproval } from '@/components/sessions/plans/NativePlanApprovalScope';
 import { OfferedPlanTasks } from '@/components/sessions/plans/OfferedPlanTasks';
 import { canSavePlanTasks } from '@/components/sessions/plans/planTaskSaveState';
@@ -76,12 +77,16 @@ function ExitPlanToolBody({ renderFrame, ...props }: ToolViewProps & Pick<React.
     const find = useToolFindState(messageId);
     const findActive = useTranscriptFindActive();
     const card = useNativePlanCardModel(props);
+    const { permission } = props.tool;
+    const planAnswer = renderFrame === undefined && props.detailLevel !== 'full' ? readOfferedPlanAnswer(props.tool) : null;
     const plan = (
         <PlanCard
             key={card.offerKey}
             model={card.model}
             framed={renderFrame !== undefined}
             folded={card.folded && renderFrame === undefined && props.detailLevel !== 'full'}
+            answered={planAnswer && permission ? { started: planAnswer.glyph === 'check',
+                words: <PlanAnswerWords permission={permission} serverId={props.serverId} planAnswer={planAnswer} /> } : undefined}
             renderFrame={renderFrame}
             primaryControlRef={card.primaryAnswerRef}
             renderText={text => <MarkdownView markdown={text} findActive={findActive}
@@ -283,7 +288,8 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
             if (!actions) return;
             await approval.decline(async () => {
                 const outcome = await actions.respondToPermission({
-                    id: permissionId, ...(offered?.decline ? answerOffered(offered.decline) : { approved: false }), ...(turnId ? { turnId } : {}),
+                    id: permissionId, ...(offered?.decline ? answerOffered(offered.decline, takesFeedback ? declinedPlanAnswer() : undefined)
+                        : { approved: false, reason: declinedPlanAnswer() }), ...(turnId ? { turnId } : {}),
                     ...(requestCreatedAt == null ? {} : { requestCreatedAt }),
                 });
                 markTranscriptPromptAnswered(source, permissionId, occurrenceFacts);
@@ -296,7 +302,7 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
             setIsRejecting(false);
         }
     }, [actions, source, sessionId, permissionRequestId, canInteract, hasLivePlanRequest, isApproving, isRejecting,
-        redirectTarget, redirectsDraft, mountedComposer, turnId, requestCreatedAt, occurrenceFacts, approval, offered]);
+        redirectTarget, redirectsDraft, mountedComposer, turnId, requestCreatedAt, occurrenceFacts, approval, offered, takesFeedback]);
 
     const handleRequestChanges = React.useCallback(() => {
         if (!canInteract || isApproving || isRejecting || !hasLivePlanRequest()) return;

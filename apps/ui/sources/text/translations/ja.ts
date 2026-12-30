@@ -11351,6 +11351,8 @@ localTailscale: {
       leadsWithHelpers: ({ name, count }: { name: string; count: number }) => count === 1 ? `${name} が担当、エージェント 1 体が協力` : `${name} が担当、エージェント ${count} 体が協力`,
       youStarted: '開始済み',
       changed: '変更済み',
+      startedByYou: 'あなたが開始しました',
+      changedBelow: '下で変更されています',
       taskTaken: 'これらのタスクの1つは、すでに別の担当者が作業中です。何も開始されていません。',
       tasksUnavailable: '現在これらのタスクにアクセスできません。何も開始されていません。もう一度お試しください。',
       howWeKnow: 'うまくいったと判断する基準',

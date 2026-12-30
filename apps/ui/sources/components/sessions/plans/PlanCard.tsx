@@ -53,8 +53,10 @@ export type PlanCardProps = Readonly<{
     renderFrame?: (body: React.ReactNode, footer?: React.ReactNode, headerAction?: React.ReactNode) => React.ReactNode;
     /** The frame around it already names the plan and its Agent, and draws the card. */
     framed?: boolean;
-    /** The transcript row around it says how the plan was answered: closed, the card is one line with the plan's opening words. */
+    /** The transcript row around it says how the plan stands: closed, the card is one line with the plan's opening words. */
     folded?: boolean;
+    /** What the person answered. Closed, the card is one line that says so, and no row stands around it. */
+    answered?: Readonly<{ started: boolean; words: React.ReactNode }>;
     primaryControlRef?: React.ComponentProps<typeof RoundButton>['controlRef'];
     testID?: string;
 }>;
@@ -74,15 +76,20 @@ export function PlanCard(props: PlanCardProps) {
     const editing = open && draft !== null;
     const startEditing = open && model.onEdit ? () => setDraft(model.content) : undefined;
 
-    if ((settled || props.folded) && !shown) {
+    const closable = settled || props.folded || props.answered !== undefined;
+
+    if (closable && !shown) {
+        const started = props.answered?.started ?? settled;
         const body = (
             <SurfaceCard testID={testID} padding="sm">
                 <HappierPressable accessibilityRole="button" expanded={false} onPress={() => setShown(true)} style={styles.closedRow}>
-                    {props.folded ? <Text style={[styles.body, styles.grow]} numberOfLines={1}>{stripMarkdown(content.text)}</Text> : <>
-                        <Icon name="check-circle" size={MARK_PX} color={theme.colors.text.secondary} />
+                    {props.folded && !props.answered ? <Text style={[styles.body, styles.grow]} numberOfLines={1}>{stripMarkdown(content.text)}</Text> : <>
+                        {started ? <Icon name="check-circle" size={MARK_PX} color={theme.colors.state.success.textForeground} /> : null}
                         <Text style={styles.title}>{t('session.planOutput.title')}</Text>
-                        <Text style={styles.quiet} numberOfLines={1}>{t('session.planOutput.youStarted')}</Text>
-                        <View style={styles.grow} />
+                        <View style={styles.grow}>
+                            {props.answered?.words ?? <Text style={styles.quiet} numberOfLines={1}>{t('session.planOutput.youStarted')}</Text>}
+                        </View>
+                        <Text style={styles.quiet}>{t('tools.fullView.show')}</Text>
                     </>}
                     <Icon name="caret-down" size={12} color={theme.colors.text.secondary} />
                 </HappierPressable>
@@ -111,7 +118,7 @@ export function PlanCard(props: PlanCardProps) {
                     if (!samePlan(next, model.content)) return model.onEdit?.(next);
                 },
             } : null}
-            onHide={settled || props.folded ? () => setShown(false) : undefined}
+            onHide={closable ? () => setShown(false) : undefined}
         />
     );
     const footer = tasksWithStart && !editing ? <View style={styles.footerBlock}>{props.tasks}{planFooter}</View> : planFooter;
@@ -447,7 +454,8 @@ function PlanFooter(props: Readonly<{
         <RoundButton key="save" controlRef={saveLeads ? props.primaryControlRef : undefined} testID={`${testID}-save`} size="small" display={saveLeads ? 'default' : 'secondary'} disabled={sending}
             title={t('session.planOutput.saveTasks')} onPress={model.onSave} />
     ) : null;
-    const note = footerNote(model);
+    // On a computer the buttons say it. On a phone the line stands beside "Don't do this".
+    const note = !phone && state.kind === 'waiting' ? null : footerNote(model);
     const decline = decidable && model.onDecline ? (
         <RoundButton testID={`${testID}-decline`} size="small" display="ghost" disabled={sending} title={t('session.planOutput.decline')} action={async () => model.onDecline?.()} />
     ) : null;

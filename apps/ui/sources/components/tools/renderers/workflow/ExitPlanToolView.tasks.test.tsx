@@ -340,6 +340,40 @@ it.each([
     expect(taskWrites()).toHaveLength(0);
 });
 
+// Seen live 12-30: after a reload the stored answer names no person, and a changed plan read "Permission denied" in red.
+it.each([
+    { name: 'a started plan', status: 'approved', result: undefined, shown: 'session.planOutput.youStarted' },
+    { name: 'a changed plan', status: 'denied', result: changedPlanAnswer('ExitPlanMode', { plan: 'Check tablets too' }), shown: 'session.planOutput.changed' },
+    { name: 'a plan changed earlier', status: 'denied', result: JSON.stringify({ plan: 'Check tablets too' }), shown: 'session.planOutput.changed' },
+    { name: 'a declined plan', status: 'denied', result: 'Permission denied', shown: 'approvals.status.rejected' },
+] as const)('folds $name to one line that says what became of it, and opens it again', async ({ status, result, shown }) => {
+    const tool = makeToolCall({ name: 'ExitPlanMode', state: 'completed', input: { plan: 'Check phones' }, result, permission: { id: 'native-plan-request', status } });
+    const source = createTestSessionTranscriptSource();
+    const screen = await renderWithSessionTranscriptSource(<ModalProvider>
+        <ExitPlanToolView {...makeToolViewProps(tool, { sessionId: source.sessionId })} />
+    </ModalProvider>, source);
+    expect(collectHostText(screen.tree)).toEqual(['session.planOutput.title', shown, 'tools.fullView.show']);
+    await act(async () => { screen.root.findAll(node => node.props.accessibilityState?.expanded === false || node.props['aria-expanded'] === false)[0]!.props.onPress?.(); });
+    expect(collectHostText(screen.tree)).toContain('session.planOutput.hide');
+    expect(screen.root.findAll(node => node.props.markdown === 'Check phones').length).toBeGreaterThan(0);
+});
+
+// A real Claude read a bare refusal as "awaiting your approval" and told the person so.
+it.each([{ offered: true }, { offered: false }])('tells the Agent that the person decided against its plan, and keeps those words out of the chat (offered choices: $offered)', async ({ offered }) => {
+    const { screen, respondToPermission } = await renderPlan({ graph: tasks, offered });
+    await screen.pressByTestIdAsync('plan-card-decline');
+    expect(respondToPermission).toHaveBeenCalledTimes(1);
+    const { approved, reason, nativeChoice } = respondToPermission.mock.calls[0]![0];
+    expect(offered ? nativeChoice?.choiceId : approved).toBe(offered ? 'deny' : false);
+    const words = (offered ? nativeChoice?.feedback : reason) ?? '';
+    expect(words).toContain('decided against this plan');
+    const tool = makeToolCall({ name: 'ExitPlanMode', state: 'completed', permission: { id: 'native-plan-request', status: 'denied',
+        nativeChoice: { requirementId: 'plan-offer', choiceId: 'deny', feedback: words } } });
+    const row = await renderWithSessionTranscriptSource(<>{renderToolPermissionFooter({ tool, toolName: 'ExitPlanMode',
+        sessionId: 'lead-session', showPrompt: false, metadata: null, canApprovePermissions: true })}</>, createTestSessionTranscriptSource());
+    expect(collectHostText(row.tree)).toEqual([]);
+});
+
 it.each([
     { name: 'nothing more for a changed plan', feedback: changedPlanAnswer('ExitPlanMode', { plan: 'Check tablets too', tasks }), shown: [] },
     { name: 'nothing more for an earlier changed plan', feedback: JSON.stringify({ plan: 'Check tablets too', tasks }), shown: [] },

@@ -2,7 +2,8 @@ import type { ComponentProps } from 'react';
 import type { ToolCall } from '@happier-dev/session-core/messages';
 import { shouldShowGenericPermissionPromptForRequest } from '@/utils/sessions/permissions/permissionPromptPolicy';
 import { Text } from '@/components/ui/text/Text';
-import { readOfferedPlanAnswer } from '@/components/sessions/plans/offeredPlanAnswer';
+import { isPlanAnswerForAgent } from '@/components/sessions/plans/offeredPlanAnswer';
+import { normalizeToolNameForView } from '@/components/tools/normalization/policy/normalizeToolNameForView';
 import { PermissionFooter } from './PermissionFooter';
 import { PendingPromptPointer } from './PendingPromptPointer';
 
@@ -22,8 +23,7 @@ export function renderToolPermissionFooter({ tool, sessionId, showPrompt, compos
 
     const { nativeChoice, nativeChoices } = permission;
     if (permission.status === 'denied' && nativeChoice?.feedback) {
-        // A changed plan is the next offer; its row says it was changed.
-        if (readOfferedPlanAnswer(tool)?.glyph === 'pencil-simple') return null;
+        if (normalizeToolNameForView(tool.name) === 'ExitPlanMode' && isPlanAnswerForAgent(nativeChoice.feedback)) return null;
         return <Text selectable variant="body" testID="tool-permission-feedback">
             {nativeChoice.feedback}
         </Text>;

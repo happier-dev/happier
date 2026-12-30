@@ -11822,6 +11822,8 @@ const enSession = {
     leadsWithHelpers: ({ name, count }: { name: string; count: number }) => count === 1 ? `${name} leads, 1 agent helps` : `${name} leads, ${count} agents help`,
     youStarted: 'Started',
     changed: 'Changed',
+    startedByYou: 'you started it',
+    changedBelow: 'changed below',
     taskTaken: 'Somebody else is already working on one of these tasks. Nothing has started.',
     tasksUnavailable: 'These tasks can’t be reached right now. Nothing has started. Try again.',
     howWeKnow: 'How we’ll know it worked',

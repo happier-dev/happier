@@ -117,7 +117,6 @@ vi.mock('@/agents/catalog/catalog', () => ({
 }));
 
 // Load the real owner after boundary setup so cold module evaluation is outside a test and its act lifetime.
-const { changedPlanAnswer } = await import('@/components/sessions/plans/offeredPlanAnswer');
 const { ToolTimelineRow } = await import('./ToolTimelineRow');
 
 let settings: Partial<Settings> = {};
@@ -306,31 +305,18 @@ describe('ToolTimelineRow (tap action)', () => {
         expect(screen.getTextContent()).not.toContain('status.waitingForYourResponse');
     });
 
-    // Seen live 12-30: after a reload the stored answer names no person, and a changed plan read "Permission denied" in red.
-    it.each([
-        { name: 'a changed plan', result: changedPlanAnswer('ExitPlanMode', { plan: 'Check tablets too' }), native: true, shown: 'session.planOutput.changed' },
-        { name: 'a plan changed earlier', result: JSON.stringify({ plan: 'Check tablets too' }), native: true, shown: 'session.planOutput.changed' },
-        { name: 'a declined plan', result: 'Permission denied', native: true, shown: 'approvals.status.rejected' },
-        { name: 'a declined plan without offered choices', result: 'Permission denied', native: false, shown: 'approvals.status.rejected' },
-    ])('says what the person answered to $name after a reload', async ({ result, native, shown }) => {
+    it.each(['approved', 'denied'] as const)('leaves an answered plan (%s) to its own card, without a row above it', async status => {
         const screen = await renderToolTimelineRow({ sessionId: 's1', messageId: 'm-plan-1', tool: {
-            name: 'ExitPlanMode', state: 'error', input: { plan: 'Check phones' }, result,
-            permission: { id: 'perm-plan-1', status: 'denied', ...(native ? {
-                nativeChoice: { requirementId: 'offer', choiceId: 'deny' },
-                nativeChoices: { requirementId: 'offer', source: 'claude', choices: [
-                    { id: 'deny', label: 'Deny', decision: 'denied', scope: 'once', response: { approved: false } },
-                ] },
-            } : {}) },
+            name: 'ExitPlanMode', state: 'error', input: { plan: 'Check phones' }, result: 'Permission denied',
+            permission: { id: 'perm-plan-1', status },
         } });
-        const text = screen.getTextContent();
-        expect(text).toContain(shown);
-        expect(text).not.toContain('errors.permissionDenied');
-        expect(text).not.toContain('Deny');
-        expect(text).not.toContain('Check tablets too');
+        expect(screen.findAllByType('SpecificToolView' as any)).toHaveLength(1);
+        expect(screen.findByTestId('tool-timeline-row')).toBeNull();
+        expect(screen.getTextContent()).not.toContain('errors.permissionDenied');
     });
 
     // A phone draws tool rows at their title; a started plan still shows itself and the way to its Tasks.
-    it.each([390, 1440])('shows a started plan below its head without a press at %i wide', async width => {
+    it.each([390, 1440])('shows a started plan without a press at %i wide', async width => {
         const { Dimensions } = await import('react-native');
         const window = vi.spyOn(Dimensions, 'get').mockReturnValue({ width, height: 844, scale: 1, fontScale: 1 });
         settings = { ...settings, toolViewDetailLevelDefault: 'default' };

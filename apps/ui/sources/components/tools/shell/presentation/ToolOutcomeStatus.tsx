@@ -57,16 +57,13 @@ export const ToolOutcomeStatus = React.memo(function ToolOutcomeStatus(props: Re
 
 const NO_SCOPE = Object.freeze({ serverId: '', accountId: '' });
 
-/**
- * A native decision collapsed to one line: the exact offered label that was applied, then who answered and
- * when (lab mb B `mbBoards:out`). Only rows with such an answer mount it, so only they read the viewer scope.
- */
-export const PermissionAnswerOutcomeStatus = React.memo(function PermissionAnswerOutcomeStatus(props: Readonly<{
+type PermissionAnswerProps = Readonly<{
     permission: NonNullable<ToolCall['permission']>;
     serverId?: string;
-    /** What the answer did to an offered plan, which the pressed choice's own words don't say. */
-    planAnswer?: OfferedPlanAnswer | null;
-}>) {
+}>;
+
+/** Who gave a native answer and when, as far as this viewer may know it. */
+function usePermissionAnswerByline(props: PermissionAnswerProps) {
     const { resolution, binding } = useServerCredentialAccountScopeBinding(props.serverId);
     const viewerScope = resolution.kind === 'bound' ? resolution.scope : null;
     const actor = props.permission.decisionActor;
@@ -77,17 +74,35 @@ export const PermissionAnswerOutcomeStatus = React.memo(function PermissionAnswe
     const people = useDiscussionParticipantProfiles({
         scope: viewerScope ?? NO_SCOPE, roster: null, accountIds, enabled: binding !== null, accountLifetime: binding,
     });
-    const answer = resolveNativePermissionAnswer(props.permission);
-    if (!answer) return null;
     const person = accountId !== null ? people.accounts.get(accountId) : undefined;
     const who = isViewer ? resolveAccountActorName({ accessibility: 'current', profile: null }, true)
         : person?.profile ? resolveAccountActorPresentation(person, viewerScope).name
             // While the name is being read the line shows the answer and time only, never a wrong "Another person".
             : accountId !== null && (people.status === 'loading' || resolution.kind === 'resolving') ? null
                 : accountId !== null || actor?.kind === 'externalHuman' ? resolveUnknownAccountActorName('value') : null;
-    const label = props.planAnswer?.label ?? answer.label;
     const when = typeof props.permission.date === 'number' ? formatAsOfTime(props.permission.date) : null;
-    const byline = [who, when].filter((part): part is string => part !== null).join(', ');
+    return { isViewer, byline: [who, when].filter((part): part is string => part !== null).join(', ') };
+}
+
+/** An answered plan's folded card says in words what became of the plan; the card draws the mark. */
+export function PlanAnswerWords({ planAnswer, ...props }: PermissionAnswerProps & Readonly<{ planAnswer: OfferedPlanAnswer }>) {
+    const { isViewer, byline } = usePermissionAnswerByline(props);
+    const { label, own } = planAnswer;
+    return <Text testID="plan-card-answer" style={styles.planAnswer} numberOfLines={1}>{isViewer && own ? own : byline ? `${label} · ${byline}` : label}</Text>;
+}
+
+/**
+ * A native decision collapsed to one line: the exact offered label that was applied, then who answered and
+ * when (lab mb B `mbBoards:out`). Only rows with such an answer mount it, so only they read the viewer scope.
+ */
+export const PermissionAnswerOutcomeStatus = React.memo(function PermissionAnswerOutcomeStatus(props: PermissionAnswerProps & Readonly<{
+    /** What the answer did to an offered plan, which the pressed choice's own words don't say. */
+    planAnswer?: OfferedPlanAnswer | null;
+}>) {
+    const { byline } = usePermissionAnswerByline(props);
+    const answer = resolveNativePermissionAnswer(props.permission);
+    if (!answer) return null;
+    const label = props.planAnswer?.label ?? answer.label;
     return (
         <ToolOutcomeStatus
             testID="tool-timeline-row-native-answer"
@@ -118,4 +133,5 @@ const styles = StyleSheet.create((theme) => ({
     textQuiet: {
         color: theme.colors.text.secondary,
     },
+    planAnswer: { color: theme.colors.text.secondary, ...Typography.variant('body') },
 }));

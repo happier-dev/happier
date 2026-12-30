@@ -9655,6 +9655,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             leadsWithHelpers: ({ name, count }: { name: string; count: number }) => count === 1 ? `${name} 負責，1 個代理協助` : `${name} 負責，${count} 個代理協助`,
             youStarted: '已開始',
             changed: '已變更',
+            startedByYou: '你已開始',
+            changedBelow: '已在下方變更',
             taskTaken: '其中一項任務已有其他人在處理。尚未開始任何工作。',
             tasksUnavailable: '目前無法存取這些任務。尚未開始任何工作。請重試。',
             howWeKnow: '如何判斷已經成功',
