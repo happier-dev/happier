@@ -48,7 +48,9 @@ it('opens where a test was made, each design in its own Home, without asking for
 });
 
 it('copies a link that opens this very round in its Environment, and says when that failed', async () => {
-    const lifetime = captureServerCredentialAccountScopeLifetime(await resolveServerCredentialAccountScope(harness.serverId));
+    const signedIn = await resolveServerCredentialAccountScope(harness.serverId);
+    if (signedIn.kind !== 'bound') throw new Error('Expected the signed-in Home');
+    const lifetime = captureServerCredentialAccountScopeLifetime(signedIn);
     if (!lifetime) throw new Error('Expected the signed-in Home');
     const change = createVisitorChanges()[1]!, version = change.environments[0]!;
     const nothing = () => {};
