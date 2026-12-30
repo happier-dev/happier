@@ -7665,6 +7665,7 @@ const filesPaneTranslations = { pl: {
             chooseComputerOn: "Włączony. Dostaje ten plik i go oddaje.",
             computerOffSince: ({ machine, when }) => machine + " jest wyłączony od " + when,
             chooseComputerUse: "Użyj tego",
+            chooseComputerCopy: "Trafi tam kopia. Plik w folderze pozostanie bez zmian.",
             connectedEditorSend: "Wyślij i otwórz",
             connectedEditorFrame: ({ name, editor }) => name + ", otwarty w " + editor,
             connectedEditorOpening: ({ editor }) => "Otwieranie w " + editor + "…",

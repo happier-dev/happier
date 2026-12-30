@@ -7673,6 +7673,7 @@ const filesPaneTranslations = { ru: {
             chooseComputerOn: "Включён. Он получит этот файл и вернёт его.",
             computerOffSince: ({ machine, when }) => machine + " выключен с " + when,
             chooseComputerUse: "Использовать этот",
+            chooseComputerCopy: "Туда отправится копия. Файл в папке останется как был.",
             connectedEditorSend: "Отправить и открыть",
             connectedEditorFrame: ({ name, editor }) => name + ", открыт в " + editor,
             connectedEditorOpening: ({ editor }) => "Открывается в " + editor + "…",

@@ -7559,6 +7559,7 @@ const filesPaneTranslations = { 'zh-Hant': {
             chooseComputerOn: "現在開著。它會收到此檔案，改好後交還。",
             computerOffSince: ({ machine, when }) => machine + " 自 " + when + " 起已關閉",
             chooseComputerUse: "使用這台",
+            chooseComputerCopy: "傳送過去的是副本。資料夾裡的檔案保持原樣。",
             connectedEditorSend: "傳送並開啟",
             connectedEditorFrame: ({ name, editor }) => name + "，已在 " + editor + " 中開啟",
             connectedEditorOpening: ({ editor }) => "正在 " + editor + " 中開啟…",

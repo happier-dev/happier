@@ -21,6 +21,7 @@ import { desktopHostKind } from '@/utils/platform/desktopHost';
 
 import { useCheckoutReachability } from '@/components/workspaces/reachability/checkoutReachabilityModel';
 import { OfficeComputerAwayLine, OfficeComputerAwayState } from '../OfficeComputerAway';
+import { OfficeFileComputerAway } from '../OfficeFileComputerChoice';
 import { showFilePageConnectedEditorReview, type FilePageConnectedEditorReview } from '../FilePageHeader';
 import { useConnectedOfficeEditor, type ConnectedOfficeEditorSelection } from '../useConnectedOfficeEditor';
 import { ConnectedEditorPresenter } from './ConnectedEditorPresenter';
@@ -54,6 +55,8 @@ export function WorkspaceConnectedEditor(props: Readonly<{
     chrome: Readonly<{
         header: (editors: readonly FilePageConnectedEditorReview[], savedInEditorAt?: number | null) => React.ReactNode;
         download: () => void;
+        /** What is on screen, to be changed as a copy on another computer. */
+        readCopyToChange?: React.ComponentProps<typeof OfficeFileComputerAway>['readCopySource'];
     }>;
     onLeave?: () => void;
 }>) {
@@ -119,8 +122,11 @@ export function WorkspaceConnectedEditor(props: Readonly<{
     const away = reachability.unreachable;
     // A file that wasn't open yet starts by itself once its computer is back. A removed computer keeps nothing on the page.
     const waits = away && binding.readOpenedEdition !== undefined && (opened === null || reachability.gone);
+    const awayLine = !away || waits || reachability.gone ? null : format && chrome.readCopyToChange
+        ? <OfficeFileComputerAway reachability={reachability} scope={scope} readCopySource={chrome.readCopyToChange} />
+        : <OfficeComputerAwayLine computer={reachability.machineName} />;
     const ordinary = (notice: React.ReactNode) => render.frame(
-        <>{chrome.header(reviews, savedAt)}{away && !waits && !reachability.gone ? <OfficeComputerAwayLine computer={reachability.machineName} /> : null}{notice}</>,
+        <>{chrome.header(reviews, savedAt)}{awayLine}{notice}</>,
         waits ? <OfficeComputerAwayState reachability={reachability} /> : render.viewer(undefined, String(viewerEpoch), true),
     );
     const recoveryNotice = recover.error && <ConnectedEditorNewsLine news={{ kind: 'notSaved' }}

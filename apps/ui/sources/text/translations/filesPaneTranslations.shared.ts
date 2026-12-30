@@ -181,6 +181,7 @@ export type FilesPaneTranslations = Readonly<{
         chooseComputerOn: string;
         computerOffSince: (params: { machine: string; when: string }) => string;
         chooseComputerUse: string;
+        chooseComputerCopy: string;
         connectedEditorSend: string;
         connectedEditorFrame: (params: Readonly<{ name: string; editor: string }>) => string;
         connectedEditorOpening: (params: Readonly<{ editor: string }>) => string;
@@ -474,6 +475,7 @@ export const filesPaneTranslationsEnglish = { en: {
             chooseComputerOn: "On now. It gets this file and gives it back.",
             computerOffSince: ({ machine, when }) => machine + " is off since " + when,
             chooseComputerUse: "Use this one",
+            chooseComputerCopy: "A copy goes there. The file in the folder stays as it was.",
             connectedEditorSend: "Send it and open",
             connectedEditorFrame: ({ name, editor }) => name + ", open in " + editor,
             connectedEditorOpening: ({ editor }) => "Opening in " + editor + "…",

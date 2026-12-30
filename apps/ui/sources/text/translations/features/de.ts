@@ -7650,6 +7650,7 @@ const filesPaneTranslations = { de: {
             chooseComputerOn: "Gerade an. Er bekommt diese Datei und gibt sie zurück.",
             computerOffSince: ({ machine, when }) => machine + " ist aus seit " + when,
             chooseComputerUse: "Diesen verwenden",
+            chooseComputerCopy: "Eine Kopie geht dorthin. Die Datei im Ordner bleibt, wie sie war.",
             connectedEditorSend: "Senden und öffnen",
             connectedEditorFrame: ({ name, editor }) => name + ", in " + editor + " geöffnet",
             connectedEditorOpening: ({ editor }) => "Wird in " + editor + " geöffnet…",

@@ -7598,6 +7598,7 @@ const filesPaneTranslations = { ja: {
             chooseComputerOn: "オンです。このファイルを受け取り、変更して返します。",
             computerOffSince: ({ machine, when }) => machine + " は " + when + " からオフです",
             chooseComputerUse: "これを使う",
+            chooseComputerCopy: "そこへはコピーが送られます。フォルダー内のファイルはそのまま残ります。",
             connectedEditorSend: "送信して開く",
             connectedEditorFrame: ({ name, editor }) => name + "（" + editor + " で開いています）",
             connectedEditorOpening: ({ editor }) => editor + " で開いています…",

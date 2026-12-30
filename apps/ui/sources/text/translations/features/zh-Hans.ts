@@ -7538,6 +7538,7 @@ const filesPaneTranslations = { 'zh-Hans': {
             chooseComputerOn: "现在开着。它会收到此文件，改好后交还。",
             computerOffSince: ({ machine, when }) => machine + " 自 " + when + " 起已关闭",
             chooseComputerUse: "使用这台",
+            chooseComputerCopy: "发送过去的是副本。文件夹里的文件保持原样。",
             connectedEditorSend: "发送并打开",
             connectedEditorFrame: ({ name, editor }) => name + "，已在 " + editor + " 中打开",
             connectedEditorOpening: ({ editor }) => "正在 " + editor + " 中打开…",

@@ -3,6 +3,8 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierRadioChoiceList } from '@happier-dev/plugin-ui/presentation';
 
+import type { ArtifactQuota } from '@/components/artifacts/artifactActionsClient';
+import { ArtifactQuotaNotice } from '@/components/artifacts/ArtifactQuotaNotice';
 import { RequesterDisclosureLine } from '@/components/machines/managed/RequesterDisclosure';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -24,16 +26,19 @@ export type OfficeComputerChoiceDialogProps = CustomModalInjectedProps & Readonl
     onUse: (machineId: string) => void;
     busy?: boolean;
     problem?: string | null;
+    /** A folder's file goes there as a copy, and the window says so. */
+    copy?: Readonly<{ ready: boolean; quota?: ArtifactQuota }>;
 }>;
 
 /** Where a result is changed while the computer it came from is off. */
-export function OfficeComputerChoiceDialog({ away, computers, busy = false, problem = null, onUse, onClose, setChrome }: OfficeComputerChoiceDialogProps) {
+export function OfficeComputerChoiceDialog({ away, computers, busy = false, problem = null, copy, onUse, onClose, setChrome }: OfficeComputerChoiceDialogProps) {
     const { theme } = useUnistyles();
     const pluginTheme = usePluginUiTheme(theme);
     const gutter = useFlowSheetGutterPx();
     const [picked, setPicked] = React.useState(computers[0]?.machineId ?? null);
     const chosen = computers.find(computer => computer.machineId === picked) ?? computers[0];
     const chosenId = chosen?.machineId;
+    const ready = copy?.ready ?? true;
     // The window's buttons are set again only when they look different, not for each new callback.
     const use = React.useRef(onUse);
     use.current = onUse;
@@ -45,12 +50,12 @@ export function OfficeComputerChoiceDialog({ away, computers, busy = false, prob
             footer: (
                 <ModalCardFooterActions note={null} status={problem} statusTone="danger" statusTestID="office-computer-choice-problem">
                     <RoundButton testID="office-computer-choice-cancel" display="secondary" title={t('connectedServicesSettings.notNow')} onPress={onClose} />
-                    <RoundButton testID="office-computer-choice-use" title={t('files.pane.page.chooseComputerUse')} disabled={!chosenId} loading={busy}
+                    <RoundButton testID="office-computer-choice-use" title={t('files.pane.page.chooseComputerUse')} disabled={!chosenId || !ready} loading={busy}
                         onPress={() => { if (chosenId) use.current(chosenId); }} />
                 </ModalCardFooterActions>
             ),
         });
-    }, [away.name, busy, chosenId, onClose, problem, setChrome]);
+    }, [away.name, busy, chosenId, onClose, problem, ready, setChrome]);
     return (
         <View style={[styles.body, { paddingHorizontal: gutter }]}>
             <HappierRadioChoiceList<string> presentation="open" theme={pluginTheme} testIDPrefix="office-computer"
@@ -63,6 +68,8 @@ export function OfficeComputerChoiceDialog({ away, computers, busy = false, prob
                     ...(computer.ownerName ? { tag: computer.ownerName } : {}),
                 }))} />
             {chosen?.ownerName ? <RequesterDisclosureLine machine={chosen.name} /> : null}
+            {copy ? <Text testID="office-computer-choice-copy" style={styles.offText}>{t('files.pane.page.chooseComputerCopy')}</Text> : null}
+            {copy?.quota ? <ArtifactQuotaNotice testID="office-computer-choice-quota" placement="inline" quota={copy.quota} onOpenUsage={onClose} /> : null}
             {away.lastSeenAt ? (
                 <View style={styles.off}>
                     <Icon name="desktop" size={16} color={theme.colors.text.secondary} />

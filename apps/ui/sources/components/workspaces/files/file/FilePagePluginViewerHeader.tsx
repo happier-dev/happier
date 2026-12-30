@@ -57,6 +57,7 @@ export function FilePagePluginViewerHeader(
     renderPage?: (chrome: Readonly<{
       header: (editors: readonly FilePageConnectedEditorReview[], savedInEditorAt?: number | null) => React.ReactNode;
       download: () => void;
+      readCopyToChange: ReturnType<typeof useFilePageSharing>['readCopyToChange'];
     }>) => React.ReactNode;
   }>,
 ) {
@@ -128,7 +129,7 @@ export function FilePagePluginViewerHeader(
     machineReachable={machineReachable} unavailableReason={unavailableReason} hasCachedContent={hasCachedContent} fileDetails={fileDetails} />;
   return props.renderPage
     ? <PluginMachineExecutionChipFitContext.Provider value={machineChipFit}>
-        {props.renderPage({ header, download: () => { void share.download?.(); } })}
+        {props.renderPage({ header, download: () => { void share.download?.(); }, readCopyToChange: share.readCopyToChange })}
       </PluginMachineExecutionChipFitContext.Provider>
     : header([]);
 }

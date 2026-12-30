@@ -23,17 +23,19 @@ export function useFilePageSharing(input: Parameters<typeof useFilePageShareCont
     const openSaveFileAsArtifactDialog = useOpenSaveFileAsArtifactDialog();
     const context = useFilePageShareContext(input);
     const publicationWorkspace = artifactPublicationWorkspaceFromScope(input.scope);
+    /** `held`: the copy is made of the bytes on screen, never read again from the computer. */
+    const copySource = (sourceScope: ServerAccountScope, opened: OpenedWorkspaceFileEdition | null | undefined, held: boolean) => ({ scope: sourceScope, sourceSessionId: context.sourceSessionId,
+        sourceWorkspace: context.sourceSessionId && !input.fileRootPath ? null : publicationWorkspace,
+        sourceProject: context.sourceProject, filePath: input.filePath,
+        expectedSha256: opened?.sha256, mime: opened?.mimeType,
+        ...(held && opened ? { openedEdition: opened } : {}) });
     const keepCopy = input.accountScope && publicationWorkspace ? (share: boolean) => {
         const sourceScope = input.accountScope;
         if (!sourceScope || !areServerAccountScopesEqual(sourceScope, getActiveServerAccountScope())) return;
         const opened = input.readOpenedEdition?.();
         if (share && !input.machineReachable && !opened) return;
         openSaveFileAsArtifactDialog({
-            source: { scope: sourceScope, sourceSessionId: context.sourceSessionId,
-                sourceWorkspace: context.sourceSessionId && !input.fileRootPath ? null : publicationWorkspace,
-                sourceProject: context.sourceProject, filePath: input.filePath,
-                expectedSha256: opened?.sha256, mime: opened?.mimeType,
-                ...(share && !input.machineReachable && opened ? { openedEdition: opened } : {}) },
+            source: copySource(sourceScope, opened, share && !input.machineReachable),
             sourceFacts: input.sourceFacts,
             onOpenLatest: input.onOpenLatest,
             share,
@@ -44,6 +46,12 @@ export function useFilePageSharing(input: Parameters<typeof useFilePageShareCont
             },
         });
     } : undefined;
+    /** The version on screen, to be changed on another computer. */
+    const readCopyToChange = () => {
+        const opened = input.readOpenedEdition?.();
+        return input.accountScope && publicationWorkspace && opened && areServerAccountScopesEqual(input.accountScope, getActiveServerAccountScope())
+            ? copySource(input.accountScope, opened, true) : null;
+    };
     const actions = useWorkspaceFileShareActions({
         workspaceScope: input.scope, path: input.filePath, actionScope: input.accountScope,
         linkInput: context.linkInput, composer: context.composer, homeDir: context.homeDir,
@@ -56,7 +64,7 @@ export function useFilePageSharing(input: Parameters<typeof useFilePageShareCont
         } : undefined,
         onSaveAsArtifact: keepCopy ? () => keepCopy(false) : undefined,
     });
-    return { ...actions, share: input.readOpenedEdition && keepCopy ? () => keepCopy(true) : undefined, linkTarget: context.linkTarget };
+    return { ...actions, share: input.readOpenedEdition && keepCopy ? () => keepCopy(true) : undefined, readCopyToChange, linkTarget: context.linkTarget };
 }
 
 /** False when the kept copy can't be read for the share window: its own page, with its Share, opens instead. */

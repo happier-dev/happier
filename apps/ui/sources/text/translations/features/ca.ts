@@ -7641,6 +7641,7 @@ const filesPaneTranslations = { ca: {
             chooseComputerOn: "Engegat. Rep aquest fitxer i el torna.",
             computerOffSince: ({ machine, when }) => machine + " està apagat des de " + when,
             chooseComputerUse: "Fes servir aquest",
+            chooseComputerCopy: "Hi va una còpia. El fitxer de la carpeta es queda com estava.",
             connectedEditorSend: "Envia i obre",
             connectedEditorFrame: ({ name, editor }) => name + ", obert a " + editor,
             connectedEditorOpening: ({ editor }) => "S’està obrint a " + editor + "…",

@@ -7674,6 +7674,7 @@ const filesPaneTranslations = { fr: {
             chooseComputerOn: "Allumé. Il reçoit ce fichier et le rend.",
             computerOffSince: ({ machine, when }) => machine + " est éteint depuis " + when,
             chooseComputerUse: "Utiliser celui-ci",
+            chooseComputerCopy: "Une copie y est envoyée. Le fichier du dossier reste tel qu’il était.",
             connectedEditorSend: "Envoyer et ouvrir",
             connectedEditorFrame: ({ name, editor }) => name + ", ouvert dans " + editor,
             connectedEditorOpening: ({ editor }) => "Ouverture dans " + editor + "…",
