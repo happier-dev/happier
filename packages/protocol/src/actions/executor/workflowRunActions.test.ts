@@ -38,6 +38,8 @@ import {
   admitHeldWorkflowRunEncryptionV1, prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1, type WorkflowRunAccountEncryptionV1,
 } from '../../workflows/workflowRunDataKeyV1.js';
 
+import { bindManagedRunStartV1 } from '../../machines/managed/agentStartV1.js';
+import { prepareWorkflowRunStartV1 } from '../../workflows/workflowStartPreparationV1.js';
 import { validateWorkflowDefinition } from '../../workflows/workflowValidationV1.js';
 import { parseWorkflowDocumentYamlIngressV1 } from '../../workflows/workflowDocumentV1.js';
 import { readActionErrorCodeV1 } from '../actionErrorClassV1.js';
@@ -262,6 +264,85 @@ it.each(['literal', 'text'] as const)('admits a real machines.command.run leaf t
     callerPermissionMode: 'default', serverId: 'home', externalActionTarget: { kind: 'machine', machineId: 'machine-a', project: { machineId: 'machine-a', directory: '/repo' } },
   } })).resolves.toMatchObject({ admission: 'created' });
 });
+it.each(['failed', 'running'] as const)('starts a full replay on the newly acquired computer only after the source Run ends (%s)', async (state) => {
+  const newRunId = '22222222-2222-4222-8222-222222222222';
+  const stored = new Map<string, ReturnType<typeof runSnapshot>>();
+  const owner = createWorkflowAccountRunActionOwner({
+    ...ownerDeps({ execute: async operation => {
+      if (operation.operation === 'get') {
+        const snapshot = stored.get(operation.runId);
+        if (!snapshot) throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
+        return snapshot;
+      }
+      if (operation.operation === 'invocations.list') return { invocations: [] };
+      if (operation.operation !== 'admit') throw new Error('unexpected_storage_operation');
+      if (stored.has(operation.runId)) throw Object.assign(new Error('currentness_conflict'), { code: 'currentness_conflict', status: 409 });
+      const fixture = runSnapshot();
+      const snapshot = {
+        ...fixture,
+        run: WorkflowRunSummaryV1Schema.parse({ ...fixture.run, id: operation.runId, machineId: operation.machineId }),
+        acceptedEnvelope: String(operation.acceptedEnvelope),
+        managedCreationId: WorkflowRunStartRequestV1Schema.shape.managedCreation.parse(operation.managedCreation)?.managedId ?? null,
+        keyCensus: { ...fixture.keyCensus, runId: operation.runId },
+      };
+      stored.set(operation.runId, snapshot);
+      return { kind: 'created', run: snapshot.run };
+    } }),
+    resolveMaterializationContext: async () => ({ effects: {
+      resolveTargetAvailability: async () => true,
+      readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))),
+    } }),
+    normalizeAbsolutePath: directory => directory === '~' ? '/new/workspace' : directory,
+    prepareWorkspace: async ({ projectTarget: { machineId, directory, sessionPlacement } }) => {
+      const resolved = directory === '~' ? '/new/workspace' : directory;
+      return { ok: true, workspaceTarget: { project: { machineId, directory: resolved, checkoutRootPath: resolved },
+        ...(sessionPlacement === undefined ? {} : { sessionPlacement }) } };
+    },
+  });
+  const start = (placement: ReturnType<typeof bindManagedRunStartV1>) => owner.execute({
+    actionId: 'workflow.run.start', input: placement.input,
+    context: { surface: 'ui', authority: 'present_user', callerPermissionMode: 'default',
+      externalActionTarget: { kind: 'machine', machineId: placement.project.machineId, project: placement.project } },
+  });
+  const first = bindManagedRunStartV1({ ownComputer: true, directory: '/old/workspace',
+    workflowRun: WorkflowRunStartRequestV1Schema.parse({ runId, source: { kind: 'inline', definition: { version: 1,
+      blocks: [{ kind: 'code', id: 'script', input: [], code: 'throw new Error("SCRIPT-FAIL");' }],
+    } } }),
+  }, { homeId: 'home', managedId: 'deleted-computer', machineId: 'old-guest' });
+  await expect(start(first)).resolves.toMatchObject({ admission: 'created', run: { id: runId, machineId: 'old-guest' } });
+  const prior = stored.get(runId)!;
+  // The storage boundary reports the finished Run after its guest is deleted. Replay opens the envelope from Start.
+  prior.run = { ...prior.run, state, ...(state === 'failed' ? { workflowCustodyState: 'settled', finishedAt: prior.run.updatedAt } : {}) };
+  const oldEnvelope = prior.acceptedEnvelope;
+  const opened = WorkflowRunGetResultV1Schema.parse(await owner.execute({
+    actionId: 'workflow.run.get', input: { runId }, context: { surface: 'ui' },
+  }));
+  const again = prepareWorkflowRunStartV1({
+    definition: opened.definition, acceptedContext: opened.acceptedContext, replay: { runId: opened.run.id },
+  });
+  const second = bindManagedRunStartV1({ ownComputer: true,
+    workflowRun: WorkflowRunStartRequestV1Schema.parse({ runId: newRunId, source: again.source, inputs: again.inputs }),
+  }, { homeId: 'home', managedId: 'replacement-computer', machineId: 'new-guest' });
+  const mismatch = { code: 'target_unavailable', details: { reason: 'target_binding_mismatch' } };
+  if (state === 'running') {
+    await expect(start(second)).rejects.toMatchObject(mismatch);
+    await expect(owner.execute({ actionId: 'workflow.run.cancel', input: { runId, expectedRevision: prior.run.revision },
+      context: { surface: 'ui', authority: 'present_user', externalActionTarget: { kind: 'machine', machineId: second.project.machineId } },
+    })).rejects.toMatchObject(mismatch);
+    expect(stored.has(newRunId)).toBe(false);
+  } else {
+    await expect(start({ ...second, input: { ...second.input, managedCreation: undefined } })).rejects.toMatchObject(mismatch);
+    await expect(start(second)).resolves.toMatchObject({ admission: 'created', run: { id: newRunId, machineId: 'new-guest' } });
+    const reopened = await owner.execute({ actionId: 'workflow.run.get', input: { runId: newRunId }, context: { surface: 'ui' } });
+    expect(reopened).toMatchObject({
+      authoredDefinition: opened.authoredDefinition,
+      acceptedContext: { workspaceTarget: { project: { machineId: 'new-guest', directory: '/new/workspace', checkoutRootPath: '/new/workspace' } } },
+    });
+    await expect(start(second)).resolves.toMatchObject({ admission: 'existing', run: { id: newRunId } });
+  }
+  expect(stored.get(runId)?.acceptedEnvelope).toBe(oldEnvelope);
+});
+
 it('classifies a readable stored snapshot rejected by the current schema as unreadable history', async () => {
   const snapshot = runSnapshot();
   const envelope = JSON.parse(snapshot.acceptedEnvelope);

@@ -1756,9 +1756,20 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     if (replaySource && 'executionSeed' in replaySource.accepted && replaySource.accepted.executionSeed) {
       if (replaySource.accepted.executionSeed.kind === 'test_step') throw workflowError('invalid_input');
     }
+    // Ordinary Run again can name a different managed birth after the prior Run ends.
+    // The usual Home admission still proves the new birth belongs to the requester and computer.
+    const replacementTarget = replaySource && fullReplay?.intent === undefined && !combined
+      && args.context.approvedActionReplay?.repositoryWorkflowReview === undefined
+      && isTerminalAutomationRunStateV3(replaySource.snapshot.run.state)
+      && replaySource.snapshot.managedCreationId && input.managedCreation
+      && replaySource.snapshot.managedCreationId !== input.managedCreation.managedId
+      && requestedTarget && requestedTarget.machineId !== replaySource.accepted.machineId
+      ? requestedTarget : undefined;
+    const replayWorkspace = replacementTarget ? undefined : replaySource?.accepted.workspaceTarget;
     if (replaySource) {
-      assertRunResourceRestriction(args.context, { machineId: replaySource.accepted.machineId,
-        project: replaySource.accepted.workspaceTarget.project }, deps.normalizeAbsolutePath);
+      const boundProject = replacementTarget ?? replaySource.accepted.workspaceTarget.project;
+      assertRunResourceRestriction(args.context, { machineId: boundProject.machineId,
+        project: boundProject }, deps.normalizeAbsolutePath);
       if ((input.roleOverrides !== undefined && !sameStrictJsonValue(input.roleOverrides, replaySource.accepted.roleOverrides ?? []))
         || (input.executionTarget !== undefined && !sameStrictJsonValue(input.executionTarget, replaySource.accepted.executionTarget))
         || (input.metadata !== undefined && !sameStrictJsonValue(input.metadata, replaySource.accepted.metadata))) throw workflowError('invalid_input');
@@ -2287,11 +2298,11 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const requestSelection = input.testSelection;
       let prepared: Readonly<{ project: WorkflowProjectTargetV1; withoutFolder?: boolean }> = { project: admittedTarget };
       const prepareProject = async () => {
-        if (managedWorkspace && !replaySource && !reviewedSnapshot) prepared = await managedWorkspace.prepare();
+        if (managedWorkspace && !replayWorkspace && !reviewedSnapshot) prepared = await managedWorkspace.prepare();
         return prepared.project;
       };
       const admitWorkspace = async (projectTarget: WorkflowProjectTargetV1) => {
-        if (replaySource || reviewedSnapshot || (!deps.admitProjectWorkspace && projectTarget.sessionPlacement?.kind !== 'in_place')) return null;
+        if (replayWorkspace || reviewedSnapshot || (!deps.admitProjectWorkspace && projectTarget.sessionPlacement?.kind !== 'in_place')) return null;
         const admission = await measureActionStartPhaseV1(args.context, 'workflow_workspace', async () => {
           deps.assertCurrent?.();
           const admitted = await deps.admitProjectWorkspace?.({ projectTarget, executionTargetKind: executionTarget.kind, accountId,
@@ -2465,7 +2476,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         ? (await readWorkspaceAdmission())?.checkoutRootPath : projectTarget.directory;
       if (noMatchingTests && !emptyCheckoutRootPath) throw workflowError('target_unavailable',
         actionStartTargetUnavailableV1(args.context, 'workflow_workspace', 'workspace_unavailable').details);
-      const acceptedWorkspace = (reviewedSnapshot ?? replaySource?.accepted)?.workspaceTarget;
+      const acceptedWorkspace = reviewedSnapshot?.workspaceTarget ?? replayWorkspace;
       if (!acceptedWorkspace && !noMatchingTests && !prepare) throw workflowError('target_unavailable', actionStartTargetUnavailableV1(args.context,
         'workflow_workspace', 'workspace_unavailable').details);
       const preparedWorkspace = acceptedWorkspace ? { ok: true as const, workspaceTarget: acceptedWorkspace }
@@ -2598,7 +2609,9 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           approvalProfileTeamOrGroupDerived: _priorDerivedProfile, ...actionPolicy } = origin.actionPolicy
           ?? { authority: args.context.authority ?? 'account_automation' as const };
         const { executionSeed: _priorSeed, ...base } = 'executionSeed' in replaySnapshot ? replaySnapshot : { ...replaySnapshot, executionSeed: undefined };
-        replaySnapshot = { ...base, origin: { ...origin,
+        replaySnapshot = { ...base, ...(replacementTarget ? {
+          machineId: preparedWorkspace.workspaceTarget.project.machineId, workspaceTarget: preparedWorkspace.workspaceTarget,
+        } : {}), origin: { ...origin,
           ...(reviewRoundAdmitted && startsAnotherRound && (input.inputs === undefined
             || sameStrictJsonValue(input.inputs, replaySnapshot.inputs)) ? { reviewRoundAdmitted } : {}),
           actionPolicy: { ...actionPolicy,
