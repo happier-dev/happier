@@ -19,7 +19,7 @@ import { ArtifactHtmlBundleV1Schema, ARTIFACT_HTML_BUNDLE_MIME_V1 } from './arti
 import { withArtifactExcerptV1 } from './artifactExcerptV1.js';
 import { PROJECT_SETUP_ARTIFACT_KIND_V1 } from '../projects/projectSetupV1.js';
 import { DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
-  DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_KIND_V1 } from './deploymentArtifactKindsV1.js';
+  DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_KIND_V1 } from './deploymentArtifactKindsV1.js';
 
 import {
   filterArtifactSharingResourcesByKindV1,
@@ -206,7 +206,7 @@ describe('Document sharing kind owner', () => {
     expect(getArtifactUseTargetV1({ artifactId: 'malformed', header: { ...header, version: 'broken' } }).kind).toBe('open');
   });
   it('keeps deployment content unlisted and private to authenticated grants needed by Source Move', () => {
-    for (const kind of [DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1, PROJECT_SETUP_ARTIFACT_KIND_V1]) {
+    for (const kind of [DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1, DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, PROJECT_SETUP_ARTIFACT_KIND_V1]) {
       expect(getArtifactUseTargetV1({ artifactId: 'deployment-content', header: { kind }, body: '{}' }))
         .toMatchObject({ browserListed: false, publicLinkAllowed: false, canShare: true });
     }

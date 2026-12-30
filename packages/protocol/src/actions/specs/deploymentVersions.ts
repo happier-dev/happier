@@ -65,7 +65,7 @@ export function deploymentVersionActionSpecsV1() {
         homeDomainActionRow({
             id: DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, title: 'List deployment versions',
             description: 'Read saved versions in the selected Project’s deployment Environments.',
-            safety: 'safe', sideEffectClass: 'read', approval: { result: 'required' },
+            safety: 'safe', sideEffectClass: 'read', returnsContent: 'none', approval: { result: 'required' },
             path: DEPLOYMENT_VERSION_LIST_HTTP_PATH_V1, cliPath: ['deployments', 'versions', 'list'],
             inputSchema: DeploymentVersionListInputV1Schema, outputSchema: DeploymentVersionListResultV1Schema,
         }),
