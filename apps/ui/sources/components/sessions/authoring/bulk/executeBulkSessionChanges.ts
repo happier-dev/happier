@@ -57,7 +57,7 @@ function projectRow(target: BulkChangeTarget, actionId: ActionId, result: Action
         const outcome = selectedTargetActionFailure(target, result);
         const state = result.errorCode === 'managed_wake_unconfirmed' ? 'waking'
             : outcome.status === 'unconfirmed' ? 'unconfirmed' : 'failed';
-        return { target, actionId, result, state, code: outcome.code, reason: outcome.reason };
+        return { target, actionId, result, state, code: result.errorCode, reason: result.error };
     }
     const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
     if (approval.success) return { target, actionId, result, state: 'approval_pending', code: 'approval_request_created' };

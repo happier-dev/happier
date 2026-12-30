@@ -19,8 +19,8 @@ const en = {
   ownUnknown: 'Whether its own small helpers and commands stop too isn’t known',
   helpersBelow: ({ count }: Count) => count === 1 ? 'The helper it started goes on' : `The ${count} helpers it started go on`,
   smallHelpers: {
-    ends: ({ count }: Count) => count === 1 ? 'Its own small helper stops too' : 'Its own small helpers stop too',
-    continues: ({ count }: Count) => count === 1 ? 'Its own small helper goes on' : 'Its own small helpers go on',
+    ends: ({ count }: Count): string => count === 1 ? 'Its own small helper stops too' : 'Its own small helpers stop too',
+    continues: ({ count }: Count): string => count === 1 ? 'Its own small helper goes on' : 'Its own small helpers go on',
     unknown: 'Its own small helpers: not known',
   },
   backgroundCommands: {

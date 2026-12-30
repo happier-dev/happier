@@ -1137,7 +1137,7 @@ async function runContinuationRecovery(input: SwitchContinuationRecoveryInput & 
 }>): Promise<SessionConnectedServiceAuthSwitchContinuationV1 | undefined> {
   // Runtime-auth recovery continues only after coordinator settlement, with its
   // persisted identity and current-work admission. The primitive serves manual callers.
-  if (input.reason !== 'manual' || !input.continueAfterRuntimeAuthSwitch) return;
+  if (input.reason !== 'manual' || !input.continueAfterRuntimeAuthSwitch) return undefined;
   try {
     const continuation = await input.continueAfterRuntimeAuthSwitch({
       tracked: input.tracked,
@@ -1150,12 +1150,13 @@ async function runContinuationRecovery(input: SwitchContinuationRecoveryInput & 
       switchReason: input.reason,
       ...(input.runtimeAuthSelectionsByServiceId ? { runtimeAuthSelectionsByServiceId: input.runtimeAuthSelectionsByServiceId } : {}),
     });
-    if (!continuation) return;
+    if (!continuation) return undefined;
     return continuation.status === 'enqueued' && continuation.admittedLocalId
       ? { status: 'admitted', localId: continuation.admittedLocalId }
       : { status: 'not_admitted' };
   } catch {
     input.warnings.push(CONNECTED_SERVICE_SWITCH_CONTINUATION_NOT_SENT_WARNING);
+    return undefined;
   }
 }
 

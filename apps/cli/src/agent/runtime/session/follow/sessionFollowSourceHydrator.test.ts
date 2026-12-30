@@ -1,5 +1,5 @@
 import { isSessionAwarenessContentReadableV1 } from '@happier-dev/protocol/sessions/awareness/availability';
-import type { SessionMessagePageRowV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import type { SessionMessagesPageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { SessionFollowUpdateEnvelopeV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowUpdateEnvelopeV1';
 import type { SessionFollowFrontierV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowFrontierV1';
 import type { SessionAwarenessProjectionV1 } from '@happier-dev/protocol';
@@ -396,7 +396,7 @@ describe('Session Follow source hydrator', () => {
         type: 'helper-quiet-v1', summary, permissionCeiling: 'default',
         requester: { requestRef: 'turn', requester: null, persona: { serverId: 'home', sessionId: 'source' }, origin: null },
       } } } },
-    } satisfies SessionMessagePageRowV1;
+    } satisfies SessionMessagesPageV1['messages'][number];
     const hydrate = createSessionFollowSourceHydrator({
       session: destinationSession,
       credentials: { token: 'token', encryption: null },

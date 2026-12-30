@@ -1453,8 +1453,9 @@ describe('switchSessionConnectedServiceAuth', () => {
       const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
         expect(new URL(String(url)).pathname).toBe(`/v2/sessions/${sessionId}/pending`);
         expect(appliedProfile).toBe('new-profile');
-        expect(body.deliveryMode).toBe('continuation_if_no_queued_user_input');
-        offeredLocalId = body.localId;
+        const sent = body as { deliveryMode?: string; localId?: string };
+        expect(sent.deliveryMode).toBe('continuation_if_no_queued_user_input');
+        offeredLocalId = sent.localId;
         return { status: 200, data: { didWrite: mode === 'new continuation', terminal: false,
           ...(mode === 'queued input' ? { suppressed: true } : {}) } };
       });

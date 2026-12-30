@@ -1954,8 +1954,8 @@ describe('Work selected controls', () => {
         const { SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
         const { useWorkStops, readWorkStopView } = await import('./workStops');
         const { readSelectedWorkStopTarget } = await import('./selectedWorkStop');
-        let controls: ReturnType<typeof useWorkStops>;
-        let rows: NonNullable<ReturnType<typeof useSessionWorkSources>>['projection']['sessions'];
+        let controls!: ReturnType<typeof useWorkStops>;
+        let rows!: NonNullable<ReturnType<typeof useSessionWorkSources>>['projection']['sessions'];
         function ControlsProbe() {
             controls = useWorkStops();
             rows = useSessionWorkSources()!.projection.sessions;
@@ -2045,7 +2045,7 @@ describe('Work selected controls', () => {
             expect(readWorkStopView(rows.find(row => row.key === keys[1])!, controls.records.get(keys[1]))?.kind).toBe('stopping');
             expect(controls.stoppedHelpers).toEqual([]);
             await act(async () => {
-                alpha = { ...alpha, active: false, presence: 'offline', latestTurnStatus: undefined };
+                alpha = { ...alpha, active: false, presence: 1, latestTurnStatus: undefined };
                 apply();
             });
             expect(controls.stoppedHelpers).toEqual([]);
@@ -2062,8 +2062,8 @@ describe('Work selected controls', () => {
             await act(async () => {
                 alpha = { ...alpha, metadata: { ...alpha.metadata!, lifecycleState: 'stopped' } };
                 beta = { ...beta, manager: { sessionId: 'another-lead' } };
-                delta = { ...delta, active: false, presence: 'offline', metadata: { ...delta.metadata!, lifecycleState: 'stopped' } };
-                gamma = { ...gamma, active: false, presence: 'offline', latestTurnStatus: undefined, latestTurnId: 'gamma-B', latestTurnStatusObservedAt: Date.now(),
+                delta = { ...delta, active: false, presence: 1, metadata: { ...delta.metadata!, lifecycleState: 'stopped' } };
+                gamma = { ...gamma, active: false, presence: 1, latestTurnStatus: undefined, latestTurnId: 'gamma-B', latestTurnStatusObservedAt: Date.now(),
                     metadata: { ...gamma.metadata!, lifecycleState: 'stopped' } };
                 apply();
             });

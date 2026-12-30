@@ -87,7 +87,7 @@ async function setupHome({ rejectUsage = false, hasMoreSessions = false } = {}) 
                     totals: { eventCount: 1, tokens: { ...createEmptyUsageTokens(), total: 37 },
                         cost: { reportedUsd: 2, estimatedUsd: null, currency: 'USD', costSource: 'provider_reported' } },
                     coverage: { status: 'complete', reasons: [], missingDimensions: [], range: { complete: true }, ranked: [], sources: [] },
-                    contributions: query.filters.sessionIds?.map(sessionId => row(sessionId, 37)),
+                    contributions: query.filters?.sessionIds?.map(sessionId => row(sessionId, 37)),
                 },
             })),
         }) };
@@ -179,7 +179,7 @@ describe('What it used', () => {
             expect(screen.getTextContent()).toContain('Hidden helper');
             expect(screen.getTextContent()).not.toContain(t('usage.board.page.atLeast'));
             const requestSessionIds = () => home.requests().flatMap(request => UsageAnalyticsQueryBatchRequestSchema.parse(request.input)
-                .queries.map(query => query.filters.sessionIds));
+                .queries.map(query => query.filters?.sessionIds));
             expect(requestSessionIds()).toEqual([['behindHidden', 'helper', 'hidden', 'lead']]);
 
             await React.act(async () => { setScreenSharingPrivacyActive(true); });
@@ -226,7 +226,7 @@ describe('What it used', () => {
             expect(screen.getTextContent()).not.toContain('Shell awaiting access');
             const requests = home.requests();
             expect(requests).toHaveLength(1);
-            expect(UsageAnalyticsQueryBatchRequestSchema.parse(requests[0]?.input).queries[0]?.filters.sessionIds).toEqual(['archived', 'child', 'lead']);
+            expect(UsageAnalyticsQueryBatchRequestSchema.parse(requests[0]?.input).queries[0]?.filters?.sessionIds).toEqual(['archived', 'child', 'lead']);
             await screen.unmount();
         } finally {
             await home.dispose();
