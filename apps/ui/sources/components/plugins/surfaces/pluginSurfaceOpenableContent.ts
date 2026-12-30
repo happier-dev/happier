@@ -479,7 +479,7 @@ type WorkspaceSaveRecovery = Readonly<{
     continuation: TransferFinalizeRecoveryContinuation<WorkspaceFileUploadFinalizeResponse>;
 }>;
 
-function openableSaveRefusal(errorCode?: string, approvalArtifactId?: string): OpenableContentSaveResultV1 {
+function openableSaveRefusal(errorCode?: string | null, approvalArtifactId?: string): OpenableContentSaveResultV1 {
     return {
         status: 'refused',
         ...(errorCode ? { errorCode } : {}),

@@ -279,16 +279,18 @@ function cloneFile(file: PluginUiArtifactFileV1): PluginUiArtifactFileV1 {
     return Object.freeze({ ...file });
 }
 
-type PluginArtifactVerifiedSourceFile = Readonly<{
+type PluginArtifactVerifiedSourceBytes = Uint8Array | (() => Promise<Uint8Array | null>);
+
+type PluginArtifactVerifiedSourceFile<Bytes extends PluginArtifactVerifiedSourceBytes = PluginArtifactVerifiedSourceBytes> = Readonly<{
     file: PluginUiArtifactFileV1;
-    bytes: Uint8Array | (() => Promise<Uint8Array | null>);
+    bytes: Bytes;
 }>;
 
-export type PluginArtifactVerifiedSourceResult =
+export type PluginArtifactVerifiedSourceResult<Bytes extends PluginArtifactVerifiedSourceBytes = PluginArtifactVerifiedSourceBytes> =
     | Readonly<{
         kind: 'available';
         source: PluginArtifactSourceCandidate;
-        files: readonly PluginArtifactVerifiedSourceFile[];
+        files: readonly PluginArtifactVerifiedSourceFile<Bytes>[];
     }>
     | Readonly<{ kind: 'notCurrent' }>
     | Readonly<{ kind: 'unavailable'; integrityFailed: boolean; sourceFailure?: PluginArtifactSourceError }>;
@@ -595,16 +597,7 @@ export function createPluginArtifactPersistentSource(input: Readonly<{
 
 export { persistVerifiedPluginArtifactLease } from './persistVerifiedArtifact';
 
-/**
- * The one verified-source materializer. It walks already-ordered candidates,
- * fetches each one's file set for the selected digest, and admits a source
- * only when its declared files are present. Raw Home/daemon ingress passes
- * canonical integrity here; app bytes and previously verified device bytes
- * need no per-load hashing. It owns no lease,
- * lifetime, cache custody, or result vocabulary: callers keep their own
- * currentness owner and map the outcome to their own typed codes.
- */
-export async function materializeVerifiedPluginArtifactSource(input: Readonly<{
+type PluginArtifactSourceMaterializationInput = Readonly<{
     artifact: PluginSelectedArtifactIdentity;
     graph: PluginUiArtifactsManifestEntryV2;
     /** Already ordered by the caller's admitted source order. */
@@ -614,7 +607,27 @@ export async function materializeVerifiedPluginArtifactSource(input: Readonly<{
     readAppExactOnDemand?: boolean;
     /** Supplied only when the Account-hosted source needs its current link. */
     accountHostedArtifactId?: string;
-}>): Promise<PluginArtifactVerifiedSourceResult> {
+}>;
+
+/**
+ * The one verified-source materializer. It walks already-ordered candidates,
+ * fetches each one's file set for the selected digest, and admits a source
+ * only when its declared files are present. Raw Home/daemon ingress passes
+ * canonical integrity here; app bytes and previously verified device bytes
+ * need no per-load hashing. It owns no lease,
+ * lifetime, cache custody, or result vocabulary: callers keep their own
+ * currentness owner and map the outcome to their own typed codes.
+ * Only `readAppExactOnDemand` returns files whose bytes are still to be read.
+ */
+export function materializeVerifiedPluginArtifactSource(
+    input: PluginArtifactSourceMaterializationInput & Readonly<{ readAppExactOnDemand?: false }>,
+): Promise<PluginArtifactVerifiedSourceResult<Uint8Array>>;
+export function materializeVerifiedPluginArtifactSource(
+    input: PluginArtifactSourceMaterializationInput,
+): Promise<PluginArtifactVerifiedSourceResult>;
+export async function materializeVerifiedPluginArtifactSource(
+    input: PluginArtifactSourceMaterializationInput,
+): Promise<PluginArtifactVerifiedSourceResult> {
     const isCurrent = () => !input.signal?.aborted && input.isCurrent();
     let sawIntegrityFailure = false;
     let sourceFailure: PluginArtifactSourceError | undefined;
@@ -672,7 +685,7 @@ export async function materializeVerifiedPluginArtifactSource(input: Readonly<{
             });
         }
         const verifyIngress = source.kind === 'accountHosted' || source.kind === 'daemon';
-        const materialized: PluginArtifactVerifiedSourceFile[] = [];
+        const materialized: PluginArtifactVerifiedSourceFile<Uint8Array>[] = [];
         let sourceUsable = true;
         for (const declared of input.graph.files) {
             const fetchedBytes = fetched.get(declared.relativePath);

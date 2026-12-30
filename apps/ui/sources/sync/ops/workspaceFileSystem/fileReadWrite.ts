@@ -277,11 +277,12 @@ export async function workspaceWriteFile(
             }
 
             if (upload.success !== true) {
+                const details = 'details' in upload ? upload.details : undefined;
                 return {
                     success: false,
-                    error: upload.details?.reason === 'upload_size_limit' ? describeUploadFailure('tooLarge', '', upload.details) : upload.error,
+                    error: details?.reason === 'upload_size_limit' ? describeUploadFailure('tooLarge', '', details) : upload.error,
                     ...(upload.errorCode ? { errorCode: upload.errorCode } : {}),
-                    ...(upload.details ? { details: upload.details } : {}),
+                    ...(details ? { details } : {}),
                 };
             }
 
