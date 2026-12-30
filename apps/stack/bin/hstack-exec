@@ -504,14 +504,13 @@ probe_worker() { # caller size needs places
 }
 
 # The programs that CLI tests expect to find: the Go process helper, the Rust Session holder and the Iroh addon.
-# With "host" only those for this computer, as most tests need. The check after a landing wants all of them.
-# With "taken" the files of an earlier build are here: what is still current is not compiled again.
+# What an earlier installation built from the same sources is taken, not compiled again.
 build_native() {
   export PATH="$HOME/.cargo/bin:$PATH" CARGO_TARGET_DIR="$PWD/../cargo"
-  node packages/iroh-native/scripts/ensure-rust-toolchain.mjs --platform "${1:-session-targets}" \
+  node packages/iroh-native/scripts/ensure-rust-toolchain.mjs --platform session-targets \
     && node --import ./packages/cli-common/registerSourceRuntime.mjs --input-type=module \
-      -e 'await (await import(process.cwd() + "/apps/cli/src/test-setup.ts")).prepareNativeCustody(process.cwd() + "/apps/cli", undefined, { sessionTargets: process.argv[1] !== "host" })' "${1-}" \
-    && { [ "${2-}" = taken ] || node packages/iroh-native/scripts/build-node-addon.mjs --addon-only; }
+      -e 'await (await import(process.cwd() + "/apps/cli/src/test-setup.ts")).prepareNativeCustody(process.cwd() + "/apps/cli")' \
+    && node packages/iroh-native/scripts/build-node-addon.mjs --addon-only
   set -- $?; rm -rf ../cargo; return "$1"
 }
 
@@ -619,12 +618,12 @@ serve() { # checkout-id folder wait size places needs command...
       rm -rf "$installed"; mkdir "$installed"; cp -Rp "$run" "$installed/files"; rm -rf "$installed/files/.git"
       # Without the scopes named here every package would be built, from the caller's half-finished edits.
       # The native helpers take minutes to compile. An installation with the same sources for them has them already.
-      earlier=$(grep -lxF "$native" "$mirror"/installed-*/native 2>/dev/null | head -n 1) taken=''
+      earlier=$(grep -lxF "$native" "$mirror"/installed-*/native 2>/dev/null | head -n 1)
       (cd "$installed/files" && export HAPPIER_INSTALL_SCOPE=ui,cli && pnpm install --frozen-lockfile \
         && { pnpm --dir apps/server run generate:providers || say 'the database clients could not be generated'
-          [ -z "$earlier" ] || ! (set -o pipefail; cd "${earlier%/native}/files" && tar -cf - apps/cli/tools/unpacked/happier-process-custody* \
-            apps/cli/.project/tmp/*-publication.json packages/iroh-native/native | tar -C "$installed/files" -xf -) || taken=taken
-          if build_native host "$taken"; then echo "$native" >"$installed/native"; else say 'the native helpers could not be built'; fi; }) \
+          [ -z "$earlier" ] || (cd "${earlier%/native}/files" && tar -cf - $(ls -d apps/cli/tools/unpacked/{happier-process-custody*,targets} 2>/dev/null) \
+            apps/cli/.project/tmp/*-publication.json packages/iroh-native/native | tar -C "$installed/files" -xf -)
+          if build_native; then echo "$native" >"$installed/native"; else say 'the native helpers could not be built'; fi; }) \
         </dev/null >"$installed/install.log" 2>&1 || { tail -30 "$installed/install.log" >&2; rm -rf "$list"; discard "$installed"; exit 1; }
       grep -F '[hstack-exec]' "$installed/install.log" >&2
       # Only what the installation added stays.

@@ -2364,7 +2364,7 @@ async function emitSourceRuntimeBundle({ repoDir, sourceRepoDir, dependencyRootD
     // completed read-only bundle. Runtimes only load their private addon copy.
     const cargoTargetDir = sourceRuntimeCargoTarget(dirname(outputDir), irohInputDigest);
     const addonPath = await buildNodeAddon({ packageDir: join(repoDir, packagePath),
-      artifactDir: join(irohPackageRoot, 'native'), cargoTargetDir, env,
+      artifactDir: join(irohPackageRoot, 'native'), cargoTargetDir, env: { ...env, HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR: sourceRepoDir },
       runCommand: (command, args, options) => runCapture(command, args, { ...options, signal }) });
     const packageJson = join(irohPackageRoot, 'package.json');
     await writeFile(packageJson, await readSourceInput(join(repoDir, packagePath, 'package.json')));
