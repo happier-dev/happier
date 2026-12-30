@@ -1732,7 +1732,7 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                     accountId: session.accountId, destinationSessionId: sessionId, receipt: inputAdmissionReceipt, readMuted,
                 });
                 if (suppressed === null) return { ok: false, error: 'forbidden' } as const;
-                const mutedOwnWorker = inputAdmissionReceipt.followSources?.length
+                const mutedOwnWorker = Boolean(inputAdmissionReceipt.followSources?.length)
                     && inputAdmissionReceipt.followRelations?.some(relation => relation.relation === 'manager')
                     && await readOwnWorkerSourceMute(delivery, readMuted);
                 const progresses: SessionFollowRuleProgressAdmission[] = [];
