@@ -394,7 +394,9 @@ describe('retained Run provider-effect refusal', () => {
           await vi.waitFor(async () => expect(await readSavedResult(), phase).toMatchObject({ success: true,
             result: { output: { outputs: { commitPlan: { state: 'complete', value: priorPlan } } } } }));
           if (phase === 'active_unknown') {
-            expect(harness.settlements.filter(outcome => outcome.localId === 'active-steer')).toEqual([]);
+            expect(harness.settlements.filter(outcome => outcome.localId === 'active-steer')).toEqual([
+              expect.objectContaining({ kind: 'effect_may_have_occurred', issue: expect.objectContaining({ code: 'native_send_outcome_unknown' }) }),
+            ]);
             const steered = sent.mock.calls[1]![0];
             emit!({ kind: 'input-accepted', sessionId: nativeSessionId, sequence: 6, emittedAtMs: 6,
               inputIds: steered.inputIds, delivery: steered.delivery });
