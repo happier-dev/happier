@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Platform, View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
+import type { ArtifactHtmlBundleV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { HappierArtifactPreviewCard, type HappierArtifactPreviewCardHost } from '@happier-dev/plugin-ui/presentation';
 
 import { Icon } from '@/components/ui/icons/Icon';
@@ -8,10 +9,12 @@ import { resolveVerticalScrollEdgeMaskStyle } from '@/components/ui/scroll/resol
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
+import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 import { describeBoardSources } from '@/components/boards/model/boardSourcePresentation';
 import { ARTIFACT_KIND_ICONS, artifactKindLabel } from './artifactKindPresentation';
-import { readArtifactPreview, type ArtifactViewKind } from './artifactBrowserModel';
+import { classifyArtifactViewKind, readArtifactPreview, type ArtifactViewKind } from './artifactBrowserModel';
+import { ArtifactPictureFill, holdsWordsOf, useArtifactPicture, useLivePagePicture, type ArtifactPicture, type ArtifactPictureEntry } from './useArtifactPicture';
 
 /** The band crops long content; its last lines fade into the band instead of ending mid-glyph (lab A1). */
 const PREVIEW_FADE = Platform.OS === 'web' ? resolveVerticalScrollEdgeMaskStyle({ top: false, bottom: true, left: false, right: false }, { fadeSize: 32 }) : null;
@@ -53,3 +56,54 @@ export const ArtifactCardPreview = React.memo(function ArtifactCardPreview(props
             boardLabels={boardLabels} host={host} />
     </View>;
 });
+
+/** A card's words are drawn at this width and shown small, so a document keeps its real lines. */
+const PAPER_WIDTH = 200;
+
+type PictureProps = Readonly<{
+    /** What this device already holds of the entry. */
+    held: DecryptedArtifact | null;
+    /** The width and height of a picture beside a row. Absent: it fills a card. */
+    small?: Readonly<{ width: number; height: number }>;
+    /** Until there is a picture, or where none can be made. */
+    fallback: React.ReactElement;
+    testID?: string;
+}>;
+
+/**
+ * The preview of one version, wherever it is shown, on a card or small beside a row: its first lines, the picture
+ * itself, or the page as it stands without its scripts.
+ */
+export function ArtifactPicturePreview({ entry, ...props }: PictureProps & Readonly<{ entry: ArtifactPictureEntry }>) {
+    const target = React.useRef<View>(null);
+    const words = holdsWordsOf(props.held, entry.bodyVersion);
+    return <View ref={target} collapsable={false} style={pictureFrameStyle}>
+        {words ? <Drawn {...props} picture={null} words={props.held} /> : <ReadPicture {...props} entry={entry} target={target} />}
+    </View>;
+}
+
+function ReadPicture({ entry, target, ...props }: PictureProps & Readonly<{ entry: ArtifactPictureEntry; target: React.RefObject<View | null> }>) {
+    return <Drawn {...props} picture={useArtifactPicture(entry, props.held, target)} />;
+}
+
+/** The same for a live page, which has no versions. */
+export function LivePagePreview({ page, ...props }: Omit<PictureProps, 'held'> & Readonly<{ page: ArtifactHtmlBundleV1 }>) {
+    const target = React.useRef<View>(null);
+    const picture = useLivePagePicture(page, target);
+    return <View ref={target} collapsable={false} style={pictureFrameStyle}><Drawn {...props} picture={picture} /></View>;
+}
+
+function Drawn({ picture, words, small, fallback, testID }: Omit<PictureProps, 'held'> & Readonly<{ picture: ArtifactPicture | null; words?: DecryptedArtifact | null }>) {
+    const read = React.useMemo(() => picture?.kind === 'words'
+        ? { id: '', title: null, header: { title: null, excerpt: picture.text, ...(picture.mimeType === 'text/markdown' ? { mime: picture.mimeType } : {}) } } : null, [picture]);
+    if (picture && picture.kind !== 'words') return <ArtifactPictureFill picture={picture} width={small?.width} />;
+    const artifact = words ?? read;
+    if (!artifact) return fallback;
+    const card = <ArtifactCardPreview artifact={artifact} kind={words ? classifyArtifactViewKind(words) : 'document'} testID={testID} />;
+    if (!small) return card;
+    const scale = small.width / PAPER_WIDTH;
+    return <View style={[paperStyle, { height: small.height / scale, transform: [{ scale }] }]}>{card}</View>;
+}
+
+const pictureFrameStyle = { flex: 1, alignSelf: 'stretch', justifyContent: 'center' } as const;
+const paperStyle = { position: 'absolute', top: 0, left: 0, width: PAPER_WIDTH, transformOrigin: 'top left' } as const;

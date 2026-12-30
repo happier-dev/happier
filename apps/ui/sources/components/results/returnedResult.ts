@@ -14,6 +14,8 @@ export type ReturnedResultPresentation = Readonly<{
     open: string | null;
     /** Why it wasn't kept and what helps. It takes the place of the fact. */
     problem: string | null;
+    /** The kept entry behind it, and the version that came back when the report names one. */
+    kept?: Readonly<{ artifactId: string; bodyVersion?: number }>;
 }>;
 
 type ResultKind = 'page' | 'picture' | 'document' | 'table' | 'file';
@@ -73,7 +75,8 @@ export function presentReturnedResult(reference: WorkerDeliverableReferenceV1): 
             const kind = reference.kind === 'screenshot' && !reference.mime ? 'picture' : readResultKind(reference.mime, reference.sourcePath);
             const label = t(`sessionWork.cameBack.kind.${kind}`);
             const title = reference.title ?? readPathTitle(reference.sourcePath);
-            return { icon: KIND_ICONS[kind], title: title ?? label, fact: title ? label : null, open: t(`sessionWork.cameBack.open.${kind}`), problem: null };
+            return { icon: KIND_ICONS[kind], title: title ?? label, fact: title ? label : null, open: t(`sessionWork.cameBack.open.${kind}`), problem: null,
+                kept: { artifactId: reference.artifactId, bodyVersion: reference.bodyVersion } };
         }
         case 'workspace_file': {
             const kind = readResultKind(undefined, reference.path);
@@ -99,10 +102,11 @@ export function presentReturnedResult(reference: WorkerDeliverableReferenceV1): 
 }
 
 /** A kept result named as the worker's report names it, so every place gives it the same words and mark. */
-export function readReturnedArtifactReference(artifact: DecryptedArtifact): WorkerDeliverableReferenceV1 {
+export function readReturnedArtifactReference(artifact: DecryptedArtifact, bodyVersion?: number): WorkerDeliverableReferenceV1 {
     const mime = artifact.header?.mime;
     return {
         kind: 'artifact', artifactId: artifact.id,
+        ...(bodyVersion === undefined ? {} : { bodyVersion }),
         ...(artifact.title ? { title: artifact.title } : {}),
         ...(typeof mime === 'string' ? { mime } : {}),
         ...(artifact.provenance?.source?.path ? { sourcePath: artifact.provenance.source.path } : {}),

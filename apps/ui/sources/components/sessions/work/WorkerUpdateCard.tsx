@@ -167,7 +167,7 @@ function WorkerDeliverables(props: Readonly<{ deliverables: readonly WorkerDeliv
         return { key: `${serverId}:${index}`, testID: `worker-deliverable:${index}`, reference,
             ...(opens && serverId ? { onOpen: () => openDeliverable(reference, serverId, navigate) } : {}) };
     }), [deliverables, enabled, navigate, serverId]);
-    return <WhatCameBack testID="worker-deliverables" items={items} />;
+    return <WhatCameBack testID="worker-deliverables" items={items} serverId={serverId} />;
 }
 
 /**

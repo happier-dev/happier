@@ -56,7 +56,7 @@ const { t } = await import('@/text');
 const homeUrl = 'https://kept-pages.test';
 const accountId = 'kept-pages-account';
 const sessionId = 'shared-session';
-const sessionIds = [sessionId];
+const belongs = (id: string) => id === sessionId;
 const itemId = 'transcript-page';
 const otherItemId = 'second-transcript-page';
 const sessionPrefix = `/v2/sessions/${sessionId}`;
@@ -176,7 +176,7 @@ afterEach(async () => {
     connection = undefined;
 });
 
-const list = (enabled = true) => useKeptPages({ serverId, sessionIds, enabled });
+const list = (enabled = true) => useKeptPages({ serverId, belongs, enabled });
 const page = (id = itemId) => useKeepPage({ serverId, sessionId, itemId: id, enabled: true });
 
 describe('Keep in Overview through the owner Action and Artifact', () => {
@@ -184,7 +184,7 @@ describe('Keep in Overview through the owner Action and Artifact', () => {
         const before = keptReads().length;
         const viewer = await renderHook((enabled: boolean) => ({
             layout: useKeepPage({ serverId, sessionId, itemId, enabled }),
-            overview: useKeptPages({ serverId, sessionIds, enabled }),
+            overview: useKeptPages({ serverId, belongs, enabled }),
         }), { initialProps: false });
         expect(keptReads()).toHaveLength(before);
         await viewer.rerender(true);
@@ -467,7 +467,7 @@ describe('Keep in Overview through the owner Action and Artifact', () => {
             return response;
         } });
         const heldConnection = connection;
-        const observer = await renderHook((home: string) => useKeptPages({ serverId: home, sessionIds, enabled: true }), {
+        const observer = await renderHook((home: string) => useKeptPages({ serverId: home, belongs, enabled: true }), {
             initialProps: serverId,
         });
 
@@ -652,7 +652,7 @@ describe('what a person sees of a kept page', () => {
 
     it('draws nothing until a page is kept, opens it in its Session, and lets a deleted one be taken out', async () => {
         const testID = 'kept';
-        const screen = await renderScreen(<KeptPagesGroup serverId={serverId} sessionIds={sessionIds} enabled testID={testID} />);
+        const screen = await renderScreen(<KeptPagesGroup serverId={serverId} sessionId={sessionId} enabled testID={testID} />);
         expect(screen.getTextContent()).toBe('');
         const card = await renderHook(() => page());
         await act(async () => { expect(await card.getCurrent().keep()).toMatchObject({ ok: true }); });

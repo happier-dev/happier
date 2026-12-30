@@ -1974,6 +1974,8 @@ describe('useInboxModel work groups (ORC R-10)', () => {
                 kind: 'session', entry: { pendingPermissions: [{ id: 'permission-0' }] },
             }));
             expect(pendingCensusBatches).toEqual([[sessions[0]!.id]]);
+            // Its pages under "You keep here" come from the same Sessions.
+            expect(sessions.map(({ id }) => result?.belongsToProject({ serverId, sessionId: id }))).toEqual([true, false]);
             await vi.waitFor(() => expect(readCount()).toBe(1));
             await act(async () => fails.reject(new Error('Workflow Home unavailable')));
             await vi.waitFor(() => expect(result?.failedSources).toContain('workflowRuns'));

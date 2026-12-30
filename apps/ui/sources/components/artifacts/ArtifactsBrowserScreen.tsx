@@ -39,7 +39,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
-import { useArtifacts, useArtifactsLoaded } from '@/sync/domains/state/storage';
+import { useActiveServerAccountScope, useArtifacts, useArtifactsLoaded } from '@/sync/domains/state/storage';
 import { createPersistentUiState, usePersistentUiStateValue } from '@/sync/domains/state/persistentUiState';
 import { useArtifactInventoryRead } from './useArtifactInventoryRead';
 import { usePromptLibraryCatalogValue } from '@/sync/store/usePromptLibraryCatalog';
@@ -65,7 +65,7 @@ import {
     type ArtifactBrowserRow,
     type ArtifactBrowserSort,
 } from './artifactBrowserModel';
-import { ArtifactCardPreview } from './ArtifactCardPreview';
+import { ArtifactCardPreview, ArtifactPicturePreview } from './ArtifactCardPreview';
 import { ArtifactFolderTree, useArtifactFolderCommands, type ArtifactFolderTreeHandle } from './ArtifactFolderTree';
 import { ARTIFACT_KIND_ICONS, artifactKindFact, artifactKindFilterLabel } from './artifactKindPresentation';
 import { ArtifactProvenanceLabel, readArtifactProvenanceFallback } from './ArtifactProvenance';
@@ -794,6 +794,7 @@ function useBrowserAnatomy(presentation: 'grid' | 'list', sort: ArtifactBrowserS
     const phoneList = phone && presentation === 'list';
     // The table leads with the column's own glyph; a card and a phone row have room for the standard one.
     const glyphPx = presentation === 'list' && !phone ? HAPPIER_COLLECTION_LIST_METRICS.rowGlyph : ICON_SIZE.md;
+    const serverId = useActiveServerAccountScope()?.serverId;
     return React.useMemo((): CollectionAnatomy<ArtifactBrowserRow> => ({
         glyph: (row) => <Icon name={row.artifact.isDecrypted === false ? 'lock' : rowKindFact(row).icon} size={glyphPx} color={theme.colors.text.secondary} />,
         title: (row) => (row.artifact.isDecrypted === false ? presentLockedArtifact(row.artifact).title : rowTitle(row)),
@@ -826,7 +827,7 @@ function useBrowserAnatomy(presentation: 'grid' | 'list', sort: ArtifactBrowserS
         ...(phone && bySize ? {} : { age: (row: ArtifactBrowserRow) => formatShortRelativeTime(row.artifact.updatedAt) }),
         ...(presentation === 'grid' ? {
             preview: (row: ArtifactBrowserRow) => (
-                <ArtifactCardPreview artifact={row.artifact} kind={classifyArtifactViewKind(row.artifact)} testID={`artifacts:row:${row.key}:previewBody`} />
+                <CardPreview artifact={row.artifact} serverId={serverId} testID={`artifacts:row:${row.key}:previewBody`} />
             ),
         } : {}),
         accessibilityLabel: (row) => `${rowTitle(row)}, ${rowKindFact(row).label}`,
@@ -838,7 +839,15 @@ function useBrowserAnatomy(presentation: 'grid' | 'list', sort: ArtifactBrowserS
             age: t('artifacts.browser.folders.columnEdited'),
             titleMeta: t('artifacts.browser.storage.column'),
         },
-    }), [bySize, glyphPx, largest, phone, phoneList, presentation, theme.colors.text.secondary]);
+    }), [bySize, glyphPx, largest, phone, phoneList, presentation, serverId, theme.colors.text.secondary]);
+}
+
+/** A card shows its newest version: the page or picture itself, else what the row already holds of it. */
+function CardPreview({ artifact, serverId, testID }: Readonly<{ artifact: ArtifactBrowserRow['artifact']; serverId: string | undefined; testID: string }>) {
+    const plain = <ArtifactCardPreview artifact={artifact} kind={classifyArtifactViewKind(artifact)} testID={testID} />;
+    return serverId && artifact.isDecrypted
+        ? <ArtifactPicturePreview key={artifact.bodyVersion} entry={{ serverId, artifactId: artifact.id, bodyVersion: artifact.bodyVersion }} held={artifact} fallback={plain} testID={testID} />
+        : plain;
 }
 
 const stylesheet = StyleSheet.create((theme) => ({

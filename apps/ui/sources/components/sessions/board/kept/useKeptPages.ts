@@ -1,5 +1,6 @@
 import * as React from 'react';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { PluginHostedHtmlSourceV1 } from '@happier-dev/protocol/plugins/contributions/ui/hostedHtmlSourceV1';
 import type { KeptPageEntryV1 } from '@happier-dev/protocol/widgets';
 
 import { observeAddressedSessionSurfaceItem } from '@/sync/domains/session/board/observeAddressedSessionSurfaceItem';
@@ -9,9 +10,11 @@ import { keptAreaFailure, useKeptLayoutSnapshot, useKeptPagesObservation } from 
 export type KeptPage = KeptPageEntryV1 & Readonly<{
     availability: 'loading' | 'available' | 'gone' | 'unavailable';
     title: string | null;
+    /** The page itself, for its small picture. A drawn widget has none. */
+    page?: PluginHostedHtmlSourceV1;
 }>;
 
-type KeptPagePresentation = Pick<KeptPage, 'availability' | 'title'>;
+type KeptPagePresentation = Pick<KeptPage, 'availability' | 'title' | 'page'>;
 
 export type KeptPages = Readonly<{
     entries: readonly KeptPage[];
@@ -21,16 +24,15 @@ export type KeptPages = Readonly<{
 
 export function useKeptPages(input: Readonly<{
     serverId: string;
-    sessionIds: readonly string[];
+    /** Whose pages to show: one Session's, or those of a Project's Sessions. Keep its identity while the answer stays the same. */
+    belongs: (sessionId: string) => boolean;
     enabled: boolean;
 }>): KeptPages {
-    const enabled = input.enabled && input.sessionIds.length > 0;
+    const { belongs, enabled } = input;
     const { observation, binding, resolution } = useKeptPagesObservation(input.serverId, enabled);
     const snapshot = useKeptLayoutSnapshot(observation, enabled && !!binding);
-    const sessionKey = JSON.stringify(input.sessionIds);
-    const sessionIds = React.useMemo(() => new Set<string>(JSON.parse(sessionKey)), [sessionKey]);
-    const pages = React.useMemo(() => snapshot.entries.filter(entry => entry.kept && sessionIds.has(entry.sessionId)),
-        [snapshot.entries, sessionIds]);
+    const pages = React.useMemo(() => snapshot.entries.filter(entry => entry.kept && belongs(entry.sessionId)),
+        [snapshot.entries, belongs]);
     const [held, setHeld] = React.useState<{
         observation: typeof observation;
         presentations: ReadonlyMap<string, KeptPagePresentation>;
@@ -59,12 +61,13 @@ export function useKeptPages(input: Readonly<{
                     const state = item.status === 'ready' ? item.item.state : undefined;
                     if (state?.kind === 'loading') return;
                     const presentation: KeptPagePresentation = state?.kind === 'ready'
-                        ? { availability: 'available', title: state.item.title }
+                        ? { availability: 'available', title: state.item.title,
+                            ...(state.item.source.kind === 'hostedHtml' ? { page: state.item.source.source } : {}) }
                         : { availability: state?.kind === 'removed' ? 'gone' : 'unavailable', title: null };
                     setHeld(previous => {
                         const current = previous?.observation === observation ? previous.presentations : undefined;
                         const heldPage = current?.get(page.id);
-                        if (heldPage?.availability === presentation.availability && heldPage.title === presentation.title) return previous;
+                        if (heldPage?.availability === presentation.availability && heldPage.title === presentation.title && heldPage.page === presentation.page) return previous;
                         return { observation, presentations: new Map(current).set(page.id, presentation) };
                     });
                 },

@@ -24,7 +24,8 @@ export type ResourceFilePreviewSource = Readonly<{
     /** Qualified resource/message/blob identity, including the owning Home and Account. */
     id: string;
     name: string;
-    readBytes: (signal: AbortSignal) => Promise<Uint8Array | Readonly<{ bytes: Uint8Array; mimeType: string }>>;
+    /** `text`: a small preview made of text (first lines, a page standing still). It is held like any other preview. */
+    readBytes: (signal: AbortSignal) => Promise<Uint8Array | Readonly<{ bytes: Uint8Array; mimeType: string }> | Readonly<{ text: string; mimeType: string }>>;
     lifetime: Pick<ServerAccountScopeLifetime, 'isCurrent' | 'onRetire'>;
 }>;
 
@@ -58,10 +59,11 @@ export type FilePreviewProgress = Readonly<{ receivedBytes: number; totalBytes: 
 export type FilePreviewSourceState =
     | Readonly<{ status: 'disabled'; uri: null; error: null }>
     | Readonly<{ status: 'loading'; uri: null; error: null; progress?: FilePreviewProgress }>
-    | Readonly<{ status: 'loaded'; uri: string; error: null; byteLength?: number; mimeType?: string }>
+    | Readonly<{ status: 'loaded'; uri: string; error: null; byteLength?: number; mimeType?: string; text?: string }>
     | Readonly<{ status: 'error'; uri: null; error: string; errorCode: string | null }>;
 
-const PREVIEW_CACHE_LIMITS = { maxEntries: 32, maxTotalBytes: 96 * 1024 * 1024 } as const;
+/** The bytes are the resource; the count only ends very long lists of very small pictures. */
+const PREVIEW_CACHE_LIMITS = { maxEntries: 256, maxTotalBytes: 96 * 1024 * 1024 } as const;
 const imagePreviewCache = new ImagePreviewCache({ ...PREVIEW_CACHE_LIMITS, now: () => Date.now() });
 // Process-global: the test setup empties it before each test, like other module state.
 (globalThis as unknown as { [key: symbol]: Map<string, () => void> | undefined })[Symbol.for('happier.vitest.testResets')]
@@ -86,7 +88,8 @@ function previewState(value: ImagePreviewCacheValue): FilePreviewSourceState {
     if (value.status === 'error') return { status: 'error', uri: null, error: value.error, errorCode: value.errorCode ?? null };
     return { status: 'loaded', uri: value.uri, error: null,
         ...(typeof value.byteLength === 'number' ? { byteLength: value.byteLength } : {}),
-        ...(value.mimeType ? { mimeType: value.mimeType } : {}) };
+        ...(value.mimeType ? { mimeType: value.mimeType } : {}),
+        ...(value.text === undefined ? {} : { text: value.text }) };
 }
 
 export function useFilePreviewSource(input: UseFilePreviewSourceInput): FilePreviewSourceState {
@@ -212,6 +215,10 @@ export function useFilePreviewSource(input: UseFilePreviewSourceInput): FilePrev
         };
         const readResourcePreview = async (current: ResourceFilePreviewSource, signal: AbortSignal) => {
             const resource = await current.readBytes(signal);
+            if ('text' in resource) {
+                signal.throwIfAborted();
+                return { status: 'loaded', uri: '', text: resource.text, mimeType: resource.mimeType, byteLength: resource.text.length * 2 } as const;
+            }
             return createBytesPreviewSource({
                 bytes: resource instanceof Uint8Array ? resource : resource.bytes,
                 mimeType: resource instanceof Uint8Array ? mimeType : resource.mimeType,
@@ -232,6 +239,7 @@ export function useFilePreviewSource(input: UseFilePreviewSourceInput): FilePrev
                     : current.kind === 'bytes'
                     ? await createBytesPreviewSource({ bytes: current.bytes, fileName: filePath, mimeType, maxBytes: normalizedMaxBytes, signal })
                     : await createSessionFilePreviewSource({ scope: scope!, filePath, mimeType, maxBytes: normalizedMaxBytes, expectedSizeBytes: sizeBytes, signal, onProgress });
+                if ('status' in result) return result;
                 if (!result.ok) return { status: 'error', error: result.errorCode === 'too_large' ? t('files.imagePreviewTooLarge') : result.error || t('files.fileReadFailed'),
                     ...(result.errorCode ? { errorCode: result.errorCode } : {}) };
                 return { status: 'loaded', uri: result.source.uri, byteLength: result.source.byteLength, mimeType: result.source.mimeType, cleanup: cleanupPreviewSource(result.source) };

@@ -273,6 +273,11 @@ export type CollectionAnatomy<Item> = Readonly<{
   wrapItem?: (item: Item, content: ReactNode) => ReactNode;
   /** The item's mark. A list shares the leading column when any of its rows supplies a mark or leading control. */
   glyph: (item: Item, layout?: CollectionBylineLayout) => ReactNode;
+  /**
+   * The mark is a small picture of the thing itself (a result's page or document) at this size. The leading column
+   * takes its width, and every table and list row stands high enough for it with the page row's air.
+   */
+  glyphPicture?: Readonly<{ widthPx: number; heightPx: number }>;
   /** `false`: this kind's rows draw no glyph column, so its loading rows draw none either (no item exists yet to ask). */
   loadingGlyph?: boolean;
   /**
@@ -1120,14 +1125,16 @@ const CollectionStageContext = createContext<CollectionStage<unknown> | null>(nu
  */
 const CollectionColumnsContext = createContext<readonly ResolvedColumn<unknown>[]>(NO_CELLS);
 
-function useRowMetrics(described: boolean, catalog: boolean, singleLine: boolean, hasListDetail: boolean, groupGapPx = 0): RowMetrics {
+function useRowMetrics(described: boolean, catalog: boolean, singleLine: boolean, hasListDetail: boolean, groupGapPx = 0, pictureHeightPx = 0): RowMetrics {
   const theme = useHappierUiTheme();
   const typography = useOptionalHappierUiTypography();
   const { textScale } = useHappierUiAccessibility();
   return useMemo(() => {
-    const metrics = resolveRowMetrics(described, catalog, singleLine, theme, typography, textScale, hasListDetail);
+    const text = resolveRowMetrics(described, catalog, singleLine, theme, typography, textScale, hasListDetail);
+    const pictureRow = pictureHeightPx === 0 ? 0 : pictureHeightPx + PICTURE_ROW_AIR;
+    const metrics = { ...text, tableRow: Math.max(text.tableRow, pictureRow), listRow: Math.max(text.listRow, pictureRow) };
     return groupGapPx > 0 ? { ...metrics, groupHeader: metrics.groupHeader + Math.min(groupGapPx, HAPPIER_SPACE_STEPS.s12) } : metrics;
-  }, [catalog, described, groupGapPx, hasListDetail, singleLine, textScale, theme, typography]);
+  }, [catalog, described, groupGapPx, hasListDetail, pictureHeightPx, singleLine, textScale, theme, typography]);
 }
 
 /** Fit a framed Collection using exactly the rows and group bands the renderer reserves. */
@@ -1325,8 +1332,8 @@ function fitColumns<Item>(
  * A table row's width beside its columns: the glyph's box and gap before the title, and the cell gap before the
  * row's trailing accessory cell. A kind whose rows draw no glyph (`loadingGlyph: false`) reserves no glyph column.
  */
-function tableGlyphWidth(anatomy: Pick<CollectionAnatomy<unknown>, 'loadingGlyph'>): number {
-  return anatomy.loadingGlyph === false ? 0 : TABLE.glyphBox + TABLE.glyphGap + TABLE.gap;
+function tableGlyphWidth(anatomy: Pick<CollectionAnatomy<unknown>, 'loadingGlyph' | 'glyphPicture'>): number {
+  return anatomy.loadingGlyph === false ? 0 : leadingGlyphPx(anatomy) + TABLE.gap;
 }
 
 /** The columns' full width in a row, insets and gaps included: a data grid wider than its room scrolls to it. */
@@ -1423,6 +1430,8 @@ function CollectionSkeletonRows(props: Readonly<{
   ruledInsetPx?: number;
   /** Whether the rows being loaded will draw a glyph column (default: they do). */
   glyph?: boolean;
+  /** The rows being loaded lead with a picture of this size (`CollectionAnatomy.glyphPicture`). */
+  glyphPicture?: CollectionAnatomy<unknown>['glyphPicture'];
   /** The rows being loaded are catalog rows: their glyph column is the catalog mark box. */
   catalog?: boolean;
   /** A catalog directory's rows: no hairlines, row-major in the directory's columns. */
@@ -1448,6 +1457,7 @@ function CollectionSkeletonRows(props: Readonly<{
       {...(props.directory === undefined ? { dividerColor: palette.rowDivider } : {})}
       geometry={{
         ...(props.glyph === false ? { ...COLLECTION_SKELETON_GEOMETRY, glyphColumn: 0, gap: 0 }
+          : props.glyphPicture !== undefined ? { ...COLLECTION_SKELETON_GEOMETRY, glyphColumn: props.glyphPicture.widthPx, gap: PICTURE_GLYPH_GAP }
           : props.catalog === true ? { ...COLLECTION_SKELETON_GEOMETRY, glyphColumn: CATALOG_ROW.markBox } : COLLECTION_SKELETON_GEOMETRY),
         ...(props.ruledInsetPx === undefined ? {} : { insetStart: props.ruledInsetPx, insetEnd: props.ruledInsetPx }),
       }}
@@ -1562,6 +1572,14 @@ const catalogTitleFactsBeneathStyle: HappierPortableStyle = { flexDirection: 'ro
 /** Line 2 leads with the status word whole; the description beside it yields. */
 const catalogStatusStyle: HappierPortableStyle = { flexShrink: 0 };
 const flexCellStyle: HappierPortableStyle = { flex: 1, minWidth: 0 };
+/** A picture's gap to the title, and the row's air above and below it (its 1 pt press edges included). */
+const PICTURE_GLYPH_GAP = 14;
+const PICTURE_ROW_AIR = 2 * 10 + 2;
+const pictureGlyphStyle = (picture: NonNullable<CollectionAnatomy<unknown>['glyphPicture']>): HappierPortableStyle =>
+  ({ width: picture.widthPx, marginRight: PICTURE_GLYPH_GAP - TABLE.gap, alignItems: 'flex-start', justifyContent: 'center' });
+/** What leads a row before its title: the glyph's box, or the picture's, with its gap. */
+const leadingGlyphPx = (anatomy: Pick<CollectionAnatomy<unknown>, 'glyphPicture'>): number =>
+  anatomy.glyphPicture === undefined ? TABLE.glyphBox + TABLE.glyphGap : anatomy.glyphPicture.widthPx + PICTURE_GLYPH_GAP;
 const rowTextColumnStyle: HappierPortableStyle = { justifyContent: 'center' };
 const orderHeaderCellStyle: HappierPortableStyle = { flexDirection: 'row', alignItems: 'center', gap: 3 };
 const glyphWithBadgeStyle: HappierPortableStyle = { position: 'relative' };
@@ -1783,7 +1801,7 @@ function TableCells<Item>(props: Readonly<{
       {leadingControl !== null ? (
         <View pointerEvents={layer?.control} style={glyphStyle}><View style={glyphControlStyle}>{leadingControl}</View></View>
       ) : anatomy.loadingGlyph === false ? null : (
-        <View pointerEvents={layer?.leaf} style={glyphStyle}>{item === null || !props.withTitle ? null : <MarkSlotGlyphPx glyphPx={TABLE.glyph}>{anatomy.glyph(item)}</MarkSlotGlyphPx>}</View>
+        <View pointerEvents={layer?.leaf} style={anatomy.glyphPicture === undefined ? glyphStyle : pictureGlyphStyle(anatomy.glyphPicture)}>{item === null || !props.withTitle ? null : anatomy.glyphPicture !== undefined ? anatomy.glyph(item) : <MarkSlotGlyphPx glyphPx={TABLE.glyph}>{anatomy.glyph(item)}</MarkSlotGlyphPx>}</View>
       )}
       {renderTableRowCells(item, columns, (column, spanWidth) => {
         const cellKey = column.key === 'title' ? null : column.fieldKey;
@@ -2214,14 +2232,15 @@ function ListCells<Item>(props: Readonly<{
       {props.listHasLeading || hasMark || badge !== null ? (
         <View pointerEvents={leadingControl === null ? layer?.leaf : layer?.control}
           style={catalog ? (props.directory ? catalogDirectoryMarkStyle : catalogMarkStyle)
-            : [glyphStyle, { justifyContent: 'flex-start' }, leadingGlyphStyle, labelScaledGlyphStyle]}>
+            : anatomy.glyphPicture !== undefined ? pictureGlyphStyle(anatomy.glyphPicture)
+              : [glyphStyle, { justifyContent: 'flex-start' }, leadingGlyphStyle, labelScaledGlyphStyle]}>
           {badge !== null ? (
             <View style={glyphWithBadgeStyle}>
               {mark}
               <GlyphBadgePlate badge={badge} {...(anatomy.testID === undefined ? {} : { testID: `${anatomy.testID(item)}:glyph-badge` })} />
             </View>
           ) : leadingControl !== null && !catalog && leadingGlyphStyle === null ? <View style={glyphControlStyle}>{mark}</View>
-            : leadingControl !== null || catalog || !hasMark ? mark
+            : leadingControl !== null || catalog || !hasMark || anatomy.glyphPicture !== undefined ? mark
             // The glyph stands beside the title, so it grows with the title's text (the rule core's rows use).
             : <HappierIconLabelGrowthContext.Provider value={labelTextGrowth}>{page || restingFlat ? mark
               : <MarkSlotGlyphPx glyphPx={TABLE.glyph}>{mark}</MarkSlotGlyphPx>}</HappierIconLabelGrowthContext.Provider>}
@@ -2337,9 +2356,9 @@ function listRowRuleInset<Item>(stage: CollectionStage<Item>, section: ReturnTyp
   return happierPageRowDividerInset({
     rowInsetPx: stage.pageSections ? section?.rowInsetPx ?? HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx
       : stage.ruledInsetPx ?? stage.restingTextInsetPx,
-    leadingPx: !stage.listHasLeading ? 0
+    leadingPx: !stage.listHasLeading ? 0 : stage.anatomy.glyphPicture !== undefined ? leadingGlyphPx(stage.anatomy)
       : pageColumn ? (stage.rowRole === 'catalogRow' ? CATALOG_ROW.markBox : HAPPIER_PAGE_METRICS.rowLeadingColumnPx) + HAPPIER_PAGE_METRICS.rowLeadingGapPx
-      : TABLE.glyphBox + TABLE.glyphGap,
+      : leadingGlyphPx(stage.anatomy),
     framed: stage.pageSections ? section?.framed : false,
   });
 }
@@ -2778,6 +2797,7 @@ function CollectionGroupLoadingRows(props: Readonly<{ rows: number }>): ReactEle
       rows={props.rows}
       pageRun
       glyph={stage.anatomy.loadingGlyph !== false}
+      glyphPicture={stage.anatomy.glyphPicture}
       catalog={stage.rowRole === 'catalogRow' && stage.geometry === 'list'}
       {...(stage.ruledInsetPx === null ? {} : { ruledInsetPx: stage.ruledInsetPx })}
       {...(testID === undefined ? {} : { testID })}
@@ -2878,7 +2898,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   const driver = useMotionDriver();
   const rowRole = resolveHappierCollectionRowRole({ rowRole: anatomy.rowRole, hasDescription: anatomy.description !== undefined });
   const metrics = useRowMetrics(anatomy.description !== undefined, rowRole === 'catalogRow',
-    isSingleLineListAnatomy(anatomy), anatomy.listDetail !== undefined, props.groupGapPx);
+    isSingleLineListAnatomy(anatomy), anatomy.listDetail !== undefined, props.groupGapPx, anatomy.glyphPicture?.heightPx);
   const presentation = props.presentation ?? 'table';
   const detail = props.detail ?? 'auto';
   // A page-sized collection scrolls its header, items and footer with the containing page.
@@ -4077,7 +4097,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
     : TABLE.headerHeight;
   // The table's first label stands on the rows' glyph edge, with the group headings (owner 2026-12-01 21:40Z): its cell
   // takes the glyph's box and gap, so the columns after it keep their place over their cells.
-  const headerLead = anatomy.loadingGlyph === false ? 0 : TABLE.glyphBox + TABLE.glyphGap;
+  const headerLead = anatomy.loadingGlyph === false ? 0 : leadingGlyphPx(anatomy);
   const headerColumns = headerLead === 0 ? columns : columns.map((column, index) => (
     index !== 0 || column.flex === true ? column : { ...column, minWidth: column.minWidth + headerLead }));
   const resizeHandle = (column: ResolvedColumn<Item>) => {
@@ -4502,6 +4522,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
                   twoLines
                   viewportHeight={viewportHeight}
                   glyph={anatomy.loadingGlyph !== false}
+                  glyphPicture={anatomy.glyphPicture}
                   {...(props.testID === undefined ? {} : { testID: props.testID })}
                 />
               ) : flowMap !== null ? (
@@ -4587,6 +4608,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
                         {...(props.loadingRows === undefined ? {} : { rows: props.loadingRows })}
                         {...(pageScroll ? { pageRun: true } : {})}
                         glyph={anatomy.loadingGlyph !== false}
+                        glyphPicture={anatomy.glyphPicture}
                         catalog={rowRole === 'catalogRow' && rowGeometry === 'list'}
                         {...(catalogDirectory ? { directory: { columns: directoryColumns, columnGapPx: CATALOG_ROW.directoryColumnGap } } : {})}
                         {...(ruledInsetPx === null ? {} : { ruledInsetPx })}

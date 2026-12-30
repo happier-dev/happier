@@ -71,7 +71,6 @@ export const SessionOverviewGroups = React.memo(function SessionOverviewGroups(p
         <WorkItemRow key={item.key} item={item} flat titleTailStart={tailStarts.get(item.key)} onOpen={openItem} />
     );
 
-    const keptOf = React.useMemo(() => [address.sessionId], [address.sessionId]);
     const { summary } = props;
     const approvals = summary.rows.find(row => row.kind === 'approvals')?.count ?? 0;
     const ownAsks = summary.needsYou ? 1 + summary.needsYou.moreCount : 0;
@@ -105,7 +104,7 @@ export const SessionOverviewGroups = React.memo(function SessionOverviewGroups(p
                     {didntWork.map(rowOf)}
                 </WorkSection></View>
             ) : null}
-            <KeptPagesGroup serverId={address.serverId} sessionIds={keptOf} enabled={props.demanded} testID={`${testID}-kept`} />
+            <KeptPagesGroup serverId={address.serverId} sessionId={address.sessionId} enabled={props.demanded} pictures="small" testID={`${testID}-kept`} />
             <CameBackGroup address={address} demanded={props.demanded} testID={`${testID}-came-back`} />
             {ongoing.length > 0 || runsUnavailable ? (
                 <View style={styles.group}><WorkSection testID={`${testID}-in-progress`} title={t('inbox.actionOperations.sections.inProgress')} count={ongoing.length} countMode="quiet">
@@ -150,7 +149,7 @@ function CameBackGroup({ address, demanded, testID }: Readonly<{ address: Sessio
     const items = React.useMemo(() => rows.slice(0, CAME_BACK_ROWS).map((row): WhatCameBackItem => ({
         key: row.key,
         testID: `${testID}:${row.key}`,
-        reference: readReturnedArtifactReference(row.artifact),
+        reference: readReturnedArtifactReference(row.artifact, row.returnedVersion),
         cameBack: { at: row.returned.at },
         onOpen: () => {
             router.push(artifactViewRoute(row.key, { serverId: row.serverId, bodyVersion: row.returnedVersion }) as never);
@@ -164,7 +163,7 @@ function CameBackGroup({ address, demanded, testID }: Readonly<{ address: Sessio
                 <TextLinkButton testID={`${testID}-all`} label={t('sessionWork.allResults.title')} size="meta"
                     onPress={() => router.push(allResultsRoute(address) as never)} />
             ) : undefined}>
-            {items.length > 0 ? <View style={styles.cards}><WhatCameBack items={items} /></View> : null}
+            {items.length > 0 ? <WhatCameBack items={items} serverId={address.serverId} layout="cards" pictures="small" /> : null}
             {failed ? (
                 <SurfaceStateCard testID={`${testID}-failed`} size="line" kind="error" title={t('sessionWork.allResults.failedTitle')}
                     action={{ label: t('common.retry'), onPress: retry }} />

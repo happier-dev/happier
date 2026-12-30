@@ -152,5 +152,5 @@ export function useProjectSinceYouWereHere({ workspaceRef, enabled }: Readonly<{
     const retry = React.useCallback(() => {
         for (const readAgain of Object.values(failed)) readAgain?.();
     }, [failed]);
-    return { ...groups, loading: enabled && (projection === null || projection.membership.isLoading), failedSources, retry };
+    return { ...groups, belongsToProject, loading: enabled && (projection === null || projection.membership.isLoading), failedSources, retry };
 }

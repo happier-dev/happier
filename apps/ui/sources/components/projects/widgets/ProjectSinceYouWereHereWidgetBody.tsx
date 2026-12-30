@@ -72,7 +72,7 @@ function Groups({ workspaceRef, scope, presented, testID }: Readonly<{
     const items = React.useMemo(() => results.rows.slice(0, CAME_BACK_ROWS).map((row): WhatCameBackItem => ({
         key: row.key,
         testID: `${testID}.cameBack.${row.key}`,
-        reference: readReturnedArtifactReference(row.artifact),
+        reference: readReturnedArtifactReference(row.artifact, row.returnedVersion),
         cameBack: { at: row.returned.at, to: { serverId: row.serverId, sessionId: row.returned.forSessionId ?? row.returned.by.sessionId ?? null } },
         onOpen: () => {
             navigate(artifactViewRoute(row.key, { serverId: row.serverId, bodyVersion: row.returnedVersion }));
@@ -105,7 +105,7 @@ function Groups({ workspaceRef, scope, presented, testID }: Readonly<{
                 <WorkSection testID={`${testID}.cameBack`} title={t('sessionCompanion.overview.cameBack')} count={results.rows.length} countMode="quiet"
                     action={<TextLinkButton testID={`${testID}.allResults`} label={t('sessionWork.allResults.title')} size="meta"
                         onPress={() => navigate(allResultsRoute({ serverId, workspaceRefId: workspaceRef.id }))} />}>
-                    <WhatCameBack items={items} />
+                    <WhatCameBack items={items} serverId={serverId} />
                 </WorkSection>
             ) : null}
             {failed ? (

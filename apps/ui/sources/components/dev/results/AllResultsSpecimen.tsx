@@ -11,13 +11,13 @@ export type AllResultsSpecimenState = typeof ALL_RESULTS_SPECIMEN_STATES[number]
 const HOUR = 3_600_000;
 const NOW = Date.now();
 
-function row(id: string, title: string | null, mime: string, path: string, bodyVersion: number, ageMs: number): ReturnedResultRow {
+function row(id: string, title: string | null, mime: string, path: string, bodyVersion: number, ageMs: number, excerpt?: string): ReturnedResultRow {
     const at = NOW - ageMs;
     return {
         key: id, serverId: 'specimen', returnedVersion: 1, latestVersion: bodyVersion,
         returned: { v: 1, at, by: { kind: 'session', id: 'specimen-s1' } },
         artifact: {
-            id, title, header: { title, mime }, rawHeader: { title, mime }, body: null, headerVersion: 1, bodyVersion, seq: 1,
+            id, title, header: { title, mime, excerpt }, rawHeader: { title, mime, excerpt }, body: null, headerVersion: 1, bodyVersion, seq: 1,
             createdAt: at, updatedAt: at, isDecrypted: true, access: 'owner',
             provenance: { savedBy: { kind: 'agent', accountId: 'specimen', sessionId: 'specimen-s1' }, source: { sessionId: 'specimen-s1', machineId: 'specimen-m1', path, sha: 'specimen' } },
         },
@@ -25,10 +25,11 @@ function row(id: string, title: string | null, mime: string, path: string, bodyV
 }
 
 const ROWS: readonly ReturnedResultRow[] = [
-    row('r1', 'Sale page', 'text/html', 'sale/index.html', 2, HOUR),
-    row('r2', 'Prices and stock for the spring sale', 'text/csv', 'sale/prices.csv', 1, 2 * HOUR),
-    row('r3', 'Cart before and after', 'image/png', 'shots/cart.png', 1, 26 * HOUR),
-    row('r4', null, 'text/markdown', 'notes/what-changed.md', 4, 72 * HOUR),
+    row('r1', 'Thank-you letter', 'text/markdown', 'letters/thank-you.md', 1, HOUR, '# Thank you, from Nora and Sam\n\nHello,\nyour order is on its way. We packed every piece ourselves.\n\nIf anything arrives broken, write to us and we’ll put it right.\n\nNora and Sam'),
+    row('r2', 'Catalogue pictures', 'image/png', 'shots/catalogue.png', 1, 26 * HOUR),
+    row('r3', 'Sale page', 'text/html', 'sale/index.html', 2, 30 * HOUR),
+    row('r4', 'Prices and stock for the spring sale', 'text/csv', 'sale/prices.csv', 1, 49 * HOUR, 'product,price,sale price\nBreakfast mug,24.00,19.20\nSoup bowl,28.00,22.40\nTall vase,62.00,49.60\nDinner plate,32.00,25.60'),
+    row('r5', null, 'text/markdown', 'notes/what-changed.md', 1, 72 * HOUR, '# What changed\n\n- New prices for twelve products\n- The oil jug has a larger photo\n- Delivery text is shorter'),
 ];
 
 export function AllResultsSpecimen({ state }: Readonly<{ state: AllResultsSpecimenState }>): React.ReactElement {

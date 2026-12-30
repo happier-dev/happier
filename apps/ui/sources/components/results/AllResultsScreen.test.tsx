@@ -23,6 +23,11 @@ vi.mock('react-native', async importOriginal => ({
     ...(await import('@/dev/testkit/mocks/virtualizedList')).createCapturingFlatListMock().module,
 }));
 
+vi.mock('@/components/ui/lists/virtualized', async importOriginal => ({
+    ...await importOriginal<typeof import('@/components/ui/lists/virtualized')>(),
+    VirtualizedList: (await import('react-native')).FlatList,
+}));
+
 await initializeArtifactInventoryDemandHarness();
 const { WorkspaceRouteBody } = await import('@/app/(app)/projects/results');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
@@ -376,7 +381,7 @@ describe('/projects/results', () => {
         expect(textOf(page.findHostByTestId(row(1))!)).toContain(t('sessionWork.allResults.latest', { n: 3 }));
     });
 
-    it('opens a 200-return inventory in one list request with no per-result reads', async () => {
+    it('opens a 200-return inventory in one list request, and reads nothing for a row that is not on screen', async () => {
         fixture.inventory = Array.from({ length: 200 }, (_, index) => document(index + 1, `Return ${index + 1}`));
         const page = await openPage({ serverId: serverId(), sessionId });
         await vi.waitFor(() => expect(page.findHostByTestId(row(200))).not.toBeNull());

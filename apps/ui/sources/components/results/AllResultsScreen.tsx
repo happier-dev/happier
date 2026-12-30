@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { StyleSheet } from 'react-native-unistyles';
 import { Collection, useHappierCollection, type CollectionAnatomy } from '@happier-dev/plugin-ui';
 import { DetailsPaneOpenAsPageButton } from '@happier-dev/plugin-ui/components';
 import { HAPPIER_COLLECTION_LIST_METRICS, HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
@@ -19,10 +19,11 @@ import { useAddressedWorkspaceRefResolutionById } from '@/components/projects/de
 import { ProjectOpenResolutionPage } from '@/components/projects/ProjectOpenResolution';
 import { resolveWorkspaceRefDisplayName } from '@/components/projects/resolveWorkspaceRefDisplayName';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
-import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { NavigationBackChromeProvider, useNavigationBackControl } from '@/components/ui/layout/NavigationBackChrome';
 import { PageFrame } from '@/components/ui/layout/PageFrame';
 import { PhonePageBackLine, usePhonePushedPageBack } from '@/components/ui/layout/usePageBackControl';
+import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
+import { VirtualizedList } from '@/components/ui/lists/virtualized';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { Text } from '@/components/ui/text/Text';
@@ -32,6 +33,8 @@ import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
 
+import { RESULT_PICTURE_SIZE, ResultPicture } from './ResultPicture';
+import { ResultRow, ResultSheet } from './WhatCameBack';
 import { presentReturnedResult, readReturnedArtifactReference } from './returnedResult';
 import { useReturnedResults, type ReturnedResultRow, type ReturnedResultsScope } from './useReturnedResults';
 
@@ -106,7 +109,7 @@ export function AllResults(props: Readonly<{
     const close = React.useCallback(() => setOpenKey(null), []);
     const opened = openKey === null ? null : rowByKey.get(openKey) ?? null;
     const model = useHappierCollection<ReturnedResultRow>({ items: listed, keyOf, openKey: opened?.key ?? null, onOpenChange: open });
-    const anatomy = useAllResultsAnatomy(rows, phone);
+    const anatomy = useAllResultsAnatomy(rows);
     const search = React.useMemo(() => rows.length === 0 ? null
         : { value: query, onChangeText: setQuery, placeholder: t('sessionWork.allResults.search'), testID: 'results:search' }, [query, rows.length]);
 
@@ -139,13 +142,17 @@ export function AllResults(props: Readonly<{
                 main={<PageFrame column="wide" content="column" style={styles.column}>
                     {head}
                     <View style={[styles.rows, phone && styles.phoneRows]}>
-                        <CoreCollectionScope>
+                        {phone ? listed.length > 0
+                            ? <VirtualizedList testID="results:list" keyboardShouldPersistTaps="handled" data={listed} keyExtractor={keyOf} contentContainerStyle={styles.cards}
+                                renderItem={({ item }) => <ResultCard row={item} onOpen={open} />} />
+                            : state === 'reading' && rows.length === 0 ? <SkeletonRows testID="results:loading" rows={4} rowHeight={RESULT_PICTURE_SIZE.regular.height + 24} accessibilityLabel={t('common.loading')} /> : empty
+                        : <CoreCollectionScope>
                             <Collection<ReturnedResultRow> testID="results:collection" model={model} anatomy={anatomy}
-                                accessibilityLabel={t('sessionWork.allResults.title')} presentation={phone ? 'list' : 'table'} detail="none"
+                                accessibilityLabel={t('sessionWork.allResults.title')} presentation="table" detail="none"
                                 minListWidth={LIST_MIN_WIDTH_PX} minDetailWidth={LIST_MIN_WIDTH_PX} preferredListRatio={1}
                                 loading={state === 'reading' && rows.length === 0} empty={empty}
                                 afterRows={listed.length > 0 ? PAGE_END : undefined} />
-                        </CoreCollectionScope>
+                        </CoreCollectionScope>}
                     </View>
                 </PageFrame>}
                 mainMinWidthPx={PAGE_MIN_WIDTH_PX}
@@ -167,6 +174,8 @@ export function AllResults(props: Readonly<{
 
 const keyOf = (row: ReturnedResultRow) => row.key;
 
+const entryOf = (row: ReturnedResultRow) => ({ serverId: row.serverId, artifactId: row.key, bodyVersion: row.returnedVersion });
+
 /** The same words and mark the small What came back gives it. */
 const present = ({ artifact, returned }: ReturnedResultRow) => {
     const said = presentReturnedResult(readReturnedArtifactReference(artifact));
@@ -183,7 +192,7 @@ const latestWords = (row: ReturnedResultRow) => row.latestVersion !== undefined 
 
 const changedWords = (row: ReturnedResultRow) => formatShortRelativeTime(row.artifact.updatedAt);
 
-function CameFrom({ row }: Readonly<{ row: ReturnedResultRow }>) {
+function MadeBy({ row }: Readonly<{ row: ReturnedResultRow }>) {
     const provenance = readArtifactProvenance(row.artifact);
     const fallback = readArtifactProvenanceFallback(row.artifact);
     return !hasOrigin(row) ? null
@@ -192,34 +201,38 @@ function CameFrom({ row }: Readonly<{ row: ReturnedResultRow }>) {
 
 const hasOrigin = (row: ReturnedResultRow) => isSnapshot(row.returned) || readArtifactProvenance(row.artifact) !== null || readArtifactProvenanceFallback(row.artifact) !== null;
 
-function useAllResultsAnatomy(rows: readonly ReturnedResultRow[], phone: boolean): CollectionAnatomy<ReturnedResultRow> {
-    const { theme } = useUnistyles();
+/** A phone has no table: each result is the same card an Overview shows, with its version, its age and who made it. */
+function ResultCard({ row, onOpen }: Readonly<{ row: ReturnedResultRow; onOpen: (key: string) => void }>) {
+    const said = present(row);
+    return <View style={styles.card}><ResultSheet>
+        <ResultRow testID={`results:row:${row.key}`} icon={said.icon} entry={entryOf(row)} title={said.title}
+            fact={[isSnapshot(row.returned) ? said.fact : versionWords(row), latestWords(row), changedWords(row)].filter(Boolean).join(' · ')}
+            below={<MadeBy row={row} />} open={{ label: said.open ?? said.title, onPress: () => onOpen(row.key) }} />
+    </ResultSheet></View>;
+}
+
+function useAllResultsAnatomy(rows: readonly ReturnedResultRow[]): CollectionAnatomy<ReturnedResultRow> {
     // A column nobody has a fact for isn't drawn.
     const origins = rows.some(hasOrigin);
     return React.useMemo((): CollectionAnatomy<ReturnedResultRow> => ({
-        glyph: row => <Icon name={present(row).icon} size={phone ? ICON_SIZE.md : ICON_SIZE.sm} color={theme.colors.text.secondary} />,
+        glyph: row => <ResultPicture icon={present(row).icon} entry={entryOf(row)} size="regular" />,
+        glyphPicture: PICTURE,
         title: row => present(row).title,
-        ...(phone ? { where: (row: ReturnedResultRow) => <View style={styles.facts}>
-            <Text variant="meta" style={styles.fact}>{[isSnapshot(row.returned) ? present(row).fact : versionWords(row), latestWords(row)].filter(Boolean).join(' · ')}</Text>
-            {hasOrigin(row) ? <Text variant="meta" style={styles.fact}>·</Text> : null}
-            <CameFrom row={row} />
-        </View> } : {
-            // What kind of thing it is, quiet beside its name, as the small What came back says it.
-            titleSuffix: (row: ReturnedResultRow) => present(row).fact,
-            ...(origins ? { where: (row: ReturnedResultRow) => <CameFrom row={row} /> } : {}),
-            fields: [{ key: 'version', title: t('sessionWork.allResults.version'), minWidth: 160, priority: 8, leading: true,
-                render: (row: ReturnedResultRow) => <Text variant="meta" style={styles.fact}>{[versionWords(row), latestWords(row)].filter(Boolean).join(' · ')}</Text> },
-            // A field, not the narrow age slot: its heading needs the room.
-            { key: 'changed', title: t('sessionWork.allResults.changed'), minWidth: 96, maxWidth: 120, priority: 9, align: 'end',
-                render: (row: ReturnedResultRow) => <Text variant="meta" style={styles.fact}>{changedWords(row)}</Text> }],
-        }),
-        ...(phone ? { age: changedWords } : {}),
+        // The picture says what kind of thing it is; a snapshot looks like the page it was taken of, so it says so.
+        titleSuffix: (row: ReturnedResultRow) => isSnapshot(row.returned) ? present(row).fact : null,
+        ...(origins ? { where: (row: ReturnedResultRow) => <MadeBy row={row} /> } : {}),
+        fields: [{ key: 'version', title: t('sessionWork.allResults.version'), minWidth: 160, priority: 8, leading: true,
+            render: (row: ReturnedResultRow) => <Text variant="body" style={styles.fact}>{[versionWords(row), latestWords(row)].filter(Boolean).join(' · ')}</Text> },
+        // A field, not the narrow age slot: its heading needs the room.
+        { key: 'changed', title: t('sessionWork.allResults.changed'), minWidth: 96, maxWidth: 120, priority: 9, align: 'end',
+            render: (row: ReturnedResultRow) => <Text variant="body" style={styles.fact}>{changedWords(row)}</Text> }],
         accessibilityLabel: row => [present(row).title, present(row).fact, versionWords(row), latestWords(row)].filter(Boolean).join(', '),
         testID: row => `results:row:${row.key}`,
-        columnTitles: { title: t('sessionWork.allResults.result'), where: t('sessionWork.allResults.cameFrom') },
-    }), [origins, phone, theme.colors.text.secondary]);
+        columnTitles: { title: t('sessionWork.allResults.result'), where: t('sessionWork.allResults.madeBy') },
+    }), [origins]);
 }
 
+const PICTURE = { widthPx: RESULT_PICTURE_SIZE.regular.width, heightPx: RESULT_PICTURE_SIZE.regular.height } as const;
 const PAGE_END = <View style={{ height: HAPPIER_PAGE_METRICS.pagePaddingBottomPx }} />;
 
 const styles = StyleSheet.create(theme => ({
@@ -229,6 +242,7 @@ const styles = StyleSheet.create(theme => ({
     // The rows' own inset brings their text to the title's edge.
     rows: { flex: 1, minHeight: 0, paddingHorizontal: HAPPIER_COLLECTION_LIST_METRICS.rowInset },
     phoneRows: { paddingHorizontal: theme.space.s16 },
-    facts: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4, minWidth: 0, flexShrink: 1 },
-    fact: { color: theme.colors.text.tertiary, flexShrink: 0 },
+    cards: { paddingBottom: HAPPIER_PAGE_METRICS.pagePaddingBottomPx },
+    card: { paddingBottom: theme.space.s8 },
+    fact: { color: theme.colors.text.secondary, flexShrink: 0 },
 }));

@@ -10,6 +10,7 @@ import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
+import { ResultPicture, type ResultPictureEntry, type ResultPictureSize } from './ResultPicture';
 import { presentReturnedResult } from './returnedResult';
 
 export type WhatCameBackItem = Readonly<{
@@ -24,19 +25,36 @@ export type WhatCameBackItem = Readonly<{
 
 const MARK_SIZE = 18;
 
+/** `sheet`: the results of one answer, on one sheet (a conversation). `cards`: things that came back by themselves (an Overview). */
+export type WhatCameBackLayout = 'sheet' | 'cards';
+
 /**
- * What came back, small: each returned thing as one line that says what it is and opens it (lab agents-at-work
- * `CAME.back`, small). It draws only what the report says, reads nothing and has no empty places. A lead's
- * conversation uses it first; every other place that shows a result small uses this same part.
+ * What came back, small: each returned thing with its small picture, what it is and the press that opens it (lab
+ * agents-at-work, stories 2 and 6). It draws only what the report says and has no empty places. A
+ * lead's conversation uses it first; every other place that shows a result small uses this same part.
  */
-export const WhatCameBack = React.memo(function WhatCameBack(props: Readonly<{ items: readonly WhatCameBackItem[]; testID?: string }>) {
+export const WhatCameBack = React.memo(function WhatCameBack(props: Readonly<{
+    items: readonly WhatCameBackItem[];
+    /** The Home these results are kept at. Without one they have no pictures. */
+    serverId: string | null | undefined;
+    layout?: WhatCameBackLayout;
+    /** The narrow pane beside a conversation takes the phone's smaller picture. */
+    pictures?: ResultPictureSize;
+    testID?: string;
+}>) {
+    const layout = props.layout ?? 'sheet';
     // What can be opened comes first; what was checked stands below it.
     const checks = props.items.filter(item => item.reference.kind === 'check_outcome');
     const results = props.items.filter(item => item.reference.kind !== 'check_outcome');
-    return <ResultSheet testID={props.testID}>
-        {results.map((item, index) => item.cameBack
-            ? <DatedResultRow key={item.key} item={item} cameBack={item.cameBack} divided={index > 0} />
-            : <ReturnedResultRow key={item.key} item={item} divided={index > 0} />)}
+    const row = (item: WhatCameBackItem, index: number) => {
+        const shared = { item, serverId: props.serverId, layout, pictures: props.pictures, divided: layout === 'sheet' && index > 0 };
+        return item.cameBack ? <DatedResultRow key={item.key} {...shared} cameBack={item.cameBack} /> : <ReturnedResultRow key={item.key} {...shared} />;
+    };
+    if (layout === 'cards' && checks.length === 0) {
+        return <View testID={props.testID} style={styles.cards}>{results.map((item, index) => <ResultSheet key={item.key}>{row(item, index)}</ResultSheet>)}</View>;
+    }
+    return <ResultSheet testID={props.testID} spaced>
+        {results.map(row)}
         {checks.length ? <View style={[styles.checks, results.length ? styles.divided : null]}>
             {checks.map(item => <CheckLine key={item.key} item={item} />)}
         </View> : null}
@@ -57,40 +75,57 @@ function CheckLine({ item }: Readonly<{ item: WhatCameBackItem }>) {
     </View>;
 }
 
-function DatedResultRow({ item, cameBack, divided }: Readonly<{
-    item: WhatCameBackItem;
-    cameBack: NonNullable<WhatCameBackItem['cameBack']>;
-    divided: boolean;
-}>) {
+type ReturnedRowProps = Readonly<{ item: WhatCameBackItem; serverId: string | null | undefined; divided: boolean; layout: WhatCameBackLayout; pictures?: ResultPictureSize }>;
+
+function DatedResultRow({ cameBack, ...row }: ReturnedRowProps & Readonly<{ cameBack: NonNullable<WhatCameBackItem['cameBack']> }>) {
     const conversation = useConversationName(cameBack.to?.serverId ?? '', cameBack.to?.sessionId);
     const age = useWorkRelativeTime(cameBack.at);
-    return <ReturnedResultRow item={item} divided={divided} origin={joinHappierFacts(conversation, age)} />;
+    return <ReturnedResultRow {...row} origin={joinHappierFacts(conversation, age)} />;
 }
 
-function ReturnedResultRow({ item, divided, origin }: Readonly<{ item: WhatCameBackItem; divided: boolean; origin?: string | null }>) {
+function ReturnedResultRow({ item, serverId, divided, layout, pictures, origin }: ReturnedRowProps & Readonly<{ origin?: string | null }>) {
     const [unavailable, setUnavailable] = React.useState(false);
     const { reference, onOpen } = item;
-    const { icon, title, fact, open, problem } = presentReturnedResult(reference);
+    const { icon, title, fact, open, problem, kept } = presentReturnedResult(reference);
     const press = onOpen && open ? async () => {
         setUnavailable(false);
         const opened = await Promise.resolve().then(onOpen).catch(() => false);
         if (!opened) setUnavailable(true);
     } : undefined;
-    return <ResultRow testID={item.testID} icon={icon} title={title} divided={divided} problem={Boolean(problem)}
-        fact={unavailable ? t('common.unavailable') : problem ?? joinHappierFacts(fact, origin)} open={press && open ? { label: open, onPress: press } : undefined} />;
+    const artifactId = kept?.artifactId;
+    const version = kept?.bodyVersion;
+    const entry = React.useMemo(() => artifactId && serverId ? { serverId, artifactId, bodyVersion: version } : null, [artifactId, serverId, version]);
+    // Things that came back on their own are first versions, until a newer one came back.
+    const versionInLine = layout === 'cards' && version !== undefined && version > 1 ? t('artifacts.browser.history.version', { n: version }) : null;
+    return <ResultRow testID={item.testID} icon={icon} entry={entry} plain={!kept && reference.kind !== 'workspace_file'} pictures={pictures} title={title} divided={divided} problem={Boolean(problem)}
+        version={layout === 'sheet' ? version : undefined}
+        fact={unavailable ? t('common.unavailable') : problem ?? joinHappierFacts(versionInLine, fact, origin)} open={press && open ? { label: open, onPress: press } : undefined} />;
 }
 
 /** The bordered sheet rows of results stand on. */
-export function ResultSheet(props: React.PropsWithChildren<Readonly<{ testID?: string }>>) {
-    return <View testID={props.testID} style={styles.sheet}>{props.children}</View>;
+export function ResultSheet(props: React.PropsWithChildren<Readonly<{
+    testID?: string;
+    /** It follows words of the same message. */
+    spaced?: boolean;
+}>>) {
+    return <View testID={props.testID} style={[styles.sheet, props.spaced ? styles.spaced : null]}>{props.children}</View>;
 }
 
-/** One thing somebody made, small: its mark, its name, one fact, and the way to it. */
+/** One thing somebody made, small: its picture, its name, one fact, its version, and the way to it. */
 export function ResultRow(props: Readonly<{
     testID: string;
     icon: IconName;
+    /** The kept entry and version its small picture shows. */
+    entry?: ResultPictureEntry | null;
+    livePage?: React.ComponentProps<typeof ResultPicture>['livePage'];
+    /** It has no sheet of its own (a link, a live page): its mark stands alone. */
+    plain?: boolean;
+    pictures?: ResultPictureSize;
     title: string;
     fact?: string | null;
+    version?: number;
+    /** One more line, drawn by the place that shows it. */
+    below?: React.ReactNode;
     /** The fact says what stands in the way: the mark warns. */
     problem?: boolean;
     divided?: boolean;
@@ -101,24 +136,24 @@ export function ResultRow(props: Readonly<{
     const { theme } = useUnistyles();
     const phone = useDeviceType() === 'phone';
     const { testID, title, fact, problem, open } = props;
+    const version = props.version === undefined ? null : t('artifacts.browser.history.version', { n: props.version });
+    const versionWords = version ? <Text testID={`${testID}:version`} variant="meta" style={[styles.fact, styles.version]}>{version}</Text> : null;
     const content = <>
-        <View style={styles.mark}>
-            <Icon name={problem ? 'warning-circle' : props.icon} size={MARK_SIZE}
-                color={problem ? theme.colors.state.attention.textForeground : theme.colors.text.secondary} />
-        </View>
+        <ResultPicture icon={problem ? 'warning-circle' : props.icon} entry={props.entry} livePage={props.livePage}
+            size={props.pictures ?? 'regular'} sheet={(!props.plain || Boolean(props.livePage)) && !problem} problem={problem} />
         <View style={styles.words}>
             <Text variant="label" style={styles.title}>{title}</Text>
-            {fact ? <Text testID={problem ? `${testID}:problem` : `${testID}:fact`} variant="meta" style={styles.fact}>{fact}</Text> : null}
+            {fact ? <Text testID={problem ? `${testID}:problem` : `${testID}:fact`} variant="body" style={styles.fact}>{fact}</Text> : null}
+            {phone ? versionWords : null}
+            {props.below}
         </View>
-        {open ? <View style={styles.open}>
-            {phone ? null : <Text variant="body" emphasis="medium" style={styles.openWords}>{open.label}</Text>}
-            <Icon name="caret-right" size={14} color={theme.colors.text.tertiary} />
-        </View> : props.trailing}
+        {phone ? null : versionWords}
+        {open ? <Icon name="caret-right" size={15} color={theme.colors.text.primary} /> : props.trailing}
     </>;
     const rule = props.divided ? styles.divided : null;
     if (!open) return <View testID={testID} style={[styles.row, rule]}>{content}</View>;
     return <HappierPressable testID={testID} accessibilityRole="link"
-        accessibilityLabel={[title, fact, open.label].filter(Boolean).join('. ')} onPress={open.onPress}
+        accessibilityLabel={[title, fact, version, open.label].filter(Boolean).join('. ')} onPress={open.onPress}
         style={({ hovered, pressed }) => [styles.row, rule, pressed ? styles.pressed : hovered ? styles.hovered : null]}>
         {content}
     </HappierPressable>;
@@ -127,19 +162,19 @@ export function ResultRow(props: Readonly<{
 const styles = StyleSheet.create((theme) => ({
     sheet: {
         alignSelf: 'stretch',
-        marginTop: theme.space.s12,
         overflow: 'hidden',
         borderRadius: theme.borderRadius.lg,
         borderWidth: 1,
         borderColor: theme.colors.border.default,
         backgroundColor: theme.colors.edge.cardFill,
     },
+    spaced: { marginTop: theme.space.s12 },
+    cards: { gap: theme.space.s8 },
     row: {
         flexDirection: 'row',
         alignItems: 'center',
-        gap: theme.space.s12,
-        minHeight: 52,
-        paddingVertical: theme.space.s8,
+        gap: theme.space.s14,
+        paddingVertical: theme.space.s12,
         paddingHorizontal: theme.space.s14,
     },
     checks: { gap: theme.space.s6, paddingVertical: theme.space.s10, paddingHorizontal: theme.space.s14 },
@@ -151,6 +186,5 @@ const styles = StyleSheet.create((theme) => ({
     words: { flex: 1, minWidth: 0 },
     title: { color: theme.colors.text.primary },
     fact: { color: theme.colors.text.secondary },
-    open: { flexShrink: 0, flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
-    openWords: { color: theme.colors.text.primary },
+    version: { flexShrink: 0, fontVariant: ['tabular-nums'] },
 }));
