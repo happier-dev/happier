@@ -1402,7 +1402,7 @@ const workflowProblemCopy = {
     text: "This preset's setup uses saved secrets. A Machine that starts without your Account's keys can't open them. Remove them from the setup, or choose another Machine." },
   placementCannotInstallSetupApps: { key: 'workflows.problem.placementCannotInstallSetupApps',
     text: "This preset's setup installs an app. A Machine that starts without your Account's keys can't do that yet. Remove the app from the setup, or choose another Machine." },
-  sourceUnavailable: { key: 'workflows.problem.sourceUnavailable', text: "This workflow is unavailable, so its triggers cannot run." },
+  sourceUnavailable: { key: 'workflows.problem.sourceUnavailable', text: 'The source for this operation is unavailable.' },
   projectFilesCloneSourceUnavailable: { key: 'workflows.problem.projectFilesCloneSourceUnavailable', text: 'This folder has no repository Happier can clone. Choose another folder, or another way to bring the project files.' },
   changeUnavailable: { key: 'workflows.triggers.legacy.changeUnavailable', text: "This saved Workflow must be converted before it can be changed." },
   nativeGoalOwner: { key: 'workflows.problem.nativeGoalOwner', text: "The agent already keeps going toward goals on its own in this session." },

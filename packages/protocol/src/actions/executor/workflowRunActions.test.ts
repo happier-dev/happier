@@ -3674,7 +3674,12 @@ definition:
     expect(opened.content.authorization.externalActionExecutionAuthorization).toEqual(original);
   });
 
-  it.each(['succeeded', 'interrupted', 'cancelled'] as const)('retains authored producer-result operands in a reviewed Setup Run through the real combined start and %s settlement', async settlement => {
+  it.each([
+    { settlement: 'succeeded', loseObservation: false },
+    { settlement: 'succeeded', loseObservation: true },
+    { settlement: 'interrupted', loseObservation: false },
+    { settlement: 'cancelled', loseObservation: false },
+  ] as const)('retains authored producer-result operands through combined start and $settlement settlement (observer lost: $loseObservation)', async ({ settlement, loseObservation }) => {
     const parent = { actionId: 'machines.setup.apply' as const, input: { homeId: 'home', machineId: 'machine-a', targets: [
       { homeId: 'home', machineId: 'machine-a', desiredRevision: 0, recipePlans: [], sources: [{ kind: 'direct' as const, setup: {} }] },
     ] } };
@@ -3703,6 +3708,7 @@ definition:
     let observedCancellation: (() => void) | undefined;
     let observedPending: (() => void) | undefined;
     let wake: (() => void) | undefined;
+    let failObservation: ((error: Error) => void) | undefined;
     const owner = createWorkflowAccountRunActionOwner({ ...ownerDeps({ execute: async operation => {
       if (operation.operation === 'get') {
         if (!acceptedEnvelope || operation.runId !== runId) throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
@@ -3714,6 +3720,7 @@ definition:
         const attention = operation.conditions?.includes('attention') && !terminal;
         const completed = terminal && settlement !== 'interrupted';
         if (terminal && settlement === 'cancelled' && !cancelledSettled) observedCancellation?.();
+        if (completed && loseObservation) failObservation?.(new Error('connection lost during terminal read'));
         return { observation: attention ? 'needs_attention' : completed ? 'terminal' : 'waiting',
           ...(attention ? { matchedCondition: 'attention' } : completed ? { matchedCondition: 'terminal' } : {}),
           run: { ...runSnapshot().run, state: terminal ? settlement : 'running', attentionRequired: Boolean(attention),
@@ -3722,8 +3729,9 @@ definition:
       if (operation.operation !== 'admit') throw new Error(`unexpected_storage_operation:${operation.operation}`);
       acceptedEnvelope = String(operation.acceptedEnvelope);
       return { kind: 'created', run: runSnapshot().run };
-    }, observeChanges: (_runId, onChange) => {
+    }, observeChanges: (_runId, onChange, onError) => {
       wake = onChange;
+      failObservation = onError;
       return { dispose: () => { wake = undefined; } };
     } }), prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: {
       machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } } }),
@@ -3786,9 +3794,10 @@ definition:
         cancelledSettled = true;
         wake?.();
       }
-      await vi.waitFor(() => expect(settled).toMatchObject({
+      await pending;
+      expect(settled).toMatchObject({
         run: { state: settlement, attentionRequired: false,
-          workflowCustodyState: settlement === 'interrupted' ? 'pending' : 'settled' } }));
+          workflowCustodyState: settlement === 'interrupted' ? 'pending' : 'settled' } });
     } finally {
       controller.abort();
       await pending.catch(() => undefined);

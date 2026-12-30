@@ -1431,7 +1431,7 @@ export const en = {
         permissionExceedsCeiling: 'This needs more permission than the agent that started it has.',
         workDepthExceeded: 'This would go deeper than your delegation limit. Do it in this session, or raise the limit in Settings › Subagents › Work depth.',
         definitionExceedsAuthority: 'An agent can’t save or start a workflow that may do more than the agent itself. Save or start it yourself, or give the agent a wider permission mode.',
-        sourceUnavailable: 'This workflow is unavailable, so its triggers cannot run.',
+        sourceUnavailable: WORKFLOW_OPERATION_PROBLEM_COPY_V1.source_unavailable.text as string,
         calledWorkflowUnreadable: ({ step }: { step: string | null }) => step === null
             ? 'This workflow calls another one that can’t be read. It may have been deleted.'
             : `“${step}” calls a workflow that can’t be read. It may have been deleted.`,

@@ -5988,7 +5988,9 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         return () => { if (timer !== undefined) clearTimeout(timer); };
       };
       args.context.signal?.throwIfAborted();
-      const suppressProgressOnly = !(!automaticCheck && args.context.onWaitSnapshot)
+      const onSnapshot = automaticCheck ? undefined : args.context.onWaitSnapshot;
+      const combinedResultOnly = combined !== undefined && !onSnapshot;
+      const suppressProgressOnly = !onSnapshot
         && !(args.context.defaultSessionId && (args.context.surface === 'agent' || args.context.surface === 'mcp'));
       const observation = deps.storage.observeChanges?.(args.input.runId,
         () => { revision += 1; wake?.(); },
@@ -5996,7 +5998,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         suppressProgressOnly ? { suppressProgressOnly: true } : undefined);
       try { for (;;) {
         args.context.signal?.throwIfAborted();
-        if (failure !== undefined) throw failure;
+        if (failure !== undefined && !combinedResultOnly) throw failure;
         const observedRevision = revision;
         const initialAccepted = preopenedAccepted;
         const initialSnapshot = preopenedSnapshot;
@@ -6040,8 +6042,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           if (!skipPostWaitCheck) await assertWaitDoesNotOccupyTargetConversation(waitArgs);
         }
         args.context.signal?.throwIfAborted();
-        if (failure !== undefined) throw failure;
-        const onSnapshot = automaticCheck ? undefined : args.context.onWaitSnapshot;
+        if (failure !== undefined && !combinedResultOnly) throw failure;
         if (onSnapshot) {
           const snapshot = WorkflowRunWaitSnapshotV1Schema.parse({ run: raw.run });
           if (!lastSnapshot || !sameStrictJsonValue(lastSnapshot, snapshot)) {
@@ -6082,6 +6083,9 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         if (!onSnapshot && (combined !== undefined && (run.state === 'interrupted' || run.state === 'outcome_uncertain')
           || automaticCheckTerminal
           || raw.observation !== 'waiting' && !pendingCombinedSettlement)) break;
+        // A combined producer can use the exact settlement read even if the change feed ended.
+        // Without a settled result, the lost feed still prevents further waiting.
+        if (failure !== undefined) throw failure;
         if (deadline !== undefined && Date.now() >= deadline) {
           stored = { observation: 'timeout', run: raw.run };
           break;
