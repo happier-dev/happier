@@ -431,7 +431,8 @@ function ArtifactProvenanceChip(props: ArtifactFactsProps) {
     const provenance = readArtifactProvenance(props.artifact);
     const header = props.artifact.rawHeader ?? props.artifact.header;
     // What an agent gave back says which agent, whatever kind of file it is.
-    const returnedBySession = provenance !== null && 'sessionId' in provenance && header != null && readArtifactReturnedV1(header) !== null;
+    const returned = header == null ? null : readArtifactReturnedV1(header);
+    const returnedBySession = provenance !== null && 'sessionId' in provenance && returned !== null;
     // Bundled HTML publications can name a directory in the same source envelope.
     if (provenance && !returnedBySession && header?.mime !== ARTIFACT_HTML_BUNDLE_MIME_V1) {
         return <ArtifactFileProvenance provenance={provenance} createdAt={props.artifact.createdAt}
@@ -441,6 +442,7 @@ function ArtifactProvenanceChip(props: ArtifactFactsProps) {
         <ArtifactProvenanceLabel
             provenance={provenance}
             fallback={readArtifactProvenanceFallback(props.artifact) ?? ''}
+            returned={returned}
             presentation="chip"
             serverId={props.provenanceAddress.serverId}
             testID="artifact:provenance"

@@ -17,6 +17,12 @@ import { SUPPORTED_LANGUAGE_CODES, t } from '@/text';
 import { allResultsTranslations } from '@/text/translations/allResultsTranslations';
 import { formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
 
+// The native list draws nothing in this renderer; the shared stand-in draws every row it is given.
+vi.mock('react-native', async importOriginal => ({
+    ...await importOriginal<typeof import('react-native')>(),
+    ...(await import('@/dev/testkit/mocks/virtualizedList')).createCapturingFlatListMock().module,
+}));
+
 await initializeArtifactInventoryDemandHarness();
 const { WorkspaceRouteBody } = await import('@/app/(app)/projects/results');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
@@ -25,6 +31,7 @@ const { DestinationInstanceContext } = await import('@/components/appShell/works
 const { matchWorkspaceDestinationRoute } = await import('@/components/appShell/workspace/workspaceRoutes');
 const { artifactViewRoute } = await import('@/components/artifacts/artifactViewRoute');
 const { storage } = await import('@/sync/domains/state/storage');
+const { sealArtifactPrivateRevisionMetadata } = await import('@/sync/domains/artifacts/accountArtifactEnvelope');
 const { resolveUniqueServerProfileByUrl, resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
 
 const sessionId = 'result-session';
@@ -111,7 +118,8 @@ describe('/projects/results', () => {
         );
         const page = screen;
         await act(async () => {
-            invokeTestInstanceHandler(page.findHostByTestId('results:collection:stage'), 'onLayout', {
+            const stage = page.findHostByTestId('results:collection:stage');
+            if (stage) invokeTestInstanceHandler(stage, 'onLayout', {
                 nativeEvent: { layout: { x: 0, y: 0, width, height: viewport.height } },
             });
             if (settle) await fixture.settleInventory();
@@ -148,6 +156,31 @@ describe('/projects/results', () => {
         for (const index of [2, 3, address === 'project' ? 5 : 4]) {
             expect(page.findHostByTestId(row(index))).toBeNull();
         }
+    });
+
+    it.each([
+        ['session', 'artifacts.browser.provenance.agentWork'],
+        ['execution_run', 'artifacts.browser.provenance.agentWork'],
+        ['workflow_run', 'artifacts.browser.provenance.workflowWork'],
+    ] as const)('says whose work a result is, not its file name, while the Session of a %s is not known', async (kind, words) => {
+        const header = { returned: { ...returned, by: { kind, id: kind === 'session' ? sessionId : 'worker-1', sessionId } } };
+        fixture.inventory = [{ ...document(1, 'Spring sale page', header),
+            provenance: await sealArtifactPrivateRevisionMetadata({ mode: 'plain', artifactId: id(1), bodyVersion: 3,
+                provenance: { savedBy: { kind: 'agent', accountId: fixture.accountId, sessionId }, source: { sessionId, machineId: 'results-machine', path: 'sale/index.html', sha: 'a'.repeat(64) } } }) }];
+        const page = await openPage({ serverId: serverId(), sessionId });
+        await vi.waitFor(() => expect(page.findHostByTestId(`${row(1)}:by`)).not.toBeNull());
+        expect(textOf(page.findHostByTestId(row(1))!)).toContain(t(words));
+        expect(textOf(page.findHostByTestId(row(1))!)).not.toContain('index.html');
+    });
+
+    it.each([1440, 390])('keeps the title and the search in place while the rows scroll, at width %i', async width => {
+        fixture.inventory = [document(1, 'Release notes'), document(2, 'Checklist')];
+        const page = await openPage({ serverId: serverId(), sessionId }, width);
+        await vi.waitFor(() => expect(page.findHostByTestId(row(1))).not.toBeNull());
+        const [rows, ...others] = page.findAll(node => String(node.type) === 'FlatList');
+        expect(others).toEqual([]);
+        expect(rows!.findAll(node => node.props.testID === row(1))).not.toHaveLength(0);
+        expect(rows!.findAll(node => node.props.testID === 'results:search:toggle')).toHaveLength(0);
     });
 
     it('pushes the returned version as a page on a phone, also after later edits', async () => {
@@ -261,9 +294,14 @@ describe('/projects/results', () => {
             .filter(url => url.origin === other.serverUrl && url.pathname === '/v1/account/project-rows/list')).toEqual([]);
     });
 
-    it('shows that the results are unavailable when the address only names a Home', async () => {
-        const page = await openPage({ serverId: 'other-home' });
-        expect(page.findHostByTestId('results:unavailable')).not.toBeNull();
+    it.each([
+        ['names no project', () => ({ serverId: serverId() })],
+        ['names a project this Home does not know', () => ({ serverId: serverId(), workspaceRefId: 'gone-checkout' })],
+    ])('says that the project is missing and leads back to Projects when the address %s', async (_case, address) => {
+        const page = await openPage(address());
+        await vi.waitFor(() => expect(page.getTextContent()).toContain(t('projects.identity.openMissingTitle')));
+        await page.pressByTestIdAsync('project-open-resolution-action');
+        expect(navigation.push).toHaveBeenCalledExactlyOnceWith('/projects');
         expect(listRequests()).toHaveLength(0);
     });
 

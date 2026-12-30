@@ -1757,6 +1757,10 @@ describe('Artifact composed view reads', () => {
         });
         const screen = await renderScreen(<ArtifactView artifactId={artifact.id} artifact={artifact} presentation="pane" />);
         try {
+            const { t } = await import('@/text');
+            // Its name isn't known here: the chip says what All results says, not the file's name.
+            expect(screen.getTextContent()).toContain(t('artifacts.browser.provenance.agentWork'));
+            expect(screen.getTextContent()).not.toContain('shop-window.png');
             reviewDestinationNavigation.push.mockClear();
             await screen.pressByTestIdAsync('artifact:provenance:open');
             expect(reviewDestinationNavigation.push).toHaveBeenCalledWith('/session/worker-session?serverId=work-home');

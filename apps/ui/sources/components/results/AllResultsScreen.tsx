@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Collection, useHappierCollection, type CollectionAnatomy } from '@happier-dev/plugin-ui';
 import { DetailsPaneOpenAsPageButton } from '@happier-dev/plugin-ui/components';
+import { HAPPIER_COLLECTION_LIST_METRICS, HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { projectWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 
 import { DetailsPaneHost } from '@/components/appShell/panes/details/DetailsPaneHost';
@@ -15,14 +16,14 @@ import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { MainScreenHeader } from '@/components/navigation/shell/MainScreenHeader';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { useAddressedWorkspaceRefResolutionById } from '@/components/projects/detail/useWorkspaceRefById';
+import { ProjectOpenResolutionPage } from '@/components/projects/ProjectOpenResolution';
 import { resolveWorkspaceRefDisplayName } from '@/components/projects/resolveWorkspaceRefDisplayName';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { NavigationBackChromeProvider, useNavigationBackControl } from '@/components/ui/layout/NavigationBackChrome';
+import { PageFrame } from '@/components/ui/layout/PageFrame';
 import { PhonePageBackLine, usePhonePushedPageBack } from '@/components/ui/layout/usePageBackControl';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
-import { ItemList } from '@/components/ui/lists/ItemList';
-import { PageContentColumn } from '@/components/ui/lists/PageContentColumn';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { Text } from '@/components/ui/text/Text';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -61,8 +62,7 @@ export function AllResultsScreen(): React.ReactElement {
         : ref ? t('sessionWork.allResults.inProject', { project: resolveWorkspaceRefDisplayName(ref) }) : null;
     if (elsewhere) return <AllResults rows={[]} purpose={purpose} state="otherHome" onRetry={() => {}} />;
     if (scope) return <ScopedResults scope={scope} purpose={purpose} />;
-    const reading = workspaceRefId !== null && project.kind === 'unconfirmed' && project.status === 'loading';
-    return <AllResults rows={[]} purpose={null} state={reading ? 'reading' : 'unavailable'} onRetry={() => {}} />;
+    return <ProjectOpenResolutionPage resolution={workspaceRefId ? project : undefined} />;
 }
 
 function ScopedResults({ scope, purpose }: Readonly<{ scope: ReturnedResultsScope; purpose: string | null }>) {
@@ -72,7 +72,7 @@ function ScopedResults({ scope, purpose }: Readonly<{ scope: ReturnedResultsScop
         state={failed ? 'failed' : loaded ? 'ready' : 'reading'} />;
 }
 
-type AllResultsState = 'reading' | 'ready' | 'failed' | 'otherHome' | 'unavailable';
+type AllResultsState = 'reading' | 'ready' | 'failed' | 'otherHome';
 
 /** The table itself, over the rows it is given (the screen reads them; `/dev/all-results` binds fixtures). */
 export function AllResults(props: Readonly<{
@@ -110,16 +110,16 @@ export function AllResults(props: Readonly<{
     const search = React.useMemo(() => rows.length === 0 ? null
         : { value: query, onChangeText: setQuery, placeholder: t('sessionWork.allResults.search'), testID: 'results:search' }, [query, rows.length]);
 
-    const header = <>
+    // Above the table, so the title, the search and the column heads stay while the rows scroll.
+    const head = <View style={styles.head}>
         <MainScreenHeader testID="results:header" title={t('sessionWork.allResults.title')} alwaysShowTitle
             description={props.purpose ?? undefined} search={search} />
         {state === 'failed' && rows.length > 0 ? <SurfaceFreshnessLine testID="results:stale" tone="warning"
             reason={t('sessionWork.allResults.stale')} action={{ label: t('common.retry'), onPress: props.onRetry }} /> : null}
         {state === 'reading' && rows.length > 0 ? <SurfaceFreshnessLine testID="results:pending" busy reason={t('artifacts.browser.loadingBody')} /> : null}
-    </>;
+    </View>;
     const empty = state === 'otherHome' ? <EmptyState testID="results:otherHome" layout="page" iconName="stack"
             title={t('sessionWork.allResults.otherHomeTitle')} subtitle={t('sessionWork.allResults.otherHomeBody')} />
-        : state === 'unavailable' ? <EmptyState testID="results:unavailable" layout="page" iconName="stack" title={t('common.unavailable')} />
         : state === 'failed' && rows.length === 0 ? <EmptyState testID="results:failed" layout="page" iconName="warning-circle"
             title={t('sessionWork.allResults.failedTitle')} subtitle={t('sessionWork.allResults.failedBody')}
             primaryAction={{ label: t('common.retry'), onPress: props.onRetry }} />
@@ -136,12 +136,18 @@ export function AllResults(props: Readonly<{
                     showLabel: t('panes.mainColumn.showPage', { title: t('sessionWork.allResults.title') }),
                     identity: { name: t('sessionWork.allResults.title') },
                 }}
-                main={<CoreCollectionScope renderPageScroller={renderPageScroller}>
-                    <Collection<ReturnedResultRow> testID="results:collection" model={model} anatomy={anatomy}
-                        accessibilityLabel={t('sessionWork.allResults.title')} presentation={phone ? 'list' : 'table'} detail="none"
-                        scroll="page" minListWidth={LIST_MIN_WIDTH_PX} minDetailWidth={LIST_MIN_WIDTH_PX} preferredListRatio={1}
-                        header={header} sheetAfter="purpose" loading={state === 'reading' && rows.length === 0} empty={empty} />
-                </CoreCollectionScope>}
+                main={<PageFrame column="wide" content="column" style={styles.column}>
+                    {head}
+                    <View style={[styles.rows, phone && styles.phoneRows]}>
+                        <CoreCollectionScope>
+                            <Collection<ReturnedResultRow> testID="results:collection" model={model} anatomy={anatomy}
+                                accessibilityLabel={t('sessionWork.allResults.title')} presentation={phone ? 'list' : 'table'} detail="none"
+                                minListWidth={LIST_MIN_WIDTH_PX} minDetailWidth={LIST_MIN_WIDTH_PX} preferredListRatio={1}
+                                loading={state === 'reading' && rows.length === 0} empty={empty}
+                                afterRows={listed.length > 0 ? PAGE_END : undefined} />
+                        </CoreCollectionScope>
+                    </View>
+                </PageFrame>}
                 mainMinWidthPx={PAGE_MIN_WIDTH_PX}
                 onCloseDetails={close}
                 details={opened ? {
@@ -161,8 +167,6 @@ export function AllResults(props: Readonly<{
 
 const keyOf = (row: ReturnedResultRow) => row.key;
 
-const renderPageScroller = (children: React.ReactNode) => <ItemList pageColumn="wide"><PageContentColumn>{children}</PageContentColumn></ItemList>;
-
 /** The same words and mark the small What came back gives it. */
 const present = ({ artifact }: ReturnedResultRow) => presentReturnedResult(readReturnedArtifactReference(artifact));
 
@@ -178,7 +182,7 @@ function CameFrom({ row }: Readonly<{ row: ReturnedResultRow }>) {
     const provenance = readArtifactProvenance(row.artifact);
     const fallback = readArtifactProvenanceFallback(row.artifact);
     return provenance === null && fallback === null ? null
-        : <ArtifactProvenanceLabel provenance={provenance} fallback={fallback ?? ''} serverId={row.serverId} presentation="line" testID={`results:row:${row.key}:by`} />;
+        : <ArtifactProvenanceLabel provenance={provenance} fallback={fallback ?? ''} returned={row.returned} serverId={row.serverId} presentation="line" testID={`results:row:${row.key}:by`} />;
 }
 
 const hasOrigin = (row: ReturnedResultRow) => readArtifactProvenance(row.artifact) !== null || readArtifactProvenanceFallback(row.artifact) !== null;
@@ -211,8 +215,15 @@ function useAllResultsAnatomy(rows: readonly ReturnedResultRow[], phone: boolean
     }), [origins, phone, theme.colors.text.secondary]);
 }
 
+const PAGE_END = <View style={{ height: HAPPIER_PAGE_METRICS.pagePaddingBottomPx }} />;
+
 const styles = StyleSheet.create(theme => ({
     screen: { flex: 1 },
+    column: { flex: 1, minHeight: 0 },
+    head: { gap: theme.space.s12, paddingBottom: HAPPIER_PAGE_METRICS.collectionHeaderGapPx },
+    // The rows' own inset brings their text to the title's edge.
+    rows: { flex: 1, minHeight: 0, paddingHorizontal: HAPPIER_COLLECTION_LIST_METRICS.rowInset },
+    phoneRows: { paddingHorizontal: theme.space.s16 },
     facts: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4, minWidth: 0, flexShrink: 1 },
     fact: { color: theme.colors.text.tertiary, flexShrink: 0 },
 }));

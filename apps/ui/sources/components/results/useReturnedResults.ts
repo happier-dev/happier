@@ -1,10 +1,11 @@
 import * as React from 'react';
 import { ARTIFACT_RETURNED_BODY_VERSION_V1, readArtifactReturnedV1, type ArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
+import { createProjectAnchorOfKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 
 import { useArtifactInventoryRead } from '@/components/artifacts/useArtifactInventoryRead';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
-import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { useAccountSettingsScope, useArtifacts, useArtifactsLoaded } from '@/sync/domains/state/storage';
+import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { useAccountSettingsScope, useArtifacts, useArtifactsLoaded, useWorkspaceRefs } from '@/sync/domains/state/storage';
 import { retainKeyedRows } from '@/sync/domains/state/structuralSharing';
 import { createProjectGroupIdentityKeyResolver } from '@/sync/domains/workspaces/projectGroupDisplay';
 
@@ -56,6 +57,7 @@ export function useReturnedResults(scope: ReturnedResultsScope, { enabled, reuse
     const inventoryServerId = accountScope && areServerProfileIdentifiersEquivalent(accountScope.serverId, serverId)
         ? accountScope.serverId : null;
     const artifacts = useArtifacts(inventoryServerId === null ? 'none' : 'browserListed');
+    const workspaceRefs = useWorkspaceRefs(projectKey !== undefined);
     const inventoryLoaded = useArtifactsLoaded('browserListed');
     const admitted = enabled && inventoryServerId !== null;
     const inventory = useArtifactInventoryRead(admitted && !reuseCurrent, admitted ? 'browserListed' : NO_ARTIFACT_KINDS, INVENTORY_OPTIONS);
@@ -66,8 +68,11 @@ export function useReturnedResults(scope: ReturnedResultsScope, { enabled, reuse
             previousRows.current = NO_ROWS;
             return NO_ROWS;
         }
-        const resolveProject = createProjectGroupIdentityKeyResolver();
-        const project = projectKey === undefined ? undefined : resolveProject({ serverId, projectKey });
+        // A result keeps the key its checkout had when it came back; that checkout may have joined a Project since.
+        const anchorOf = createProjectAnchorOfKeyV1(workspaceRefs, { normalizeServerId: resolveServerProfileScopeIdForIdentifier });
+        const identityOf = createProjectGroupIdentityKeyResolver();
+        const resolveProject = (home: string, key: string) => identityOf({ serverId: home, projectKey: anchorOf(home, key) });
+        const project = projectKey === undefined ? undefined : resolveProject(serverId, projectKey);
         const matching: ReturnedResultRow[] = [];
         for (const artifact of artifacts) {
             const header = artifact.rawHeader;
@@ -77,7 +82,7 @@ export function useReturnedResults(scope: ReturnedResultsScope, { enabled, reuse
             const artifactServerId = artifact.sourceServerId ?? inventoryServerId;
             if (project !== undefined) {
                 if (typeof header.projectKey !== 'string'
-                    || resolveProject({ serverId: artifactServerId, projectKey: header.projectKey }) !== project) continue;
+                    || resolveProject(artifactServerId, header.projectKey) !== project) continue;
             } else {
                 const returningSessionId = returned.by.kind === 'session' ? returned.by.id : returned.by.sessionId;
                 if (sessionId !== returned.forSessionId && sessionId !== returningSessionId) continue;
@@ -89,6 +94,6 @@ export function useReturnedResults(scope: ReturnedResultsScope, { enabled, reuse
         matching.sort((left, right) => right.returned.at - left.returned.at);
         previousRows.current = retainKeyedRows(previousRows.current, matching, row => row.key);
         return previousRows.current;
-    }, [artifacts, accountScope?.accountId, inventoryServerId, projectKey, serverId, sessionId]);
+    }, [artifacts, accountScope?.accountId, inventoryServerId, projectKey, serverId, sessionId, workspaceRefs]);
     return { rows, loaded: inventoryServerId !== null && inventoryLoaded, failed: inventoryServerId !== null && inventory.failed, retry: inventory.retry };
 }

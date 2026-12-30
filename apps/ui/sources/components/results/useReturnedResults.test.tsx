@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { createDeferred, renderHook } from '@/dev/testkit';
+import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import {
     createArtifactInventoryDemandHarness,
     initializeArtifactInventoryDemandHarness,
@@ -66,6 +67,28 @@ describe('Returned results from the Artifact browser inventory', () => {
             expect(session.rows.map(row => row.artifact.id)).toEqual([artifactId(52), artifactId(55), artifactId(10), artifactId(51)]);
             expect(fixture.bodyReads).toEqual([]);
             expect(fixture.exactReads).toEqual([]);
+        } finally { await hook.unmount(); }
+    });
+
+    it('shows a project the results its checkout got back before joining it, and nothing of another checkout', async () => {
+        const serverId = storage.getState().settingsScope!.serverId;
+        const checkout = { serverId, machineId: 'machine', createdAtMs: 1 };
+        fixture.inventory = [
+            document(10, { projectKey, returned: returnedToSession }),
+            document(11, { projectKey: 'joined-checkout', returned: returnedToSession }),
+            document(12, { projectKey: 'separate-checkout', returned: returnedToSession }),
+        ];
+        const hook = await renderHook(() => useReturnedResults({ kind: 'project', projectKey, serverId }, { enabled: true }));
+        try {
+            await fixture.settleInventory();
+            expect(hook.getCurrent().rows.map(row => row.key)).toEqual([artifactId(10)]);
+            await act(async () => {
+                applyProjectAccountRowsFixture(storage, { workspaceRefs: [
+                    { ...checkout, id: 'joined-checkout', rootPath: '/repo/joined', projectKey },
+                    { ...checkout, id: 'separate-checkout', rootPath: '/repo/separate' },
+                ] });
+            });
+            expect(hook.getCurrent().rows.map(row => row.key).sort()).toEqual([artifactId(10), artifactId(11)]);
         } finally { await hook.unmount(); }
     });
 

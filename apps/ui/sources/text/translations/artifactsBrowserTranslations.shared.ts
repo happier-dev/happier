@@ -80,6 +80,9 @@ export type ArtifactsBrowserTranslations = Readonly<{
         savedByYou: string;
         sharedWithYou: string;
         fromFile: (params: Readonly<{ name: string }>) => string;
+        /** Who gave a result back, when its Session’s name isn’t known here. */
+        agentWork: string;
+        workflowWork: string;
         copiedFromFile: (params: Readonly<{ path: string; date: string }>) => string;
         openSession: (params: Readonly<{ session: string }>) => string;
     }>;
@@ -523,6 +526,8 @@ export const artifactsBrowserTranslationsEnglish = { en: {
             savedByYou: 'Saved by you',
             sharedWithYou: 'Shared with you',
             fromFile: ({ name }) => `From ${name}`,
+            agentWork: 'An agent’s work',
+            workflowWork: 'A Workflow’s work',
             copiedFromFile: ({ path, date }) => `Copied from ${path}, ${date}`,
             openSession: ({ session }) => `Open ${session}`,
         },

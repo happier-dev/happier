@@ -4649,6 +4649,8 @@ const artifactsBrowserTranslations = { ru: {
             savedByYou: 'Сохранено вами',
             sharedWithYou: 'Доступно вам',
             fromFile: ({ name }) => `Из ${name}`,
+            agentWork: 'Работа агента',
+            workflowWork: 'Результат рабочего процесса',
             copiedFromFile: ({ path, date }) => `Скопировано из ${path}, ${date}`,
             openSession: ({ session }) => `Открыть ${session}`,
         },

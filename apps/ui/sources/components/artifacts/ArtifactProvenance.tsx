@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { isSafeWorkspaceFilePath } from '@happier-dev/protocol/actions/workspaceActionFamily';
+import type { ArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { HappierProvenanceChip } from '@happier-dev/plugin-ui/presentation';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -32,7 +33,7 @@ export function readArtifactProvenanceFallback(artifact: Readonly<{ access?: str
 }
 
 /** The session and machine names a provenance names, from the store's narrow display projections. */
-function useProvenanceNames(provenance: Provenance): Readonly<{ sessionId: string | null; session: string; machine: string | null }> {
+function useProvenanceNames(provenance: Provenance, returned: ArtifactReturnedV1 | null): Readonly<{ sessionId: string | null; session: string; machine: string | null }> {
     const sessionId = 'sessionId' in provenance ? provenance.sessionId : null;
     const source = useSessionDisplayNameSource(sessionId ?? '');
     const isSessionVisible = useSessionRecordingVisibility();
@@ -42,7 +43,10 @@ function useProvenanceNames(provenance: Provenance): Readonly<{ sessionId: strin
     const fileName = provenance.path.split(/[\\/]/).filter(Boolean).pop() ?? provenance.path;
     return {
         sessionId,
-        session: !identityVisible ? t('message.provenanceSession') : source ? getSessionName(source) : t('artifacts.browser.provenance.fromFile', { name: fileName }),
+        session: !identityVisible ? t('message.provenanceSession') : source ? getSessionName(source)
+            // What an agent gave back came from its work, not from the file it wrote.
+            : returned ? t(returned.by.kind === 'workflow_run' ? 'artifacts.browser.provenance.workflowWork' : 'artifacts.browser.provenance.agentWork')
+                : t('artifacts.browser.provenance.fromFile', { name: fileName }),
         machine: identityVisible ? machines[provenance.machineId] ?? null : null,
     };
 }
@@ -55,16 +59,18 @@ export const ArtifactProvenanceLabel = React.memo(function ArtifactProvenanceLab
     provenance: Provenance | null;
     /** What to say when no producer recorded a source (an artifact someone wrote by hand). */
     fallback: string;
+    /** Who gave it back, for an artifact that is a result: said while its Session's name isn't known. */
+    returned?: ArtifactReturnedV1 | null;
     presentation: 'line' | 'chip';
     serverId?: string | null;
     testID?: string;
 }>) {
     if (props.provenance === null) return <ProvenanceText icon="user-circle" session={props.fallback} machine={null} presentation={props.presentation} testID={props.testID} />;
-    return <SourcedProvenance provenance={props.provenance} presentation={props.presentation} serverId={props.serverId} testID={props.testID} />;
+    return <SourcedProvenance provenance={props.provenance} returned={props.returned ?? null} presentation={props.presentation} serverId={props.serverId} testID={props.testID} />;
 });
 
-function SourcedProvenance(props: Readonly<{ provenance: Provenance; presentation: 'line' | 'chip'; serverId?: string | null; testID?: string }>) {
-    const names = useProvenanceNames(props.provenance);
+function SourcedProvenance(props: Readonly<{ provenance: Provenance; returned: ArtifactReturnedV1 | null; presentation: 'line' | 'chip'; serverId?: string | null; testID?: string }>) {
+    const names = useProvenanceNames(props.provenance, props.returned);
     const sessionId = names.sessionId;
     const router = useRouter();
     return <ProvenanceText icon="chat-circle" session={names.session} machine={names.machine}
