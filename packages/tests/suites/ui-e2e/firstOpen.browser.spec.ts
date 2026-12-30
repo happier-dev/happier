@@ -451,11 +451,37 @@ async function askFromHome(page: Page, prompt: string) {
     return decodeURIComponent(new URL(page.url()).pathname.split('/')[2]!);
 }
 
-test('J3 | a new person connects a computer, asks for something and reads the first reply', async ({ page }, testInfo) => {
+test('J3 | a new person connects a computer, reopens the Session and gets a second reply', async ({ page }, testInfo) => {
     test.setTimeout(900_000);
     const daemon = await connectOwnComputer(page, testInfo);
     try {
-        await askFromHome(page, 'Say hello from my new computer');
+        const firstPrompt = 'Say hello from my new computer';
+        const secondPrompt = 'Say hello again after reopening';
+        await askFromHome(page, firstPrompt);
+        const sessionPath = new URL(page.url()).pathname;
+        const messages = page.getByTestId('transcript-chat-list').locator(
+            '[data-testid^="transcript-message-"]:not([data-testid*=":"]):not([data-testid="transcript-message-cursor"])',
+        );
+
+        await test.step('Reload the same Session with exactly one prompt and one reply', async () => {
+            await page.reload({ waitUntil: 'commit' });
+            await expect(messages, 'Reopened transcript contains two messages').toHaveCount(2, { timeout: 120_000 });
+            await expect(messages.filter({ hasText: firstPrompt })).toHaveCount(1);
+            await expect(messages.filter({ hasText: 'FAKE_CLAUDE_OK_1' })).toHaveCount(1);
+            expect(new URL(page.url()).pathname).toBe(sessionPath);
+        });
+
+        await test.step('Send a second prompt and read its reply in the reopened Session', async () => {
+            await page.getByTestId('session-composer-input').fill(secondPrompt);
+            const send = page.getByTestId('session-composer-send');
+            await expect(send).toBeEnabled();
+            await send.click();
+            await expect(messages.filter({ hasText: 'FAKE_CLAUDE_OK_2' }), 'Second reply in reopened Session')
+                .toHaveCount(1, { timeout: 120_000 });
+            await expect(messages.filter({ hasText: secondPrompt })).toHaveCount(1);
+            await expect(messages).toHaveCount(4);
+            expect(new URL(page.url()).pathname).toBe(sessionPath);
+        });
     } finally {
         await daemon.stop();
     }
