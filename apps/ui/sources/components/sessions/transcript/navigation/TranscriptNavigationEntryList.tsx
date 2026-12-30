@@ -441,7 +441,7 @@ const TimelineEntryRow = React.memo((props: TimelineEntryRowProps) => {
 
 export const TranscriptNavigationEntryList = React.memo((props: TranscriptNavigationEntryListProps) => {
     const styles = stylesheet;
-    const [focusedIndex, setFocusedIndex] = React.useState(0);
+    const [focus, setFocus] = React.useState<Readonly<{ entryId: string | null; index: number }>>({ entryId: null, index: 0 });
     const [pressStates, setPressStates] = React.useState<ReadonlyMap<string, EntryPressState>>(() => new Map());
     const pressTokensRef = React.useRef(new Map<string, number>());
     const mountedRef = React.useRef(true);
@@ -462,11 +462,14 @@ export const TranscriptNavigationEntryList = React.memo((props: TranscriptNaviga
         };
     }, []);
 
-    React.useEffect(() => {
-        setFocusedIndex((current) => {
-            if (entries.length === 0) return 0;
-            return Math.min(current, entries.length - 1);
-        });
+    // Focus follows the entry, because a new turn shifts every index. The index is only the fallback
+    // for an entry that left the list.
+    const focusedEntryIndex = entries.findIndex((entry) => entry.id === focus.entryId);
+    const focusedIndex = focusedEntryIndex >= 0
+        ? focusedEntryIndex
+        : Math.max(0, Math.min(focus.index, entries.length - 1));
+    const focusIndex = React.useCallback((index: number) => {
+        setFocus({ entryId: entries[index]?.id ?? null, index });
     }, [entries]);
 
     const setEntryPressState = React.useCallback((entryId: string, state: EntryPressState | null) => {
@@ -537,29 +540,29 @@ export const TranscriptNavigationEntryList = React.memo((props: TranscriptNaviga
 
         if (key === 'ArrowDown') {
             event.preventDefault?.();
-            setFocusedIndex((current) => Math.min(entries.length - 1, current + 1));
+            focusIndex(Math.min(entries.length - 1, focusedIndex + 1));
             return;
         }
         if (key === 'ArrowUp') {
             event.preventDefault?.();
-            setFocusedIndex((current) => Math.max(0, current - 1));
+            focusIndex(Math.max(0, focusedIndex - 1));
             return;
         }
         if (key === 'Home') {
             event.preventDefault?.();
-            setFocusedIndex(0);
+            focusIndex(0);
             return;
         }
         if (key === 'End') {
             event.preventDefault?.();
-            setFocusedIndex(entries.length - 1);
+            focusIndex(entries.length - 1);
             return;
         }
         if (key === 'Enter' || key === ' ') {
             event.preventDefault?.();
             activateFocusedEntry();
         }
-    }, [activateFocusedEntry, entries.length, onRequestClose]);
+    }, [activateFocusedEntry, entries.length, focusIndex, focusedIndex, onRequestClose]);
 
     const rows = React.useMemo(() => buildTranscriptNavigationTimelineRows(entries), [entries]);
     const activeEntryIndex = React.useMemo(

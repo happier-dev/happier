@@ -269,6 +269,37 @@ describe('TranscriptNavigationPanel', () => {
         expect(onEntryPress).toHaveBeenCalledWith(ENTRIES[0]);
     });
 
+    it('keeps keyboard focus on the same entry when a newer turn arrives', async () => {
+        standardCleanup();
+        const { TranscriptNavigationPanel } = await import('./TranscriptNavigationPanel');
+        const onEntryPress = vi.fn();
+        const panel = (entries: readonly TranscriptNavigationEntry[]) => (
+            <TranscriptNavigationPanel
+                sessionId="s1"
+                entries={entries}
+                activeEntryId={null}
+                onEntryPress={onEntryPress}
+                testIDPrefix="nav"
+            />
+        );
+        const screen = await renderScreen(panel(ENTRIES));
+        const pressKey = (key: string) => act(async () => {
+            invokeTestInstanceHandler(screen.findByTestId('nav-entry-list'), 'onKeyDown', {
+                nativeEvent: { key },
+                preventDefault: () => {},
+            });
+        });
+
+        await pressKey('ArrowDown');
+        await act(async () => {
+            screen.tree.update(panel([...ENTRIES, { ...ENTRIES[0], id: 'newer-turn', seq: 99 }]));
+        });
+        await pressKey('Enter');
+
+        expect(onEntryPress).toHaveBeenCalledTimes(1);
+        expect(onEntryPress).toHaveBeenCalledWith(ENTRIES[0]);
+    });
+
     it('closes on Escape when the panel provides a close request handler', async () => {
         standardCleanup();
         const { TranscriptNavigationPanel } = await import('./TranscriptNavigationPanel');
