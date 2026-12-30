@@ -83,6 +83,38 @@ async function withCall(run: (call: Awaited<ReturnType<typeof openHostedVoiceCal
 
 const SESSION_ID = 'voice-history-openai-composed';
 
+it('keeps the mounted call live when Home pushes a Clear History deletion from another client', async () => {
+    await withCall(async call => {
+        expect(storage.getState().sessions[SESSION_ID]).toBeDefined();
+        const newCarrier = 'voice-history-after-clear';
+        const recreate = vi.fn((init: RequestInit) => Promise.resolve(environment.sessionHttp.createSessionFromPost(newCarrier, init)));
+        environment.historySessionPost = recreate;
+        environment.allowedTranscriptMessageUrls.add(environment.transcriptMessageUrl(newCarrier));
+        environment.sessionHttp.replaceSession(SESSION_ID);
+        await act(async () => {
+            // Deliver the Home tombstone consumed by the mounted client after
+            // another client's ordinary History deletion completes.
+            storage.getState().deleteSession(SESSION_ID, environment.accountConnection.home.id);
+            await settled();
+        });
+        await vi.waitFor(() => expect(storage.getState().sessions[SESSION_ID]).toBeUndefined());
+        expect(getVoiceSessionSnapshot().status).toBe('connected');
+        const previousReplies = call.replyRequests();
+        const { readStoredSessionMessages } = await import('@happier-dev/session-core/messages');
+        await act(async () => {
+            call.emit({ type: 'conversation.item.input_audio_transcription.delta', item_id: 'late-interim', delta: 'old interim' });
+            await settled();
+        });
+        expect(recreate).not.toHaveBeenCalled();
+        call.personSays('first final after Clear History');
+        await vi.waitFor(() => expect(call.replyRequests()).toBe(previousReplies + 1));
+        await vi.waitFor(() => expect(readStoredSessionMessages(storage.getState(), newCarrier)).toEqual(expect.arrayContaining([
+            expect.objectContaining({ kind: 'user-text', text: 'first final after Clear History' }),
+        ])));
+        expect(recreate).toHaveBeenCalledTimes(1);
+    });
+});
+
 /** The open Computer viewer of one shared display; its live frames and the canvas are the only test-owned parts. */
 async function openSharedViewer(call: { signal: AbortSignal }) {
     const [{ useMachineComputerVoiceShare }, { ActiveComputerWatch }, { installVoicePictureCanvas }, { captureActiveServerAccountScopeLifetime },

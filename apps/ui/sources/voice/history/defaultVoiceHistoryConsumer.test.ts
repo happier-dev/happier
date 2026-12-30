@@ -10,6 +10,7 @@ const fixtureMetadata = (() => {
     return metadata;
 })();
 import { VoiceProviderContributionSchema } from '@happier-dev/protocol/plugins/contributions/voice';
+import { VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_KEY } from '@happier-dev/protocol/voice/sessionBinding';
 import type {
   ServerAccountRequestAuthority,
 } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
@@ -237,7 +238,12 @@ describe('canonical History Account boundary', () => {
       const id = `history-carrier-${label}`;
       const { machineId: _machineId, ...metadata } = fixtureMetadata;
       const session = createSessionFixture({ id, serverId: homeId, seq: seqs[0], active: false,
-        metadata: { ...metadata, ...buildVoiceConversationMetadata() } });
+        metadata: {
+          ...metadata,
+          ...(label === 'a'
+            ? buildSystemSessionMetadataV1({ key: VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_KEY, hidden: true })
+            : buildVoiceConversationMetadata()),
+        } });
       const wire = SessionCurrentProjectionRecordV1Schema.parse(createPlainSessionByIdResponseFixture(session).session);
       carriers.set(authorization, wire);
       const ownsCarrier = (init?: RequestInit) => bearer(init) === authorization && carriers.has(authorization);

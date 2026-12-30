@@ -11666,6 +11666,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
     },
 
     voiceSurface: {
+      earlierConversationUnavailable: ({ service }: { service: string }) => `${service} weiß nicht, was vorher gesagt wurde.`,
       sessionCreated: 'Session erstellt.',
       sessionStartUnsure: 'Der Start ist noch nicht bestätigt. Prüfe deine Sessions, bevor du eine weitere startest.',
       approvalTapRequired: 'Bisher ist nichts passiert. Diese Anfrage erfordert ein Tippen in Happier. Öffne sie, um sie zu genehmigen oder abzulehnen.',

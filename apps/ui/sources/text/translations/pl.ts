@@ -11452,6 +11452,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
   },
 
   voiceSurface: {
+    earlierConversationUnavailable: ({ service }: { service: string }) => `${service} nie wie, co zostało powiedziane wcześniej.`,
     sessionCreated: 'Utworzono sesję.',
     sessionStartUnsure: 'Uruchomienie nie jest jeszcze potwierdzone. Sprawdź swoje sesje, zanim uruchomisz kolejną.',
     approvalTapRequired: 'Nic się jeszcze nie stało. Ta prośba wymaga dotknięcia w Happier. Otwórz ją, aby zatwierdzić lub odrzucić.',

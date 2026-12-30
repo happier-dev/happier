@@ -599,6 +599,48 @@ describe('VoiceConversationController', () => {
     });
   });
 
+  it('takes permitted words into the first ElevenLabs SDK request of the next two calls', async () => {
+    const { withGeneratedElevenLabsVoiceRuntime } = await import('@/dev/testkit/harness/elevenLabsVoiceRuntime');
+    const { readStoredSessionMessages } = await import('@happier-dev/session-core/messages');
+    const { persistVoiceConversationSpokenAssistantText } = await import('@/voice/transcript/voiceConversationTranscript');
+    let read = deferred<void>();
+    let starts = 0;
+    elevenLabsSdk.startSession.mockImplementation(async () => {
+      starts += 1;
+      return createElevenLabsSdkSession(`elevenlabs-replay-${starts}`);
+    });
+    await withGeneratedElevenLabsVoiceRuntime(async ({ adapter }) => {
+      const start = () => adapter.start({ sessionId: '', requestedTargetSessionAddress: null });
+      const stop = () => adapter.stop({ sessionId: adapter.getSnapshot().sessionId ?? '' });
+      await start();
+      elevenLabsSdk.startSession.mock.calls[0]?.[0].onMessage?.({
+        source: 'user', role: 'user', event_id: 43, message: 'words spoken only to ElevenLabs',
+      });
+      await waitForTestEvent(storage.subscribe, () => readStoredSessionMessages(storage.getState(), 'qa-history'),
+        rows => rows.some(row => row.kind === 'user-text' && row.text === 'words spoken only to ElevenLabs'));
+      await stop();
+      await persistVoiceConversationSpokenAssistantText({ conversationSessionId: 'qa-history', text: 'retained Local-only draft' });
+
+      for (let index = 1; index <= 2; index += 1) {
+        if (index === 2) {
+          storage.setState(state => {
+            const sessions = { ...state.sessions };
+            delete sessions['qa-history'];
+            return { sessions, sessionMessages: {} };
+          });
+        }
+        read = deferred<void>();
+        await start();
+        await read.promise;
+        const variables = JSON.stringify(elevenLabsSdk.startSession.mock.calls[index]?.[0]?.dynamicVariables);
+        expect(variables).toContain('words spoken only to ElevenLabs');
+        expect(variables).not.toContain('retained Local-only draft');
+        expect(variables).not.toContain("doesn't know what was said before");
+        await stop();
+      }
+    }, { onTranscriptPage: () => read.resolve() });
+  });
+
   it('retains ElevenLabs user and assistant SDK messages through the generated runtime', async () => {
     const { withGeneratedElevenLabsVoiceRuntime } = await import('@/dev/testkit/harness/elevenLabsVoiceRuntime');
     const { readStoredSessionMessages } = await import('@happier-dev/session-core/messages');

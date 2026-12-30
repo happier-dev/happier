@@ -1,12 +1,29 @@
 import { VoiceProviderIdSchema } from '@happier-dev/protocol/voice/realtime';
 
-export type VoiceProviderConversationState = Readonly<{
+export type VoiceProviderConversationReference = Readonly<{
   conversationId: string;
-  updatedAt: number;
+  transcriptEpoch?: number;
+  credentialIdentity?: string;
+  attemptId?: string;
+}>;
+
+export type VoiceProviderConversationState = VoiceProviderConversationReference & Readonly<{ updatedAt: number }>;
+
+export type VoiceReplayRecipient = Readonly<{
+  providerId: string;
+  endpoint: string;
+  credentialIdentity: string;
+  transcriptEpoch: number;
+}>;
+
+export type VoiceReplayStretch = VoiceReplayRecipient & Readonly<{
+  afterSeq: number;
+  attemptIds: readonly string[];
 }>;
 
 type EnvelopeV1 = Readonly<{
   v: 1;
+  replay?: VoiceReplayStretch;
   providers: Readonly<Record<string, VoiceProviderConversationState>>;
 }>;
 
@@ -25,7 +42,48 @@ function readState(value: unknown): VoiceProviderConversationState | null {
   const conversationId = typeof raw.conversationId === 'string' ? raw.conversationId.trim() : '';
   if (!conversationId || conversationId.length > MAX_CONVERSATION_ID_LENGTH) return null;
   if (typeof raw.updatedAt !== 'number' || !Number.isFinite(raw.updatedAt) || raw.updatedAt < 0) return null;
-  return Object.freeze({ conversationId, updatedAt: raw.updatedAt });
+  const { transcriptEpoch, credentialIdentity, attemptId } = raw;
+  if (attemptId !== undefined && (typeof attemptId !== 'string' || !attemptId)) return null;
+  if (credentialIdentity !== undefined && (typeof credentialIdentity !== 'string' || !credentialIdentity)) return null;
+  if (transcriptEpoch !== undefined && (typeof transcriptEpoch !== 'number'
+    || !Number.isSafeInteger(transcriptEpoch) || transcriptEpoch < 0)) return null;
+  return Object.freeze({
+    conversationId,
+    updatedAt: raw.updatedAt,
+    ...(transcriptEpoch === undefined ? {} : { transcriptEpoch }),
+    ...(credentialIdentity === undefined ? {} : { credentialIdentity }),
+    ...(attemptId === undefined ? {} : { attemptId }),
+  });
+}
+
+function readEnvelope(metadata: unknown): Partial<EnvelopeV1> | undefined {
+  if (!metadata || typeof metadata !== 'object') return undefined;
+  const envelope: unknown = Reflect.get(metadata, 'voiceProviderConversationsV1');
+  return envelope && typeof envelope === 'object' && Reflect.get(envelope, 'v') === 1
+    ? envelope as Partial<EnvelopeV1> : undefined;
+}
+
+export function readVoiceReplayStretch(metadata: unknown): VoiceReplayStretch | null {
+  const replay = readEnvelope(metadata)?.replay;
+  return replay && normalizeProviderId(replay.providerId) && typeof replay.endpoint === 'string'
+    && typeof replay.credentialIdentity === 'string' && Number.isSafeInteger(replay.transcriptEpoch)
+    && Number.isSafeInteger(replay.afterSeq) && Array.isArray(replay.attemptIds)
+    && replay.attemptIds.every(id => typeof id === 'string') ? replay : null;
+}
+
+export function isSameVoiceReplayRecipient(a: VoiceReplayRecipient | null, b: VoiceReplayRecipient): boolean {
+  return a !== null && a.providerId === b.providerId && a.endpoint === b.endpoint
+    && a.credentialIdentity === b.credentialIdentity && a.transcriptEpoch === b.transcriptEpoch;
+}
+
+export function writeVoiceReplayStretch<T extends Record<string, unknown>>(metadata: T, replay: VoiceReplayStretch | null): T {
+  const providers = readProviders(metadata);
+  const updated = { ...metadata };
+  if (replay || Object.keys(providers).length) {
+    return { ...updated, voiceProviderConversationsV1: { v: 1, providers, ...(replay ? { replay } : {}) } };
+  }
+  delete updated.voiceProviderConversationsV1;
+  return updated;
 }
 
 function readProviders(metadata: unknown): Readonly<Record<string, VoiceProviderConversationState>> {
@@ -58,7 +116,7 @@ export function writeVoiceProviderConversationMetadata<TMetadata extends Record<
   metadata: TMetadata,
   input: Readonly<{
     providerId: string;
-    state: Readonly<{ conversationId: string }> | null;
+    state: VoiceProviderConversationReference | null;
     updatedAt: number;
   }>,
 ): TMetadata;
@@ -66,7 +124,7 @@ export function writeVoiceProviderConversationMetadata(
   metadata: unknown,
   input: Readonly<{
     providerId: string;
-    state: Readonly<{ conversationId: string }> | null;
+    state: VoiceProviderConversationReference | null;
     updatedAt: number;
   }>,
 ): Record<string, unknown>;
@@ -74,7 +132,7 @@ export function writeVoiceProviderConversationMetadata(
   metadata: unknown,
   input: Readonly<{
     providerId: string;
-    state: Readonly<{ conversationId: string }> | null;
+    state: VoiceProviderConversationReference | null;
     updatedAt: number;
   }>,
 ): Record<string, unknown> {
@@ -91,16 +149,18 @@ export function writeVoiceProviderConversationMetadata(
     const updatedAt = previous?.conversationId === input.state.conversationId
       ? previous.updatedAt
       : input.updatedAt;
-    const state = readState({ conversationId: input.state.conversationId, updatedAt });
+    const state = readState({ ...input.state, updatedAt });
     if (!state) throw new TypeError('invalid_voice_provider_conversation_state');
     providers[providerId] = state;
   }
-  if (Object.keys(providers).length === 0) {
+  const replay = readVoiceReplayStretch(metadata);
+  if (!replay && Object.keys(providers).length === 0) {
     delete base.voiceProviderConversationsV1;
     return base;
   }
   base.voiceProviderConversationsV1 = Object.freeze({
     v: 1,
+    ...(replay ? { replay } : {}),
     providers: Object.freeze(providers),
   } satisfies EnvelopeV1);
   return base;

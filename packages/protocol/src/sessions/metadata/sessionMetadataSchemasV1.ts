@@ -1491,9 +1491,20 @@ const SessionOwnerSystemV1Schema = lazyZodSchema(() => z.strictObject({
     z.optional(AgentSessionStartupInstructionsMarkerV1Schema),
   voiceProviderConversationsV1: z.optional(z.strictObject({
     v: z.literal(1),
+    replay: z.optional(z.strictObject({
+      providerId: VoiceProviderIdSchema,
+      endpoint: z.string().check(z.minLength(1)),
+      credentialIdentity: z.string().check(z.minLength(1)),
+      transcriptEpoch: z.number().check(z.int(), z.nonnegative()),
+      afterSeq: z.number().check(z.int(), z.nonnegative()),
+      attemptIds: z.array(z.string().check(z.minLength(1))),
+    })),
     providers: z.record(VoiceProviderIdSchema, z.strictObject({
       conversationId: z.string().check(z.trim(), z.minLength(1), z.maxLength(512)),
       updatedAt: z.number().check(z.nonnegative()),
+      transcriptEpoch: z.optional(z.number().check(z.int(), z.nonnegative())),
+      credentialIdentity: z.optional(z.string().check(z.minLength(1))),
+      attemptId: z.optional(z.string().check(z.minLength(1))),
     })),
   })),
 }));

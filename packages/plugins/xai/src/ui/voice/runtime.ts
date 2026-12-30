@@ -11,7 +11,7 @@ import { createOpenAiHostTextPlayback } from '@happier-dev/plugin-sdk/voice/clie
 
 import { XAI_VOICE_PROVIDER_CONTRIBUTION_ID } from '../../constants.js';
 import { XaiRealtimeSettingsV1Schema } from '../../protocol/voice/settings.js';
-import { createXaiWebSocketDriver } from './connection.js';
+import { createXaiWebSocketDriver, XAI_REALTIME_ENDPOINT } from './connection.js';
 import type { XaiWebSocketDriverInput } from './connection.js';
 import {
   createXaiRealtimeProtocolAdapter,
@@ -81,6 +81,7 @@ export function createXaiRealtimeProviderRuntime(options: Readonly<{
       credentials,
       providerConversation,
       attemptPolicy,
+      prepareConversationReplay,
       signal,
     }) {
       const parsed = XaiRealtimeSettingsV1Schema.safeParse(providerConfig);
@@ -101,6 +102,7 @@ export function createXaiRealtimeProviderRuntime(options: Readonly<{
           code: 'plugin_voice_credential_access_unavailable',
         };
       }
+      if (reason === 'initial') prepareConversationReplay?.({ endpoint: XAI_REALTIME_ENDPOINT });
       const resumableConversation = settings.resumptionEnabled ? providerConversation : null;
       const conversationRead = resumableConversation
         ? resumableConversation.read().then(

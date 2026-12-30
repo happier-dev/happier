@@ -17,7 +17,7 @@ import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixt
 import { readStoredSessionMessages } from "@happier-dev/session-core/messages";
 import { getActiveServerSnapshot } from "@/sync/domains/server/serverRuntime";
 import { storage } from "@/sync/domains/state/storage";
-import { readVoiceSettingsInput, voiceSettingsParse } from "@/sync/domains/settings/voiceSettings";
+import { readLocalConversationVoiceSettings, readVoiceSettingsInput, voiceSettingsParse, writeLocalConversationVoiceSettings } from "@/sync/domains/settings/voiceSettings";
 import { normalizeVoiceSettingsLocalDelta } from "@/sync/domains/settings/voiceSettingsPersistence";
 import { sync } from "@/sync/sync";
 import { voiceSessionBindingManager } from "@/voice/binding/voiceConversationBindingRuntime";
@@ -363,7 +363,6 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
 
   it('runs approved SavedSecret through public activation, host PCM/WebSocket, and the canonical history carrier', async () => {
     await environment.installSettings(false);
-    const patchSessionMetadata = vi.spyOn(sync, 'patchSessionMetadataWithRetry');
     const composed = await environment.createRuntime();
 
     try {
@@ -416,7 +415,10 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
       FakeWebSocket.instances[0]!.emitConversationId('conv-runtime-only');
       await Promise.resolve();
       expect(composed.runtime.adapter.getSnapshot().status).toBe('connected');
-      expect(patchSessionMetadata).not.toHaveBeenCalled();
+      expect(readVoiceProviderConversationMetadata(
+        environment.readProviderConversationOwnerMetadata(XAI_HISTORY_SESSION_ID),
+        'happier.voice.xai/realtime-grok',
+      )).toBeNull();
 
       FakeWebSocket.instances[0]!.emit('message', {
         data: JSON.stringify({
@@ -829,8 +831,7 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
 
   it('persists and resumes the provider conversation on the durable history carrier', async () => {
     await environment.installSettings(true);
-    const patchSessionMetadata = vi.spyOn(sync, 'patchSessionMetadataWithRetry');
-    const composed = await environment.createRuntime();
+    let composed = await environment.createRuntime();
 
     try {
       await composed.runtime.adapter.start({ sessionId: '', requestedTargetSessionAddress: null, initialContext: '' });
@@ -838,15 +839,13 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
       expect(composed.providerFetch.mock.calls.filter(([url]) => String(url).endsWith('/client_secrets'))).toHaveLength(1);
       expect(FakeWebSocket.instances).toHaveLength(1);
       FakeWebSocket.instances[0]!.emitConversationId('conv-durable');
-      await waitForTestEvent(environment.subscribeNetwork, () => expect(patchSessionMetadata).toHaveBeenCalledTimes(1));
-      await patchSessionMetadata.mock.results[0]?.value;
-      expect(storage.getState().sessions[XAI_HISTORY_SESSION_ID]?.metadata).not.toHaveProperty('voiceProviderConversationsV1');
-      expect(readVoiceProviderConversationMetadata(
+      await waitForTestEvent(storage.subscribe, () => expect(readVoiceProviderConversationMetadata(
         environment.readProviderConversationOwnerMetadata(XAI_HISTORY_SESSION_ID),
         'happier.voice.xai/realtime-grok',
       )).toMatchObject({
         conversationId: 'conv-durable',
-      });
+      }));
+      expect(storage.getState().sessions[XAI_HISTORY_SESSION_ID]?.metadata).not.toHaveProperty('voiceProviderConversationsV1');
       for (const attemptId of [1, 2]) {
         composed.hostLease.host.presentHostedLeaseNotice({ controlSessionId: composed.controlSessionId, attemptId,
           providerId: 'happier.voice.xai/realtime-grok', phase: 'started', remainingMs: 1_200_000 });
@@ -901,16 +900,218 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
       )).toMatchObject({
         conversationId: 'conv-durable',
       });
+
+
+      await composed.runtime.dispose();
+      composed.hostLease.revoke();
+      storage.setState(state => {
+        const sessions = { ...state.sessions };
+        delete sessions[XAI_HISTORY_SESSION_ID];
+        return { sessions, sessionMessages: {} };
+      });
+      composed = await environment.createRuntime();
+      await composed.runtime.adapter.start({
+        sessionId: '', requestedTargetSessionAddress: null, initialContext: '',
+        conversationSelection: {
+          kind: 'continue',
+          conversationSessionAddress: {
+            serverId: getActiveServerSnapshot().serverId,
+            sessionId: XAI_HISTORY_SESSION_ID,
+          },
+        },
+      });
+      expect(FakeWebSocket.instances).toHaveLength(3);
+      expect(new URL(FakeWebSocket.instances[2]!.url).searchParams.get('conversation_id')).toBe('conv-durable');
+      await composed.runtime.adapter.stop({ sessionId: composed.controlSessionId });
     } finally {
       await composed.runtime.dispose();
       composed.hostLease.revoke();
     }
   });
 
+  it('starts fresh with memory Off even when the selected Grok carrier has a native conversation', async () => {
+    await environment.installSettings(true);
+    const composed = await environment.createRuntime();
+    const start = () => composed.runtime.adapter.start({ sessionId: '', requestedTargetSessionAddress: null, initialContext: '' });
+    const stop = () => composed.runtime.adapter.stop({ sessionId: composed.controlSessionId });
+
+    try {
+      await start();
+      FakeWebSocket.instances[0]!.emitConversationId('conv-before-memory-off');
+      const readSavedId = () => readVoiceProviderConversationMetadata(
+        environment.readProviderConversationOwnerMetadata(XAI_HISTORY_SESSION_ID),
+        'happier.voice.xai/realtime-grok',
+      )?.conversationId;
+      await waitForTestEvent(storage.subscribe, () => expect(readSavedId()).toBe('conv-before-memory-off'));
+      await stop();
+
+      storage.setState(current => {
+        const voice = voiceSettingsParse(readVoiceSettingsInput(current.settings));
+        const local = readLocalConversationVoiceSettings(voice);
+        const next = writeLocalConversationVoiceSettings(voice, {
+          ...local, agent: { ...local.agent, transcript: { ...local.agent.transcript, persistenceMode: 'ephemeral' } },
+        });
+        return { settings: { ...current.settings, ...normalizeVoiceSettingsLocalDelta({ voice: next }, current.settings) } };
+      });
+
+      await start();
+      expect(new URL(FakeWebSocket.instances[1]!.url).searchParams.has('conversation_id')).toBe(false);
+      FakeWebSocket.instances[1]!.emitConversationId('conv-with-memory-off');
+      await stop();
+
+      await start();
+      expect(new URL(FakeWebSocket.instances[2]!.url).searchParams.has('conversation_id')).toBe(false);
+      expect(readSavedId()).toBe('conv-before-memory-off');
+    } finally {
+      await composed.dispose();
+    }
+  });
+
+  it('keeps the previous Grok call out of the first socket after the credential rotates', async () => {
+    await environment.installSettings(true);
+    const composed = await environment.createRuntime();
+    const start = () => composed.runtime.adapter.start({
+      sessionId: '', requestedTargetSessionAddress: null, initialContext: '',
+      conversationSelection: { kind: 'continue', conversationSessionAddress: {
+        serverId: getActiveServerSnapshot().serverId, sessionId: XAI_HISTORY_SESSION_ID,
+      } },
+    });
+    const stop = () => composed.runtime.adapter.stop({ sessionId: composed.controlSessionId });
+
+    try {
+      await start();
+      const first = FakeWebSocket.instances[0]!;
+      first.emitConversationId('conv-before-credential-rotation');
+      first.emit('message', { data: JSON.stringify({
+        type: 'conversation.item.input_audio_transcription.completed', item_id: 'prior-grok-turn',
+        event_id: 'prior-grok-turn-done', transcript: 'Earlier Grok words',
+      }) });
+      await waitForTestEvent(storage.subscribe, () => expect(readVoiceProviderConversationMetadata(
+        environment.readProviderConversationOwnerMetadata(XAI_HISTORY_SESSION_ID), environment.xaiEntry().providerId,
+      )?.conversationId).toBe('conv-before-credential-rotation'));
+      await waitForTestEvent(storage.subscribe, () => expect(selectVoiceTranscriptEntriesForConversationSession(
+        storage.getState(), XAI_HISTORY_SESSION_ID,
+      ).map(entry => entry.text)).toContain('Earlier Grok words'));
+      const address = { serverId: getActiveServerSnapshot().serverId, sessionId: XAI_HISTORY_SESSION_ID };
+      const { readStoredSessionMessagesForAddress } = await import('@/sync/domains/messages/readStoredSessionMessagesForAddress');
+      const { readConversationTurnOriginV1FromMessageMeta } = await import('@happier-dev/protocol/messages/structured/conversationTurnOriginV1');
+      const stored = readStoredSessionMessagesForAddress(storage.getState(), address)
+        .find(message => message.kind === 'user-text' && message.text === 'Earlier Grok words');
+      const providerState = readVoiceProviderConversationMetadata(
+        environment.readProviderConversationOwnerMetadata(XAI_HISTORY_SESSION_ID), environment.xaiEntry().providerId,
+      );
+      expect(providerState?.credentialIdentity).toEqual(expect.any(String));
+      expect(readConversationTurnOriginV1FromMessageMeta(stored?.meta)?.source).toEqual({
+        pluginId: environment.xaiEntry().pluginId, contributionId: environment.xaiEntry().declaration.id,
+      });
+      await stop();
+
+
+      const before = storage.getState().settings;
+      storage.getState().applySettingsLocal({ ...before, secrets: before.secrets.map(secret => ({
+        ...secret, updatedAt: secret.updatedAt + 1,
+      })) });
+      const { t } = await import('@/text');
+      const notice = t('voiceSurface.earlierConversationUnavailable', { service: environment.xaiEntry().declaration.title.fallback });
+      const countNotes = () => selectVoiceTranscriptEntriesForConversationSession(storage.getState(), XAI_HISTORY_SESSION_ID)
+        .filter(entry => entry.kind === 'note' && entry.text === notice).length;
+      const { persistVoiceConversationSpokenAssistantText } = await import('@/voice/transcript/voiceConversationTranscript');
+      const earlierLocalWords = 'Earlier Local Voice words';
+      await persistVoiceConversationSpokenAssistantText({
+        conversationSessionId: XAI_HISTORY_SESSION_ID, text: earlierLocalWords,
+      });
+      expect(selectVoiceTranscriptEntriesForConversationSession(storage.getState(), XAI_HISTORY_SESSION_ID)
+        .map(entry => entry.text)).toContain(earlierLocalWords);
+      const notesBefore = countNotes();
+      await start();
+      const rotationSocket = FakeWebSocket.instances[1]!;
+      const firstContext = await waitForTestEvent(FakeWebSocket.subscribe, () => rotationSocket.sent.map(raw => JSON.parse(raw))
+        .find(frame => frame.type === 'session.update' && typeof frame.session?.instructions === 'string'), frame => frame !== undefined);
+      expect(firstContext.session.instructions).not.toContain('Earlier Grok words');
+      expect(firstContext.session.instructions).not.toContain(earlierLocalWords);
+      expect(new URL(FakeWebSocket.instances[1]!.url).searchParams.has('conversation_id')).toBe(false);
+      await vi.waitFor(() => expect(countNotes()).toBe(notesBefore + 1));
+      FakeWebSocket.instances[1]!.emitConversationId('conv-after-credential-rotation');
+      await waitForTestEvent(storage.subscribe, () => expect(readVoiceProviderConversationMetadata(
+        environment.readProviderConversationOwnerMetadata(XAI_HISTORY_SESSION_ID), environment.xaiEntry().providerId,
+      )?.conversationId).toBe('conv-after-credential-rotation'));
+      await stop();
+      await start();
+      expect(new URL(FakeWebSocket.instances[2]!.url).searchParams.get('conversation_id'))
+        .toBe('conv-after-credential-rotation');
+      expect(countNotes()).toBe(notesBefore + 1);
+    } finally {
+      await composed.dispose();
+    }
+  });
+
+  it('opens the first Grok context without a retained native id when the Home transcript is unreadable', async () => {
+    await environment.installSettings(true);
+    const composed = await environment.createRuntime();
+    const start = () => composed.runtime.adapter.start({
+      sessionId: '', requestedTargetSessionAddress: null, initialContext: '',
+    });
+    try {
+      await start();
+      FakeWebSocket.instances[0]!.emitConversationId('grok-unreadable-context');
+      await waitForTestEvent(storage.subscribe, () => expect(readVoiceProviderConversationMetadata(
+        environment.readProviderConversationOwnerMetadata(XAI_HISTORY_SESSION_ID),
+        'happier.voice.xai/realtime-grok',
+      )?.conversationId).toBe('grok-unreadable-context'));
+      await composed.runtime.adapter.stop({ sessionId: composed.controlSessionId });
+      answerHome = (path, init) => path === `/v1/sessions/${XAI_HISTORY_SESSION_ID}/messages` && (init?.method ?? 'GET') === 'GET'
+        ? Response.json({ messages: [{ id: 'hidden-grok-turn', seq: 1, localId: null, createdAt: 1,
+          content: { t: 'encrypted', c: 'unopenable' } }], hasMore: false })
+        : null;
+
+      await start();
+      const socket = FakeWebSocket.instances[1]!;
+      await waitForTestEvent(FakeWebSocket.subscribe, () => socket.sent.some(raw => JSON.parse(raw).type === 'session.update'), Boolean);
+      expect(new URL(socket.url).searchParams.has('conversation_id')).toBe(false);
+      const { t } = await import('@/text');
+      const notice = t('voiceSurface.earlierConversationUnavailable', { service: environment.xaiEntry().declaration.title.fallback });
+      await vi.waitFor(() => expect(selectVoiceTranscriptEntriesForConversationSession(storage.getState(), XAI_HISTORY_SESSION_ID)
+        .filter(entry => entry.kind === 'note' && entry.text === notice)).toHaveLength(1));
+    } finally {
+      await composed.dispose();
+    }
+  });
+
+  it('starts fresh after Voice Forget and remembers only the next Grok conversation', async () => {
+    await environment.installSettings(true);
+    const composed = await environment.createRuntime();
+    const start = () => composed.runtime.adapter.start({ sessionId: '', requestedTargetSessionAddress: null, initialContext: '' });
+    const stop = () => composed.runtime.adapter.stop({ sessionId: composed.controlSessionId });
+
+    try {
+      await start();
+      FakeWebSocket.instances[0]!.emitConversationId('conv-before-voice-forget');
+      const readSavedId = () => readVoiceProviderConversationMetadata(
+        environment.readProviderConversationOwnerMetadata(XAI_HISTORY_SESSION_ID),
+        'happier.voice.xai/realtime-grok',
+      )?.conversationId;
+      await waitForTestEvent(storage.subscribe, () => expect(readSavedId()).toBe('conv-before-voice-forget'));
+      await stop();
+
+      const { resetGlobalVoiceAgentPersistence } = await import('@/voice/agent/resetGlobalVoiceAgentPersistence');
+      await resetGlobalVoiceAgentPersistence();
+
+      await start();
+      expect(new URL(FakeWebSocket.instances[1]!.url).searchParams.has('conversation_id')).toBe(false);
+      FakeWebSocket.instances[1]!.emitConversationId('conv-after-voice-forget');
+      await waitForTestEvent(storage.subscribe, () => expect(readSavedId()).toBe('conv-after-voice-forget'));
+      await stop();
+
+      await start();
+      expect(new URL(FakeWebSocket.instances[2]!.url).searchParams.get('conversation_id')).toBe('conv-after-voice-forget');
+    } finally {
+      await composed.dispose();
+    }
+  });
+
   it('forgets only Happier-owned xAI resumption metadata without a provider request', async () => {
     await environment.installSettings(true);
     environment.mockHistoryCarrierDiscovery();
-    const patchSessionMetadata = vi.spyOn(sync, 'patchSessionMetadataWithRetry');
     const composed = await environment.createRuntime();
 
     try {
@@ -935,7 +1136,6 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
         environment.readProviderConversationOwnerMetadata(XAI_HISTORY_SESSION_ID),
         'happier.voice.xai/realtime-grok',
       )).toBeNull();
-      expect(patchSessionMetadata).toHaveBeenCalledTimes(2);
       expect(composed.providerFetch).toHaveBeenCalledTimes(accountRequestCount);
       expect(socket.sent).toEqual(providerMessagesBeforeForget);
 
@@ -1013,8 +1213,7 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
         initialContext: '',
       });
       const directSocket = FakeWebSocket.instances[1]!;
-      expect(new URL(directSocket.url).searchParams.get('conversation_id'))
-        .toBe('conv-direct-before');
+      expect(new URL(directSocket.url).searchParams.has('conversation_id')).toBe(false);
       directSocket.emitConversationId('conv-direct-current');
       await waitForTestEvent(storage.subscribe, () => expect(readVoiceProviderConversationMetadata(
         environment.readProviderConversationOwnerMetadata(directTargetSessionId),

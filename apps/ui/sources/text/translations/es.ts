@@ -11614,6 +11614,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
   },
 
   voiceSurface: {
+    earlierConversationUnavailable: ({ service }: { service: string }) => `${service} no sabe lo que se dijo antes.`,
     sessionCreated: 'Sesión creada.',
     sessionStartUnsure: 'El inicio aún no está confirmado. Revisa tus sesiones antes de iniciar otra.',
     approvalTapRequired: 'Todavía no ha pasado nada. Esta solicitud requiere un toque en Happier. Ábrela para aprobarla o rechazarla.',

@@ -12159,6 +12159,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
     },
 
         voiceSurface: {
+          earlierConversationUnavailable: ({ service }: { service: string }) => `${service} не знает, о чём говорили раньше.`,
           sessionCreated: 'Сессия создана.',
           sessionStartUnsure: 'Запуск ещё не подтверждён. Проверьте свои сессии, прежде чем запускать новую.',
           approvalTapRequired: 'Пока ничего не сделано. Этот запрос требует нажатия в Happier. Откройте его, чтобы одобрить или отклонить.',

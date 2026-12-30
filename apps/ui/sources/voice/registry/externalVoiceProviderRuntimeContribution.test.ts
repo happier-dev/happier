@@ -1610,7 +1610,7 @@ describe('external Voice provider host composition', () => {
     await runtime.dispose();
   });
 
-  it('offers host-owned provider conversation state when the runtime supports it', async () => {
+  it('prepares a resumable runtime without reading or writing historical state when replay admission is missing', async () => {
     const readProviderConversationState = vi.fn(async () => ({
       conversationId: 'provider-conversation-1',
       updatedAt: Date.now(),
@@ -1620,7 +1620,7 @@ describe('external Voice provider host composition', () => {
     ) => {});
     const leaf: RealtimeVoiceProviderRuntime['protocol'] = {
       async prepare(input) {
-        await expect(input.providerConversation?.read()).resolves.toBe('provider-conversation-1');
+        await expect(input.providerConversation?.read()).resolves.toBeNull();
         await input.providerConversation?.write('provider-conversation-2');
         await input.providerConversation?.forget();
         return { kind: 'prepared', session: { config: {}, safeMetadata: null } };
@@ -1642,24 +1642,17 @@ describe('external Voice provider host composition', () => {
       undefined, undefined, undefined, undefined, true,
     );
 
-    await protocol.prepare({
+    await expect(protocol.prepare({
       controlSessionId: 'voice',
       attemptId: 1,
+      transcriptAttemptId: 'unidentified-attempt',
       reason: 'initial',
       request: null,
       signal: new AbortController().signal,
-    });
+    })).resolves.toMatchObject({ kind: 'prepared' });
 
-    expect(readProviderConversationState).toHaveBeenCalledWith({
-      providerId,
-      conversationSessionId: 'conversation-session-1',
-    });
+    expect(readProviderConversationState).not.toHaveBeenCalled();
     expect(writeProviderConversationState.mock.calls.map(([input]) => input)).toEqual([
-      {
-        providerId,
-        conversationSessionId: 'conversation-session-1',
-        state: { conversationId: 'provider-conversation-2' },
-      },
       {
         providerId,
         conversationSessionId: 'conversation-session-1',

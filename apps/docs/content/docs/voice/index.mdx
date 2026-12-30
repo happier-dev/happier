@@ -390,6 +390,14 @@ titles and other metadata. A conversation's messages load when you open that
 conversation as a session. Search uses titles and messages already loaded on
 this device; it does not fetch unopened conversations' messages.
 
+When you continue a conversation, Voice can use recent turns from the current
+stretch with the same service, connection, and credential. A different provider,
+connection, or key begins a new stretch. Local Voice stays in History and its
+words stay out of cloud calls. Starting a new conversation, forgetting Voice
+memory, clearing History, or turning memory off starts without that context.
+An App note in a populated conversation tells you when the service could not
+use earlier words.
+
 Export reads the owned conversations' history and saves JSON. Clearing History
 permanently deletes the discovered owned Voice conversations through ordinary
 session deletion, including their messages. Transcripts written into unrelated
@@ -402,8 +410,11 @@ session instead: the Voice History carrier. It is shared rather than per-provide
 moving between realtime providers between conversations keeps adding to the same
 history.
 
-In 0.3 development, this older shared carrier is no longer a Voice History
-search or export source. Clearing Voice History does not delete it.
+Voice History includes the shared carrier. Search uses its title and messages
+already loaded on this device. Export reads its stored messages. Clearing Voice
+History permanently deletes the carrier and its messages. A targetless realtime
+call already in progress stays connected. Its next completed turn starts a
+fresh transcript.
 
 ### An agent-backed conversation
 

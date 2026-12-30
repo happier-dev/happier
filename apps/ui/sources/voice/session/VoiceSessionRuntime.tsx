@@ -30,6 +30,7 @@ import { selectAgentConnectedAccountPurposesForSessionSource } from '@happier-de
 import { resolveAgentConnectedServicesDefaultBindings } from '@/sync/domains/connectedServices/resolveAgentConnectedServicesDefaultBindings';
 import { resolveAgentCatalogProjection } from '@/agents/backendCatalog/agentCatalogProjection';
 import { resolveBundledAgentIdFromContributionIdentity } from '@/agents/catalog/resolveBundledAgentIdFromContributionIdentity';
+import { isVoiceTranscriptHistorySessionMetadata } from '@happier-dev/protocol/voice/sessionBinding';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { useDaemonMergedProjectionSummary } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
@@ -379,18 +380,22 @@ export const VoiceSessionRuntime = React.memo(function VoiceSessionRuntime(): Re
         const nextCarrierSessionId = nextCarrier?.conversationSessionId;
         unsubscribeCarrier = nextCarrier && nextCarrierSessionId ? storage.subscribe((state, previous) => {
           const serverId = nextCarrier.conversationSessionAddress.serverId;
+          const session = state.sessions[nextCarrierSessionId];
+          const previousSession = previous.sessions[nextCarrierSessionId];
+          const metadata = session ? readSessionOwnerMetadataView(session) : null;
+          const previousMetadata = previousSession ? readSessionOwnerMetadataView(previousSession) : null;
+          // Clear History retires transcript storage. An active direct call can
+          // publish its next final to a fresh carrier without reopening media.
+          const transcriptOnlyCarrier = nextCarrier.targetSessionAddress === null
+            && isVoiceTranscriptHistorySessionMetadata(previousMetadata);
           const retired = isSessionRetiredForServer(state.deletedSessionIds, nextCarrierSessionId, serverId);
           if (retired && !isSessionRetiredForServer(previous.deletedSessionIds, nextCarrierSessionId, serverId)
-            && carrierLifetime?.isCurrent()) {
+            && !transcriptOnlyCarrier && carrierLifetime?.isCurrent()) {
             const current = controller.getSnapshot();
             if (current.adapterId === nextCarrier.adapterId && current.sessionId === nextCarrier.controlSessionId) {
               fireAndForget(controller.stop(nextCarrier.controlSessionId), { tag: 'VoiceSessionRuntime.deletedConversation' });
             }
           }
-          const session = state.sessions[nextCarrierSessionId];
-          const previousSession = previous.sessions[nextCarrierSessionId];
-          const metadata = session ? readSessionOwnerMetadataView(session) : null;
-          const previousMetadata = previousSession ? readSessionOwnerMetadataView(previousSession) : null;
           const stop = readSessionExplicitStopV1FromMetadata(metadata);
           const previousStop = readSessionExplicitStopV1FromMetadata(previousMetadata);
           if (session?.serverId === serverId && carrierLifetime?.isCurrent()

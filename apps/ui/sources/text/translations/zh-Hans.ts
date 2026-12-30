@@ -11290,6 +11290,7 @@ export const zhHans: TranslationStructure = {
   },
 
   voiceSurface: {
+    earlierConversationUnavailable: ({ service }: { service: string }) => `${service} 不知道之前说过什么。`,
     sessionCreated: '会话已创建。',
     sessionStartUnsure: '尚未确认是否已启动。再次启动前，请先查看你的会话。',
     approvalTapRequired: '尚未执行任何操作。此请求需要在 Happier 中点击确认。打开请求以批准或拒绝。',

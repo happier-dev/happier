@@ -9,12 +9,19 @@ import { readSessionSnapshotForAuthority, SessionSnapshotReadError } from '@/syn
 import { openNamedSessionMessages } from '@/sync/runtime/readStoredSessionContent';
 import { captureEncryptionGenerationCurrentness } from '@/sync/encryption/encryption';
 
-type Input = Parameters<NonNullable<ActionExecutorDeps['sessionTranscriptGet']>>[0];
+type Input = Omit<Parameters<NonNullable<ActionExecutorDeps['sessionTranscriptGet']>>[0], 'context'> & { context?: unknown };
+type TranscriptPage = Exclude<SessionTranscriptGetResult, { ok: true }> | (
+    Omit<Extract<SessionTranscriptGetResult, { ok: true }>, 'items'> & {
+        items: (SessionTranscriptGetItem & { localId?: string })[];
+    }
+);
 function failure(errorCode: string): SessionTranscriptGetResult { return { ok: false, errorCode, errorMessage: errorCode }; }
 function refuse(code: string): never { throw Object.assign(new Error(code), { code }); }
 
 /** The Action's exact-Home reader uses current grants and committed rows, independently of the loaded UI window. */
-export async function readSessionTranscriptForAction(input: Input, scope: ServerAccountScope): Promise<SessionTranscriptGetResult> {
+export async function readSessionTranscriptForAction(
+    input: Input, scope: ServerAccountScope, appOptions?: Readonly<{ includeLocalIds: true; onSession?(session: Awaited<ReturnType<typeof readSessionSnapshotForAuthority>>['session']): void }>,
+): Promise<TranscriptPage> {
     if (input.projection) return failure('external_shareable_projection_unavailable');
     const direction = input.direction ?? 'before';
     // Reading forward starts at the beginning: without a position, Home answers with the newest rows.
@@ -33,6 +40,7 @@ export async function readSessionTranscriptForAction(input: Input, scope: Server
                 isCurrent: () => { check(); return true; } });
             check();
             if (session.access?.capabilities.readTranscript !== true) return failure('session_access_denied');
+            appOptions?.onSession?.(session);
             if (session.encryptionMode !== 'plain' && session.encryptionMode !== 'e2ee') return failure('session_encryption_not_found');
             const encryption = authority.context.encryption?.getSessionEncryption(input.sessionId) ?? null;
             const contentContext = session.encryptionMode === 'plain' ? { mode: 'plain' as const } : { mode: 'e2ee' as const, encryption };
@@ -58,7 +66,7 @@ export async function readSessionTranscriptForAction(input: Input, scope: Server
                 || page.hasMore !== false || page.nextBeforeSeq != null || page.nextAfterSeq != null)) return failure('session_transcript_unavailable');
             const openedRows = await openNamedSessionMessages(contentContext, page.messages, guard.signal);
             check();
-            const items: SessionTranscriptGetItem[] = [];
+            const items: (SessionTranscriptGetItem & { localId?: string })[] = [];
             let payloadTruncations = 0;
             for (let index = 0; index < page.messages.length; index += 1) {
                 const row = page.messages[index]!;
@@ -83,6 +91,7 @@ export async function readSessionTranscriptForAction(input: Input, scope: Server
                     }
                 }
                 items.push({ id: row.id, seq: row.seq, createdAt: row.createdAt, semanticRole: role, role, kind: body.kind,
+                    ...(appOptions?.includeLocalIds && row.localId ? { localId: row.localId } : {}),
                     ...(row.messageRole ? { storedMessageRole: row.messageRole } : {}),
                     ...(body.text !== undefined ? { text: maxChars == null ? body.text : body.text.slice(0, maxChars) } : {}),
                     ...(body.summary !== undefined ? { summary: maxChars == null ? body.summary : body.summary.slice(0, maxChars) } : {}),

@@ -43,7 +43,7 @@ import { translateVoiceReadiness } from '@/voice/settings/panels/voiceProviderRe
 import { speakDeviceText } from '@/voice/local/speakDeviceText';
 import { VOICE_RUNTIME_CONFIG_DEFAULTS } from '@/voice/runtime/voiceRuntimeConfigDefaults';
 import { markVoiceConversationAssistantTurnInterrupted } from '@/voice/transcript/voiceTurnInterruption';
-import { isCanonicalVoiceTranscriptPersistenceEvent } from '@/voice/transcript/voiceConversationTranscript';
+import { appendVoiceConversationNoteText, isCanonicalVoiceTranscriptPersistenceEvent } from '@/voice/transcript/voiceConversationTranscript';
 import { isPermissionDeniedMicrophoneError } from '@/utils/platform/microphonePermissions';
 import { randomUUID } from '@/platform/randomUUID';
 import type { VoiceVisualFeatureRegistration } from '@/voice/visual/registerVoiceVisualFeature';
@@ -209,6 +209,10 @@ export function createBundledRealtimeProviderRuntime(
     silentSince: number | null;
     inUseVoice: VoiceSessionSnapshot['inUseVoice'];
     preparedInstructionsFor: VoiceSessionSnapshot['preparedInstructionsFor'];
+    retainedConversationAvailable?: boolean;
+    conversationReplay?: Readonly<{ hadEarlierWords: boolean; replayed: boolean }>;
+    replayConnected?: boolean;
+    replayNoteRecorded?: boolean;
   };
   const resourceAttempts = new Map<number, ResourceAttempt>();
   const directMediaReleaseByAttemptIdentity = new Map<string, Promise<void>>();
@@ -489,18 +493,41 @@ export function createBundledRealtimeProviderRuntime(
     inputWriter?.close();
     closeOutputLevelWriter();
   };
+  const publishReplayNote = (attempt: ResourceAttempt, transcript: ActiveTranscriptAttempt | null) => {
+    const replay = attempt.conversationReplay;
+    if (!config.providerTitle || !attempt.replayConnected || attempt.replayNoteRecorded
+      || attempt.releasePromise || !transcript?.conversationSessionId || activeTranscriptAttempt !== transcript
+      || !replay?.hadEarlierWords || replay.replayed || attempt.retainedConversationAvailable) return;
+    attempt.replayNoteRecorded = true;
+    appendVoiceConversationNoteText({
+      conversationSessionId: transcript.conversationSessionId,
+      text: t('voiceSurface.earlierConversationUnavailable', { service: config.providerTitle }),
+    });
+  };
   const protocol: VoiceRealtimeProtocolAdapter = Object.freeze({
     ...config.protocol,
     async prepare(input) {
       try {
         const attempt = resourceAttempts.get(input.attemptId) ?? createResourceAttempt();
         resourceAttempts.set(input.attemptId, attempt);
-        const prepared = await config.protocol.prepare(input);
+        const transcript = activeTranscriptAttempt;
+        const transcriptAttemptId = transcript?.attemptIdentity ?? undefined;
+        const prepared = await config.protocol.prepare({
+          ...input,
+          transcriptAttemptId,
+          onConversationReplay: (result) => {
+            attempt.conversationReplay = result;
+            publishReplayNote(attempt, transcript);
+          },
+        });
         if (attempt && !input.signal.aborted && !disposed && isCurrentGeneration()
           && resourceAttempts.get(input.attemptId) === attempt && attempt.releasePromise === null
           && runtime?.getOwnedAttemptId() === input.attemptId) {
           attempt.inUseVoice = prepared.kind === 'prepared' ? prepared.inUseVoice : undefined;
           attempt.preparedInstructionsFor = prepared.kind === 'prepared' ? prepared.preparedInstructionsFor : undefined;
+          if (input.reason === 'initial') {
+            attempt.retainedConversationAvailable = prepared.kind === 'prepared' && prepared.retainedConversationAvailable === true;
+          }
         }
         return prepared;
       } catch (error) {
@@ -1757,10 +1784,12 @@ export function createBundledRealtimeProviderRuntime(
 
   const sendEvents = async (events: readonly VoiceRealtimeJsonValue[], turnOrigin?: SpokenActionTurnOrigin, opensResponse = true, resumesPersonTurn = false): Promise<void> => {
     for (const [index, event] of events.entries()) {
-      const sent = await runtime!.sendClientControl(event, turnOrigin && index === 0 ? { turnOrigin, opensResponse, resumesPersonTurn } : undefined).catch(() => {
+      const sent = await runtime!.sendClientControl(event, turnOrigin && index === 0 ? { turnOrigin, opensResponse, resumesPersonTurn } : undefined).catch((error: unknown) => {
         // Native SDK exceptions are not a public diagnostic channel. The
         // failed promise alone cannot prove whether bytes reached the provider,
         // so retain an ordinary unknown-outcome failure, not before-effect custody.
+        const code = readSafeVoiceRuntimeFailureCode(error);
+        if (code) throw Object.assign(new Error(code), { code });
         throw new Error('voice_service_unavailable');
       });
       if (sent.status !== 'sent') throw new Error('voice_service_unavailable');
@@ -1920,8 +1949,8 @@ export function createBundledRealtimeProviderRuntime(
           return sendEvents(encodePostBargeInControls());
         } }
       : {}),
-    onInterruptError: () => {
-      if (runtime) fireAndForget(runtime.fail('voice_interruption_failed'), { tag: 'VoiceConversation.interruptionFailure' });
+    onInterruptError: (error) => {
+      if (runtime) fireAndForget(runtime.fail(readSafeVoiceRuntimeFailureCode(error) ?? 'voice_interruption_failed'), { tag: 'VoiceConversation.interruptionFailure' });
     },
     transitionToSpeaking: (controlSessionId) => host.machine.transitionToSpeaking(controlSessionId, providerId),
     transitionToConnected: (controlSessionId) => host.machine.transitionToConnected(controlSessionId, providerId),
@@ -2055,6 +2084,12 @@ export function createBundledRealtimeProviderRuntime(
     if (!isStartAttemptCurrent()) return;
     activeStartAttempt = null;
     if (result.status === 'connected') {
+      const attemptId = runtime?.getOwnedAttemptId();
+      const attempt = attemptId == null ? null : resourceAttempts.get(attemptId);
+      if (attempt) {
+        attempt.replayConnected = true;
+        publishReplayNote(attempt, transcriptAttempt);
+      }
       host.voiceHooks.onConnected?.(controlSessionId);
       if (usesProviderManagedMic) {
         inputLevelWriter = host.openLevelWriter({ channel: 'input', sourceId: levelSourceId });
@@ -2257,7 +2292,10 @@ export function createBundledRealtimeProviderRuntime(
   const adapter: VoiceAdapterController = Object.freeze({
     id: providerId,
     engineKind: 'realtime',
-    ...(config.providerSource ? { transcriptSource: config.providerSource } : {}),
+    get transcriptSource() {
+      const attemptId = runtime?.getOwnedAttemptId();
+      return (attemptId == null ? undefined : resourceAttempts.get(attemptId)?.transcriptSource) ?? config.providerSource;
+    },
     conversationTargeting: config.execution.kind === 'experimental_agent_session_realtime'
       ? 'bound_conversation'
       : 'route_target',

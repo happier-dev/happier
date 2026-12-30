@@ -502,6 +502,11 @@ export type VoiceProviderExecutionAuthority =
         agentSessionRealtime: PluginVoiceAgentSessionRealtimeService;
     }>;
 
+export type VoiceReplayTextTurn = Readonly<{ role: 'user' | 'assistant'; text: string }>;
+export type PrepareVoiceConversationReplay = (
+    recipient: Readonly<{ endpoint: string; account?: 'home_hosted' | 'provider_connection' }>,
+) => (accept?: (turns: readonly VoiceReplayTextTurn[], maxSeedChars: number) => boolean) => readonly VoiceReplayTextTurn[];
+
 export type RealtimeVoiceProviderProtocol = Readonly<{
     preflight?(input: Readonly<{
         controlSessionId: string;
@@ -530,6 +535,8 @@ export type RealtimeVoiceProviderProtocol = Readonly<{
         attemptPolicy?: VoiceRealtimeAttemptPolicy;
         providerConversation: VoiceProviderConversationService | null;
         hostedConversation: VoiceHostedConversationService | null;
+        /** Bundled direct-media host only. Take the available replay at service connection startup. */
+        prepareConversationReplay?: PrepareVoiceConversationReplay;
         signal: AbortSignal;
     }>): Promise<VoiceRealtimePreparation>;
     decodeControl(event: VoiceRealtimeJsonValue): readonly VoiceRealtimeCanonicalEvent[];

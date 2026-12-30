@@ -10983,6 +10983,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
     },
 
       voiceSurface: {
+        earlierConversationUnavailable: ({ service }: { service: string }) => `${service} no sap què s’ha dit abans.`,
         sessionCreated: 'Sessió creada.',
         sessionStartUnsure: 'Encara no s’ha confirmat l’inici. Comprova les teves sessions abans d’iniciar-ne una altra.',
         approvalTapRequired: 'Encara no ha passat res. Aquesta sol·licitud requereix un toc a Happier. Obre-la per aprovar-la o rebutjar-la.',

@@ -11919,6 +11919,7 @@ localTailscale: {
   },
 
   voiceSurface: {
+    earlierConversationUnavailable: ({ service }: { service: string }) => `${service} は、これまでの会話の内容を知りません。`,
     sessionCreated: 'セッションを作成しました。',
     sessionStartUnsure: '開始はまだ確認できていません。別のセッションを開始する前に、セッション一覧を確認してください。',
     approvalTapRequired: 'まだ何も実行されていません。このリクエストは Happier でのタップが必要です。開いて承認または拒否してください。',

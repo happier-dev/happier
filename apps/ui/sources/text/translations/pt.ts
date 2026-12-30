@@ -11713,6 +11713,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
   },
 
   voiceSurface: {
+    earlierConversationUnavailable: ({ service }: { service: string }) => `${service} não sabe o que foi dito antes.`,
     sessionCreated: 'Sessão criada.',
     sessionStartUnsure: 'O início ainda não foi confirmado. Verifique suas sessões antes de iniciar outra.',
     approvalTapRequired: 'Ainda não aconteceu nada. Este pedido requer um toque no Happier. Abra-o para aprovar ou rejeitar.',

@@ -228,6 +228,27 @@ describe('metadata schema consumer contracts', () => {
       .toEqual({ t: 'plain', v: created.ownerMetadata });
   });
 
+  it.each(['plain', 'e2ee'] as const)('keeps the Voice recipient and memory epoch private in %s Accounts', (accountMode) => {
+    const voiceProviderConversationsV1 = { v: 1,
+      replay: { providerId: 'happier.xai/realtime', endpoint: 'wss://api.x.ai/v1/realtime',
+        credentialIdentity: 'savedSecret:fixture-revision', transcriptEpoch: 5, afterSeq: 23, attemptIds: ['fixture-call'] },
+      providers: {
+        'happier.xai/realtime': { conversationId: 'vendor-conversation', updatedAt: 0,
+          credentialIdentity: 'savedSecret:fixture-revision', transcriptEpoch: 5, attemptId: 'fixture-call' },
+      },
+    };
+    const metadata = { voiceProviderConversationsV1 };
+    const created = createSessionOwnerMetadataV1({ metadata });
+    if (!created.ok) throw new Error('Voice provider conversation rejected');
+    const envelope = accountMode === 'plain'
+      ? createPlainSessionOwnerMetadataEnvelopeV1(created.ownerMetadata)
+      : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'session_owner_metadata',
+        material: material(7), payload: created.ownerMetadata, randomBytes: deterministicRandomBytes(3) }) };
+    const opened = openSessionOwnerMetadataEnvelopeV1({ accountMode, envelope, material: material(7) });
+    expect(opened).toMatchObject({ ok: true, ownerMetadata: { system: metadata } });
+    expect(projectSessionSharedMetadataV1({ metadata })).toEqual({ v: 1 });
+  });
+
   it.each([
     { providerId: 'unqualified', conversationId: 'conversation', updatedAt: 0 },
     { providerId: 'happier.xai/realtime', conversationId: '', updatedAt: 0 },

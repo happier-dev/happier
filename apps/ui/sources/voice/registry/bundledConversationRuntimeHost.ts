@@ -127,6 +127,7 @@ import {
 } from '@/voice/tools/resolveDisabledVoiceActionIds';
 import {
   readVoiceProviderConversationMetadata,
+  type VoiceProviderConversationReference,
   writeVoiceProviderConversationMetadata,
 } from '@/voice/persistence/voiceProviderConversationMetadata';
 import {
@@ -1264,16 +1265,12 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
       if (!canPersistProviderConversationState(input)) return null;
       const session = storage.getState().sessions[input.conversationSessionId] ?? null;
       const metadata = session ? readSessionOwnerMetadataView(session) : null;
-      const state = readVoiceProviderConversationMetadata(metadata, input.providerId);
-      return state ? Object.freeze({
-        conversationId: state.conversationId,
-        updatedAt: state.updatedAt,
-      }) : null;
+      return readVoiceProviderConversationMetadata(metadata, input.providerId);
     },
     async writeProviderConversationState(input: Readonly<{
       providerId: string;
       conversationSessionId: string;
-      state: Readonly<{ conversationId: string }> | null;
+      state: VoiceProviderConversationReference | null;
     }>) {
       const session = storage.getState().sessions[input.conversationSessionId] ?? null;
       if (

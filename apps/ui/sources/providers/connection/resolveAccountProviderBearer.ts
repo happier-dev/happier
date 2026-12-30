@@ -1,3 +1,4 @@
+import { formatSavedSecretCatalogFingerprintV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { resolveAccountCustomProviderBearerV1 } from '@happier-dev/protocol/providers/connections/accountProviderActionV1';
 import { createProviderErrorV1, type ProviderErrorCodeV1 } from '@happier-dev/protocol/providers/errors';
 
@@ -31,7 +32,10 @@ export async function resolveAccountProviderBearer(input: Readonly<{
     signal.throwIfAborted();
     account.assertCurrent();
     if (!secret.ok || !secret.value) return decline('provider_secret_unavailable');
-    return { kind: 'ready', baseUrl: admitted.baseUrl, bearer: secret.value,
+    const credentialIdentity = formatSavedSecretCatalogFingerprintV1({
+      ref: admitted.savedSecretId, source: 'shared_resource', revision: secret.revision,
+    });
+    return { kind: 'ready', baseUrl: admitted.baseUrl, bearer: secret.value, credentialIdentity,
       ...(admitted.model ? { model: admitted.model } : {}) } as const;
   } finally {
     account.dispose();

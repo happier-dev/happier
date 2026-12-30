@@ -23,6 +23,7 @@ export type { VoiceMicrophoneMode } from '../client.js';
 export type { VoiceOutputInterruptionResolution } from '../client.js';
 export type { VoiceOutputDrainResult, VoiceOutputPlayback, VoiceHostTextPlayback } from '../client.js';
 export type { VoiceProviderConversationService } from '../client.js';
+export type { PrepareVoiceConversationReplay, VoiceReplayTextTurn } from '../client.js';
 export type { VoiceProviderExecutionAuthority } from '../client.js';
 export type { VoiceRealtimeCanonicalEvent } from '../client.js';
 export type { VoiceRealtimeConnection } from '../client.js';

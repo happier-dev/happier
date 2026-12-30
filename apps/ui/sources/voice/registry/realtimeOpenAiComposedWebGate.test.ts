@@ -544,11 +544,13 @@ describe('realtime_openai source-composed WebRTC gate', () => {
   let allowedTranscriptMessageUrls: Set<string>;
   let accountConnection: Awaited<ReturnType<typeof createOpenAiVoiceRuntimeEnvironment>>['accountConnection'];
   let purposes: Awaited<ReturnType<typeof createOpenAiVoiceRuntimeEnvironment>>['purposes'];
+  let onTranscriptPageRead: ((path: string) => void) | undefined;
   const voiceRequest = vi.fn<(path: string, init: RequestInit | undefined, url: URL) => Response | undefined | Promise<Response | undefined>>();
   // Connected Account credential tests live in the nested suite below; every other
   // case composes the approved SavedSecret source.
   beforeEach(async context => {
     voiceRequest.mockReset();
+    onTranscriptPageRead = undefined;
     environment = await createOpenAiVoiceRuntimeEnvironment({
       credentialSource: context.task.suite?.name === CONNECTED_ACCOUNT_CREDENTIAL_SUITE ? 'connectedAccount' : 'savedSecret',
       ...(context.task.name.startsWith('admits Session sends') ? { serverIdentityId: 'srv_realtime_send' } : {}),
@@ -563,6 +565,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
         serverFeatures: createRootLayoutFeaturesResponse({ features: { voice: { enabled: true } } }),
       } : {}),
       voiceRequest,
+      onTranscriptPageRead: path => onTranscriptPageRead?.(path),
     });
     await environment.configureVoice(acceptHostedVoiceProcessing(voiceSettingsParse(environment.persistedAccountSettings.voiceSettingsV1)));
     ({ transcriptRequest, sessionHttp, homeRequest, allowedTranscriptMessageUrls, accountConnection, purposes } = environment);
@@ -3986,12 +3989,256 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     }
   });
 
+  it('sends the retained Hosted conversation in the first request of its next two calls', async () => {
+    const browser = installVoiceWebRtcBrowserBoundary({ createAudioContext: () => new TestVoiceAudioContext() as unknown as AudioContext });
+    vi.stubGlobal('WebSocket', XaiVoiceWebSocket);
+    XaiVoiceWebSocket.instances.length = 0;
+    voiceRequest.mockImplementation(path => {
+      if (path === '/v1/voice/token') return Response.json({ allowed: true, token: 'hosted-test-token',
+        leaseId: 'hosted-test-lease', bindingNonce: 'hosted-test-binding', expiresAtMs: Date.now() + 55_000,
+        endpointUrl: 'wss://hosted.example.test/v1/realtime', reservedSeconds: 55, purpose: 'conversation' });
+      if (path === '/v1/voice/session/complete' || path === '/v1/voice/session/release') return Response.json({ ok: true });
+    });
+    const voice = voiceSettingsParse(environment.persistedAccountSettings.voiceSettingsV1);
+    await environment.configureVoice({ ...acceptHostedVoiceProcessing(voice), providerId: HAPPIER_HOSTED_VOICE_PROVIDER_ID });
+    let composed = await environment.createRuntime(browser);
+    const selection = {
+      kind: 'continue' as const,
+      conversationSessionAddress: { sessionId: OPENAI_HISTORY_SESSION_ID, serverId: environment.accountConnection.serverId },
+    };
+    try {
+      for (let index = 0; index < 3; index += 1) {
+        if (index === 2) {
+          await composed.runtime.dispose();
+          composed.hostLease.revoke();
+          storage.setState(state => {
+            const sessions = { ...state.sessions };
+            delete sessions[OPENAI_HISTORY_SESSION_ID];
+            return { sessions, sessionMessages: {} };
+          });
+          composed = await environment.createRuntime(browser);
+        }
+        const starting = composed.adapter.start({
+          sessionId: '', requestedTargetSessionAddress: null, initialContext: '',
+          ...(index === 1 ? {} : { conversationSelection: selection }),
+        });
+        await waitForTestEvent(XaiVoiceWebSocket.subscribe, () => XaiVoiceWebSocket.instances[index]?.readyState,
+          state => state === XaiVoiceWebSocket.OPEN);
+        const socket = XaiVoiceWebSocket.instances[index]!;
+        socket.emit('message', { data: JSON.stringify({ type: 'session.created', session: { id: 'sess_hosted' } }) });
+        await starting;
+
+        if (index > 0) {
+          const replayed = socket.sent.map(frame => JSON.parse(frame)).filter(frame => frame.type === 'conversation.item.create');
+          expect(replayed).toEqual(expect.arrayContaining([expect.objectContaining({
+            item: expect.objectContaining({ content: [expect.objectContaining({ text: 'committed first Hosted turn' })] }),
+          })]));
+        } else {
+          socket.emit('message', { data: JSON.stringify({
+            type: 'conversation.item.input_audio_transcription.completed',
+            event_id: 'cold-hosted-user-final', item_id: 'cold-hosted-user', transcript: 'committed first Hosted turn',
+          }) });
+          await waitForTestEvent(storage.subscribe, () => expect(
+            readCanonicalVoiceTranscriptSnapshot(OPENAI_HISTORY_SESSION_ID),
+          ).toEqual([expect.objectContaining({ role: 'user', text: 'committed first Hosted turn' })]));
+        }
+        await composed.adapter.stop({ sessionId: composed.controlSessionId });
+      }
+    } finally {
+      await composed.runtime.dispose();
+      composed.hostLease.revoke();
+      browser.restore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each(['ready', 'unreadable', 'late', 'new', 'forget', 'shared credential changed', 'colleague shared credential', 'memory off', 'mixed services', 'oversize'] as const)(
+    'sends committed OpenAI words only if retained Home context is %s', async mode => {
+    const browser = installVoiceWebRtcBrowserBoundary({ createAudioContext: () => new TestVoiceAudioContext() as unknown as AudioContext });
+    if (mode === 'shared credential changed' || mode === 'colleague shared credential') {
+      await environment.installSavedSecretSettings();
+    }
+    let composed = await environment.createRuntime(browser, { useProductionAccountOperations: true });
+    const selection = {
+      kind: 'continue' as const,
+      conversationSessionAddress: { sessionId: OPENAI_HISTORY_SESSION_ID, serverId: environment.accountConnection.serverId },
+    };
+    const words = mode === 'oversize' ? 'large prior OpenAI turn '.repeat(6_000) : 'committed first OpenAI turn';
+    const lateRead = createDeferred<void>();
+    let openedHomeTranscript = createDeferred<void>();
+    const transcriptPath = `/v1/sessions/${OPENAI_HISTORY_SESSION_ID}/messages`;
+    onTranscriptPageRead = path => {
+      if (path.split('/')[3] === OPENAI_HISTORY_SESSION_ID) openedHomeTranscript.resolve();
+    };
+    const defaultVoiceRequest = voiceRequest.getMockImplementation();
+    const mixed = mode === 'mixed services';
+    const newStretchWords = 'words spoken only after switching back to OpenAI';
+    try {
+      for (let index = 0; index < 3; index += 1) {
+        if (index === 2) {
+          await composed.runtime.dispose();
+          composed.hostLease.revoke();
+          storage.setState(state => {
+            const sessions = { ...state.sessions };
+            delete sessions[OPENAI_HISTORY_SESSION_ID];
+            return { sessions };
+          });
+          composed = await environment.createRuntime(browser, { useProductionAccountOperations: true });
+        }
+        if (index === 1 && (mode === 'unreadable' || mode === 'late')) {
+          voiceRequest.mockImplementation(async (path, init, url) => {
+            if (path === transcriptPath && (init?.method ?? 'GET') === 'GET') {
+              if (mode === 'late') await lateRead.promise;
+              else return Response.json({ messages: [{ id: 'opaque-turn', seq: 2, localId: null,
+                createdAt: 1, content: { t: 'encrypted', c: 'unopenable' } }], hasMore: false });
+            }
+            return await defaultVoiceRequest?.(path, init, url);
+          });
+        }
+        openedHomeTranscript = createDeferred<void>();
+        const starting = composed.runtime.adapter.start({
+          sessionId: '', requestedTargetSessionAddress: null, initialContext: '',
+          ...(mode === 'new' && index === 1 ? { conversationSelection: { kind: 'new' } as const }
+            : index === 1 ? {} : { conversationSelection: selection }),
+        });
+        const peer = await browser.peerCreated(index);
+        await peer.remoteDescriptionSet;
+        if (index > 0 && mode !== 'late' && mode !== 'new') {
+          await Promise.race([openedHomeTranscript.promise, starting.then(() => {
+            throw new Error('Voice finished connecting before the Home page was read');
+          })]);
+          // Deliver the provider's channel-open event after the Home response
+          // has had its ordinary microtask turn for authentication and decoding.
+          await new Promise<void>(resolve => setImmediate(resolve));
+        }
+        peer.channel.open();
+        await starting;
+
+        if (index > 0) {
+          const frames = peer.channel.sent.map(frame => JSON.parse(String(frame)));
+          const replayed = frames.filter(frame => frame.type === 'conversation.item.create');
+          expect(JSON.stringify(frames)).not.toContain('local words stay in History');
+          expect(JSON.stringify(frames)).not.toContain('words spoken only to Hosted');
+          if (mode === 'ready' || (mixed && index === 2)) {
+            const expected = mixed ? newStretchWords : words;
+            expect(replayed, `cold OpenAI Start ${index + 1}`).toEqual(expect.arrayContaining([expect.objectContaining({
+              item: expect.objectContaining({ content: [expect.objectContaining({ text: expected })] }),
+            })]));
+            if (mixed) expect(JSON.stringify(frames)).not.toContain(words);
+          } else {
+            expect(replayed, `cold OpenAI Start ${index + 1}`).toEqual([]);
+            lateRead.resolve();
+            if (mode !== 'new') {
+              const expectedNote = t('voiceSurface.earlierConversationUnavailable', { service: 'OpenAI Realtime Voice' });
+              await vi.waitFor(() => expect(selectVoiceTranscriptEntriesForConversationSession(storage.getState(), OPENAI_HISTORY_SESSION_ID)
+                .filter(row => row.kind === 'note' && row.text === expectedNote)).toHaveLength(1));
+            }
+            if (!mixed) break;
+            peer.channel.message(JSON.stringify({
+              type: 'conversation.item.input_audio_transcription.completed',
+              event_id: 'back-on-openai-final', item_id: 'back-on-openai', content_index: 0,
+              transcript: newStretchWords, usage: { type: 'duration', seconds: 1 },
+            }));
+            await waitForTestEvent(storage.subscribe, () => expect(
+              readCanonicalVoiceTranscriptSnapshot(OPENAI_HISTORY_SESSION_ID),
+            ).toEqual(expect.arrayContaining([expect.objectContaining({ role: 'user', text: newStretchWords })])));
+          }
+        } else {
+          peer.channel.message(JSON.stringify({
+            type: 'conversation.item.input_audio_transcription.completed',
+            event_id: 'cold-openai-user-final', item_id: 'cold-openai-user', content_index: 0,
+            transcript: words, usage: { type: 'duration', seconds: 1 },
+          }));
+          await waitForTestEvent(storage.subscribe, () => expect(
+            readCanonicalVoiceTranscriptSnapshot(OPENAI_HISTORY_SESSION_ID),
+          ).toEqual([expect.objectContaining({ role: 'user', text: words })]));
+        }
+        await composed.runtime.adapter.stop({ sessionId: composed.controlSessionId });
+        if (index === 0) {
+          if (mode === 'forget') {
+            const { invalidatePersistentVoiceTranscript } = await import('@/voice/persistence/invalidatePersistentVoiceTranscript');
+            await invalidatePersistentVoiceTranscript(storage.getState().settingsScope);
+          } else if (mode === 'mixed services') {
+            await composed.runtime.dispose();
+            composed.hostLease.revoke();
+            vi.stubGlobal('WebSocket', XaiVoiceWebSocket);
+            XaiVoiceWebSocket.instances.length = 0;
+            voiceRequest.mockImplementation(path => {
+              if (path === '/v1/voice/token') return Response.json({ allowed: true, token: 'hosted-test-token',
+                leaseId: 'hosted-test-lease', bindingNonce: 'hosted-test-binding', expiresAtMs: Date.now() + 55_000,
+                endpointUrl: 'wss://hosted.example.test/v1/realtime', reservedSeconds: 55, purpose: 'conversation' });
+              if (path === '/v1/voice/session/complete' || path === '/v1/voice/session/release') return Response.json({ ok: true });
+            });
+            const voice = voiceSettingsParse(environment.persistedAccountSettings.voiceSettingsV1);
+            await environment.configureVoice({ ...voice, providerId: HAPPIER_HOSTED_VOICE_PROVIDER_ID });
+            const hosted = await environment.createRuntime(browser);
+            try {
+              const starting = hosted.adapter.start({ sessionId: '', requestedTargetSessionAddress: null, initialContext: '', conversationSelection: selection });
+              await vi.waitFor(() => expect(XaiVoiceWebSocket.instances[0]?.readyState).toBe(XaiVoiceWebSocket.OPEN));
+              const socket = XaiVoiceWebSocket.instances[0]!;
+              socket.emit('message', { data: JSON.stringify({ type: 'session.created', session: { id: 'sess_hosted' } }) });
+              await starting;
+              const firstRequest = await vi.waitFor(() => {
+                const frame = socket.sent.map(raw => JSON.parse(raw)).find(frame => frame.type === 'session.update');
+                expect(frame).toBeDefined();
+                return frame;
+              });
+              expect(JSON.stringify(firstRequest)).not.toContain(words);
+              expect(socket.sent.join('')).not.toContain(words);
+              socket.emit('message', { data: JSON.stringify({
+                type: 'conversation.item.input_audio_transcription.completed',
+                event_id: 'mixed-hosted-final', item_id: 'mixed-hosted-user', transcript: 'words spoken only to Hosted',
+              }) });
+              await vi.waitFor(async () => {
+                const response = await homeRequest(new URL(transcriptPath, 'https://voice-test.invalid'));
+                const payload = JSON.stringify(await response?.json());
+                expect(payload).toContain('words spoken only to Hosted');
+                expect(payload).toContain(words);
+              });
+              await hosted.adapter.stop({ sessionId: hosted.controlSessionId });
+            } finally {
+              await hosted.runtime.dispose();
+              hosted.hostLease.revoke();
+            }
+            voiceRequest.mockImplementation(defaultVoiceRequest ?? (() => undefined));
+            storage.setState(state => {
+              const sessions = { ...state.sessions };
+              delete sessions[OPENAI_HISTORY_SESSION_ID];
+              return { sessions, sessionMessages: {} };
+            });
+            await environment.configureVoice(voice);
+            composed = await environment.createRuntime(browser, { useProductionAccountOperations: true });
+          } else if (mode === 'shared credential changed') {
+            // Rotate the approved Shared Secret resource, including its catalog revision.
+            await environment.replaceSavedSecretMaterial('sk_source_composed');
+          } else if (mode === 'colleague shared credential') {
+            await environment.selectColleagueSavedSecret();
+          } else if (mode === 'memory off') {
+            await sync.patchSessionMetadataWithRetry(OPENAI_HISTORY_SESSION_ID, metadata => ({
+              ...metadata, work: { ...metadata.work, memoryEnabled: false },
+            }));
+          } else if (mode === 'ready') {
+            const { persistVoiceConversationSpokenAssistantText } = await import('@/voice/transcript/voiceConversationTranscript');
+            await persistVoiceConversationSpokenAssistantText({
+              conversationSessionId: OPENAI_HISTORY_SESSION_ID, text: 'local words stay in History',
+            });
+          }
+        }
+      }
+    } finally {
+      lateRead.resolve();
+      await composed.runtime.dispose();
+      composed.hostLease.revoke();
+      browser.restore();
+    }
+  });
+
   it.each([
     ['NotFoundError', 'mic_unavailable', 'retry'],
     ['NotAllowedError', 'mic_permission_denied', 'open_settings'],
   ] as const)('presents the WebRTC microphone recovery for %s', async (name, errorCode, errorRecoveryAction) => {
     const browser = installVoiceWebRtcBrowserBoundary();
-    const composed = await environment.createRuntime(browser);
+    const composed = await environment.createRuntime(browser, { useProductionAccountOperations: true });
     vi.mocked(navigator.mediaDevices.getUserMedia).mockRejectedValueOnce(new DOMException('Microphone unavailable', name));
     try {
       await composed.runtime.adapter.start({ sessionId: '', requestedTargetSessionAddress: null }).catch(error => {

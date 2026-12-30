@@ -1,3 +1,4 @@
+import type { VoiceProviderConversationReference, VoiceProviderConversationState } from '@/voice/persistence/voiceProviderConversationMetadata';
 import type {
   ConnectedServiceBindingsV2} from '@happier-dev/protocol/connect/connected-service-bindings';
 import type {
@@ -267,11 +268,11 @@ export type BundledRealtimeProviderRuntimeHost = Readonly<{
   readProviderConversationState?(input: Readonly<{
     providerId: string;
     conversationSessionId: string;
-  }>): Promise<Readonly<{ conversationId: string; updatedAt: number }> | null>;
+  }>): Promise<VoiceProviderConversationState | null>;
   writeProviderConversationState?(input: Readonly<{
     providerId: string;
     conversationSessionId: string;
-    state: Readonly<{ conversationId: string }> | null;
+    state: VoiceProviderConversationReference | null;
   }>): Promise<void>;
   forgetProviderConversationState?(input: Readonly<{
     providerId: string;
@@ -378,6 +379,7 @@ export type BundledRealtimeProviderRuntimeHost = Readonly<{
 
 type BundledRealtimeProviderRuntimeConfigBase = Readonly<{
   providerId: string;
+  providerTitle?: string;
   providerSource?: Readonly<{
     pluginId: string;
     contributionId: string;

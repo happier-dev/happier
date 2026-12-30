@@ -12428,6 +12428,7 @@ const enVoiceAssistant = {
 };
 
 const enVoiceSurface = {
+  earlierConversationUnavailable: ({ service }: { service: string }) => `${service} doesn’t know what was said before.`,
   sessionCreated: 'Session created.',
   sessionStartUnsure: 'The start isn’t confirmed yet. Check your sessions before you start another.',
   approvalTapRequired: 'Nothing has happened yet. This request needs a tap in Happier. Open it to approve or reject.',

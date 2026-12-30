@@ -232,7 +232,7 @@ RealtimeVoiceProviderRuntime & Readonly<{
     // owns the canonical audio-mode lease and the only Voice session lifecycle.
     microphoneMode: 'provider_managed',
     outputLevelMeter: 'unavailable',
-    async createConnection({ session, media, tools, execution, interruption }) {
+    async createConnection({ session, attemptId, media, tools, execution, interruption }) {
       if (disposed) throw new Error('elevenlabs_runtime_disposed');
       if (execution.kind !== 'direct_media') {
         throw new Error('elevenlabs_direct_media_authority_required');
@@ -245,6 +245,7 @@ RealtimeVoiceProviderRuntime & Readonly<{
         createSdkHandleConnection: media.createSdkHandleConnection,
         handle,
         startConfig: session.config,
+        resolveStartConfig: () => provider.startConfigWithReplay(attemptId, session.config),
         // Read at connection startup rather than construction: an interruption
         // can change the runtime-owned desired mute between those boundaries.
         // Once startup begins, the handle retains every later update itself.

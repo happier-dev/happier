@@ -66,6 +66,7 @@ export type OpenAiVoiceRuntimeEnvironment = {
   selectConnectedAccount(selection: string | QualifiedConnectedAccountPurposeBindingTargetV1 | null): Promise<void>;
   installSavedSecretSettings(): Promise<ConnectedPurposeCatalogV1>;
   replaceSavedSecretMaterial(value: string | null): Promise<void>;
+  selectColleagueSavedSecret(): Promise<void>;
   installConnectedAccountSettings(): Promise<void>;
   createRuntime(browser: ReturnType<typeof installVoiceWebRtcBrowserBoundary>, options?: OpenAiRuntimeOptions): Promise<OpenAiVoiceRuntime>;
   dispose(): Promise<void>;
@@ -86,6 +87,7 @@ export async function createOpenAiVoiceRuntimeEnvironment(options: Readonly<{
   serverFeatures?: FeaturesResponse;
   serverIdentityId?: string;
   voiceRequest?: (path: string, init: RequestInit | undefined, url: URL) => Response | undefined | Promise<Response | undefined>;
+  onTranscriptPageRead?: (path: string) => void;
   /** The Session's own computer answering a relayed call; undefined leaves the method unanswered. */
   sessionRpc?: (method: string, params: unknown) => unknown;
 }> = {}): Promise<OpenAiVoiceRuntimeEnvironment> {
@@ -105,6 +107,8 @@ export async function createOpenAiVoiceRuntimeEnvironment(options: Readonly<{
   const { createSessionFixture, createPlainSessionCurrentProjectionRecordFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
   const { createMachineFixture, createPlainMachineRowFixture, createMachineReadBatchResponseFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
   const { createCompactSessionListFetchBoundary } = await import('@/dev/testkit/harness/sessionReadBatchHttpBoundary');
+  const { createAccountKvHttpFixture } = await import('@/dev/testkit/fixtures/accountKvHttpFixture');
+  const kv = createAccountKvHttpFixture();
   const { createSessionMetadataHttpBoundary } = await import('@/dev/testkit/harness/sessionMetadataHttpBoundary');
   const { answerVoiceRealtimePreparationHttpRequest } = await import('@/dev/testkit/harness/voiceRealtimePreparationHttpBoundary');
   const { createConnectedPurposeCatalogHttpBoundary } = await import('@/dev/testkit/harness/connectedAccountCatalogBoundary');
@@ -455,6 +459,7 @@ export async function createOpenAiVoiceRuntimeEnvironment(options: Readonly<{
               }),
             });
             return Object.freeze({
+              ...accountOperations,
               request: (input: Parameters<typeof accountOperations.request>[0]) => {
                 requestAccountOperation(input);
                 return accountOperations.request(input);
@@ -568,7 +573,14 @@ export async function createOpenAiVoiceRuntimeEnvironment(options: Readonly<{
     allowedTranscriptMessageUrls = new Set([
       transcriptMessageUrl(OPENAI_HISTORY_SESSION_ID),
     ]);
+    const observeTranscriptPage = (response: Response, path: string, method: string) => {
+      if (method === 'GET' && /^\/v[123]\/sessions\/[^/]+\/messages$/.test(path)) {
+        options.onTranscriptPageRead?.(path);
+      }
+      return response;
+    };
     let nextTranscriptSeq = 0;
+    const committedTranscript = new Map<string, { id: string; seq: number; localId: string; createdAt: number; content: unknown }[]>();
     homeRequest = createCompactSessionListFetchBoundary(async (input: URL | RequestInfo, init?: RequestInit) => {
       if (new URL(String(input)).pathname === '/v2/sessions/read-batch' && init?.method === 'POST') return undefined;
       if (options.serverFeatures && ['/v1/features', '/v1/features/authenticated'].includes(new URL(String(input)).pathname)) {
@@ -577,7 +589,9 @@ export async function createOpenAiVoiceRuntimeEnvironment(options: Readonly<{
       const url = String(input);
       const requestUrl = new URL(url);
       const voiceResponse = await options.voiceRequest?.(requestUrl.pathname, init, requestUrl);
-      if (voiceResponse) return voiceResponse;
+      if (voiceResponse) return observeTranscriptPage(voiceResponse, requestUrl.pathname, init?.method ?? 'GET');
+      const kvResponse = await kv.handleFetch(input, init);
+      if (kvResponse) return kvResponse;
       if (new URL(url).pathname === DELIVERY_MUTE_HTTP_PATHS_V1.account && (init?.method ?? 'GET') === 'GET') {
         return Response.json({ scopes: [] });
       }
@@ -610,7 +624,15 @@ export async function createOpenAiVoiceRuntimeEnvironment(options: Readonly<{
       if (new URL(url).pathname === '/v1/machines/read-batch' && init?.method === 'POST') return createMachineReadBatchResponseFixture(init.body,
         id => id === OPENAI_CREDENTIAL_MACHINE_ID ? createPlainMachineRowFixture({ id, accountId: 'openai-composed-account' }) : null);
       if (new URL(url).pathname === `/v1/machines/${OPENAI_CREDENTIAL_MACHINE_ID}`) return Response.json({ machine: createPlainMachineRowFixture({ id: OPENAI_CREDENTIAL_MACHINE_ID, accountId: 'openai-composed-account' }) });
-      if (/^\/v[123]\/sessions\/[^/]+\/messages$/.test(new URL(url).pathname) && (init?.method ?? 'GET') === 'GET') return Response.json({ messages: [], hasMore: false });
+      if (/^\/v[123]\/sessions\/[^/]+\/messages$/.test(requestUrl.pathname) && (init?.method ?? 'GET') === 'GET') {
+        const rows = committedTranscript.get(requestUrl.pathname.split('/')[3]!) ?? [];
+        const limit = Number(requestUrl.searchParams.get('limit')) || rows.length;
+        const messages = rows.slice(-limit);
+        const hasMore = rows.length > limit;
+        return observeTranscriptPage(Response.json({ messages, hasMore,
+          ...(hasMore && { nextBeforeSeq: messages[0]?.seq }),
+        }), requestUrl.pathname, 'GET');
+      }
       if (new URL(url).pathname === '/v1/sessions' && init?.method === 'POST') return historySessionPost(init);
       if (new URL(url).pathname === '/v2/sessions/lookup-by-tags') {
         const request = SessionLookupByTagsRequestV2Schema.parse(JSON.parse(String(init?.body)));
@@ -644,6 +666,7 @@ export async function createOpenAiVoiceRuntimeEnvironment(options: Readonly<{
       expect(init?.method).toBe('POST');
       const body = JSON.parse(String(init?.body)) as Readonly<{
         localId: string;
+        content: unknown;
       }>;
       const sessionResponse = sessionHttp.handle(url.slice(0, -'/messages'.length));
       if (!sessionResponse) throw new Error('Voice transcript fixture has no persisted Session');
@@ -654,6 +677,9 @@ export async function createOpenAiVoiceRuntimeEnvironment(options: Readonly<{
       // server write; an old head would correctly fail currentness on restart.
       sessionHttp.replaceSession(session.id, SessionCurrentProjectionRecordV1Schema.parse({ ...session, seq, updatedAt: createdAt }));
       nextTranscriptSeq += 1;
+      committedTranscript.set(session.id, [...committedTranscript.get(session.id) ?? [], {
+        id: `openai-history-message-${nextTranscriptSeq}`, seq, localId: body.localId, createdAt, content: body.content,
+      }]);
       return new Response(JSON.stringify({
         didWrite: true,
         message: {
@@ -733,16 +759,26 @@ export async function createOpenAiVoiceRuntimeEnvironment(options: Readonly<{
     const current = storage.getState().settings;
     await publishAccountSettings(applySettings(current, normalizeVoiceSettingsLocalDelta({ voice: voiceSettingsParse(input) }, current)));
   };
-  const installOpenAiSettings = async () => {
+  const installOpenAiSettings = async (selectedResourceId = resourceId) => {
     const selected = buildOpenAiSavedSecretSettings();
     const source = selected.settings.secrets.find(secret => secret.id === OPENAI_SECRET_SOURCE_ID);
     if (!source) throw new Error('OpenAI Voice fixture did not seed its Saved Secret');
     const promoted = promotePersonalSavedSecretReference({
       secrets: [source], voiceSettingsV1: selected.settings.voiceSettingsV1,
-    }, { secretId: source.id, expectedUpdatedAt: source.updatedAt, sharedSecretRef: formatSharedSavedSecretRefV1(resourceId) });
-    await replaceSavedSecretMaterial(OPENAI_SOURCE_CREDENTIAL);
+    }, { secretId: source.id, expectedUpdatedAt: source.updatedAt, sharedSecretRef: formatSharedSavedSecretRefV1(selectedResourceId) });
+    if (selectedResourceId === resourceId) await replaceSavedSecretMaterial(OPENAI_SOURCE_CREDENTIAL);
     await publishAccountSettings(settingsParse({ ...selected.settings, ...promoted.settings }));
     return selected.connectedPurposes;
+  };
+  const selectColleagueSavedSecret = async () => {
+    const ownerAccountId = 'colleague-fixture-account';
+    const sharedResourceId = deriveSavedSecretImportResourceIdV1({ accountId: ownerAccountId,
+      source: { kind: 'personal-saved-secret', secretId: 'colleague-openai-voice' } });
+    upgradeHome.writeFixtureResource(sharedResourceId, 'Colleague OpenAI Voice key', OPENAI_SOURCE_CREDENTIAL, ownerAccountId);
+    const scope = storage.getState().settingsScope;
+    if (!scope) throw new Error('Voice fixture Account scope was not admitted');
+    await refreshSavedSecretCatalog(scope);
+    await installOpenAiSettings(sharedResourceId);
   };
   const installOpenAiConnectedAccountSettings = async () => {
     // Changing the credential source keeps the Account's hosted-processing
@@ -767,7 +803,8 @@ export async function createOpenAiVoiceRuntimeEnvironment(options: Readonly<{
     set persistedAccountSettings(value) { persistedAccountSettings = value; },
     get historySessionPost() { return historySessionPost; },
     set historySessionPost(value) { historySessionPost = value; },
-    publishAccountSettings, configureVoice, selectConnectedAccount, installSavedSecretSettings: installOpenAiSettings, replaceSavedSecretMaterial,
+    publishAccountSettings, configureVoice, selectConnectedAccount, installSavedSecretSettings: installOpenAiSettings,
+    replaceSavedSecretMaterial, selectColleagueSavedSecret,
     installConnectedAccountSettings: installOpenAiConnectedAccountSettings,
     createRuntime: createSourceComposedOpenAiRuntime, dispose,
   };

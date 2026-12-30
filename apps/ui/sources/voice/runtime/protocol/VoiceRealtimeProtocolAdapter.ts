@@ -42,6 +42,8 @@ export type VoiceRealtimeProtocolAdapter = Readonly<{
     attemptId: number;
     reason: 'initial' | 'reconnect' | 'auth_refresh';
     request: VoiceRealtimeJsonValue;
+    transcriptAttemptId?: string;
+    onConversationReplay?: (result: Readonly<{ hadEarlierWords: boolean; replayed: boolean }>) => void;
     signal: AbortSignal;
   }>): Promise<VoiceRealtimePreparation>;
   decodeControl(event: VoiceRealtimeJsonValue): readonly VoiceRealtimeCanonicalEvent[];

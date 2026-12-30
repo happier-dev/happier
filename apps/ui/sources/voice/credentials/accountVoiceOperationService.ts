@@ -49,6 +49,7 @@ export type VoiceAccountOperationAttemptService =
      * request and never materializes the selected secret.
      */
     inspectAvailability(): Promise<void>;
+    readRetainedCredentialIdentity(): Promise<string | null>;
   }>;
 
 type AccountVoiceResponseFailureKind =
@@ -644,6 +645,15 @@ export function createAccountVoiceOperationService(input: Readonly<{
   };
   return Object.freeze({
     inspectAvailability,
+    async readRetainedCredentialIdentity() {
+      await ensureAuthorityReady();
+      const admission = operationAuthorities.values().next().value;
+      if (!admission || admission.resolution.state !== 'resolved' || !admission.lease.isCurrent()) return null;
+      const { source, savedSecret } = admission.resolution.authority;
+      if (source.selection.kind !== 'savedSecret' || savedSecret?.status !== 'ready'
+        || !savedSecret.fingerprint) return null;
+      return savedSecret.fingerprint;
+    },
     async request(request) {
       const operationSignal = composeAccountOperationSignal(input.signal, request.signal);
       let selectedOperationAuthority: AccountOperationCredentialAuthority | null = null;

@@ -1,5 +1,6 @@
 import type { PluginApi } from '@happier-dev/plugin-sdk';
 import type {
+  PrepareVoiceConversationReplay,
   VoiceConnectionMediaHost,
   RealtimeVoiceProviderRuntime,
   VoiceClientAuthArtifact,
@@ -71,6 +72,7 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
     availableForConnection: boolean;
     greetOnOpen: boolean;
     replayEarlierTurns: boolean;
+    takeEarlierTurns?: ReturnType<PrepareVoiceConversationReplay>;
     inputCommitRequired: boolean;
     heldInput: ReturnType<typeof createOpenAiHeldInputControls>;
     /** Automatic: a typed turn and the tool calls it needs answer in text; speech answers aloud. */
@@ -150,7 +152,7 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
       if (signal.aborted) return { kind: 'aborted' };
       return { kind: 'ready' };
     },
-    async prepare({ attemptId, reason, request, platform, providerConfig, credentials, providerConnections, hostedConversation, attemptPolicy, signal }) {
+    async prepare({ attemptId, reason, request, platform, providerConfig, credentials, providerConnections, hostedConversation, attemptPolicy, prepareConversationReplay, signal }) {
       if (signal.aborted) return { kind: 'aborted' };
       const admitted = preparedAuthByAttemptId.get(attemptId);
       if (reason !== 'initial') {
@@ -273,6 +275,19 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
           heldInput,
           typedTurnsAnswerInText: attemptPolicy?.spokenReplies === 'automatic',
           replayEarlierTurns: false,
+          ...(prepareConversationReplay ? { takeEarlierTurns: prepareConversationReplay(
+            preparedAdmission.kind === 'official' ? { endpoint: preparedAdmission.audience }
+              : preparedAdmission.kind === 'hosted' ? {
+                endpoint: readReplayConnectionEndpoint(preparedAdmission.pcm.endpoint), account: 'home_hosted',
+              } : {
+                endpoint: (() => {
+                  const endpoint = readReplayConnectionEndpoint(preparedAdmission.pcm.endpoint);
+                  return endpoint && settings.providerConnectionId
+                    ? JSON.stringify([settings.providerConnectionId, endpoint]) : null;
+                })(),
+                account: 'provider_connection',
+              },
+          ) } : {}),
           completedTurns: [],
         }),
       );
@@ -346,7 +361,12 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
       answeringTypedTurn = false;
       const { completedTurns } = activePreparedAuth;
       if (!completedTurns) throw new Error('voice_webrtc_preparation_invalid');
-      const earlierTurns = activePreparedAuth.replayEarlierTurns ? completedTurns.slice() : [];
+      const earlierTurns = () => {
+        if (activePreparedAuth.replayEarlierTurns) return completedTurns.slice();
+        const turns = activePreparedAuth.takeEarlierTurns?.() ?? [];
+        completedTurns.unshift(...turns);
+        return turns;
+      };
       const rememberControl = (frame: Record<string, unknown> | null) => {
         if (frame?.type === 'conversation.item.truncated' && typeof frame.item_id === 'string') {
           const index = completedTurns.findIndex(turn => turn.audioItemId === frame.item_id);
@@ -426,7 +446,7 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
                 await opening;
                 // Each turn keeps its original role. Only text is carried: earlier
                 // Actions, their results and images are not replayed.
-                for (const turn of earlierTurns) await driver.sendControl(encodeTurnItem(turn));
+                for (const turn of earlierTurns()) await driver.sendControl(encodeTurnItem(turn));
                 // After the replay, so new speech can't get in front of the earlier words.
                 if (announcement && !await announcement) throw new Error('voice_connection_not_open');
               } finally {
@@ -466,7 +486,7 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
           onSent: rememberTypedTurn,
           async onOpen({ sendJson }) {
             await sendJson(sessionUpdate);
-            for (const turn of earlierTurns) await sendJson(encodeTurnItem(turn));
+            for (const turn of earlierTurns()) await sendJson(encodeTurnItem(turn));
             if (activePreparedAuth.greetOnOpen) {
               onSyntheticResponseRequested?.();
               await sendJson(encodeOpenAiRealtimeClientEvent({ type: 'response.create' }));
@@ -556,6 +576,12 @@ function encodeHostedImageMarks({ marks, voiceMarks }: VoiceMediaImagePart) {
     marks: marks ? normalize(marks) : [],
     ...(voiceMarks ? { voiceMarks: normalize(voiceMarks) } : {}),
   };
+}
+
+function readReplayConnectionEndpoint(value: string): string {
+  const endpoint = new URL(value);
+  // Configured query or URL credentials may be secret and may change routing.
+  return endpoint.search || endpoint.username || endpoint.password ? '' : endpoint.origin + endpoint.pathname;
 }
 
 type CompletedTurn = Readonly<{ role: 'user' | 'assistant'; text: string; audioItemId?: string }>;

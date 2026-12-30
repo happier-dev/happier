@@ -3,6 +3,8 @@ import {
   VoiceRealtimeJsonValueSchema,
   VoiceRealtimeToolCallV1Schema,
   type VoiceRealtimeJsonValue,
+  type PrepareVoiceConversationReplay,
+  type VoiceReplayTextTurn,
   RealtimeVoiceProviderProtocol,
   VoiceHostedConversationService,
 } from '@happier-dev/plugin-sdk/voice/client';
@@ -39,10 +41,12 @@ export function createElevenLabsProtocolAdapter(input: Readonly<{
     conversationId: string;
   }>) => void;
   endSession: () => Promise<void>;
+  startConfigWithReplay(attemptId: number, config: VoiceRealtimeJsonValue): VoiceRealtimeJsonValue;
 }> {
   const preparedByAttemptId = new Map<number, Readonly<{
     controlSessionId: string;
     session: ElevenLabsPreparedSession;
+    takeEarlierTurns?: ReturnType<PrepareVoiceConversationReplay>;
   }>>();
   const currentAttemptIdByControlSessionId = new Map<string, number>();
 
@@ -63,12 +67,14 @@ export function createElevenLabsProtocolAdapter(input: Readonly<{
     async prepare({
       controlSessionId,
       attemptId,
+      reason,
       request,
       platform,
       providerConfig,
       credentials,
       hostedConversation,
       attemptPolicy,
+      prepareConversationReplay,
       signal,
     }) {
       const priorAttemptId = currentAttemptIdByControlSessionId.get(controlSessionId);
@@ -118,9 +124,15 @@ export function createElevenLabsProtocolAdapter(input: Readonly<{
         );
       }
       input.lifecycle.prepared(attemptId, preparation.session);
+      const takeEarlierTurns = reason === 'initial' ? prepareConversationReplay?.(
+        preparation.session.sessionState.billingMode === 'happier'
+          ? { endpoint: 'elevenlabs-hosted', account: 'home_hosted' }
+          : { endpoint: readOptionalString(readObject(providerConfig).agentId) ?? '' },
+      ) : undefined;
       preparedByAttemptId.set(attemptId, {
         controlSessionId,
         session: preparation.session,
+        takeEarlierTurns,
       });
       currentAttemptIdByControlSessionId.set(controlSessionId, attemptId);
       const state = preparation.session.sessionState;
@@ -188,6 +200,17 @@ export function createElevenLabsProtocolAdapter(input: Readonly<{
 
   return Object.freeze({
     adapter,
+    startConfigWithReplay(attemptId, config) {
+      const start = readObject(config);
+      const dynamicVariables = readObject(start.dynamicVariables);
+      const context = readOptionalString(dynamicVariables.initialConversationContext);
+      const compile = (turns: readonly VoiceReplayTextTurn[]) =>
+        [context, ...turns.map(turn => `${turn.role === 'user' ? 'User' : 'Assistant'}: ${turn.text}`)]
+          .filter(Boolean).join('\n');
+      const turns = preparedByAttemptId.get(attemptId)?.takeEarlierTurns?.((turns, maxSeedChars) => compile(turns).length <= maxSeedChars);
+      if (!turns?.length) return config;
+      return { ...start, dynamicVariables: { ...dynamicVariables, initialConversationContext: compile(turns) } };
+    },
     handleSessionIdentity({ controlSessionId, conversationId }) {
       const attemptId = currentAttemptIdByControlSessionId.get(controlSessionId);
       if (attemptId === undefined) return;
