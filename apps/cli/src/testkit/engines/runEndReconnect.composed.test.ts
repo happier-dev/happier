@@ -69,7 +69,7 @@ it('relays the latest attached Run state when the link silently drops the termin
         const pendingHome = createRetainedPendingHome({
             sessionId, authorAccountId: accountId,
             inputAdmissionReceipt: SessionInputAdmissionReceiptV1Schema.parse({
-                v: 1, issuer: 'authenticatedAccount', actorAccountId: accountId, sessionRelationship: 'owner',
+                v: 1, issuer: 'authenticatedMachine',
                 admittedTarget: { homeId: 'srv_fixture_home', accountId, sessionId, machineId, installationId: 'fixture-installation' },
             }),
             onEnqueued: () => {},
