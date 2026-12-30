@@ -32,6 +32,7 @@ import {
 import {
     type AutomationEventSourceStatusV1} from '@happier-dev/protocol/automations/automationEventSourceStatusV1';
 import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
+import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
 vi.mock('socket.io-client', async (importOriginal) =>
@@ -48,6 +49,7 @@ import { createActivePluginAccountAvailabilityProjectionHydrator } from '@/sync/
 import { clearDaemonMergedProjectionCacheForTests, loadDaemonMergedProjectionInputs, readCachedDaemonMergedProjectionCacheEntry } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import { resetMachineProjectionReadsForTests } from '@/sync/ops/machineContributionRegistryProjection';
 import { createDeferred, pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
@@ -500,7 +502,7 @@ afterEach(async () => {
     await home.reset();
 });
 
-it('catches up from the addressed Home B History while staying signed in on Home A', async () => {
+it.each(['empty rows', 'B controls'] as const)('catches up from the addressed Home B History while staying signed in on Home A (%s)', async (check) => {
     const homeAUrl = 'https://history-gap-active.test';
     const homeAIdentity = 'srv_history_gap_active';
     const accountA = 'account-active';
@@ -510,12 +512,26 @@ it('catches up from the addressed Home B History while staying signed in on Home
     SERVER_ID = await home.addHome({ name: 'Watcher Home', serverUrl: SERVER_URL, serverIdentityId: SERVER_IDENTITY_ID,
         accountId: ACCOUNT_ID, active: false, currentAccount: true });
     home.answer(serverA, '/v1/machines', { body: [] });
+    const activeRun = createWorkflowRunSummaryFixture({
+        id: 'active-home-run', ownerAccountId: accountA, state: 'claimed',
+        origin: { kind: 'automation', automationId: AUTOMATION_ID, cause: {
+            kind: 'trigger', triggerId: TRIGGER_ID, triggerRevision: TRIGGER_REVISION, triggerKind: 'schedule',
+            occurredAt: 1, evidence: { scheduledFor: 1 },
+            occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: TRIGGER_ID,
+                evidence: { v: 1, kind: 'schedule', scheduledFor: 1 } }),
+        } },
+    });
+    home.answer(serverA, `POST ${WORKFLOW_HISTORY_PATH}`, {
+        body: { runs: [activeRun], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {}, triggerDispositions: [] },
+    });
     home.answer(SERVER_ID, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
     answerWatcherHome(SERVER_ID);
     answerDefinition(automation());
     await answerWatcherRecoveryAction();
     automationAfterAction = automation({ updatedAt: 2, triggers: [eventTrigger({
-        sourceStatus: eventSourceStatus({ state: 'baselined', code: null, revision: 5 }),
+        sourceStatus: eventSourceStatus(check === 'B controls'
+            ? { state: 'backingOff', code: 'rateLimited', revision: 5 }
+            : { state: 'baselined', code: null, revision: 5 }),
     })] });
 
     connection = await restoreServerAccountForTest({ serverUrl: homeAUrl, serverIdentityId: homeAIdentity,
@@ -528,7 +544,9 @@ it('catches up from the addressed Home B History while staying signed in on Home
         } });
     const readActiveScope = () => captureActiveServerAccountScopeLifetime()?.scope;
     await waitForHomeGovernance(() => expect(readActiveScope()).toEqual({ serverId: connection?.serverId, accountId: accountA }));
-    const activeScope = readActiveScope();
+    const activeLifetime = captureActiveServerAccountScopeLifetime();
+    if (!activeLifetime) throw new Error('Expected the Home A account to be active');
+    const activeScope = activeLifetime.scope;
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     const accountB = await captureLazyActionAccountContext(SERVER_ID);
     SERVER_ID = accountB.accountLifetime.scope.serverId;
@@ -539,6 +557,13 @@ it('catches up from the addressed Home B History while staying signed in on Home
     try {
         expect(readCachedDaemonMergedProjectionCacheEntry({ machineId: MACHINE_ID, serverId: SERVER_ID })).toBeNull();
 
+        const activeScreen = await renderTriggerHistory(activeLifetime);
+        try {
+            await waitForHomeGovernance(() =>
+                expect(activeScreen.findByTestId('session-work-trigger-history-row:active-home-run')).not.toBeNull());
+        } finally {
+            await activeScreen.unmount();
+        }
         const screen = await renderTriggerHistory(accountB.accountLifetime);
         try {
             await waitForHomeGovernance(() => expect(home.requestsFor(WORKFLOW_HISTORY_PATH)
@@ -549,6 +574,10 @@ it('catches up from the addressed Home B History while staying signed in on Home
                 expect(button, 'the reporting Machine on Home B enables Catch up from B History').toBeDefined();
                 return button!;
             });
+            const { t } = await import('@/text');
+            await waitForHomeGovernance(() =>
+                expect(screen.getTextContent()).toContain(t('workflows.empty.runsTitle')));
+            expect(screen.findByTestId('session-work-trigger-history-row:active-home-run')).toBeNull();
             const readsBeforeRecovery = home.requestsFor(DEFINITION_PATH).length;
             await pressTestInstanceAsync(recovery, 'Catch up from Home B History');
             await waitForHomeGovernance(() => expect(actionRequests).toMatchObject([{
@@ -566,6 +595,11 @@ it('catches up from the addressed Home B History while staying signed in on Home
             expectOnlyWatcherHome(home.requests.filter(request => request.path.startsWith('/v1/plugins/availability/')));
             expect(home.requestsFor(`/v1/machines/${MACHINE_ID}`).map(request => request.serverUrl)).not.toContain(homeAUrl);
             expect(readActiveScope()).toEqual(activeScope);
+            if (check === 'B controls') {
+                const historyId = `session-work-trigger-history:${AUTOMATION_ID}`;
+                expect.soft(screen.findByTestId(`${historyId}-observation`)).not.toBeNull();
+                expect.soft(screen.findByTestId(`${historyId}-test-sample`)).not.toBeNull();
+            }
         } finally {
             await screen.unmount();
         }
