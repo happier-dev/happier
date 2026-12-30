@@ -119,7 +119,7 @@ const { useMachineDaemonReadTarget } = await import('@/sync/domains/machines/use
 /** The Session's Resources over the same admitted Account, Actions and dialogs as the Machine's Processes. */
 function SessionResourcesConsumer(props: Readonly<{ serverId: string }>) {
   const { accountBinding } = useMachineDaemonReadTarget({ serverId: props.serverId, machineId: 'machine' });
-  return <SessionResourcesBody serverId={props.serverId} machineId="machine" sessionId={SPECIMEN_SESSION_ID} machineName="leeroy-mbp"
+  return <SessionResourcesBody serverId={props.serverId} machineId="machine" sessionId={SPECIMEN_SESSION_ID} machineName="leeroy-mbp" presentation="page"
     memoryTotal={64 * GB} cores={32} detail={SESSION_RESOURCES_SPECIMEN_SCENES['tab-partial']!.detail} connection="live" active
     binding={accountBinding} onRetry={() => {}} processRef={null} onProcessRefChange={() => {}} />;
 }
@@ -1279,6 +1279,91 @@ describe('MachineProcessesTab', () => {
         key: 'machine-processes:clean-up', message: 'Cleaned up 1 · 3 skipped',
       }));
     } finally { await screen.unmount(); }
+  });
+
+  it('asks to stop a Session by its name and what it frees, then says it is stopping until the computer answers', async () => {
+    retirePresentationNotice();
+    const { createSessionListRenderableSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+    let reply = createDeferred<unknown>();
+    const stops: unknown[] = [];
+    const { screen, serverId } = await mount({ sessionPane: true, askBeforeStop: true, reply: rpc => {
+      if (rpc.method !== RPC_METHODS.MACHINES_PROCESSES_STOP) return undefined;
+      stops.push(rpc.payload);
+      return reply.promise;
+    } });
+    const row = createSessionListRenderableSessionFixture({ id: SPECIMEN_SESSION_ID, metadata: {
+      name: 'Card payment retries', path: '/payments', host: 'host', machineId: 'machine' } });
+    await act(async () => { storage.setState(state => ({
+      sessionListRowsByServerId: { ...state.sessionListRowsByServerId, [serverId]: { [row.id]: row } } })); });
+    const stopping = () => screen.getTextContent().includes(t('machineProcesses.owners.stopping'));
+    const stopDisabled = () => screen.findHostByTestId('session-resources-stop')?.props.accessibilityState?.disabled === true;
+    const ask = async () => {
+      act(() => { screen.pressByTestId('session-resources-stop'); });
+      // Nothing is stopping while the policy is still being read.
+      expect(stopping()).toBe(false);
+      await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-processes-stop-confirm')).not.toBeNull()); });
+    };
+
+    await ask();
+    expect(vi.mocked(Modal.show).mock.calls.at(-1)?.[0]).toMatchObject({
+      chrome: { title: t('machineProcesses.stopGuest.title', { name: 'Card payment retries' }) } });
+    expect(textOf(screen.findByTestId('machine-processes-stop'))).toContain(t('resourceProposal.frees'));
+    // Asked, not yet confirmed; backing out leaves the page as it was.
+    expect(stopping()).toBe(false);
+    await act(async () => { screen.pressByTestId('machine-processes-stop-cancel'); });
+    expect(stops).toHaveLength(0);
+    expect(stopping()).toBe(false);
+    expect(stopDisabled()).toBe(false);
+
+    // A refusal returns to the ordinary page and says why.
+    await ask();
+    await act(async () => { screen.pressByTestId('machine-processes-stop-confirm'); });
+    await act(async () => { await vi.waitFor(() => expect(stops).toHaveLength(1)); });
+    expect(stopping()).toBe(true);
+    expect(stopDisabled()).toBe(true);
+    await act(async () => { reply.reject(new RpcError('Stop denied', RPC_ERROR_CODES.FORBIDDEN)); });
+    await act(async () => { await vi.waitFor(() => expect(readPresentationNotice()).toMatchObject({ message: t('errors.permissionDenied') })); });
+    expect(stopping()).toBe(false);
+    expect(stopDisabled()).toBe(false);
+
+    // Ended: the answer on screen is older than the Stop, so nothing offers Stop again before a newer one.
+    reply = createDeferred<unknown>();
+    await ask();
+    await act(async () => { screen.pressByTestId('machine-processes-stop-confirm'); });
+    await act(async () => { await vi.waitFor(() => expect(stops).toHaveLength(2)); });
+    const { ref } = (stops[1] as { targets: { ref: string }[] }).targets[0]!;
+    await act(async () => { reply.resolve({ status: 'ended', outcomes: [{ ref, outcome: 'ended', freedBytes: 1 }] }); await flushHookEffects(); });
+    expect(stopping()).toBe(true);
+    expect(stopDisabled()).toBe(true);
+  });
+
+  it('says a Session is stopping once a Stop that needs no question is sent', async () => {
+    retirePresentationNotice();
+    const reply = createDeferred<unknown>();
+    const stops: unknown[] = [];
+    const { screen } = await mount({ sessionPane: true, reply: rpc => {
+      if (rpc.method !== RPC_METHODS.MACHINES_PROCESSES_STOP) return undefined;
+      stops.push(rpc.payload);
+      return reply.promise;
+    } });
+    await screen.pressByTestIdAsync('session-resources-stop');
+    await act(async () => { await vi.waitFor(() => expect(stops).toHaveLength(1)); });
+    expect(screen.getTextContent()).toContain(t('machineProcesses.owners.stopping'));
+    await act(async () => { reply.reject(new RpcError('Stop denied', RPC_ERROR_CODES.FORBIDDEN)); });
+    await act(async () => { await vi.waitFor(() => expect(readPresentationNotice()).toMatchObject({ message: t('errors.permissionDenied') })); });
+    expect(screen.getTextContent()).not.toContain(t('machineProcesses.owners.stopping'));
+  });
+
+  it('leaves an unknown amount out of the Stop window', async () => {
+    const answer = createProcessesAnswer();
+    answer.owners = answer.owners.map(owner => owner.rowId === 'session:refactor'
+      ? { ...owner, totals: { ...owner.totals, memoryBytes: null } } : owner);
+    const { screen } = await mount({ answer, askBeforeStop: true });
+    await act(async () => { chooseMenuItem(screen, 'o:session:refactor', 'stop'); });
+    await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-processes-stop')).not.toBeNull()); });
+    const text = textOf(screen.findByTestId('machine-processes-stop'));
+    expect(text).not.toContain(t('resourceProposal.frees'));
+    expect(text).not.toContain('\u2014');
   });
 
   it('lists a Session of the shared process and says how many would end with that process', async () => {

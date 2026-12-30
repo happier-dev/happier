@@ -8172,7 +8172,10 @@ function createCapturedScopeFamilyPorts(account: LazyActionAccountContext,
         availability: await readCollaborationAvailability(), ...(args.signal ? { signal: args.signal } : {}) });
     },
     machineScheduledAction: ({ actionId, input, context, signal }) => machineActionRpc(actionId, input, signal, context.actionRequestId ?? undefined, null),
-    machineProcessesAction: ({ actionId, input, context, signal }) => machineActionRpc(actionId, input, signal, context.actionRequestId ?? undefined),
+    machineProcessesAction: ({ actionId, input, context, signal }) => {
+      context.onTransportIssued?.();
+      return machineActionRpc(actionId, input, signal, context.actionRequestId ?? undefined);
+    },
     machineServiceAction: ({ actionId, input, context, signal }) => machineActionRpc(actionId, input, signal, context.actionRequestId ?? undefined),
     machineServiceControl: async ({ input, context, signal }) => {
       const result = await createUiAccountAction({ account })({

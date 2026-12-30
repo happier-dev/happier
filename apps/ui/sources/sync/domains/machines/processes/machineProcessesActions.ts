@@ -12,6 +12,8 @@ export type MachineProcessesActionScope = Readonly<{
     /** Rich surface content is rendered only when the shared Action policy asks. */
     confirmation?: NonNullable<Parameters<typeof createFrontDoorActionExecute>[1]>['presentUserActionConfirmation'];
     defaultUiConfirmation?: boolean;
+    /** The admitted request leaves for the Machine. */
+    onTransportIssued?: () => void;
 }>;
 const execute = createFrontDoorActionExecute();
 

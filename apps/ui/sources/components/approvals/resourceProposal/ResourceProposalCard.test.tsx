@@ -119,7 +119,7 @@ const { ApprovalPromptCard } =
   await import('@/components/tools/shell/approvals/ApprovalPromptCard');
 const { storage } = await import('@/sync/domains/state/storage');
 const { useResourceProposalCheck } = await import('./useResourceProposalCheck');
-const { createSessionFixture } =
+const { createSessionFixture, createSessionListRenderableSessionFixture } =
   await import('@/dev/testkit/fixtures/sessionFixtures');
 const initialState = storage.getState();
 
@@ -2013,6 +2013,18 @@ describe('resource proposal card', () => {
     unavailable = false;
     await screen.pressByTestIdAsync('resource-proposal-check-again');
     await vi.waitFor(() => expect(screen.findByTestId('approval-prompt-approve')?.props.disabled).toBe(false));
+  });
+
+  it('names the Session a Stop is aimed at, and leaves an unknown amount out', async () => {
+    const { ApprovalReviewFacts } = await import('../ApprovalReviewFacts');
+    const screen = await renderScreen(<ApprovalReviewFacts actionId="machines.processes.stop" preview={undefined} serverId={homeId}
+      testID="review" actionArgs={{ machineId: MACHINE, targets: [{ ref: 'cHJvYzox',
+        expect: { level: 'proven', owner: { kind: 'session', sessionId: 'session-1' } } }] }} />);
+    await act(async () => { storage.setState(state => ({ sessionListRowsByServerId: { ...state.sessionListRowsByServerId,
+      [homeId]: { 'session-1': createSessionListRenderableSessionFixture({ id: 'session-1',
+        metadata: { name: 'Card payment retries', path: '/payments', host: 'host', machineId: MACHINE } }) } } })); });
+    expect(screen.getTextContent()).toContain('Card payment retries');
+    expect(screen.getTextContent()).not.toContain('\u2014');
   });
 
   describe('process rows name the work, never its opaque reference', () => {

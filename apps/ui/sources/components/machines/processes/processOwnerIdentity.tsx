@@ -166,13 +166,29 @@ export function describeEndedOwner(owner: ProcessOwnerRefV1): string {
   }
 }
 
-/** Every owner's title through one session-title subscription (the store owner batches the reads). */
+/** Sessions' titles by row, through one subscription; a Session hidden while the screen is shared is just a session. */
+export function useProcessSessionTitles(
+  sessions: readonly Readonly<{ rowId: string; sessionId: string; serverId: string }>[],
+): ReadonlyMap<string, string> {
+  const language = usePreferredLanguage();
+  const isSessionVisible = useSessionRecordingVisibility();
+  const titles = useSessionDisplayTitles(sessions);
+  return React.useMemo(() => {
+    const byRow = new Map<string, string>();
+    sessions.forEach((session, index) => {
+      const title = isSessionVisible(session) ? titles[index] : t('machineProcesses.owners.session');
+      if (title) byRow.set(session.rowId, title);
+    });
+    return byRow;
+  }, [language, sessions, titles, isSessionVisible]);
+}
+
+/** Every owner's title: a Session's own, else its kind and root process. */
 export function useProcessOwnerTitles(
   owners: readonly OwnerRowV1[] | undefined,
   serverId: string,
 ): ReadonlyMap<string, string> {
   const language = usePreferredLanguage();
-  const isSessionVisible = useSessionRecordingVisibility();
   const sessions = React.useMemo(
     () =>
       (owners ?? []).flatMap((owner) =>
@@ -182,18 +198,14 @@ export function useProcessOwnerTitles(
       ),
     [owners, serverId],
   );
-  const titles = useSessionDisplayTitles(sessions);
+  const sessionTitles = useProcessSessionTitles(sessions);
   return React.useMemo(() => {
-    const byRow = new Map<string, string>();
-    sessions.forEach((session, index) => {
-      const title = isSessionVisible(session) ? titles[index] : t('machineProcesses.owners.session');
-      if (title) byRow.set(session.rowId, title);
-    });
+    const byRow = new Map(sessionTitles);
     for (const owner of owners ?? [])
       if (!byRow.has(owner.rowId))
         byRow.set(owner.rowId, describeOwnerFallbackTitle(owner));
     return byRow;
-  }, [language, owners, sessions, titles, isSessionVisible]);
+  }, [language, owners, sessionTitles]);
 }
 
 const OWNER_ICONS: Readonly<

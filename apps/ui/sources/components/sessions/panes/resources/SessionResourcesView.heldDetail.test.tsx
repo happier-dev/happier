@@ -97,6 +97,20 @@ it('offers Session Stop when the Session runs in the shared process and has no p
   } finally { await screen.unmount(); }
 });
 
+it.each(['tab-live', 'tab-shared-process'])('says a Session its computer is ending is stopping, and offers no Stop (%s)', async (name) => {
+  const { detail } = SESSION_RESOURCES_SPECIMEN_SCENES[name]!;
+  if (detail?.state !== 'live' || !detail.sessionOwner) throw new Error('Expected a live Session');
+  const screen = await renderScreenWithHappierUi(hosted(
+    <SessionResourcesBody serverId="home" machineId="m1" sessionId={SPECIMEN_SESSION_ID} machineName="build-box" presentation="page"
+      memoryTotal={null} cores={null} detail={{ ...detail, sessionOwner: { ...detail.sessionOwner, state: 'stopping' } }} connection="live" active
+      binding={null} onRetry={() => {}} processRef={null} onProcessRefChange={() => {}} />));
+  try {
+    expect(screen.getTextContent()).toContain(t('machineProcesses.owners.stopping'));
+    expect(screen.getTextContent()).not.toContain(t('session.rightPanel.resources.sharedProcess'));
+    expect(screen.findHostByTestId('session-resources-stop')?.props.accessibilityState?.disabled).toBe(true);
+  } finally { await screen.unmount(); }
+});
+
 it('withdraws the CPU rate from an open Process Detail once the connection drops', async () => {
   const live = SESSION_RESOURCES_SPECIMEN_SCENES['tab-live']!.detail;
   const row = live?.state === 'live' ? live.sessionOwner?.members.find(member => member.name === 'vitest') : undefined;

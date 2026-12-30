@@ -240,7 +240,7 @@ export function ApprovalReviewFacts(props: ApprovalReviewFactsInput & Readonly<{
       sourceSessionId={actionId === SESSION_HANDOFF_ACTION_ID_V1 ? readNonEmptyString(readRecord(actionArgs).sessionId) ?? null : null}
       serverId={serverId} /> : null)}
     {props.resourceProposal ? props.resourceProposal : resource ? <ItemGroup title={readResourceProposalTitle(resource)} clipContent>
-      <ResourceProposalOperandFacts model={resource} testID={`${testID}.resource-proposal`} />
+      <ResourceProposalOperandFacts model={resource} serverId={serverId} testID={`${testID}.resource-proposal`} />
     </ItemGroup> : command ?
       <ProjectCommandApprovalFacts presentation={command} anatomy="page" technical={props.technical} testID={`${testID}.project-command`} />
     : edit ? <ItemGroup title={t('approvals.details')}><SectionContentRow>
