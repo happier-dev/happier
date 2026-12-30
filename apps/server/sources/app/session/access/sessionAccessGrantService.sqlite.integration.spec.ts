@@ -374,7 +374,11 @@ describe("Session access grant service (SQLite integration)", () => {
                     { subject: { kind: "account", accountId: stranger.id }, accessLevel: "view", canApprovePermissions: false },
                 ] },
             });
-            expect(result).toEqual({ ok: false, error: "session_access_subject_ineligible" });
+            expect(result).toEqual({
+                ok: false,
+                error: "session_access_subject_ineligible",
+                ineligibleSubjects: [{ kind: "account", accountId: stranger.id }],
+            });
             expect(await tx.sessionGrant.count({ where: { principalKind: 'account', sessionId } })).toBe(0);
             expect(await tx.accountChange.count({ where: { entityId: sessionId } })).toBe(0);
             throw abort;
