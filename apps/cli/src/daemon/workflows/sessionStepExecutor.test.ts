@@ -4337,7 +4337,7 @@ describe('workflow Session step executor', () => {
     expect(resolveExistingSessionConversation).not.toHaveBeenCalled();
   });
 
-  it.each(['inherited', 'explicit', 'missing', 'profile', 'account', 'role'] as const)(
+  it.each(['inherited', 'memory-on', 'step-on', 'explicit', 'missing', 'profile', 'account', 'role'] as const)(
     'starts a held Workflow Step with the requester’s admitted choices (%s)', async scenario => {
       const launches = installSessionCreationTransport();
       const engine = { agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'origin-applied-model' };
@@ -4347,7 +4347,7 @@ describe('workflow Session step executor', () => {
         launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 },
         roles: { changes: { status: 'ready', overrides: {} }, own: { status: 'ready', entries: [] }, leftOut: [] },
         ...(scenario === 'explicit' || scenario === 'missing' ? {} : { originSelection: {
-          ...engine, roleIds: scenario === 'role' ? ['private-role'] : [],
+          ...engine, memoryEnabled: scenario === 'memory-on', roleIds: scenario === 'role' ? ['private-role'] : [],
           ...(scenario === 'profile' ? { profileId: 'private-preset' } : {}),
           ...(scenario === 'account' ? { connectedServices: { v: 2 as const, bindingsByServiceId: {
             'happier.agent.codex/openai-codex': { source: 'connected' as const, selection: 'profile' as const, profileId: 'private' },
@@ -4368,7 +4368,8 @@ describe('workflow Session step executor', () => {
       const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
       const accepted = await materializeWorkflowAcceptedSnapshotV1({
         definition: { version: 1, defaults: scenario === 'explicit' ? { agentTarget } : { roleId: 'builder' },
-          blocks: [{ kind: 'step', id: 'work', document: { text: 'Reply READY.', references: [], attachments: [] } }] },
+          blocks: [{ kind: 'step', id: 'work', ...(scenario === 'step-on' ? { execution: { memoryEnabled: true } } : {}),
+            document: { text: 'Reply READY.', references: [], attachments: [] } }] },
         context: { source: { kind: 'inline' }, inputs: {}, machineId: workspace.machineId, executionTarget: { kind: 'session' },
           workspaceTarget: { project: workspace }, origin: { kind: 'direct', originSessionId },
           authorization: { principal: { kind: 'host' } } },
@@ -4386,6 +4387,12 @@ describe('workflow Session step executor', () => {
         workspace, creationKey: 'workflow:run-1:held-leaf' })).resolves.toMatchObject({ sessionId: 'new-session' });
       expect(launches).toMatchObject([{ backendTarget: { backendId: 'codex' },
         ...(scenario === 'inherited' ? { modelSelection: { ref: engine } } : {}) }]);
+      if (scenario === 'explicit') expect(launches[0]?.sessionCreationCorrespondence?.recipe.memoryEnabled).toBeUndefined();
+      else {
+        const memoryEnabled = scenario !== 'inherited';
+        expect(launches[0]?.sessionCreationCorrespondence?.recipe.memoryEnabled).toBe(memoryEnabled);
+        expect(spawnedSessionBirthMetadata.get('new-session')?.work?.memoryEnabled).toBe(memoryEnabled);
+      }
       if (scenario === 'inherited') expect(readSessionRolesV1(spawnedSessionBirthMetadata.get('new-session'))?.sessionRoles.builder.engine).toEqual(engine);
     });
 

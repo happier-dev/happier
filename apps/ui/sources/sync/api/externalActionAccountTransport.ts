@@ -144,7 +144,7 @@ import { waitForAccountEncryptionObservation } from '@happier-dev/sync-client';
 import { listRestrictedStartProviderSessionGrantsV1, prepareRestrictedRunStartContentV1, prepareRestrictedSessionStartV1, type RestrictedStartLaunchProfileV1, type RestrictedSessionStartValuesV1, type PreparedRestrictedSessionStartV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { deriveScopedStartSessionIdV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { readUiStartProjectKey, readUiStartSkillRules } from '@/sync/ops/actions/readUiStartSkillRules';
-import { mergeSessionBirthMemoryV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
+import { mergeSessionBirthMemoryV1, readSessionMemoryEnabledV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import { EXECUTION_RUN_ENSURE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { prepareRestrictedStartPromptsV1 } from '@happier-dev/protocol/sessions/creation/restrictedStartPromptsV1';
 import { createUiStartPromptPorts } from '@/sync/ops/actions/readUiStartPrompts';
@@ -1526,10 +1526,13 @@ async function readWorkflowOriginSelection(account: LazyActionAccountContext, se
         ownedSignal?.throwIfAborted();
         account.assertCurrent();
         const owner = session.encryptionMode === 'e2ee' ? session.boundOwnerMetadata : undefined;
-        if (!owner?.nativeSession || owner.workspace?.machineId !== machineId) return undefined;
+        if (!owner || owner.workspace?.machineId !== machineId) return undefined;
         const agent = resolveAgentExecutionTargetFromSessionMetadata(owner.nativeSession);
-        if (!agent) return undefined;
-        const agentTargetKey = buildBackendTargetKeyV2(agent);
+        if (owner.nativeSession && !agent) return undefined;
+        // A scoped Session records its Agent on the chosen model without a native runtime descriptor.
+        const agentTargetKey = agent ? buildBackendTargetKeyV2(agent)
+            : owner.runtime?.modelSelectionIntentV2?.ref.agentTargetKey ?? owner.runtime?.modelSelectionIntentV1?.selection?.agentTargetKey;
+        if (!agentTargetKey) return undefined;
         const model = resolveSessionModelSelectionFromMetadata(owner.runtime, agentTargetKey);
         const accounts = owner.connectedServices?.connectedServices;
         const bindingsByServiceId = accounts && Object.fromEntries(Object.entries(
@@ -1539,6 +1542,7 @@ async function readWorkflowOriginSelection(account: LazyActionAccountContext, se
             ...(owner.workspace.profileId ? { profileId: owner.workspace.profileId } : {}),
             ...(bindingsByServiceId && Object.keys(bindingsByServiceId).length
                 ? { connectedServices: { v: 2 as const, bindingsByServiceId } } : {}),
+            memoryEnabled: readSessionMemoryEnabledV1(owner),
             roleIds: [...new Set([...(roles?.roleId ? [roles.roleId] : []), ...Object.keys(roles?.overrides ?? {})])] };
     });
 }

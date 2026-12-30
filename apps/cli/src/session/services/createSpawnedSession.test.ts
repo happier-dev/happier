@@ -23,9 +23,7 @@ import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@hap
 import { ConnectedAccountCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 
 import { bindHeldWorkflowRun, type StoredCredentials } from '@/persistence';
-import { writeSessionMarker, removeSessionMarker } from '@/daemon/sessionRegistry';
-import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
-import { createAccountEncryptionCurrentnessFixture, createAccountEncryptionCurrentnessRequestFixture, createCurrentSessionProjectionRecordFixture, createEncryptedSessionContentFixture, createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createAccountEncryptionCurrentnessRequestFixture, createCurrentSessionProjectionRecordFixture, createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -270,7 +268,7 @@ describe('createSpawnedSession settlement', () => {
     expect(spawnDaemonSession).not.toHaveBeenCalled();
   });
 
-  it('starts a held guest Workflow Session with its named lead memory choice and no Account key', async () => {
+  it('starts a held guest Workflow Session with the admitted memory choice and no named lead read', async () => {
     const sessionId = 'guest-lead';
     const accountId = 'guest-context-owner';
     const guest = bindHeldWorkflowRun({ token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption: null }, {
@@ -280,34 +278,24 @@ describe('createSpawnedSession settlement', () => {
         namedSessions: [{ sessionId, dataKey: Buffer.alloc(32, 44).toString('base64') }],
       },
     });
-    const metadata = { path: '/repo', host: 'fixture', machineId: 'machine-1', flavor: 'codex', work: { memoryEnabled: false } };
-    fetchSessionById.mockResolvedValue(createCurrentSessionProjectionRecordFixture({ id: sessionId, workDepth: 0,
-      ...createEncryptedSessionContentFixture({ sessionId, metadata,
-        contentRoot: new Uint8Array(32).fill(8), machineKey: new Uint8Array(32).fill(7), keyMadeByAccount: true }),
-      effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }],
-        capabilities: projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }) },
-    }));
-    const trackingKey = legacyPidSessionTrackingKey(process.pid);
-    await writeSessionMarker({ trackingKey, pid: process.pid, happySessionId: sessionId, metadata,
-      scopedSessionRequester: { homeServerIdentityId: 'server-1', attribution: {
-        serverId: 'server-1', accountId, machineId: 'machine-1', installationId: 'installation-1' } } });
-    onTestFinished(() => removeSessionMarker(trackingKey));
     const spawn = vi.fn(async (_options: unknown) => ({
       type: 'success' as const, sessionId: 'guest-worker', sessionCreationOutcome: creationOutcome,
     }));
     await expect(createSpawnedSession({ credentials: guest, accountEncryptionCurrentness: null,
       directory: '/worker', machineId: 'machine-1', serverId: configuration.activeServerId,
       accountSettings: {}, backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
-      originKind: 'run_step', originRunId: 'guest-workflow', originSessionId: sessionId,
+      originKind: 'run_step', originRunId: 'guest-workflow', originSessionId: sessionId, memoryEnabled: false,
       directTransport: { spawn, resolveSpawnSessionByNonce: async () => ({ status: 'unsupported' }) },
     })).resolves.toMatchObject({ sessionId: 'guest-worker' });
+    expect(fetchSessionById).not.toHaveBeenCalled();
     expect(spawn.mock.calls[0]?.[0]).toMatchObject({ memoryEnabled: false });
   });
 
-  it.each(['session', 'run_step', 'workflow_producer', 'role_snapshot', 'explicit_off', 'parent_off', 'recipient', 'target_home', 'creation_recipe', 'creation_recipe_off'] as const)('inherits the lead Context memory at %s birth without copying instructions or Bot identity', async (path) => {
-    const originKind = path === 'workflow_producer' || path === 'run_step' ? 'run_step' : 'session';
+  it.each(['session', 'run_step', 'workflow_producer', 'workflow_producer_off', 'role_snapshot', 'explicit_off', 'parent_off', 'recipient', 'target_home', 'creation_recipe', 'creation_recipe_off'] as const)('inherits the lead Context memory at %s birth without copying instructions or Bot identity', async (path) => {
+    const workflowProducer = path === 'workflow_producer' || path === 'workflow_producer_off';
+    const originKind = workflowProducer || path === 'run_step' ? 'run_step' : 'session';
     const hasCreationRecipe = path === 'creation_recipe' || path === 'creation_recipe_off';
-    const parentMemoryEnabled = path !== 'parent_off' && path !== 'creation_recipe_off';
+    const parentMemoryEnabled = path !== 'workflow_producer_off' && path !== 'parent_off' && path !== 'creation_recipe_off';
     const plainCredentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'context-owner' })).toString('base64url')}.signature`, encryption: null };
     const targetHomeUrl = 'https://context-home.example';
     const targetProfile = path === 'target_home'
@@ -319,7 +307,7 @@ describe('createSpawnedSession settlement', () => {
     const instruction = { ...memory, id: 'session.instructions', ref: { kind: 'doc' as const, artifactId: 'lead-instructions' } };
     const lead = createCurrentSessionProjectionRecordFixture({ id: 'context-lead', encryptionMode: 'plain', workDepth: 0,
       metadata: JSON.stringify({ path: '/repo', machineId: 'machine-1', bot: { kind: 'bot' }, createdAsBot: true,
-        ...(path === 'workflow_producer' ? { flavor: 'codex' } : {}),
+        ...(workflowProducer ? { flavor: 'codex' } : {}),
         work: { memoryEnabled: parentMemoryEnabled, promptStack: [instruction, memory] } }),
       effectiveAccess: { v: 1, level: path === 'recipient' ? 'edit' : 'owner', sources: path === 'recipient'
         ? [{ kind: 'direct', shareId: 'lead-share' }] : [{ kind: 'owner' }],
@@ -401,7 +389,7 @@ describe('createSpawnedSession settlement', () => {
       await spawn(options);
       return { type: 'success', sessionId: 'context-worker', sessionCreationOutcome: creationOutcome };
     } });
-    const workflowDirectory = path === 'workflow_producer' ? await mkdtemp(join(tmpdir(), 'workflow-memory-')) : null;
+    const workflowDirectory = workflowProducer ? await mkdtemp(join(tmpdir(), 'workflow-memory-')) : null;
     if (workflowDirectory) onTestFinished(() => rm(workflowDirectory, { recursive: true, force: true }));
     try {
       if (workflowDirectory) {

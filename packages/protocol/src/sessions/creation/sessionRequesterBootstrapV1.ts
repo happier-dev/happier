@@ -533,6 +533,7 @@ export type WorkflowRunOriginSelectionV1 = Pick<RoleEngineV1, 'agentTargetKey' |
   profileId?: string;
   connectedServices?: ConnectedServiceBindingsV2;
   roleIds: string[];
+  memoryEnabled?: boolean;
 };
 
 /** Choices only. The Run carries the corresponding Roles, Presets and sign-ins separately. */
@@ -544,6 +545,7 @@ const WorkflowRunOriginSelectionV1Schema: z.ZodMiniType<WorkflowRunOriginSelecti
     Object.values(bindingsByServiceId).every(binding => binding.source === 'connected'
       && (binding.selection === 'profile' || binding.profileId === undefined && binding.appliedProfileId === undefined))))),
   roleIds: z.array(SessionRoleIdV1Schema),
+  memoryEnabled: z.optional(z.boolean()),
 }));
 
 export const WorkflowRunBirthV1Schema = lazyZodSchema(() => z.strictObject({

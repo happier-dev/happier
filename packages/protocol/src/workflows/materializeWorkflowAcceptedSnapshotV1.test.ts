@@ -28,7 +28,7 @@ import { PLAN_WITH_A_PANEL_WORKFLOW_V1 } from './builtins/planWithAPanel.js';
 import { REPOSITORY_REVIEW_WORKFLOW_V1 } from './builtins/repositoryReview.js';
 import { buildReviewStepsWorkflowV1, REVIEW_AND_CONVERGE_WORKFLOW_V1 } from './builtins/reviewAndConverge.js';
 import { bindWorkflowLeafInputsV1, materializeWorkflowAcceptedSnapshotV1, materializeWorkflowDefinitionAuthorityV1, readWorkflowAcceptedAgentStartLeavesV1, readWorkflowRunLeafStartRequestV1, type MaterializeWorkflowAcceptedSnapshotV1Input } from './materializeWorkflowAcceptedSnapshotV1.js';
-import { readWorkflowRunSignInNeedsV1 } from './workflowRunLaunchProfilesV1.js';
+import { projectWorkflowRunOriginSelectionV1, readWorkflowRunSignInNeedsV1 } from './workflowRunLaunchProfilesV1.js';
 import { WorkflowDefinitionV1Schema } from './workflowV1.js';
 import { WorkflowAcceptedSnapshotV1Schema } from './workflowDefinitionV1.js';
 import { validateWorkflowDefinition } from './workflowValidationV1.js';
@@ -780,6 +780,23 @@ describe('materializeWorkflowAcceptedSnapshotV1', () => {
       }) },
     });
     expect(accepted).toMatchObject({ ok: true, snapshot: { targetSessionIds: ['origin', 'destination'] } });
+  });
+
+  it('keeps the approved memory choice through a scheduled start, storage and Run again', async () => {
+    const selection = (memoryEnabled: boolean) => projectWorkflowRunOriginSelectionV1({
+      agentTargetKey: 'agent:happier.agent.codex/codex', roleIds: [], memoryEnabled,
+    });
+    const first = await materialize({ context: { ...context, source: { kind: 'automation', automationId: 'automation' } },
+      admission: { kind: 'trigger', workDepth: 0, admitLeaf: async (leaf, facts) => admitAgentStartV1(
+        DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, { kind: 'workflow_run_leaf', leaf }, { ...policyContext,
+          caller: { kind: 'originless', runId: 'run', runDepth: 0 }, callerPermissionCeiling: facts.permissionCeiling }) },
+      roleSelection: selection(false) });
+    if (!first.ok) throw new Error(first.error.code);
+    const snapshot = WorkflowAcceptedSnapshotV1Schema.parse(JSON.parse(JSON.stringify(first.snapshot)));
+    expect(snapshot.materializedLeaves[0]?.selection.memoryEnabled).toBe(false);
+    expect(await materialize({ replay: { snapshot }, roleSelection: selection(true) })).toMatchObject({
+      ok: true, snapshot: { materializedLeaves: [{ selection: { memoryEnabled: false } }] },
+    });
   });
 
   it('replays frozen roles, children, placement and targets rather than today\'s graph', async () => {

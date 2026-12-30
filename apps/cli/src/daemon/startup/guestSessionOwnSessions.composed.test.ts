@@ -1998,12 +1998,15 @@ it.each([
     beforeBootstrap: async sessionId => {
       // Full deliberately lacks a digest. Restricted has an owner-bound Session with a different Agent.
       if (full || !guest.secret) return;
-      const ownerMetadata = { v: 1 as const, sessionId, sessionKeyDigest: digestScopedSessionKey(sessionId, sessionKey),
-        workspace: { machineId: home.machineId, path: home.baseDir },
-        work: { sessionRolesV1: { roleId: 'reviewer', overrides: {}, sessionRoles: {}, notes: 'Only in this Session' } },
-        nativeSession: { runtimeDescriptorV1: { v: 1 as const, agentId: 'codex', agent: {} } },
-        runtime: { modelSelectionIntentV1: { v: 1 as const, updatedAt: 2, selection: {
-          agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'origin-applied-model' } } } };
+      const { buildScopedSessionBirthMetadata } = await import('@happier-dev/agents/session/state/metadataWriters');
+      const owner = createSessionOwnerMetadataV1({ metadata: buildScopedSessionBirthMetadata(home.machineId, {
+        directory: { kind: 'path', path: home.baseDir }, memoryEnabled: false,
+        initialSessionRolesV1: { roleId: 'reviewer', overrides: {}, sessionRoles: {}, notes: 'Only in this Session' },
+        modelSelection: { v: 1, updatedAt: 2, ref: {
+          agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'origin-applied-model' } },
+      }) });
+      if (!owner.ok) throw new Error('Invalid scoped Session fixture');
+      const ownerMetadata = { ...owner.ownerMetadata, sessionId, sessionKeyDigest: digestScopedSessionKey(sessionId, sessionKey) };
       await db.session.update({ where: { id: sessionId }, data: { ownerMetadata: JSON.stringify(sealSessionOwnerMetadataEnvelopeV1({
         writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         material: { type: 'legacy', secret: guest.secret }, ownerMetadata, randomBytes: nacl.randomBytes })) } });
@@ -2146,7 +2149,7 @@ it.each([
       const controller = await openInstalledControllerCodec(installed);
       expect(Boolean(controller?.restrictedWorkflowBirth?.birth)).toBe(true);
       expect(controller?.restrictedWorkflowBirth?.birth.originSelection).toEqual({
-        agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'origin-applied-model', roleIds: ['reviewer'],
+        agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'origin-applied-model', roleIds: ['reviewer'], memoryEnabled: false,
       });
       expect(controller?.restrictedWorkflowBirth?.sources?.map(source => ({ artifactId: source.artifactId, revision: source.revision })))
         .toEqual([{ artifactId: definitionId, revision }]);

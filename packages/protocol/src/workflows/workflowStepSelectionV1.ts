@@ -26,6 +26,7 @@ export type WorkflowResolvedStepSelectionV1 = Omit<WorkflowStepSelectionV1, 'rol
 /** Host context for the default engine; bindings stay in the existing leaf selection. */
 export type WorkflowRoleSelectionContextV1 = Omit<ResolveRoleSelectionV1Input, 'roleId'> & Readonly<{
   defaultProfileId?: string;
+  defaultMemoryEnabled?: boolean;
   defaultConnectedServices?: ConnectedServiceBindingsV2 | null;
   defaultModelSelection?: SessionModelSelection;
 }>;

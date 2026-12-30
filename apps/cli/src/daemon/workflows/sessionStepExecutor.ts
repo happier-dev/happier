@@ -684,6 +684,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
           key in SessionSpawnNewInputV2BaseSchema.shape && value !== undefined
           && (value !== null || key === 'approvalProfileId'))),
         ...launch,
+        ...(request.memoryEnabled !== undefined ? { memoryEnabled: request.memoryEnabled } : {}),
         ...(initialTriggers?.length ? { initialTriggers } : {}),
         ...(request.allowedTools !== undefined ? { allowedTools: request.allowedTools } : {}),
         ...(request.unlistedTools !== undefined ? { unlistedTools: request.unlistedTools } : {}),

@@ -1284,7 +1284,7 @@ describe('requester bootstrap installation confidentiality', () => {
     const { DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } = await import('../../account/settings/sessionAgentStartAllowListsV1.js');
     const workflowRunBirth = { signIns: { defaultsByAgentTargetKey: {}, accounts: [],
       startContent: { kind: 'workflow' as const, steps: [{ leafPath: ['selected'], content: { prompts: requesterPrompt } }] } },
-      originSelection: { agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'origin-applied-model', roleIds: ['builder'] },
+      originSelection: { agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'origin-applied-model', roleIds: ['builder'], memoryEnabled: false },
       launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 }, runDataKey: encodeBase64(runDataKey),
       dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'workflow-run',
         contentRoot, dataKey: runDataKey, randomBytes: tweetnacl.randomBytes })) };

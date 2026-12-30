@@ -345,8 +345,8 @@ type WorkflowRunSignInNeeds = WorkflowSignInNeeds & Readonly<{
 
 /** Use the same defaults when selecting what to lend and when freezing the Step. */
 export function projectWorkflowRunOriginSelectionV1(origin: WorkflowRunOriginSelectionV1) {
-  const { profileId, connectedServices, roleIds: _roles, ...defaultEngine } = origin;
-  return { defaultEngine, defaultProfileId: profileId, defaultConnectedServices: connectedServices };
+  const { profileId, connectedServices, memoryEnabled, roleIds: _roles, ...defaultEngine } = origin;
+  return { defaultEngine, defaultProfileId: profileId, defaultConnectedServices: connectedServices, defaultMemoryEnabled: memoryEnabled };
 }
 
 /** Account material for the concrete starts the sender knows about. */
