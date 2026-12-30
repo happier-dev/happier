@@ -548,13 +548,13 @@ describe('RestoreScanComputerQrView (web phone)', () => {
         await profiles.removeServerProfile(targetHomeId);
         await profiles.adoptHomeProfile({ descriptor: at('http://192.168.10.12:3005'), source: 'manual', descriptorAuthority: 'current_connection_observation' });
         const saved = profiles.resolveServerProfileForPortableIdentity(home.homeServerIdentityId);
-        let submit!: (link: string) => Promise<boolean>;
+        let submit!: (link: string) => Promise<true | 'cancelled'>;
         let said: string | undefined;
         const screen = await mount({ entryIntent: 'enter_home', embedded: true,
             renderPairingLinkEntry: (send, plainHttpProfileId) => { submit = send; said = plainHttpProfileId; return null; } });
         const invite = HomeQrInviteV2Schema.parse({ ...forwardInvite(), home: at(privateOrigin) });
         expect(said).toBeUndefined();
-        let completion!: Promise<boolean>;
+        let completion!: Promise<true | 'cancelled'>;
         await act(async () => { completion = submit(buildHomeQrInviteDeepLink({ invite })); });
         await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalled());
         expect(said).toBe(saved.kind === 'resolved' ? saved.profile.id : null);

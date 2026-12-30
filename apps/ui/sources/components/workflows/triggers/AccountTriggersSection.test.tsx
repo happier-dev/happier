@@ -4408,7 +4408,7 @@ describe('Account Workflow Library and settings', () => {
             const workflowEditedByMod = await import('../run/workflowEditedBy');
             const editedSpy = vi.spyOn(workflowEditedByMod, 'resolveEditedByLabel');
             const stableEditorCallbacks = {
-                open: vi.fn(), add: vi.fn(), remove: vi.fn(), toggle: vi.fn(), withdraw: vi.fn(), popover: null,
+                open: vi.fn(), add: vi.fn(), remove: vi.fn(), toggle: vi.fn(), changeInputs: vi.fn(), withdraw: vi.fn(), popover: null,
                 resolveWorkflowTitle: () => 'Workflow', isWorkflowTitlePending: () => false,
             };
             try {

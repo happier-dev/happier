@@ -124,8 +124,8 @@ describe('selectBrowserCopresence for a daemon-owned view', () => {
     it('shows daemon uncertainty until its owner publishes a fresh settled observation', () => {
         const select = (controllerState: NonNullable<Parameters<typeof selectBrowserCopresence>[0]['controllerState']>) => selectBrowserCopresence({ snapshot: null, controllerState, view });
         expect(select({ controller: 'human', controlEpoch: 1, interruptionSettling: true })).toEqual({ kind: 'stopping', controlEpoch: 1 });
-        expect(select({ controller: 'human', controlEpoch: 1, interruptionSettling: true, activeActionKind: 'click', activeTarget: { x: 0.5, y: 0.4, label: 'Sign in' } }))
-            .toEqual({ kind: 'stopping', controlEpoch: 1, activity: 'click', target: { x: 0.5, y: 0.4, label: 'Sign in' } });
+        expect(select({ controller: 'human', controlEpoch: 1, interruptionSettling: true, activeActionKind: 'click', activeTarget: { x: 0.5, y: 0.4, width: 0.2, height: 0.1, label: 'Sign in' } }))
+            .toEqual({ kind: 'stopping', controlEpoch: 1, activity: 'click', target: { x: 0.5, y: 0.4, width: 0.2, height: 0.1, label: 'Sign in' } });
         expect(select({ controller: 'human', controlEpoch: 1, uncertain: true })).toEqual({ kind: 'human', controlEpoch: 1, interruptedCompletion: 'unknown' });
         expect(select({ controller: 'human', controlEpoch: 1, uncertain: false })).toEqual({ kind: 'human', controlEpoch: 1, interruptedCompletion: null });
     });

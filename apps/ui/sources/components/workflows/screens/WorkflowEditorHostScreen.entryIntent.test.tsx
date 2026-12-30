@@ -1222,7 +1222,7 @@ describe('WorkflowEditorHostScreen saved-entry intents', () => {
         const stored = home.artifacts(serverId).read(saved.definitionId);
         if (!stored?.dataEncryptionKey) throw new Error('Expected the original encrypted Workflow');
         const encryption = await Encryption.create(secret);
-        const openingScope = { ...scope, dataKeyPurpose: ARTIFACT_LIBRARY_ITEM_OWN_KEY_PURPOSE_V1 };
+        const openingScope = { ...scope, dataKeyPurpose: ARTIFACT_LIBRARY_ITEM_OWN_KEY_PURPOSE_V1 } as const;
         const oldKey = await encryption.decryptEncryptionKey(stored.dataEncryptionKey, { ...openingScope, artifactId: saved.definitionId });
         if (!oldKey) throw new Error('Expected the original Workflow key to open');
         const recipient = await resolveVerifiedResourceRecipientV1({ ...fixture.currentness, homeId, accountId });
