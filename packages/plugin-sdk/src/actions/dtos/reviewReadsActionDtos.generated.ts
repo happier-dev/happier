@@ -243,10 +243,22 @@ export type ReviewReadsActionResultById = {
                             targetId: string;
                             occurrence: number;
                             attempt: number;
+                            pageUrl?: string | undefined;
                             verification?: 'checked' | 'self_reported' | 'unavailable' | undefined;
                             expected?: string | undefined;
                             observed?: string | undefined;
                             reason?: string | undefined;
+                            carriedFrom?: undefined | {
+                                scenarioId: string;
+                                stepId: string;
+                                targetId: string;
+                                occurrence: number;
+                                attempt: number;
+                                reviewId: string;
+                                roundOrdinal: number;
+                                reviewerId: string;
+                                row?: string | undefined;
+                            };
                             row?: string | undefined;
                         }[];
                         recordings: {
@@ -259,6 +271,9 @@ export type ReviewReadsActionResultById = {
                             durationMs?: number | undefined;
                         }[];
                         notCovered: string[];
+                        appName?: string | undefined;
+                        signInName?: string | undefined;
+                        machineName?: string | undefined;
                         sourceTurn?: undefined | {
                             sessionId: string;
                             invocationRecordId: string;

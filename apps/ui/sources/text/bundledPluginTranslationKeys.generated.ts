@@ -3530,6 +3530,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.1Page'
     | 'plugins.design.ui.1ParameterEveryFormatUpdates'
     | 'plugins.design.ui.1Person'
+    | 'plugins.design.ui.1Picture'
     | 'plugins.design.ui.1PlacementInThisDesign'
     | 'plugins.design.ui.1Reaction'
     | 'plugins.design.ui.1Reference'
@@ -3558,6 +3559,9 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.aUrlAnImageOr'
     | 'plugins.design.ui.aUrlImageOrApp'
     | 'plugins.design.ui.aaLarge'
+    | 'plugins.design.ui.aboutTheOneTicked'
+    | 'plugins.design.ui.aboutThePhotos'
+    | 'plugins.design.ui.aboutTheTicked'
     | 'plugins.design.ui.accept'
     | 'plugins.design.ui.acceptTheModelLicenseIn'
     | 'plugins.design.ui.acceptingSavesRevision'
@@ -4066,6 +4070,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.editAltText'
     | 'plugins.design.ui.editCss'
     | 'plugins.design.ui.editFilters'
+    | 'plugins.design.ui.editPhotos'
     | 'plugins.design.ui.editRow'
     | 'plugins.design.ui.editStrippedPreview'
     | 'plugins.design.ui.editStrippedPreviewFor'
@@ -4572,6 +4577,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.onExtract'
     | 'plugins.design.ui.onThisHome'
     | 'plugins.design.ui.oneFrameShownAtDesktop'
+    | 'plugins.design.ui.onePhotoIsGone'
     | 'plugins.design.ui.oneReferenceNeedsYou'
     | 'plugins.design.ui.oneResponsiveFrameReadyTo'
     | 'plugins.design.ui.oneSlide'
@@ -4661,12 +4667,17 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.pencil'
     | 'plugins.design.ui.people'
     | 'plugins.design.ui.phone'
+    | 'plugins.design.ui.photoTicked'
     | 'plugins.design.ui.photos'
     | 'plugins.design.ui.photos2'
+    | 'plugins.design.ui.photosAreGone'
+    | 'plugins.design.ui.photosAreShared'
+    | 'plugins.design.ui.photosNumberWords'
     | 'plugins.design.ui.pickOneDesignSystemTo'
     | 'plugins.design.ui.pickOneWindowToRead'
     | 'plugins.design.ui.pickPartsFromAtLeast'
     | 'plugins.design.ui.pickingAGoogleFamilyAdds'
+    | 'plugins.design.ui.pictures'
     | 'plugins.design.ui.pinToLeftRail'
     | 'plugins.design.ui.pinToRightRail'
     | 'plugins.design.ui.placedComponentsStayLinkedTo'
@@ -11422,6 +11433,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.detail.activity.sessionWorked'
     | 'plugins.triage.surface.detail.agent.action'
     | 'plugins.triage.surface.detail.agent.archived'
+    | 'plugins.triage.surface.detail.agent.asksYou'
     | 'plugins.triage.surface.detail.agent.failed'
     | 'plugins.triage.surface.detail.agent.findings.one'
     | 'plugins.triage.surface.detail.agent.findings.other'
@@ -16119,6 +16131,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.1Page",
   "plugins.design.ui.1ParameterEveryFormatUpdates",
   "plugins.design.ui.1Person",
+  "plugins.design.ui.1Picture",
   "plugins.design.ui.1PlacementInThisDesign",
   "plugins.design.ui.1Reaction",
   "plugins.design.ui.1Reference",
@@ -16147,6 +16160,9 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.aUrlAnImageOr",
   "plugins.design.ui.aUrlImageOrApp",
   "plugins.design.ui.aaLarge",
+  "plugins.design.ui.aboutTheOneTicked",
+  "plugins.design.ui.aboutThePhotos",
+  "plugins.design.ui.aboutTheTicked",
   "plugins.design.ui.accept",
   "plugins.design.ui.acceptTheModelLicenseIn",
   "plugins.design.ui.acceptingSavesRevision",
@@ -16655,6 +16671,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.editAltText",
   "plugins.design.ui.editCss",
   "plugins.design.ui.editFilters",
+  "plugins.design.ui.editPhotos",
   "plugins.design.ui.editRow",
   "plugins.design.ui.editStrippedPreview",
   "plugins.design.ui.editStrippedPreviewFor",
@@ -17161,6 +17178,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.onExtract",
   "plugins.design.ui.onThisHome",
   "plugins.design.ui.oneFrameShownAtDesktop",
+  "plugins.design.ui.onePhotoIsGone",
   "plugins.design.ui.oneReferenceNeedsYou",
   "plugins.design.ui.oneResponsiveFrameReadyTo",
   "plugins.design.ui.oneSlide",
@@ -17250,12 +17268,17 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.pencil",
   "plugins.design.ui.people",
   "plugins.design.ui.phone",
+  "plugins.design.ui.photoTicked",
   "plugins.design.ui.photos",
   "plugins.design.ui.photos2",
+  "plugins.design.ui.photosAreGone",
+  "plugins.design.ui.photosAreShared",
+  "plugins.design.ui.photosNumberWords",
   "plugins.design.ui.pickOneDesignSystemTo",
   "plugins.design.ui.pickOneWindowToRead",
   "plugins.design.ui.pickPartsFromAtLeast",
   "plugins.design.ui.pickingAGoogleFamilyAdds",
+  "plugins.design.ui.pictures",
   "plugins.design.ui.pinToLeftRail",
   "plugins.design.ui.pinToRightRail",
   "plugins.design.ui.placedComponentsStayLinkedTo",
@@ -24011,6 +24034,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.detail.activity.sessionWorked",
   "plugins.triage.surface.detail.agent.action",
   "plugins.triage.surface.detail.agent.archived",
+  "plugins.triage.surface.detail.agent.asksYou",
   "plugins.triage.surface.detail.agent.failed",
   "plugins.triage.surface.detail.agent.findings.one",
   "plugins.triage.surface.detail.agent.findings.other",
