@@ -93,6 +93,9 @@ const { resetTeamsDirectoryEngineForTests } = await import('@/sync/engine/teams/
 // Cold transformation must finish before a test owns a mounted React act scope.
 const { TeamGroupDetailScreen } = await import('./TeamGroupDetailScreen');
 const groupBannerModule = await import('@/components/ui/lists/AttentionBanner');
+// The first Home read and Ask confirmation resolve these graphs lazily.
+await import('@/sync/ops/actions/defaultActionExecutor');
+await import('@/components/approvals/ActionConfirmationReview');
 
 const TEAM_GET_PATH = '/v1/teams/get';
 const GROUP_GET_PATH = '/v1/teams/groups/get';
