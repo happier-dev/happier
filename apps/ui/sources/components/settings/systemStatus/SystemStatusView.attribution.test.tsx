@@ -1,8 +1,10 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createSocketIoAckTimeoutError } from '@happier-dev/protocol/rpcErrors';
 
-import { createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createMachineFixture, pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
+import { apiSocket } from '@/sync/api/session/apiSocket';
 import { storage } from '@/sync/domains/state/storageStore';
 import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { removeServerProfile, setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
@@ -27,11 +29,42 @@ vi.mock('expo-updates', () => ({
 }));
 
 afterEach(() => {
+    vi.restoreAllMocks();
     standardCleanup();
     storage.setState(storage.getInitialState(), true);
 });
 
 describe('SystemStatusView daemon attribution', () => {
+    it.each([
+        { name: 'timed-out read', error: createSocketIoAckTimeoutError(), detail: 'errors.connectionTimeout' },
+        { name: 'absent snapshot', doctorSnapshot: null, detail: 'common.unavailable' },
+        { name: 'invalid snapshot', doctorSnapshot: { capturedAt: '2026-12-29T22:43:39Z' }, detail: 'diagnosis.machine.invalidDoctorSnapshot' },
+    ])('reports a $name accurately', async ({ error, doctorSnapshot, detail }) => {
+        const server = upsertAndActivateServer({ serverUrl: 'https://doctor-relay.example.test' });
+        const machine = createMachineFixture({ active: true, activeAt: Date.now() });
+        storage.setState({ machineListByServerId: { [server.id]: [machine] } });
+        const rpc = vi.spyOn(apiSocket, 'machineRPC');
+        if (error) rpc.mockRejectedValue(error);
+        else rpc.mockResolvedValue({
+            daemonState: null,
+            daemonLogs: [],
+            runtime: { cwd: '', platform: 'win32', nodeVersion: 'v22.0.0' },
+            doctorSnapshot,
+        });
+
+        try {
+            const { SystemStatusView } = await import('./SystemStatusView');
+            const screen = await renderScreen(<SystemStatusView />);
+            const refresh = screen.findAllByProps({ title: 'systemStatus.actions.refreshMachineAttribution' })
+                .find((row) => typeof row.props.onPress === 'function');
+            await pressTestInstanceAsync(refresh);
+            expect(rpc).toHaveBeenCalled();
+            expect(screen.getTextContent()).toContain(detail);
+        } finally {
+            await act(async () => { removeServerProfile(server.id); });
+        }
+    });
+
     it('shows one machine group for a saved relay with a server identity', async () => {
         const serverUrl = 'https://identity-relay.example.com';
         const relayName = 'Identity relay';
