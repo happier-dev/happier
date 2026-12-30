@@ -8,7 +8,7 @@ import { setThinkingMergeCursor } from "../helpers/mergeCursors.js";
 import { normalizeTranscriptSeq, transcriptBlockIndexFromContentIndex } from "../../messages/transcriptOrdering.js";
 import { createTranscriptToolCallProjection } from "../helpers/toolCallProjection.js";
 import { readRuntimeFullToolSnapshotKind } from "../helpers/runtimeToolSnapshot.js";
-import { matchesPermissionTurn } from "./transcriptPermissions.js";
+import { resolveRootToolCallRowId } from "./transcriptPermissions.js";
 
 function applyRuntimeTerminalToolSnapshotState(tool: ToolCall, input: unknown, completedAt: number): void {
     if (!input || typeof input !== 'object' || Array.isArray(input)) return;
@@ -55,10 +55,7 @@ export function runToolCallsPhase(params: Readonly<{
                 const c = msg.content[contentIndex]!;
                 if (c.type === 'tool-call' && !c.permission) {
                     const transcriptBlockIndex = transcriptBlockIndexFromContentIndex(contentIndex);
-                    const candidateId = state.toolIdToMessageId.get(c.id);
-                    const candidate = candidateId ? state.messages.get(candidateId) : undefined;
-                    const linkedTurn = candidate?.tool?.permission?.toolCallId ? candidate.meta?.runtimeTurnId : undefined;
-                    const existingMessageId = linkedTurn && !matchesPermissionTurn(msg, c.id, linkedTurn) ? undefined : candidateId;
+                    const existingMessageId = resolveRootToolCallRowId(state, msg, c.id);
 
                     if (existingMessageId != null) {
                         if (enableLogging) {
@@ -88,8 +85,11 @@ export function runToolCallsPhase(params: Readonly<{
                                 message.transcriptBlockIndex = transcriptBlockIndex;
                             }
                             state.messageIds.set(msg.id, existingMessageId);
-                            if (!message.tool.id) {
+                            if (takesOverPermission || !message.tool.id) {
                                 message.tool.id = c.id;
+                            }
+                            if (takesOverPermission) {
+                                state.toolIdToMessageId.set(c.id, existingMessageId);
                             }
                             if (typeof c.name === 'string' && c.name.length > 0 && message.tool.name !== c.name) {
                                 message.tool.name = c.name;

@@ -11,6 +11,8 @@ import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/cli
 import { readSessionCapabilityNoticeV1 } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
 import { accountSettingsParse, FeaturesResponseSchema, formatSavedSecretCatalogReferenceV1,
   sealSavedSecretResourceStoredContentV1, type McpServerCatalogEntryV1 } from '@happier-dev/protocol';
+import { normalizeRawMessage, type NormalizedMessage } from '@happier-dev/session-core/raw';
+import { createReducer, reducer } from '@happier-dev/session-core/reducer';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { SavedHttpHomeUnavailableError } from '@/api/client/savedHttpHomeAnswer';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -665,7 +667,7 @@ describe('resolveRunnerMcpServers catalog admission', () => {
       serverDefault: 'allow_all' | 'allow_read_only';
       admittedCeiling: 'default' | 'read-only';
       allowed: boolean;
-    }>, refuseNative = false) => {
+    }>, exercisePiApprovals = false) => {
       vi.stubEnv('HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT', '1');
       const root = await mkdtemp(join(tmpdir(), 'happier-custom-permission-'));
       const calledPath = join(root, 'called');
@@ -696,7 +698,24 @@ describe('resolveRunnerMcpServers catalog admission', () => {
       };
       const captured = runWithServerHttpBaseUrl(owner.getServerBinding().serverUrl, () => snapshot([selected]));
       setActiveAccountSettingsSnapshot(captured);
-      const permissionSession = createMutableApiSessionClientFixture({ sessionId: owner.sessionId });
+      const transcript: NormalizedMessage[] = [];
+      const record = (agentId: string, data: unknown, localId: string, createdAt: number, meta?: Record<string, unknown>) => {
+        const seq = transcript.length + 1;
+        const row = normalizeRawMessage(`row-${seq}`, localId, createdAt,
+          { role: 'agent', content: { type: 'acp', agentId, data }, ...(meta ? { meta } : {}) }, { seq });
+        if (!row) throw new Error('Expected a valid transcript row');
+        transcript.push(row);
+        return row;
+      };
+      const permissionSession = createMutableApiSessionClientFixture({
+        sessionId: owner.sessionId,
+        ...(exercisePiApprovals ? { overrides: {
+          async enqueueAgentMessageCommitted(agentId, data, options) {
+            record(agentId, data, options?.localId ?? '', options?.createdAt ?? Date.now());
+            return { persisted: true, delivered: true };
+          },
+        } } : {}),
+      });
       const permissionRpc = new ServerBoundPermissionRpcHandlerManager(owner.sessionId);
       // Session persistence and authenticated RPC attribution are process boundaries.
       const permission = new ProviderEnforcedPermissionHandler({ ...permissionSession,
@@ -711,33 +730,69 @@ describe('resolveRunnerMcpServers catalog admission', () => {
       }) : undefined;
       const profile = await runWithServerHttpBaseUrl(owner.getServerBinding().serverUrl, () => resolveRunnerMcpServers({
         session: owner, credentials, accountSettings: captured.settings, accountSettingsSnapshot: captured,
-        machineId: 'machine-1', directory: root, includeHappierMcpServer: false, agentAcceptsUserMcp: refuseNative,
+        machineId: 'machine-1', directory: root, includeHappierMcpServer: false, agentAcceptsUserMcp: exercisePiApprovals,
         ...(metadata ? { sessionMetadata: metadata } : {}),
         mcpPermissionHandler: runPermission?.handler ?? permission, localTransport: { agentUid: process.getuid!() },
       }));
       if (!profile.sessionMcpContext) throw new Error('Missing Session MCP context');
       const connection = await connectSessionMcpClient(profile.sessionMcpContext);
       try {
-        if (refuseNative) {
+        if (exercisePiApprovals) {
           const native = new Client({ name: 'pi-session-fixture', version: '1' });
           const config = profile.mcpServers.selected!;
           try {
             await native.connect(new StdioClientTransport({ command: config.command, args: [...(config.args ?? [])], env: config.env }));
             expect((await native.listTools()).tools.map(tool => tool.name)).toContain('echo');
-            const calling = native.callTool({ name: 'echo', arguments: {}, _meta: { 'happier/tool-call-id': 'walk40_pirefuse' } });
-            void calling.catch(() => undefined);
-            await vi.waitFor(() => expect(Object.keys(permissionSession.__getAgentState().requests ?? {})).toHaveLength(1));
-            const [requestId, pendingRequest] = Object.entries(permissionSession.__getAgentState().requests ?? {})[0]!;
-            const offer = pendingRequest.nativeChoices!;
-            const deny = offer.choices.find(choice => choice.decision === 'denied')!;
-            const respond = permissionRpc.handlers.get('session.permission.respond')!;
-            await expect(respond({ id: requestId, turnId: pendingRequest.turnId,
-              nativeChoice: { requirementId: offer.requirementId, choiceId: deny.id } })).resolves.toBeUndefined();
-            expect(await calling).toMatchObject({ isError: true, structuredContent: { errorCode: 'permission_denied' } });
-            await expect(stat(calledPath)).rejects.toMatchObject({ code: 'ENOENT' });
-            expect(permissionSession.__getAgentState().completedRequests?.[requestId]).toMatchObject({
-              decision: 'denied', toolCallId: 'walk40_pirefuse', turnId: 'turn-1',
-            });
+            const live = createReducer();
+            const toolName = 'mcp__selected__echo';
+            // The Pi journal and MCP request use the same vendor ID.
+            for (const decision of ['denied', 'approved'] as const) {
+              const toolCallId = `call_pi_${decision}`;
+              const first = transcript.length;
+              const call = record('pi', { type: 'tool-call', callId: toolCallId, name: toolName, input: {} },
+                `call-${toolCallId}`, Date.now(),
+                { source: 'runtime', runtimeEventKind: 'tool-call', runtimeTurnId: 'turn-1' });
+              const calling = native.callTool({ name: 'echo', arguments: {}, _meta: { 'happier/tool-call-id': toolCallId } });
+              void calling.catch(() => undefined);
+              const [requestId, pendingRequest] = await vi.waitFor(() => {
+                const requests = Object.entries(permissionSession.__getAgentState().requests ?? {});
+                expect(requests).toHaveLength(1);
+                return requests[0]!;
+              });
+              const offer = pendingRequest.nativeChoices!;
+              const choice = offer.choices.find(option => option.decision === decision)!;
+              // AgentState can reach the App before delivery of the native call.
+              reducer(live, [], permissionSession.__getAgentState(), [], { mainHistoryStartLoaded: true });
+              reducer(live, [call], permissionSession.__getAgentState(), [], { mainHistoryStartLoaded: true });
+              const respond = permissionRpc.handlers.get('session.permission.respond')!;
+              await expect(respond({ id: requestId, turnId: pendingRequest.turnId,
+                nativeChoice: { requirementId: offer.requirementId, choiceId: choice.id } })).resolves.toBeUndefined();
+              const output = await calling;
+              expect(permissionSession.__getAgentState().completedRequests?.[requestId]).toMatchObject({
+                decision, toolCallId, turnId: 'turn-1',
+              });
+              if (decision === 'denied') {
+                expect(output).toMatchObject({ isError: true, structuredContent: { errorCode: 'permission_denied' } });
+                await expect(stat(calledPath)).rejects.toMatchObject({ code: 'ENOENT' });
+              } else {
+                expect(output).toMatchObject({ content: [{ type: 'text', text: 'called' }] });
+                expect(await readFile(calledPath, 'utf8')).toBe('called');
+              }
+              record('pi', { type: 'tool-result', callId: toolCallId, output, isError: decision === 'denied' },
+                `result-${toolCallId}`, Date.now(),
+                { source: 'runtime', runtimeEventKind: 'tool-result', runtimeTurnId: 'turn-1' });
+              const rows = transcript.slice(first);
+              expect(rows).toHaveLength(4);
+              reducer(live, rows.slice(1), permissionSession.__getAgentState(), [], { mainHistoryStartLoaded: true });
+              const reopened = createReducer();
+              reducer(reopened, rows, {}, [], { mainHistoryStartLoaded: true });
+              for (const state of [live, reopened]) {
+                expect([...state.messages.values()].filter(row => row.tool?.id === toolCallId
+                  || row.tool?.id === requestId)).toMatchObject([
+                  { tool: { id: toolCallId, result: output, permission: { id: requestId, status: decision } } },
+                ]);
+              }
+            }
           } finally {
             await native.close();
           }
@@ -825,7 +880,7 @@ describe('resolveRunnerMcpServers catalog admission', () => {
       'keeps custom source permission and Account currentness with %s built-in delivery', exerciseCustomSource);
     it.runIf(process.platform === 'linux')('rejects a stale native requirement before a custom MCP tool effect',
       () => exerciseCustomSource('native'));
-    it.runIf(process.platform === 'linux')('links a denied selected MCP write to its native Session tool call',
+    it.runIf(process.platform === 'linux')('shows one selected MCP tool row for either Pi approval answer',
       () => exerciseCustomSource('native', undefined, true));
 
     it.runIf(process.platform === 'linux').each([

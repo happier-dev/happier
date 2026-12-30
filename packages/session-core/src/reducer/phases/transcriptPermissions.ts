@@ -3,6 +3,7 @@ import { namespaceSidechainCallId } from '@happier-dev/protocol/tools/v2/subAgen
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ToolCall } from '../../messages/messageTypes.js';
 import { asRecord } from '../../tools/normalization/normalize/_shared.js';
+import { isApprovedToolResultPlaceholder } from '../helpers/applyToolResultUpdateToReducerMessage.js';
 import { normalizeTranscriptSeq } from '../../messages/transcriptOrdering.js';
 import { drainAndApplyOrphanToolResultsToMessage } from '../helpers/drainAndApplyOrphanToolResultsToMessage.js';
 import { insertSidechainMessageInChronology } from '../helpers/sidechainChronology.js';
@@ -22,6 +23,27 @@ export function matchesPermissionTurn(row: Readonly<{ meta?: ReducerMessage['met
     return row.meta?.source === 'runtime'
         && (row.meta.runtimeEventKind === 'tool-call' || row.meta.runtimeEventKind === 'tool-result')
         && row.meta.runtimeTurnId === toolCallId;
+}
+
+function linkedRootToolKey(toolCallId: string, turnId: string): string {
+    return JSON.stringify([toolCallId, turnId]);
+}
+
+function findLinkedRootToolRowId(state: ReducerState, toolCallId: string, turnId: string | null | undefined): string | undefined {
+    const id = turnId ? state.linkedRootToolRows?.get(linkedRootToolKey(toolCallId, turnId)) : undefined;
+    // A nested call can adopt a root approval and move it into a sidechain.
+    return id && !state.transcriptMetadataIndex?.sidechainByMessageId.has(id) ? id : undefined;
+}
+
+export function resolveRootToolCallRowId(state: ReducerState, call: TracedMessage, toolCallId: string): string | undefined {
+    const scoped = findLinkedRootToolRowId(state, toolCallId, call.meta?.runtimeTurnId);
+    if (scoped) return scoped;
+
+    const id = state.toolIdToMessageId.get(toolCallId);
+    const candidate = id ? state.messages.get(id) : undefined;
+    const permission = candidate?.tool?.permission;
+    return permission?.toolCallId && permission.turnId && !matchesPermissionTurn(call, toolCallId, permission.turnId)
+        ? undefined : id;
 }
 
 /** A nested command uses its permission offer until the real call gives it a home. */
@@ -68,14 +90,21 @@ function applyLinkedPermission(
             : state.toolIdToMessageId.get(key);
         return id ? state.messages.get(id) : undefined;
     };
-    const call = findRow(callKey) ?? (sidechainId ? findRow(toolCallId) : undefined);
+    const scopedId = sidechainId ? undefined : findLinkedRootToolRowId(state, toolCallId, turnId);
+    const call = (scopedId ? state.messages.get(scopedId) : undefined)
+        ?? findRow(callKey) ?? (sidechainId ? findRow(toolCallId) : undefined);
+    const rememberRootOccurrence = (id: string) => {
+        if (turnId && !sidechainId) {
+            (state.linkedRootToolRows ??= new Map()).set(linkedRootToolKey(toolCallId, turnId), id);
+        }
+    };
     const requestRow = callKey === permission.id ? undefined : findRow(permission.id);
     const matchesScope = (row: ReducerMessage | undefined) => {
         const displayed = row?.tool?.permission;
         if (displayed?.id === permission.id && hasDifferentRequestTime(displayed, permission)) return false;
         if (sidechainId) return true;
         // A native result can replace the row's turn metadata after the request is attached.
-        if (displayed?.id === permission.id && displayed.turnId !== undefined) {
+        if (displayed?.turnId !== undefined && (displayed.id === permission.id || displayed.toolCallId === toolCallId)) {
             return displayed.turnId === turnId;
         }
         return matchesPermissionTurn(row, toolCallId, turnId);
@@ -91,6 +120,21 @@ function applyLinkedPermission(
     }
     if (message?.tool) {
         const { id, ...details } = permission;
+        const displayed = message.tool.permission;
+        if (displayed && displayed.id !== id && displayed.toolCallId === toolCallId && displayed.turnId === turnId) {
+            // Successive approvals for one call share its row. Older state or history must not
+            // replace the current offer and its response target.
+            if (permission.requestCreatedAt === undefined
+                || (displayed.requestCreatedAt !== undefined && displayed.requestCreatedAt >= permission.requestCreatedAt)) return true;
+            const approvedPlaceholder = message.realID === null && isApprovedToolResultPlaceholder(message);
+            if (permission.status === 'pending' && message.tool.state !== 'running' && !approvedPlaceholder) return true;
+            if (approvedPlaceholder) {
+                message.tool.state = 'running';
+                message.tool.completedAt = null;
+                message.tool.result = undefined;
+            }
+            message.tool.permission = undefined;
+        }
         const current = message.tool.permission;
         // The Agent's state carries richer answer and actor data than the transcript.
         if (fromAgentState && current?.id === id && current.status === permission.status) {
@@ -107,8 +151,12 @@ function applyLinkedPermission(
             const toolIds = sidechainId || child ? state.sidechainToolIdToMessageId : state.toolIdToMessageId;
             if (!toolIds.has(id)) toolIds.set(id, message.id);
             if (child && changed.has(message.id)) markSidechainParentsChanged(state, child.sidechainId, changed);
+            if (!child) rememberRootOccurrence(message.id);
             return true;
         }
+        // A state update can arrive after the matching call and its outcome. Consume
+        // the offer without reopening the call or creating a second approval row.
+        if (permission.status === 'pending' && message.realID !== null && message.tool.state !== 'running') return true;
         if (!fromAgentState) return false;
     }
 
@@ -144,6 +192,7 @@ function applyLinkedPermission(
         event: null,
     };
     state.messages.set(id, row);
+    rememberRootOccurrence(id);
     toolIds.set(projectionId, id);
     if (!toolIds.has(permission.id)) toolIds.set(permission.id, id);
     changed.add(id);

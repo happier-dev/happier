@@ -386,3 +386,107 @@ describe('linked AgentState approvals without a matching call', () => {
         expect(projectSidechainMessages(partial, sidechainId)).toEqual([]);
     });
 });
+
+describe('linked Session permission deliveries', () => {
+    it.each(['approved', 'denied'] as const)('shows each %s call once across state, transcript and paging', status => {
+        const orders = ['state first', 'offer first', 'call first', 'result first', 'newest page first', 'distinct request ids', 'distinct request ids on reload'] as const;
+        for (const order of orders) {
+            const state = createReducer();
+            let transcript: OrderedTranscript = { messageIdsOldestFirst: [], messagesById: {} };
+            let completedRequests: NonNullable<ReturnType<typeof AgentStateSchema.parse>['completedRequests']> = {};
+            const deliver = (rows: NormalizedMessage[], requests?: unknown, mainHistoryStartLoaded = true) => {
+                const agentState = AgentStateSchema.parse({ requests, completedRequests });
+                const update = reducer(state, rows, agentState, [], { mainHistoryStartLoaded });
+                transcript = applyReducedMessages(transcript, update.messages, update.removedRootMessageIds);
+                return transcript.messageIdsOldestFirst.flatMap(id => {
+                    const message = transcript.messagesById[id];
+                    return message?.kind === 'tool-call' ? [message] : [];
+                });
+            };
+
+            for (const offset of order === 'state first' ? [0, 4] : [0]) {
+                const turnId = `native-turn-${offset}`;
+                const requestId = `${toolCallId}:write:approval-${offset}`;
+                const seq = offset + 1;
+                const request = { ...linkedRequest, turnId, createdAt: (seq + 1) * 100 };
+                const nativeRequestId = 'c0c27adf-4637-4019-afc1-d0da4cb37fc1';
+                const nativeRequest = { ...request, createdAt: request.createdAt - 10 };
+                const { tool: name, arguments: input, createdAt } = request;
+                const permission = { id: requestId, turnId, toolCallId };
+                const offered = row(seq + 1, {
+                    type: 'tool-call', callId: requestId, id: `permission-request:${requestId}:${createdAt}:pending`,
+                    name, input, permission: { ...permission, status: 'pending', nativeChoices },
+                });
+                const call = row(seq, { type: 'tool-call', callId: toolCallId, name, input }, {
+                    source: 'runtime', runtimeEventKind: 'tool-call', runtimeTurnId: turnId,
+                });
+                const settled = row(seq + 2, {
+                    type: 'tool-call', callId: requestId, id: `permission-request:${requestId}:${createdAt}:settled`,
+                    name, input: {}, permission: { ...permission, status, decision: status },
+                });
+                const output = status === 'approved' ? { written: turnId } : { error: 'Declined' };
+                const result = row(seq + 3, {
+                    type: 'tool-result', callId: toolCallId, output, isError: status === 'denied',
+                }, { source: 'runtime', runtimeEventKind: 'tool-result', runtimeTurnId: turnId });
+                const requests = { [requestId]: request };
+                const complete = () => {
+                    completedRequests = {
+                        ...completedRequests,
+                        [requestId]: { ...request, status, decision: status, completedAt: (seq + 2) * 100 },
+                    };
+                };
+                const check = (stage: string, rows: ReturnType<typeof deliver>) => {
+                    expect.soft(rows.length, `${order}, ${turnId}, ${stage}`).toBeLessThanOrEqual(offset === 0 ? 1 : 2);
+                };
+
+                if (order === 'newest page first' || order === 'distinct request ids on reload') {
+                    if (order === 'distinct request ids on reload') {
+                        completedRequests = {
+                            [nativeRequestId]: { ...nativeRequest, status: 'approved', completedAt: request.createdAt - 5 },
+                        };
+                    }
+                    complete();
+                    check('newest page', deliver([settled, result], undefined, false));
+                    check('offer page', deliver([offered], undefined, false));
+                    check('call page', deliver([call]));
+                } else {
+                    if (order === 'call first' || order === 'result first' || order === 'distinct request ids') deliver([call]);
+                    if (order === 'distinct request ids') {
+                        check('native request', deliver([], { [nativeRequestId]: nativeRequest }));
+                        completedRequests = {
+                            [nativeRequestId]: { ...nativeRequest, status: 'approved', completedAt: request.createdAt - 5 },
+                        };
+                        check('native completion', deliver([]));
+                    }
+                    if (order === 'result first') deliver([result]);
+                    if (order === 'offer first') deliver([offered]);
+                    const pendingRows = deliver([], requests);
+                    check('request', pendingRows);
+                    if (order === 'result first') {
+                        expect.soft(pendingRows.at(-1)?.tool.permission?.status, order).not.toBe('pending');
+                    } else {
+                        expect.soft(pendingRows.at(-1)?.tool.permission, order).toMatchObject({ ...permission, status: 'pending' });
+                    }
+                    if (order !== 'offer first') check('stored offer', deliver([offered], requests));
+                    if (order === 'state first' || order === 'offer first') check('call', deliver([call], requests));
+                    complete();
+                    check('completed request', deliver([], undefined));
+                    check('stored settlement', deliver([settled]));
+                    if (order !== 'result first') check('result', deliver([result]));
+                }
+
+                const expected = Object.entries(completedRequests).filter(([id]) => id !== nativeRequestId).map(([id, completed], index) => ({
+                    seq: index * 4 + 1,
+                    realID: `row-${index * 4 + 1}`,
+                    tool: {
+                        id: toolCallId,
+                        state: status === 'approved' ? 'completed' : 'error',
+                        result: status === 'approved' ? { written: completed.turnId } : output,
+                        permission: { id, toolCallId, turnId: completed.turnId, status },
+                    },
+                }));
+                expect.soft(deliver([]), `${order}, ${turnId}, settled`).toMatchObject(expected);
+            }
+        }
+    });
+});

@@ -217,6 +217,7 @@ export type ReducerState = {
     /** One durable source can render as several text/tool/sidechain projections. */
     transcriptMetadataIndex?: TranscriptMetadataIndex;
     toolIdToMessageId: Map<string, string>; // Root tool ID to message ID
+    linkedRootToolRows?: Map<string, string>; // Linked tool occurrence to message ID
     sidechainToolIdToMessageId: Map<string, string>; // toolId -> sidechain messageId (for dual tracking)
     permissions: Map<string, ReducerStoredPermission>; // Store permission details by ID for quick lookup
     // Settlements from a newer page whose exact transcript offers are still unloaded.
