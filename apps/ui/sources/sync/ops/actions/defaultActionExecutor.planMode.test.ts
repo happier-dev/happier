@@ -30,7 +30,7 @@ import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/
 import type { AttachmentDraft } from '@/components/sessions/attachments/attachmentDraftModel';
 import type { SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import type { Session } from '@/sync/domains/state/storageTypes';
-import { createSessionFixture, createSessionAccessFixture, createExistingSessionDirectoryPreflightResult, createLockedEncryptedSessionByIdResponseFixture, createPlainSessionCurrentProjectionRecordFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createSessionFixture, createSessionAccessFixture, createExistingSessionDirectoryPreflightResult, createLockedEncryptedSessionByIdResponseFixture, createPlainSessionByIdResponseFixture, createPlainSessionCurrentProjectionRecordFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { SessionListQueryV1Schema } from '@happier-dev/protocol/sessions/listing/query';
 import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
@@ -4086,32 +4086,52 @@ describe('default Action executor mode and catalog contracts', () => {
       ? { ok: true, result: { v: 1, ok: false, error: 'conflict' } }
       : { ok: false, errorCode: 'conflict' });
   });
-  it.each((['generic', 'question'] as const).flatMap(entry => [
-    { entry, response: 'answer' as const }, { entry, response: 'reject' as const },
-  ]))('requires person approval before a $entry Voice question $response returns to its exact daemon', async ({ entry, response }) => {
+  it.each([
+    ...(['generic', 'question'] as const).flatMap(entry => [
+      { entry, response: 'answer', published: 'ordinary' }, { entry, response: 'reject', published: 'ordinary' },
+    ] as const),
+    { entry: 'generic', response: 'answer', published: 'absent' },
+    { entry: 'question', response: 'answer', published: 'marked' },
+  ] as const)('requires person approval before a $entry Voice question $response returns to its exact daemon ($published)', async ({ entry, response, published }) => {
     installActionSettings({}, false);
-    installSession('question-worker', { machineId: 'machine-a', flavor: 'claude' });
-    storage.setState({ sessions: { ...storage.getState().sessions, 'question-worker': createSessionFixture({
-      ...storage.getState().sessions['question-worker'], agentState: { requests: {
-        'question-1': { tool: 'AskUserQuestion', kind: 'user_action', arguments: { questions: [{ question: 'Which revision?' }] } },
-      } },
-    }) } });
+    const sessionId = 'question-worker';
+    const requestId = 'question-1';
+    const question = { question: 'Which revision?' };
+    const request = { tool: 'AskUserQuestion', kind: 'user_action' as const, arguments: { questions: [question] } };
+    // Voice can select the question from its cache before it has occurrence facts.
+    const cached = createSessionFixture({ id: sessionId, serverId, active: true, encryptionMode: 'plain',
+      access: createSessionAccessFixture('owner'), metadata: { path: '/repo', host: 'tester.local', machineId: 'machine-a', flavor: 'claude' },
+      agentState: { requests: { [requestId]: request } } });
+    storage.setState({ sessions: { ...storage.getState().sessions, [sessionId]: cached } });
+    const publishedQuestion = published === 'marked' ? { ...question, isSecret: true } : question;
+    const current = { ...cached, agentState: { requests: published === 'absent' ? {} : { [requestId]: {
+      ...request, createdAt: 200, arguments: { questions: [publishedQuestion] },
+    } } } };
+    const homeResponse = { body: createPlainSessionByIdResponseFixture(current) };
+    homes.answer(serverId, `/v2/sessions/${sessionId}`, homeResponse);
+    homes.answer(serverId, `/v2/sessions/${sessionId}?accessProjectionVersion=1`, homeResponse);
     const { ApprovalRequestSchema } = await import('@happier-dev/protocol/approvals/approvalRequestV1');
-    const tools = (await import('@/voice/tools/handlers')).createVoiceToolHandlers({ resolveSessionId: () => 'question-worker' });
-    const input = { sessionId: 'question-worker', requestId: 'question-1', ...(response === 'answer'
+    const tools = (await import('@/voice/tools/handlers')).createVoiceToolHandlers({ resolveSessionId: () => sessionId });
+    const input = { sessionId, requestId, ...(response === 'answer'
       ? { answers: [{ question: 'Which revision?', values: ['42'] }] } : { decision: 'reject' as const }) };
     daemonAnswer = () => ({ ok: true });
     const result = JSON.parse(await (entry === 'generic'
       ? tools.action_execute!({ actionId: 'session.user_action.answer', input }, { serverId, effectId: `voice-answer-${entry}` })
       : tools.answerUserActionRequest!(input, { serverId, effectId: `voice-answer-${entry}` })));
-    expect(result, JSON.stringify(result)).toMatchObject(entry === 'generic'
-      ? { ok: true, result: { kind: 'approval_request_created' } }
-      : { ok: true, kind: 'approval_request_created' });
     expect(outgoing).toEqual([]);
     const approval = homes.artifacts(serverId).list().find(row => {
       const body = homes.artifacts(serverId).readPlainBody(row.id);
       return body !== null && ApprovalRequestSchema.safeParse(JSON.parse(body)).success;
     });
+    if (published !== 'ordinary') {
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: false,
+        errorCode: published === 'absent' ? 'approval_context_unavailable' : 'action_interactive_review_required' });
+      expect(approval).toBeUndefined();
+      return;
+    }
+    expect(result, JSON.stringify(result)).toMatchObject(entry === 'generic'
+      ? { ok: true, result: { kind: 'approval_request_created' } }
+      : { ok: true, kind: 'approval_request_created' });
     if (!approval) throw new Error('Voice answer did not create an approval');
     expect(ApprovalRequestSchema.parse(JSON.parse(homes.artifacts(serverId).readPlainBody(approval.id) ?? 'null')))
       .toMatchObject({ status: 'open', actionId: 'session.user_action.answer', actionArgs: input,
