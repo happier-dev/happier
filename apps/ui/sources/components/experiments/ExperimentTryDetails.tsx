@@ -2,6 +2,7 @@ import * as React from 'react';
 import { ScrollView, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
@@ -9,7 +10,8 @@ import { Text } from '@/components/ui/text/Text';
 
 import { describeExperimentOutcome, describeExperimentReason } from './experimentCopy';
 import { ExperimentReadingsPlot } from './ExperimentReadingsPlot';
-import { EXPERIMENT_BEFORE_ID, isExperimentTryRefused, readExperimentBaseValue, type ExperimentMustStay, type ExperimentTry, type ExperimentView } from './experimentView';
+import { isExperimentTryRefused, readExperimentBaseValue, type ExperimentMustStay, type ExperimentTry, type ExperimentView } from './experimentView';
+import { useExperimentTryDetail, type ExperimentTryEvidence, type ExperimentTryEvidenceContext } from './useExperimentTryDetail';
 
 export function describeExperimentTryHeader(view: ExperimentView, id: string): Readonly<{ title: string; subtitle: string }> {
     if (view.current?.id === id) return { title: view.current.name, subtitle: view.paused ? t('experiments.paused') : t(view.compared ? 'experiments.versionRunning' : 'experiments.tryRunning', { count: view.current.order }) };
@@ -22,6 +24,7 @@ export function describeExperimentTryHeader(view: ExperimentView, id: string): R
 export const ExperimentTryDetails = React.memo(function ExperimentTryDetails(props: Readonly<{
     view: ExperimentView;
     openId: string;
+    tryEvidence?: ExperimentTryEvidenceContext | undefined;
     /** Asks for the same idea in another way, or never to come back to it. Both reach the next try. */
     onTryDifferently?: (id: string) => void;
     onDontTryAgain?: (id: string) => void;
@@ -34,9 +37,9 @@ export const ExperimentTryDetails = React.memo(function ExperimentTryDetails(pro
 }>) {
     const { view, openId } = props;
     const { theme } = useUnistyles();
-    const current = view.current?.id === openId ? view.current : null;
-    const item = view.tries.find((candidate) => candidate.id === openId) ?? null;
-    const subject = current ?? item;
+    const { current, item, subject, readings, evidence } = useExperimentTryDetail(view, openId, props.tryEvidence);
+    // A condition checked by the Run that measured it is answered with the readings; only another Run speaks for itself.
+    const readRuns = new Set(evidence.flatMap((entry) => 'reading' in entry ? [entry.address.runId] : []));
     const offers = item !== null && view.end === null && !view.compared && (props.onTryDifferently ?? props.onDontTryAgain) !== undefined;
     const refused = item !== null && isExperimentTryRefused(item);
     const anyway = item !== null && refused && view.end !== null && item.revision !== undefined && item.id !== view.bestId && props.onKeepAnyway !== undefined;
@@ -44,8 +47,6 @@ export const ExperimentTryDetails = React.memo(function ExperimentTryDetails(pro
     const keepable = item !== null && !refused && view.end !== null && item.value !== null && props.onKeepVersion !== undefined
         && (item.improved === true || view.compared === true) && (item.id !== view.bestId || view.confirmed === 'did_not_hold');
     const broke = item?.mustStay?.find((entry) => entry.state === 'broke');
-    const readings = subject?.readings ?? (openId === EXPERIMENT_BEFORE_ID && view.before.value !== null
-        ? [{ label: 'before' as const, values: view.before.readings, value: view.before.value }] : []);
     return (
         <View style={styles.root}><ScrollView testID="experiment-try-details" style={styles.fill} contentContainerStyle={styles.body}>
             {subject?.change ? <Text variant="reading">{subject.change}</Text> : null}
@@ -57,7 +58,7 @@ export const ExperimentTryDetails = React.memo(function ExperimentTryDetails(pro
                 </View>
             ) : null}
             {item ? <Verdict item={item} view={view} /> : null}
-            {subject?.mustStay?.length ? <MustStay items={subject.mustStay} /> : null}
+            {subject?.mustStay?.length ? <MustStay items={subject.mustStay} evidence={evidence.filter((entry) => 'conditionId' in entry && !readRuns.has(entry.address.runId))} /> : null}
             {item?.lesson ? (
                 <View style={styles.lesson}>
                     <Icon name="lightbulb" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
@@ -71,6 +72,7 @@ export const ExperimentTryDetails = React.memo(function ExperimentTryDetails(pro
                 <View style={styles.section}>
                     <SectionLabel>{t('experiments.readings')}</SectionLabel>
                     <ExperimentReadingsPlot measure={view.measure} rows={readings} compared={view.compared} running={current !== null} />
+                    <Sources entries={evidence.filter((entry) => 'reading' in entry)} />
                 </View>
             ) : null}
             {item?.revision && props.onSeeChange ? (
@@ -104,12 +106,33 @@ export const ExperimentTryDetails = React.memo(function ExperimentTryDetails(pro
     );
 });
 
+/**
+ * Why a measurement of another Run can't be opened, in that Run's own words, under what it measured.
+ * The line is held free from the start: nothing moves when the answer comes.
+ */
+function Sources(props: Readonly<{ entries: readonly ExperimentTryEvidence[]; items?: readonly ExperimentMustStay[] }>) {
+    const { entries, items } = props;
+    if (entries.length === 0) return null;
+    const problems = new Map<string, Set<string>>();
+    for (const entry of entries) {
+        if (entry.kind === 'pending' || entry.kind === 'opened') continue;
+        const words = entry.kind === 'missing' ? t('workflows.problem.notFound') : resolveWorkflowProblemPresentation(entry.error, 'run').message;
+        const name = 'conditionId' in entry ? items?.find((item) => item.id === entry.conditionId)?.name : undefined;
+        problems.set(words, new Set([...problems.get(words) ?? [], ...(name ? [name] : [])]));
+    }
+    return (
+        <View testID="experiment-sources" style={styles.sources}>
+            {[...problems].map(([words, names]) => <Text key={words} variant="meta" style={styles.quiet}>{items && names.size > 0 && names.size < items.length ? `${[...names].join(', ')}: ${words}` : words}</Text>)}
+        </View>
+    );
+}
+
 function SectionLabel(props: Readonly<{ children: string }>) {
     return <Text variant="body" emphasis="medium" accessibilityRole="header" style={styles.quiet}>{props.children}</Text>;
 }
 
 /** What broke stands first and says how; what held follows in one quiet line each. */
-function MustStay(props: Readonly<{ items: readonly ExperimentMustStay[] }>) {
+function MustStay(props: Readonly<{ items: readonly ExperimentMustStay[]; evidence: readonly ExperimentTryEvidence[] }>) {
     const { theme } = useUnistyles();
     const broke = props.items.filter((entry) => entry.state === 'broke');
     const rest = props.items.filter((entry) => entry.state !== 'broke');
@@ -140,6 +163,7 @@ function MustStay(props: Readonly<{ items: readonly ExperimentMustStay[] }>) {
                     {entry.state === 'unknown' && !entry.detail ? <Text variant="body" style={styles.quiet}>{t('experiments.notChecked')}</Text> : null}
                 </View>
             ))}
+            <Sources entries={props.evidence} items={props.items} />
         </View>
     );
 }
@@ -182,6 +206,7 @@ const styles = StyleSheet.create((theme) => ({
     quiet: { color: theme.colors.text.secondary, fontVariant: ['tabular-nums'] },
     broken: { gap: theme.space.s8, padding: theme.space.s12, borderRadius: 12, backgroundColor: theme.colors.state.danger.background },
     brokenEntry: { gap: theme.space.s8 },
+    sources: { minHeight: 18, marginBottom: -theme.space.s8 },
     held: { paddingHorizontal: theme.space.s12 },
     lesson: { flexDirection: 'row', gap: theme.space.s8, padding: theme.space.s12, borderRadius: 12, backgroundColor: theme.colors.surface.inset },
 }));

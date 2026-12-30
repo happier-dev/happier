@@ -101,7 +101,7 @@ export function ExperimentRunPage(props: Readonly<{
     // Until every try is read there is nothing true to draw. When that fails, the Run's own page says why.
     if (view === null) return failure === null ? <PageLoadingRows testID="experiment-loading" /> : <>{steps}</>;
     return (
-        <ExperimentPage key={JSON.stringify([run.id, page.initialOpenId])} {...page} steps={<NavigationTitleChromeProvider showsTitle>{stepsUnderTitle}</NavigationTitleChromeProvider>} view={view} onOpenExperiments={project && workspaceRefId ? () => onOpenExperiments({ workspaceRefId, directory: project.directory }) : undefined}
+        <ExperimentPage key={JSON.stringify([run.id, page.initialOpenId])} {...page} steps={<NavigationTitleChromeProvider showsTitle>{stepsUnderTitle}</NavigationTitleChromeProvider>} view={view} tryEvidence={{ experiment, accountLifetime }} onOpenExperiments={project && workspaceRefId ? () => onOpenExperiments({ workspaceRefId, directory: project.directory }) : undefined}
             onOpenSession={sessionId === undefined ? undefined : () => onOpenSession(sessionId)}
             question={question} more={onAnotherRound && maxTries !== null && typeof inputs.maxElapsedMs === 'number' ? { tries: maxTries, time: describeExperimentTime(inputs.maxElapsedMs / 3_600_000), onStart: onAnotherRound } : undefined}
             {...(onMeasure === undefined ? {} : { onKeep: () => keep(view.bestId), onKeepVersion: keep, onMeasureAgain: () => keep(fellId), onMeasureToday: () => onMeasure(inputs) })}

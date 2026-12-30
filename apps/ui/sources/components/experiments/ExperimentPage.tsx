@@ -21,6 +21,7 @@ import { ExperimentPath } from './ExperimentPath';
 import { ExperimentTryDetails, describeExperimentTryHeader } from './ExperimentTryDetails';
 import { ExperimentTryList } from './ExperimentTryList';
 import type { ExperimentAnswering } from './useExperimentAnswer';
+import type { ExperimentTryEvidenceContext } from './useExperimentTryDetail';
 import { listExperimentOpenIds, readExperimentBestValue, resolveExperimentOpenId, type ExperimentEnd, type ExperimentView } from './experimentView';
 
 /** A phone's page has its own bar: the route's bar above it would be a second Back. */
@@ -40,6 +41,7 @@ const ROOMY_PX = 820;
  */
 export function ExperimentPage(props: Readonly<{
     view: ExperimentView;
+    tryEvidence?: ExperimentTryEvidenceContext | undefined;
     /** The Run's own steps page. */
     steps: React.ReactNode;
     /** The field to say something to the Session the experiment came from. */
@@ -151,7 +153,7 @@ export function ExperimentPage(props: Readonly<{
                 <View testID="experiment-page" style={styles.root}>
                     <Stack.Screen options={OWN_BAR} />
                     <PaneHeader title={header.title} subtitle={header.subtitle} navigation={{ onBack: close, includeTopInset: true }} actions={move} />
-                    <ExperimentTryDetails view={view} openId={openId} onTryDifferently={props.onTryDifferently} onDontTryAgain={props.onDontTryAgain} onKeepVersion={props.onKeepVersion} onKeepAnyway={props.onKeepAnyway} onSeeChange={props.onSeeChange} />
+                    <ExperimentTryDetails view={view} openId={openId} tryEvidence={props.tryEvidence} onTryDifferently={props.onTryDifferently} onDontTryAgain={props.onDontTryAgain} onKeepVersion={props.onKeepVersion} onKeepAnyway={props.onKeepAnyway} onSeeChange={props.onSeeChange} />
                 </View>
             );
         }
@@ -195,7 +197,7 @@ export function ExperimentPage(props: Readonly<{
     return (
         <DetailsPaneHost main={main} mainMinWidthPx={MAIN_MINIMUM_PX} detailsPreferredWidthPx={DETAILS_WIDTH_PX} onCloseDetails={close}
             details={openId === null || header === null || pageView === 'steps' ? null
-                : { header: { title: header.title, subtitle: header.subtitle, actions: move }, content: <ExperimentTryDetails key={openId} view={view} openId={openId} onTryDifferently={props.onTryDifferently} onDontTryAgain={props.onDontTryAgain} onKeepVersion={props.onKeepVersion} onKeepAnyway={props.onKeepAnyway} onSeeChange={props.onSeeChange} /> }} />
+                : { header: { title: header.title, subtitle: header.subtitle, actions: move }, content: <ExperimentTryDetails key={openId} view={view} openId={openId} tryEvidence={props.tryEvidence} onTryDifferently={props.onTryDifferently} onDontTryAgain={props.onDontTryAgain} onKeepVersion={props.onKeepVersion} onKeepAnyway={props.onKeepAnyway} onSeeChange={props.onSeeChange} /> }} />
     );
 }
 

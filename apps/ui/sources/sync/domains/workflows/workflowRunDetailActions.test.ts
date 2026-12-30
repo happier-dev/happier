@@ -403,6 +403,135 @@ describe('workflow Run detail Actions through Account HTTP and native RPC', () =
             ? ['last-readable', 'unreadable'] : ['first-readable', 'last-readable', 'unreadable']);
     });
 
+    it('reopens the same retained experiment for a viewer and preserves the refusal for each exact reading', async () => {
+        const { createAccountTokenForTests } = await import('@/dev/testkit/fixtures/accountToken');
+        const { renderHook, act } = await import('@/dev/testkit/hooks/renderHook');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { useExperimentRunView } = await import('@/components/experiments/useExperimentRunView');
+        const { useExperimentTryDetail } = await import('@/components/experiments/useExperimentTryDetail');
+        const owner = 'detail-owner';
+        const viewer = 'detail-viewer';
+        const ownerToken = createAccountTokenForTests(owner, { currentAccount: true });
+        const viewerToken = createAccountTokenForTests(viewer, { currentAccount: true });
+        const run = createWorkflowRunSummaryFixture({ id: 'shared-comparison', ownerAccountId: owner, state: 'succeeded' });
+        const sourceRun = 'private-measurements';
+        const reading = (id: string, runId: string, value: number, revision: string) => ({
+            source: { invocation: { runId, invocationRecordId: id, invocationAttempt: '0' }, environment: 'bench', runner: 'bench-machine', revision },
+            reading: { kind: 'value', measure: 'p95', subject: 'checkout', unit: 'ms',
+                period: { from: 100, to: 200 }, value, coverage: 'complete' },
+        });
+        const before = reading('today', run.id, 24, 'a'.repeat(40));
+        const first = reading('private-one', sourceRun, 11, 'b'.repeat(40));
+        const second = reading('private-two', sourceRun, 13, 'b'.repeat(40));
+        const own = reading('measured-here', run.id, 30, 'c'.repeat(40));
+        function storedRow(runId: string, id: string, sequence: string, progressFields: object) {
+            const index = createWorkflowInvocationIndexFixture({ id, runId, sequence, lifecycle: 'completed' });
+            const progress = WorkflowProgressEnvelopeV1Schema.parse({
+                kind: 'happier.workflow-progress.v1', blockKind: 'action', attempt: index.attempt,
+                logicalInvocationRecordId: id, invocationPath: { blockId: id, scope: [] }, ...progressFields,
+            });
+            return { index, envelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+                mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId: owner, runId,
+                    recordId: id, sequence, parentRecordId: index.parentRecordId, memberOrdinal: index.memberOrdinal, attempt: index.attempt },
+                progress,
+            })) };
+        }
+        const retained = storedRow(run.id, 'evaluate-compared', '0', { result: {
+            mode: 'compare', candidates: [
+                { index: 0, name: 'Today', revision: before.source.revision, readings: [before] },
+                { index: 1, name: 'Kept candidate', revision: first.source.revision, readings: [first, second] },
+                { index: 2, name: 'Measured here', revision: own.source.revision, readings: [own] },
+            ], comparison: { candidates: [{ id: 'private-one', comparison: 'better' }] },
+        } });
+        const sourceRows = [first, second].map((item, index) =>
+            storedRow(sourceRun, item.source.invocation.invocationRecordId, String(index), { reading: item, result: { privateNote: `owner-only-${index}` } }));
+        function page(runId: string, access: 'owner' | 'view', rows: readonly ReturnType<typeof storedRow>[]) {
+            return { body: { invocations: rows.map(row => row.index), parentRevision: 1,
+                progressEnvelopesByInvocationId: Object.fromEntries(rows.map(row => [row.index.id, row.envelope])),
+                keyCensus: WorkflowRunRecipientCensusResponseV1Schema.parse({
+                    runId, ownerAccountId: owner, access, encryptionMode: 'plain',
+                    dataEncryptionKey: null, callerDataEncryptionKey: null, visibleTeamId: null, recipients: [],
+                    ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
+                }),
+            } };
+        }
+        // Only the Home HTTP boundary is replaced. Both account lifetimes, retained opening,
+        // try projection, exact batching and translation of the refusal run as shipped.
+        home.answer(serverId, route, { select: (raw, { init }) => {
+            const bearer = new Headers(init?.headers).get('authorization');
+            const access = bearer === `Bearer ${ownerToken}` ? 'owner' : bearer === `Bearer ${viewerToken}` ? 'view' : null;
+            if (access === null) throw new Error('Expected the credential of one of the two test Accounts');
+            const input = raw as { operation: string; runId: string };
+            if (input.operation !== 'invocations.list') throw new Error(`Unexpected storage operation: ${input.operation}`);
+            if (input.runId === run.id) return page(run.id, access, [retained]);
+            if (input.runId !== sourceRun) throw new Error('Expected only the addressed source Run');
+            return access === 'owner' ? page(sourceRun, access, sourceRows) : { status: 404, body: { error: 'run_not_found' } };
+        } });
+
+        const open = async () => {
+            const accountLifetime = captureActiveServerAccountScopeLifetime();
+            if (!accountLifetime) throw new Error('Expected an active test Account');
+            const hook = await renderHook(({ openId }: { openId: string | null }) => {
+                const { view, experiment } = useExperimentRunView({ run, accountLifetime, title: 'Checkout', maxTries: null });
+                const tryEvidence = { accountLifetime, experiment };
+                return { view, tryEvidence, detail: useExperimentTryDetail(view, openId, tryEvidence) };
+            }, { initialProps: { openId: null } });
+            await act(async () => vi.waitFor(() => expect(hook.getCurrent().view?.tries[0]).toMatchObject({
+                id: 'compare-trials:1', name: 'Kept candidate', value: 12,
+            })));
+            return hook;
+        };
+        const exactRequests = () => home.requestsFor(route).filter(request =>
+            (request.input as { runId?: string }).runId === sourceRun);
+
+        const ownerPage = await open();
+        expect(exactRequests()).toHaveLength(0);
+        await ownerPage.rerender({ openId: 'compare-trials:1' });
+        await act(async () => vi.waitFor(() => expect(ownerPage.getCurrent().detail.evidence).toMatchObject([
+            { kind: 'opened', reading: first, progress: { result: { privateNote: 'owner-only-0' } } },
+            { kind: 'opened', reading: second, progress: { result: { privateNote: 'owner-only-1' } } },
+        ])));
+        // What this Run measured itself is on the page already: opening it asks for nothing.
+        const asked = home.requestsFor(route).length;
+        await ownerPage.rerender({ openId: 'compare-trials:2' });
+        await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+        expect(ownerPage.getCurrent().detail).toMatchObject({ item: { name: 'Measured here', value: 30 }, evidence: [] });
+        expect(home.requestsFor(route)).toHaveLength(asked);
+        await ownerPage.unmount();
+
+        await home.switchAccount(serverId, viewer, { token: viewerToken });
+        // Publish the test Account's profile scope as in the owner setup. The Home
+        // selects the evidence response using the real request's stored bearer.
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        storage.getState().activateProfileScope({ serverId, accountId: viewer });
+        const viewerPage = await open();
+        expect(exactRequests()).toHaveLength(1);
+        await viewerPage.rerender({ openId: 'compare-trials:1' });
+        await act(async () => vi.waitFor(() => {
+            const { item, evidence } = viewerPage.getCurrent().detail;
+            expect(item).toMatchObject({ name: 'Kept candidate', value: 12 });
+            expect(evidence.some(item => 'progress' in item)).toBe(false);
+            expect(evidence).toMatchObject([
+                { kind: 'refused', reading: first, error: { code: 'run_not_found', rawCode: 'run_not_found', failureCause: { httpStatus: 404 } } },
+                { kind: 'refused', reading: second, error: { code: 'run_not_found', rawCode: 'run_not_found', failureCause: { httpStatus: 404 } } },
+            ]);
+        }));
+        // The retained numbers stay, and the reason stands once under both readings.
+        const { ExperimentTryDetails } = await import('@/components/experiments/ExperimentTryDetails');
+        const { renderScreen } = await import('@/dev/testkit');
+        const { createElement } = await import('react');
+        const { view, tryEvidence } = viewerPage.getCurrent();
+        const shown = await renderScreen(createElement(ExperimentTryDetails, { view: view!, openId: 'compare-trials:1', tryEvidence }));
+        await act(async () => vi.waitFor(() => expect(shown.getTextContent()).toContain('you don’t have access to it')));
+        expect(shown.getTextContent().split('you don’t have access to it')).toHaveLength(2);
+        expect(shown.getTextContent()).toContain('12');
+        await shown.unmount();
+        await viewerPage.unmount();
+        expect(exactRequests()).toMatchObject([ownerToken, viewerToken, viewerToken].map(token => ({
+            token, input: { operation: 'invocations.list', runId: sourceRun, progressEnvelopes: true, invocationIds: ['private-one', 'private-two'] },
+        })));
+    });
+
     it('does not split an exact progress request when the Run refuses access', async () => {
         const { readWorkflowRunInvocationProgress } = await import('./workflowInvocationReads');
         const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');

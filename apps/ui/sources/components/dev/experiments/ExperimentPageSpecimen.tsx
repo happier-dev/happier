@@ -6,6 +6,8 @@ import { describeExperimentTime } from '@/components/experiments/experimentCopy'
 import type { ExperimentAnswer } from '@/components/experiments/useExperimentAnswer';
 import { ExperimentPage, type ExperimentPageView } from '@/components/experiments/ExperimentPage';
 import { t } from '@/text';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import type { ExperimentRun } from '@/sync/domains/workflows/experimentRun';
 import type { ExperimentMeasure, ExperimentTry, ExperimentView } from '@/components/experiments/experimentView';
 
 const seconds = (value: number) => `${value.toFixed(1)} s`;
@@ -68,12 +70,25 @@ const SCENES: Readonly<Record<string, ExperimentView>> = {
         bestId: code.id, current: null, reached: true, confirmed: 'not_known', spending: '€3.40 of €6' },
     unanswered: { ...base, tries: [pictures, reviews, prices, cache, memory, ready, script, { ...code, reason: t('experiments.endNotKnown'), readings: [around(2, 'before'), around(1.8, 'with')] }],
         bestId: code.id, current: null, reached: true, end: 'reached', confirmed: 'not_known', spending: '€3.61 of €6' },
+    get source() { return { ...this.compared!, tries: this.compared!.tries.map((item) => ({ ...item, id: `compare-trials:${item.order}` })), bestId: 'compare-trials:2' }; },
     measuring: { ...base, before: { value: null, readings: [] }, tries: [], bestId: null, current: null },
 };
 
 export const EXPERIMENT_SCENES = SCENES;
 
-/** Dev-only: the page of one experiment. `?scene=running|asking|unresolved|limit|ended|fell|first|nothing|measuring|compared`, `?view=path|list`, `?open=try-3`, `?paused=1`. */
+/** `?scene=source`: what it compares was measured by a Run this Account can't open. Asking for it brings the Home's own refusal. */
+const measured = (index: number) => ({ runId: 'cmexperimentsource0000000', invocationRecordId: `measured-${index}`, invocationAttempt: '0' });
+const SOURCE_EXPERIMENT: ExperimentRun = {
+    mode: 'compare', runId: 'this-experiment', state: 'succeeded', baselineReadings: [], keptVersion: { status: 'none' },
+    attempts: [1, 2, 3].map((index) => ({
+        scope: { blockId: 'compare-trials', index }, state: 'completed', usageCoverage: 'complete',
+        readings: [{ source: { invocation: measured(index), revision: 'a'.repeat(40), environment: 'shop', runner: 'shop' },
+            reading: { kind: 'value', measure: 'load', subject: 'product page', unit: 's', period: { from: 100, to: 200 }, value: 2, coverage: 'complete' } }],
+        conditions: [{ id: 'pay', address: measured(index), result: { status: 'met', evidence: [{ kind: 'invocation', invocation: { ...measured(index), ...(index === 3 ? { runId: 'cmexperimentcheck00000000' } : {}) } }] } }],
+    })),
+};
+
+/** Dev-only: the page of one experiment. `?scene=running|asking|unresolved|limit|ended|fell|first|nothing|measuring|compared|source`, `?view=path|list`, `?open=try-3`, `?paused=1`. */
 export function ExperimentPageSpecimen(props: Readonly<{ scene?: string; view?: string; open?: string; paused?: boolean; names?: readonly string[] }>) {
     const scene = SCENES[props.scene ?? 'running'] ?? SCENES.running!;
     const view = React.useMemo((): ExperimentView => {
@@ -81,10 +96,11 @@ export function ExperimentPageSpecimen(props: Readonly<{ scene?: string; view?: 
         return { ...scene, tries: scene.tries.map(name), current: scene.current && name(scene.current), paused: props.paused === true };
     }, [props.names, props.paused, scene]);
     const ended = view.end !== null;
+    const [accountLifetime] = React.useState(() => props.scene === 'source' ? captureActiveServerAccountScopeLifetime() : null);
     const [answer, setAnswer] = React.useState<ExperimentAnswer | null>(null);
     const [words, setWords] = React.useState('');
     return (
-        <ExperimentPage view={view} steps={<View />} onOpenExperiments={() => {}} onBack={() => {}} initialOpenId={props.open}
+        <ExperimentPage view={view} tryEvidence={accountLifetime ? { experiment: SOURCE_EXPERIMENT, accountLifetime } : undefined} steps={<View />} onOpenExperiments={() => {}} onBack={() => {}} initialOpenId={props.open}
             messageField={<ExperimentMessageBox value={words} onChangeText={setWords} placeholder={ended ? t('experiments.sayAfter') : t('experiments.sayNext')} agentId="claude" onSend={() => setWords('')} />} onOpenSession={() => {}}
             question={{ onAnswer: setAnswer, answering: answer, problem: null }} more={{ tries: scene.maxTries ?? 12, time: describeExperimentTime(8), onStart: () => {} }}
             onKeep={() => {}} onReview={() => {}} onMeasureAgain={() => {}} onKeepVersion={() => {}} onKeepAnyway={() => {}} onSeeChange={() => {}} onTryDifferently={() => {}} onDontTryAgain={() => {}}

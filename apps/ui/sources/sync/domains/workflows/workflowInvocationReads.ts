@@ -49,6 +49,8 @@ export async function refreshWorkflowRunInvocationHistory(input: Readonly<{
         invocations, invocationDetails, nextCursor: null, parentRevision, mode: 'delta' });
 }
 
+type OpenedInvocationProgress = NonNullable<WorkflowInvocationListResultV1['invocationDetails']>[number];
+
 type InvocationProgressSelection = Readonly<{ invocationId: string } | { invocationIds: readonly string[] }>;
 
 function canIsolateInvocationReadFailure(error: unknown): boolean {
@@ -65,7 +67,7 @@ type PendingInvocationProgressWaiter = {
     readonly signal: AbortSignal;
     aborted: boolean;
     cleanupAbort: () => void;
-    readonly resolve: () => void;
+    readonly resolve: (opened: readonly OpenedInvocationProgress[]) => void;
     readonly reject: (error: unknown) => void;
 };
 
@@ -93,7 +95,7 @@ async function flushInvocationProgressBatch(batch: PendingInvocationProgressBatc
     if (activeWaiters.length === 0 || !accountLifetime.isCurrent()) {
         for (const waiter of batch.waiters) {
             waiter.cleanupAbort();
-            waiter.resolve();
+            waiter.resolve([]);
         }
         return;
     }
@@ -111,7 +113,7 @@ async function flushInvocationProgressBatch(batch: PendingInvocationProgressBatc
     if (uniqueIds.length === 0) {
         for (const waiter of activeWaiters) {
             waiter.cleanupAbort();
-            waiter.resolve();
+            waiter.resolve([]);
         }
         return;
     }
@@ -129,7 +131,7 @@ async function flushInvocationProgressBatch(batch: PendingInvocationProgressBatc
         : { invocationIds: uniqueIds };
     const actions = createWorkflowRunDetailActions({ accountLifetime });
     const isCurrent = () => !batchController.signal.aborted && accountLifetime.isCurrent();
-    const openedList: NonNullable<WorkflowInvocationListResultV1['invocationDetails']> = [];
+    const openedById = new Map<string, OpenedInvocationProgress>();
     let parentRevision = 0;
 
     async function readPages(request: InvocationProgressSelection): Promise<void> {
@@ -139,7 +141,7 @@ async function flushInvocationProgressBatch(batch: PendingInvocationProgressBatc
                 runId, ...request, includeContent: true, ...(cursor === undefined ? {} : { cursor }),
             }, batchController.signal);
             if (!isCurrent()) return;
-            openedList.push(...(page.invocationDetails ?? []));
+            for (const opened of page.invocationDetails ?? []) openedById.set(opened.index.id, opened);
             parentRevision = Math.max(parentRevision, page.parentRevision);
             cursor = page.nextCursor;
         } while (cursor !== undefined);
@@ -159,8 +161,7 @@ async function flushInvocationProgressBatch(batch: PendingInvocationProgressBatc
             } else {
                 // A page can fail on one unreadable body. Isolate only the records
                 // whose exact progress has not already opened on a completed page.
-                const openedIds = new Set(openedList.map(opened => opened.index.id));
-                const remainingIds = selection.invocationIds.filter(id => !openedIds.has(id));
+                const remainingIds = selection.invocationIds.filter(id => !openedById.has(id));
                 const outcomes = await Promise.allSettled(remainingIds.map(invocationId => readPages({ invocationId })));
                 for (let index = 0; index < remainingIds.length; index += 1) {
                     const outcome = outcomes[index]!;
@@ -172,18 +173,18 @@ async function flushInvocationProgressBatch(batch: PendingInvocationProgressBatc
         }
     } finally {
         retirement.dispose();
-        if (isCurrent() && openedList.length > 0) {
+        if (isCurrent() && openedById.size > 0) {
             storage.getState().upsertWorkflowRunInvocations({
                 scope: accountLifetime.scope,
                 runId,
-                invocations: openedList.map(opened => ({ ...opened.index, opened })),
+                invocations: Array.from(openedById.values(), opened => ({ ...opened.index, opened })),
                 parentRevision,
             });
         }
         for (const waiter of activeWaiters) {
             waiter.cleanupAbort();
             if (waiter.aborted || waiter.signal.aborted || !accountLifetime.isCurrent()) {
-                waiter.resolve();
+                waiter.resolve([]);
                 continue;
             }
             if (hasBatchError) {
@@ -200,7 +201,10 @@ async function flushInvocationProgressBatch(batch: PendingInvocationProgressBatc
                     continue;
                 }
             }
-            waiter.resolve();
+            waiter.resolve(waiter.requestedIds.flatMap(id => {
+                const opened = openedById.get(id);
+                return opened ? [opened] : [];
+            }));
         }
     }
 }
@@ -210,11 +214,11 @@ export function readWorkflowRunInvocationProgress(input: Readonly<{
     runId: string;
     accountLifetime: ServerAccountScopeLifetime;
     signal: AbortSignal;
-}> & InvocationProgressSelection): Promise<void> {
+}> & InvocationProgressSelection): Promise<readonly OpenedInvocationProgress[]> {
     const { accountLifetime, signal, runId } = input;
     const requestedIds = 'invocationId' in input ? [input.invocationId] : input.invocationIds;
     if (signal.aborted || !accountLifetime.isCurrent() || requestedIds.length === 0) {
-        return Promise.resolve();
+        return Promise.resolve([]);
     }
 
     let byRun = pendingProgressBatchesByLifetime.get(accountLifetime);
@@ -233,7 +237,7 @@ export function readWorkflowRunInvocationProgress(input: Readonly<{
     }
 
     const activeBatch = batch;
-    return new Promise<void>((resolve, reject) => {
+    return new Promise<readonly OpenedInvocationProgress[]>((resolve, reject) => {
         const waiter: PendingInvocationProgressWaiter = {
             requestedIds,
             signal,
@@ -246,7 +250,7 @@ export function readWorkflowRunInvocationProgress(input: Readonly<{
             if (waiter.aborted) return;
             waiter.aborted = true;
             waiter.cleanupAbort();
-            resolve();
+            resolve([]);
             activeBatch.onWaiterAbort?.();
         };
         waiter.cleanupAbort = () => {
