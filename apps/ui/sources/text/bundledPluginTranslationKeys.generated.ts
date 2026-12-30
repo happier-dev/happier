@@ -12019,8 +12019,16 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.reportBack'
     | 'plugins.triage.tasks.reportBackToADiscussion'
     | 'plugins.triage.tasks.returned.accept'
+    | 'plugins.triage.tasks.returned.accepted'
+    | 'plugins.triage.tasks.returned.acceptedBy'
+    | 'plugins.triage.tasks.returned.acceptedYou'
     | 'plugins.triage.tasks.returned.by'
+    | 'plugins.triage.tasks.returned.changed'
     | 'plugins.triage.tasks.returned.last'
+    | 'plugins.triage.tasks.returned.merged'
+    | 'plugins.triage.tasks.returned.newer'
+    | 'plugins.triage.tasks.returned.seeChanges'
+    | 'plugins.triage.tasks.returned.waitsForMerge'
     | 'plugins.triage.tasks.review.addedAtSave'
     | 'plugins.triage.tasks.review.findings.one'
     | 'plugins.triage.tasks.review.findings.other'
@@ -24376,8 +24384,16 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.reportBack",
   "plugins.triage.tasks.reportBackToADiscussion",
   "plugins.triage.tasks.returned.accept",
+  "plugins.triage.tasks.returned.accepted",
+  "plugins.triage.tasks.returned.acceptedBy",
+  "plugins.triage.tasks.returned.acceptedYou",
   "plugins.triage.tasks.returned.by",
+  "plugins.triage.tasks.returned.changed",
   "plugins.triage.tasks.returned.last",
+  "plugins.triage.tasks.returned.merged",
+  "plugins.triage.tasks.returned.newer",
+  "plugins.triage.tasks.returned.seeChanges",
+  "plugins.triage.tasks.returned.waitsForMerge",
   "plugins.triage.tasks.review.addedAtSave",
   "plugins.triage.tasks.review.findings.one",
   "plugins.triage.tasks.review.findings.other",

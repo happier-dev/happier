@@ -54,6 +54,23 @@ export type ActionDtoShape_0039a6b052e5d1a0 = [
         kind: 'none';
     } | ActionDtoShape_521fdf673d49f5fb
 ][0];
+export type ActionDtoShape_003b2b0667d96e57 = [
+    {
+        gaps: ActionDtoShape_3ad8bdbc45133d1f[];
+        versions: ActionDtoShape_a9767f28f50bad99[];
+        goal: ActionDtoShape_8b0988f3685e5e52;
+        furtherGoals: (ActionDtoShape_8b0988f3685e5e52)[];
+        limits: ActionDtoShape_7e43110b103df496[];
+        testId: string;
+        round: number;
+        allocationRevision: number;
+        enrollmentStartsAt: number;
+        enrollmentEndsAt: number;
+        evidenceEndsAt: number;
+        state: 'running' | 'stopped';
+        mode: 'concurrent' | 'sequential';
+    }
+][0];
 export type ActionDtoShape_003dab5beb740c1e = [
     {
         eventId: string;
@@ -25371,6 +25388,9 @@ export type ActionDtoShape_5e7d934ec200b313 = [
         count: number;
         replicas: ActionDtoShape_3d47706b5b7172eb[];
     }
+][0];
+export type ActionDtoShape_5e7d9c3ddb9b0753 = [
+    ActionDtoShape_003b2b0667d96e57 & ActionDtoShape_0a542be32d842c8a
 ][0];
 export type ActionDtoShape_5e85cca48bfe5125 = [
     undefined | ActionDtoShape_5615d75e8fc97168
