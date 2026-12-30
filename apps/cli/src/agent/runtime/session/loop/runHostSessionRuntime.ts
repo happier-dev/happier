@@ -5357,6 +5357,7 @@ async function runHostedSessionRuntime(
           void runWithServerHttpBaseUrl(sessionOpenContext.home.serverUrl, async () => {
             await generateBackgroundSessionTitle({ credentials, behavior, metadata: target.getMetadataSnapshot(),
               sessionId: target.sessionId, sessionAgentTargetKey: modelTargetKey, userText: input.text, signal, isCurrent,
+              isTranscriptKeptOutsideHome: () => target.isTranscriptKeptOutsideHome(),
               requester: { machineId,
                 ...(sessionOpenContext.home.serverId ? { home: { serverId: sessionOpenContext.home.serverId,
                   serverApiUrl: sessionOpenContext.home.serverUrl } } : {}),

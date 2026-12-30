@@ -27,7 +27,10 @@ export function isSessionTitleInputForAccount(input: PermissionModeQueuedPrompt,
   return provenance?.kind === 'cli' || provenance?.kind === 'voice';
 }
 
-/** What a Session is called when no model could name it: the first line of its first message. */
+/**
+ * What a Session is called when no model could name it: the first line of its first message.
+ * Never for a Session whose messages stay with the Agent: its Home stores the title, so it would store the message.
+ */
 function readFirstMessageTitle(userText: string): string {
   const line = userText.split(/[\r\n]+/u).map(part => part.trim().replace(/\s+/gu, ' ')).find(Boolean) ?? '';
   // The title travels in Session metadata; a pasted one-line file must not.
@@ -44,10 +47,14 @@ function readFirstMessageTitle(userText: string): string {
  * Session's own client, which holds the Session key. A title already there stays.
  */
 export async function nameSessionAfterFirstMessage(params: Readonly<{
-  session: Readonly<{ updateMetadata(update: (metadata: Metadata) => Metadata): Promise<void> }>;
+  session: Readonly<{
+    updateMetadata(update: (metadata: Metadata) => Metadata): Promise<void>;
+    isTranscriptKeptOutsideHome?(): boolean;
+  }>;
   userText: string;
   startedAt: number;
 }>): Promise<void> {
+  if (params.session.isTranscriptKeptOutsideHome?.()) return;
   const title = readFirstMessageTitle(params.userText);
   if (!title) return;
   await params.session.updateMetadata(metadata => readSessionTitleInMetadata(metadata) !== null ? metadata
@@ -64,6 +71,7 @@ export async function generateBackgroundSessionTitle(params: Readonly<{
   userText: string;
   signal: AbortSignal;
   isCurrent(): boolean;
+  isTranscriptKeptOutsideHome(): boolean;
 }>): Promise<void> {
   const { behavior, metadata } = params;
   const createdAsBot = SessionOwnerCompatibilityViewV1Schema.shape.createdAsBot.safeParse(metadata?.createdAsBot).data;
@@ -91,7 +99,8 @@ export async function generateBackgroundSessionTitle(params: Readonly<{
   if (!outcome.text && currentTitle === null) {
     logger.infoFile('Background Session title model produced no title', outcome.diagnostic);
   }
-  const title = outcome.text || (currentTitle === null ? readFirstMessageTitle(params.userText) : '');
+  const title = outcome.text || (currentTitle === null && !params.isTranscriptKeptOutsideHome()
+    ? readFirstMessageTitle(params.userText) : '');
   if (!title || /[\r\n]/u.test(title) || (currentTitle !== null && (title === 'KEEP' || title === currentTitle))) return;
   const result = await setSessionTitle({ credentials: params.credentials, idOrPrefix: params.sessionId, title,
     backgroundTask: { startedAt, expectedTitle: currentTitle },
