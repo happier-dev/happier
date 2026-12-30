@@ -1112,6 +1112,18 @@ it('keeps the App an Action runs in above the fold', async () => {
     expect(screen.getTextContent()).not.toContain('orders');
 });
 
+it('shows what a placed page may reach and do above the fold', async () => {
+    const presentation = describeApprovalActionFields({ actionId: 'home.hub.layout.update', actionArgs: {
+        intent: { kind: 'widget_add', instance: { v: 1, id: 'look-up', bindings: {}, definition: { kind: 'artifact', artifactId: 'saved' }, networkOverride: { network: 'open' } } },
+        expectedPages: [{ artifactId: 'saved', network: { network: 'open' },
+            requestedCapabilities: { hostMethods: ['executeAction'], actions: ['session.archive'] } }] } });
+    const access = presentation.rows.filter(row => row.path.endsWith('.networkOverride') || row.path.endsWith('.requestedActions'));
+    expect(access.map(row => row.kind === 'value' ? row.value : null)).toEqual(['Any site', 'Archive Session']);
+    const screen = await renderScreen(<ActionApprovalFieldsCard collapsed presentation={presentation} />);
+    expect(screen.getTextContent()).toContain('Any site');
+    expect(screen.getTextContent()).toContain('Archive Session');
+});
+
 it('shows the administrator access change above the fold', async () => {
     const presentation = describeApprovalActionFields({ actionId: 'machines.setup.adminAccess.set', actionArgs: {
         machineId: 'vps', expectedMetadataVersion: 3, expectedAdminAccess: { version: 1, mode: 'preauthorized' },

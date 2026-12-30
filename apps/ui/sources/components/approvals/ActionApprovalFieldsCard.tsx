@@ -17,7 +17,7 @@ import {
 } from '@happier-dev/plugin-ui/presentation';
 import { resolvePartialMachineReferenceReviewReaderV1 } from '@happier-dev/protocol/machines/machineReferenceCensusV1';
 
-import { TARGET_ACTION_ANSWERING_APP_FIELD_PATH } from '@happier-dev/protocol/actions/actionApprovalPresentation';
+import { isApprovalPageAccessRow, TARGET_ACTION_ANSWERING_APP_FIELD_PATH } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { useCoreDisclosureToggleBinding } from '@/components/ui/lists/DisclosureCaret';
@@ -93,12 +93,12 @@ import type { HomeSettingEntryV1 } from '@happier-dev/protocol/home/governance';
 
 /** A row is the request's permission when its argument is, or when it sets an approval profile inside a group (a Project's Session defaults, VC p73). */
 /** What a folded card never folds away: the permission it asks for, the App it will run in, the Agent it starts, a machine it makes,
- * and the administrator access a machine gets (approving its creation also answers the step that sets it), beside the access it has now. */
+ * what a page it places may reach and do, and the administrator access a machine gets (approving its creation also answers the step that sets it), beside the access it has now. */
 function isStandingRow(row: ApprovalFieldRow): boolean {
     return row.lead === true || row.kind === 'value' && row.reference?.kind === 'machinePreset' && row.reference.makesMachine === true
         || row.path === TARGET_ACTION_ANSWERING_APP_FIELD_PATH || row.path === 'agentTarget'
         || row.path === 'enrollmentIdentity.adminAccessAtCreation' || row.path === 'presetAdminAccess'
-        || row.path === 'adminAccess.mode' || row.path === 'expectedAdminAccess.mode' || isPermissionRow(row);
+        || row.path === 'adminAccess.mode' || row.path === 'expectedAdminAccess.mode' || isPermissionRow(row) || isApprovalPageAccessRow(row);
 }
 /** An answer means nothing without its question: that comes first, and a decision that answers nothing stands beneath it. */
 function leadWithQuestion(rows: readonly ApprovalFieldRow[]): readonly ApprovalFieldRow[] {
