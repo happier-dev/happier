@@ -1,18 +1,19 @@
 import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/registerAccountEncryptionRoutes';
 import { kvRoutes } from '@/app/api/routes/kv/kvRoutes';
 import { executeTeamCredentialShareAction } from '@happier-dev/protocol/actions/executor/teamCredentialShare';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { z } from 'zod/mini';
 import { TeamCredentialSourceCandidateListOutputV1Schema, TeamCredentialSourceCandidateV1Schema } from '@happier-dev/protocol/teams/credentials/sourceCandidatesV1';
 
 import { SOCIAL_PLUGIN_ID } from '@happier-dev/plugins-social';
+import type { ActionExecutionOptions } from '@happier-dev/plugin-sdk/actions';
 import { createInMemoryAccountCollection, PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/plugin-sdk/collections';
 import { scheduledPosts, SOCIAL_BROKER_PUBLISH_ACTION_ID } from '@happier-dev/plugins-social/scheduled-posts';
 import { SOCIAL_ACTIONS, SOCIAL_PURPOSE } from '@happier-dev/plugins-social/action-ids';
 import { homeDomainActionTransportV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import {
     BROKER_ENTRIES_PATH_V1, BrokerEntrySubmissionV1Schema, HOME_BROKER_ENTRIES_PATH_V1,
-    HOME_BROKER_JOBS_PATH_V1, HOME_BROKER_WITHDRAW_ENTRY_PATH_V1, computeBrokerEntryDigestV1, readBrokerEntryHeaderV1,
+    HOME_BROKER_JOBS_PATH_V1, HOME_BROKER_SOCIAL_MEDIA_PATH_V1, HOME_BROKER_WITHDRAW_ENTRY_PATH_V1, computeBrokerEntryDigestV1, readBrokerEntryHeaderV1,
 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { CONNECTED_SERVICES_ACCOUNTS_REVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/connect/configurationActionIdsV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -44,6 +45,7 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '..
 import { configureConnectedServerSocketBoundary, restoreServerAccountForTest } from '../../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness';
 import { createBrokerTestDatabase } from './privateBroker.testFixture';
 import { createPrivateDeploymentBroker } from './privateDeploymentBroker';
+import { BROKER_SOCIAL_MEDIA_PATH } from './privateBrokerSocialMedia';
 
 vi.mock('socket.io-client', async original =>
     (await import('../../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
@@ -77,6 +79,9 @@ it.each(['plain', 'e2ee'] as const)('retains the confirmed History when a group 
 it.each([false, true])('reopens a partial publication and publishes only the remaining reply (lost reply: %s)', lostReply =>
     exerciseBrokerAccount('e2ee', { continueImmediateThread: true, loseContinuationReply: lostReply }));
 
+it('reopens a partial publication and uploads the saved picture with the remaining reply', () =>
+    exerciseBrokerAccount('e2ee', { continueImmediateThread: true, pictureReply: true }));
+
 it('publishes from the installed member App using the exact Team selection and the sharer’s Broker credential', () =>
     exerciseBrokerAccount('e2ee', { teamShare: true }));
 
@@ -85,7 +90,7 @@ it.each(['refused', 'unknown'] as const)('reopens a single-target Action after t
 
 async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
     singleThread?: 'refused' | 'unknown';
-    takeFirstEntry?: boolean; loseSigningDevice?: boolean; reconnect?: boolean; loseThreadResponse?: boolean; interruptGroupReceipt?: boolean; continueImmediateThread?: boolean; loseContinuationReply?: boolean; teamShare?: boolean; typed?: boolean;
+    takeFirstEntry?: boolean; loseSigningDevice?: boolean; reconnect?: boolean; loseThreadResponse?: boolean; interruptGroupReceipt?: boolean; continueImmediateThread?: boolean; pictureReply?: boolean; loseContinuationReply?: boolean; teamShare?: boolean; typed?: boolean;
 }) {
     const brokerOrigin = 'https://broker.internal.test';
     const submitToken = randomBytes(32).toString('base64url');
@@ -132,12 +137,20 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
             appCallbackUrl: 'https://app.test/oauth/connected-account/callback', proofLifetimeMs: 55_000 };
         const providerCalls: string[] = [];
         const publishedThreadParts: string[] = [];
-        const attemptedReplies: { text: string; reply: unknown }[] = [];
+        const attemptedReplies: { text: string; reply: unknown; media?: unknown }[] = [];
+        const picture = options?.pictureReply
+            ? Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0AAAAABJRU5ErkJggg==', 'base64')
+            : undefined;
+        const uploads: Buffer[] = [];
         const foreignDisplayName = 'Foreign Broker Name';
         let authorizingForeignEntry = false;
         broker = await createPrivateDeploymentBroker({ databaseUrl: storage.url, brokerId: pin.brokerId,
             proofLifetimeMs: pin.proofLifetimeMs, key: { keyId, publicKey, privateKey },
             oauthCallbackUrl: pin.callbackUrl, oauthAppCallbackUrl: pin.appCallbackUrl, submissionTokens: [{ homeId, token: submitToken }],
+            growthMediaEnv: {
+                HAPPIER_GROWTH_MEDIA_MAX_STORED_BYTES: '1048576', HAPPIER_GROWTH_MEDIA_MAX_PLAINTEXT_BYTES: '1048576',
+                HAPPIER_GROWTH_MEDIA_CONCURRENT_BODIES: '1', HAPPIER_GROWTH_MEDIA_REQUESTS_PER_GRANT: '1',
+            },
             resolveProviderAddresses: async () => ['1.1.1.1'], async fetchProvider(target, init) {
                 const path = new URL(String(target)).pathname;
                 if (new URL(String(target)).origin === 'https://dev.to') {
@@ -158,9 +171,13 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
                 }
                 providerCalls.push(path);
                 if (path.endsWith('/users/me')) return Response.json({ data: { id: 'vendor-user', username: 'broker-user', name: authorizingForeignEntry ? foreignDisplayName : 'Broker User' } });
-                expect(path).toBe('/2/tweets');
                 expect(new Headers(init?.headers).get('authorization')).toBe('Bearer fresh-access');
                 const body = await new Response(init?.body).json();
+                if (picture && path === '/2/media/upload') {
+                    const upload = uploads.push(Buffer.from(body.media, 'base64'));
+                    return Response.json({ data: { id: `media-${upload}` } }, { status: 201 });
+                }
+                expect(path).toBe('/2/tweets');
                 if (options?.singleThread || options?.continueImmediateThread) {
                     const number = attemptedReplies.push(body);
                     if (number === 2) {
@@ -184,7 +201,10 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
             const url = new URL(String(input));
             if (url.origin !== brokerOrigin) return originalFetch(input, init);
             const answer = await privateApp.inject({ method: 'POST', url: url.pathname,
-                headers: Object.fromEntries(new Headers(init?.headers)), payload: String(init?.body) });
+                headers: Object.fromEntries(new Headers(init?.headers)),
+                payload: url.pathname === BROKER_SOCIAL_MEDIA_PATH
+                    ? Buffer.from(await new Response(init?.body).arrayBuffer())
+                    : String(init?.body) });
             return new Response(answer.body, { status: answer.statusCode });
         });
         registerHomeBrokerRoutes(homeApi);
@@ -245,6 +265,11 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
                 && url.pathname !== createShare && url.pathname !== listShares && url.pathname !== listEntitled
                 && !url.pathname.startsWith('/v1/kv') && !url.pathname.startsWith('/v2/teams/')) {
                 return homes.request(input, init);
+            }
+            if (url.pathname === HOME_BROKER_SOCIAL_MEDIA_PATH_V1) {
+                const response = await homeApi.inject({ method: 'POST', url: url.pathname,
+                    headers: Object.fromEntries(headers), payload: Buffer.from(await new Response(init?.body).arrayBuffer()) });
+                return new Response(response.body, { status: response.statusCode });
             }
             const method = (init?.method ?? 'GET') as 'GET' | 'POST' | 'PUT' | 'DELETE';
             const request = { method, url: url.pathname + url.search,
@@ -739,39 +764,52 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
             if (options?.continueImmediateThread) {
                 const history = createInMemoryAccountCollection({ definition: scheduledPosts, pluginId: SOCIAL_PLUGIN_ID }).collection;
                 const signal = new AbortController().signal;
+                const action = socialAccountActions[SOCIAL_ACTIONS.publish];
+                const artifactId = randomUUID();
+                const revision = { bodyVersion: 1 };
                 const context = {
                     invokedAtMs: Date.now(), signal,
                     services: {
                         connectedAccounts: { getBinding: async () => ({ account: ref, secretLocation: 'broker' }) },
-                        actions: { cloudSocialSchedule: publish, execute: async () => {
-                            throw new Error('The Computer cannot open a Broker credential');
+                        actions: { cloudSocialSchedule: publish, async execute(id: string, input: unknown, options?: ActionExecutionOptions) {
+                            if (id !== 'artifact.get' || !picture) throw new Error(`Unexpected Account Action ${id}`);
+                            expect(input).toEqual({ artifactId, revision });
+                            options?.artifactBinaryTransfer?.opened?.(artifactId, picture);
+                            return { artifact: { revision, body: {
+                                sha256: createHash('sha256').update(picture).digest('hex'),
+                                mime: 'image/png', sizeBytes: picture.byteLength,
+                            } } };
                         } },
                         storage: { account: { collection: () => history } },
                     },
                 } as unknown as Parameters<typeof publishFromAccount>[1];
-                const reply = { text: 'Remaining reply' };
-                const result = await publishFromAccount({ targets: [{ account: ref, parts: [{ text: 'Confirmed parent' }, reply] }] }, context);
+                const reply = { text: 'Remaining reply', ...(picture ? { media: [{ path: 'picture.png', artifactId, artifactRevision: revision }] } : {}) };
+                const result = await action.run(action.inputSchema.parse({
+                    targets: [{ account: ref, parts: [{ text: 'Confirmed parent' }, reply] }],
+                }), context);
                 expect(result).toMatchObject({ targets: [{ outcome: { status: 'partial', posts: [{ id: 'vendor-post-1' }], failedIndex: 1 } }] });
                 const historyPage = () => history.query({ index: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, order: 'asc' }, { signal });
                 const [previous] = (await historyPage()).rows;
                 expect(previous?.value.outcome).toMatchObject({ status: 'partial' });
-                const continuation = { account: ref, scheduledPostId: previous!.rowId, startIndex: 1, parts: [reply] };
+                const continuation = action.inputSchema.parse({
+                    account: ref, scheduledPostId: previous!.rowId, startIndex: 1, parts: previous!.value.parts.slice(1),
+                });
                 const later = { ...context, invokedAtMs: context.invokedAtMs + 1 };
                 const olderApp = { ...later, services: { ...later.services, actions: {
                     ...later.services.actions, cloudSocialSchedule: { ...publish!, continuePublication: undefined },
                 } } };
-                await expect(publishFromAccount(continuation, olderApp)).rejects.toMatchObject({ code: 'broker_signer_unavailable' });
+                await expect(action.run(continuation, olderApp)).rejects.toMatchObject({ code: 'broker_signer_unavailable' });
                 expect(attemptedReplies).toHaveLength(2);
                 if (options.loseContinuationReply) {
                     dropNextPublicationReply = true;
-                    await expect(publishFromAccount(continuation, later)).rejects.toMatchObject({ code: 'broker_operation_unavailable' });
+                    await expect(action.run(continuation, later)).rejects.toMatchObject({ code: 'broker_operation_unavailable' });
                     expect(attemptedReplies).toHaveLength(3);
-                    await expect(publishFromAccount(continuation, { ...later, invokedAtMs: later.invokedAtMs + 1 })).rejects.toThrow();
+                    await expect(action.run(continuation, { ...later, invokedAtMs: later.invokedAtMs + 1 })).rejects.toThrow();
                     expect(attemptedReplies).toHaveLength(3);
                     expect((await historyPage()).rows[0]?.value.outcome).toMatchObject({ status: 'partial' });
                     return;
                 }
-                await expect(publishFromAccount(continuation, later)).resolves.toMatchObject({
+                await expect(action.run(continuation, later)).resolves.toMatchObject({
                     status: 'published', posts: [{ id: 'vendor-post-1' }, { id: 'vendor-post-3' }],
                 });
                 expect((await historyPage()).rows).toEqual([
@@ -781,12 +819,13 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
                         ] }),
                     }) }),
                 ]);
-                await expect(publishFromAccount(continuation, later)).rejects.toMatchObject({ code: 'already_settled' });
+                await expect(action.run(continuation, later)).rejects.toMatchObject({ code: 'already_settled' });
                 expect(attemptedReplies).toEqual([
                     { text: 'Confirmed parent' },
-                    { text: 'Remaining reply', reply: { in_reply_to_tweet_id: 'vendor-post-1' } },
-                    { text: 'Remaining reply', reply: { in_reply_to_tweet_id: 'vendor-post-1' } },
+                    { text: 'Remaining reply', reply: { in_reply_to_tweet_id: 'vendor-post-1' }, ...(picture && { media: { media_ids: ['media-1'] } }) },
+                    { text: 'Remaining reply', reply: { in_reply_to_tweet_id: 'vendor-post-1' }, ...(picture && { media: { media_ids: ['media-2'] } }) },
                 ]);
+                if (picture) expect(uploads).toEqual([picture, picture]);
                 return;
             }
             if (options?.interruptGroupReceipt) {

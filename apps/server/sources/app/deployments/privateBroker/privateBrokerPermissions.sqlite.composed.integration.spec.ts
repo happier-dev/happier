@@ -6,6 +6,13 @@ import { z } from 'zod/mini';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol';
 import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID } from '@happier-dev/plugins-social';
+import { activateAccount } from '@happier-dev/plugins-social/happier-plugin-ui/social-account';
+import { scheduledPosts } from '@happier-dev/plugins-social/scheduled-posts';
+import { PluginError } from '@happier-dev/plugin-sdk';
+import { SOCIAL_SCHEDULED_POST_ACTION_V1, type ActionExecutionOptions, type ActionsService } from '@happier-dev/plugin-sdk/actions';
+import { WORKFLOW_TRIGGER_LIST_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
+import { SocialScheduledPostActionInputSchemasV1 } from '@happier-dev/protocol/growth/socialScheduledPostActionsV1';
+import { WorkflowTriggerUpdateRequestV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import {
     BROKER_BINARY_CONTENT_TYPE_V1, BROKER_JOBS_PATH_V1, BrokerJobSuccessV1Schema, encodeBrokerBinaryHeaderV1, HOME_BROKER_ENTRIES_PATH_V1,
     HOME_BROKER_JOBS_PATH_V1, HOME_BROKER_SOCIAL_MEDIA_PATH_V1, HOME_BROKER_WITHDRAW_ENTRY_PATH_V1,
@@ -876,6 +883,171 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                 expect((await due(enrolledButUnsaved.ref, editedInput)).json()).toMatchObject({ ok: false });
                 expect(await store.readScheduledSocialPost(postId)).toEqual(originalHistory);
                 expect(sends.slice(beforeInterruptedEdit)).toEqual([expect.objectContaining({ text: visibleTarget.parts[0]!.text })]);
+
+                if (encryptionMode === 'plain') {
+                    const beforeCancellation = sends.length;
+                    const now = Date.now();
+                    const slot = now + 10_000;
+                    const targets = crashInput.targets.map((target, index) => ({
+                        ...target, parts: [{ text: 'Stop one grouped post ' + index }],
+                    }));
+                    const postIds = targets.map(() => randomUUID());
+                    const [stoppedId, ...survivorIds] = postIds;
+                    const rule = await db.automation.create({ data: {
+                        accountId, name: 'Stop one grouped post', templateCiphertext, templateVersion: 1,
+                        cloudSiteId: siteId, cloudJobKind: 'social_publish', cloudScheduledPostId: stoppedId!,
+                        cloudGrowthTarget: { additionalScheduledPostIds: survivorIds },
+                        triggers: { create: { enabled: true, kind: 'schedule', scheduleKind: 'once',
+                            scheduledAt: new Date(slot), nextRunAt: new Date(slot) } },
+                    }, include: { triggers: true } });
+                    const trigger = rule.triggers[0]!;
+                    const original = await enrollment({
+                        draft: { targets }, entryDigests: targets.map(target => target.entryDigest), slot,
+                        automationId: rule.id, triggerId: trigger.id, signedAt: now,
+                    });
+                    expect((await fromHome(HOME_BROKER_PERMISSIONS_PATH_V1, original.body)).statusCode).toBe(201);
+                    const stop = { t: 'plain' as const, v: {} };
+                    for (const [index, target] of targets.entries()) {
+                        expect(await store.createScheduledSocialPost({
+                            ...row, id: postIds[index]!, automationId: rule.id, account: target.destination, parts: target.parts,
+                            scheduledAt: slot, brokerPublication: { brokerId, permission: original.ref, stop, entryDigest: target.entryDigest },
+                        })).toMatchObject({ ok: true });
+                    }
+
+                    let withdrawn = false;
+                    let updateError: string | undefined;
+                    let successorId: string | undefined;
+                    const cloudSocialSchedule: NonNullable<ActionsService['cloudSocialSchedule']> = {
+                        async review({ targets: reviewed, replaces, triggerRevision }) {
+                            const remaining = reviewed.map(({ account, parts }) => {
+                                const target = targets.find(target => target.destination.accountId === account.accountId);
+                                if (!target) throw new Error('Expected the reviewed group member');
+                                expect(parts).toEqual(target.parts);
+                                return target;
+                            });
+                            const entryDigests = remaining.map(target => target.entryDigest);
+                            const replacement = await enrollment({
+                                draft: { targets: remaining }, entryDigests, slot, automationId: rule.id, triggerId: trigger.id,
+                                signedAt: now, replaces, triggerRevision,
+                            });
+                            const enrolled = await fromHome(HOME_BROKER_PERMISSIONS_PATH_V1, replacement.body);
+                            expect(enrolled.statusCode, enrolled.body).toBe(201);
+                            successorId = replacement.ref.permissionId;
+                            return { brokerId, permission: replacement.ref, stop, entryDigests };
+                        },
+                        async withdraw({ permission }) {
+                            expect(permission).toEqual(original.ref);
+                            const withdrawal = await signInstalledBrokerPermissionWithdrawal(
+                                { ...scope, ...permission, ownerAccountId: accountId }, original.withdrawalSeed,
+                            );
+                            if (!withdrawal) throw new Error('Expected the schedule switch-off key to sign the withdrawal');
+                            const response = await fromHome(HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1, withdrawal);
+                            expect(response.statusCode, response.body).toBe(200);
+                            expect(await verifyInstalledBrokerPermissionWithdrawal({
+                                ...scope, ...permission, receiptPublicKey: original.receiptPublicKey,
+                            }, response.json())).toBe(true);
+                            withdrawn = true;
+                        },
+                    };
+                    const execute = async (action: string, raw: unknown, options?: ActionExecutionOptions) => {
+                        if (action === SOCIAL_SCHEDULED_POST_ACTION_V1.get) {
+                            const { scheduledPostId } = SocialScheduledPostActionInputSchemasV1[SOCIAL_SCHEDULED_POST_ACTION_V1.get].parse(raw);
+                            const post = await store.readScheduledSocialPost(scheduledPostId);
+                            options?.cloudSocialPost?.opened?.(post);
+                            return post ? { found: true, revision: post.revision } : { found: false };
+                        }
+                        if (action === SOCIAL_SCHEDULED_POST_ACTION_V1.put) {
+                            const { expectedRevision } = SocialScheduledPostActionInputSchemasV1[SOCIAL_SCHEDULED_POST_ACTION_V1.put].parse(raw);
+                            const value = scheduledPosts.schema.parse(options?.cloudSocialPost?.value);
+                            const result = await store.putAuthoringScheduledSocialPost(value, expectedRevision);
+                            if (!result.ok) throw new PluginError({ code: result.error });
+                            return { scheduledPostId: value.id, revision: result.revision };
+                        }
+                        if (action === WORKFLOW_TRIGGER_LIST_ACTION_ID) return { sets: [{
+                            automationId: rule.id, revision: rule.templateVersion, enabled: rule.enabled,
+                            triggers: [{ id: trigger.id, revision: trigger.revision, enabled: trigger.enabled, kind: 'schedule',
+                                schedule: { kind: 'once', scheduledAt: slot } }],
+                            context: { inputs: { targets: targets.map((target, index) => ({
+                                scheduledPostId: postIds[index], account: target.destination,
+                            })) } },
+                        }] };
+                        if (action === WORKFLOW_TRIGGER_UPDATE_ACTION_ID) {
+                            expect(withdrawn).toBe(true);
+                            const { expectedRevision, patch, triggerId } = WorkflowTriggerUpdateRequestV1Schema.parse(raw);
+                            const response = await homeApi.inject({
+                                method: 'PUT', url: `/v3/automations/${rule.id}`, headers: { authorization: `Bearer ${token}` },
+                                payload: { expectedTemplateVersion: expectedRevision, name: rule.name, description: rule.description,
+                                    enabled: patch.enabled,
+                                    assignments: [], cloudGrowth: patch.cloudGrowth, removedTriggers: [],
+                                    triggers: [{ kind: 'existing', triggerId, expectedRevision: trigger.revision + 1,
+                                        enabled: true, trigger: patch.trigger }],
+                                },
+                            });
+                            expect(response.statusCode, response.body).toBe(409);
+                            updateError = response.json().error;
+                            expect(updateError).toBe('automation_trigger_revision_conflict');
+                            throw new PluginError({ code: updateError! });
+                        }
+                        throw new Error('Unexpected Social Action ' + action);
+                    };
+                    type StopAction = (input: { scheduledPostId: string }, context: unknown) => Promise<unknown>;
+                    const handlers = new Map<string, StopAction>();
+                    activateAccount({ actions: { register(id: string, handler: StopAction) {
+                        handlers.set(id, handler);
+                    } } } as Parameters<typeof activateAccount>[0], { artifactId: 'social-account', exportName: 'activateAccount' });
+                    const cancel = handlers.get(SOCIAL_ACTIONS.scheduledCancel);
+                    if (!cancel) throw new Error('Expected the real Account Stop action');
+                    const stopped = await cancel({ scheduledPostId: stoppedId! }, {
+                        requesterAccount: { accountId }, signal,
+                        services: { actions: { execute, cloudSocialSchedule },
+                            storage: { account: { collection: () => ({ get: async () => null }) } } },
+                    }).catch(error => error);
+                    expect(updateError).toBe('automation_trigger_revision_conflict');
+                    expect(stopped).toMatchObject({ cancelled: true, automationError: { code: updateError } });
+                    const cancelled = await store.readScheduledSocialPost(stoppedId!);
+                    expect(cancelled?.value.outcome).toMatchObject({ status: 'cancelled' });
+                    const stagedRevision = trigger.revision + 1;
+                    expect(cancelled?.value.approvedDrafts?.find(draft => draft.triggerRevision === stagedRevision)?.outcome)
+                        .toMatchObject({ status: 'cancelled' });
+                    for (const id of survivorIds) {
+                        const survivor = await store.readScheduledSocialPost(id);
+                        expect(survivor?.value.approvedDrafts?.find(draft => draft.triggerRevision === stagedRevision)?.brokerPublication)
+                            .toMatchObject({ permission: { permissionId: successorId } });
+                    }
+                    const brokerCalls = transport.mock.calls.length;
+
+                    vi.useFakeTimers({ toFake: ['Date'] });
+                    vi.setSystemTime(new Date(slot + 1));
+                    const worker = startGrowthWorker();
+                    try {
+                        expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({
+                            failed: false, progressed: true,
+                        });
+                        const dueRun = await db.automationRun.findFirstOrThrow({ where: { automationId: rule.id, causeKind: 'trigger' } });
+                        expect(dueRun).toMatchObject({ causeTriggerRevision: trigger.revision,
+                            cloudScheduledPostId: stoppedId, cloudGrowthTarget: { additionalScheduledPostIds: survivorIds } });
+                        await vi.waitFor(async () => {
+                            const settled = await db.automationRun.findUniqueOrThrow({ where: { id: dueRun.id } });
+                            expect(settled.finishedAt, settled.errorCode ?? settled.state).not.toBeNull();
+                        }, { timeout: 15_000 });
+                        await runAutomationScheduleWorkerPass({ now: new Date() });
+                        const settled = await db.automationRun.findUniqueOrThrow({ where: { id: dueRun.id } });
+                        const submitted = transport.mock.calls.slice(brokerCalls).flatMap(([request, init]) => {
+                            if (new URL(String(request)).pathname !== BROKER_JOBS_PATH_V1 || typeof init?.body !== 'string') return [];
+                            const permissionId = JSON.parse(init.body).occurrence?.permission?.permissionId;
+                            return [permissionId === original.ref.permissionId ? 'predecessor' : permissionId === successorId ? 'successor' : 'different'];
+                        });
+                        expect(sends.slice(beforeCancellation), [settled.errorCode ?? settled.state, ...submitted].join(', ')).toEqual(targets.slice(1).map(target =>
+                            expect.objectContaining({ text: target.parts[0]!.text })));
+                        expect((await store.readScheduledSocialPost(stoppedId!))?.value.outcome).toMatchObject({ status: 'cancelled' });
+                        for (const survivorId of survivorIds) {
+                            expect((await store.readScheduledSocialPost(survivorId))?.value.outcome).toMatchObject({ status: 'published' });
+                        }
+                    } finally {
+                        await worker.stop();
+                        vi.useRealTimers();
+                    }
+                }
 
                 if (encryptionMode === 'plain') {
                     const firstSend = sends.length;

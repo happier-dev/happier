@@ -157,6 +157,17 @@ function cancellationDuringSend(code: 'scheduled_post_active' | 'publish_in_prog
         cause ? { cause } : undefined);
 }
 
+async function cancelBoundSchedulePost(saved: SavedPost, store: ReturnType<typeof postStore>) {
+    try {
+        await store.put({ ...saved.value, outcome: { status: 'cancelled' } }, saved.revision);
+    } catch (error) {
+        if (isPluginError(error) && error.code === 'scheduled_post_active') {
+            throw cancellationDuringSend(error.code, error);
+        }
+        throw error;
+    }
+}
+
 async function removeBrokerScheduleTarget(
     saved: SavedPost, siblings: readonly SavedPost[], schedule: NonNullable<Awaited<ReturnType<typeof readSchedule>>>,
     context: ScheduleAccountContext,
@@ -172,8 +183,7 @@ async function removeBrokerScheduleTarget(
     const pin = current.brokerPublication;
     if (!broker || !pin?.stop) throw refusal('broker_signer_unavailable');
 
-    // The pending cancelled draft is committed only by the trigger update. It identifies
-    // this specific stop when a receipt or the following update response was lost.
+    // A staged cancelled draft identifies this stop if the withdrawal response was lost.
     const activated = saved.value.approvedDrafts?.some(draft => draft.triggerRevision === revision && asObject(draft.outcome).status === 'cancelled');
     const nextRevision = revision + 1;
     const pending = saved.value.approvedDrafts?.some(draft => draft.triggerRevision === nextRevision && asObject(draft.outcome).status === 'cancelled');
@@ -206,7 +216,11 @@ async function removeBrokerScheduleTarget(
     }
 
     await broker.withdraw({ brokerId: pin.brokerId, permission: pin.permission, stop: pin.stop });
-    if (!activated) {
+    // Record the confirmed stop while the post is still bound to the schedule.
+    await cancelBoundSchedulePost(saved, store);
+    const receipt = { scheduledPostId: saved.rowId, cancelled: true };
+    if (activated) return receipt;
+    try {
         const [scheduledPostId, ...additionalScheduledPostIds] = remaining.map(({ member }) => member.rowId);
         if (!scheduledPostId) throw refusal('scheduled_occurrence_mismatch');
         const mediaHandoffs = [];
@@ -227,12 +241,14 @@ async function removeBrokerScheduleTarget(
         }, { signal: context.signal });
         if (isPluginActionApprovalRequestCreated(result)) throw refusal('approval_required');
         if (result.triggerRevision !== nextRevision) throw refusal('scheduled_post_revision_conflict');
+    } catch (error) {
+        return { ...receipt, automationError: historyError(error) };
     }
-    return saved;
+    return receipt;
 }
 
 export async function cancelScheduled({ scheduledPostId }: { scheduledPostId: string }, context: ScheduleAccountContext) {
-    let saved = await savedPost(scheduledPostId, context);
+    const saved = await savedPost(scheduledPostId, context);
     const row = saved.value;
     const outcome = asObject(row.outcome);
     const schedule = row.automationId === null ? undefined : await readSchedule(row.automationId, context);
@@ -264,22 +280,12 @@ export async function cancelScheduled({ scheduledPostId }: { scheduledPostId: st
             if (!broker || !pin?.stop) throw refusal('broker_signer_unavailable');
             if (queuedSiblings.length) {
                 if (!schedule) throw refusal('scheduled_automation_required');
-                saved = await removeBrokerScheduleTarget(saved, queuedSiblings, schedule, context);
-            } else {
-                await broker.withdraw({ brokerId: pin.brokerId, permission: pin.permission, stop: pin.stop });
+                return removeBrokerScheduleTarget(saved, queuedSiblings, schedule, context);
             }
+            await broker.withdraw({ brokerId: pin.brokerId, permission: pin.permission, stop: pin.stop });
         }
         // The revision-checked cancellation makes the post unsendable before optional schedule cleanup.
-        if (row.outcome === null) {
-            try {
-                await store.put({ ...saved.value, outcome: { status: 'cancelled' } }, saved.revision);
-            } catch (error) {
-                if (isPluginError(error) && error.code === 'scheduled_post_active') {
-                    throw cancellationDuringSend(error.code, error);
-                }
-                throw error;
-            }
-        }
+        if (row.outcome === null) await cancelBoundSchedulePost(saved, store);
         if (disabling) {
             try {
                 if (await disableSchedule(schedule.automationId, schedule.revision, context)) throw refusal('approval_required');

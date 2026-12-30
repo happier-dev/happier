@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { Readable } from 'node:stream';
 import { z } from 'zod/mini';
-import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import { isJsonObject, StrictJsonValueSchema, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { BrokerJobSuccessV1Schema, BROKER_JOBS_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { BrokerScheduledJobV1Schema } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { createFetchPluginHttpRuntime } from '@happier-dev/cli-common/plugins/http';
@@ -207,14 +207,27 @@ export async function executeBrokerScheduledSocialIfPinned(input: ScheduledSocia
     const { claim, signal, postIds, posts } = input;
     const draftOf = (value: CloudScheduledSocialPost) =>
         claim.triggerRevision === undefined ? value : selectedScheduledDraft(value, claim.triggerRevision);
-    const targets = postIds.map(id => {
+    let targets = postIds.map(id => {
         const saved = posts.get(id);
         const draft = saved && draftOf(saved.value);
         return { id, saved, draft };
     });
-    const pin = targets.find(target => target.draft?.brokerPublication)?.draft?.brokerPublication;
+    let pin = targets.find(target => target.draft?.brokerPublication)?.draft?.brokerPublication;
     if (!pin) return undefined;
     if (claim.manual && !claim.socialBrokerPress) throw refusal('cloud_credential_missing');
+    if (!claim.manual && claim.triggerRevision !== undefined && targets.length > 1) {
+        const nextRevision = claim.triggerRevision + 1;
+        const isCancelled = (outcome: JsonValue | undefined) => isJsonObject(outcome) && outcome.status === 'cancelled';
+        const nextDraft = ({ saved }: typeof targets[number]) =>
+            saved?.value.approvedDrafts?.find(draft => draft.triggerRevision === nextRevision);
+        // A confirmed Stop can leave the old trigger in place. The Broker admits the staged replacement for the same occurrence.
+        if (targets.some(target => isCancelled(target.saved?.value.outcome) && isCancelled(nextDraft(target)?.outcome))) {
+            targets = targets.filter(target => !isCancelled(target.saved?.value.outcome)).map(target => ({ ...target, draft: nextDraft(target) }));
+            if (targets.length === 0) return [];
+            pin = targets[0]?.draft?.brokerPublication;
+            if (!pin) throw refusal('scheduled_occurrence_mismatch');
+        }
+    }
     const homeId = await readCurrentServerIdentityId(input.env);
     if (!homeId) throw refusal('broker_operation_unavailable');
     const prepareMedia = prepareScheduledSocialMedia(input, detectSocialMediaType);

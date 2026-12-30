@@ -111,6 +111,13 @@ async function brokerParts(draft: readonly StoredPart[], project: SingleSchedule
     return { parts, contentHash };
 }
 
+async function prepareImmediateParts(draft: readonly StoredPart[], expectedHash: string | undefined, context: Context) {
+    const openedBodies = new Map<StoredAttachment, Uint8Array>();
+    const prepared = await brokerParts(draft, undefined, expectedHash, context, openedBodies);
+    const mediaBodies = prepared.parts.flatMap(part => (part.media ?? []).map(media => openedBodies.get(media)!));
+    return { ...prepared, mediaBodies };
+}
+
 async function brokerDraft(request: Pick<SingleScheduleInput,
     'project' | 'siteId' | 'scheduledAt' | 'parts' | 'contentHash' | 'campaign' | 'keywordListIds' | 'publicToken' | 'attributionSiteId'>,
     account: QualifiedConnectedAccountRef, teamId: string | null, id: string, context: Context,
@@ -286,12 +293,11 @@ async function publishGroup(targets: readonly { target: ComposeTarget; index: nu
 ) {
     const publish = immediatePublicationSigner(context);
     const operationId = pressId(context, 'publish-group');
-    const openedBodies = new Map<StoredAttachment, Uint8Array>();
-    const prepared = await Promise.all(targets.map(async ({ target, index }) => {
-        const { parts, contentHash } = await brokerParts(target.parts, undefined, target.contentHash, context, openedBodies);
-        return { account: accounts[index]!, parts, contentHash, target };
-    }));
-    const mediaBodies = prepared.flatMap(({ parts }) => parts.flatMap(part => (part.media ?? []).map(media => openedBodies.get(media)!)));
+    const prepared = await Promise.all(targets.map(async ({ target, index }) => ({
+        account: accounts[index]!, target,
+        ...await prepareImmediateParts(target.parts, target.contentHash, context),
+    })));
+    const mediaBodies = prepared.flatMap(({ mediaBodies }) => mediaBodies);
     const receipts = await pressImmediatePublication(publish, operationId, prepared, mediaBodies);
     return Promise.all(prepared.map(async ({ account, parts, target, contentHash }, index) => {
         const sent = receipts[index];
@@ -335,13 +341,13 @@ async function continueImmediatePublication(
     const continuePublication = context.services.actions.cloudSocialSchedule?.continuePublication;
     if (!continuePublication) throw refusal('broker_signer_unavailable');
     const operationId = publicationId(`${continuationOperationId}:${saved.rowId}:continue`);
-    const receipt = brokerPublicationReceipt.safeParse(await continuePublication({
-        operationId, continuationOperationId, targets: [{ account: row.account, parts: row.parts.map(describeBrokerSocialPart) }],
-    }));
-    if (!receipt.success || receipt.data.operationId !== operationId || receipt.data.targets.length !== 1) {
-        throw refusal('outcome_unknown');
-    }
-    const { outcome, publishedAt } = readImmediatePublicationOutcome(receipt.data.targets[0]!.outcome);
+    const { parts, mediaBodies } = await prepareImmediateParts(row.parts, row.contentHash, context);
+    const [receipt] = await pressImmediatePublication(
+        input => continuePublication({ ...input, continuationOperationId }),
+        operationId, [{ account: row.account, parts }], mediaBodies,
+    );
+    if (!receipt) throw refusal('outcome_unknown');
+    const { outcome, publishedAt } = readImmediatePublicationOutcome(receipt.outcome);
     const firstPublishedAt = timestamp.safeParse(asObject(row.outcome).publishedAt);
     return recordPublication(outcome, firstPublishedAt.success ? firstPublishedAt.data : publishedAt,
         value => collection(context).put({
