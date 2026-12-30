@@ -22,7 +22,7 @@ function evaluate(expression, context) {
 const schedule = {
   inputs: { select_jobs_explicitly: false },
   github: { event_name: 'schedule', ref_name: 'v0.3' },
-  needs: { ci_plan: { outputs: { whole_tree: 'false' } } },
+  needs: { ci_plan: { result: 'success', outputs: { whole_tree: 'false' } } },
   steps: { changes: { outputs: {} } },
   matrix: { shard: 1 },
   env: { UI_E2E_SPECS: '' },

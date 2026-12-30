@@ -57,6 +57,25 @@ test('both core suites start from one prepared workspace and wait for it', () =>
   for (const id of ['gate', 'ci_summary']) assert.ok(workflow.jobs[id].needs.includes('e2e-core-prepare'), id);
 });
 
+test('a CLI part takes the core preparation\'s packages, and installs and builds them itself without it', () => {
+  const { cli } = workflow.jobs;
+  const upload = workflow.jobs['e2e-core-prepare'].steps.find(step => step.uses?.startsWith('actions/upload-artifact@'));
+  const admitted = needs => Function('needs', 'inputs', 'github', 'cancelled', `return (${cli.if.replace(/^\$\{\{\s*|\s*\}\}$/g, '')});`)(
+    needs, { select_jobs_explicitly: false }, { event_name: 'workflow_dispatch', ref_name: 'v0.3' }, () => false);
+  const plan = { result: 'success', outputs: { whole_tree: 'true' } };
+  for (const result of ['success', 'failure', 'skipped']) assert.equal(admitted({ ci_plan: plan, 'e2e-core-prepare': { result } }), true, result);
+  assert.equal(admitted({ ci_plan: { result: 'failure', outputs: {} }, 'e2e-core-prepare': { result: 'success' } }), false);
+  assert.ok(cli.needs.includes('e2e-core-prepare'));
+
+  const at = name => cli.steps.findIndex(step => step.name === name);
+  const restore = cli.steps[at('Restore the packages the core preparation built')];
+  assert.equal(restore.with['prepared-artifact'], upload.with.name);
+  assert.equal(restore['continue-on-error'], true);
+  assert.equal(cli.steps[at('Install dependencies')].if, `\${{ steps.${restore.id}.outcome != 'success' }}`);
+  assert.ok(at('Install dependencies') < at('Build the packages and plugin pages a few tests load'));
+  assert.equal(cli.steps[at('Build the packages and plugin pages a few tests load')].if, undefined, 'every part builds what is missing');
+});
+
 test('Core E2E provisions Chromium before starting the fast browser journeys', () => {
   const steps = workflow.jobs['e2e-core'].steps;
   const installBrowser = steps.findIndex(step => step.uses === './.github/actions/install-ci-chromium');
@@ -135,7 +154,7 @@ test('a manual v0.3 run without a baseline spreads the whole tree over the parti
   assert.equal(wholeTree(manual, 'a'.repeat(40)), 'false');
   assert.equal(wholeTree({ event_name: 'push', ref_name: 'hotfix/0.3.1' }, ''), 'false');
   for (const id of wholeTreeJobs) {
-    const admitted = (whole_tree) => evaluate(jobs[id].if, inputs, { ci_plan: { outputs: { whole_tree } } }, manual);
+    const admitted = (whole_tree) => evaluate(jobs[id].if, inputs, { ci_plan: { result: 'success', outputs: { whole_tree } } }, manual);
     assert.ok(jobs[id].needs.includes('ci_plan') && jobs.gate.needs.includes(id), id);
     assert.equal(admitted('true'), true, id);
     assert.equal(admitted('false'), false, id);

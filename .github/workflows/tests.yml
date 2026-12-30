@@ -2576,8 +2576,10 @@ jobs:
         run: pnpm --dir apps/server run test:server:db-contract
 
   cli:
-    needs: [ci_plan]
-    if: ${{ needs.ci_plan.outputs.whole_tree == 'true' || ((!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (!inputs.select_jobs_explicitly || inputs.run_cli)) }}
+    # Eight parts each built the same packages and plugin pages, 37 to 61 minutes a part. The core preparation
+    # builds them once; a part builds them itself only when that job did not run or failed.
+    needs: [ci_plan, e2e-core-prepare]
+    if: ${{ !cancelled() && needs.ci_plan.result == 'success' && (needs.ci_plan.outputs.whole_tree == 'true' || ((!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (!inputs.select_jobs_explicitly || inputs.run_cli))) }}
     name: CLI Tests (unit + integration) / part ${{ matrix.part }}/8
     permissions:
       contents: read
@@ -2642,7 +2644,17 @@ jobs:
           fi
           tmux -V
 
+      - name: Restore the packages the core preparation built
+        id: shared-build
+        if: ${{ needs.e2e-core-prepare.result == 'success' }}
+        # Restoring can fail, for example when the upload has expired: the part then installs and builds itself.
+        continue-on-error: true
+        uses: ./.github/actions/install-pnpm-dependencies
+        with:
+          prepared-artifact: ${{ inputs.artifact_namespace != '' && format('{0}-', inputs.artifact_namespace) || '' }}core-prepared-workspace
+
       - name: Install dependencies
+        if: ${{ steps.shared-build.outcome != 'success' }}
         env:
           npm_config_production: "false"
           # Without the postinstalls that compile packages: one landed type error failed the whole install and no
@@ -2676,6 +2688,7 @@ jobs:
           HAPPIER_WORKSPACE_BUILD_MODE: source-dev
         run: |
           failed=0
+          echo "Shared build of the core preparation: ${{ steps.shared-build.outcome }}. What it did not bring is built here."
           pnpm run build:packages --for-component=apps/cli || failed=1
           node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs --input-type=module -e "const { prepareSourceCliPluginUiArtifacts } = await import(process.cwd() + '/apps/cli/scripts/prepareSourcePluginUiArtifacts.mjs'); await prepareSourceCliPluginUiArtifacts({ repoRoot: process.cwd(), workspaceNames: ['plugins-inspector'] }); process.exit(0)" || failed=1
           exit $failed
