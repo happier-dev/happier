@@ -574,7 +574,7 @@ async function mountSurface(
         dragDropRequests?: PluginUiUpdateEntityDragDropRequestV1[]; notifications?: string[];
         refuseSurfaceOpen?: boolean;
         ephemeralSharedScope?: ReturnType<typeof createTriageEphemeralSharedScopeFixture>;
-        selectActionInput?: (request: Parameters<PluginUiTestkit['context']['hostApi']['selectActionInput']>[0]) => SelectActionInputResult }> = {},
+        selectActionInput?: (request: Parameters<PluginUiTestkit['context']['hostApi']['selectActionInput']>[0]) => SelectActionInputResult | Promise<SelectActionInputResult> }> = {},
 ): Promise<PluginUiTestkit> {
     // Mounting starts the window's first cycle, so the whole mount is driven
     // inside `act` — otherwise the render the cycle causes lands after the
@@ -1785,7 +1785,18 @@ describe('the mounted PRs & Issues surface', () => {
         { host: 'Discussion in the App', detailsTarget: 'app', refused: false },
         { host: 'Discussion in a Session', detailsTarget: 'session', refused: false },
         { host: 'Discussion with a refused open', detailsTarget: 'app', refused: true },
-    ] as const)('hands Create and start to the saved Task once from $host', async ({ detailsTarget, refused }) => {
+        { host: 'Discussion remounted after the chooser loses its host', detailsTarget: 'app', refused: false, placement: 'unavailable' },
+    ] as const)('hands Create and start to the saved Task once from $host', async (scenario) => {
+        const { detailsTarget, refused } = scenario;
+        const placement = 'placement' in scenario ? scenario.placement : undefined;
+        const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.test.agent', localId: 'agent' } } as const;
+        let draftSettled = Promise.withResolvers<SelectActionInputResult>();
+        let draftOpens = 0;
+        const chosenDraft = { kind: 'serverStartDraft', draft: {
+            executionTarget: { serverId: 'home-a', machineId: 'chosen-machine' },
+            agentTarget,
+            directory: { kind: 'path', path: '/workspaces/example' },
+        } } satisfies SelectActionInputResult;
         const scope = { serverId: 'home-a', accountId: 'account-a' };
         const instance = INTERNAL_TASK_SOURCE_RECORD_V1.value.configured;
         const { sourceInstanceId } = instance.instance;
@@ -1797,9 +1808,10 @@ describe('the mounted PRs & Issues surface', () => {
         };
         const taken: TaskList['todos'][number] = { ...created, version: 4, updatedAt: 2, state: 'started', claimedAt: 2,
             readiness: { ready: false, reason: 'task_claimed' }, attemptBinding: { sessionId: 'somebody-else' } };
+        const currentTask = placement === undefined ? taken : created;
         let persisted = false;
         const harness = createHarness({ noExternalSources: true, details: true, readInternalTasks: async () => ({
-            status: 'ok', scope, todos: persisted ? [taken] : [], undoneOrder: persisted ? [created.id] : [], completedOrder: [],
+            status: 'ok', scope, todos: persisted ? [currentTask] : [], undoneOrder: persisted ? [created.id] : [], completedOrder: [],
         }) });
         const base = harness.executeAction;
         const starts: TriageStartEntrySessionInputV1[] = [];
@@ -1816,13 +1828,17 @@ describe('the mounted PRs & Issues surface', () => {
             }
             if (action === TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1) {
                 return { kind: 'observed', entryRef, observation: toTriageWireObservation(testkitObservation({
-                    sourceInstanceId, outcome: outcome(taken),
-                })), detailData: { state: taken.state } };
+                    sourceInstanceId, outcome: outcome(currentTask),
+                })), detailData: { state: currentTask.state } };
             }
             if (action === TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1) return { kind: 'read', instance, linkedSessions: [] };
             if (action !== TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1) return await base(request);
             const start = TriageStartEntrySessionInputV1Schema.parse(request.input);
             starts.push(start);
+            if (placement === 'unavailable' && starts.length === 1) {
+                // A reply lost after dispatch has an unknown outcome.
+                throw new PluginError({ code: 'server_unavailable', retryable: true });
+            }
             // The registered Start action's test covers dispatch and zero message sends on this refusal.
             return { v: 1, type: 'linkPending', sessionId: 'late-session', disposition: 'created',
                 takeRefusal: 'task_claimed', failure: { codes: ['task_claimed'] } };
@@ -1831,13 +1847,26 @@ describe('the mounted PRs & Issues surface', () => {
         const shared = createTriageEphemeralSharedScopeOriginFixture();
         const context = sourceContextFixture(harness, { createInternalTasks: true });
         const options = { actionControls: true, directAccountData: true };
-        const chooser = () => ({ kind: 'taskParticipant' as const, choice: { kind: 'crew' as const, crewId: 'deployers', label: 'Deployers' } });
+        const chooser = (request: Parameters<PluginUiTestkit['context']['hostApi']['selectActionInput']>[0]): SelectActionInputResult | Promise<SelectActionInputResult> => {
+            if (request.hostAction.projection === 'sessionPlacement') {
+                throw new PluginError({ code: 'unavailable', diagnostics: [{ code: 'saved_projects_empty', severity: 'error' }] });
+            }
+            if (request.hostAction.projection === 'serverStartDraft' && placement !== undefined) {
+                draftOpens += 1;
+                return draftSettled.promise;
+            }
+            return { kind: 'taskParticipant', choice: placement === undefined
+                ? { kind: 'crew', crewId: 'deployers', label: 'Deployers' }
+                : { kind: 'agent', agentTarget, label: 'Claude' } };
+        };
         const mountDetailsTab = (name: string, open: (typeof harness.surfaceOpens)[number], draft = false) => {
             if (open.instanceKey === undefined) throw new Error('Expected an addressed details tab');
             return mountSurface(renderShellSurface, harness, name, {
                 ...context, mount: { kind: 'destination', destination: open.view, container: 'detailsTab', instanceKey: open.instanceKey },
+                ...(placement === undefined ? {} : { preferredAgent: { targetKey: 'backend:claude', label: 'Claude' } }),
             }, { ...options, launchInput: open.input, ephemeralSharedScope: shared.forExecutionOrigin(name),
-                ...(draft ? { selectActionInput: chooser, recordSurfaceOpens: true, refuseSurfaceOpen: refused } : {}) });
+                selectActionInput: chooser,
+                ...(draft ? { recordSurfaceOpens: true, refuseSurfaceOpen: refused } : {}) });
         };
         const mountDraft = async () => {
             const shell = await mountSurface(renderShellSurface, harness, 'new-task-start', context, {
@@ -1894,6 +1923,7 @@ describe('the mounted PRs & Issues surface', () => {
         const startNotice = 'The session was created, but this entry is not linked to it yet. Press the same action again to finish linking.';
         const assertStart = () => expect(starts).toEqual([expect.objectContaining({
             entryRef, take: { expectedVersion: 3 }, destination: expect.objectContaining({ kind: 'crew', crewId: 'deployers' }),
+            finalOpen: 'suppressed',
         })]);
         if (detailsTarget === undefined) {
             await expect(shell.getByText(startNotice)).resolves.toBeDefined();
@@ -1911,6 +1941,47 @@ describe('the mounted PRs & Issues surface', () => {
 
         const saved = await mountDetailsTab('saved-task', savedOpen);
         await expect(saved.getByRole('heading', { name: title })).resolves.toBeDefined();
+        if (placement !== undefined) {
+            await vi.waitFor(() => expect(draftOpens).toBe(1));
+            expect(starts).toEqual([]);
+            await act(async () => { await saved.dispose(); });
+            const returning = await mountDetailsTab('saved-task-new-origin', savedOpen);
+            await expect(returning.getByRole('heading', { name: title })).resolves.toBeDefined();
+            await act(async () => { draftSettled.resolve(chosenDraft); });
+            expect(starts).toEqual([]);
+            expect(document.body.textContent).toContain('The New Session surface did not settle on something a session can be started from.');
+            // The default Start with Claude opens the composer. Start now on its
+            // split control asks for placement and dispatches through the same Task owner.
+            const pressStart = async (fixture: PluginUiTestkit) => {
+                await act(async () => {
+                    await fixture.press(await fixture.getByRole('button', { name: 'Start options' }));
+                });
+                await act(async () => {
+                    await fixture.press(await fixture.getByRole('menuitem', { name: 'Start now' }));
+                });
+            };
+            draftSettled = Promise.withResolvers<SelectActionInputResult>();
+            await pressStart(returning);
+            await vi.waitFor(() => expect(draftOpens).toBe(2));
+            await act(async () => { draftSettled.resolve(chosenDraft); });
+            const unknown = 'Happier could not confirm whether this session was created. Pressing again resumes the same one rather than starting a second.';
+            await expect(returning.getByText(unknown)).resolves.toBeDefined();
+            expect(starts).toEqual([expect.objectContaining({
+                entryRef, take: { expectedVersion: 3 }, destination: expect.objectContaining({
+                    kind: 'new', spawn: expect.objectContaining({ executionTarget: chosenDraft.draft.executionTarget, agentTarget }),
+                }),
+            })]);
+            expect(starts[0]?.finalOpen).toBeUndefined();
+            await act(async () => { await returning.dispose(); });
+            const reopened = await mountDetailsTab('saved-task-reopened-after-dispatch', savedOpen);
+            await expect(reopened.getByText(unknown)).resolves.toBeDefined();
+            expect(starts).toHaveLength(1);
+            await pressStart(reopened);
+            await expect(reopened.getByText(startNotice)).resolves.toBeDefined();
+            expect(starts).toEqual([starts[0], starts[0]]);
+            expect(draftOpens).toBe(2);
+            return;
+        }
         if (refused) expect(starts).toEqual([]);
         else {
             await expect(saved.getByText(startNotice)).resolves.toBeDefined();

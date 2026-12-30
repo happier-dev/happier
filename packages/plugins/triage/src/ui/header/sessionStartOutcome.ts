@@ -450,8 +450,7 @@ function unavailableNotice(reason: string, failure?: Extract<TriageEntrySessionS
         'plugins.triage.surface.session.newSessionUnavailable',
         'The New Session surface did not settle on something a session can be started from.',
       );
-      const failureCode = failure?.codes[0];
-      return failureCode === undefined ? fallback : Object.freeze({ ...fallback, failureCode });
+      return failure === undefined ? fallback : Object.freeze({ ...fallback, failure });
     }
     case 'preparedWorkspaceUnsupported':
       return notice(

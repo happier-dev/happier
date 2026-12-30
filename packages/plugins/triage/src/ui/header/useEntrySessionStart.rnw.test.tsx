@@ -782,7 +782,7 @@ describe('single-entry compose checkout handoff', () => {
         });
         await settle();
         expect(settledNotice).toMatchObject({
-            failureCode: 'unavailable',
+            label: 'The New Session surface did not settle on something a session can be started from.',
             failure: { codes: ['unavailable', 'prepared_review_workspace_unavailable'], requestId: 'new-session-host-request' },
         });
     });

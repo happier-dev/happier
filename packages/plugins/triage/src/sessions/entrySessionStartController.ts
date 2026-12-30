@@ -133,6 +133,7 @@ export type TriageEntrySessionStartRequestV1 = Readonly<{
     /** Explicit host-shaped destinations use the incumbent draft projection. */
     settlement?: unknown;
     take?: TriageStartEntrySessionInputV1['take'];
+    finalOpen?: TriageStartEntrySessionInputV1['finalOpen'];
     /** A Crew's saved setup belongs to the native creator. */
     crew?: Omit<Extract<TriageStartEntrySessionInputV1['destination'], { kind: 'crew' }>, 'kind' | 'creationKey'>;
     workflowSubject?: TriageSourceWorkflowSubjectV1 | null;
@@ -1311,6 +1312,8 @@ export function createTriageEntrySessionStartController(
                 setPhase(startingPhase);
                 // 3. A send travels with the start so it settles between link
                 //    and open. Compose returned above before anything existed.
+                const finalOpen = action.target.kind === 'reviewStart' || request.comparisonDestination !== undefined
+                    ? 'deferred' : request.finalOpen;
                 const input: TriageStartEntrySessionInputV1 = {
                     v: 1,
                     workspaceMode: action.workspaceMode,
@@ -1322,8 +1325,7 @@ export function createTriageEntrySessionStartController(
                     ...(prepareReviewWorkspaceSelection === undefined
                         ? {}
                         : { prepareReviewWorkspaceSelection }),
-                    ...(action.target.kind === 'reviewStart' || request.comparisonDestination !== undefined
-                        ? { finalOpen: 'deferred' as const } : {}),
+                    ...(finalOpen === undefined ? {} : { finalOpen }),
                     ...(request.comparisonDestination === undefined && action.target.kind === 'agent' && action.target.delivery === 'send'
                         ? {
                             ...(take === undefined ? {} : { take }),

@@ -446,6 +446,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
   sourcePrimaryWrite?: TriageDetailPrimaryWriteV1;
   /** The exact PR and source connection across workspace approval navigation. */
   reviewKey?: string;
+  taskKey?: string;
   /** What the source calls itself ("GitHub"), naming that control. */
   sourceLabel?: string | null;
   /** The entry's own state control leading the action row (a task's Status button). */
@@ -474,7 +475,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
 }>): React.ReactElement {
   const host = usePluginHostApi();
   const text = usePluginTranslation();
-  const controller = useTriageEntrySessionStart({ reviewKey: props.reviewKey });
+  const controller = useTriageEntrySessionStart({ reviewKey: props.reviewKey, taskKey: props.taskKey });
   const startSession = React.useRef(controller.start);
   React.useLayoutEffect(() => { startSession.current = controller.start; }, [controller.start]);
   // A Happier task can be shared through the host's own ShareSheet; an older host without it offers nothing.
@@ -624,6 +625,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
     const createdStart = request.createdStart;
     const taskVersion = createdStart === undefined ? props.snapshot?.version : createdStart.expectedVersion;
     const startRequest = {
+      ...(createdStart === undefined ? {} : { finalOpen: 'suppressed' as const }),
       ...(taskVersion === undefined ? {} : { taskVersion }),
       ...(createdStart?.participant.kind === 'agent' ? { resolvedAgentTarget: createdStart.participant.agentTarget } : {}),
       ...(createdStart?.participant.kind === 'crew' ? { crew: {
@@ -668,7 +670,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
     if (resolved?.kind !== 'ready') return resolved;
     if (resolved.request.action.target.kind === 'agent' && resolved.request.action.target.delivery === 'send'
       && planTriageEntryTaskTakeV1(resolved.request.action, resolved.request) === null) return { kind: 'unavailable' as const };
-    controller.start(resolved.request);
+    startSession.current(resolved.request);
     return null;
   }, [controller, pendingReview, props.snapshot, resolveStartRequest]);
   const prepareSend: NonNullable<TriageEntryActionControlsPropsV1['sendControl']>['prepare'] = async (request, options) => {
@@ -1981,6 +1983,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           key={actionKey}
           takeCreatedTaskStart={detail?.kind === 'ready' ? props.takeCreatedTaskStart : undefined}
           reviewKey={workflowSubject === 'pullRequest' ? actionKey : undefined}
+          taskKey={isInternalTaskReferenceV1(row.entryRef) ? actionKey : undefined}
           target={props.target}
           actions={props.actions}
           workflowSubject={workflowSubject}
