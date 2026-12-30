@@ -180,6 +180,7 @@ import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKe
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ExecutionRunProfileEstimateSchema } from '@happier-dev/protocol/plugins/contributions/executionRunProfiles';
 import { observeActionOperationByRequestId } from '@/sync/domains/actionOperations/observeActionOperationByRequestId';
+import { armDetachedRunNotifications } from '@/sync/ops/actions/personalRunFollow';
 import { readServerAccountScopeOwnerLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import { isActionOperationTerminal } from '@/sync/domains/actionOperations/actionOperationStore';
@@ -776,6 +777,12 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                 }
             }
             const members = readExecutionRunFanoutMembers(result);
+            if (props.sessionId === null && machineId && reviewStart?.kind !== 'workflow') {
+                const owner = readServerAccountScopeOwnerLifetime(accountLifetime);
+                for (const { runId } of members) {
+                    if (runId) void armDetachedRunNotifications({ kind: 'execution_run', machineId, runId }, owner).catch(() => {});
+                }
+            }
             // A target whose Agent can't follow this Session asks D9's question, with host proof that
             // nothing started for it. Members that started keep their Runs and members of unknown
             // outcome stay unknown: the draft keeps only the refused targets, so neither starts again.
@@ -858,7 +865,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             stopWatchingLaunch?.();
             submitInFlightRef.current = false;
         }
-    }, [accountLifetime, childChoice.begin, childChoice.offer, chosenWorkspace, comparisonReview.submit, comparisonReview.launchInput, destinationFocus, isDestinationFocused, launcher, layoutPresentation, mounted, startAction, identity.correlationId, options.actionId, options.actionSpec, options.backendChoices, options.fields, props.comparisonReview, props.reviewSelectionProjection, props.selectionIsCurrent, props.onLaunchSelection, props.onRunStarted, props.onStartAccepted, props.sessionId, readReviewInventory, reviewEngineInventory, reviewInheritedModel, selectingReviewInput, reviewStartBlocked, reviewProjectKey, resolveReviewProfile, rememberableReviewOptions, shownTryItApp, shownTryItAppName, router, secretOverlayState.overlay, secretOverlayState.readiness.ok, teamCredential.available, wakesDetachedMachine]);
+    }, [accountLifetime, childChoice.begin, childChoice.offer, chosenWorkspace, comparisonReview.submit, comparisonReview.launchInput, destinationFocus, isDestinationFocused, launcher, layoutPresentation, machineId, mounted, startAction, identity.correlationId, options.actionId, options.actionSpec, options.backendChoices, options.fields, props.comparisonReview, props.reviewSelectionProjection, props.selectionIsCurrent, props.onLaunchSelection, props.onRunStarted, props.onStartAccepted, props.sessionId, readReviewInventory, reviewEngineInventory, reviewInheritedModel, selectingReviewInput, reviewStartBlocked, reviewProjectKey, resolveReviewProfile, rememberableReviewOptions, shownTryItApp, shownTryItAppName, router, secretOverlayState.overlay, secretOverlayState.readiness.ok, teamCredential.available, wakesDetachedMachine]);
 
     submitBoundedStartRef.current = submitBoundedStart;
 
@@ -959,6 +966,10 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                     throw new ParticipantComposerSubmissionHeld();
                 }
                 runIdRef.current = runId;
+                if (props.sessionId === null && machineId) {
+                    const owner = readServerAccountScopeOwnerLifetime(accountLifetime);
+                    void armDetachedRunNotifications({ kind: 'execution_run', machineId, runId }, owner).catch(() => {});
+                }
             }
 
             if (props.sessionId === null) {
@@ -1075,7 +1086,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         } finally {
             submitInFlightRef.current = false;
         }
-    }, [accountLifetime, actionInput, childChoice.begin, childChoice.offer, startAction, startSharedSessionDraft, findCorrelatedRun, identity, notifyRunStarted, options.selectedBackendChoice, props.launchOrigin, props.sessionId, secretOverlayState.overlay, secretOverlayState.readiness.ok, selectionContext, serverId, teamCredential.available, usesSessionSelection]);
+    }, [accountLifetime, actionInput, childChoice.begin, childChoice.offer, startAction, startSharedSessionDraft, findCorrelatedRun, identity, machineId, notifyRunStarted, options.selectedBackendChoice, props.launchOrigin, props.sessionId, secretOverlayState.overlay, secretOverlayState.readiness.ok, selectionContext, serverId, teamCredential.available, usesSessionSelection]);
 
     submitConversationStartRef.current = submitConversationStart;
 

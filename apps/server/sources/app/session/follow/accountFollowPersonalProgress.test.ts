@@ -32,7 +32,7 @@ const { admitSessionFollowRuleOccurrenceInTx } = await import('./sessionFollowRu
 beforeEach(() => { boundary.reset(); vi.stubEnv('HAPPIER_DB_PROVIDER', 'sqlite'); vi.stubEnv('HAPPIER_SERVER_IDENTITY_ID', 'srv_home'); });
 afterEach(() => vi.unstubAllEnvs());
 
-function fixture() {
+function fixture(freshDetached = false) {
     const account = { id: 'account', status: 'active', encryptionMode: 'plain', publicKey: null, contentPublicKey: null,
         contentPublicKeySig: null, settings: null, settingsVersion: 0, seq: 0, deliveryMutes: null as string | null };
     const target = { homeId: 'srv_home', accountId: account.id, sessionId: 'session', machineId: 'machine', installationId: 'installation' };
@@ -41,14 +41,17 @@ function fixture() {
     const machine = { id: 'machine', kind: 'persistent', accountId: account.id, account, installationId: 'installation',
         revokedAt: null, replacedByMachineId: null, active: true, metadata: encodePlainMachineStoredContent({}), daemonState: null,
         dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER), accountGrants: [], teamGrants: [], groupGrants: [] };
-    const follow = { sessionId: null, sourceKey: sourceKeyForSessionFollowSourceV1({ kind: 'execution_run', sessionId: session.id, runId: 'run' }), sourceDiscussionId: null,
-        sourceExecutionRunSessionId: session.id, sourceExecutionRunId: 'run', sourceWorkflowRunId: null,
+    const source = freshDetached ? { kind: 'execution_run' as const, machineId: machine.id, runId: 'run' }
+        : { kind: 'execution_run' as const, sessionId: session.id, runId: 'run' };
+    const follow = { sessionId: null, sourceKey: sourceKeyForSessionFollowSourceV1(source), sourceDiscussionId: null,
+        sourceExecutionRunSessionId: freshDetached ? null : session.id, sourceExecutionRunMachineId: freshDetached ? machine.id : null,
+        sourceExecutionRunId: 'run', sourceWorkflowRunId: null,
         accountId: account.id, following: true, hasPersistentFollow: true, followPolicy: '{"preset":"important"}',
         deliveredExecutionRunTerminalEventId: null, deliveredExecutionRunPermissionKey: null as string | null, deliveredWorkflowRunRevision: null };
-    const frontier: { -readonly [K in keyof ExecutionRunFollowFrontierWitness]: ExecutionRunFollowFrontierWitness[K] } = { source: { kind: 'execution_run', sessionId: session.id, runId: 'run' },
-        machineCustodianAccountId: account.id,
+    const frontier: { -readonly [K in keyof ExecutionRunFollowFrontierWitness]: ExecutionRunFollowFrontierWitness[K] } = { source, machineCustodianAccountId: account.id,
         status: 'running', terminalEventId: null, attention: { kind: 'permission_required', requestIds: ['permission'],
-            requests: [{ requestId: 'permission', createdAt: 10 }] }, target, publisherGeneration: '1' };
+            requests: [{ requestId: 'permission', createdAt: 10 }] }, target: freshDetached ? { accountId: account.id, machineId: machine.id, installationId: machine.installationId } : target,
+        publisherGeneration: freshDetached ? null : '1' };
     boundary.db.account.findUnique.mockResolvedValue(account);
     boundary.db.account.update.mockImplementation(async () => ({ ...account, seq: ++account.seq }));
     boundary.db.accountChange.upsert.mockResolvedValue({ cursor: 1 });
@@ -58,9 +61,12 @@ function fixture() {
     boundary.db.machine.findUnique.mockResolvedValue(machine);
     boundary.db.machine.findMany.mockResolvedValue([machine]);
     boundary.db.accessKey.findUnique.mockResolvedValue({ session, machine });
-    boundary.db.accountSessionFollow.findUnique.mockResolvedValue(follow);
-    boundary.db.accountSessionFollow.upsert.mockImplementation(async ({ update }: { update: Partial<typeof follow> }) => {
-        Object.assign(follow, update); return follow;
+    let currentFollow = freshDetached ? null : follow;
+    boundary.db.accountSessionFollow.findUnique.mockImplementation(async () => currentFollow);
+    boundary.db.accountSessionFollow.upsert.mockImplementation(async ({ create, update }: { create: Partial<typeof follow>; update: Partial<typeof follow> }) => {
+        Object.assign(follow, currentFollow ? update : create);
+        currentFollow = follow;
+        return follow;
     });
     boundary.db.accountSessionFollow.updateMany.mockImplementation(async ({ where, data }: { where: unknown; data: Partial<typeof follow> }) => {
         if (!matchesDbMockWhere(follow, where)) return { count: 0 };
@@ -69,7 +75,8 @@ function fixture() {
     });
     const authentication = createPresentUserSessionAccessAuthentication();
     const occurrence = () => {
-        const value = resolveExecutionRunFollowOccurrenceV1({ ...frontier, sessionId: session.id, runId: 'run' });
+        const value = resolveExecutionRunFollowOccurrenceV1({ ...frontier, sessionId: freshDetached ? null : session.id,
+            ...(freshDetached ? { machineId: machine.id } : {}), runId: 'run' });
         if (!value) throw new Error('Expected a real Run permission occurrence');
         return value;
     };
@@ -111,6 +118,13 @@ it('seeds a new personal Follow at the current permission frontier without resee
     expect(await f.set('quiet')).toMatchObject({ ok: true, value: { changed: true } });
     expect(f.follow.deliveredExecutionRunPermissionKey).toBe(seeded);
     expect(await f.read()).toMatchObject({ represented: false });
+});
+
+it('delivers an already waiting question when the first personal Follow is set for a detached Run', async () => {
+    const f = fixture(true);
+    expect(await f.set('important')).toMatchObject({ ok: true, value: { changed: true } });
+    expect(await f.accept()).toEqual({ ok: true, value: { accepted: true, alreadyRepresented: false } });
+    expect(await f.accept()).toEqual({ ok: true, value: { accepted: true, alreadyRepresented: true } });
 });
 
 it('withdraws cleared/replaced personal permissions and respects the same receiver mute and Follow policy', async () => {

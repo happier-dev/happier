@@ -493,13 +493,16 @@ export async function setOtherAccountFollow(input: Readonly<{
             if (!follow) return { ok: false, error: 'source_unavailable' };
             return { ok: true, value: { changed: false, follow } };
         }
+        // A newly started detached Run can ask before its first personal Follow is saved.
+        // Leave the current request eligible and preserve existing Follow reseeding.
+        const firstDetachedFollow = !existing && input.source.kind === 'execution_run' && 'machineId' in input.source;
         const baseline = !reseed ? {} : input.source.kind === 'discussion'
             ? { deliveredDiscussionSeq: (await tx.discussion.findUniqueOrThrow({ where: { id: input.source.discussionId },
                 select: { messageSeq: true } })).messageSeq }
             : input.source.kind === 'workflow_run'
                 ? { deliveredWorkflowRunRevision: workflowRevision }
                 : { deliveredExecutionRunTerminalEventId: input.executionRunFrontier?.terminalEventId ?? null,
-                    deliveredExecutionRunPermissionKey: runOccurrence && 'permissionRequests' in runOccurrence.original
+                    deliveredExecutionRunPermissionKey: !firstDetachedFollow && runOccurrence && 'permissionRequests' in runOccurrence.original
                         ? deriveSessionFollowOriginalOccurrenceKeyV1(runOccurrence.original) : null };
         const row = await tx.accountSessionFollow.upsert({ where: { accountId_sourceKey: key },
             create: { accountId: input.accountId, sourceKey, ...raw, ...baseline,

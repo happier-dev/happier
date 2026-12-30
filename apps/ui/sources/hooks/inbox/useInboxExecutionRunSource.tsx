@@ -2,7 +2,6 @@ import * as React from 'react';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { OtherAccountFollowV1, PersonalRunFollowOnceOccurrenceV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { SetOtherAccountFollowResponseV1Schema } from '@happier-dev/protocol/sessions/follow/api';
 import { followDeliveryMuteScopeKeyV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 import { readAccountSessionFollowRelations } from '@/sync/api/session/sessionFollowApi';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
@@ -16,8 +15,7 @@ import { readRunningExecutionRunRosterSnapshot, refreshRunningExecutionRunRoster
 import { useExecutionRunHeaders } from '@/hooks/session/useExecutionRunHeaders';
 import { classifyInboxExecutionRun, classifyInboxExecutionRunEntry, readInboxExecutionRunOnceDeliveries, type InboxExecutionRun } from '@/components/inbox/inboxItems';
 import { inboxItemView } from '@/components/inbox/inboxItemProjection';
-import { callWorkflowAction } from '@/sync/domains/workflows/callWorkflowAction';
-import type { OtherFollowSourceRefV1 } from '@happier-dev/protocol/sessions/follow/followSourceRefTransportV1';
+import { detachedRunInboxAttentionTypes, personalRunFollowSelectsInbox, writePersonalRunFollow, type RunWorkNotificationSource } from '@/sync/ops/actions/personalRunFollow';
 import { useWorkflowRunWindow } from '@/components/workflows/library/workflowLibraryReads';
 import { exactWorkflowRunWindowId } from '@/sync/domains/workflows/workflowRunListActions';
 import { useInboxSourceReadsAdmitted } from './useInboxArtifactSource';
@@ -25,7 +23,6 @@ import { useInboxWorkflowOccurrenceRunIds, useWorkflowAttentionSource } from './
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import type { ActivityNonSessionSource } from '@/activity/source/activityAttentionSourceTypes';
 
-type RunWorkNotificationSource = Extract<OtherFollowSourceRefV1, { kind: 'execution_run' | 'workflow_run' }>;
 type RunFollow = OtherAccountFollowV1 & Readonly<{ source: RunWorkNotificationSource }>;
 type Source = Readonly<{
     entries: readonly InboxExecutionRun[];
@@ -203,7 +200,8 @@ function useCreateSource(detailsDemanded: boolean): Source {
     const executionFollows = React.useMemo(() => follows?.filter(follow => follow.source.kind === 'execution_run') ?? EMPTY_FOLLOWS, [follows]);
     const headerReferences = React.useMemo(() => executionFollows.flatMap(follow => follow.source.kind !== 'execution_run' ? [] : [{
         source: follow.source, refreshKey: buildOnceDeliveriesRefreshKey(follow.onceDeliveries),
-        demanded: Boolean('machineId' in follow.source && follow.following && follow.persistent
+        demanded: Boolean('machineId' in follow.source && (personalRunFollowSelectsInbox(follow, 'update')
+            || detachedRunInboxAttentionTypes.some(type => personalRunFollowSelectsInbox(follow, type)))
             || follow.onceDeliveries?.some(delivery => delivery.event.kind === 'needs_you')
             || detailsDemanded && follow.onceDeliveries?.length),
     }]), [executionFollows, detailsDemanded]);
@@ -235,14 +233,18 @@ function useCreateSource(detailsDemanded: boolean): Source {
                 const run = header?.run ?? (!sourceFailed && address.sessionId !== undefined
                     ? rosters.get(sessionAddressKey({ serverId: address.serverId, sessionId: address.sessionId }))?.runs.find(run => run.runId === follow.source.runId) : undefined);
                 if (!run) continue;
-                const entry = { address, run, unavailable: header?.unavailable, persistent: follow.following && follow.persistent,
+                const classification = classifyInboxExecutionRun(run);
+                const persistent = 'machineId' in follow.source
+                    ? classification !== null && personalRunFollowSelectsInbox(follow, classification)
+                    : follow.following && follow.persistent;
+                const entry = { address, run, unavailable: header?.unavailable, persistent,
                     onceDeliveries: follow.onceDeliveries ?? EMPTY_DELIVERIES };
                 const deliveries = readInboxExecutionRunOnceDeliveries(entry);
                 // A source outage cannot erase a delivered, already-readable terminal notice.
                 // Keep its Account-scoped header, not stale live activity or actionable requests.
                 if (sourceFailed && (run.status === 'running'
                     || !deliveries.some(delivery => delivery.event.kind !== 'needs_you'))) continue;
-                if (entry.persistent && classifyInboxExecutionRun(run) || deliveries.length) entries.push(entry);
+                if (entry.persistent && classification || deliveries.length) entries.push(entry);
             }
             const loading = detailsDemanded && workflowFollows.length > 0 && workflowWindow.status === 'loading'
                 || headerReferences.some(reference => reference.demanded && headerReads.owner?.read(reference.source).loading)
@@ -264,9 +266,8 @@ function useCreateSource(detailsDemanded: boolean): Source {
     }, [follows, lifetime, detailsDemanded, workflowFollows, workflowWindow.status, workflowFailed, headerReferences, headerReads.owner]);
     const markOpened = React.useCallback(async (source: RunWorkNotificationSource) => {
         if (!lifetime?.isCurrent()) throw createActionExecuteFailureError({ ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' });
-        const result = await callWorkflowAction({ actionId: 'follow.set', input: { receiver: { kind: 'account' }, source,
-            clearOnceDeliveries: true }, accountLifetime: lifetime,
-            parseResult: value => SetOtherAccountFollowResponseV1Schema.parse(value) });
+        const result = await writePersonalRunFollow(source, { clearOnceDeliveries: true }, lifetime);
+        if (!result.ok) throw createActionExecuteFailureError(result);
         setCensus(previous => !lifetime.isCurrent() || previous?.lifetime !== lifetime ? previous : { ...previous,
             follows: previous.follows.flatMap(follow => sourceKey(follow.source) !== sourceKey(source) ? [follow]
                 : hasRunInterest(result.follow) ? [{ ...result.follow, source }] : []) });

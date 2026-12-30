@@ -2,9 +2,9 @@ import * as React from 'react';
 import { View } from 'react-native';
 import type { ScmDiffSummaryOutputKind } from '@happier-dev/protocol/scm/diffSummary';
 import { personalRunFollowOnceKeyV1, type PersonalRunFollowOnceV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
-import { GetOtherAccountFollowResponseV1Schema, SetOtherAccountFollowResponseV1Schema } from '@happier-dev/protocol/sessions/follow/api';
-import type { OtherFollowSourceRefV1 } from '@happier-dev/protocol/sessions/follow/followSourceRefTransportV1';
-import { callWorkflowAction } from '@/sync/domains/workflows/callWorkflowAction';
+import type { OtherAccountFollowV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { changePersonalRunNotification, detachedRunInboxAttentionTypes, personalRunFollowSelectsInbox, readPersonalRunFollow, type RunWorkNotificationSource } from '@/sync/ops/actions/personalRunFollow';
 import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -15,10 +15,11 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 
-export type RunWorkNotificationSource = Extract<OtherFollowSourceRefV1, { kind: 'execution_run' | 'workflow_run' }>;
+export type { RunWorkNotificationSource } from '@/sync/ops/actions/personalRunFollow';
 export type RunFollowRead = Readonly<{
     status: 'loading' | 'ready' | 'failed';
     once: readonly PersonalRunFollowOnceV1[];
+    persistentAttention?: boolean;
     pendingIntent: string | null;
     errorIntent: string | null;
     change: (intent: PersonalRunFollowOnceV1, armed: boolean) => Promise<void>;
@@ -44,7 +45,8 @@ export function RunWorkNotifyOperation(props: Readonly<{
             : props.selectedOutput ? { kind: 'output_ready', outputRef: { kind: 'scm_diff_summary', ...props.selectedOutput } }
                 : { kind: 'run_settled' };
         const key = personalRunFollowOnceKeyV1(intent);
-        const armed = props.read.once.some(once => personalRunFollowOnceKeyV1(once) === key);
+        const armed = (condition === 'needs_attention' && props.read.persistentAttention === true)
+            || props.read.once.some(once => personalRunFollowOnceKeyV1(once) === key);
         if (props.read.status === 'failed' && !armed && props.read.errorIntent !== key) return [];
         return [<WorkNotificationOperationView key={condition} sourceId={props.source.runId} testIDPrefix={`notify-run-${condition}`}
             title={condition === 'terminal' ? t('sessionWork.notify.run') : t('sessionWork.notify.attention')}
@@ -79,7 +81,7 @@ function RunWorkNotificationsForAccount(props: React.ComponentProps<typeof RunWo
     const [status, setStatus] = React.useState<RunFollowRead['status']>('loading');
     const statusRef = React.useRef(status);
     statusRef.current = status;
-    const [once, setOnce] = React.useState<readonly PersonalRunFollowOnceV1[]>([]);
+    const [follow, setFollow] = React.useState<OtherAccountFollowV1 | null>(null);
     const [pendingIntent, setPendingIntent] = React.useState<string | null>(null);
     const [errorIntent, setErrorIntent] = React.useState<string | null>(null);
     const [attempt, setAttempt] = React.useState(0);
@@ -89,9 +91,10 @@ function RunWorkNotificationsForAccount(props: React.ComponentProps<typeof RunWo
     const refreshRef = React.useRef<() => Promise<void>>(async () => {});
     const source = props.source;
     const sourceKey = JSON.stringify(source);
-    const read = React.useCallback((signal?: AbortSignal) => callWorkflowAction({ actionId: 'follow.get',
-        input: { receiver: { kind: 'account' }, source }, accountLifetime: lifetime, signal,
-        parseResult: value => GetOtherAccountFollowResponseV1Schema.parse(value) }), [lifetime, sourceKey]);
+    const read = React.useCallback((signal?: AbortSignal) => readPersonalRunFollow(source, lifetime, signal), [lifetime, sourceKey]);
+    const once = follow?.once ?? [];
+    const persistentAttention = source.kind === 'execution_run' && 'machineId' in source
+        && detachedRunInboxAttentionTypes.some(type => personalRunFollowSelectsInbox(follow, type));
     React.useEffect(() => {
         const controller = new AbortController();
         const retirement = lifetime.onRetire(() => controller.abort());
@@ -110,7 +113,8 @@ function RunWorkNotificationsForAccount(props: React.ComponentProps<typeof RunWo
                     if (controller.signal.aborted || !lifetime.isCurrent()) return;
                     if (busy.current) { refreshAfterWrite.current = true; return; }
                     if (readEdit !== latestEdit.current) { dirty = true; continue; }
-                    setOnce(result.follow?.once ?? []);
+                    if (!result.ok) throw createActionExecuteFailureError(result);
+                    setFollow(result.follow);
                     setStatus('ready');
                 } while (dirty);
             } catch {
@@ -134,21 +138,19 @@ function RunWorkNotificationsForAccount(props: React.ComponentProps<typeof RunWo
     }, [attempt, lifetime, read]);
     const change = async (intent: PersonalRunFollowOnceV1, armed: boolean) => {
         if (busy.current || !lifetime.isCurrent()) return;
-        if (status !== 'ready' && (armed || !once.some(value => personalRunFollowOnceKeyV1(value) === personalRunFollowOnceKeyV1(intent)))) return;
+        const key = personalRunFollowOnceKeyV1(intent);
+        const wasArmed = (intent.kind === 'first_needs_you' && persistentAttention)
+            || once.some(value => personalRunFollowOnceKeyV1(value) === key);
+        if (status !== 'ready' && (armed || !wasArmed)) return;
         busy.current = true;
         latestEdit.current = {};
-        const key = personalRunFollowOnceKeyV1(intent);
         setPendingIntent(key);
         setErrorIntent(null);
         try {
             // A different output surface may have committed since this row mounted. Replace only this intent.
-            const current = await read();
-            const next = (current.follow?.once ?? []).filter(value => personalRunFollowOnceKeyV1(value) !== key);
-            if (armed) next.push(intent);
-            const result = await callWorkflowAction({ actionId: 'follow.set',
-                input: { receiver: { kind: 'account' }, source, once: next }, accountLifetime: lifetime,
-                parseResult: value => SetOtherAccountFollowResponseV1Schema.parse(value) });
-            if (lifetime.isCurrent()) setOnce(result.follow.once ?? []);
+            const result = await changePersonalRunNotification(source, intent, armed, lifetime);
+            if (!result.ok) throw createActionExecuteFailureError(result);
+            if (lifetime.isCurrent()) setFollow(result.follow);
         } catch {
             if (lifetime.isCurrent()) setErrorIntent(key);
         } finally {
@@ -160,7 +162,7 @@ function RunWorkNotificationsForAccount(props: React.ComponentProps<typeof RunWo
         }
     };
     return <>
-        <RunWorkNotifyOperation source={source} selectedOutput={props.selectedOutput} sheet={props.sheet} read={{ status, once, pendingIntent, errorIntent, change }} />
+        <RunWorkNotifyOperation source={source} selectedOutput={props.selectedOutput} sheet={props.sheet} read={{ status, once, persistentAttention, pendingIntent, errorIntent, change }} />
         {status === 'failed' ? <RoundButton display="inverted" size="small" style={{ minHeight: 44 }}
             title={t('common.retry')} onPress={() => setAttempt(value => value + 1)} /> : null}
     </>;

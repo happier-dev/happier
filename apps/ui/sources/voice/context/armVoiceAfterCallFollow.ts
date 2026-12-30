@@ -7,14 +7,15 @@ import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/r
 import { isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 import { hasTerminalPrimaryTurnStatusV1 } from '@happier-dev/protocol/sessions/awareness/runtime';
 import { SessionStatusActionResultV1Schema } from '@happier-dev/protocol/sessions/control/contract';
-import { personalRunFollowOnceKeyV1, type PersonalFollowOnceV1, type PersonalRunFollowOnceV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
-import { GetOtherAccountFollowResponseV1Schema, SetOtherAccountFollowResponseV1Schema, SetSessionFollowResponseSchema } from '@happier-dev/protocol/sessions/follow/api';
+import type { PersonalFollowOnceV1, PersonalRunFollowOnceV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
+import { SetSessionFollowResponseSchema } from '@happier-dev/protocol/sessions/follow/api';
 import { isFollowDeliveryMutedV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 
 import { readAccountDeliveryMutedScopes } from '@/activity/source/accountDeliveryMutes';
 import { fetchPushTokenRegistrationProjection } from '@/sync/api/session/apiPush';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { changePersonalRunNotification } from '@/sync/ops/actions/personalRunFollow';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 
 type AfterCallFollow = Readonly<{
@@ -96,20 +97,12 @@ export async function armVoiceAfterCallFollow(input: AfterCallFollow): Promise<{
     const warning = await readNotificationAvailability(input);
     if (warning) return { notification: warning };
     const receiver = { kind: 'account' as const };
-    const source = runId ? { kind: 'execution_run' as const, sessionId, runId } : { kind: 'session' as const, sessionId };
     if (runId) {
-        // A Run's wishes are written as one list, so the other one is read and kept. The Home merges a Session's itself.
-        const current = await execute('follow.get', { receiver, source }, context);
-        if (!current.ok) return current;
-        const read = GetOtherAccountFollowResponseV1Schema.safeParse(current.result);
-        if (!read.success) return unavailable('follow_get_result_invalid');
         const intent: PersonalRunFollowOnceV1 = { kind: event === 'finished' ? 'run_settled' : 'first_needs_you' };
-        const key = personalRunFollowOnceKeyV1(intent);
-        const once = [...(read.data.follow?.once ?? []).filter(entry => personalRunFollowOnceKeyV1(entry) !== key), intent];
-        const written = await execute('follow.set', { receiver, source, once }, context);
+        const written = await changePersonalRunNotification({ kind: 'execution_run', sessionId, runId }, intent, true, context);
         if (!written.ok) return written;
-        if (!SetOtherAccountFollowResponseV1Schema.safeParse(written.result).success) return unavailable('follow_set_result_invalid');
     } else {
+        const source = { kind: 'session' as const, sessionId };
         const written = await execute('follow.set', { receiver, source, once: sessionOnce }, context);
         if (!written.ok) return written;
         if (!SetSessionFollowResponseSchema.safeParse(written.result).success) return unavailable('follow_set_result_invalid');

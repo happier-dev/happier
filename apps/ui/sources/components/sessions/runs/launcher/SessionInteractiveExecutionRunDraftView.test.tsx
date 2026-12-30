@@ -11,6 +11,19 @@ import { HappierChoiceField, HappierTextField } from '@happier-dev/plugin-ui/pre
 import { AIBackendProfileSchema} from '@happier-dev/protocol/profiles/backendProfileSchema';
 import { buildBackendTargetKeyV2} from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema, PluginProjectionV2Schema} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
+import { ExecutionRunGetResponseSchema, type ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { OtherAccountFollowV1Schema, matchesPersonalRunFollowOnceOccurrenceV1, type OtherAccountFollowV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
+import { RunFollowOccurrenceV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
+import { resolveSessionFollowActionRequest } from '@happier-dev/protocol/sessions/follow/actionTransport';
+import { ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID } from '@happier-dev/protocol/sessions/follow/changes';
+import { InboxExecutionRunSourceBoundary, useInboxExecutionRunSource } from '@/hooks/inbox/useInboxExecutionRunSource';
+import { classifyInboxExecutionRunEntry } from '@/components/inbox/inboxItems';
+import { notifyExecutionRunActivityFromUpdate } from '@/sync/runtime/executionRuns/executionRunActivityBus';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { RunWorkNotifications } from '@/components/sessions/work/RunWorkNotifications';
 import { ExecutionRunPublicStateSchema} from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ExecutionRunStartRequestSchema } from '@happier-dev/protocol/execution/runs/startRequest';
 import { FeaturesResponseSchema} from '@happier-dev/protocol/features/payload/featuresResponseSchema';
@@ -380,12 +393,12 @@ function chip(key: string): Chip {
     return found!;
 }
 function input() {
-    const found = screen.root.findAll((node) => ['session-composer-input', 'new-session-composer-input'].includes(node.props.testID) && typeof node.props.onChangeText === 'function').at(-1);
+    const found = screen.root.findAll((node) => ['session-composer-input', 'new-session-composer-input'].includes(node.props?.testID) && typeof node.props.onChangeText === 'function').at(-1);
     expect(found).toBeDefined();
     return found!;
 }
 function sendButton() {
-    const found = screen.root.findAll((node) => ['session-composer-send', 'new-session-composer-send'].includes(node.props.testID) && typeof node.props.onPress === 'function').at(-1);
+    const found = screen.root.findAll((node) => ['session-composer-send', 'new-session-composer-send'].includes(node.props?.testID) && typeof node.props.onPress === 'function').at(-1);
     expect(found).toBeDefined();
     return found!;
 }
@@ -546,6 +559,9 @@ function outboundText() {
 
 describe('SessionInteractiveExecutionRunDraftView — real composer and Action path', () => {
     let restorePopoverGlobals: (() => void) | undefined;
+    let runFollowHttp: ((request: ServedHomeRequest) => Response | undefined) | undefined;
+    let readBackgroundRunHeader: (() => ReturnType<typeof ExecutionRunGetResponseSchema.parse>) | undefined;
+
     beforeEach(async () => {
         restorePopoverGlobals = withPopoverWebGlobals();
         resetTeamsDirectoryEngineForTests();
@@ -558,6 +574,8 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         resetPromptLibraryCatalogEngineForTests();
         resetPromptLibraryCatalogSnapshotsForTests();
         random.next = 0;
+        runFollowHttp = undefined;
+        readBackgroundRunHeader = undefined;
         protocolSupported = true;
         detachedScopeSupported = true;
         admissionFailure = false;
@@ -673,6 +691,9 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                 getStorage().setState((state) => ({ sessions: { session_1: { ...state.sessions.session_1!, active: true } } }));
                 return { type: 'success', sessionId: 'session_1' };
             }
+            if (request.method === SESSION_RPC_METHODS.EXECUTION_RUN_GET && readBackgroundRunHeader) {
+                return readBackgroundRunHeader();
+            }
             if (request.method === SESSION_RPC_METHODS.EXECUTION_RUN_LIST) return await (listResult ?? { runs: listedRuns });
             if (request.method === SESSION_RPC_METHODS.EXECUTION_RUN_ACTION && record(request.payload).actionId === 'review.walkthrough') {
                 const input = record(record(request.payload).input);
@@ -769,6 +790,8 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             homes: [{ key: 'home', serverUrl, serverIdentityId,
                 accountId: 'account_1', currentAccount: true }],
             route: createSessionReadBatchHttpBoundary(async (request) => {
+                const followedRun = runFollowHttp?.(request);
+                if (followedRun) return followedRun;
                 if (teamModelsEnabled && request.path === '/v1/teams/list') return Response.json({ items: [teamSummaryFixture({ id: teamModel.teamId, name: 'Engineering' })], nextCursor: null });
                 if (teamModelsEnabled && request.path === TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1) {
                     const { application, applications } = TeamCredentialResourceDiscoverInputV1Schema.parse(request.body);
@@ -840,7 +863,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                             createdAt: 1, updatedAt: 1, discardedAt: null, discardedReason: null } });
                 }
                 if (request.path === '/v1/features') return Response.json(FeaturesResponseSchema.parse({
-                    features: { workflows: { enabled: true, ...(reviewOriginRunSupported ? { reviewOriginRun: { enabled: true } } : {}) }, execution: { runs: { enabled: true } }, teams: { enabled: true, credentialResources: { enabled: true } }, encryption: { plaintextStorage: { enabled: true }, accountOptOut: { enabled: true } } },
+                    features: { ...(runFollowHttp ? { sessions: { enabled: true, following: { enabled: true } } } : {}), workflows: { enabled: true, ...(reviewOriginRunSupported ? { reviewOriginRun: { enabled: true } } : {}) }, execution: { runs: { enabled: true } }, teams: { enabled: true, credentialResources: { enabled: true } }, encryption: { plaintextStorage: { enabled: true }, accountOptOut: { enabled: true } } },
                     // As the server's connected-services feature advertises them (apps/server connectedServicesFeature.ts).
                     capabilities: { connectedServices: { qualifiedAccounts: { protocolVersion: 4 } },
                         session: { pendingInput: { protocolVersion: 3 } }, accountStoredContentCompatibility: { v: 1, currentProtocolVersion: 3, minimumProtocolVersion: 3, declarationTransport: 'http-header-and-socket-auth-v1' } },
@@ -2822,6 +2845,118 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         });
         expect(detachedInputs).toEqual([]);
         expect(outbound).toEqual([]);
+    });
+
+    function backgroundRunFollowHome(refused = false) {
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features:
+            createRootLayoutFeaturesResponse({ features: { sessions: { following: { enabled: true } } } }) } });
+        const source = { kind: 'execution_run', machineId: 'machine_1', runId: 'run_1' } as const;
+        const urlFor = (action: 'follow.get' | 'follow.list') => new URL(resolveSessionFollowActionRequest(action,
+            action === 'follow.get' ? { receiver: { kind: 'account' }, source }
+                : { receiver: { kind: 'account' }, direction: 'following' }).path, 'https://home.test').pathname;
+        const listPath = urlFor('follow.list');
+        const sourcePath = urlFor('follow.get');
+        let follow: OtherAccountFollowV1 | null = null;
+        let run = ExecutionRunGetResponseSchema.parse({ run: {
+            ...started(), intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+            permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived',
+            ioMode: 'streaming', status: 'running', startedAtMs: 1,
+        } }).run;
+        const announceFollow = () => publishHomeAccountChange(serverId, [ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID], { changeKinds: ['account'] });
+        readBackgroundRunHeader = () => ({ run });
+        runFollowHttp = (request) => {
+            if (request.path === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) return Response.json({ v: 1, rows: [] });
+            if (request.path === listPath) return Response.json({ follows: follow ? [follow] : [] });
+            if (request.path !== sourcePath) return undefined;
+            if (request.method === 'GET') return Response.json({ follow });
+            expect(request.method).toBe('PUT');
+            expect(emittedStarts).toHaveLength(1);
+            expect(JSON.parse(request.url.searchParams.get('sourceRef') ?? 'null')).toEqual(source);
+            if (refused) return Response.json({ error: 'source_unavailable' }, { status: 503 });
+            const { policy, once } = record(request.body);
+            follow = OtherAccountFollowV1Schema.parse({ source, following: true, persistent: policy !== undefined || follow?.persistent === true,
+                policy: policy ?? follow?.policy ?? { preset: 'quiet' }, once: once ?? follow?.once ?? [] });
+            announceFollow();
+            return Response.json({ changed: true, follow });
+        };
+        return {
+            source,
+            sourcePath,
+            async publish(change: Partial<ExecutionRunPublicState>) {
+                run = ExecutionRunGetResponseSchema.parse({ run: { ...run, ...change } }).run;
+                if (run.status === 'succeeded' || run.status === 'failed') {
+                    const occurrence = RunFollowOccurrenceV1Schema.parse({ original: { source, terminalEventId: 'terminal' },
+                        event: { kind: run.status === 'succeeded' ? 'finished' : 'failed_or_stopped' } });
+                    if (follow?.once?.some(once => matchesPersonalRunFollowOnceOccurrenceV1({ once, baseline: { original: null }, occurrence }))) {
+                        follow = { ...follow, once: follow.once.filter(once => once.kind !== 'run_settled'), onceDeliveries: [occurrence] };
+                        await act(async () => announceFollow());
+                    }
+                }
+                await act(async () => notifyExecutionRunActivityFromUpdate(serverId,
+                    { type: 'execution-run-updated', machineId: source.machineId, runId: source.runId }));
+            },
+        };
+    }
+
+    it.each(['succeeded', 'failed'] as const)('background Run notice shows repeated asks and a %s Run in Inbox', async status => {
+        const boundary = backgroundRunFollowHome();
+        let inbox: ReturnType<typeof useInboxExecutionRunSource> | undefined;
+        function Inbox() { inbox = useInboxExecutionRunSource(); return null; }
+        const opened = vi.fn();
+        await mount({ sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' }, onRunStarted: opened },
+            child => <InboxExecutionRunSourceBoundary>{child}<Inbox />
+                <RunWorkNotifications source={boundary.source} serverId={serverId} />
+            </InboxExecutionRunSourceBoundary>);
+        await send();
+        expect(opened).toHaveBeenCalledWith(boundary.source.runId, undefined, expect.anything());
+        await waitFor(() => {
+            expect(home.requests.some(request => request.path === boundary.sourcePath && request.method === 'PUT'),
+                JSON.stringify(home.requests.map(({ method, path }) => [method, path]).slice(-25))).toBe(true);
+            expect(screen.findByTestId('notify-run-needs_attention-switch:run_1')?.props.value).toBe(true);
+            expect(screen.findByTestId('notify-run-terminal-switch:run_1')?.props.value).toBe(true);
+        });
+        for (const requestId of ['first', 'second']) {
+            await boundary.publish({ attention: { kind: 'user_action_required', requestIds: [requestId] } });
+            await waitFor(() => {
+                const item = inbox?.entries.find(entry => entry.run.runId === boundary.source.runId);
+                expect(item && classifyInboxExecutionRunEntry(item)).toBe('decision');
+                expect(item?.run.attention?.requestIds).toEqual([requestId]);
+            });
+            if (requestId === 'first') {
+                await boundary.publish({ attention: undefined });
+                await waitFor(() => expect(inbox?.needsYouCount).toBe(0));
+            }
+        }
+        await screen.pressByTestIdAsync('notify-run-needs_attention-cancel:run_1');
+        await waitFor(() => {
+            expect(inbox?.needsYouCount).toBe(0);
+            expect(screen.findByTestId('notify-run-needs_attention-switch:run_1')?.props.value).toBe(false);
+        });
+        expect(screen.findByTestId('notify-run-terminal-switch:run_1')?.props.value).toBe(true);
+        await boundary.publish({ status, finishedAtMs: 2, attention: undefined });
+        await waitFor(() => expect(inbox?.entries.map(item => [item.run.status, classifyInboxExecutionRunEntry(item)]))
+            .toContainEqual([status, 'update']));
+    });
+
+    it('background Run notice leaves a Session launch without a personal Run Follow', async () => {
+        const boundary = backgroundRunFollowHome();
+        await mount();
+        await send();
+        expect(emittedStarts).toHaveLength(1);
+        expect(home.requests.filter(request => request.path === boundary.sourcePath && request.method === 'PUT')).toEqual([]);
+    });
+
+    it('background Run notice leaves Notify me off after a refusal and still opens the Run', async () => {
+        const boundary = backgroundRunFollowHome(true);
+        const opened = vi.fn();
+        await mount({ sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' }, onRunStarted: opened },
+            child => <>{child}<RunWorkNotifications source={boundary.source} serverId={serverId} /></>);
+        await send();
+        expect(opened).toHaveBeenCalledWith(boundary.source.runId, undefined, expect.anything());
+        await waitFor(() => expect(home.requests.filter(request => request.path === boundary.sourcePath && request.method === 'PUT'),
+            JSON.stringify(home.requests.map(({ method, path }) => [method, path]).slice(-25))).toHaveLength(1));
+        expect(screen.findByTestId('notify-run-needs_attention-switch:run_1')?.props.value).toBe(false);
+        expect(screen.findByTestId('notify-run-terminal-switch:run_1')?.props.value).toBe(false);
     });
 
     it('keeps bounded Review rich choices unavailable while starting its ordinary text', async () => {
