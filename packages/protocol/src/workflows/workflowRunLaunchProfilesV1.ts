@@ -1,3 +1,4 @@
+import type { WorkflowRunOriginSelectionV1 } from '../sessions/creation/sessionRequesterBootstrapV1.js';
 import { readBackgroundRunAgentTargetV1 } from '../execution/runs/runPrimitives.js';
 import { SessionSpawnNewMachineActionInputV2Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
 import type { prepareRestrictedStartContentOmissionsV1 } from '../sessions/creation/restrictedSessionStartValuesV1.js';
@@ -342,9 +343,16 @@ type WorkflowRunSignInNeeds = WorkflowSignInNeeds & Readonly<{
   stepAgentDefinitionIds: ReadonlySet<string>;
 }>;
 
+/** Use the same defaults when selecting what to lend and when freezing the Step. */
+export function projectWorkflowRunOriginSelectionV1(origin: WorkflowRunOriginSelectionV1) {
+  const { profileId, connectedServices, roleIds: _roles, ...defaultEngine } = origin;
+  return { defaultEngine, defaultProfileId: profileId, defaultConnectedServices: connectedServices };
+}
+
 /** Account material for the concrete starts the sender knows about. */
 export function readWorkflowRunSignInNeedsV1(input: Readonly<{
   launchProfiles?: readonly RestrictedStartLaunchProfileV1[];
+  originSelection?: WorkflowRunOriginSelectionV1;
   roles?: RequesterRolesV1;
 }> & (Readonly<{
   request: WorkflowSignInRequest;
@@ -360,7 +368,7 @@ export function readWorkflowRunSignInNeedsV1(input: Readonly<{
   const defaultServiceIdsByAgentTargetKey = new Map<string, ReadonlySet<string>>();
   const connectedServices: ConnectedServiceBindingsV2[] = [];
   const providerConnectionIds = new Set<ProviderConnectionId>();
-  const roleIds = new Set<string>();
+  const roleIds = new Set(input.originSelection?.roleIds);
   const addAgent = (target: AgentExecutionTargetV1, usesDefault: boolean, named?: ReadonlySet<string>) => {
     const key = buildBackendTargetKeyV2(target);
     startAgentTargets.set(key, target);
@@ -404,6 +412,7 @@ export function readWorkflowRunSignInNeedsV1(input: Readonly<{
 
   const profiles = new Map(input.launchProfiles?.map(profile => [profile.id, projectSessionStartPresetV1(profile)]));
   const roleSelection = (definition?: WorkflowDefinitionV1) => ({
+    ...(input.originSelection ? projectWorkflowRunOriginSelectionV1(input.originSelection) : {}),
     ...readRequesterWorkflowRoleSelectionV1(input.roles), workflowRoles: definition?.roles,
     runOverrides: 'request' in input ? input.request.roleOverrides : undefined,
   });

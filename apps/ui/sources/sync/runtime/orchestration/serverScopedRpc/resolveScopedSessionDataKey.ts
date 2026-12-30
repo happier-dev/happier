@@ -24,7 +24,7 @@ import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { isSessionTeamAuthenticationRefusalCode } from '@/sync/domains/session/sessionRouteHydrationState';
 import { readSessionDetailRefusal } from '@/sync/engine/sessions/sessionHttpCompat';
 import { admitExactSessionMode } from '@/sync/domains/session/admitExactSessionMode';
-import { openOwnSessionOwnerMetadata, servedSessionKeyMatchesOwnRecord, type OwnerMetadataEncryption } from '@/sync/encryption/openOwnSessionOwnerMetadata';
+import { openOwnSessionOwnerMetadata, openBoundSessionOwnerMetadata, type OwnerMetadataEncryption } from '@/sync/encryption/openOwnSessionOwnerMetadata';
 import type { SessionEncryption } from '@/sync/encryption/sessionEncryption';
 import type { Encryption, SessionEncryptionScopeInput } from '@/sync/encryption/encryption';
 import { resolveSessionContentReader, type SessionContentReader } from '@/sync/encryption/scopedAccountEncryption';
@@ -56,6 +56,7 @@ export type ScopedSessionCryptoContext =
       sessionDataKey: Uint8Array;
       viewerRole: 'owner' | 'recipient';
       mayWriteHistoricalRecipientKey?: true;
+      boundOwnerMetadata?: NonNullable<Awaited<ReturnType<typeof openBoundSessionOwnerMetadata>>>;
       ownerMetadata?: V2SessionByIdResponse['session']['ownerMetadata'];
       metadataLayoutVersion?: V2SessionByIdResponse['session']['metadataLayoutVersion'];
       authoredBy?: 'account';
@@ -192,13 +193,13 @@ async function fetchSessionCryptoContext(params: Readonly<SessionAddress & {
       metadataLayoutVersion: session.metadataLayoutVersion, authoredBy: readOpenedSessionKeyAuthorship(session.dataEncryptionKey),
       ...(access?.role === 'recipient' && access.capabilities.submitAgentInput ? { mayWriteHistoricalRecipientKey: true as const } : {}) };
     if (params.requireOwnBoundKey) {
-      let matches = false;
+      let owner: Awaited<ReturnType<typeof openBoundSessionOwnerMetadata>> = null;
       try {
-        matches = binding.viewerRole === 'owner' && await servedSessionKeyMatchesOwnRecord({ sessionId: session.id, key: binding,
+        if (binding.viewerRole === 'owner') owner = await openBoundSessionOwnerMetadata({ sessionId: session.id, key: binding,
           envelope: binding.ownerMetadata, credentials: params.credentials, encryption: params.encryption ?? null, signal: params.signal });
-        if (!matches) return { encryptionMode: 'unknown', sessionDataKey: null };
+        return owner ? { ...binding, boundOwnerMetadata: owner } : { encryptionMode: 'unknown', sessionDataKey: null };
       } finally {
-        if (!matches) binding.sessionDataKey.fill(0);
+        if (!owner) binding.sessionDataKey.fill(0);
       }
     }
     return binding;

@@ -737,6 +737,7 @@ describe('workflowSessionStartup Run-claim harness & /v1/features reuse', () => 
       runId: 'held-workflow',
       birth: {
         runDataKey: Buffer.alloc(32, 3).toString('base64'),
+        originSelection: { agentTargetKey: 'agent:happier.agent.claude/claude', roleIds: ['reviewer'] },
         namedSessions: [{ sessionId, dataKey: Buffer.alloc(32, 44).toString('base64') }],
         dataEncryptionKey: 'unused-by-role-resolution',
         launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
@@ -787,7 +788,8 @@ describe('workflowSessionStartup Run-claim harness & /v1/features reuse', () => 
         resolvedAgentBackendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
         permissionMode: 'read-only',
       }));
-      expect(snapshot.sessionRoles.reviewer).toMatchObject({ instructions });
+      expect(snapshot?.sessionRoles.reviewer).toMatchObject({ instructions });
+      expect(http.mock.calls.map(([url]) => new URL(String(url)).pathname)).not.toContain(`/v2/sessions/${sessionId}`);
       const deps = cliActionDeps.createCliActionDeps({ credentials, token: credentials.token, sessionId,
         serverId: 'server-1', serverHttpBaseUrl: 'https://workflow-home.example', mode: 'plain', ctx: null });
       await expect(runWithServerHttpBaseUrl('https://workflow-home.example', () => deps.readActionApprovalProfileId!({

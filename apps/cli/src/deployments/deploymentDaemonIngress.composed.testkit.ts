@@ -49,6 +49,7 @@ import { readOpenedMachineMetadataSnapshot, publishMachineMetadataOnce } from '@
 import { registerDaemonMachineAgentIsolationRpcHandlers } from '@/rpc/handlers/daemonMachineAgentIsolation';
 import { registerDaemonMachineAdminAccessRpcHandlers } from '@/rpc/handlers/daemonMachineAdminAccess';
 import { registerCapabilitiesHandlers } from '@/rpc/handlers/capabilities';
+import { createRequesterAccountOperationContext } from '@/daemon/externalActions/executionAdmission';
 import { createMachineAdminAccessObserver } from '@/machines/adminAccess/observeMachineAdminAccess';
 import { createMachineAdminAccessHost } from '@/machines/adminAccess/machineAdminAccessHost';
 import { createDaemonMachineAdminAccessRoutes } from '@/machines/adminAccess/createDaemonMachineAdminAccessRoutes';
@@ -215,6 +216,9 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
         serverUrl: home.baseUrl, resolveCurrentMachineId: () => home.machineId,
         resolveCurrentServerIdentityId: () => home.serverId,
     });
+    const requesterOperationContext = createRequesterAccountOperationContext({
+        machineId: home.machineId, custodianAccountId: home.accountId, installationIdentity: readS0Installation(home),
+    });
     const createExecutor = (scopedCredentials: typeof credentials, requester?: RequesterAccountActionContext) => {
         const deployment = input.createDeploymentActionDeps?.(requester, actionOperations);
         const executor = createCliActionExecutorFromCredentials({
@@ -273,7 +277,13 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
             }),
             machineActionDirectTargetTransport: { machineId: home.machineId,
                 ...(input.machineServiceAction ? { machineServiceAction: input.machineServiceAction } : {}),
-                invoke: (method, request, options) => rpc.invokeLocal(method, request, options) },
+                invoke: (method, request, options) => rpc.invokeLocal(method, request, {
+                    ...options,
+                    ...(requester ? { rpcContext: {
+                        ...requesterOperationContext({ getMachineEncryptionMode: () => home.encryptionMode }, requester, options?.signal),
+                        callerInputAuthorization: requester.authorization,
+                    } } : {}),
+                }) },
         });
         const installed = input.createExternalActionExecutor?.({
             credentials: scopedCredentials, controllerCredentials: credentials, requester,

@@ -1537,7 +1537,9 @@ async function createSpawnedSessionInTransportScope(
   const leadSessionId = readSessionManagerSessionIdV1(params)
     ?? params.initialSessionRolesV1?.inheritedFrom
     ?? (params.originKind === 'run_step' ? params.originSessionId : undefined);
-  if (params.resumeOnly !== true && leadSessionId && params.admittedCrewLeadMemoryEnabled === undefined) {
+  // A held Step's reporting relationship carries no permission to fetch the requester's Session or its memory.
+  const heldOrigin = params.originKind === 'run_step' && params.credentials.heldWorkflowRun && leadSessionId === params.originSessionId;
+  if (params.resumeOnly !== true && leadSessionId && !heldOrigin && params.admittedCrewLeadMemoryEnabled === undefined) {
     const lead = await fetchSessionById({ reason: 'session-control', token: params.credentials.token, sessionId: leadSessionId,
       ...(params.authorizeRequest ? { resolveAuthorizationHeaders: params.authorizeRequest } : {}),
       ...(params.signal ? { signal: params.signal } : {}) });

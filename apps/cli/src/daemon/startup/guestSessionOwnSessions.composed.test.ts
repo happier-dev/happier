@@ -1710,7 +1710,7 @@ it.each([
   const write = ownExecutor(authorCredentials, author.accountId);
   const definitionId = randomUUID();
   const revision = { headerVersion: 1, bodyVersion: 1 };
-  if (mode === 'plain' && full) {
+  if (full) {
     // Serve the vendor executable's version probe. The Run prepares this leaf without launching the Agent.
     const { writeExecutableScript } = await import('@/capabilities/probes/agentModelsProbe.testkit');
     const executable = join(home.baseDir, process.platform === 'win32' ? 'claude.cmd' : 'claude');
@@ -1728,9 +1728,13 @@ it.each([
       initialInput: { kind: 'literal', value: { text: 'Start a Session for this Workflow' } },
     },
   } : null;
-  expect(await write('workflow.definition.create', { definitionId, metadata: { title: 'The shared Workflow' },
-    definition: { version: 1, blocks: [...(sessionStep ? [sessionStep] : []), { kind: 'finish', id: 'check', outcome: 'no_work' }] },
-  })).toMatchObject({ ok: true, result: { definitionId, revision } });
+  const definition = mode === 'e2ee' && full ? {
+    version: 1, inputs: [], defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+    blocks: [{ kind: 'step', id: 'check', document: { text: 'Check the work', references: [], attachments: [] },
+      execution: {}, input: [], result: { kind: 'text' } }],
+  } : { version: 1, blocks: [...(sessionStep ? [sessionStep] : []), { kind: 'finish', id: 'check', outcome: 'no_work' }] };
+  const created = await write('workflow.definition.create', { definitionId, metadata: { title: 'The shared Workflow' }, definition });
+  expect(created, JSON.stringify(created)).toMatchObject({ ok: true, result: { definitionId, revision } });
   await makeShareEligibleForTest(author.accountId, guest.accountId);
   const share = await write('artifact.access.grants.set', { artifactId: definitionId, principal: { kind: 'account', accountId: guest.accountId },
     accessLevel: 'view' });
@@ -1739,7 +1743,22 @@ it.each([
   expect(shared, JSON.stringify(shared)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
 
   const sessionKey = mode === 'e2ee' ? randomBytes(32) : undefined;
-  const journey = await openSessionActions(fixture, guest, sessionKey ? { key: sessionKey } : undefined);
+  const journey = await openSessionActions(fixture, guest, sessionKey ? {
+    key: sessionKey,
+    beforeBootstrap: async sessionId => {
+      // Full deliberately lacks a digest. Restricted has an owner-bound Session with a different Agent.
+      if (full || !guest.secret) return;
+      const ownerMetadata = { v: 1 as const, sessionId, sessionKeyDigest: digestScopedSessionKey(sessionId, sessionKey),
+        workspace: { machineId: home.machineId, path: home.baseDir },
+        work: { sessionRolesV1: { roleId: 'reviewer', overrides: {}, sessionRoles: {}, notes: 'Only in this Session' } },
+        nativeSession: { runtimeDescriptorV1: { v: 1 as const, agentId: 'codex', agent: {} } },
+        runtime: { modelSelectionIntentV1: { v: 1 as const, updatedAt: 2, selection: {
+          agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'origin-applied-model' } } } };
+      await db.session.update({ where: { id: sessionId }, data: { ownerMetadata: JSON.stringify(sealSessionOwnerMetadataEnvelopeV1({
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+        material: { type: 'legacy', secret: guest.secret }, ownerMetadata, randomBytes: nacl.randomBytes })) } });
+    },
+  } : undefined);
   const runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: { pluginIds: ['happier.agent.claude'] } });
   fixture.cleanups.push(() => runtime.dispose());
   const { registerDaemonContributionRegistryProjectionHandler } = await import('@/rpc/handlers/daemonContributionRegistryProjection');
@@ -1761,9 +1780,6 @@ it.each([
   const agent = await runAgent(fixture, journey, guest.accountId, device.machineSocket);
   await device.sendAnyRequest();
   const cli = ownExecutor(device.credentials, guest.accountId);
-  const read = await cli('workflow.definition.get', { definitionId });
-  expect(read, JSON.stringify(read)).toMatchObject({ ok: true, result: { definitionId, revision } });
-  expect(await ownExecutor(fixture.ownerCredentials, home.accountId)('workflow.definition.get', { definitionId })).toMatchObject({ ok: false });
   await agent.ask();
   await agent.begin('the Agent goes on by itself');
   if (mode === 'e2ee' && !full) {
@@ -1773,7 +1789,7 @@ it.each([
       level: 'view', accessClass: 'restricted',
     }))).toMatchObject({ kind: 'saved' });
   }
-  const asked = await agent.act('workflow.run.start', { source: { kind: 'saved', definitionId, revision } });
+  const asked = await agent.act('workflow.run.start', { source: { kind: 'saved', definitionId, revision }, runId: randomUUID(), inputs: {} });
   expect(asked, JSON.stringify(asked)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
   const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse(asked.ok ? asked.result : null);
   const readQuestion = async () => runWithServerHttpBaseUrl(home.baseUrl, () => createCliApprovalsArtifactStore({
@@ -1851,6 +1867,9 @@ it.each([
   const decide = () => app.execute('approval.request.decide', { artifactId, decision: 'approve' },
     { surface: 'ui', authority: 'present_user', serverId: appServerId });
   const result = await decide();
+  const read = await cli('workflow.definition.get', { definitionId });
+  expect(read, JSON.stringify(read)).toMatchObject({ ok: true, result: { definitionId, revision } });
+  expect(await ownExecutor(fixture.ownerCredentials, home.accountId)('workflow.definition.get', { definitionId })).toMatchObject({ ok: false });
   const waitsForOwner = full && keyPending;
   const status = waitsForOwner ? 'failed' : 'executed';
   const execution = waitsForOwner ? { ok: false, errorCode: 'session_data_key_unavailable' } : { ok: true,
@@ -1858,7 +1877,6 @@ it.each([
   expect.soft(authorizations).toEqual(waitsForOwner ? [] : [{ status: 200, code: undefined, restrictedWorkflowStart: full ? undefined : true,
     fullRequesterStart: full ? true : undefined, effectiveAccessClass: full ? 'full' : 'restricted' }]);
   expect.soft(dispatched.map(packet => packet.binding.accountId)).toEqual(waitsForOwner ? [] : [guest.accountId]);
-  expect(result, JSON.stringify({ result, authorizations, workflowStorageCalls })).toMatchObject({ ok: true, result: { status, execution } });
   const packet = dispatched[0];
   if (mode === 'e2ee' && packet) {
     const { openInstalledRequesterAccountContext, openInstalledControllerCodec } =
@@ -1870,16 +1888,21 @@ it.each([
     expect(shown?.includes(signIn?.credentials.token ? signInSentence : scopedSentence)).toBe(true);
     if (full) {
       expect(Boolean(signIn?.workflowRunBirth)).toBe(true);
+      expect(signIn?.workflowRunBirth?.originSelection).toBeUndefined();
       expect(signIn?.workflowRunSources?.map(source => ({ artifactId: source.artifactId, revision: source.revision })))
         .toEqual([{ artifactId: definitionId, revision }]);
     } else {
       expect(signIn).toBeNull();
       const controller = await openInstalledControllerCodec(installed);
       expect(Boolean(controller?.restrictedWorkflowBirth?.birth)).toBe(true);
+      expect(controller?.restrictedWorkflowBirth?.birth.originSelection).toEqual({
+        agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'origin-applied-model', roleIds: ['reviewer'],
+      });
       expect(controller?.restrictedWorkflowBirth?.sources?.map(source => ({ artifactId: source.artifactId, revision: source.revision })))
         .toEqual([{ artifactId: definitionId, revision }]);
     }
   }
+  expect(result, JSON.stringify({ result, authorizations, workflowStorageCalls })).toMatchObject({ ok: true, result: { status, execution } });
   const localId = `approval-result:${artifactId}`;
   const acceptedDelivery = { ok: true, result: { status, execution, delivery: { status: 'accepted', localId } } };
   if (keyPending) {

@@ -16,16 +16,20 @@ export type ServedOwnerMetadataInput = Readonly<{
     signal?: AbortSignal;
 }>;
 
-/** Whether the person's sealed owner record names this served Session key. */
-export async function servedSessionKeyMatchesOwnRecord(
+/** Return the opened record only when it names this Session and its served key. */
+export async function openBoundSessionOwnerMetadata(
     input: ServedOwnerMetadataInput & Readonly<{
         sessionId: string;
         key: Readonly<{ sessionDataKey: Uint8Array; authoredBy?: 'account'; metadataLayoutVersion?: unknown }>;
     }>,
-): Promise<boolean> {
+) {
     const owner = await openOwnSessionOwnerMetadata(input);
     return owner?.sessionId === input.sessionId && Boolean(owner.sessionKeyDigest)
-        && sessionKeyAgreesWithOwnerMetadataV1(owner, input.sessionId, input.key.sessionDataKey, input.key);
+        && sessionKeyAgreesWithOwnerMetadataV1(owner, input.sessionId, input.key.sessionDataKey, input.key) ? owner : null;
+}
+
+export async function servedSessionKeyMatchesOwnRecord(input: Parameters<typeof openBoundSessionOwnerMetadata>[0]): Promise<boolean> {
+    return await openBoundSessionOwnerMetadata(input) !== null;
 }
 
 /** Opens the owner record with the Account's current and predecessor material. */

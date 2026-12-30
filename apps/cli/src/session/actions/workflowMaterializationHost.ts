@@ -1,3 +1,6 @@
+import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
+import { projectWorkflowRunOriginSelectionV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
+import { describeWorkflowStepSignInRefusalV1, selectWorkflowStepSignInGrantsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { readRequesterWorkflowRoleSelectionV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
 import { createWorkflowMaterializationHostV1 as createPortableWorkflowMaterializationHostV1, type WorkflowMaterializationHostDepsV1, type WorkflowMaterializationMachineTargetV1 } from '@happier-dev/protocol/actions/executor/workflowMaterializationHost';
 import { projectWorkflowMaterializationLaunchFacts, type WorkflowMaterializationLaunchFacts } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
@@ -172,12 +175,33 @@ export function readAdmittedWorkflowAcpCatalog(credentials: StoredCredentials): 
   return { status: 'ready', revision: 1, record: { v: 1, definitions: ownAgents.map(({ definition }) => definition) } };
 }
 
+function readHeldOriginSelection(birth: NonNullable<StoredCredentials['heldWorkflowRun']>['birth']): RoleSelection | undefined {
+  const origin = birth.originSelection;
+  if (!origin) return undefined;
+  if (origin.profileId && !readWorkflowRunLaunchProfileV1(birth, origin.profileId)) {
+    throw createActionExecuteFailureError({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
+      details: { reason: 'profile_unavailable' } });
+  }
+  const lent = selectWorkflowStepSignInGrantsV1(birth.signIns, origin.connectedServices);
+  if (!lent.ok) throw createActionExecuteFailureError({ ok: false, errorCode: lent.code, error: describeWorkflowStepSignInRefusalV1(lent) });
+  const roles = readRequesterWorkflowRoleSelectionV1(birth.roles);
+  for (const roleId of origin.roleIds) {
+    if (!roles || roles.roleSourceInventory.leftOut?.some(entry => entry.roleId === roleId)
+      || !(Object.hasOwn(BUILT_IN_ROLES_V1, roleId) ? roles.settingsOverrides[roleId]?.roleId === roleId
+        : roles.roleSourceInventory.entries.some(entry => entry.roleId === roleId))) {
+      throw createActionExecuteFailureError({ ok: false, errorCode: 'role_target_unavailable', error: 'role_target_unavailable',
+        details: { roleId } });
+    }
+  }
+  return projectWorkflowRunOriginSelectionV1(origin);
+}
+
 /** Host facts and the requester's selected launch data, as admitted in the scoped start. */
 function createLocalFactsMaterializationHost(input: Pick<WorkflowMaterializationHostDepsV1,
   'serverId' | 'serverIdentityId' | 'callMachineAction' | 'readHostActionContract' | 'readWorkflowDefinition'>
   & Pick<WorkflowMaterializationHostDeps, 'credentials' | 'serverHttpBaseUrl'>) {
   const birth = input.credentials.heldWorkflowRun?.birth ?? input.credentials.pressedWorkflowRun;
-  return createPortableWorkflowMaterializationHostV1({ ...input,
+  const materialize = createPortableWorkflowMaterializationHostV1({ ...input,
     acpCatalogSnapshot: readAdmittedWorkflowAcpCatalog(input.credentials),
     isHomeEquivalent: id => id === input.serverId || id === input.serverIdentityId,
     readAuthorizedSession: async (sessionId, signal) => {
@@ -201,6 +225,10 @@ function createLocalFactsMaterializationHost(input: Pick<WorkflowMaterialization
         serverIdentityId: input.serverIdentityId, ...home });
     } } : {}),
   });
+  // Both the initial invocation and later claims can supply a lazy Session reader. Only plain Runs use it.
+  const held = input.credentials.heldWorkflowRun;
+  return (target: WorkflowMaterializationMachineTargetV1) => materialize(held
+    ? { ...target, roleSelection: readHeldOriginSelection(held.birth) } : target);
 }
 
 export async function readWorkflowMaterializationAccountSettings(input: Readonly<{

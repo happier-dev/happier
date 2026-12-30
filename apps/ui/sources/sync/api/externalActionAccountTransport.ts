@@ -72,6 +72,10 @@ import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeD
 import { SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionIdsV1';
 import { SharedHostedCredentialListOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { resolveHomeCloudBundledAgentId } from '@happier-dev/agents/runtime/identity/routing';
+import { projectConnectedServiceBindingsForChild } from '@happier-dev/protocol/connect/connectedServiceBindings';
+import { roleEngineModelFieldsV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
+import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
+import type { WorkflowRunOriginSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { resolveAgentExecutionTargetFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import { deriveSessionCreationTagV1, resolveSessionSpawnCreationKeyV1, SESSION_CREATION_TAG_V1_PREFIX, SessionCreationTagV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
@@ -1503,6 +1507,39 @@ function isExactDetachedRunOrReview(actionId: string, input: unknown, target: Ex
         && !isActionAboutSessionV1({ actionId, input, target });
 }
 
+async function readWorkflowOriginSelection(account: LazyActionAccountContext, sessionId: string, machineId: string,
+    signal?: AbortSignal): Promise<WorkflowRunOriginSelectionV1 | undefined> {
+    return withActionAccountRequestSignal(account, signal, async ownedSignal => {
+        const { credentials, serverId, endpointUrl, accountId, readTransport } = account;
+        const { encryption } = await account.resolveAccountEncryption(ownedSignal);
+        if (!encryption) return undefined;
+        const { resolveScopedSessionCryptoContext } = await import('@/sync/runtime/orchestration/serverScopedRpc/resolveScopedSessionDataKey');
+        const session = await resolveScopedSessionCryptoContext({
+            sessionId, serverId, serverUrl: endpointUrl, token: credentials.token, credentials, encryption, readTransport,
+            signal: ownedSignal, requireOwnBoundKey: true,
+            decryptEncryptionKey: (value, scope) => encryption.decryptEncryptionKey(value, { ...scope, serverId, accountId, signal: ownedSignal }),
+        });
+        session.sessionDataKey?.fill(0);
+        ownedSignal?.throwIfAborted();
+        account.assertCurrent();
+        const owner = session.encryptionMode === 'e2ee' ? session.boundOwnerMetadata : undefined;
+        if (!owner?.nativeSession || owner.workspace?.machineId !== machineId) return undefined;
+        const agent = resolveAgentExecutionTargetFromSessionMetadata(owner.nativeSession);
+        if (!agent) return undefined;
+        const agentTargetKey = buildBackendTargetKeyV2(agent);
+        const model = resolveSessionModelSelectionFromMetadata(owner.runtime, agentTargetKey);
+        const accounts = owner.connectedServices?.connectedServices;
+        const bindingsByServiceId = accounts && Object.fromEntries(Object.entries(
+            projectConnectedServiceBindingsForChild(accounts).bindingsByServiceId).filter(([, binding]) => binding.source === 'connected'));
+        const roles = owner.work?.sessionRolesV1;
+        return { agentTargetKey, ...roleEngineModelFieldsV1(model?.v === 2 && model.ref.source === 'team_resource' ? null : model?.ref),
+            ...(owner.workspace.profileId ? { profileId: owner.workspace.profileId } : {}),
+            ...(bindingsByServiceId && Object.keys(bindingsByServiceId).length
+                ? { connectedServices: { v: 2 as const, bindingsByServiceId } } : {}),
+            roleIds: [...new Set([...(roles?.roleId ? [roles.roleId] : []), ...Object.keys(roles?.overrides ?? {})])] };
+    });
+}
+
 async function readRetainedSessionTranscriptKey(account: LazyActionAccountContext, sessionId: string, signal?: AbortSignal) {
     return await withActionAccountRequestSignal(account, signal, async ownedSignal => {
         const { encryption } = await account.resolveAccountEncryption(ownedSignal);
@@ -2458,11 +2495,16 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         const receivedReview = originalChoices?.find(choice => 'reviewId' in choice);
                         const originalReview = receivedReview?.reviewId === reviewDiscussionId ? receivedReview : undefined;
                         const reuseOriginalChoices = replay && !replacement;
+                        const sessionId = params.invocation?.defaultSessionId;
+                        const originSelection = !replay && sessionId
+                            ? await readWorkflowOriginSelection(account, sessionId, root.machineId, params.signal) : undefined;
                         const selectedLaunches = reuseOriginalChoices
                             ? (replay.intent !== 'another_round' || originalReview ? originalChoices ?? [] : []).filter(choice => 'selector' in choice)
                             : readWorkflowRunLaunchSelectionsV1({ ...sources, request: startRequest }).map(selector => ({ selector, sources: undefined }));
+                        const inheritedLaunches = originSelection?.profileId && !selectedLaunches.some(({ selector }) => selector.profileId === originSelection.profileId)
+                            ? [{ selector: { profileId: originSelection.profileId }, sources: undefined }] : [];
                         const launchChoices: RunStartChoiceV1[] = [];
-                        for (const { selector, sources: expectedSources } of selectedLaunches) {
+                        for (const { selector, sources: expectedSources } of [...selectedLaunches, ...inheritedLaunches]) {
                             const launch = await prepareForeignRunLaunch(account, selector, params.signal, cache, expectedSources);
                             if (!launch.ok) return launch;
                             launchChoices.push({ selector: launch.selection, sources: launch.sources });
@@ -2476,9 +2518,15 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         const selectedProfiles = [...launchProfiles.values()];
                         const replayRoleOverrides = replaySource?.roleOverrides;
                         const signInRequest = replayRoleOverrides === undefined ? startRequest : { ...startRequest, roleOverrides: replayRoleOverrides };
-                        const choices = { ...(replaySource?.signInChoices ?? { ...sources, request: signInRequest }), launchProfiles: selectedProfiles };
+                        const choices = { ...(replaySource?.signInChoices ?? { ...sources, request: signInRequest }), launchProfiles: selectedProfiles, originSelection };
                         const { roleIds } = readWorkflowRunSignInNeedsV1(choices);
                         const roles = await readUiRequesterRoles(account, params.signal, roleIds);
+                        // Unchanged built-ins normally have no row. Name only the ones the asking Session chose.
+                        if (roles.changes.status === 'ready') for (const id of originSelection?.roleIds ?? []) {
+                            if (Object.hasOwn(BUILT_IN_ROLES_V1, id) && !roles.leftOut.some(entry => entry.roleId === id)) {
+                                roles.changes.overrides[id] ??= { roleId: id };
+                            }
+                        }
                         const needs = readWorkflowRunSignInNeedsV1({ ...choices, roles });
                         const lentSignIns = !replay || replaySource
                             ? await readWorkflowRunSignInsInContext(account, needs,
@@ -2514,7 +2562,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                             ? sealRunStartChoicesReceiptV1(contentRoot, { ...root, runId: confirmedRun.data.runId },
                                 [...launchChoices, ...reviewChoices], getRandomBytes)
                             : undefined;
-                        workflowRunBirth = { ...birth, approvalProfiles,
+                        workflowRunBirth = { ...birth, approvalProfiles, ...(originSelection ? { originSelection } : {}),
                             ...(startChoicesReceipt ? { startChoicesReceipt } : {}),
                             roles, ...(birthSignIns ? { signIns: birthSignIns } : {}),
                             ...(selectedProfiles.length ? { launchProfiles: selectedProfiles } : {}),

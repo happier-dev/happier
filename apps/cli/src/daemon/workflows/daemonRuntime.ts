@@ -496,24 +496,20 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
         },
       });
       const resolveMaterializationHost: NonNullable<Parameters<typeof createProductionWorkflowRunCoordinator>[0]['resolveMaterializationHost']> = async (claim) => {
+        const { originSessionId } = claim;
         const target = { machineId: input.machineId, directory: claim.directory, signal: claim.signal };
         // A computer made for this Run could not ask which plugins the person uses before it held the Run.
         await pluginReloadController.recoverFailedAccountCensus(claim.signal);
         const observe = async () => claim.restrictedLaunchFacts
           ? { ...await resolveRestrictedMaterializer(target), agentStartPolicySnapshot: claim.restrictedLaunchFacts }
-          : await (async () => {
-            // The admitted origin supplies context. The claim's workspace still belongs to the executor.
-            const origin = claim.originSessionId ? await resolveWorkflowSessionConversation({
-              credentials: params.credentials, sessionId: claim.originSessionId,
+          : await resolveMaterializer({ ...target, roleSelection: originSessionId ? async () => {
+            const origin = await resolveWorkflowSessionConversation({
+              credentials: params.credentials, sessionId: originSessionId,
               ...(claim.signal ? { signal: claim.signal } : {}),
-            }) : null;
-            if (claim.originSessionId && !origin) {
-              throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
-            }
-            return resolveMaterializer({ ...target,
-              ...(origin ? { roleSelection: projectWorkflowConversationRoleSelection(origin, input.machineId) } : {}),
             });
-          })();
+            if (!origin) throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
+            return projectWorkflowConversationRoleSelection(origin, input.machineId);
+          } : undefined });
         const materialization = await observeForRunStart({ observe, machineId: input.machineId,
           transport: input.machineActionDirectTargetTransport, admitted: true,
           // The Account's own sealed start runs with that start's credentials, on the computer the Home made for it.

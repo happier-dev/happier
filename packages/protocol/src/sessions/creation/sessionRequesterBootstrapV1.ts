@@ -99,6 +99,10 @@ import { ManagedSessionDefaultsContextV1Schema } from '../../teams/managedDefaul
 import { SessionSpawnPlacementV1Schema } from './sessionPlacementSelectionV1.js';
 import { ManagedControllerAccessV1Schema } from '../../machines/managed/managedMachineV1.js';
 import { WorkflowMaterializationLaunchFactsSchema } from '../../automations/automationArmedWorkflowMaterialV1.js';
+import { BackendTargetKeyV2Schema } from '../../backends/targets/backendTargetRefV2.js';
+import { ConnectedServiceBindingsV2Schema, type ConnectedServiceBindingsV2 } from '../../connect/connectedServiceBindings.js';
+import { RoleEngineV1Schema, type RoleEngineV1 } from '../../prompts/roles/roleArtifactV1.js';
+import { SessionRoleIdV1Schema } from '../../prompts/roles/sessionRolesSnapshot.js';
 import { RequesterRolesV1Schema, type RequesterRolesV1 } from '../../prompts/roles/requesterRolesV1.js';
 import { OpenedActionTriggerV1Schema } from '../../automations/automationActionTriggerV1.js';
 import { WorkflowRunSignInsV1Schema, type WorkflowRunSignInsV1 } from '../../workflows/workflowRunSignInsV1.js';
@@ -522,12 +526,30 @@ const installationContextRootShape = () => ({
     v: value.v, token: value.token, binding: value.binding,
   }))),
 });
+export type WorkflowRunOriginSelectionV1 = Pick<RoleEngineV1, 'agentTargetKey' | 'modelId' | 'providerConnectionId'> & {
+  profileId?: string;
+  connectedServices?: ConnectedServiceBindingsV2;
+  roleIds: string[];
+};
+
+/** Choices only. The Run carries the corresponding Roles, Presets and sign-ins separately. */
+const WorkflowRunOriginSelectionV1Schema: z.ZodMiniType<WorkflowRunOriginSelectionV1> = lazyZodSchema(() => z.strictObject({
+  agentTargetKey: BackendTargetKeyV2Schema.check(z.startsWith('agent:')),
+  ...z.pick(RoleEngineV1Schema, { modelId: true, providerConnectionId: true }).shape,
+  profileId: z.optional(z.string().check(z.minLength(1))),
+  connectedServices: z.optional(ConnectedServiceBindingsV2Schema.check(z.refine(({ bindingsByServiceId }) =>
+    Object.values(bindingsByServiceId).every(binding => binding.source === 'connected'
+      && (binding.selection === 'profile' || binding.profileId === undefined && binding.appliedProfileId === undefined))))),
+  roleIds: z.array(SessionRoleIdV1Schema),
+}));
+
 export const WorkflowRunBirthV1Schema = lazyZodSchema(() => z.strictObject({
   /** The Run key sealed to the guest's own Account; the Home stores it with the Run. */
   dataEncryptionKey: z.string().check(z.refine(value => readEncryptedDataKeyEnvelopeV1Base64Tag(value) === ENCRYPTED_DATA_KEY_SELF_TAG)),
   runDataKey: z.string().check(z.base64(), z.refine(value => decodeBase64(value).length === 32)),
   /** Carried into already sealed workflow custody after opening the guest's start. */
   guestWorkKey: z.optional(z.string().check(z.base64(), z.refine(value => decodeBase64(value).length === 32))),
+  originSelection: z.optional(WorkflowRunOriginSelectionV1Schema),
   /** The guest's start limits, read on their own device; the other computer can't open their Settings. */
   launchFacts: WorkflowMaterializationLaunchFactsSchema,
   signIns: z.optional(WorkflowRunSignInsV1Schema.check(z.refine(signIns =>

@@ -24,6 +24,8 @@ import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessi
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { TeamSummaryV1Schema, type TeamSummaryV1 } from '@happier-dev/protocol/teams/projections';
 import { buildBackendTargetKeyV2, type BackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { readRequesterWorkflowRoleSelectionV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
+import { resolveRoleSelectionV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import { readSessionRolesV1, snapshotSessionRolesAtSpawnV1, type SessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import type { ResolvedRoleV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
 import type { RoleEngineV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
@@ -388,12 +390,30 @@ export async function resolveScopedWorkflowOriginSessionRoles(params: Readonly<{
   runStartupScope?: WorkflowRunSessionStartupScope;
   stepAccountSettingsScope?: WorkflowStepAccountSettingsScope;
   signal?: AbortSignal;
-}>): Promise<SessionRolesV1> {
+}>): Promise<SessionRolesV1 | undefined> {
   params.signal?.throwIfAborted();
+  const workflowStepRoleDefaultEngine: RoleEngineV1 = {
+    agentTargetKey: buildBackendTargetKeyV2(params.resolvedAgentBackendTarget),
+    ...(params.authoredModelId ? { modelId: params.authoredModelId } : {}),
+  };
+  const held = params.credentials.heldWorkflowRun;
+  if (held) {
+    const roleIds = held.birth.originSelection?.roleIds;
+    if (!roleIds?.length) return undefined;
+    const layers = readRequesterWorkflowRoleSelectionV1(held.birth.roles);
+    const roles: Record<string, ResolvedRoleV1> = {};
+    for (const roleId of roleIds) {
+      const role = resolveRoleSelectionV1({ ...layers, roleId, defaultEngine: workflowStepRoleDefaultEngine });
+      if (!role.ok) throw new WorkflowSessionCompositionError(role.refusal.code);
+      roles[roleId] = role.selection;
+    }
+    if (params.frozenRole) roles[params.frozenRole.roleId] = params.frozenRole;
+    return snapshotSessionRolesAtSpawnV1({ leadSessionId: params.originSessionId, roles });
+  }
   const serverHttpBaseUrl = resolveServerHttpBaseUrl();
   const scopeState = readActiveStartupScopeState(params.runStartupScope);
   const fetchSignal = scopeState?.signal ?? params.signal;
-  const settingsPromise = params.credentials.heldWorkflowRun || params.credentials.pressedWorkflowRun ? undefined : resolveScopedWorkflowAccountSettingsSnapshot({
+  const settingsPromise = params.credentials.pressedWorkflowRun ? undefined : resolveScopedWorkflowAccountSettingsSnapshot({
     credentials: params.credentials,
     serverHttpBaseUrl,
     ...(params.stepAccountSettingsScope ? { stepAccountSettingsScope: params.stepAccountSettingsScope } : {}),
@@ -504,10 +524,6 @@ export async function resolveScopedWorkflowOriginSessionRoles(params: Readonly<{
         isCurrent: async () => !(params.signal?.aborted ?? activeScopeState?.signal?.aborted ?? false),
       })
     : undefined;
-  const workflowStepRoleDefaultEngine: RoleEngineV1 = {
-    agentTargetKey: buildBackendTargetKeyV2(params.resolvedAgentBackendTarget),
-    ...(params.authoredModelId ? { modelId: params.authoredModelId } : {}),
-  };
   const startContext = await resolver.invocationStorage.run(
     {
       ...(params.signal ? { signal: params.signal } : {}),
