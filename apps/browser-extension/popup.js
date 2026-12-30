@@ -314,6 +314,7 @@ async function initPopup() {
   const captureConsoleBtn = document.getElementById('captureConsoleBtn');
   const consoleErrorBadge = document.getElementById('consoleErrorBadge');
   const groupLogsNote = document.getElementById('groupLogsNote');
+  const destinationSaveWarning = document.getElementById('destinationSaveWarning');
   const feedbackText = document.getElementById('feedbackText');
   const privacyFooterText = document.getElementById('privacyFooterText');
 
@@ -509,12 +510,16 @@ async function initPopup() {
   async function setDestination(next) {
     if (next !== 'active_session' && next !== 'side_chat') return;
     uiState.destination = next;
-    if (feedbackCause === 'destination_save_failed') setFeedback('');
+    destinationSaveWarning.hidden = true;
+    destinationSaveWarning.textContent = '';
     if (uiState.lastStatus) render(uiState.lastStatus);
     try {
       await chrome.storage?.local?.set({ [DESTINATION_STORAGE_KEY]: next });
     } catch {
-      if (uiState.destination === next) setFeedback(SAVE_FAILURE_MESSAGE, true, 'destination_save_failed');
+      if (uiState.destination === next) {
+        destinationSaveWarning.textContent = 'Could not save this choice.';
+        destinationSaveWarning.hidden = false;
+      }
     }
   }
 

@@ -143,8 +143,9 @@ it.each([false, true])('uses the saved destination on the next popup only when t
     const feedback = () => document.getElementById('feedbackText')!;
     sideChat().click();
     if (writeRejected) {
-      await vi.waitFor(() => expect(feedback().textContent).toBe('Could not save that.'));
-      expect(feedback().closest('[hidden]')).toBeNull();
+      const warning = document.getElementById('destinationSaveWarning')!;
+      await vi.waitFor(() => expect(warning.textContent).toBe('Could not save this choice.'));
+      expect(warning.closest('[hidden]')).toBeNull();
     }
     expect(sideChat().getAttribute('aria-checked')).toBe('true');
     send();
@@ -161,6 +162,45 @@ it.each([false, true])('uses the saved destination on the next popup only when t
       ? { destination: 'active_session' }
       : { destination: 'side_chat', newSideChat: true });
   } finally { closePopup(); controller.disconnect(); }
+});
+
+it.each(['send first', 'save first'] as const)('keeps both popup results visible when %s settles', async order => {
+  const mock = createMockChrome();
+  mock.tabs.set(76, { id: 76, url: 'https://example.test', title: 'Page', groupId: -1, windowId: 1 });
+  mock.nativePort.postMessage.mockImplementation(message => { mock.postedNativeMessages.push(message); });
+  const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+  const controller = createExtensionController(mock.chrome);
+  await controller.init();
+  await mock.sendPopupMessage({ kind: 'popup_connect' });
+  mock.emitNativeMessage({ kind: 'bridge_ready' });
+  const closePopup = await mountPreferencePopup(mock);
+  const save = Promise.withResolvers<void>();
+  try {
+    document.getElementById('captureTabBtn')!.click();
+    const submissions = () => (mock.postedNativeMessages as Array<{ kind: string; requestId: string; destination?: string }>)
+      .filter(message => message.kind === 'capture_submit');
+    await vi.waitFor(() => expect(submissions()).toMatchObject([{ destination: 'active_session' }]));
+    mock.chrome.storage.local.set.mockReturnValueOnce(save.promise);
+    document.getElementById('destSideChatBtn')!.click();
+
+    const sendFeedback = document.getElementById('feedbackText')!;
+    const acknowledge = () => mock.emitNativeMessage({ kind: 'capture_ack', requestId: submissions()[0]!.requestId, ok: true });
+    const checkSend = () => expect(sendFeedback.textContent).toBe('Sent to Happier.');
+    const checkSave = () => expect([...document.querySelectorAll('[role="status"]:not([hidden])')]
+      .some(line => line !== sendFeedback && line.textContent === 'Could not save this choice.')).toBe(true);
+    if (order === 'send first') {
+      acknowledge();
+      await vi.waitFor(checkSend);
+    }
+    save.reject(new Error('Could not write browser storage.'));
+    await save.promise.catch(() => {});
+    if (order === 'save first') acknowledge();
+
+    await vi.waitFor(checkSend);
+    checkSave();
+    expect(sendFeedback.closest('[hidden]')).toBeNull();
+    expect(submissions()).toHaveLength(1);
+  } finally { save.resolve(); closePopup(); controller.disconnect(); }
 });
 
 it('keeps a named capture destination until the person chooses a different Session', async () => {

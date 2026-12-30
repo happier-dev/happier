@@ -865,6 +865,10 @@ a.xp-g:hover {
   color: var(--id-rose);
 }
 
+.xp-to + .xp-fb {
+  margin: 0 8px 8px;
+}
+
 /* ── Footer (privacy fact + Open Happier) ── */
 .xp-ft {
   display: flex;
