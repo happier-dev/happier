@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { Text, View } from 'react-native';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { questionSet, useQuestionSet, type QuestionSetMember } from '@/components/tools/renderers/workflow/questionSet';
@@ -21,15 +22,21 @@ function member(key: string): QuestionSetMember {
             arguments: { questions: [{ question: 'Where?' }] } } };
 }
 
-function Sheet({ onSay }: Readonly<{ onSay?: (words: string) => void }>) {
+function Sheet({ closeOnSend, onSent, onClose = () => {}, view = 'one' }: Readonly<{ closeOnSend?: boolean; onSent?: () => void; onClose?: () => void; view?: 'one' | 'check' }>) {
     const set = useQuestionSet();
     const [chrome, setChrome] = React.useState<CustomModalChromeConfig | null>(null);
-    const onClose = React.useCallback(() => {}, []);
+    const close = React.useRef(onClose).current;
     return <>
-        <AnswerTogetherSheet set={set} setChrome={setChrome} initialView="one" onClose={onClose}
-            renderQuestion={() => null} onOpenAsker={() => {}} onSay={onSay} />
-        {chrome?.kind === 'card' ? chrome.footer : null}
+        <AnswerTogetherSheet set={set} setChrome={setChrome} initialView={view} onClose={close} closeOnSend={closeOnSend} onSent={onSent}
+            renderQuestion={entry => <View testID={`question:${entry.key}`} />} onOpenAsker={() => {}} />
+        {chrome?.kind === 'card' ? <><Text testID="window-title">{chrome.title}</Text>{chrome.footer}</> : null}
     </>;
+}
+
+function type(row: QuestionSetMember, text: string) {
+    const form = retainQuestionForm(scope, row.address.sessionId, row.request);
+    form.update(state => ({ ...state, freeformAnswers: new Map([[0, text]]) }));
+    form.dispose();
 }
 
 afterEach(async () => {
@@ -37,19 +44,12 @@ afterEach(async () => {
     execute.mockReset();
 });
 
-it('skips before Check, sends the ready rows, retries only the refusal, and adds arrivals only on request', async () => {
+it('skips in the walk, sends the ready rows from the list, sends only the refusal again, and adds arrivals only on request', async () => {
     captureServerCredentialAccountScopeLifetime({ kind: 'bound', scope });
-    const skipped = member('skipped');
-    const sent = member('sent');
-    const refused = member('refused');
-    const arrival = member('arrival');
+    const [skipped, sent, refused, arrival] = ['skipped', 'sent', 'refused', 'arrival'].map(member) as [QuestionSetMember, QuestionSetMember, QuestionSetMember, QuestionSetMember];
     questionSet.start([skipped, sent, refused]);
     questionSet.syncOpen([skipped, sent, refused]);
-    for (const row of [sent, refused]) {
-        const form = retainQuestionForm(scope, row.address.sessionId, row.request);
-        form.update(state => ({ ...state, freeformAnswers: new Map([[0, row.key]]) }));
-        form.dispose();
-    }
+    for (const row of [sent, refused]) type(row, row.key);
     execute.mockImplementation(async (_actionId, input) => input.requestId === refused.key
         ? { ok: false, errorCode: 'permission_response_rejected', error: 'The answer was refused' }
         : { ok: true, result: { ok: true } });
@@ -58,11 +58,15 @@ it('skips before Check, sends the ready rows, retries only the refusal, and adds
     expect(questionSet.readState().entries[0]?.skipped).toBe(true);
     await screen.pressByTestIdAsync('answer-together.next');
     await screen.pressByTestIdAsync('answer-together.next');
-    expect(screen.findByTestId('answer-together.check')).toBeTruthy();
+    // In the list the skipped question stands with its choices like the others.
+    expect(screen.findByTestId('question:skipped')).toBeTruthy();
+    expect(questionSet.readState().entries[0]?.skipped).toBe(false);
 
     await screen.pressByTestIdAsync('answer-together.send');
     expect(execute.mock.calls.map(([, input]) => input.requestId)).toEqual([sent.key, refused.key]);
-    expect(screen.findByTestId('answer-together.try-again:sent')).toBeFalsy();
+    expect(screen.findByTestId('answer-together.settled:sent')).toBeTruthy();
+    // A refused answer can still be changed where it stands.
+    expect(screen.findByTestId('question:refused')).toBeTruthy();
     execute.mockResolvedValue({ ok: true, result: { ok: true } });
     await screen.pressByTestIdAsync('answer-together.try-again:refused');
     expect(execute.mock.calls.map(([, input]) => input.requestId)).toEqual([sent.key, refused.key, refused.key]);
@@ -70,41 +74,46 @@ it('skips before Check, sends the ready rows, retries only the refusal, and adds
     await React.act(async () => { questionSet.syncOpen([skipped, sent, refused, arrival]); });
     expect(screen.findByTestId('answer-together.row:arrival')).toBeFalsy();
     await screen.pressByTestIdAsync('one-by-one.add-arrived');
-    expect(screen.findByTestId('answer-together.row:arrival')).toBeTruthy();
+    expect(screen.findByTestId('question:arrival')).toBeTruthy();
     expect(execute).toHaveBeenCalledTimes(3);
 });
 
-it('still offers Send, and no result yet, when a question closes before anything was sent', async () => {
+it('offers Send, never a result over everything, while an answer is still to go', async () => {
     captureServerCredentialAccountScopeLifetime({ kind: 'bound', scope });
-    const closed = member('closed-early');
-    const open = member('still-open');
-    questionSet.start([closed, open]);
-    questionSet.syncOpen([closed, open]);
-    const form = retainQuestionForm(scope, open.address.sessionId, open.request);
-    form.update(state => ({ ...state, freeformAnswers: new Map([[0, 'Here']]) }));
-    form.dispose();
-    const screen = await renderScreen(<Sheet />);
-    await screen.pressByTestIdAsync('answer-together.to-check');
-    await React.act(async () => { questionSet.syncOpen([open]); });
-
+    const [closed, open, later] = ['closed-early', 'still-open', 'answered-later'].map(member) as [QuestionSetMember, QuestionSetMember, QuestionSetMember];
+    questionSet.start([closed, open, later]);
+    questionSet.syncOpen([closed, open, later]);
+    type(open, 'Here');
+    const screen = await renderScreen(<Sheet view="check" />);
+    const title = () => screen.findByTestId('window-title')?.props.children;
+    const whole = title();
+    await React.act(async () => { questionSet.syncOpen([open, later]); });
     expect(questionSet.readState().entries[0]?.outcome).toBe('replaced');
     expect(screen.findByTestId('answer-together.done')).toBeFalsy();
     execute.mockResolvedValue({ ok: true, result: { ok: true } });
     await screen.pressByTestIdAsync('answer-together.send');
     expect(execute).toHaveBeenCalledTimes(1);
     expect(screen.findByTestId('answer-together.done')).toBeTruthy();
+
+    // One more answer after that: the window offers to send it and still names what it holds, not what went out.
+    await React.act(async () => { type(later, 'There'); });
+    expect(screen.findByTestId('answer-together.send')).toBeTruthy();
+    expect(screen.findByTestId('answer-together.done')).toBeFalsy();
+    expect(title()).toEqual(whole);
 });
 
-it('offers one answer to all of them on the first question only, and hands over the words without an answer of its own', async () => {
+it('closes on Send when the Inbox behind it shows the results, and lets the picked rows go', async () => {
     captureServerCredentialAccountScopeLifetime({ kind: 'bound', scope });
-    questionSet.start([member('first'), member('second')]);
-    const onSay = vi.fn();
-    const screen = await renderScreen(<Sheet onSay={onSay} />);
-    expect(screen.findByTestId('answer-together.say-who')).toBeFalsy();
-    await React.act(async () => { screen.changeTextByTestId('answer-together.say', ' Tuesday, and the tall vase '); });
-    await screen.pressByTestIdAsync('answer-together.say-who');
-    expect(onSay).toHaveBeenCalledWith('Tuesday, and the tall vase');
-    expect(questionSet.readState().entries.map(entry => entry.answered)).toEqual([0, 0]);
-    await screen.pressByTestIdAsync('answer-together.skip');
-    expect(screen.findByTestId('answer-together.say')).toBeFalsy();
+    const row = member('from-the-inbox');
+    questionSet.start([row, member('left-open')]);
+    type(row, 'Here');
+    execute.mockResolvedValue({ ok: true, result: { ok: true } });
+    const onClose = vi.fn();
+    let picked = true;
+    const screen = await renderScreen(<Sheet view="check" closeOnSend onSent={() => { picked = false; }} onClose={onClose} />);
+    expect(picked).toBe(true);
+    await screen.pressByTestIdAsync('answer-together.send');
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(picked).toBe(false);
+    expect(questionSet.readState().entries.map(entry => entry.outcome)).toEqual(['sent', null]);
 });

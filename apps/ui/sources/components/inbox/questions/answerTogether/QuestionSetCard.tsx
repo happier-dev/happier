@@ -45,6 +45,6 @@ function BoundCard({ member, session }: Readonly<{ member: QuestionSetMember; se
 }
 
 const styles = StyleSheet.create((theme) => ({
-    // The question starts where its asker does: the sheet already keeps the card's own gutter.
-    card: { marginHorizontal: -theme.space.s12 },
+    // The question starts where its asker does and ends with its last choice: the sheet already keeps the card's own space.
+    card: { marginHorizontal: -theme.space.s12, marginBottom: -2 * theme.space.s12 },
 }));

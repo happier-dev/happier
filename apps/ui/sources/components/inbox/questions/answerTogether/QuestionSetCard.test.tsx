@@ -29,6 +29,8 @@ it('keeps a question answerable while its computer is away, and closes it once i
     const serverId = home.homes.a!.id;
     const { storage } = await import('@/sync/domains/state/storageStore');
     const { QuestionSetCard } = await import('./QuestionSetCard');
+    // The card asks for the tool renderers on demand; loading them is not what this case waits for.
+    await import('@/components/tools/shell/views/ToolInlineBody');
     const question = { tool: 'AskUserQuestion', kind: 'user_action' as const, turnId: 'turn-1', createdAt: 1,
         arguments: { questions: [{ question: 'Which build?', options: [{ label: 'Internal track' }, { label: 'Sideload' }] }] } };
     const apply = (archivedAt: number | null) => storage.getState().applySessions([createSessionFixture({ id: 'away', serverId, active: false, archivedAt,

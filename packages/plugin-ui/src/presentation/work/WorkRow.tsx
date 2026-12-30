@@ -224,6 +224,8 @@ export type HappierWorkRowShellProps = Readonly<{
    * state (the selected fill shows the set), rather than as the item open beside the list.
    */
   checked?: boolean;
+  /** The host draws the selected fill around more than this row (a request under it), so the row draws none. */
+  hostFill?: boolean;
   onPress: HappierPressableProps['onPress'];
   onLongPress?: HappierPressableProps['onLongPress'];
   /** A selection owner's keys on the row (Space, Shift+Arrow, Escape); see `HappierPressable`. */
@@ -272,6 +274,7 @@ export const HappierWorkRowShell = memo(function HappierWorkRowShell(props: Happ
   // A page row is selected as a whole, its own control included (lab `inbox-I1`): the fill spans the
   // row edge to edge under the sheet's hairlines, rather than stopping at the control.
   const rowSelected = page && selected;
+  const fill = selected && !props.hostFill;
   const rowPadding = (page ? PAGE_ROW_PADDING_PX : HAPPIER_WORK_PANE_METRICS.rowPaddingPx) + HAPPIER_WORK_PANE_METRICS.rowRingPx;
   const markSpan = page ? HAPPIER_PAGE_METRICS.rowLeadingColumnPx + HAPPIER_PAGE_METRICS.rowLeadingGapPx
     : inline ? INLINE_MARK_PX + INLINE_MARK_GAP_PX : MARK_SIZE_PX + MARK_TEXT_GAP_PX;
@@ -318,7 +321,7 @@ export const HappierWorkRowShell = memo(function HappierWorkRowShell(props: Happ
   ) : null;
   return (
     <View onLayout={onRowLayout} style={[level > 0 ? { paddingLeft: level * LEVEL_INDENT_PX } : null,
-      rowSelected ? { backgroundColor: theme.colors.selected, borderRadius: ROW_STYLE.borderRadius } : null]}>
+      rowSelected && fill ? { backgroundColor: theme.colors.selected, borderRadius: ROW_STYLE.borderRadius } : null]}>
       <View style={hasTrailing && !stacked ? (page ? PAGE_TRAILING_ACCESSORY_ROW_STYLE : TRAILING_ACCESSORY_ROW_STYLE) : null}>
         <HappierPressable
           testID={props.testID}
@@ -344,7 +347,7 @@ export const HappierWorkRowShell = memo(function HappierWorkRowShell(props: Happ
             hasTrailing && !stacked ? { flex: 1, minWidth: 0 } : null,
             // The open row already carries its fill; the hover paint would cover it.
             hovered && !rowSelected ? { backgroundColor: theme.colors.hover } : null,
-            selected && !rowSelected ? { backgroundColor: theme.colors.selected } : null,
+            fill && !rowSelected ? { backgroundColor: theme.colors.selected } : null,
             happierFocusRingStyle({ visible: focused, color: theme.colors.focus }),
             { opacity: pressed ? HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle : 1 },
           ]}

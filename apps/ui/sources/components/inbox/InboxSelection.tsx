@@ -8,11 +8,12 @@ import { CollectionRowSelectionContext } from '@/components/ui/lists/collection/
 import { useCollectionRowSelection } from '@/components/ui/lists/collection/useCollectionRowSelection';
 import { Icon } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
+import { useDeviceType } from '@/utils/platform/responsive';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { usePublishCurrentUiContext } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
 import type { InboxModel } from '@/hooks/inbox/useInboxModel';
 import { showLaterChoices } from '@/components/reminders/laterMenu/showLaterChoices';
-import { writeLaterResult } from '@/components/reminders/laterMenu/useLaterMenu';
+import { bindLaterWriter, useLaterMenuChoices, writeLaterResult, type LaterChoices } from '@/components/reminders/laterMenu/useLaterMenu';
 import { answerQuestions } from './questions/AnswerQuestionsAction';
 import { askAboutQuestions } from './questions/askAboutQuestions';
 import type { InboxQuestion } from './questions/inboxQuestions';
@@ -86,6 +87,7 @@ const styles = StyleSheet.create(() => ({ resting: { opacity: 0.45, pointerEvent
 export function InboxSelectionBar({ store, model, questions, placement }: { store: HappierListMultiSelectionStore; model: InboxModel; questions: readonly InboxQuestion[]; placement?: 'inline' | 'pinned' }) {
     const selectedKeys = React.useSyncExternalStore(store.subscribe, () => store.getSnapshot().selectedKeys, () => store.getSnapshot().selectedKeys);
     const count = selectedKeys.size;
+    const phone = useDeviceType() === 'phone';
     const [busy, setBusy] = React.useState(false);
     const targets = React.useMemo(() => projectInboxBulkTargets(model.items, selectedKeys, model.targetBySessionAddress, model.accountNotices, questions, model.sessionCandidates),
         [model.items, selectedKeys, model.targetBySessionAddress, model.accountNotices, questions, model.sessionCandidates]);
@@ -111,10 +113,10 @@ export function InboxSelectionBar({ store, model, questions, placement }: { stor
         } finally { setBusy(false); }
     };
     // A verb says for how many of the picked rows it does something, unless that is all of them.
-    const labelFor = (label: string, fits: number) => fits === count ? label : t('answerTogether.someOf', { label, fits, total: count });
+    const fitsOf = (fits: number) => fits === count ? undefined : { words: t('answerTogether.position', { current: fits, total: count }), count: String(fits) };
     const askSomebody = () => askAboutQuestions(targets.questions.map(({ member }) => member), undefined,
         model.items.some(item => item.type === 'approval' && selectedKeys.has(item.key)));
-    const later = async () => {
+    const laterChoices: LaterChoices = { wording: 'later', current: null, canSchedule: true, canClear: false, bind: () => {
         const write = (remindAt: number | null, signal?: AbortSignal) => writeLaterResult(async () => {
             const results = await Promise.allSettled(targets.later.map(target => target.kind === 'notice'
                 ? model.setAccountNoticeReminder(target.entry, remindAt, signal) : model.setReminder(target.session, remindAt, signal)));
@@ -122,31 +124,39 @@ export function InboxSelectionBar({ store, model, questions, placement }: { stor
             store.setSelectedKeys([...store.getSnapshot().selectedKeys].filter(key => !done.has(key)));
             for (const result of results) if (result.status === 'rejected') throw result.reason;
         });
-        await showLaterChoices({ wording: 'later', current: null, canSchedule: true, canClear: false, bind: () => ({ schedule: write, clear: signal => write(null, signal) }) });
-    };
+        return { schedule: write, clear: signal => write(null, signal) };
+    } };
+    const laterMenu = useLaterMenuChoices(laterChoices, targets.later.length > 0);
     const readReason = targets.sessions.length === 0 ? t('inbox.bulk.readUnavailable')
         : targets.sessions.every(({ target }) => model.readUnavailableReasonBySessionAddress.has(target.key))
             ? model.readUnavailableReasonBySessionAddress.get(targets.sessions[0]!.target.key) : undefined;
+    // A phone's bar has room for what is done most; the rest waits under its menu, saying what it does.
+    const rare = phone ? 'menu' as const : 'inline' as const;
     // A verb that applies to some rows runs on those. Keep a disabled read verb when none applies, so the
     // selection still explains what it can do rather than leaving an empty action bar.
     return <SelectionActionBar listType={SELECTION_BAR_LIST_TYPES.inbox} testID="inbox.selection" placement={placement} visible={count > 0} label={label} count={count}
         status={targets.sessions.length === 0 && targets.notices.length === 0 && targets.questions.length === 0 ? readReason : undefined} statusTestID="inbox.selection.reason"
-        dismiss={{ label: t('common.cancel'), onPress: store.exit }} actions={[
-            ...(targets.questions.length > 0 ? [{ id: 'answer', testID: 'inbox.selection.answer', label: labelFor(t('answerTogether.together'), targets.counts.questions),
+        dismiss={{ label: t('answerTogether.selectNone'), onPress: store.exit }} actions={[
+            ...(targets.questions.length > 0 ? [{ id: 'answer', testID: 'inbox.selection.answer', label: t('answerTogether.together'), fits: fitsOf(targets.counts.questions),
                 renderIcon: (color: string, size: number) => <Icon name="check-circle" size={size} color={color} />,
-                disabled: busy, emphasis: 'primary' as const, onPress: () => answerQuestions(targets.questions) },
-            { id: 'ask', testID: 'inbox.selection.ask', label: labelFor(t('askSomebody.open'), targets.counts.questions),
+                disabled: busy, emphasis: 'primary' as const, onPress: () => answerQuestions(targets.questions, { view: 'check', results: placement === 'inline' ? 'here' : 'inbox', onSent: store.exit }) },
+            { id: 'ask', testID: 'inbox.selection.ask', label: t('askSomebody.open'), fits: fitsOf(targets.counts.questions),
                 renderIcon: (color: string, size: number) => <Icon name="users" size={size} color={color} />,
                 disabled: busy, onPress: askSomebody }] : []),
-            ...(targets.later.length > 0 ? [{ id: 'later', testID: 'inbox.selection.later', label: labelFor(t('sessionsList.reminders.later'), targets.counts.later),
+            ...(targets.later.length > 0 ? [{ id: 'later', testID: 'inbox.selection.later', label: t('sessionsList.reminders.later'), fits: fitsOf(targets.counts.later),
                 renderIcon: (color: string, size: number) => <Icon name="clock" size={size} color={color} />,
-                disabled: busy, onPress: later }] : []),
-            ...(targets.sessions.length > 0 || targets.notices.length === 0 && targets.questions.length === 0 ? [{ id: 'read', testID: 'inbox.selection.read', label: labelFor(t('inbox.bulk.read'), targets.counts.sessions || count),
+                disabled: busy, onPress: () => showLaterChoices(laterChoices),
+                choices: { onSelect: (id: string) => { void laterMenu.select(id, bindLaterWriter(laterChoices.bind).writer); },
+                    items: (laterMenu.item?.submenu.items ?? []).map(item => ({ id: item.id, label: item.title, testID: item.testID ?? `inbox.${item.id}`,
+                        renderIcon: (color: string, size: number) => <Icon name="clock" size={size} color={color} /> })) } }] : []),
+            ...(targets.sessions.length > 0 || targets.notices.length === 0 && targets.questions.length === 0 ? [{ id: 'read', testID: 'inbox.selection.read', label: t('inbox.bulk.read'), fits: fitsOf(targets.counts.sessions || count),
+                placement: rare, description: t('answerTogether.readStays'),
                 renderIcon: (color: string, size: number) => <Icon name="envelope-open" size={size} color={color} />,
                 disabled: busy || Boolean(readReason), accessibilityLabel: readReason,
                 onPress: read }] : []),
-            ...(targets.notices.length > 0 ? [{ id: 'dismiss', testID: 'inbox.selection.dismiss', label: labelFor(t('inbox.bulk.dismiss'), targets.counts.notices),
+            ...(targets.notices.length > 0 ? [{ id: 'dismiss', testID: 'inbox.selection.dismiss', label: t('inbox.bulk.dismiss'), fits: fitsOf(targets.counts.notices),
+                placement: rare, description: t('answerTogether.dismissOnly'),
                 renderIcon: (color: string, size: number) => <Icon name="bell-slash" size={size} color={color} />,
-                disabled: busy, emphasis: 'destructive' as const, onPress: dismiss }] : []),
+                disabled: busy, onPress: dismiss }] : []),
         ]} />;
 }

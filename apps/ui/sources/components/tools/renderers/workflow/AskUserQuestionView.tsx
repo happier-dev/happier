@@ -926,7 +926,8 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         }
     }, [sessionId, toolCallId, actions, executionRun, canInteract, source, answerRequestKey, request, isEditor, updateForm, grouped, groupedQuestionId, settleGroupedQuestion, requestAccountId]);
 
-    const showActions = canInteract || isSubmitting || answerUnconfirmed;
+    // In a set the window has the one Send, and leaving a question out needs no button of its own.
+    const showActions = presentation !== 'set' && (canInteract || isSubmitting || answerUnconfirmed);
     const dismissInBar = grouped && sendFooter.single && groupedQuestionId !== null;
     // Asking somebody, and dismissing once more, stand in the "…" of the card's head.
     // The head keeps the node it is given, so what the menu calls stays the same function from one render to the next.
@@ -1314,7 +1315,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                     </Text>
                 ) : null}
                 {computerAway ? <SleepingComputerNotice computer={sleepingComputer} testIDPrefix="ask-user-question" /> : null}
-                {lead ? <AskUserQuestionLeadLine lead={lead} canAnswer={canInteract} /> : null}
+                {lead && (presentation !== 'set' || questionV1?.mode === 'continue') ? <AskUserQuestionLeadLine lead={lead} canAnswer={canInteract} /> : null}
                 {recommendation?.kind === 'note' ? (
                     <Text testID="ask-user-question.recommendation" style={styles.leadText}>
                         <Text style={styles.leadEmphasis}>{t('tools.askUserQuestion.suggested')}</Text>
@@ -1342,6 +1343,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                     questions={questions}
                     form={form}
                     canInteract={canInteract}
+                    listed={presentation === 'set'}
                     messageId={messageId}
                     recommended={recommendation?.kind === 'choice' ? recommendation : null}
                     onChange={editForm}
@@ -1375,7 +1377,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                     primaryAnswerRef={primaryAnswerRef}
                     renderAfterFields={index => {
                         const help = questionHelp.help[index];
-                        return help ? <QuestionHelpLine help={help} questionIndex={index} {...questionHelp.actions} /> : null;
+                        return help ? <QuestionHelpLine help={help} questionIndex={index} listed={presentation === 'set'} {...questionHelp.actions} /> : null;
                     }}
                 />
 

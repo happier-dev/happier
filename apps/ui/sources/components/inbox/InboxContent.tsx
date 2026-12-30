@@ -13,7 +13,9 @@ import { HAPPIER_WORK_PAGE_ROW_METRICS, happierPageTextMetrics, joinHappierFacts
 import { Platform, View } from 'react-native';
 import { CollectionRowSelectionScope } from '@/components/ui/lists/collection/CollectionRowSelectionScope';
 import { AnswerQuestionsAction } from './questions/AnswerQuestionsAction';
+import { InboxLookedAt } from './questions/InboxLookedAt';
 import { filterInboxQuestionsToFirstHome, useInboxQuestions } from './questions/inboxQuestions';
+import { SettledInboxQuestions, useSettledInboxQuestions } from './questions/settledInboxQuestions';
 import { AskedRequestForm } from '@/components/questions/askSomebody/AskedRequestForm';
 import type { AskedRequest } from '@/components/questions/askSomebody/askedRequest';
 import { SentAskedAnswers, useSentAskedAnswers } from '@/components/questions/askSomebody/SentAskedAnswers';
@@ -391,9 +393,11 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
         const serverId = candidate.address?.serverId ?? candidate.serverId;
         return serverId ? [[`session:${serverId}:${candidate.sessionId}` as string, candidate] as const] : [];
     })), [model.sessionPresentation.readySessions]);
-    const viewItems = React.useMemo(() => selectInboxItemsForView(model.items, view), [model.items, view]);
-    const selection = useInboxSelection(model.items, viewItems, view);
+    const openItems = React.useMemo(() => selectInboxItemsForView(model.items, view), [model.items, view]);
+    const selection = useInboxSelection(model.items, openItems, view);
+    const questions = useInboxQuestions(model.items, model);
     const presented = useLayoutPresentationActive();
+    const { items: viewItems, rows: settledRows } = useSettledInboxQuestions(openItems, questions, page && presented && view === 'needs_you');
     const sentAnswers = useSentAskedAnswers(page && presented && view === 'needs_you');
     const pluginGroupHeads = React.useMemo(() => {
         const heads = new Map<string, string>();
@@ -415,6 +419,8 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
 
     const renderRow = React.useCallback((item: InboxItem, index: number, count: number) => {
         const showDivider = index < count - 1;
+        const settled = settledRows.get(item.key);
+        if (settled?.alone) return <SettledInboxQuestions key={item.key} entries={settled.entries} showDivider={showDivider} />;
         const work = workRows.get(item.key);
         if (work) {
             const runPresentation = work.item.kind === 'automation_run'
@@ -524,6 +530,7 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
         props.onBeforeNavigate,
         props.onSelectItem,
         readyRows,
+        settledRows,
         wide,
         workRows,
     ]);
@@ -532,7 +539,6 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
         .map(({ key: type, items }) => ({ type, items, icon: type === 'oldest' ? undefined : GROUP_MARKS[type],
             attention: type === 'approval' || type === 'decision' })), [viewItems, model.order]);
     // The first section with questions in it offers to answer them all in one go.
-    const questions = useInboxQuestions(model.items, model);
     const headQuestions = React.useMemo(() => filterInboxQuestionsToFirstHome(questions), [questions]);
     const questionSection = React.useMemo(() => {
         const keys = new Set(questions.map(({ itemKey }) => itemKey));
@@ -558,7 +564,7 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
         ? needsYouSections.length > 0 || model.sharedCauses.length > 0 || model.actionOperationEntries.length > 0
         : daySections.length > 0
             || (view === 'updates' && (hasMachineRows || model.friendRequests.length > 0 || notices.usage.length > 0));
-    const needsYouEmpty = !hasInboxNeedsYouRows(model) && sentAnswers.length === 0;
+    const needsYouEmpty = !hasInboxNeedsYouRows(model) && settledRows.size === 0 && sentAnswers.length === 0;
     const updatesCount = countInboxUpdates(model);
     const workflowUnavailable = model.workflowAttention.available
         && (model.workflowAttention.phase === 'failed' || model.workflowAttention.refreshFailed);
@@ -657,7 +663,11 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
         const sectionIndex = segment.sectionIndex;
         const virtualizedSegment = segment.first && segment.last ? undefined : { first: segment.first, last: segment.last };
         const rows = segment.items.map((item, index) => {
-            const row = <InboxRowSelectionScope key={item.key} store={selection} item={item}>{renderRow(item, segment.start + index, segment.total)}</InboxRowSelectionScope>;
+            const settled = settledRows.get(item.key);
+            const row = <InboxRowSelectionScope key={item.key} store={selection} item={item}>
+                {renderRow(item, segment.start + index, segment.total)}
+                {settled && !settled.alone ? <SettledInboxQuestions entries={settled.entries} showDivider={false} /> : null}
+            </InboxRowSelectionScope>;
             return item.source.pluginId && pluginGroupHeads.has(item.key)
                 ? <InboxPluginAvailability key={item.key} serverId={item.source.serverId} pluginId={item.source.pluginId}
                     displayName={item.source.displayName}>{row}</InboxPluginAvailability>
@@ -665,6 +675,7 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
         });
         if (view === 'needs_you') {
             const section = needsYouSections[sectionIndex]!;
+            const open = settledRows.size === 0 ? section.items : section.items.filter(item => !settledRows.get(item.key)?.alone);
             return (
                 <InboxSection
                     key={segment.key}
@@ -676,9 +687,9 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
                         <Icon name={section.icon} size={16}
                             color={section.attention ? theme.colors.state.attention.foreground : theme.colors.text.secondary} />
                     ) : undefined}
-                    meta={page && segment.first ? <Text style={styles.count}>{section.items.length}</Text> : undefined}
+                    meta={page && segment.first ? <Text style={styles.count}>{open.length || ''}</Text> : undefined}
                     rightAccessory={segment.first && sectionIndex === questionSection
-                        ? <AnswerQuestionsAction questions={headQuestions} itemKeys={section.items.map(item => item.key)} selection={selection} /> : undefined}
+                        ? <AnswerQuestionsAction questions={headQuestions} itemKeys={open.map(item => item.key)} selection={selection} results={page ? 'inbox' : 'here'} /> : undefined}
                     virtualizedSegment={virtualizedSegment}
                 >
                     {rows}
@@ -713,6 +724,7 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
         renderRow,
         sectionSurface,
         selection,
+        settledRows,
         theme.colors.state.attention.foreground,
         theme.colors.text.secondary,
         view,
@@ -761,6 +773,7 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
             )}
             {view === 'needs_you' ? (
                 <>
+                    {page && presented ? <InboxLookedAt questions={questions} results="inbox" /> : null}
                     {/* What holds up several workers comes before what each of them asks. */}
                     {model.sharedCauses.length > 0 ? (
                         <InboxSection testID="inbox.causes" surface={sectionSurface}

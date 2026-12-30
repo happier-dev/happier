@@ -709,7 +709,6 @@ describe('InboxContent rows, attention sources and popover (ORC R-10, lab inbox-
     it('lets no press reach a row’s answers while a set is being chosen', async () => {
         const { InboxRowSelectionScope } = await import('./InboxSelection');
         const { createHappierListMultiSelectionStore } = await import('@happier-dev/plugin-ui/presentation');
-        const { StyleSheet } = await import('react-native');
         const model = createModel();
         const work = model.workGroups.flatMap(group => group.items)
             .find(item => item.kind === 'session' && item.entry.candidate.session.id === 'worker');
@@ -723,12 +722,13 @@ describe('InboxContent rows, attention sources and popover (ORC R-10, lab inbox-
                 identityDisplay="auto" spansHomes={false} workflowServerId={null} settle={model.settle} setReminder={model.setReminder}
                 presentation="screen" navigate={() => {}} />
         </InboxRowSelectionScope>, { wrapper: PagePresentation });
-        const pointerEvents = () => StyleSheet.flatten(screen.findByTestId('inbox.session_attention.requests')!.props.style)?.pointerEvents;
-        expect(pointerEvents()).toBeUndefined();
+        // While choosing, one press target covers the answers: it takes the row out again instead of answering.
+        expect(screen.findByTestId('inbox.row.pick')).toBeNull();
         await act(async () => { store.toggle(item.key); });
-        expect(pointerEvents()).toBe('none');
+        await act(async () => { screen.findByTestId('inbox.row.pick')!.props.onPress(); });
+        expect(store.getSnapshot().selectedKeys.has(item.key)).toBe(false);
         await act(async () => { store.exit(); });
-        expect(pointerEvents()).toBeUndefined();
+        expect(screen.findByTestId('inbox.row.pick')).toBeNull();
     });
 
     it('shows a snoozed session quietly in Updates with its time and the row menu', async () => {

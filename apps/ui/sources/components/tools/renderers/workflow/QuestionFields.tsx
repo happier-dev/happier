@@ -15,6 +15,9 @@ import type { QuestionFormState } from './useQuestionForm';
 const NO_SELECTION: ReadonlySet<number> = new Set();
 const NO_SUBMIT = () => false;
 
+/** The window's own title is the question (Answer together with one of them): it isn't said twice. */
+export const QuestionTitleAbove = React.createContext(false);
+
 type FocusTarget = Readonly<{ focus(): void }>;
 
 /** Where the one question's own words are written, when not under "Other": the card's foot or the message field. */
@@ -49,6 +52,8 @@ type QuestionFieldsProps = Readonly<{
   recorded?: boolean;
   /** The question leads its own page rather than a card. */
   prominent?: boolean;
+  /** One question among several in a window (Answer together): its asker stands above it, its choices two a line. */
+  listed?: boolean;
   renderAfterFields?(questionIndex: number): React.ReactNode;
   /** Draws a kept picture; without it a question keeps its words and choices. */
   renderPicture?(picture: QuestionArtifactReference, role: 'choice' | 'subject', testID: string): React.ReactNode;
@@ -121,6 +126,7 @@ function resolveQuestionAccessibilityLabel(question: Question): string {
 export function QuestionFields(props: QuestionFieldsProps) {
   const { form, canInteract, messageId, recommended, onChange, recorded = false, replaced, renderPicture } = props;
   const { theme } = useUnistyles();
+  const titleAbove = React.useContext(QuestionTitleAbove);
   const onSubmitKey = props.onSubmitKey ?? NO_SUBMIT;
   const [otherOpen, setOtherOpen] = React.useState<ReadonlySet<number>>(NO_SELECTION);
   const setOther = (index: number, open: boolean) => setOtherOpen(current => {
@@ -146,7 +152,7 @@ export function QuestionFields(props: QuestionFieldsProps) {
         const replacedTyped = replaced && !question.isSecret ? resolveFreeformAnswer(question, qIndex, replaced.freeformAnswers).value : '';
         const note = recorded && !question.isSecret ? form.notes.get(qIndex)?.trim() ?? '' : '';
         // Its own page, a set and a correction keep the field in sight; a card asks with "Other" as the last choice.
-        const offersOther = !recorded && !props.prominent && !question.page && options.length > 0 && Boolean(question.freeform);
+        const offersOther = !recorded && !props.prominent && !props.listed && !question.page && options.length > 0 && Boolean(question.freeform);
         const own = qIndex === 0 ? props.ownAnswer : undefined;
         const ownWords = resolveFreeformAnswer(question, qIndex, form.freeformAnswers).value;
         const otherSelected = offersOther && (question.multiSelect || !form.selections.get(qIndex)?.size)
@@ -155,11 +161,12 @@ export function QuestionFields(props: QuestionFieldsProps) {
         const otherFieldHere = otherSelected && (!own || own.place === 'message' && ownWords.length > 0);
         const typedField = (
             <View>
+              <View style={props.listed ? styles.fieldListed : null}>
               <TextInput
                 testID={`ask-user-question.freeform:${qIndex}`}
                 ref={offersOther ? (node: unknown) => { otherField.current.set(qIndex, node as FocusTarget | null); if (node && wantsFocus.current === qIndex) focusOtherField(qIndex); }
                   : qIndex === 0 && canInteract ? props.primaryAnswerRef : undefined}
-                style={styles.input}
+                style={[styles.input, props.listed && styles.inputListed]}
                 value={form.freeformAnswers.get(qIndex) ?? question.freeform?.initialValue ?? ''}
                 onChangeText={(text) => {
                   props.onPersonEdit?.(qIndex, 'freeText');
@@ -178,6 +185,7 @@ export function QuestionFields(props: QuestionFieldsProps) {
                 autoCapitalize="none"
                 autoCorrect={false}
               />
+              </View>
               {question.freeform?.description && !offersOther ? (
                 <ToolFindText messageId={messageId} blockId={`tool-question-${qIndex}-freeform-description`} text={question.freeform.description} style={styles.freeformDescription} />
               ) : null}
@@ -191,14 +199,14 @@ export function QuestionFields(props: QuestionFieldsProps) {
             role="group"
             accessibilityLabel={questionLabel}
           >
-            {question.header ? (
+            {question.header && !props.listed ? (
               <View style={styles.header}>
                 <ToolFindText messageId={messageId} blockId={`tool-question-${qIndex}-header`} text={question.header} style={styles.headerText} />
               </View>
             ) : null}
             <View style={question.picture ? styles.wordsBesidePicture : null}>
               <View style={question.picture ? styles.words : styles.wordsAlone}>
-                <ToolFindText messageId={messageId} blockId={`tool-question-${qIndex}-prompt`} text={question.question} style={[styles.questionText, question.page && styles.questionTextOverPage, props.prominent && styles.questionTextProminent]} />
+                {titleAbove ? null : <ToolFindText messageId={messageId} blockId={`tool-question-${qIndex}-prompt`} text={question.question} style={[styles.questionText, question.page && styles.questionTextOverPage, props.prominent && styles.questionTextProminent, props.listed && styles.questionTextListed]} />}
                 {question.description ? (
                   <ToolFindText messageId={messageId} blockId={`tool-question-${qIndex}-description`} text={question.description} style={[styles.description, question.page && styles.descriptionOverPage]} />
                 ) : null}
@@ -212,7 +220,7 @@ export function QuestionFields(props: QuestionFieldsProps) {
                 <Text variant="meta" style={styles.answerLabel}>{t('tools.askUserQuestion.yourAnswer')}</Text>
               </>
             ) : null}
-            <View style={[styles.answers, question.picture && styles.answersBesidePicture]}>
+            <View style={[styles.answers, question.picture && styles.answersBesidePicture, props.listed && styles.answersListed]}>
               {options.length > 0 ? (
                 <AskUserQuestionChoices
                   questionIndex={qIndex}
@@ -225,6 +233,7 @@ export function QuestionFields(props: QuestionFieldsProps) {
                   replaced={replaced?.selections.get(qIndex)}
                   recommendedIndex={recommended?.questionIndex === qIndex ? recommended.optionIndex : null}
                   canInteract={canInteract}
+                  paired={props.listed}
                   messageId={messageId}
                   renderPicture={renderPicture ? (oIndex) => {
                     const picture = question.options[oIndex]?.picture;
@@ -356,6 +365,25 @@ const styles = StyleSheet.create((theme) => ({
   // Lab `.pq6`: the words lead straight into the page.
   questionTextOverPage: {
     marginBottom: -6,
+  },
+  // Lab `.i6-t h3`: 10 to its choices, the section's own 8 included.
+  questionTextListed: {
+    marginBottom: 2,
+  },
+  answersListed: {
+    gap: theme.space.s8,
+  },
+  // Lab `.i6-say .fld` and `.i6-sq > .fld`: the same field as the one above the questions.
+  inputListed: {
+    minHeight: 42,
+    borderRadius: 11,
+    paddingVertical: theme.space.s10,
+    backgroundColor: 'transparent',
+  },
+  // On a window's material an input takes the material's tint; like the choices above it, this one is paper.
+  fieldListed: {
+    borderRadius: 11,
+    backgroundColor: theme.colors.surface.base,
   },
   questionTextProminent: {
     ...Typography.default('semiBold'),

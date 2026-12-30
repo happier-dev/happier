@@ -4,6 +4,7 @@ import { createHappierListMultiSelectionStore } from '@happier-dev/plugin-ui/pre
 
 import { buildSessionActivityAttention } from '@/activity/attention/buildSessionActivityAttention';
 import { questionSet } from '@/components/tools/renderers/workflow/questionSet';
+import { CoreSelectionBarOverflowMenu } from '@/components/ui/selection/selectionBarPresentation';
 import { renderScreen } from '@/dev/testkit';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createAccountNoticeArtifactFixture } from '@/dev/testkit/fixtures/usageNoticeFixtures';
@@ -11,6 +12,7 @@ import type { InboxModel } from '@/hooks/inbox/useInboxModel';
 import { Modal, type ModalShowConfig } from '@/modal';
 import { captureServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { AccountNoticeArtifactHeaderV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { SESSION_ATTENTION_REMINDER_CUSTOM_ID } from '@/components/reminders/laterMenu/sessionAttentionReminderAction';
 import { InboxSelectionBar } from './InboxSelection';
 import type { InboxItem } from './inboxItems';
 import { AnswerQuestionsAction } from './questions/AnswerQuestionsAction';
@@ -70,13 +72,15 @@ it('opens both question verbs for one Home and schedules Later through the admit
             { occurrence: { requestId: 'sibling', accountId: scope.accountId } },
         ] });
         await screen.pressByTestIdAsync('inbox.selection.later');
-        expect(latestModal().chrome?.testID).toBe('later-choices-modal');
-        const { binding, onDone } = latestModal().props as {
-            binding: { writer: { schedule: (at: number) => Promise<unknown> } }; onDone: () => void;
-        };
-        await React.act(async () => { await binding.writer.schedule(1_234); onDone(); });
-        expect(setReminder).toHaveBeenCalledExactlyOnceWith(session, 1_234, undefined);
-        expect(setAccountNoticeReminder).toHaveBeenCalledExactlyOnceWith(entry, 1_234, undefined);
+        // The times open at the verb itself; one press writes the same time through both owners.
+        const times = screen.tree.root.findAllByType(CoreSelectionBarOverflowMenu)
+            .find(menu => menu.props.items.some((choice: { id: string }) => choice.id === SESSION_ATTENTION_REMINDER_CUSTOM_ID))!;
+        await React.act(async () => { times.props.onSelect(times.props.items[0].id); });
+        await vi.waitFor(() => { expect(setAccountNoticeReminder).toHaveBeenCalledTimes(1); });
+        const at = setReminder.mock.lastCall?.[1];
+        expect(at).toBeGreaterThan(Date.now());
+        expect(setReminder).toHaveBeenCalledExactlyOnceWith(session, at, undefined);
+        expect(setAccountNoticeReminder).toHaveBeenCalledExactlyOnceWith(entry, at, undefined);
         expect([...store.getSnapshot().selectedKeys]).toEqual([remote.key, approval.key]);
     } finally {
         unregister();

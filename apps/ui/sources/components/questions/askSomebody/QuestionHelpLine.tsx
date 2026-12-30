@@ -46,15 +46,15 @@ export type QuestionHelpActions = Readonly<{
 }>;
 
 /** The strip under a question: who looks at it, what they may, with the one way back, or what they said about it. */
-export function QuestionHelpLine({ help, questionIndex = 0, onStop, onTryAgain, onAskAgain, onUse, onOpen }: Readonly<{ help: QuestionHelp; questionIndex?: number }> & QuestionHelpActions) {
+export function QuestionHelpLine({ help, questionIndex = 0, listed, onStop, onTryAgain, onAskAgain, onUse, onOpen }: Readonly<{ help: QuestionHelp; questionIndex?: number; /** Among several questions in a window: what was said is a quiet line. */ listed?: boolean }> & QuestionHelpActions) {
     const { theme } = useUnistyles();
     const { id, name, person, state, said, adviser } = help;
     const open = onOpen && (() => onOpen(id));
     if (state === 'advised' && said) {
-        return <View testID="question-help.said" accessibilityLiveRegion="polite" style={[styles.strip, styles.said]}>
-            <Opens onPress={open} label={name} style={styles.mark}><AdviserMark {...adviser} person={person} /></Opens>
+        return <View testID="question-help.said" accessibilityLiveRegion="polite" style={listed ? styles.saidListed : [styles.strip, styles.said]}>
+            <Opens onPress={open} label={name} style={listed ? styles.markListed : styles.mark}><AdviserMark {...adviser} person={person} size={listed ? 18 : undefined} /></Opens>
             <View style={styles.words}>
-                <Text selectable variant="body"><Text variant="body" emphasis="semiBold">{`${name}: `}</Text>{said.text}</Text>
+                <Text selectable variant="body" style={listed ? styles.quiet : null}><Text variant="body" emphasis="semiBold" style={listed ? styles.quiet : null}>{`${name}: `}</Text>{said.text}</Text>
                 {said.draft === 'offered' ? <View style={styles.row}>
                     <Text variant="meta" style={[styles.quiet, styles.words]}>{t('askSomebody.help.kept')}</Text>
                     <Way id="use" label={t('askSomebody.help.use')} onPress={onUse && (() => onUse(id, questionIndex))} />
@@ -116,9 +116,11 @@ const styles = StyleSheet.create((theme) => ({
     strip: { flexDirection: 'row', flexWrap: { xs: 'wrap', md: 'nowrap' }, alignItems: 'center', justifyContent: 'flex-end', gap: theme.space.s10, paddingLeft: theme.space.s12, paddingRight: theme.space.s10, paddingVertical: theme.space.s8,
         borderRadius: theme.borderRadius.md, backgroundColor: theme.colors.surface.inset },
     said: { alignItems: 'flex-start', flexWrap: 'nowrap' },
+    saidListed: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s8, marginTop: theme.space.s2 },
     opens: { flexGrow: 1, flexShrink: 1, flexBasis: { xs: 200, md: 0 }, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: theme.space.s10 },
     row: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s10 },
     mark: { width: 20, alignItems: 'center' },
+    markListed: { width: 18, alignItems: 'center' },
     words: { flex: 1, minWidth: 0 },
     quiet: { color: theme.colors.text.secondary },
 }));

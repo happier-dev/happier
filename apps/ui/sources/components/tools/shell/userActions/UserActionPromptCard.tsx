@@ -99,7 +99,7 @@ const GenericUserActionPromptCard = React.memo(function GenericUserActionPromptC
         <View testID="user-action-prompt-card" style={[styles.container, chrome === 'inline' ? styles.containerInline : null]}>
             {props.inRow && isQuestion ? (
                 // The question itself says what it continues with; that an answer is awaited is said here.
-                props.request.questionV1?.mode === 'wait' && props.request.currentHandler?.kind !== 'session' && !answerWaits ? (
+                props.questionPresentation !== 'set' && props.request.questionV1?.mode === 'wait' && props.request.currentHandler?.kind !== 'session' && !answerWaits ? (
                     <Text testID="user-action-prompt-card.waits.phrase" style={styles.rowState}>{t('tools.askUserQuestion.trayWaits')}</Text>
                 ) : null
             ) : <View style={styles.header}>

@@ -1,5 +1,5 @@
 import { SESSION_USER_ACTION_ANSWER_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { ActionApprovalRequestCreatedResultSchema, parseActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultSchema, parseActionExecuteFailure, type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { VoiceQuestionReviewInputSchema, type VoiceQuestionReviewInput } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
 import { pendingRequestOccurrenceFacts } from '@happier-dev/session-core/pending';
 
@@ -48,7 +48,7 @@ export function isVoiceQuestionInReview(ledger: VoiceSpokenDecisionLedger, key: 
 }
 
 const ok = (result: unknown): ActionExecuteResult => ({ ok: true, result });
-const fail = (errorCode: string): ActionExecuteResult => ({ ok: false, errorCode, error: errorCode });
+const fail = (errorCode: string): ActionExecuteFailure => ({ ok: false, errorCode, error: errorCode });
 
 function answerTarget(member: QuestionSetMember) {
     return { sessionId: member.address.sessionId, requestId: member.request.id, ...pendingRequestOccurrenceFacts(member.request) };
@@ -137,14 +137,18 @@ export async function reviewVoiceQuestions({
     const privateCount = questions.filter(question => question.text === null).length;
     const personTurn = turn;
 
+    function presentReadout(review: Review, question: Question | undefined): void {
+        review.current = question ? { question, readTurn: personTurn } : undefined;
+        if (question) ledger.recordRequestObserved(question.key, { created: true, requiresCompletion: true });
+    }
+
     function advance(review: Review, replaced = false, first?: Question): ActionExecuteResult {
         const next = first ?? questions.find(question => question.text && !visited.has(question.key));
         review.proposal = undefined;
-        review.current = next ? { question: next, readTurn: personTurn } : undefined;
+        presentReadout(review, next);
         if (!next) return ok({ status: 'finished', sent: sent.size, waiting: waiting.size,
             open: questions.filter(question => !sent.has(question.key) && !waiting.has(question.key)).length, privateCount,
             ...(replaced ? { replaced: true } : {}) });
-        ledger.recordRequestObserved(next.key, { created: true, requiresCompletion: true });
         return ok({ status: 'question', question: next.text, privateCount, ...(replaced ? { replaced: true } : {}) });
     }
 
@@ -162,13 +166,13 @@ export async function reviewVoiceQuestions({
         if (review.current) visited.add(review.current.question.key);
         review.current = undefined;
         review.proposal = undefined;
-        openQuestionSet({ view: 'check' });
+        openQuestionSet({ view: 'check', results: 'here' });
         return ok({ status: 'check', open: firstHome.length, otherHomes: rest.length - firstHome.length });
     }
     const current = review.current;
     if (!current) return input.operation === 'start'
         ? advance(review) : fail('spoken_decision_required');
-    if (turn <= current.readTurn || input.operation === 'start') return fail('spoken_decision_required');
+    if (turn <= current.readTurn || (input.operation === 'start' && !review.proposal)) return fail('spoken_decision_required');
 
     const question = questions.find(question => question.key === current.question.key);
     if (!question?.text) {
@@ -178,16 +182,23 @@ export async function reviewVoiceQuestions({
         return advance(review, !question, replacement);
     }
 
-    if (input.operation === 'propose') {
-        if (!ledger.canDecide(question.key, context.turnOrigin, turn)) return fail('spoken_decision_required');
-        holdDraft(question, input.answers);
-        review.proposal = input.answers;
-        ledger.recordRequestObserved(question.key, { created: true, requiresCompletion: true });
+    if ((input.operation === 'propose' || input.operation === 'confirm')
+        && !ledger.canDecide(question.key, context.turnOrigin, turn)) {
+        review.proposal = undefined;
+        presentReadout(review, question);
+        return { ...fail('spoken_decision_required'), details: { nextStep: question.text } };
+    }
+    if (input.operation === 'start' || input.operation === 'propose') {
+        if (input.operation === 'propose') {
+            holdDraft(question, input.answers);
+            review.proposal = input.answers;
+        }
+        presentReadout(review, question);
         return ok({ status: 'confirmation' });
     }
     if (input.operation === 'confirm') {
         const answers = review.proposal;
-        if (!answers || !ledger.canDecide(question.key, context.turnOrigin, turn)) return fail('spoken_decision_required');
+        if (!answers) return fail('spoken_decision_required');
         review.proposal = undefined;
         review.settling = true;
         try {

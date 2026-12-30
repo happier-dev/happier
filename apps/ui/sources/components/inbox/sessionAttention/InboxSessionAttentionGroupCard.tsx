@@ -26,7 +26,7 @@ import { InboxSessionAttentionHeader } from './InboxSessionAttentionHeader';
 import { readQuickQuestion } from '@/activity/presentation/questionSummary';
 import { useWhyQuestionsLeftToYou } from '@/components/inbox/lead/QuestionsLeftToYou';
 import { InboxQuickQuestion } from '@/components/inbox/questions/InboxQuickQuestion';
-import { useInboxRowSelection } from '@/components/inbox/InboxSelection';
+import { InboxRowControls, useInboxRowSelection } from '@/components/inbox/InboxSelection';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { t } from '@/text';
 import { Text } from '@/components/ui/text/Text';
@@ -80,8 +80,8 @@ export const InboxSessionAttentionGroupCard = React.memo(function InboxSessionAt
     const isRecordingVisible = useSessionRecordingVisibility();
     const recordingVisible = isRecordingVisible({ sessionId: session.id, serverId: props.serverId });
     const statusOnly = !recordingVisible || isInboxSessionStatusOnly(session, props.serverId);
-    // While a set is being chosen, a press on an answer would send it: the answers rest until then.
-    const selecting = useInboxRowSelection().isSelectionMode;
+    // While a set is being chosen, a press on an answer would send it: the answers rest, and the whole row is picked.
+    const picked = useInboxRowSelection().isSelected;
     const whyLeftToYou = useWhyQuestionsLeftToYou();
     const pendingPrompt = React.useMemo(() => !statusOnly && props.requestSession ? {
         session: props.requestSession,
@@ -168,7 +168,7 @@ export const InboxSessionAttentionGroupCard = React.memo(function InboxSessionAt
         // Its requests are answered in Inbox → Needs you, which then moves on to the next item.
         <AppSessionTranscriptSourceProvider sessionId={session.id} serverId={props.serverId} interaction={transcriptInteraction}
             answerSurface="needs_you" pendingPrompt={pendingPrompt}>
-        <View testID={`inbox.session_attention.${session.id}`}>
+        <View testID={`inbox.session_attention.${session.id}`} style={picked ? styles.picked : null}>
             {questionLeads ? null : <InboxSessionAttentionHeader
                 session={session}
                 serverId={props.serverId}
@@ -179,12 +179,13 @@ export const InboxSessionAttentionGroupCard = React.memo(function InboxSessionAt
                 pathLabel={recordingVisible ? props.contextLine ?? null : null}
                 onOpenSession={props.onSelect ?? openSession}
                 selected={props.selected}
+                hostFill={picked}
                 row={props.row}
             />}
 
             {/* A card whose requests cannot be shown yet is its header row alone, with no empty band under it. */}
             {offersResume || (!statusOnly && (props.permissionRequests.length > 0 || props.userActionRequests.length > 0)) ? (
-            <View testID="inbox.session_attention.requests" style={[styles.items, pageSection ? styles.pageSheetItems : questionLeads ? styles.leadingQuestion : props.placeInHeader ? styles.paneRowItems : null, selecting ? styles.resting : null]}>
+            <InboxRowControls><View testID="inbox.session_attention.requests" style={[styles.items, pageSection ? styles.pageSheetItems : questionLeads ? styles.leadingQuestion : props.placeInHeader ? styles.paneRowItems : null]}>
                 {offersResume ? (
                     <View testID="inbox.session_attention.stopped" style={[styles.stoppedRow, pageSection ? styles.pageStoppedRow : null]}>
                         <Text style={styles.stoppedText}>{t(onlyResumeGoesOn ? 'errors.sessionNotRunning' : 'inbox.stoppedResumeToAnswer')}</Text>
@@ -237,7 +238,7 @@ export const InboxSessionAttentionGroupCard = React.memo(function InboxSessionAt
                         waits={asker}
                     />
                 ))}
-            </View>
+            </View></InboxRowControls>
             ) : null}
             {props.showDivider ? (
                 <View style={pageSection
@@ -250,7 +251,7 @@ export const InboxSessionAttentionGroupCard = React.memo(function InboxSessionAt
 });
 
 const styles = StyleSheet.create((theme) => ({
-    resting: { opacity: 0.5, pointerEvents: 'none' },
+    picked: { backgroundColor: theme.colors.surface.selected, borderRadius: 10 },
     items: {
         gap: theme.space.s12,
         paddingHorizontal: theme.space.s16,

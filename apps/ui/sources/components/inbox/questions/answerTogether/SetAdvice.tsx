@@ -1,12 +1,10 @@
 import * as React from 'react';
 
 import { canAskSomebody } from '@/components/questions/askSomebody/canAskSomebody';
-import { consultationFailureLabel } from '@/components/questions/askSomebody/consultationFailureLabel';
 import { isConsultationInFlight } from '@/components/questions/askSomebody/consultationActions';
 import { consultationOccurrenceKey, projectConsultation, readConsultationRecord, recordsForQuestion, subscribeToConsultations } from '@/components/questions/askSomebody/consultationState';
-import { QuestionHelpLine } from '@/components/questions/askSomebody/QuestionHelpLine';
 import { useConsultationAdvice } from '@/components/questions/askSomebody/useConsultationAdvice';
-import { describeConsultation, fillQuestionFromAdvice } from '@/components/questions/askSomebody/useQuestionHelp';
+import { fillQuestionFromAdvice } from '@/components/questions/askSomebody/useQuestionHelp';
 import { normalizeAskUserQuestionInput } from '@/components/tools/renderers/workflow/askUserQuestionContent';
 import type { QuestionSetEntry } from '@/components/tools/renderers/workflow/questionSet';
 import { retainQuestionForm } from '@/components/tools/renderers/workflow/useQuestionForm';
@@ -43,8 +41,8 @@ export function useSetConsultationIds(scope: ServerAccountScope | null, entries:
     return React.useMemo(() => ids ? ids.split('\n') : [], [ids]);
 }
 
-/** Answers somebody prepared reach every question of the set, also those that aren't on the screen. */
-export function SetAdvice(props: Readonly<{ scope: ServerAccountScope; id: string; entries: readonly QuestionSetEntry[]; shown: boolean }>) {
+/** Answers somebody prepared reach every question of the set, also those that aren't on the screen. Each question says itself who looks at it. */
+export function SetAdvice(props: Readonly<{ scope: ServerAccountScope; id: string; entries: readonly QuestionSetEntry[] }>) {
     const { scope, id, entries } = props;
     const read = React.useCallback(() => readConsultationRecord(scope, id), [scope, id]);
     const subscribe = React.useCallback((listener: () => void) => subscribeToConsultations(scope, listener), [scope]);
@@ -60,7 +58,5 @@ export function SetAdvice(props: Readonly<{ scope: ServerAccountScope; id: strin
             form.dispose();
         }
     }, [advice, entries, record, scope]);
-    if (!props.shown || !consultation || advice.status === 'advised' || advice.status === 'stopped') return null;
-    return <QuestionHelpLine help={{ ...describeConsultation(consultation), state: advice.status,
-        failure: advice.failure ? consultationFailureLabel(advice.failure) : undefined }} />;
+    return null;
 }

@@ -16,6 +16,7 @@ import { captureServerCredentialAccountScopeLifetime, resolveServerCredentialAcc
 import { storage } from '@/sync/domains/state/storage';
 
 import { questionSetOccurrence } from '../askAboutQuestions';
+import { InboxLookedAt } from '../InboxLookedAt';
 import { readSetScope, SetAdvice, useSetConsultationIds } from './SetAdvice';
 
 const homes = createHomeGovernanceHarness();
@@ -31,7 +32,7 @@ function Prepared() {
     const { entries } = useQuestionSet();
     const scope = React.useMemo(() => readSetScope(entries), [entries]);
     const ids = useSetConsultationIds(scope, entries);
-    return <>{scope ? ids.map(id => <SetAdvice key={id} scope={scope} id={id} entries={entries} shown />) : null}</>;
+    return <>{scope ? ids.map(id => <SetAdvice key={id} scope={scope} id={id} entries={entries} />) : null}</>;
 }
 
 it('fills the questions that are not on the screen from one answer, leaves out what was not said, and sends nothing', async () => {
@@ -63,7 +64,9 @@ it('fills the questions that are not on the screen from one answer, leaves out w
     const own = retainQuestionForm(scope, sessionId, members[3]!.request);
     own.update(state => ({ ...state, freeformAnswers: new Map([[0, 'My train']]) }));
     own.dispose();
-    await renderScreen(<Prepared />);
+    const inbox = members.map(member => ({ itemKey: member.key, member }));
+    const screen = await renderScreen(<><InboxLookedAt questions={inbox} results="inbox" /><Prepared /></>);
+    expect(screen.findByTestId('inbox.looked-at')).toBeNull();
 
     const thread = answerDiscussionThreadForTests(homes, serverId, { loseCreate: false, loseFirstRejoin: false });
     await act(async () => {
@@ -83,4 +86,8 @@ it('fills the questions that are not on the screen from one answer, leaves out w
     const { entries } = questionSet.readState();
     expect(entries.map(entry => entry.ready)).toEqual([true, true, false, true]);
     expect(entries.every(entry => entry.outcome === null)).toBe(true);
+
+    // The Inbox offers exactly the questions something was said about, to check and send together.
+    await screen.pressByTestIdAsync('inbox.looked-at.check');
+    expect(questionSet.readState().entries.map(entry => entry.key)).toEqual(['cover', 'note', 'own']);
 });

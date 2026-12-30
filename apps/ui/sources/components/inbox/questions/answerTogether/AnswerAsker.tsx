@@ -19,7 +19,7 @@ export function AnswerAsker({ member }: Readonly<{ member: QuestionSetMember }>)
         <View style={styles.asker}>
             {agentId ? <SessionAgentCatalogIdentityIcon agentId={agentId} machineId={null} serverId={serverId} size={ICON_SIZE.sm} />
                 : <Icon name="chat-circle" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />}
-            <Text variant="meta" numberOfLines={1} style={styles.name}>{member.sessionTitle}</Text>
+            <Text variant="body" numberOfLines={1} style={styles.name}>{member.sessionTitle}</Text>
         </View>
     );
 }

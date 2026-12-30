@@ -3,6 +3,7 @@ import { ScrollView, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { AnswerTogetherSheet, type AnswerTogetherView } from '@/components/inbox/questions/answerTogether/AnswerTogetherSheet';
+import { SayInOneGo } from '@/components/inbox/questions/answerTogether/SayInOneGo';
 import { normalizeAskUserQuestionInput } from '@/components/tools/renderers/workflow/askUserQuestionContent';
 import { describeQuestionDraft } from '@/components/tools/renderers/workflow/questionAnswers';
 import { QuestionFields } from '@/components/tools/renderers/workflow/QuestionFields';
@@ -40,6 +41,7 @@ const SCENES: Readonly<Record<string, Scene>> = {
     one: { view: 'one' },
     arrived: { view: 'one', at: 2, forms: READY, arrivals: 2 },
     typed: { view: 'one', at: 4, forms: READY },
+    open: { view: 'check' },
     check: { view: 'check', forms: READY, skipped: 3 },
     sending: { view: 'check', forms: READY, skipped: 3, sending: true },
     outcomes: { view: 'check', forms: READY, outcomes: ['sent', 'waiting', { failure: 'This session was archived.' }, 'unconfirmed', 'replaced', null] },
@@ -48,6 +50,7 @@ const SCENES: Readonly<Record<string, Scene>> = {
 
 function SpecimenWindow({ scene, ...chrome }: Readonly<{ scene: Scene }> & CustomModalInjectedProps) {
     const [forms, setForms] = React.useState(() => MEMBERS.map((_, index) => scene.forms?.[index] ?? FORM));
+    const [words, setWords] = React.useState('');
     const [at, setAt] = React.useState(scene.at ?? 0);
     const [skipped, setSkipped] = React.useState<ReadonlySet<number>>(() => new Set(scene.skipped === undefined ? [] : [scene.skipped]));
     const [outcomes, setOutcomes] = React.useState<readonly QuestionSetEntry['outcome'][]>(scene.outcomes ?? []);
@@ -65,18 +68,19 @@ function SpecimenWindow({ scene, ...chrome }: Readonly<{ scene: Scene }> & Custo
     const step = (to: number) => setAt(Math.max(0, Math.min(MEMBERS.length - 1, to)));
     const without = (gone: number) => (current: ReadonlySet<number>) => new Set([...current].filter(entry => entry !== gone));
     return <AnswerTogetherSheet {...chrome} initialView={scene.view} onOpenAsker={noop}
+        renderSay={() => <SayInOneGo words={words} onWords={setWords} example="the vase, not yet and Tuesday" />}
         set={{ ...state, includeArrivals: () => setArrivals([]), go: key => step(index(key)), next: () => step(at + 1),
             previous: () => { setSkipped(without(at - 1)); step(at - 1); }, skip: key => setSkipped(current => new Set([...current, index(key)])),
             include: key => setSkipped(without(index(key))), checkAgain: async () => {},
             send: async keys => setOutcomes(entries.map(entry => !keys || keys.includes(entry.key) ? 'sent' : entry.outcome)) }}
-        renderQuestion={entry => <QuestionFields questions={questions[index(entry.key)]!} form={forms[index(entry.key)]!} canInteract
+        renderQuestion={entry => <QuestionFields questions={questions[index(entry.key)]!} form={forms[index(entry.key)]!} canInteract listed
             onChange={produce => setForms(current => current.map((form, position) => position === index(entry.key) ? produce(form) : form))} />} />;
 }
 
 /** Dev-only: several questions answered in one go, in each of its states. */
 export function AnswerTogetherSpecimen({ scene }: Readonly<{ scene?: string }>) {
-    const open = React.useCallback((next: Scene) => Modal.show({ component: SpecimenWindow, webPlacement: 'top', props: { scene: next },
-        chrome: { kind: 'card', header: 'question', phonePresentation: 'sheet', scrollHost: 'bounded', bodyScroll: 'auto', dimensions: { size: 'md' }, testID: 'answer-together' } }), []);
+    const open = React.useCallback((next: Scene) => Modal.show({ component: SpecimenWindow, props: { scene: next },
+        chrome: { kind: 'card', header: 'question', phonePresentation: 'sheet', scrollHost: 'bounded', bodyScroll: 'auto', dimensions: { size: 'md', width: 620 }, testID: 'answer-together' } }), []);
     React.useEffect(() => { if (scene && SCENES[scene]) open(SCENES[scene]); }, [open, scene]);
     return <ScrollView contentContainerStyle={styles.page}>
         <View style={styles.row}>
