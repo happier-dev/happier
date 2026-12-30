@@ -1,6 +1,6 @@
 import * as React from 'react';
 
-import type { DecisionHistoryResult, DecisionHistoryRow, DecisionOutcomesResult } from '@/activity/history/decisionHistoryTypes';
+import type { DecisionHistoryResult, DecisionHistoryRow, DecisionOutcomesResult, WorkflowDecisionHistoryRow } from '@/activity/history/decisionHistoryTypes';
 import { DecisionDetail } from '@/components/inbox/history/DecisionDetail';
 import { DecisionHistoryView, type DecisionHistoryShow } from '@/components/inbox/history/DecisionHistoryView';
 import { LeadAnswerSection } from '@/components/inbox/lead/LeadAnswerSection';
@@ -35,6 +35,17 @@ function decision(id: string, at: number, sessionTitle: string, facts: Partial<D
     } as DecisionHistoryRow;
 }
 
+/** A question of a Workflow's own step, answered in the Inbox or on the Run's page. */
+function review(id: string, at: number, workflowName: string, text: string, answers: readonly string[], accountId: string): WorkflowDecisionHistoryRow {
+    return {
+        key: id, occurrence: { ...SCOPE, runId: id, requestId: id }, kind: 'question', status: 'approved', tool: 'wait', completedAt: at,
+        source: { scope: SCOPE }, sessionTitle: workflowName, projectName: 'Spring sale', askingSession: {}, memorySeed: { kind: 'absent', reason: 'transcript_required' },
+        questions: [question(text, answers.map(answer => [answer, ''] as const))], answer: { values: { answer: answers[0] }, described: { answer: answers[0]! } },
+        workflowReview: { workflowName, lifetime: { scope: SCOPE, isCurrent: () => true, onRetire: () => ({ dispose: () => undefined }) }, review: { runId: id, invocationId: id, attempt: '1', question: text,
+            answer: answers[0]!, resultSource: { kind: 'human', accountId }, completedAt: new Date(at).toISOString() } },
+    };
+}
+
 function rowsAt(now: number): DecisionHistoryRow[] {
     return [
         decision('photo', now - 12 * MINUTE, 'Spring landing page', { kind: 'question', questions: [question('Which photo should lead the Spring sale page?', [
@@ -45,6 +56,7 @@ function rowsAt(now: number): DecisionHistoryRow[] {
         decision('spelling', now - 41 * MINUTE, 'Catalogue texts', { kind: 'question', answeredBy: { kind: 'automation', workflowRunId: 'run-1' }, answeredThrough: { triggerId: LEAD_TRIGGER },
             reason: 'You chose the British spelling for the winter catalogue too.',
             questions: [question('“Colour” or “color” in the catalogue?', [['Colour', 'As on the shop’s other pages.'], ['Color', 'As in the supplier’s texts.']])] }, 'Colour'),
+        review('announcement', now - 52 * MINUTE, 'Announce every release', 'May we publish the test announcement?', ['Approve', 'Not yet'], SCOPE.accountId),
         decision('push', now - 64 * MINUTE, 'Spring landing page', { kind: 'approval', tool: 'Bash', approvalSubject: 'Push the branch spring-sale to GitHub', approvalChange: 'unrecorded', answeredBy: undefined }),
         decision('discount', now - 27 * 60 * MINUTE, 'Newsletter to 4,200 customers', { kind: 'question', askingSession: { canWrite: true, workEnded: true, machineId: 'studio' },
             questions: [question('How much off in the first newsletter?', [['20 %', 'The margin holds on everything but the lamps.'], ['30 %', 'Lamps would sell at a loss.']])] }, '20 %'),

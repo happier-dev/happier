@@ -12,7 +12,7 @@ import { readSessionPresentationAgentId } from '@/sync/domains/session/presentat
 import { readSessionPresentationCompletedRequests } from '@/sync/domains/session/presentation/readSessionPresentationCompletedRequests';
 import { hasSessionAgentInputAccess, isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { readSessionDisplayTitleField } from '@/sync/state/selectors';
-import type { DecisionHistoryRow, DecisionHistorySession } from './decisionHistoryTypes';
+import type { DecisionHistoryRow, DecisionHistorySession, DecisionHistoryWorkflowReview, WorkflowDecisionHistoryRow } from './decisionHistoryTypes';
 
 type Completion = NonNullable<AgentState['completedRequests']>[string];
 
@@ -32,8 +32,35 @@ export function readCompletedQuestionAnswer(completion: Completion, isQuestion =
     return { questionInput, values, details, described };
 }
 
-export function projectDecisionHistory(sessions: readonly DecisionHistorySession[]): readonly DecisionHistoryRow[] {
-    const rows: DecisionHistoryRow[] = [];
+function projectWorkflowReview(work: DecisionHistoryWorkflowReview): WorkflowDecisionHistoryRow {
+    const { review, lifetime, workflowName, projectId, projectName } = work;
+    const { scope } = lifetime;
+    const occurrence: PendingRequestOccurrence = { ...scope, runId: review.runId, requestId: review.invocationId };
+    const options = (review.choices ?? []).map(choice => ({
+        answerValue: choice.id, label: choice.label, description: choice.description ?? '',
+        ...(choice.picture ? { picture: choice.picture } : {}),
+    }));
+    const answerKey = review.invocationId;
+    const choice = options.find(option => option.answerValue === review.answer);
+    const answerText = choice?.label ?? (typeof review.answer === 'string' ? review.answer : JSON.stringify(review.answer));
+    return {
+        key: pendingRequestOccurrenceKey(occurrence), occurrence, kind: 'question', status: 'approved',
+        source: { scope }, workflowReview: work, tool: 'wait', askingSession: {},
+        completedAt: Date.parse(review.completedAt), sessionTitle: workflowName, projectId, projectName,
+        questions: [{
+            canonical: true, answerKey, question: review.question, options, multiSelect: false,
+            required: true, selection: options.length > 0 ? 'single' : 'text',
+        }],
+        answer: { values: { [answerKey]: review.answer }, described: { [answerKey]: answerText } },
+        memorySeed: { kind: 'absent', reason: 'transcript_required' },
+    };
+}
+
+export function projectDecisionHistory(
+    sessions: readonly DecisionHistorySession[],
+    workflowReviews: readonly DecisionHistoryWorkflowReview[] = [],
+): readonly DecisionHistoryRow[] {
+    const rows: DecisionHistoryRow[] = workflowReviews.map(projectWorkflowReview);
     for (const { scope, sessionId, session, projectId, projectName } of sessions) {
         const completions = readSessionPresentationCompletedRequests(session);
         if (!completions) continue;

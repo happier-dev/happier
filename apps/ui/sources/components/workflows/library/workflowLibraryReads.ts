@@ -962,7 +962,7 @@ export function refreshRunWindow(
     const readRunWindow = async (): Promise<SessionListFailure | undefined> => {
         let continuing = false;
         try {
-            if (windowId !== 'automationAttention' && windowId !== 'automationLatest' && previousWindow && !promoting && (change?.runIds || change?.sourceArtifactIds)) {
+            if (windowId !== 'answered-reviews' && windowId !== 'automationAttention' && windowId !== 'automationLatest' && previousWindow && !promoting && (change?.runIds || change?.sourceArtifactIds)) {
                 const membership = await refreshWorkflowRunWindowChanges(windowId, change, lifetime, controller.signal, projection);
                 if (!lifetime.isCurrent() || controller.signal.aborted) return;
                 if (membership === 'current') return;
@@ -984,6 +984,8 @@ export function refreshRunWindow(
                 const automationRuns = [...page.automationRuns];
                 const metadataByRunId = { ...page.metadataByRunId };
                 const activeWaits = page.activeWaits === undefined ? undefined : [...page.activeWaits];
+                const answeredReviews = page.answeredReviews === undefined ? undefined : [...page.answeredReviews];
+                let { answeredReviewsIncomplete } = page;
                 const triggerDispositions = page.triggerDispositions;
                 const supportsAnotherRoundByRunId = { ...page.supportsAnotherRoundByRunId };
                 const callerAccessByRunId = { ...page.callerAccessByRunId };
@@ -1003,12 +1005,16 @@ export function refreshRunWindow(
                     runs.push(...page.runs);
                     automationRuns.push(...page.automationRuns);
                     if (page.activeWaits) activeWaits?.push(...page.activeWaits);
+                    if (page.answeredReviews) answeredReviews?.push(...page.answeredReviews);
+                    answeredReviewsIncomplete ||= page.answeredReviewsIncomplete;
                     Object.assign(metadataByRunId, page.metadataByRunId);
                     Object.assign(supportsAnotherRoundByRunId, page.supportsAnotherRoundByRunId);
                     Object.assign(callerAccessByRunId, page.callerAccessByRunId);
                 }
                 page = { runs, automationRuns, metadataByRunId, supportsAnotherRoundByRunId, callerAccessByRunId,
                     ...(activeWaits === undefined ? {} : { activeWaits }),
+                    ...(answeredReviews === undefined ? {} : { answeredReviews }),
+                    ...(answeredReviewsIncomplete ? { answeredReviewsIncomplete } : {}),
                     triggerDispositions,
                     ...(projection === undefined ? {} : { projection }), nextCursor: page.nextCursor };
             }
@@ -1023,6 +1029,8 @@ export function refreshRunWindow(
                 supportsAnotherRoundByRunId: page.supportsAnotherRoundByRunId,
                 callerAccessByRunId: page.callerAccessByRunId,
                 activeWaits: page.activeWaits,
+                answeredReviews: page.answeredReviews,
+                answeredReviewsIncomplete: page.answeredReviewsIncomplete,
                 triggerDispositions: page.triggerDispositions,
                 nextCursor: page.nextCursor ?? null,
                 mode: 'replace',
@@ -1066,7 +1074,7 @@ export async function loadMoreRunWindow(windowId: WorkflowRunListWindowId, accou
     const cursor = window?.nextCursor ?? null;
     if (status.scopeKey !== scopeKey || status.status !== 'loaded' || cursor === null || status.loadingMore) return;
     const retirement = lifetime.onRetire(() => controller.abort());
-    setRunWindowStatus(storeId, { ...status, loadingMore: true, loadMoreFailed: false });
+    setRunWindowStatus(storeId, { ...status, loadingMore: true, loadMoreFailed: false, listFailure: undefined });
     const readMore = async (): Promise<SessionListFailure | undefined> => {
         try {
             const page = await readRunWindowPage(windowId, cursor, projection, reader.completeReaders > 0 ? 'complete' : undefined, controller.signal, lifetime);
@@ -1081,14 +1089,17 @@ export async function loadMoreRunWindow(windowId: WorkflowRunListWindowId, accou
                 supportsAnotherRoundByRunId: page.supportsAnotherRoundByRunId,
                 callerAccessByRunId: page.callerAccessByRunId,
                 activeWaits: page.activeWaits,
+                answeredReviews: page.answeredReviews,
+                answeredReviewsIncomplete: page.answeredReviewsIncomplete,
                 nextCursor: page.nextCursor ?? null,
                 mode: 'append',
             });
             setRunWindowStatus(storeId, { ...readRunWindowStatus(storeId), loadingMore: false });
         } catch (error) {
             if (!lifetime.isCurrent() || controller.signal.aborted) return;
-            setRunWindowStatus(storeId, { ...readRunWindowStatus(storeId), loadingMore: false, loadMoreFailed: true });
-            return classifySessionListFailure(error);
+            const listFailure = classifySessionListFailure(error);
+            setRunWindowStatus(storeId, { ...readRunWindowStatus(storeId), loadingMore: false, loadMoreFailed: true, listFailure });
+            return listFailure;
         } finally {
             retirement.dispose();
             finishRunWindowRead(windowId, lifetime, promise, () => lifetime.isCurrent());
@@ -1201,6 +1212,9 @@ export type AddressedWorkflowRunWindow = Readonly<{
     loadingMore: boolean;
     loadMoreFailed: boolean;
     rows: readonly WorkflowRunListRow[];
+    answeredReviews?: readonly NonNullable<RunWindowPage['answeredReviews']>[number][];
+    answeredReviewsIncomplete?: true;
+    failure?: SessionListFailure;
 }>;
 
 /** Observe addressed pages in the same Run store used by the single-Home window. */
@@ -1237,7 +1251,7 @@ export function useAddressedWorkflowRunWindows(
             if (!lifetime.isCurrent() || status.scopeKey !== serverAccountScopeKeySuffix(lifetime.scope)) {
                 return { lifetime, status: 'loading', hasMore: false, loadingMore: false, loadMoreFailed: false, rows: [] };
             }
-            if (status.listFailure?.reason === 'unsupported') {
+            if (status.knownAt === null && status.listFailure?.reason === 'unsupported') {
                 return { lifetime, status: 'unsupported', hasMore: false, loadingMore: false, loadMoreFailed: false, rows: [] };
             }
             return {
@@ -1247,6 +1261,9 @@ export function useAddressedWorkflowRunWindows(
                 loadingMore: status.loadingMore,
                 loadMoreFailed: status.loadMoreFailed,
                 rows: status.knownAt === null ? [] : bodies,
+                answeredReviews: status.knownAt === null ? undefined : windows[index]?.answeredReviews,
+                answeredReviewsIncomplete: status.knownAt === null ? undefined : windows[index]?.answeredReviewsIncomplete,
+                failure: status.listFailure,
             };
         });
     }, [rows, runKeysByTarget, statuses, targets, windows]);

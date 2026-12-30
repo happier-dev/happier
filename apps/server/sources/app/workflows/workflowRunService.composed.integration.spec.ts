@@ -5906,7 +5906,7 @@ describe("workflowRunService (integration)", () => {
         } });
         const page = await listWorkflowRuns({ ...request, accountId: owner.accountId }).finally(stopObserving);
         expect(page.runs.map(run => run.id).sort()).toEqual(linkedRunIds.sort());
-        expect(Object.values(page.invocationProgressByRunId ?? {}).flat().map(row => row.index.runId).sort()).toEqual(linkedRunIds);
+        expect(Object.values(page.invocationProgressByRunId ?? {}).flatMap(rows => (rows ?? []).map(row => row.index.runId)).sort()).toEqual(linkedRunIds);
         expect(waitReads).toBe(1);
         expect(runReads).toBe(1);
 

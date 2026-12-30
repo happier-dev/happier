@@ -16,7 +16,7 @@ import { readSessionPresentationTranscriptPage, type SessionPresentationTranscri
 import { sync } from '@/sync/sync';
 import { useSessionMessages, useSessionSelector, useStoragePathsSelector } from '@/sync/store/hooks';
 
-import type { DecisionHistoryRow, DecisionOutcomeItem, DecisionOutcomesResult } from './decisionHistoryTypes';
+import type { SessionDecisionHistoryRow, DecisionOutcomeItem, DecisionOutcomesResult } from './decisionHistoryTypes';
 import { readDecisionRunTranscript } from './readDecisionRunTranscript';
 
 const EMPTY: readonly DecisionOutcomeItem[] = [];
@@ -28,7 +28,7 @@ function* visitMessages(messages: readonly Message[]): Generator<Message> {
     }
 }
 
-function address(row: DecisionHistoryRow, message: Message): CoordinationMessageRefV1 | undefined {
+function address(row: SessionDecisionHistoryRow, message: Message): CoordinationMessageRefV1 | undefined {
     return message.realID ? {
         kind: 'session', session: { serverId: row.source.scope.serverId, sessionId: row.source.sessionId },
         messageId: message.realID,
@@ -43,7 +43,7 @@ const OUTCOME_BY_RUN: Partial<Record<SessionSubagentStatus, DecisionOutcomeItem[
 };
 
 export function projectDecisionOutcomes(
-    row: DecisionHistoryRow, session: Session | null, messages: readonly Message[], hasOlder: boolean,
+    row: SessionDecisionHistoryRow, session: Session | null, messages: readonly Message[], hasOlder: boolean,
 ): DecisionOutcomesResult {
     const { completedAt, occurrence } = row;
     const items: DecisionOutcomeItem[] = [];
@@ -110,7 +110,7 @@ export function projectDecisionOutcomes(
     };
 }
 
-export function useDecisionOutcomes(row: DecisionHistoryRow, enabled = true): DecisionOutcomesResult {
+export function useDecisionOutcomes(row: SessionDecisionHistoryRow, enabled = true): DecisionOutcomesResult {
     const { scope, sessionId } = row.source;
     const activeScope = useStoragePathsSelector(enabled ? [['state', 'profileScope']] : [], state => state.profileScope);
     const heldHere = enabled && areServerAccountScopesEqual(activeScope, scope);

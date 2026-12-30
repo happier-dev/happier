@@ -1,3 +1,4 @@
+import { assertWorkflowRunReviewPage } from "./workflowRunReviewPage.testkit";
 import { randomUUID } from "node:crypto";
 import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1, encodeSessionOwnerMetadataEnvelopeV1, projectSessionSharedMetadataV1 } from "@happier-dev/protocol";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -102,6 +103,8 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Workflow narrow
         await client?.$disconnect();
         await db.$disconnect();
     });
+
+    it("returns an incomplete answered-review Run and advances to an older Run", assertWorkflowRunReviewPage);
 
     it("filters known invocation revisions in PostgreSQL before paging or loading historical bodies", async () => {
         const indices = await db.workflowRunInvocation.findMany({ where: { runId }, select: { id: true, contentRevision: true } });

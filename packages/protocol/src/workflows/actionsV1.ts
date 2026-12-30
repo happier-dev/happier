@@ -85,11 +85,13 @@ import {
   WorkflowDefinitionPurposeV1Schema,
   WorkflowDefinitionV1Schema,
   WorkflowIngressSchema,
+  WorkflowWaitMetadataV1Schema,
   WorkflowValidationIssueV1Schema,
 } from './workflowV1.js';
 import { WorkflowDefinitionEditabilityV1Schema } from './workflowValidationIssueV1.js';
 import {
   WorkflowCheckpointEnvelopeV1Schema,
+  WorkflowReviewResultSourceV1Schema,
   WorkflowPullRequestPublicationDiagnosticV1Schema,
   WorkflowDecimalV1Schema,
   WorkflowInvocationRefV1Schema,
@@ -406,6 +408,8 @@ export const WorkflowRunListRequestV1Schema = lazyZodSchema(() => z.strictObject
   originSessionId: zMini.optional(preservedBoundedNfcString(191, 'Session ids')),
   /** Include opened waits on an exact Session-origin or Triage subject page. */
   includeActiveWaits: z.optional(z.literal(true)),
+  /** Open settled authored human reviews on this private page. */
+  includeAnsweredReviews: z.optional(z.literal(true)),
   /** Exact non-content origin selector captured by the Run storage owner at admission. */
   originDiscussionId: z.optional(DiscussionAddressV1Schema.shape.discussionId),
   targetSessionId: zMini.optional(preservedBoundedNfcString(191, 'Session ids')),
@@ -430,22 +434,27 @@ export const WorkflowRunListRequestV1Schema = lazyZodSchema(() => z.strictObject
   if (value.includeActiveWaits && !value.originSessionId && !value.subject) {
     context.addIssue({ code: 'custom', path: ['includeActiveWaits'], message: 'Active waits require an exact Session origin or Triage subject' });
   }
+  if (value.includeAnsweredReviews && (value.includeActiveWaits || value.invocationProvenance || value.subject)) {
+    context.addIssue({ code: 'custom', path: ['includeAnsweredReviews'], message: 'Answered reviews require their own private selection' });
+  }
   if (value.projection !== 'membership' && value.projection !== 'activity') return;
-  for (const key of ['originDiscussionId', 'targetSessionId', 'underSessionId', 'invocationProvenance', 'includeActiveWaits', 'subject'] as const) {
+  for (const key of ['originDiscussionId', 'targetSessionId', 'underSessionId', 'invocationProvenance', 'includeActiveWaits', 'includeAnsweredReviews', 'subject'] as const) {
     if (value[key] !== undefined) context.addIssue({ code: 'custom', path: [key], message: 'Membership cannot select private facts' });
   }
 })));
 /**
  * Whether a full list page must carry each Run's frozen program (accepted
- * snapshot): only requested invocation provenance numbers authored steps.
+ * snapshot): requested invocation provenance numbers authored steps and
+ * settled reviews read the authored prompt.
  * Attention holds name their step from the display summary's step names.
  * Every other row reads its sealed display summary when the Run has one;
  * Runs admitted before summaries existed ship the snapshot.
  */
 export function workflowRunListRequiresAcceptedProgramV1(request: Readonly<{
   invocationProvenance?: ReadonlyArray<Readonly<{ invocationRecordIds: readonly unknown[] }>>;
+  includeAnsweredReviews?: true;
 }>): boolean {
-  return (request.invocationProvenance ?? []).some(ref => ref.invocationRecordIds.length > 0);
+  return request.includeAnsweredReviews === true || (request.invocationProvenance ?? []).some(ref => ref.invocationRecordIds.length > 0);
 }
 export const WorkflowRunPrivateMetadataV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('available'), value: WorkflowDefinitionMetadataV1Schema }),
@@ -469,6 +478,18 @@ export function projectWorkflowRunMembershipV1(run: WorkflowRunSummaryV1): Omit<
 const WorkflowMachineControlRunV1Schema = lazyZodSchema(() => z.strictObject(
   z.pick(WorkflowRunSummaryV1Schema, { id: true, ownerAccountId: true, createdAt: true, state: true }).shape,
 ));
+const WorkflowAnsweredReviewV1Schema = lazyZodSchema(() => z.strictObject({
+  runId: WorkflowRunIdV1Schema,
+  invocationId: WorkflowInvocationRecordIdSchema,
+  attempt: WorkflowRunInvocationIndexV1Schema.shape.attempt,
+  question: z.string(),
+  choices: WorkflowWaitMetadataV1Schema.shape.choices,
+  answer: StrictJsonValueSchema,
+  resultSource: WorkflowReviewResultSourceV1Schema,
+  completedAt: z.iso.datetime(),
+}));
+export type WorkflowAnsweredReviewV1 = z.infer<typeof WorkflowAnsweredReviewV1Schema>;
+
 export const WorkflowRunListResultV1Schema: z.ZodMiniObject<{
     runs: z.ZodMiniArray<typeof WorkflowRunSummaryV1Schema>;
     projection: z.ZodMiniOptional<z.ZodMiniEnum<{ "membership": "membership"; "activity": "activity"; "machine_control": "machine_control" }>>;
@@ -477,6 +498,8 @@ export const WorkflowRunListResultV1Schema: z.ZodMiniObject<{
     callerAccessByRunId: z.ZodMiniOptional<z.ZodMiniRecord<z.ZodMiniString<string>, typeof WorkflowRunCallerAccessV1Schema>>;
     metadataByRunId: z.ZodMiniRecord<z.ZodMiniString<string>, typeof WorkflowRunPrivateMetadataV1Schema>;
     activeWaits: z.ZodMiniOptional<z.ZodMiniArray<typeof WorkflowInvocationDetailV1Schema>>;
+    answeredReviews: z.ZodMiniOptional<z.ZodMiniArray<typeof WorkflowAnsweredReviewV1Schema>>;
+    answeredReviewsIncomplete: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
     triggerDispositions: z.ZodMiniOptional<z.ZodMiniArray<typeof AutomationTriggerDispositionEntryV1Schema>>;
     invocationProvenance: z.ZodMiniOptional<z.ZodMiniArray<z.ZodMiniObject<{
         index: typeof WorkflowRunInvocationIndexV1Schema;
@@ -496,6 +519,9 @@ export const WorkflowRunListResultV1Schema: z.ZodMiniObject<{
   metadataByRunId: z.record(z.string(), WorkflowRunPrivateMetadataV1Schema),
   /** Parked human waits whose content opened on this private page. */
   activeWaits: z.optional(z.array(WorkflowInvocationDetailV1Schema)),
+  answeredReviews: z.optional(z.array(WorkflowAnsweredReviewV1Schema)),
+  /** A Run's reviews didn't fit one response; the Run is listed and the page goes on. */
+  answeredReviewsIncomplete: z.optional(z.literal(true)),
   triggerDispositions: z.optional(z.array(AutomationTriggerDispositionEntryV1Schema).check(z.maxLength(DEFAULT_MAX_TRIGGER_DISPOSITIONS_PER_TRIGGER_V1))),
   /** Only requested private display facts; no invocation history, output or recovery content. */
   invocationProvenance: z.optional(z.array(z.strictObject({ index: WorkflowRunInvocationIndexV1Schema,
@@ -534,6 +560,13 @@ export const WorkflowRunListResultV1Schema: z.ZodMiniObject<{
   }
   if (value.activeWaits !== undefined && value.projection !== undefined) {
     context.addIssue({ code: 'custom', path: ['activeWaits'], message: 'Active waits require a private Run page' });
+  }
+  if (value.answeredReviewsIncomplete && value.answeredReviews === undefined) {
+    context.addIssue({ code: 'custom', path: ['answeredReviewsIncomplete'], message: 'Only answered reviews can be incomplete' });
+  }
+  if (value.answeredReviews !== undefined && (value.projection !== undefined
+    || value.answeredReviews.some(review => !pageRunIds.has(review.runId) || review.resultSource.kind !== 'human'))) {
+    context.addIssue({ code: 'custom', path: ['answeredReviews'], message: 'A human review must belong to a Run in the same private page' });
   }
   for (const [index, fact] of (value.invocationProvenance ?? []).entries()) {
     if (!pageRunIds.has(fact.index.runId)) context.addIssue({ code: "custom",
@@ -577,7 +610,7 @@ export function workflowActivityDisplayRunIdsV1(runs: readonly WorkflowRunSummar
 }
 
 export const WorkflowActivityListRequestV1Schema = lazyZodSchema(() => z.extend(z.omit(z.strictObject(WorkflowRunListRequestV1Schema.shape), {
-  projection: true, originDiscussionId: true, targetSessionId: true, underSessionId: true, invocationProvenance: true, includeActiveWaits: true, subject: true,
+  projection: true, originDiscussionId: true, targetSessionId: true, underSessionId: true, invocationProvenance: true, includeActiveWaits: true, includeAnsweredReviews: true, subject: true,
 }), { includeRunDisplay: z.optional(z.boolean()) }));
 export const WorkflowActivityListResultV1Schema: z.ZodMiniObject<{
     retained: typeof WorkflowRunListResultV1Schema;

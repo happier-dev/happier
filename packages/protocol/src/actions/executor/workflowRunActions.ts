@@ -5333,6 +5333,10 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       }
     }
     if (args.actionId === 'workflow.run.list') {
+      // Listing Runs doesn't include their answers: only the signed-in person's own app asks for those here.
+      if (args.input.includeAnsweredReviews && !canRequestWorkflowRunRetainedHistoryV1(args.context)) {
+        throw createActionExecuteFailureError({ ok: false, errorCode: 'present_user_required', error: 'present_user_required', effectAttempted: false });
+      }
       if (target !== undefined && (target.kind !== 'machine'
         || (args.input.machineId !== undefined && args.input.machineId !== target.machineId))) {
         throw workflowError('target_unavailable');
@@ -5389,6 +5393,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           const callerAccessByRunId: Record<string, ReturnType<typeof projectRunCallerAccess>> = {};
           const invocationProvenance: NonNullable<ReturnType<typeof WorkflowRunListResultV1Schema.parse>['invocationProvenance']> = [];
           const activeWaits: NonNullable<ReturnType<typeof WorkflowRunListResultV1Schema.parse>['activeWaits']> = [];
+          const answeredReviews: NonNullable<ReturnType<typeof WorkflowRunListResultV1Schema.parse>['answeredReviews']> = [];
+          let answeredReviewsIncomplete = false;
           let pageSubjectServerIdPromise: Promise<string | undefined> | undefined;
           const readPageSubjectServerId = () => (
             pageSubjectServerIdPromise ??= Promise.resolve(deps.resolveSubjectServerId?.(args.context.signal)).then(id => id ?? undefined)
@@ -5402,6 +5408,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
             let supportsAnotherRound: boolean | undefined;
             const rowInvocationProvenance: NonNullable<ReturnType<typeof WorkflowRunListResultV1Schema.parse>['invocationProvenance']> = [];
             const rowActiveWaits: NonNullable<ReturnType<typeof WorkflowRunListResultV1Schema.parse>['activeWaits']> = [];
+            const rowAnsweredReviews: typeof answeredReviews = [];
+            let rowReviewsIncomplete = false;
             let origin = run.origin;
             let matchesResource = !(target?.kind === 'machine' && target.project);
             let matchesDestination = args.input.targetSessionId === undefined;
@@ -5462,6 +5470,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
                         callerAccess,
                         supportsAnotherRound,
                         projected: null,
+                        rowAnsweredReviews,
+                        rowReviewsIncomplete,
                         rowInvocationProvenance,
                         rowActiveWaits,
                         row: activity || !hold ? run : { ...run, heldStep: hold },
@@ -5498,7 +5508,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
                   accepted = summary.content;
                   stepNames = summary.content.stepNames;
                 }
-                if (!historyOnly) await prepareRunRecipients(run.id, resolved.encryption, census, () => accepted.visibleTeamId, args.context.signal, readPageSubjectServerId);
+                if (!historyOnly && !args.input.includeAnsweredReviews) await prepareRunRecipients(run.id, resolved.encryption, census, () => accepted.visibleTeamId, args.context.signal, readPageSubjectServerId);
                 let program: WorkflowRunAcceptedContentV1 | undefined;
                 const openProgram = () => {
                   if (program) return program;
@@ -5519,7 +5529,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
                 }
                 const requested = args.input.invocationProvenance?.find(ref => ref.runId === run.id);
                 const rawFacts = record(storagePage.invocationProgressByRunId ?? {})[run.id];
-                if ((requested || args.input.includeActiveWaits) && Array.isArray(rawFacts)) {
+                rowReviewsIncomplete = args.input.includeAnsweredReviews === true && rawFacts === null;
+                if ((requested || args.input.includeActiveWaits || args.input.includeAnsweredReviews) && Array.isArray(rawFacts)) {
                   for (const rawFact of rawFacts) {
                     const fact = record(rawFact);
                     const parsed = readWorkflowInvocationIndex.safeParse(fact.index);
@@ -5527,7 +5538,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
                     const index = parsed.data;
                     const isRequested = requested?.invocationRecordIds.includes(index.id);
                     const isActiveReview = !historyOnly && args.input.includeActiveWaits === true && index.lifecycle === 'waiting_for_review';
-                    if (!isRequested && !isActiveReview) continue;
+                    const isSettledReview = args.input.includeAnsweredReviews && index.lifecycle === 'completed';
+                    if (!isRequested && !isActiveReview && !isSettledReview) continue;
                     const progress = openWorkflowProgressStoredEnvelopeV1({ ...openMode(resolved.encryption),
                       binding: { v: 1, purpose: 'invocation_progress', accountId: census.ownerAccountId, runId: run.id,
                         recordId: index.id, sequence: index.sequence, parentRecordId: index.parentRecordId,
@@ -5536,6 +5548,18 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
                     if (progress.kind !== 'available') continue;
                     if (isActiveReview && progress.content.blockKind === 'wait') {
                       rowActiveWaits.push({ index, progress: progress.content, parentRevision: run.revision });
+                    }
+                    const { review, result, timing, invocationPath, wait } = progress.content;
+                    if (isSettledReview && progress.content.blockKind === 'wait' && review?.decision?.kind === 'use_result'
+                      && review.resultSource?.kind === 'human' && result !== undefined && timing?.finishedAt) {
+                      const { block } = authoredStepContext(openProgram(), invocationPath);
+                      if (block?.kind === 'wait' && workflowWaitAsksForAnswerV1(block)) {
+                        rowAnsweredReviews.push({
+                          runId: run.id, invocationId: index.id, attempt: index.attempt,
+                          question: block.document.text, choices: wait?.choices ?? block.choices,
+                          answer: result, resultSource: review.resultSource, completedAt: timing.finishedAt,
+                        });
+                      }
                     }
                     if (!isRequested) continue;
                     const { definition } = authoredStepContext(openProgram(), progress.content.invocationPath);
@@ -5584,6 +5608,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
               callerAccess,
               supportsAnotherRound,
               projected,
+              rowAnsweredReviews,
+              rowReviewsIncomplete,
               rowInvocationProvenance,
               rowActiveWaits,
               row: activity ? activityRun : { ...publicRun, origin, where, startedBy, stepProgress, stepProgressCurrentness, startWaitReason, heldStep,
@@ -5605,6 +5631,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
             if (entry.rowActiveWaits.length > 0) activeWaits.push(...entry.rowActiveWaits);
             if (entry.rowInvocationProvenance.length > 0) invocationProvenance.push(...entry.rowInvocationProvenance);
             if (entry.kind === 'filtered') continue;
+            if (entry.projected?.kind !== 'unavailable') answeredReviews.push(...entry.rowAnsweredReviews);
+            answeredReviewsIncomplete ||= entry.rowReviewsIncomplete;
             if (entry.projected) metadataByRunId[entry.runId] = entry.projected;
             runs.push(entry.row);
           }
@@ -5645,6 +5673,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
             callerAccessByRunId: Object.fromEntries(runs.flatMap(run =>
               callerAccessByRunId[run.id] === undefined ? [] : [[run.id, callerAccessByRunId[run.id]]])),
             ...(args.input.includeActiveWaits ? { activeWaits: activeWaits.filter(wait => visibleRunIds.has(wait.index.runId)) } : {}),
+            ...(args.input.includeAnsweredReviews ? { answeredReviews: answeredReviews.filter(review => visibleRunIds.has(review.runId)) } : {}),
+            ...(answeredReviewsIncomplete ? { answeredReviewsIncomplete: true } : {}),
             ...(args.input.includeTriggerDispositions && storagePage.triggerDispositions !== undefined
               ? { triggerDispositions: storagePage.triggerDispositions } : {}),
             ...(args.input.invocationProvenance ? { invocationProvenance: invocationProvenance.filter(fact => visibleRunIds.has(fact.index.runId)) } : {}),

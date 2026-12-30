@@ -2,7 +2,7 @@ import * as React from 'react';
 import { projectWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 
 import { createActivitySurfaceSessionRoute } from '@/activity/actions/activitySurfaceTargets';
-import type { DecisionHistoryRow, DecisionOutcomeItem } from '@/activity/history/decisionHistoryTypes';
+import type { DecisionHistoryRow, DecisionOutcomeItem, SessionDecisionHistoryRow } from '@/activity/history/decisionHistoryTypes';
 import { useDecisionHistory } from '@/activity/history/useDecisionHistory';
 import { useDecisionOutcomes } from '@/activity/history/useDecisionOutcomes';
 import { usePersonalDecisionHistoryPage, type DecisionHistorySubject } from '@/activity/history/usePersonalDecisionHistoryPage';
@@ -14,7 +14,7 @@ import { useAddressedWorkspaceRefResolutionById } from '@/components/projects/de
 import { resolveWorkspaceRefDisplayName } from '@/components/projects/resolveWorkspaceRefDisplayName';
 import { useConversationName } from '@/components/sessions/presentation/useConversationName';
 import { useStorage } from '@/sync/domains/state/storage';
-import { createWorkflowDefinitionRoute } from '@/sync/domains/workflows/workflowRunRoute';
+import { createWorkflowDefinitionRoute, createWorkflowInvocationRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { send as sendQuestionCorrection, useQuestionCorrections } from '@/sync/ops/questionCorrection/questionCorrection';
 import { t } from '@/text';
 import { isLeadAnswer, useAnsweringAgentName, useAutomationAnswererName, type LeadTrigger } from './automationAnswerer';
@@ -35,11 +35,16 @@ export const DecisionHistoryPage = React.memo(function DecisionHistoryPage() {
     const openedHere = React.useRef(false);
     React.useEffect(() => { if (!selectedKey) openedHere.current = false; }, [selectedKey]);
     const select = React.useCallback((key: string) => {
+        const row = history.rows.find(candidate => candidate.key === key);
+        if (row?.workflowReview) {
+            const { runId, invocationId, attempt } = row.workflowReview.review;
+            return router.push(createWorkflowInvocationRoute(runId, invocationId, row.source.scope.serverId, attempt) as never);
+        }
         const route = { pathname: '/inbox/history', params: { ...scopeParams, decision: key, ...(show === 'forYou' ? { show } : {}) } } as never;
         if (selectedKey) return router.replace(route);
         openedHere.current = true;
         router.push(route);
-    }, [router, scopeParams, selectedKey, show]);
+    }, [history.rows, router, scopeParams, selectedKey, show]);
     const close = React.useCallback(() => {
         if (openedHere.current) router.back();
         else router.replace({ pathname: '/inbox/history', params: { ...scopeParams, ...(show === 'forYou' ? { show } : {}) } } as never);
@@ -51,7 +56,7 @@ export const DecisionHistoryPage = React.memo(function DecisionHistoryPage() {
     const activeScope = useStorage(state => state.profileScope);
     const questionsLoading = history.status === 'loading' || history.status === 'idle';
     const renderDetail = React.useCallback((row: DecisionHistoryRow, asPage: boolean) => (
-        <OpenDecision key={row.key} row={row} asPage={asPage} onClose={close} decisions={history.rows} questionsLoading={questionsLoading} />
+        row.workflowReview ? null : <OpenDecision key={row.key} row={row} asPage={asPage} onClose={close} decisions={history.rows} questionsLoading={questionsLoading} />
     ), [close, history.rows, questionsLoading]);
     if (!activeScope) return <DecisionHistoryView history={history} selectedKey={selectedKey} onSelect={select} renderDetail={renderDetail}
         subject={name} show={show} onShow={canFilter ? setShow : undefined} leadTrigger={null} />;
@@ -75,19 +80,24 @@ function useHistoryScope(params: Readonly<Record<keyof ScopeParams, string | str
     const workspaceRefId = sessionId ? undefined : readParam(params.workspaceRefId);
     const project = useAddressedWorkspaceRefResolutionById(workspaceRefId ?? null, serverId ?? null);
     const ref = project.kind === 'resolved' ? project.ref : null;
+    const checkouts = project.kind === 'resolved' ? project.checkoutSelection : undefined;
     const sessionName = useConversationName(serverId ?? '', serverId ? sessionId : null);
     const projectKey = ref ? projectWorkspaceRefV1(ref).projectKey : null;
     const subject = React.useMemo((): DecisionHistorySubject | null | undefined => {
         if (!serverId || !(sessionId || workspaceRefId)) return undefined;
-        return sessionId ? { serverId, sessionId } : projectKey ? { serverId, projectKey } : null;
-    }, [projectKey, serverId, sessionId, workspaceRefId]);
+        if (sessionId) return { serverId, sessionId };
+        if (!projectKey) return null;
+        return { serverId, projectKey, ...(checkouts?.addressedLifetime ? {
+            addressedCheckouts: { lifetime: checkouts.addressedLifetime, refs: checkouts.workspaceRefs },
+        } : {}) };
+    }, [checkouts, projectKey, serverId, sessionId, workspaceRefId]);
     const kept = React.useMemo((): ScopeParams => subject === undefined ? {}
         : { serverId, ...(sessionId ? { sessionId } : { workspaceRefId }) }, [serverId, sessionId, subject, workspaceRefId]);
     return { params: kept, subject, name: subject === undefined ? undefined : ref ? resolveWorkspaceRefDisplayName(ref) : sessionName ?? undefined };
 }
 
 type OpenDecisionProps = Readonly<{
-    row: DecisionHistoryRow;
+    row: SessionDecisionHistoryRow;
     asPage: boolean;
     onClose: () => void;
     decisions: readonly DecisionHistoryRow[];

@@ -29,7 +29,7 @@ export function LeadAnswerRead(props: Props) {
 function AccountRead({ scope, decisions, questionsLoading, children }: Props) {
     const { lead, reading, readAgain, reader } = useSavedLeadAnswers(scope);
     const open = lead ? () => {
-        const questions = decisions.filter(row => row.kind === 'question'
+        const questions = decisions.filter(row => row.kind === 'question' && !row.workflowReview
             && row.source.scope.serverId === scope.serverId && row.source.scope.accountId === scope.accountId);
         Modal.show({ component: SavedLeadAnswerWindow, chrome: LEAD_ANSWER_WINDOW_CHROME,
             props: { scope, known: lead, questions, questionsLoading, onClosed: readAgain } });

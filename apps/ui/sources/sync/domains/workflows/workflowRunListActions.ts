@@ -74,6 +74,7 @@ export type WorkflowRunListFilter = Readonly<{
     includeTriggerDispositions?: WorkflowRunListRequestV1['includeTriggerDispositions'];
     originSessionId?: string;
     includeActiveWaits?: WorkflowRunListRequestV1['includeActiveWaits'];
+    includeAnsweredReviews?: WorkflowRunListRequestV1['includeAnsweredReviews'];
     originDiscussionId?: string;
     targetSessionId?: string;
     underSessionId?: string;
@@ -97,6 +98,8 @@ export type WorkflowRunListPage = Readonly<{
     nextCursor: string | undefined;
     invocationProvenance?: ReturnType<typeof WorkflowRunListResultV1Schema.parse>['invocationProvenance'];
     activeWaits?: ReturnType<typeof WorkflowRunListResultV1Schema.parse>['activeWaits'];
+    answeredReviews?: ReturnType<typeof WorkflowRunListResultV1Schema.parse>['answeredReviews'];
+    answeredReviewsIncomplete?: true;
     triggerDispositions?: readonly NonNullable<ReturnType<typeof WorkflowRunListResultV1Schema.parse>['triggerDispositions']>[number][];
 }>;
 
@@ -154,6 +157,8 @@ export async function listWorkflowRuns(params: Readonly<{
         ...(result.callerAccessByRunId ? { callerAccessByRunId: result.callerAccessByRunId } : {}),
         ...(result.invocationProvenance ? { invocationProvenance: result.invocationProvenance } : {}),
         ...(result.activeWaits === undefined ? {} : { activeWaits: result.activeWaits }),
+        ...(result.answeredReviews === undefined ? {} : { answeredReviews: result.answeredReviews }),
+        ...(result.answeredReviewsIncomplete ? { answeredReviewsIncomplete: true as const } : {}),
         ...(result.triggerDispositions === undefined ? {} : { triggerDispositions: result.triggerDispositions }) };
 }
 
@@ -350,7 +355,7 @@ export async function readWorkflowSuiteRunsMemberResults(params: Readonly<{
 
 /** Shared read windows; starter membership belongs to SessionListFilterV1. */
 export const WORKFLOW_RUN_LIST_FILTERS = ['all', 'active', 'attention', 'experiments'] as const;
-export type WorkflowRunListFilterId = (typeof WORKFLOW_RUN_LIST_FILTERS)[number] | 'queued-automation' | `automation:${string}` | `trigger:${string}` | `source:${string}` | `destination:${string}` | `machine:${string}` | `machine-history:${string}` | `under:${string}` | `exact:${string}` | `session-origin:${string}` | `session-destination:${string}` | `discussion-origin:${string}` | `subject:${string}`;
+export type WorkflowRunListFilterId = (typeof WORKFLOW_RUN_LIST_FILTERS)[number] | 'answered-reviews' | 'queued-automation' | `automation:${string}` | `trigger:${string}` | `source:${string}` | `destination:${string}` | `machine:${string}` | `machine-history:${string}` | `under:${string}` | `exact:${string}` | `session-origin:${string}` | `session-destination:${string}` | `discussion-origin:${string}` | `subject:${string}`;
 
 export function workflowRunSubjectWindowId(subject: NonNullable<WorkflowRunListFilter['subject']>): `subject:${string}` {
     return `subject:${JSON.stringify(subject)}`;
@@ -372,6 +377,7 @@ export function exactWorkflowRunWindowId(runIds: readonly string[]): `exact:${st
  * Boundary-paused alone is deliberately not attention.
  */
 export function buildWorkflowRunListFilter(id: WorkflowRunListFilterId): WorkflowRunListFilter {
+    if (id === 'answered-reviews') return { includeAnsweredReviews: true };
     if (id.startsWith('subject:')) return {
         subject: WorkflowRunListRequestV1Schema.shape.subject.parse(JSON.parse(id.slice('subject:'.length))), includeActiveWaits: true,
     };

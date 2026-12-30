@@ -1,7 +1,8 @@
 import type { PendingRequestOccurrence } from '@happier-dev/session-core/pending';
 import type { AgentState } from '@happier-dev/session-core/state';
 import type { Session } from '@/sync/domains/state/storageTypes';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { WorkflowAnsweredReviewV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { SaveMemoryDecisionSeed } from '@/components/memory/memoryDecisionSeed';
 import type { CoordinationMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
 
@@ -16,11 +17,18 @@ export type DecisionHistorySource = Readonly<{
 
 export type DecisionHistorySession = DecisionHistorySource & Readonly<{ session: Session }>;
 
-export type DecisionHistoryRow = Readonly<{
+export type DecisionHistoryWorkflowReview = Readonly<{
+    review: WorkflowAnsweredReviewV1;
+    lifetime: ServerAccountScopeLifetime;
+    workflowName: string;
+    projectId?: string;
+    projectName?: string;
+}>;
+
+type DecisionHistoryRowFields = Readonly<{
     key: string;
     occurrence: PendingRequestOccurrence;
     kind: 'question' | 'approval';
-    source: DecisionHistorySource;
     tool: string;
     requestSource?: string;
     prompt?: unknown;
@@ -53,6 +61,18 @@ export type DecisionHistoryRow = Readonly<{
     approvalDecision?: CompletedRequest['decision'];
 }>;
 
+export type SessionDecisionHistoryRow = DecisionHistoryRowFields & Readonly<{
+    source: DecisionHistorySource;
+    workflowReview?: never;
+}>;
+
+export type WorkflowDecisionHistoryRow = DecisionHistoryRowFields & Readonly<{
+    source: Readonly<{ scope: ServerAccountScope; sessionId?: never }>;
+    workflowReview: DecisionHistoryWorkflowReview;
+}>;
+
+export type DecisionHistoryRow = SessionDecisionHistoryRow | WorkflowDecisionHistoryRow;
+
 export type DecisionHistoryUnavailable = Readonly<{
     source: DecisionHistorySource | Readonly<{ serverId: string }>;
     reason: string;
@@ -78,6 +98,8 @@ export type DecisionOutcomesResult = Readonly<{
 /** The screen supplies the already admitted personal Session list and its own visible subset. */
 export type DecisionHistoryPage = Readonly<{
     visibleSources: readonly DecisionHistorySource[];
+    workflowReviews?: readonly DecisionHistoryWorkflowReview[];
+    retryWorkflowReviews?: () => Promise<unknown>;
     hasMore: boolean;
     loadMore: () => void | Promise<unknown>;
     pending?: boolean;

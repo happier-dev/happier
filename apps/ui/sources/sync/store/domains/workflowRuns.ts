@@ -132,6 +132,8 @@ export type WorkflowRunsDomain = {
         mode: 'replace' | 'append';
         attentionRunIds?: readonly string[];
         activeWaits?: WorkflowRunListWindow['activeWaits'];
+        answeredReviews?: WorkflowRunListWindow['answeredReviews'];
+        answeredReviewsIncomplete?: true;
         triggerDispositions?: WorkflowRunListWindow['triggerDispositions'];
         lastSuccessfulReadAt?: number;
     }>) => void;
@@ -210,6 +212,8 @@ export type WorkflowRunListWindow = Readonly<{
     attentionRunIds?: readonly string[];
     /** Opened, access-filtered Wait facts from the same authorized page as these Runs. */
     activeWaits?: readonly import('@happier-dev/protocol/workflows/workflowProgressV1').WorkflowInvocationDetailV1[];
+    answeredReviews?: readonly import('@happier-dev/protocol/workflows/actionsV1').WorkflowAnsweredReviewV1[];
+    answeredReviewsIncomplete?: true;
     triggerDispositions?: readonly AutomationTriggerDispositionEntryV1[];
     lastSuccessfulReadAt?: number;
 }>;
@@ -1140,12 +1144,13 @@ export function createWorkflowRunsDomain<S extends WorkflowRunsDomain>({
                 workflowRunListWindows[id as keyof typeof workflowRunListWindows] = { ...window,
                     runIds: window.runIds.filter(candidate => !removedIds.has(candidate)),
                     ...(window.activeWaits ? { activeWaits: window.activeWaits.filter(wait => !removedIds.has(wait.index.runId)) } : {}),
+                    ...(window.answeredReviews ? { answeredReviews: window.answeredReviews.filter(review => !removedIds.has(review.runId)) } : {}),
                     ...(sourceArtifactIdsByRunId ? { sourceArtifactIdsByRunId } : {}),
                     ...(window.attentionRunIds ? { attentionRunIds: window.attentionRunIds.filter(candidate => !removedIds.has(candidate)) } : {}) };
             }
             return { ...state, workflowRunsById, workflowRunDetailsById, workflowRunListWindows, workflowRunInvocationsByRunId };
         }),
-        applyWorkflowRunListPage: ({ scope = getActiveServerAccountScope(), windowId, runs, projection, automationRuns = [], metadataByRunId, supportsAnotherRoundByRunId, callerAccessByRunId, nextCursor, mode, attentionRunIds, activeWaits, triggerDispositions, lastSuccessfulReadAt }) =>
+        applyWorkflowRunListPage: ({ scope = getActiveServerAccountScope(), windowId, runs, projection, automationRuns = [], metadataByRunId, supportsAnotherRoundByRunId, callerAccessByRunId, nextCursor, mode, attentionRunIds, activeWaits, answeredReviews, answeredReviewsIncomplete, triggerDispositions, lastSuccessfulReadAt }) =>
             set((state) => {
                 const previous = state.workflowRunListWindows[windowId];
                 // Membership proves ids/order only. Never publish unopened summaries
@@ -1178,6 +1183,11 @@ export function createWorkflowRunsDomain<S extends WorkflowRunsDomain>({
                     const pageRunIdSet = new Set(pageRunIds);
                     windowWaits = [...previous.activeWaits.filter(wait => !pageRunIdSet.has(wait.index.runId)), ...activeWaits];
                 }
+                let reviews = answeredReviews;
+                if (answeredReviews !== undefined && mode === 'append' && previous?.answeredReviews) {
+                    const pageRunIdSet = new Set(pageRunIds);
+                    reviews = [...previous.answeredReviews.filter(review => !pageRunIdSet.has(review.runId)), ...answeredReviews];
+                }
                 const failureNewsRunIds = mergeFailureNewsRunIds(previous?.failureNewsRunIds, membership.runIds, runs);
                 const dispositions = mode === 'append' ? previous?.triggerDispositions : triggerDispositions;
                 const window: WorkflowRunListWindow = { ...membership,
@@ -1185,6 +1195,9 @@ export function createWorkflowRunsDomain<S extends WorkflowRunsDomain>({
                         ? previous.triggerDispositions : dispositions }),
                     ...(windowWaits === undefined ? {} : { activeWaits: previous?.activeWaits && sameStrictJsonValue(previous.activeWaits, windowWaits)
                         ? previous.activeWaits : windowWaits }),
+                    ...(reviews === undefined ? {} : { answeredReviews: sameStrictJsonValue(previous?.answeredReviews, reviews)
+                        ? previous?.answeredReviews : reviews }),
+                    ...(answeredReviewsIncomplete || mode === 'append' && previous?.answeredReviewsIncomplete ? { answeredReviewsIncomplete: true as const } : {}),
                     runIds: previous && sameStrictJsonValue(previous.runIds, membership.runIds) ? previous.runIds : membership.runIds,
                     sourceArtifactIdsByRunId: previous?.sourceArtifactIdsByRunId && sameStrictJsonValue(previous.sourceArtifactIdsByRunId, sourceArtifactIdsByRunId)
                         ? previous.sourceArtifactIdsByRunId : sourceArtifactIdsByRunId,

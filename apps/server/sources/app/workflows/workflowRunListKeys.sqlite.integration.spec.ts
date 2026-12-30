@@ -1,3 +1,4 @@
+import { assertWorkflowRunReviewPage } from "./workflowRunReviewPage.testkit";
 import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationEventDeclarationV1';
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { WorkflowRunSummaryV1Schema } from "@happier-dev/protocol/workflows/workflowProgressV1";
@@ -1124,3 +1125,5 @@ it("bounds listWorkflowRuns when limit is omitted instead of scanning unbounded 
     expect(second.nextCursor).toBeUndefined();
     expect(new Set([...first.runs, ...second.runs].map(run => run.id)).size).toBe(totalRuns);
 });
+
+it("returns an incomplete answered-review Run and advances to an older Run", assertWorkflowRunReviewPage);

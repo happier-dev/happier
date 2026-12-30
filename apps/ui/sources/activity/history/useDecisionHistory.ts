@@ -56,7 +56,12 @@ export function useDecisionHistory({ enabled, page }: DecisionHistoryInput): Dec
     const entries = useRef(new Map<string, SnapshotEntry>());
     const homes = useRef({ online: NO_HOMES, arrivals: new Map<string, number>() });
     const [revision, publish] = useReducer(value => value + 1, 0);
-    const [refreshVersion, refresh] = useReducer(value => value + 1, 0);
+    const [refreshVersion, refreshSessions] = useReducer(value => value + 1, 0);
+    const retryWorkflowReviews = page.retryWorkflowReviews;
+    const refresh = useCallback(() => {
+        refreshSessions();
+        void retryWorkflowReviews?.();
+    }, [retryWorkflowReviews]);
 
     useEffect(() => () => {
         for (const entry of entries.current.values()) entry.group.abort();
@@ -142,8 +147,9 @@ export function useDecisionHistory({ enabled, page }: DecisionHistoryInput): Dec
             }
             if (entry?.result && (entry.pending || entry.refresh !== refreshVersion)) refreshing = true;
         });
-        const status = pending && !sessions.length ? 'loading' : pending || unavailable.length ? 'partial' : 'ready';
-        return { rows: projectDecisionHistory(sessions), unavailable, status, refreshing } as const;
-    }, [activeScope, bindings, displayed, enabled, held, keys, page.pending, page.unavailable, refreshVersion, revision]);
+        const rows = projectDecisionHistory(sessions, page.workflowReviews);
+        const status = pending && !sessions.length && !rows.length ? 'loading' : pending || unavailable.length ? 'partial' : 'ready';
+        return { rows, unavailable, status, refreshing } as const;
+    }, [activeScope, bindings, displayed, enabled, held, keys, page.pending, page.unavailable, page.workflowReviews, refreshVersion, revision]);
     return { ...projection, hasMore: enabled && page.hasMore, loadMore: page.loadMore, refresh };
 }

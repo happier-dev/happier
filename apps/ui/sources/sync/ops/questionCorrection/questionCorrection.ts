@@ -9,7 +9,7 @@ import { QUESTION_CORRECTION_META_KIND_V1, readStoredHappierMetaEnvelope } from 
 import { readSessionComposerMessageAdmission } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { StructuredQuestionAnswerDetailsV1Schema } from '@happier-dev/protocol/tools/structuredQuestionAnswersV1';
 import { pendingRequestOccurrenceKey } from '@happier-dev/session-core/pending';
-import type { DecisionHistoryRow } from '@/activity/history/decisionHistoryTypes';
+import type { DecisionHistoryRow, SessionDecisionHistoryRow } from '@/activity/history/decisionHistoryTypes';
 import { readDecisionRunTranscript } from '@/activity/history/readDecisionRunTranscript';
 import { describeRecordedAnswers, isRecord } from '@/components/tools/renderers/workflow/askUserQuestionContent';
 import { readAddressedSessionInputs } from '@/sync/api/session/sessionMessageInvocationApi';
@@ -67,6 +67,7 @@ export function questionCorrectionLocalId(row: DecisionHistoryRow, draft: Questi
 }
 
 export function canCorrect(row: DecisionHistoryRow): QuestionCorrectionEligibility {
+    if (row.workflowReview) return { ok: false, reason: 'work_over' };
     const { askingSession, occurrence } = row;
     // A correction is an ordinary message; a secret must not be typed into one.
     if (row.questions?.some(question => question.isSecret)) return { ok: false, reason: 'secret_answer' };
@@ -133,7 +134,7 @@ export const send: SendQuestionCorrection = async (row, draft) => {
     const key = keyFor(row);
     const { scope, sessionId } = row.source;
     const home = normalizeCredentialScopeServerId(scope.serverId);
-    if (!home) return failure({ kind: 'refusal', code: 'source_unknown' });
+    if (!home || !sessionId) return failure({ kind: 'refusal', code: 'source_unknown' });
     const corrections = known.get(key)?.corrections ?? EMPTY;
     const same = corrections.find(entry => entry.localId === localId);
     if (same && (same.status === 'sending' || same.status === 'waiting_for_computer' || same.status === 'arrived')) return same;
@@ -189,9 +190,9 @@ function useKnownCorrections(key: string): readonly QuestionCorrection[] {
 }
 
 export const useLatestQuestionCorrection: UseLatestQuestionCorrection = row =>
-    lastMatchingCorrection(useKnownCorrections(row.kind === 'question' ? keyFor(row) : ''), entry => entry.status !== 'failed');
+    lastMatchingCorrection(useKnownCorrections(!row.workflowReview && row.kind === 'question' ? keyFor(row) : ''), entry => entry.status !== 'failed');
 
-export function useQuestionCorrections(row: DecisionHistoryRow, enabled = true): QuestionCorrectionsResult {
+export function useQuestionCorrections(row: SessionDecisionHistoryRow, enabled = true): QuestionCorrectionsResult {
     const { scope, sessionId } = row.source;
     const active = enabled && row.kind === 'question';
     const key = active ? keyFor(row) : '';

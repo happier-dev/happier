@@ -6137,6 +6137,67 @@ definition:
       authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'safe-yolo' } })).refused).toBe(false);
   });
 
+  it('gives answered reviews only to the signed-in person’s own app', async () => {
+    const snapshot = runSnapshot();
+    const definition = validateWorkflowDefinition({ version: 1, blocks: [{ kind: 'wait', id: 'approval',
+      document: { text: 'Which answer stands?' }, result: { kind: 'text' } }] }).normalizedDefinition!;
+    const index = { id: 'answered-wait', runId, sequence: '1', parentRecordId: null, memberOrdinal: '1',
+      attempt: '0', contentRevision: '1', lifecycle: 'completed' as const,
+      createdAt: snapshot.run.createdAt, updatedAt: snapshot.run.updatedAt };
+    const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+      mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId: 'account-1', runId,
+        recordId: index.id, sequence: index.sequence, parentRecordId: null, memberOrdinal: index.memberOrdinal, attempt: '0' },
+      progress: { kind: 'happier.workflow-progress.v1', blockKind: 'wait', invocationPath: { blockId: 'approval', scope: [] },
+        attempt: '0', logicalInvocationRecordId: index.id, result: 'Cup',
+        timing: { startedAt: index.createdAt, finishedAt: index.updatedAt },
+        review: { resultSource: { kind: 'human', accountId: 'account-1' },
+          decision: { kind: 'use_result', requestedFromContentRevision: '0' } } },
+    }));
+    const originSessionId = 'shared';
+    let lists = 0;
+    const attempt = async (context: ActionExecutorContext, facts: unknown = [{ index, contentEnvelope }]) => {
+      const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition,
+        context: { source: { kind: 'inline' }, inputs: {}, machineId: 'machine-a', executionTarget: { kind: 'session' },
+          workspaceTarget: { project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } },
+          origin: { kind: 'direct', originSessionId }, authorization: { principal: { kind: 'host' } } },
+        admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true } });
+      if (!accepted.ok) throw new Error(accepted.error.code);
+      const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+        mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId },
+        acceptedSnapshot: { ...accepted.snapshot, targetSessionIds: ['shared'] },
+      }));
+      const owner = createWorkflowAccountRunActionOwner({ ...ownerDeps({ execute: async operation => {
+        if (operation.operation !== 'list') throw new Error('unexpected_storage_operation');
+        lists += 1;
+        return { runs: [{ ...snapshot.run, origin: { kind: 'direct', originSessionId } }],
+          acceptedEnvelopesByRunId: { [runId]: acceptedEnvelope }, keyCensusByRunId: { [runId]: snapshot.keyCensus },
+          invocationProgressByRunId: { [runId]: facts } };
+      } }), sessionRead: async ({ sessionIds, underSessionId }) => createSessionMembershipReadFixture(sessionIds,
+        underSessionId === 'shared' ? ['shared', 'led'] : []) });
+      return owner.execute({ actionId: 'workflow.run.list', input: { targetSessionId: 'shared', includeAnsweredReviews: true },
+        context: { serverId: 'home', runtimeAccountId: 'account-1', ...context } });
+    };
+    const agent = (accountId: string): ActionExecutorContext => ({ surface: 'agent', authority: 'account_automation', defaultSessionId: 'shared',
+      actionCaller: { kind: 'session', sessionId: 'shared', starterDepth: 0, turnDepth: 0 }, actionRequestAttributionV1: { requestRef: 'turn',
+        requester: { serverId: 'home', accountId }, persona: { serverId: 'home', sessionId: 'shared' }, origin: null } });
+    const app: ActionExecutorContext = { surface: 'ui', authority: 'present_user' };
+    const refused: Readonly<Record<string, ActionExecutorContext>> = {
+      guest: agent('guest'),
+      agent: agent('account-1'),
+      run: { ...agent('account-1'), actionCaller: { kind: 'workflowRun', runId,
+        authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'safe-yolo' } } },
+      token: { surface: 'api', authority: 'account_automation',
+        externalActionCredential: { accountId: 'account-1', principalId: 'account-1', credentialId: 'token-1' } },
+    };
+    for (const [who, context] of Object.entries(refused)) {
+      await expect(attempt(context), who).rejects.toMatchObject({ code: 'present_user_required' });
+    }
+    expect(lists).toBe(0);
+    await expect(attempt(app)).resolves.toMatchObject({ answeredReviews: [{ answer: 'Cup' }] });
+    // The Home couldn't fit this Run's reviews into one response: the Run stays listed and the page says so.
+    await expect(attempt(app, null)).resolves.toMatchObject({ runs: [{ id: runId }], answeredReviews: [], answeredReviewsIncomplete: true });
+  });
+
   it('opens only parked waits in the existing Session Run page', async () => {
     const snapshot = runSnapshot();
     const originSessionId = 'origin-1';

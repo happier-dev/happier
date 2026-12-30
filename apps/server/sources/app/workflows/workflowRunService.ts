@@ -2089,22 +2089,32 @@ export function appendBoundedPage<T>(params: Readonly<{
     nextCursorFor: (row: T) => string;
     hasMoreAfter: (candidateIndex: number) => boolean;
     measurePage?: (page: unknown) => number;
+    reduceOversizedFirstRow?: (row: T) => T;
 }>): { rows: T[]; bytes: number; shortened: boolean } {
     const { existing, existingBytes, candidates, byteLimit } = params;
     if (!Number.isSafeInteger(byteLimit) || byteLimit <= 0) throw new WorkflowRunServiceError("invalid_input");
     const kept = [...existing];
     let bytes = existingBytes;
     const measurePage = params.measurePage ?? measureExternalActionResultResponseEnvelopeUtf8BytesV1;
-    for (const [candidateIndex, row] of candidates.entries()) {
+    const measureRow = (row: T) => {
         const members = params.serializeMembers(row);
         let rowBytes = kept.length === 0 ? 0 : members.length;
         for (const member of members) rowBytes += Buffer.byteLength(member, "utf8");
+        return rowBytes;
+    };
+    for (const [candidateIndex, candidate] of candidates.entries()) {
+        let row = candidate;
+        let rowBytes = measureRow(row);
         const nextCursor = params.hasMoreAfter(candidateIndex) ? params.nextCursorFor(row) : undefined;
         const pageOverheadBytes = measurePage(params.emptyPage(nextCursor)) - 2;
-        if (kept.length > 0 && bytes + rowBytes + pageOverheadBytes > byteLimit) {
-            return { rows: kept, bytes, shortened: true };
+        if (bytes + rowBytes + pageOverheadBytes > byteLimit) {
+            if (kept.length > 0) return { rows: kept, bytes, shortened: true };
+            if (params.reduceOversizedFirstRow) {
+                row = params.reduceOversizedFirstRow(candidate);
+                if (row !== candidate) rowBytes = measureRow(row);
+            }
+            if (bytes + rowBytes + pageOverheadBytes > byteLimit) throw new WorkflowRunServiceError("content_unavailable");
         }
-        if (bytes + rowBytes + pageOverheadBytes > byteLimit) throw new WorkflowRunServiceError("content_unavailable");
         kept.push(row);
         bytes += rowBytes;
     }
@@ -2224,6 +2234,7 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
     addressedSummaries?: true;
     invocationProvenance?: readonly Readonly<{ runId: string; invocationRecordIds: readonly string[] }>[];
     includeActiveWaits?: WorkflowRunListRequestV1['includeActiveWaits'];
+    includeAnsweredReviews?: WorkflowRunListRequestV1['includeAnsweredReviews'];
     includeTriggerDispositions?: WorkflowRunListRequestV1['includeTriggerDispositions'];
     originSessionId?: string; originDiscussionId?: string; targetSessionId?: string; underSessionId?: string; automationId?: string; triggerId?: string; machineId?: string; sourceArtifactId?: string;
     sourceArtifactIds?: readonly string[];
@@ -2238,7 +2249,7 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
     const publicSelection = membershipOnly || activity;
     const addressed = params.addressedSummaries === true;
     const includeHeld = !addressed && !publicSelection && (params.attention === "required" || params.runId !== undefined || params.runIds !== undefined);
-    const includeInvocationProgress = addressed || params.includeActiveWaits || params.invocationProvenance;
+    const includeInvocationProgress = addressed || params.includeActiveWaits || params.invocationProvenance || params.includeAnsweredReviews;
     // A row reads its sealed display summary; the frozen program travels only
     // to pages that name authored steps, or for Runs admitted before summaries.
     const programRequired = addressed || !publicSelection && workflowRunListRequiresAcceptedProgramV1(params);
@@ -2268,6 +2279,7 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
         ...(params.starter ? { starter: params.starter } : {}),
         ...(params.starterOrigin === undefined ? {} : { starterOrigin: params.starterOrigin }),
         ...(params.includeActiveWaits ? { includeActiveWaits: true } : {}),
+        ...(params.includeAnsweredReviews ? { includeAnsweredReviews: true } : {}),
         ...(subject ? { subjectKey: subject.subjectKey } : {}),
         ...(params.originDiscussionId ? { originDiscussionId: params.originDiscussionId } : {}),
         ...(params.activeOrPendingCustody ? { activeOrPendingCustody: true } : {}),
@@ -2343,7 +2355,10 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
         const matches = exactAttention ? observed.filter(row => workflowRunFailureUnseen(row, accountId)
             || row.state !== "cancelled" && index.attentionIds.has(row.id)) : observed;
         const batch = matches.slice(0, batchSize);
-        const retained = addressed ? await readAddressedWorkflowRunProgressInTx(tx, batch.map(row => row.id), params.pageByteLimit) : null;
+        const retained = addressed || params.includeAnsweredReviews
+            ? await readAddressedWorkflowRunProgressInTx(tx, batch.map(row => row.id), params.pageByteLimit,
+                addressed ? undefined : "completed")
+            : null;
         const batchRows = retained === null ? batch : batch.slice(0, retained.runCount);
         const failedSteps = await readSucceededRunsWithFailedStepsInTx(tx, batchRows);
         const pageRows = batchRows.map(row => ({ ...row, hasFailedSteps: failedSteps.has(row.id) }));
@@ -2372,7 +2387,7 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
         const continuation = await readWorkflowRunFrontierContinuationsInTx(tx, workflowRows);
         const pageKeys = readPageKeys && privateRows.length > 0
             ? await withWorkflowRunAccess(() => readPageKeys(tx, snapshots === null ? privateRows : candidateRows.filter(isPrivateRow))) : null;
-        return { candidateRows, ...progress, selectedInvocations, continuation, pageKeys,
+        return { candidateRows, ...progress, selectedInvocations, incompleteRunIds: retained?.incompleteRunIds, continuation, pageKeys,
             bodyBudgetShortened: batchRows.length < batch.length,
             batchHasMore: rows.length > scanned.length || matches.length > batchRows.length,
             scanLast: scanned.at(-1) };
@@ -2407,7 +2422,7 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
             let pageAfterId = afterId;
             let collected: Array<WorkflowRunListCapturedRow & { hasFailedSteps: boolean; workflowAcceptedSnapshotEnvelope: string | null; workflowDisplaySummaryEnvelope: string | null; noPrivateContent: boolean;
                 keyCensus: WorkflowRunRecipientCensusResponseV1 | null;
-                invocationProgress: Array<{ index: ReturnType<typeof projectInvocation>; contentEnvelope: string }>;
+                invocationProgress: Array<{ index: ReturnType<typeof projectInvocation>; contentEnvelope: string }> | null;
                 heldProgress: ReturnType<typeof projectWorkflowHeldProgress>;
                 rootProgress: ReturnType<typeof projectWorkflowInvocationProgress> }> = [];
             // Account once for the bounded sidecar as a sibling JSON member of this page.
@@ -2416,7 +2431,7 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
             let collectedBytes = 2 + dispositionBytes;
             let captured = firstBatch;
             for (;;) {
-                const { candidateRows, rootsByRunId, heldByRunId, approvalHoldsByRunId, selectedInvocations, attentionIds, continuation, pageKeys, bodyBudgetShortened, batchHasMore, scanLast } = captured;
+                const { candidateRows, rootsByRunId, heldByRunId, approvalHoldsByRunId, selectedInvocations, incompleteRunIds, attentionIds, continuation, pageKeys, bodyBudgetShortened, batchHasMore, scanLast } = captured;
                 if (bodyBudgetShortened && candidateRows.length === 0 && collected.length === 0) {
                     throw new WorkflowRunServiceError("content_unavailable");
                 }
@@ -2436,7 +2451,7 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
                         if (!keyCensus) throw new WorkflowRunServiceError("run_not_found");
                         const root = rootsByRunId.get(candidate.id);
                         const rootProgress = projectWorkflowInvocationProgress(root, keyCensus);
-                        const invocationProgress = (invocationRowsByRunId.get(candidate.id) ?? []).flatMap(row => {
+                        const invocationProgress = incompleteRunIds?.has(candidate.id) ? null : (invocationRowsByRunId.get(candidate.id) ?? []).flatMap(row => {
                             const progress = projectWorkflowInvocationProgress(row, keyCensus);
                             if (!progress && addressed) throw new WorkflowRunServiceError("content_unavailable");
                             return progress ? [progress] : [];
@@ -2472,6 +2487,11 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
                         existingBytes: collectedBytes,
                         candidates,
                         byteLimit: params.pageByteLimit,
+                        // Exact JSON sizing can exhaust the page even when the
+                        // raw envelopes fit. The review bodies remain optional.
+                        reduceOversizedFirstRow: params.includeAnsweredReviews && !addressed
+                            ? row => row.invocationProgress?.length ? { ...row, invocationProgress: null } : row
+                            : undefined,
                         // Each Run occupies the `runs` array and the private accepted
                         // sidecar object, so it contributes both exact members.
                         serializeMembers: (row) => !row.keyCensus ? [JSON.stringify(projectListRun(row as WorkflowRunRow))] : [
@@ -3094,29 +3114,42 @@ export const invocationSelect = { id: true, runId: true, sequence: true, parentR
 export type InvocationRow = Prisma.WorkflowRunInvocationGetPayload<{ select: typeof invocationSelect }>;
 
 /** Cap the opaque payload loaded for one admitted batch using the page's existing byte budget. */
-async function readAddressedWorkflowRunProgressInTx(tx: Tx, runIds: readonly string[], pageByteLimit: number) {
-    if (runIds.length === 0) return { runCount: 0, invocations: [] };
+async function readAddressedWorkflowRunProgressInTx(
+    tx: Tx, runIds: readonly string[], pageByteLimit: number, lifecycle?: WorkflowInvocationLifecycleV1,
+) {
+    const incompleteRunIds = new Set<string>();
+    if (runIds.length === 0) return { runCount: 0, invocations: [], incompleteRunIds };
     const { sql, identifier, textBytes } = storageSql();
     const runId = identifier("runId");
     const sizes = await tx.$queryRaw<Array<{ runId: string; bytes: bigint | number }>>(sql.sql`
         SELECT ${runId}, SUM(${textBytes("contentEnvelope")}) AS ${identifier("bytes")}
         FROM ${identifier("WorkflowRunInvocation")}
         WHERE ${runId} IN (${sql.join(runIds)})
+        ${lifecycle === undefined ? sql.sql`` : sql.sql`AND ${identifier("lifecycle")} = ${workflowRunSqlEnumValue("WorkflowInvocationLifecycle", lifecycle)}`}
         GROUP BY ${runId}
     `);
     const bytesByRun = new Map(sizes.map(row => [row.runId, Number(row.bytes)]));
     let remaining = pageByteLimit;
     let runCount = 0;
+    const readRunIds: string[] = [];
     for (const id of runIds) {
-        remaining -= bytesByRun.get(id) ?? 0;
+        const bytes = bytesByRun.get(id) ?? 0;
+        // An optional review sidecar larger than an entire page cannot fit
+        // on a later page. Keep the Run and let the cursor pass it.
+        if (lifecycle !== undefined && bytes > pageByteLimit) {
+            incompleteRunIds.add(id);
+            runCount++;
+            continue;
+        }
+        remaining -= bytes;
         if (remaining < 0) break;
+        readRunIds.push(id);
         runCount++;
     }
-    if (runCount === 0) return { runCount, invocations: [] };
-    const invocations = await tx.workflowRunInvocation.findMany({
-        where: { runId: { in: runIds.slice(0, runCount) } }, select: invocationSelect,
+    const invocations = readRunIds.length === 0 ? [] : await tx.workflowRunInvocation.findMany({
+        where: { runId: { in: readRunIds }, ...(lifecycle === undefined ? {} : { lifecycle }) }, select: invocationSelect,
     });
-    return { runCount, invocations };
+    return { runCount, invocations, incompleteRunIds };
 }
 
 /** Read exact provenance and parked reviews for the admitted page. */

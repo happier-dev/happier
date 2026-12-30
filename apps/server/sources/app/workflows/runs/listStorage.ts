@@ -14,7 +14,7 @@ export async function listStoredWorkflowRuns(
     retainedHistory?: true,
 ) {
     const { request, subjectIndex, includeSubjectActiveWaits, activeOrPendingCustody, pageByteLimit } = operation;
-    if (request.subject !== undefined || subjectIndex && (request.projection !== undefined || request.includeTriggerDispositions)
+    if (request.subject !== undefined || subjectIndex && (request.projection !== undefined || request.includeTriggerDispositions || request.includeAnsweredReviews)
         || includeSubjectActiveWaits && !subjectIndex
         || activeOrPendingCustody && (request.projection !== "membership" || !request.machineId || !(request.automationId || request.runId))) {
         throw new WorkflowRunServiceError("invalid_input");

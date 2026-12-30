@@ -32,6 +32,10 @@ export function useDecisionAnswerer(row: DecisionHistoryRow, automationName: str
 
 /** Somebody else answered in the person's place: a lead, another Session or the starter's Workflow. */
 export function wasAnsweredForPerson(row: DecisionHistoryRow): boolean {
+    if (row.workflowReview) {
+        const source = row.workflowReview.review.resultSource;
+        return source.kind === 'human' && source.accountId !== row.source.scope.accountId;
+    }
     return row.kind === 'question' && (row.answeredBy?.kind === 'automation' || row.answeredBy?.kind === 'session');
 }
 
