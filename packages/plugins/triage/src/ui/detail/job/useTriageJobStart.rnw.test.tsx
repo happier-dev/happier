@@ -48,6 +48,7 @@ it('launches only startable pieces using their own versions and reports the conc
         const id = testkitTriageActionId(action);
         if (id === 'actions/read-v1') return readTriageActionsForSurface({ v: 1 }, { catalog: catalog.catalog(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1) });
         if (id === 'projects.list') return { items: [], truncated: false };
+        if (id === 'tasks.internal.list') return list;
         expect(id).toBe('sessions/start-entry-v1');
         const { entryRef, take } = TriageStartEntrySessionInputV1Schema.parse(input);
         calls.push([entryRef.entryId, take?.expectedVersion]);
