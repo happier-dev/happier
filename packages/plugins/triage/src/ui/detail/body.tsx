@@ -2,6 +2,7 @@ import * as React from 'react';
 
 import {
   EmptyState,
+  HAPPIER_PAGE_METRICS,
   ScrollArea,
   Stack,
   Tabs,
@@ -37,6 +38,8 @@ const SHARED_TAB_COPY = Object.freeze({
 export const TRIAGE_DETAIL_PAGE_KIND_V1 = Object.freeze({ pluginId: 'happier.triage', localId: 'entry' });
 
 const FILL_STYLE = Object.freeze({ flex: 1, minWidth: 0, minHeight: 0 });
+/** What scrolls above a pinned foot runs up to the foot's line; its last row still ends this far above it. */
+export const TRIAGE_FOOT_ROOM_STYLE_V1 = Object.freeze({ paddingBottom: HAPPIER_PAGE_METRICS.groupSeparatorGapPx });
 
 /**
  * A pushed (phone) detail's title and facts, led into the story that scrolls so they scroll away with the page
@@ -122,6 +125,7 @@ function SourceDetailInstance(props: Readonly<{
   publishFilesCount(count: number | null): void;
   /** The phone detail scrolls as one page (D21), including panels that own a bounded List in a pane. */
   pageScroll?: boolean;
+  footed?: boolean;
 }>): React.ReactElement {
   const [lastPanel, setLastPanel] = React.useState({ id: props.panel ?? 'overview', scrollOwner: props.scrollOwner });
   if (props.panel !== null && (props.panel !== lastPanel.id || props.scrollOwner !== lastPanel.scrollOwner)) {
@@ -150,7 +154,7 @@ function SourceDetailInstance(props: Readonly<{
       clipContentOverflow
       style={FILL_STYLE}
       scrollEnabled={props.panel !== null && !ownsScroller}
-      contentContainerStyle={ownsScroller ? FILL_STYLE : undefined}
+      contentContainerStyle={ownsScroller ? FILL_STYLE : props.footed ? TRIAGE_FOOT_ROOM_STYLE_V1 : undefined}
     >
       <Stack gap={ownsScroller ? undefined : overview ? 'large' : 'medium'} style={ownsScroller ? FILL_STYLE : undefined}>
         {pageScroll && props.panel !== null ? <Tabs.Lead /> : null}
@@ -175,6 +179,8 @@ export function TriageDetailTabbedBody(props: Readonly<{
   tabSelection?: TriageDetailTabSelectionV1;
   actionsNavigation?: TriageDetailActionsNavigationV1;
   pushed?: boolean;
+  /** A pinned foot ends the detail's column under these panels. */
+  footed?: boolean;
   tabs: readonly TriageDetailTabV1[];
   /**
    * The entry's source mount; `null` while its first read settles. The tab row the kind declares stands from first
@@ -308,6 +314,7 @@ export function TriageDetailTabbedBody(props: Readonly<{
                   publishVisiblePanels={publishEntryPanels}
                   publishFilesCount={publishEntryFilesCount}
                   pageScroll={props.pushed === true}
+                  footed={props.footed}
                 />}
               </Tabs.Item>
               <Tabs.Item value="fixPullRequest" title="" retention="retain">
@@ -333,6 +340,7 @@ export function TriageDetailTabbedBody(props: Readonly<{
                       publishVisiblePanels={publishFixPanels}
                       publishFilesCount={publishFixFilesCount}
                       pageScroll={props.pushed === true}
+                      footed={props.footed}
                     />
                     </TriageEvidenceDisclosureProvider>
                   </Stack>
@@ -344,7 +352,7 @@ export function TriageDetailTabbedBody(props: Readonly<{
                 ))}
               </Tabs.Item>
               <Tabs.Item value="none" title="">
-                <ScrollArea clipContentOverflow style={FILL_STYLE}>
+                <ScrollArea clipContentOverflow style={FILL_STYLE} contentContainerStyle={props.footed ? TRIAGE_FOOT_ROOM_STYLE_V1 : undefined}>
                   <Stack gap="large">{props.pushed === true && slot === 'none' ? <Tabs.Lead /> : null}{props.overviewLead}{props.overviewTail}</Stack>
                 </ScrollArea>
               </Tabs.Item>

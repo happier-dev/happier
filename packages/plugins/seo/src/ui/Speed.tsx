@@ -404,6 +404,7 @@ export function SeoLabRunDetail(
 ) {
   const words = useSeoWords();
   const { text } = words;
+  const theme = usePluginTheme();
   const { run } = props;
   const facts = labFacts(run, words);
   const diff = labDiffRows(run, words);
@@ -419,7 +420,7 @@ export function SeoLabRunDetail(
       ].join(' · ')}
       onClose={props.onClose}
     >
-      <Stack gap="large" testID="seo-lab-detail">
+      <Stack gap="large" testID="seo-lab-detail" style={{ paddingBottom: theme.spacing.medium }}>
         <ItemGroup
           title={text('plugins.seo.ui.labMetrics', 'Lab metrics')}
           surface="none"

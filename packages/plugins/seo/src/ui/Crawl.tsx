@@ -180,7 +180,7 @@ export function SeoUrlInspection(
       subtitle={props.url}
       onClose={props.onClose}
     >
-      <Stack gap="large" testID="seo-url-inspection" style={{ paddingTop: theme.spacing.medium }}>
+      <Stack gap="large" testID="seo-url-inspection" style={{ paddingVertical: theme.spacing.medium }}>
         {props.unavailable && 'failure' in props.unavailable ? (
           <Action.Failure execution={props.unavailable.failure} onRetry={props.unavailable.onRetry} />
         ) : props.unavailable ? (

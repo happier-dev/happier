@@ -131,7 +131,7 @@ import {
 import { useTriageEntryDetail } from './useTriageEntryDetail.js';
 import { TriageLinkedSessions, TriageLinkedSessionsAttention } from './linkedSessions.js';
 import { TriageDetailWholeBody, TriageSessionPanel } from './sessionPanel.js';
-import { TriageDetailPageLeadProvider, TriageDetailPanelMount, TriageDetailTabbedBody, type TriageDetailActionsNavigationV1, type TriageDetailSourceMountV1, type TriageDetailTabSelectionV1 } from './body.js';
+import { TRIAGE_FOOT_ROOM_STYLE_V1, TriageDetailPageLeadProvider, TriageDetailPanelMount, TriageDetailTabbedBody, type TriageDetailActionsNavigationV1, type TriageDetailSourceMountV1, type TriageDetailTabSelectionV1 } from './body.js';
 import { TriageAgentStep, TriagePermissionCard, type TriageAgentEntryV1 } from './storyRail.js';
 import { describeTriageAgentStatusV1 } from './agentState.js';
 import { readTriageActivityNextV1, readTriageActivitySessionEventsV1, TriageActivityNext } from './activityAgent.js';
@@ -300,6 +300,9 @@ const DETAIL_FILL_STYLE_V1 = Object.freeze({ flex: 1, minWidth: 0, minHeight: 0 
 /** The story's clip stands in the page's gutter, so a fill or a focus ring that hangs over the page's edge is drawn whole. */
 const DETAIL_TASK_SCROLL_STYLE_V1 = Object.freeze({ ...DETAIL_FILL_STYLE_V1, marginLeft: -10 });
 const DETAIL_TASK_SCROLL_CONTENT_STYLE_V1 = Object.freeze({ paddingLeft: 10 });
+const DETAIL_TASK_SCROLL_FOOTED_CONTENT_STYLE_V1 = Object.freeze({ ...DETAIL_TASK_SCROLL_CONTENT_STYLE_V1, ...TRIAGE_FOOT_ROOM_STYLE_V1 });
+/** A body that scrolls itself (the Session's chat) keeps its room outside, above the foot's line. */
+const DETAIL_ABOVE_FOOT_STYLE_V1 = Object.freeze({ ...DETAIL_FILL_STYLE_V1, ...TRIAGE_FOOT_ROOM_STYLE_V1 });
 const DETAIL_TITLE_STYLE_V1 = Object.freeze({ flex: 1, minWidth: 0 });
 
 const EMPTY_SESSIONS: readonly TriageLinkedSessionProjectionV1[] = Object.freeze([]);
@@ -1707,6 +1710,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   const [personFoot, setPersonFoot] = React.useState<React.ReactNode | null>(null);
   const answering = personFoot !== null && tabSelection.value === 'overview' && !publishing;
   const pinned = props.pushed === true && actionRegionAvailable && !answering;
+  const footed = answering || pinned;
   // A pushed phone detail on its Session tab gives the chat the page: the entry's facts step aside (the host band's
   // identity and the pinned actions stay), and return with any other tab.
   const sessionFocus = props.pushed === true && tabSelection.value === 'session';
@@ -1735,7 +1739,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
     // The story scrolls in the room the facts and the pinned actions leave, however tall those are: a source that keeps
     // its whole detail scrolls itself, but a task's chapters are Triage's own.
     const wrapWholeSurface = (notes: React.ReactElement) => !isTask ? <>{notes}{subjectRuns}</> : (
-      <ScrollArea clipContentOverflow style={DETAIL_TASK_SCROLL_STYLE_V1} contentContainerStyle={DETAIL_TASK_SCROLL_CONTENT_STYLE_V1}
+      <ScrollArea clipContentOverflow style={DETAIL_TASK_SCROLL_STYLE_V1} contentContainerStyle={footed ? DETAIL_TASK_SCROLL_FOOTED_CONTENT_STYLE_V1 : DETAIL_TASK_SCROLL_CONTENT_STYLE_V1}
         testID={TRIAGE_DETAIL_TASK_SCROLL_TEST_ID_V1}>
       <TriageTaskStory
         task={task}
@@ -1858,6 +1862,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           <TriageEvidenceDisclosureProvider disclosure={evidenceDisclosure}>
             <TriageDetailTabbedBody
               pushed={props.pushed}
+              footed={footed}
               key={entryMount.instanceKey}
               tabs={composition.tabs}
               sessionTab={composition.sessionTab}
@@ -2047,12 +2052,12 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
       />}
     </Stack>
   ) : (
-    <Stack style={DETAIL_FILL_STYLE_V1}>
+    <Stack gap="none" style={DETAIL_FILL_STYLE_V1}>
     <TriageJobNoticeSeat foot={answering && openTask === null ? <DetailsPaneFooter testID={TRIAGE_DETAIL_FOOTER_TEST_ID_V1}>{personFoot}</DetailsPaneFooter> : pinned && !publishTask ? <DetailsPaneFooter testID={TRIAGE_DETAIL_FOOTER_TEST_ID_V1}>{actionRegion}</DetailsPaneFooter> : null}>
     {job.job === null || job.key === null || selected === null ? null : <TriageTaskYesNotice key={job.key} entryKey={job.key} job={job.job} activity={job.activity} yes={yes?.task.key === job.key ? yes : null}
       lastRead={job.lastRead} sourceInstanceId={selected.sourceInstanceId} onApplied={refreshTask} />}
     {/* The Collection's detail body owns the edge (given `detailHeader`); the footer below spans the detail. */}
-    <Stack gap="medium" style={DETAIL_FILL_STYLE_V1}>
+    <Stack gap="medium" style={footed && sessionFocus && openTask === null ? DETAIL_ABOVE_FOOT_STYLE_V1 : DETAIL_FILL_STYLE_V1}>
       {headerInStory || headerInTask ? null : (
       <ScrollArea clipContentOverflow style={DETAIL_HEADER_SCROLL_STYLE_V1}>
       <Stack gap="small">{headerContents}</Stack>
@@ -2067,7 +2072,8 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
         </TriageDetailPageLeadProvider>
       </Stack>
       {openTask === null ? null : (
-        <ScrollArea style={DETAIL_FILL_STYLE_V1} testID={TRIAGE_DETAIL_TASK_EDITOR_TEST_ID_V1}>
+        <ScrollArea style={DETAIL_FILL_STYLE_V1} contentContainerStyle={pinned && !publishTask ? TRIAGE_FOOT_ROOM_STYLE_V1 : undefined}
+          testID={TRIAGE_DETAIL_TASK_EDITOR_TEST_ID_V1}>
           <Stack gap="medium">{headerInTask ? headerLead : null}{openTask}</Stack>
         </ScrollArea>
       )}

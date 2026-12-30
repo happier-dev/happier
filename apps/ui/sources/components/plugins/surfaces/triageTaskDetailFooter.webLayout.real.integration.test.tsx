@@ -6,7 +6,7 @@ import { View } from 'react-native';
 import { expect, it, vi } from 'vitest';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
-import { defineUiSurface } from '@happier-dev/plugin-ui';
+import { defineUiSurface, HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testing/v1';
@@ -52,8 +52,11 @@ function AppBar({ refusal, children }: React.PropsWithChildren<{ refusal: number
 }
 
 // Phone walkthrough on the 12-28 App: a refused Send opened its Details in the pinned actions, and the linked Session's
-// card at the end of the task lay under them with no way to scroll it clear.
-it.each([0, 260])("scrolls a phone task's last lines clear of its pinned actions, however tall those are (%i px of details)", async (refusal) => {
+// card at the end of the task lay under them with no way to scroll it clear. On 12-30 the story was cut 12 px above the
+// actions' line, a row ending in an empty strip: it runs up to the line, and only its end stands clear of it.
+it.each([
+    { story: 'whole', refusal: 0 }, { story: 'whole', refusal: 260 }, { story: 'tabbed', refusal: 0 },
+] as const)("runs a phone task's $story story up to its pinned actions and ends it clear of them ($refusal px of details)", async ({ story, refusal }) => {
     const width = 390;
     const height = 760;
     const triage = createTriageSourceV1Fixture();
@@ -91,7 +94,8 @@ it.each([0, 260])("scrolls a phone task's last lines clear of its pinned actions
     const contributorManifest = definePlugin({ id: source.pluginId, version: '1.0.0',
         ui: { renderers: [{ id: identity.localId, kind: 'declarative', root: { kind: 'text', text: 'Task notes' } }] } }).manifest;
     const descriptor = TriageSourceDescriptorV1Schema.parse({ ...triage.descriptor,
-        kinds: [{ id: 'issue', task: true, workflowSubject: 'issue', displayName: 'Issue' }] });
+        kinds: [{ id: 'issue', task: true, workflowSubject: 'issue', displayName: 'Issue',
+            ...(story === 'tabbed' ? { detailTabs: [{ kind: 'shared', id: 'overview' }] } : {}) }] });
     let fixture!: PluginUiTestkit;
     await act(async () => {
         fixture = await createPluginUiTestkit({
@@ -103,7 +107,7 @@ it.each([0, 260])("scrolls a phone task's last lines clear of its pinned actions
                         connectionLabel="Fixture" target={{ kind: 'entry', sectionId: null, entryRef, sourceInstanceId }} actions={actions}
                         admittedInstance={triage.configuredInstance} originComposer={null}
                         pin={{ row: projectTriageWindowRow(row, new Map()), handlers: { busyKey: null, unavailableReason: null, onSetPinned() {} } }}
-                        tabSelection={{ value: 'details', onChange() {} }}
+                        tabSelection={{ value: story === 'tabbed' ? 'overview' : 'details', onChange() {} }}
                         sessionSelection={{ value: null, onChange() {}, onAvailableSessionsChange() {}, onLoadMore() {} }} />
                 </View>
             </HappierPageBarFrameProvider></AppBar>),
@@ -133,17 +137,22 @@ it.each([0, 260])("scrolls a phone task's last lines clear of its pinned actions
         let scroller = document.querySelector<HTMLElement>('[data-testid="task-last-line"]')!.parentElement;
         while (scroller !== null && !/auto|scroll/.test(getComputedStyle(scroller).overflowY)) scroller = scroller.parentElement;
         scroller?.setAttribute('data-testid', 'task-scroller');
+        // The end of what scrolls, whatever chapter stands last.
+        scroller?.firstElementChild?.lastElementChild?.setAttribute('data-testid', 'story-end');
         const layout = await measureWebLayout(document.body, {
             viewport: { width, height }, settle: (replay) => act(replay),
             ...(scroller === null ? {} : { scrollToEndTestId: 'task-scroller' }),
-            ...(shots ? { screenshotPath: `${shots}/detail-${refusal}.png` } : {}),
+            ...(shots ? { screenshotPath: `${shots}/detail-${story}-${refusal}.png` } : {}),
         });
         const footer = layout.rect(TRIAGE_DETAIL_FOOTER_TEST_ID_V1);
         const last = layout.rect('task-last-line');
         expect(footer.height).toBeGreaterThan(refusal);
         expect(footer.bottom).toBeLessThanOrEqual(height + 1);
         expect(last.bottom, 'the last line ends above the actions').toBeLessThanOrEqual(footer.top + 1);
-        expect(last.receivesPointer).toBe(true);
+        expect(Math.abs(layout.rect('task-scroller').bottom - footer.top), 'the story is cut at the actions, not above them').toBeLessThanOrEqual(1);
+        expect(footer.top - layout.rect('story-end').bottom, 'the end of the story keeps the page’s room').toBeCloseTo(HAPPIER_PAGE_METRICS.groupSeparatorGapPx, 0);
+        // A tabbed story has Triage's own chapters after the source's.
+        if (story === 'whole') expect(last.receivesPointer).toBe(true);
     } finally {
         await fixture.dispose();
     }

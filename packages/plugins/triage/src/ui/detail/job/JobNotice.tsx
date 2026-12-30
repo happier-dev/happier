@@ -17,7 +17,7 @@ export function TriageJobNoticeSeat(props: Readonly<{ children: React.ReactNode;
   const [notice, setNotice] = React.useState<React.ReactNode>(null);
   return <SeatContext.Provider value={setNotice}>
     {props.children}
-    {notice === null ? null : <Stack style={SEAT_STYLE}><Stack align="center" style={CARD_PLACE_STYLE}><Stack style={CARD_STYLE}>{notice}</Stack></Stack></Stack>}
+    {notice === null ? null : <Stack style={SEAT_STYLE}><Stack align="center" style={props.foot === null ? CARD_PLACE_STYLE : CARD_OVER_FOOT_STYLE}><Stack style={CARD_STYLE}>{notice}</Stack></Stack></Stack>}
     {props.foot}
   </SeatContext.Provider>;
 }
@@ -72,6 +72,8 @@ function useStoppedReason(text: PluginTranslate, stopped: Stopped | undefined): 
 const SEAT_STYLE = Object.freeze({ height: 0, zIndex: 2 });
 /** Past the page's own margins, so the card keeps 12 from the screen's edges on a phone. */
 const CARD_PLACE_STYLE = Object.freeze({ position: 'absolute' as const, left: -8, right: -8, bottom: 12 });
+/** Over a foot the card stands clear of the foot's line. */
+const CARD_OVER_FOOT_STYLE = Object.freeze({ ...CARD_PLACE_STYLE, bottom: 24 });
 /** The width of a phone, and no wider beside a list: one compact card in the middle. */
 const CARD_STYLE = Object.freeze({ width: '100%' as const, maxWidth: 420 });
 const WORDS_STYLE = Object.freeze({ minWidth: 0 });

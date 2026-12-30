@@ -40,6 +40,7 @@ import { TriageTaskOriginLink, TriageTaskReviewOriginLink } from './taskOrigin.j
 import { useLinkedSessionOpen } from './useLinkedSessionOpen.js';
 import { useTriagePluralCount } from '../pluralCount.js';
 import { TriageTaskDraftCrumbSlotContext } from './taskDraftCrumb.js';
+import { TRIAGE_FOOT_ROOM_STYLE_V1 } from './body.js';
 import { isTaskVersionConflict, taskTransitionFieldsUnconfirmed, taskWriteNoticeMessage, taskSourceLinkLabel } from '../taskWriteMessage.js';
 import { TaskWriteFailureDetails, TaskWriteNotice } from './TaskWriteNotice.js';
 import { renderTriageAssigneeFace, TriageStoryFactsProvider, useTriageAssigneeDirectory, useTriageAssigneeNames, useTriageSelfAssigneeLabel, type TriageStoryFactsV1 } from '@happier-dev/triage-sources/ui';
@@ -768,7 +769,7 @@ export function TriageCreateTaskFields(props: Readonly<{
       }
     }
     return <Stack gap="none" style={TASK_DRAFT_FILL_STYLE}>
-      <ScrollArea style={TASK_DRAFT_FILL_STYLE}><Stack gap="medium">
+      <ScrollArea style={TASK_DRAFT_FILL_STYLE} contentContainerStyle={TRIAGE_FOOT_ROOM_STYLE_V1}><Stack gap="medium">
         {originContext}
         {discussionQuotes}
         <TaskWriteNotice result={write.result} sessionLink={write.sessionLink} sessionLinkFailure={write.sessionLinkFailure}
@@ -985,7 +986,7 @@ export function TriageCreateTaskFields(props: Readonly<{
   // The draft is the task's detail before it exists (lab `create-*`, polish-1130): the title, the notes written in
   // place as the document they become, then the place's own properties. Create is pinned at the foot.
   return <Stack gap="none" style={TASK_DRAFT_FILL_STYLE}>
-    <ScrollArea style={TASK_DRAFT_FILL_STYLE}>
+    <ScrollArea style={TASK_DRAFT_FILL_STYLE} contentContainerStyle={TRIAGE_FOOT_ROOM_STYLE_V1}>
       <Stack gap="large">
         {originContext}
         {write.originErrorLink !== 'failed' && write.originErrorLink !== 'unknown' ? null : <Stack gap="small">

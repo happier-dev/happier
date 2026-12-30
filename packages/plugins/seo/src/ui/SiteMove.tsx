@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Button, DetailsPane, DetailsPaneFooter, Action, HostedConnectedAccountCredential, LoadingState, Stack, Text,
+import { Button, DetailsPane, DetailsPaneFooter, Action, HAPPIER_PAGE_METRICS, HostedConnectedAccountCredential, LoadingState, Stack, Text,
   usePluginHostApi, usePluginTranslation, useSurfaceContext } from '@happier-dev/plugin-ui';
 import { growthPlacementHasCloudHistory, type GrowthPlacementDestination, type GrowthPlacementRecord } from '@happier-dev/plugin-sdk/protocol';
 import type { Site } from '../sites.js';
@@ -79,7 +79,7 @@ export function SeoSiteMoveSurface(props: Readonly<{
   return (
     <DetailsPane open title={text('plugins.seo.ui.moveSite', 'Move site')} subtitle={site.displayName} onClose={props.onClose}>
       {placementRead.kind === 'ready' ? (
-        <Stack gap="large" testID="seo-site-move">
+        <Stack gap="large" testID="seo-site-move" style={{ paddingBottom: HAPPIER_PAGE_METRICS.groupSeparatorGapPx }}>
           <Text variant="label" emphasis="semiBold" value={rebindPending
             ? text('plugins.seo.ui.historyOn', 'History on {machine}', { machine: currentName })
             : text('plugins.seo.ui.nowOn', 'Now on {currentName}', { currentName })} />
