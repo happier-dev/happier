@@ -124,6 +124,8 @@ const en = {
   selectNamed: ({ name }: Name) => `Choose ${name}`,
   chosen: ({ count }: Count) => `${count} chosen`,
   othersWork: ({ count }: Count) => count === 1 ? '1 other keeps working' : `${count} others keep working`,
+  notChecked: 'Not checked yet',
+  newPaused: ({ count }: Count) => count === 0 ? 'New work is paused' : `New work is paused. ${count === 1 ? '1 agent still works' : `${count} agents still work`}`,
   stopCount: ({ count }: Count) => `Stop ${count}`,
   pieces: {
     accept: 'Accept',
@@ -275,6 +277,8 @@ export const stepInTranslations = {
     selectNamed: ({ name }) => `${name} auswählen`,
     chosen: ({ count }) => `${count} ausgewählt`,
     othersWork: ({ count }) => count === 1 ? '1 anderer arbeitet weiter' : `${count} andere arbeiten weiter`,
+    notChecked: 'Noch nicht geprüft',
+    newPaused: ({ count }) => count === 0 ? 'Neue Arbeit ist angehalten' : `Neue Arbeit ist angehalten. ${count === 1 ? '1 Agent arbeitet noch' : `${count} Agenten arbeiten noch`}`,
     stopCount: ({ count }) => `${count} stoppen`,
     pieces: {
       accept: 'Annehmen',
@@ -421,6 +425,8 @@ export const stepInTranslations = {
     selectNamed: ({ name }) => `Elegir ${name}`,
     chosen: ({ count }) => count === 1 ? '1 elegido' : `${count} elegidos`,
     othersWork: ({ count }) => count === 1 ? '1 más sigue trabajando' : `${count} más siguen trabajando`,
+    notChecked: 'Aún no comprobado',
+    newPaused: ({ count }) => count === 0 ? 'El trabajo nuevo está en pausa' : `El trabajo nuevo está en pausa. ${count === 1 ? '1 agente sigue trabajando' : `${count} agentes siguen trabajando`}`,
     stopCount: ({ count }) => `Detener ${count}`,
     pieces: {
       accept: 'Aceptar',
@@ -567,6 +573,8 @@ export const stepInTranslations = {
     selectNamed: ({ name }) => `Choisir ${name}`,
     chosen: ({ count }) => count === 1 ? '1 choisi' : `${count} choisis`,
     othersWork: ({ count }) => count === 1 ? '1 autre continue de travailler' : `${count} autres continuent de travailler`,
+    notChecked: 'Pas encore vérifié',
+    newPaused: ({ count }) => count === 0 ? 'Les nouveaux travaux sont suspendus' : `Les nouveaux travaux sont suspendus. ${count === 1 ? '1 agent travaille encore' : `${count} agents travaillent encore`}`,
     stopCount: ({ count }) => `Arrêter ${count}`,
     pieces: {
       accept: 'Accepter',
@@ -713,6 +721,8 @@ export const stepInTranslations = {
     selectNamed: ({ name }) => `Scegli ${name}`,
     chosen: ({ count }) => count === 1 ? '1 scelto' : `${count} scelti`,
     othersWork: ({ count }) => count === 1 ? '1 altro continua a lavorare' : `Altri ${count} continuano a lavorare`,
+    notChecked: 'Non ancora verificato',
+    newPaused: ({ count }) => count === 0 ? 'Il nuovo lavoro è in pausa' : `Il nuovo lavoro è in pausa. ${count === 1 ? '1 agente lavora ancora' : `${count} agenti lavorano ancora`}`,
     stopCount: ({ count }) => `Ferma ${count}`,
     pieces: {
       accept: 'Accetta',
@@ -859,6 +869,8 @@ export const stepInTranslations = {
     selectNamed: ({ name }) => `Escolher ${name}`,
     chosen: ({ count }) => count === 1 ? '1 escolhido' : `${count} escolhidos`,
     othersWork: ({ count }) => count === 1 ? '1 outro continua trabalhando' : `${count} outros continuam trabalhando`,
+    notChecked: 'Ainda não verificado',
+    newPaused: ({ count }) => count === 0 ? 'O trabalho novo está em pausa' : `O trabalho novo está em pausa. ${count === 1 ? '1 agente ainda trabalha' : `${count} agentes ainda trabalham`}`,
     stopCount: ({ count }) => `Parar ${count}`,
     pieces: {
       accept: 'Aceitar',
@@ -1005,6 +1017,8 @@ export const stepInTranslations = {
     selectNamed: ({ name }) => `Tria ${name}`,
     chosen: ({ count }) => count === 1 ? '1 triat' : `${count} triats`,
     othersWork: ({ count }) => count === 1 ? '1 altre continua treballant' : `${count} altres continuen treballant`,
+    notChecked: 'Encara no s’ha comprovat',
+    newPaused: ({ count }) => count === 0 ? 'La feina nova està en pausa' : `La feina nova està en pausa. ${count === 1 ? '1 agent encara treballa' : `${count} agents encara treballen`}`,
     stopCount: ({ count }) => `Atura’n ${count}`,
     pieces: {
       accept: 'Accepta',
@@ -1151,6 +1165,8 @@ export const stepInTranslations = {
     selectNamed: ({ name }) => `Wybierz: ${name}`,
     chosen: ({ count }) => `Wybrano: ${count}`,
     othersWork: ({ count }) => count === 1 ? '1 inny pracuje dalej' : `Pozostali pracują dalej: ${count}`,
+    notChecked: 'Jeszcze niesprawdzone',
+    newPaused: ({ count }) => count === 0 ? 'Nowa praca jest wstrzymana' : `Nowa praca jest wstrzymana. ${`Nadal pracujący agenci: ${count}`}`,
     stopCount: ({ count }) => `Zatrzymaj ${count}`,
     pieces: {
       accept: 'Przyjmij',
@@ -1297,6 +1313,8 @@ export const stepInTranslations = {
     selectNamed: ({ name }) => `Выбрать: ${name}`,
     chosen: ({ count }) => `Выбрано: ${count}`,
     othersWork: ({ count }) => count === 1 ? 'Ещё 1 продолжает работу' : `Продолжают работу: ${count}`,
+    notChecked: 'Ещё не проверено',
+    newPaused: ({ count }) => count === 0 ? 'Новая работа приостановлена' : `Новая работа приостановлена. ${`Ещё работает агентов: ${count}`}`,
     stopCount: ({ count }) => `Остановить ${count}`,
     pieces: {
       accept: 'Принять',
@@ -1443,6 +1461,8 @@ export const stepInTranslations = {
     selectNamed: ({ name }) => `${name}を選択`,
     chosen: ({ count }) => `${count}件を選択中`,
     othersWork: ({ count }) => `ほかの${count}件は作業を続けます`,
+    notChecked: 'まだ確認していません',
+    newPaused: ({ count }) => count === 0 ? '新しい作業は一時停止中です' : `新しい作業は一時停止中です。${`${count}件のエージェントがまだ作業しています`}`,
     stopCount: ({ count }) => `${count}件を停止`,
     pieces: {
       accept: '承認',
@@ -1589,6 +1609,8 @@ export const stepInTranslations = {
     selectNamed: ({ name }) => `选择 ${name}`,
     chosen: ({ count }) => `已选择 ${count} 个`,
     othersWork: ({ count }) => `其他 ${count} 个继续工作`,
+    notChecked: '尚未检查',
+    newPaused: ({ count }) => count === 0 ? '新工作已暂停' : `新工作已暂停。${`仍有 ${count} 个智能体在工作`}`,
     stopCount: ({ count }) => `停止 ${count} 个`,
     pieces: {
       accept: '接受',
@@ -1735,6 +1757,8 @@ export const stepInTranslations = {
     selectNamed: ({ name }) => `選取 ${name}`,
     chosen: ({ count }) => `已選取 ${count} 個`,
     othersWork: ({ count }) => `其他 ${count} 個繼續工作`,
+    notChecked: '尚未檢查',
+    newPaused: ({ count }) => count === 0 ? '新工作已暫停' : `新工作已暫停。${`仍有 ${count} 個代理在工作`}`,
     stopCount: ({ count }) => `停止 ${count} 個`,
     pieces: {
       accept: '接受',

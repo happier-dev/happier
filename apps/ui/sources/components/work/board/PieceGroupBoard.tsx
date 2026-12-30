@@ -187,9 +187,9 @@ export function PieceGroupBoard<Entry extends PieceGroupBoardEntry>(props: Reado
                 tone: group === 'needs_you' ? 'attention' : 'neutral',
                 mark: group === 'needs_you' && members.length === 0 ? <View style={styles.nobody}><PieceMark state="working" round={round} size={round ? 13 : 18} theme={theme} /></View>
                     : <PieceMark state={group} round={round} size={round ? 13 : 18} theme={theme} />,
-                count: members.length - aside,
+                count: members.length - aside || aside,
                 // Beside other columns the head has no room for them; their own rows below say who they are.
-                ...(aside === 0 || describeCount === undefined || layout === 'columns' ? {} : { description: t('sessionWork.board.andAgents', { agents: describeCount(aside, true) }) }),
+                ...(aside === 0 || aside === members.length || describeCount === undefined || layout === 'columns' ? {} : { description: t('sessionWork.board.andAgents', { agents: describeCount(aside, true) }) }),
                 ...(!wide && gathered?.column === group ? { lead: gathered.content } : {}),
                 ...(group in EMPTY_WORDS ? { emptyStatement: t(EMPTY_WORDS[group as keyof typeof EMPTY_WORDS]) } : {}),
             };

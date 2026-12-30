@@ -118,6 +118,9 @@ describe('pieces and agents in the views of a Session’s work', () => {
         expect(group('working')).toMatch(/Basket.*reader/);
         expect(group('working')).not.toContain('second-look');
         expect(group('done')).toContain('second-look');
+        // Where only agents stand, no count of pieces does.
+        expect(group('done')).not.toContain('andAgents');
+        expect(group('working')).toContain('andAgents');
         await screen.unmount();
     }, 180_000);
 
@@ -164,6 +167,9 @@ describe('pieces and agents in the views of a Session’s work', () => {
         expect(given.assignedKey).toBe(busy[0]!.key);
         expect(describePieceWork(given, busy)).toContain('Busy helper');
         expect(describePieceWork({ ...given, title: 'Busy helper' }, busy) ?? '').not.toContain('Busy helper');
+        // Back without a word: the agent's mark never stands alone.
+        const back = { ...given, title: 'Busy helper', group: 'ready_for_review' as const };
+        expect(describePieceWork(back, projection.sessions.map(({ doing: _doing, steps: _steps, ...worker }) => worker))).toBe('stepIn.notChecked');
         // With nothing taken, what the Session does itself keeps its own card.
         await screen.update(board(projectWork({
             sessionId: 'lead', workflowHeadlineRuns: [], managedRuns: [], ownTriggerRunIds: new Set(), agentEntries: [],

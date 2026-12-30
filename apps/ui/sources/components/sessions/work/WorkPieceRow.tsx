@@ -52,7 +52,9 @@ function findAskingWorker(piece: WorkPiece, workers: readonly WorkItem[]): WorkI
 
 /** What a piece says under its name: that it failed or could start where its column says less, then what goes on with it. */
 export function describePieceWork(piece: WorkPiece, workers: readonly WorkItem[]): string | null {
-    return joinHappierFacts(describePieceState(piece.group), describePieceDoing(piece, workers)) || null;
+    return joinHappierFacts(describePieceState(piece.group), describePieceDoing(piece, workers))
+        // Whoever made it left no word, so its mark says where the piece stands.
+        || (piece.group === 'ready_for_review' ? t('stepIn.notChecked') : null);
 }
 
 /** What goes on with a piece: what it waits for, or from whoever is on it now: what is asked, the step it is at, what it does or said last, or that agent's own name. */
@@ -159,7 +161,8 @@ function WorkPieceGroup(props: Readonly<{
     if (pieces.length + agentCount === 0) return null;
     const rest = pieces.length - shown;
     const chosen = selection?.selecting === true ? pieces.filter(({ key }) => selection.keys.has(key)).length : 0;
-    const tally = agentCount === 0 ? pieces.length : `${pieces.length} ${t('sessionWork.board.andAgents', { agents: t('sessionWork.board.agents', { count: agentCount }) })}`;
+    const agents = t('sessionWork.board.agents', { count: agentCount });
+    const tally = agentCount === 0 ? pieces.length : pieces.length === 0 ? agents : `${pieces.length} ${t('sessionWork.board.andAgents', { agents })}`;
     return <>
         {props.before === null ? null : <View style={styles.before}>{props.before}</View>}
         <WorkSection testID={`session-work-piece-section:${column}`} title={describePieceGroup(column)} countMode="quiet" action={props.action}

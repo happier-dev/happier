@@ -92,7 +92,7 @@ export const SessionWorkOverview = React.memo(function SessionWorkOverview(props
         else if (mark && 'item' in mark && mark.item) onOpenItem(mark.item);
     }, [markByKey, onOpenItem, openPiece, projection, several, toggle]);
     const working = agents.filter(({ group }) => group === 'working').length;
-    const said = [...(paused ? [t('stayInCharge.newPaused')] : []), ...(working > 0 ? [t('sessionWork.overview.agentsWorking', { count: working })] : [])].join('. ');
+    const said = paused ? t('stepIn.newPaused', { count: working }) : working > 0 ? t('sessionWork.overview.agentsWorking', { count: working }) : '';
     if (marks.length < WORK_OVERVIEW_MIN) return paused ? <Text variant="body" style={styles.quiet}>{said}</Text> : null;
     const done = String(marks.filter(({ group }) => group === 'done').length);
     const total = String(marks.length);
