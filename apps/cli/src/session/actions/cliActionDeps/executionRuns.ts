@@ -260,16 +260,23 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       && readRequesterAccountActionTransportContext(authorization)?.credentials.token === params.token;
   };
 
-  const readAdmittedAttachedReview = (sessionId: string, method: string, request: unknown,
-    opts?: ExecutionRunActionTransportOptions): LocalSessionRpcActionContext | undefined => {
+  const readAdmittedAttachedReviewAuthorization = (sessionId: string, opts?: ExecutionRunActionTransportOptions) => {
     const authorization = readRetainedVerifiedExternalActionRequester(opts?.externalActionExecutionAuthorization)?.authorization;
     if (!authorization) return undefined;
     const { binding, requesterHttpProjection } = authorization;
-    if (!requesterHttpProjection || requesterHttpProjection.admittedSessionId !== sessionId
-      || binding.machineId !== params.machineActionDirectTargetTransport?.machineId
-      || binding.installationId !== params.externalActionMachineInstallationId) return undefined;
-    if (method !== SESSION_RPC_METHODS.EXECUTION_RUN_START || readRecord(request).intent !== 'review'
-      || !isAdmittedReviewStartBindingV1(binding)) return undefined;
+    if (requesterHttpProjection?.admittedSessionId === sessionId
+      && binding.machineId === params.machineActionDirectTargetTransport?.machineId
+      && binding.installationId === params.externalActionMachineInstallationId
+      && isAdmittedReviewStartBindingV1(binding)) return { authorization, requesterHttpProjection };
+  };
+
+  const readAdmittedAttachedReview = (sessionId: string, method: string, request: unknown,
+    opts?: ExecutionRunActionTransportOptions): LocalSessionRpcActionContext | undefined => {
+    if (method !== SESSION_RPC_METHODS.EXECUTION_RUN_START || readRecord(request).intent !== 'review') return undefined;
+    const admitted = readAdmittedAttachedReviewAuthorization(sessionId, opts);
+    if (!admitted) return undefined;
+    const { authorization, requesterHttpProjection } = admitted;
+    const { binding } = authorization;
     const { v, token, requesterAccountContext } = authorization;
     const reviewerId = readRecord(readRecord(request).intentInput).reviewReviewerId;
     return {
@@ -887,10 +894,11 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
     if (opts?.signal?.aborted) {
       return executionRunActionFailure('cancelled');
     }
-    // A selected Resume already has the Session's receiving Machine admission.
+    // An admitted attached Review or selected Resume already has the Session's receiving Machine.
     // Capability discovery uses that target without opening the guest Session.
-    const admittedMachineId = sessionId && readAdmittedResumeContext(sessionId, opts)
-      ? opts?.externalActionExecutionAuthorization?.binding.machineId : undefined;
+    const admittedMachineId = sessionId ? readAdmittedAttachedReviewAuthorization(sessionId, opts)?.authorization.binding.machineId
+      ?? (readAdmittedResumeContext(sessionId, opts) ? opts?.externalActionExecutionAuthorization?.binding.machineId : undefined)
+      : undefined;
     const target = admittedMachineId ? { ok: true as const, machineId: admittedMachineId }
       : await resolveExecutionRunMachineTarget(sessionId, opts);
     if (!target.ok) return executionRunActionFailure(target.errorCode, describeExecutionRunTransportNextStep(target.errorCode));
