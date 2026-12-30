@@ -75,6 +75,16 @@ async function describeApprovalPrompt(
     const { actionArgs } = readRecord(await readPreview?.());
     return await describeActionSummaryPrompt(actionId, actionArgs ? () => actionArgs : getInput, prompt);
   }
+  const { canRequestApprovalPage, describeApprovalActionFields, isApprovalPageAccessRow } = await import('@happier-dev/protocol/actions/actionApprovalPresentation');
+  if (canRequestApprovalPage(actionId)) {
+    // The host fills in a copied page and the Account's network choice; the typed command knows neither.
+    const preview = await readPreview?.();
+    const { actionArgs } = readRecord(preview);
+    if (!actionArgs) return;
+    const access = describeApprovalActionFields({ actionId, actionArgs, preview }).rows.filter(isApprovalPageAccessRow)
+      .map(row => terminalText(`${row.title}: ${row.value}`));
+    return await describeActionSummaryPrompt(actionId, () => actionArgs, [...access, ...(access.length ? [''] : []), prompt].join('\n'));
+  }
   if (readPreview && (actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID || actionId === WORKFLOW_TRIGGER_UPDATE_ACTION_ID)) {
     const { workflowTriggerReview } = readRecord(await readPreview());
     return typeof workflowTriggerReview === 'string'

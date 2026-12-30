@@ -54,6 +54,7 @@ import { createLocalServiceActionRoutes } from '@/daemon/local/services/actions/
 import { createLocalServiceInventoryRegistry } from '@/daemon/local/services/inventory/registry';
 import { createLocalServicesDaemonFeatureGate } from '@/daemon/local/services/featureGate';
 import { createLocalServicesDaemonRuntimeActionExecutor } from '@/daemon/local/services/actions/runtimeActionExecutor';
+import { artifactHtmlBundleFromBodyV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
@@ -895,6 +896,57 @@ describe('createCliActionExecutorHarness', () => {
       expect(effect).not.toHaveBeenCalled();
       expect(request?.status).toBe('open');
       expect(wire.sockets.every(socket => !socket.connected && socket.listenerCount() === 0)).toBe(true);
+    } finally {
+      lifetime.abort();
+      await waiting.catch(() => undefined);
+      Object.defineProperties(process, { stdin, stderr });
+      terminalInput.destroy();
+      terminalOutput.destroy();
+    }
+  });
+
+  it('says in the terminal what a page gets when no daemon runs the request', async () => {
+    const actionId = 'widgets.definition.create';
+    let request: Parameters<NonNullable<ActionExecutorDeps['approvalsUpdate']>>[0]['request'] | undefined;
+    const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`, encryption: null };
+    const terminalInput = Object.assign(new PassThrough(), { isTTY: true });
+    const terminalOutput = Object.assign(new PassThrough(), { isTTY: true });
+    const stdin = Object.getOwnPropertyDescriptor(process, 'stdin')!;
+    const stderr = Object.getOwnPropertyDescriptor(process, 'stderr')!;
+    Object.defineProperties(process, {
+      stdin: { configurable: true, value: terminalInput },
+      stderr: { configurable: true, value: terminalOutput },
+    });
+    let shown = '';
+    terminalOutput.on('data', text => { shown += String(text); });
+    const lifetime = new AbortController();
+    const harness = createCliActionExecutorHarness({ token: credentials.token, credentials, sessionId: '', mode: 'plain', ctx: null,
+      serverId: 'home', serverIdentityId: 'srv_home', serverHttpBaseUrl: 'https://approval-home.example.test',
+      actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['cli'] } } }),
+        getAccountSettings: () => accountSettingsParse({}) },
+      onApprovalRequested: createCliActionApprovalPresenter({ actionId, json: false, envelopeKind: 'actions_invoke' }) }, {
+      ...createUnavailableActionTransportDeps(),
+      widgetAccountScope: () => ({ serverId: 'srv_home', accountId: 'owner' }),
+      approvalsCreate: async args => { request = args.request; return { artifactId: 'page-approval' }; },
+      approvalsGet: async () => request ?? null,
+      approvalsUpdate: async args => { request = args.request; return { ok: true as const }; },
+    });
+    const definition = { name: 'Look up messages', sizeDeclaration: { sizes: ['medium'], defaultSize: 'medium' },
+      inputs: { fields: [] }, inputSchema: { type: 'object', additionalProperties: false },
+      body: { kind: 'html', source: artifactHtmlBundleFromBodyV1('<p>Messages</p>'),
+        requestedCapabilities: { network: 'none', hostMethods: ['executeAction'], actions: ['session.archive'] } } };
+    // The person's own command: `execute` prepares the request that the question shows.
+    const waiting = harness.executor.execute(actionId, { account: { serverId: 'srv_home', accountId: 'owner' },
+      artifactId: '11111111-1111-4111-8111-111111111111', definition },
+      { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: 'home', serverIdentityId: 'srv_home',
+        actionRequestId: 'page-request', signal: lifetime.signal });
+    let outcome: Awaited<typeof waiting> | undefined;
+    void waiting.then(value => { outcome = value; }, () => {});
+    try {
+      await vi.waitFor(() => expect(shown + JSON.stringify(outcome ?? '')).toContain('[y/N]'));
+      expect(shown).toContain('Actions: Archive Session');
+      terminalInput.write('n\r');
+      await vi.waitFor(() => expect(outcome).toMatchObject({ ok: false, errorCode: 'approval_rejected' }));
     } finally {
       lifetime.abort();
       await waiting.catch(() => undefined);

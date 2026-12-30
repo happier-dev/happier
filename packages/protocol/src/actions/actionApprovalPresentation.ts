@@ -2186,6 +2186,17 @@ function describeApprovalPageActions(actionId: string, input: unknown, context?:
   return { kind: 'value', path: `${found.argument}.requestedActions`, title: 'Actions', value: [...new Set(titles)].join(' \u00b7 ') };
 }
 
+/** Whether a request of this Action can place or keep an HTML page, so its review has to say what the page gets. */
+export function canRequestApprovalPage(actionId: string): boolean {
+  return readApprovalPages(actionId, {}) !== null;
+}
+
+/** Whether a row says what an HTML page gets once approved: its Network or its Actions. */
+export function isApprovalPageAccessRow(row: ApprovalActionFieldRow): row is Extract<ApprovalActionFieldRow, { kind: 'value' }> {
+  return row.kind === 'value' && (row.path === 'item.source.requestedCapabilities' || row.path === 'instance.networkOverride'
+    || row.path.endsWith('.requestedActions'));
+}
+
 /** The network a placed widget gets from its own override, in the same words as a Session visual. */
 function describeApprovalWidgetNetwork(actionId: string, input: unknown, context?: ApprovalPresentationContext): ApprovalActionFieldRow | null {
   if (actionId !== 'widgets.item.add' || !isRecord(input) || !isRecord(input.instance) || input.instance.networkOverride === undefined) return null;
