@@ -611,10 +611,13 @@ export function createSessionFollowOccurrenceDispatcher(input: Readonly<{
           && rule.receiver.kind === 'session' && rule.receiver.sessionId === receiverSessionId)) return;
         const candidates = new Map<string, { policies: FollowPolicyV1[]; managerPolicy?: FollowPolicyV1; witnesses: SessionFollowSourceOccurrenceWitnessV1[];
           relations: SessionFollowRelationWitnessV1[]; currentHandler?: Extract<SessionQuestionHandlerV1, { kind: 'session' }> }>();
+        const personHandlesQuestion = handler?.kind === 'person' && !handler.handover;
         for (const route of ordinary.routes) {
           if (isQuiet && route.relation !== 'manager') continue;
           if (receiverSessionId && route.destinationSessionId !== receiverSessionId) continue;
-          if (route.relation === 'manager' && handler && managerHandler?.sessionId !== route.destinationSessionId) continue;
+          // A person-only question still signals that the worker is waiting. The form goes only to its assigned handler.
+          if (route.relation === 'manager' && handler && !personHandlesQuestion
+            && managerHandler?.sessionId !== route.destinationSessionId) continue;
           if (!resolveFollowDeliveryV1({ policies: [route.policy], event: evidence.event }).selected) continue;
           const candidate = candidates.get(route.destinationSessionId) ?? { policies: [], witnesses: [], relations: [] };
           if (route.relation === 'manager') candidate.managerPolicy = route.policy;

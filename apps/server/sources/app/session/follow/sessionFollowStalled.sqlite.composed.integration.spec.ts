@@ -12,6 +12,7 @@ import { deriveSessionFollowWakeEventLocalIdV1 } from '@happier-dev/protocol/ses
 import { createDiscussion } from '@/app/discussions/mutations';
 import type { SessionFollowObservePendingRequestV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { SESSION_FOLLOW_WAKE_EVENT_MESSAGE, SessionFollowAcknowledgeRequestV1Schema, SessionFollowAcknowledgeResponseV1Schema, TranscriptRawAgentEventV1Schema } from '@happier-dev/protocol';
+import { ACCOUNT_STORED_CONTENT_SESSION_TURN_WAITING_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { renderSessionInputContextPromptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import { serializeFollowPolicyV1, type FollowEventV1, type FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import { VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_TAG } from '@happier-dev/protocol/sessions/control/contract';
@@ -782,6 +783,7 @@ describe('session → Follow WorkerUpdate acceptance', () => {
         { disposition: 'answer', priorNotice: true, advanceCarrier: false, muted: false },
         { disposition: 'withdraw', priorNotice: false, advanceCarrier: true, muted: false },
         { disposition: 'withdraw', priorNotice: false, advanceCarrier: true, muted: true },
+        { disposition: 'person_only', priorNotice: false, advanceCarrier: false, muted: false },
     ] as const)('delivers a passed-up worker question to the ancestor intake before its $disposition (prior notice: $priorNotice, carrier change: $advanceCarrier, muted: $muted)', async ({ disposition, priorNotice, advanceCarrier, muted }) => {
         const f = await fixture();
         await f.detachManager();
@@ -809,7 +811,6 @@ describe('session → Follow WorkerUpdate acceptance', () => {
                 pushSender: { fetchSessionNotificationContext(sessionId: string): Promise<V2SessionRecord>;
                     readAccountSessionDeliveryMutedScopes(): Promise<[]>;
                     sendToAllDevicesAsync(): Promise<boolean> }; getAccountSettings(): AccountSettings }) => {
-                handleToolCall(id: string, tool: string, args: unknown): Promise<unknown>;
                 abortPendingRequestsAndFlush(reason: string): Promise<void>;
                 reset(): Promise<void>;
             };
@@ -833,7 +834,17 @@ describe('session → Follow WorkerUpdate acceptance', () => {
         let resolveFirstSourceDispatch!: () => void;
         const firstSourceDispatch = new Promise<void>(resolve => { resolveFirstSourceDispatch = resolve; });
         const rpcHandlerManager = new ServerBoundPermissionRpcHandlerManager(f.source.id);
+        let yieldedTurnId: string | undefined;
         const session = { sessionId: f.source.id, rpcHandlerManager,
+            getServerFeaturesSnapshot: () => ({ status: 'ready', features: { capabilities: {
+                accountStoredContentCompatibility: { currentProtocolVersion: ACCOUNT_STORED_CONTENT_SESSION_TURN_WAITING_PROTOCOL_VERSION },
+            } } }),
+            prepareQuestionTurnYield: (turnId: string) => async () => {
+                expect(state.requests['ancestor-question']?.turnId).toBe(turnId);
+                await db.session.update({ where: { id: f.source.id }, data: { latestTurnId: turnId, latestTurnStatus: 'waiting' } });
+                yieldedTurnId = turnId;
+                return true;
+            },
             getAgentStateSnapshot: () => state, getMetadataSnapshot: () => ({}),
             updateAgentState: async (update: (current: State) => State) => {
                 state = update(state);
@@ -896,17 +907,30 @@ describe('session → Follow WorkerUpdate acceptance', () => {
                 readAccountSessionDeliveryMutedScopes: async () => [],
                 sendToAllDevicesAsync: async () => { pushes++; return true; } }, getAccountSettings: () => settingsSnapshot.settings });
         cleanups.push(async () => { await handler.abortPendingRequestsAndFlush('Test cleanup'); await handler.reset(); });
-        const form = { questions: [{ question: 'Choose the deployment region?', options: [{ label: 'Europe',
-            description: 'Keep the existing European deployment' }], multiSelect: false, allowCustom: false },
-            { question: 'Which revision?' }] };
+        const raiseQuestion = rpcHandlerManager.handlers.get('session.needs_you.raise')!;
+        const authorContext = { signal: new AbortController().signal, sessionActionOrigin: {
+            v: 1, caller: { kind: 'session', sessionId: f.source.id, starterDepth: 0, turnDepth: 0 },
+            sourceTurnId: 'source-turn', callerPermissionMode: 'default', requestId: 'ancestor-question',
+        } };
         const changeMute = (operation: 'set' | 'remove') => changeDeliveryMute({ accountId: f.account.id,
             receiver: { kind: 'session', sessionId: manager.id }, scope: { kind: 'sender_session', sessionId: f.source.id },
             operation, authentication: f.authentication });
         if (muted) expect(await changeMute('set')).toMatchObject({ ok: true });
-        const continuation = handler.handleToolCall('ancestor-question', 'AskUserQuestion', form);
-        void continuation.catch(() => {});
-        await vi.waitFor(() => expect(state.requests['ancestor-question']?.currentHandler)
-            .toEqual({ kind: 'session', sessionId: manager.id }));
+        await expect(raiseQuestion({
+            type: 'decision', mode: 'wait',
+            ...(disposition === 'person_only' ? {} : { questionKind: 'wording' }),
+            questions: [
+                { id: 'heading', type: 'singleChoice', prompt: 'Which heading?', choices: [
+                    { id: 'deployment', label: 'Deployment', description: 'Use the existing heading' },
+                ] },
+                { id: 'subtitle', type: 'text', prompt: 'Which subtitle?' },
+            ],
+        }, authorContext)).resolves.toMatchObject({ ok: true, requestId: 'ancestor-question' });
+        expect(yieldedTurnId).toBe('source-turn');
+        const originalQuestion = state.requests['ancestor-question'];
+        expect(originalQuestion?.currentHandler).toEqual(disposition === 'person_only'
+            ? { kind: 'person' }
+            : { kind: 'session', sessionId: manager.id });
         // Await the real notification boundary under the test's owning deadline,
         // not vi.waitFor's shorter default while the intervening DB write runs.
         await firstSourceDispatch;
@@ -950,11 +974,17 @@ describe('session → Follow WorkerUpdate acceptance', () => {
             destinationSessionId: manager.id, delivered: managerFrontier.expected, observed: managerFrontier.observed, delivery: managerDelivery,
             effectiveDelivery: managerDelivery.delivery,
         } });
+        if (disposition === 'person_only') {
+            expect(managerContext?.awareness.operational.reasons).toContain('action_required');
+            expect(managerContext?.questionOffers ?? []).toEqual([]);
+            expect(pushes).toBe(1);
+            return;
+        }
         const managerOffer = managerContext?.questionOffers?.[0];
         expect(managerOffer?.requestId).toBe('ancestor-question');
         expect(managerOffer?.questions).toMatchObject([
-            { prompt: 'Choose the deployment region?', choices: [{ label: 'Europe', description: 'Keep the existing European deployment' }] },
-            { prompt: 'Which revision?' },
+            { prompt: 'Which heading?', choices: [{ label: 'Deployment', description: 'Use the existing heading' }] },
+            { prompt: 'Which subtitle?' },
         ]);
         await publishAcceptedTurnFixture(manager.id, 'manager-turn');
         expect((await resolveAcceptedPendingDelivery({ actorUserId: f.account.id, sessionId: manager.id,
@@ -993,7 +1023,7 @@ describe('session → Follow WorkerUpdate acceptance', () => {
         expect(intake.requests.filter(request => request.url === `/v2/sessions/${f.source.id}`).length - sourceReadsBeforePass).toBe(1);
         expect(pushes).toBe(0);
         expect(Object.keys(state.requests)).toEqual(['ancestor-question']);
-        expect(state.requests['ancestor-question']?.arguments).toEqual(form);
+        expect(state.requests['ancestor-question']?.arguments).toEqual(originalQuestion?.arguments);
         expect(state.completedRequests).toEqual({});
         expect(await db.sessionFollowEdge.count({ where: { sourceSessionId: f.source.id,
             destinationSessionId: f.destination.id } })).toBe(priorNotice ? 1 : 0);
@@ -1005,12 +1035,12 @@ describe('session → Follow WorkerUpdate acceptance', () => {
         const prepared = await intake.prepare('natural', undefined, false, 'admitted');
         expect(prepared?.representedFollowLocalInputIds).toHaveLength(1);
         const prompt = renderSessionInputContextPromptV1({ sessionFollowUpdates: prepared!.updates, transformedUserText: '' });
-        for (const fact of ['ancestor-question', f.source.id, f.destination.id, 'Choose the deployment region?',
-            'Keep the existing European deployment', 'Which revision?', 'session.user_action.answer', 'pass_up']) expect(prompt).toContain(fact);
+        for (const fact of ['ancestor-question', f.source.id, f.destination.id, 'Which heading?',
+            'Use the existing heading', 'Which subtitle?', 'session.user_action.answer', 'pass_up']) expect(prompt).toContain(fact);
         if (disposition === 'withdraw') {
             const hint = sourceHints.at(-1)!;
-            await handler.abortPendingRequestsAndFlush('Question withdrawn before the ancestor answers');
-            await Promise.allSettled([continuation]);
+            await expect(raiseQuestion({ requestId: 'ancestor-question', withdraw: 'Question withdrawn before the ancestor answers' },
+                authorContext)).resolves.toMatchObject({ ok: true, withdrawn: true });
             expect(state.requests['ancestor-question']).toBeUndefined();
             expect(await prepared!.recheckAdmission(new AbortController().signal)).toBe(false);
             const readsBefore = intake.requests.filter(request => request.url === `/v2/sessions/${f.source.id}`).length;
@@ -1030,21 +1060,21 @@ describe('session → Follow WorkerUpdate acceptance', () => {
         }
         // The recipient acts on its real intake, never on a test-supplied request id.
         const offer = prepared!.updates.flatMap(update => update.questionOffers ?? [])[0]!;
-        const result = disposition === 'answer'
-            ? { id: offer.requestId, approved: true, answers: { 'Choose the deployment region?': ['Europe'], 'Which revision?': ['3'] } }
-            : { id: offer.requestId, disposition: 'pass_up' };
+        const answer = { id: offer.requestId, approved: true, answers: { heading: ['deployment'], subtitle: ['Release notes'] } };
+        const result = disposition === 'answer' ? answer : { id: offer.requestId, disposition: 'pass_up' };
         await expect(rpc(result, context(f.destination.id))).resolves.toBeUndefined();
         if (disposition === 'answer') {
-            await expect(continuation).resolves.toMatchObject({ decision: 'approved',
-                answers: { 'Choose the deployment region?': ['Europe'], 'Which revision?': ['3'] } });
-            expect(state.completedRequests['ancestor-question']).toMatchObject({ answeredBy: { kind: 'session', sessionId: f.destination.id } });
+            expect(state.completedRequests['ancestor-question']).toMatchObject({
+                status: 'approved', structuredAnswersV1: answer.answers, answeredBy: { kind: 'session', sessionId: f.destination.id },
+            });
         } else {
             expect(state.requests['ancestor-question']?.currentHandler).toEqual({ kind: 'person' });
             await vi.waitFor(() => expect(pushes).toBe(1));
             expect(await prepared!.recheckAdmission(new AbortController().signal)).toBe(false);
-            await expect(rpc({ id: offer.requestId, approved: true,
-                answers: { 'Choose the deployment region?': ['Europe'], 'Which revision?': ['3'] } }, personContext)).resolves.toBeUndefined();
-            await expect(continuation).resolves.toMatchObject({ decision: 'approved' });
+            await expect(rpc(answer, personContext)).resolves.toBeUndefined();
+            expect(state.completedRequests['ancestor-question']).toMatchObject({
+                status: 'approved', structuredAnswersV1: answer.answers, answeredBy: { kind: 'person' },
+            });
         }
     });
 
