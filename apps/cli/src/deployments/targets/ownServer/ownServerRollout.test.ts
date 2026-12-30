@@ -1127,6 +1127,9 @@ it.for(['ordered mixed-fleet compensation', 'mid-rollout bindings edit', 'retire
         expect(await tools.get('machine-c')!.readRunningImageConfig('app')).toBe(partial.image.configDigest);
         expect(link.activeDeploymentId).toBe('v1');
 
+        // Read it as the Home records an admitted deploy: later than the serving release, and naming it.
+        const fixtureDeployment = partial.receipt.deployment;
+        partial.receipt.deployment = { ...fixtureDeployment, requestedAtMs: first.receipt.deployment.requestedAtMs + 1, predecessorDeploymentId: 'v1' };
         const host = hosts.get('machine-a')!;
         const readRequest = { environmentId: environment.environment.id, context: {} };
         const reopened = await host.readReceipt({ ...readRequest, deploymentId: partial.receipt.deployment.id });
@@ -1134,16 +1137,19 @@ it.for(['ordered mixed-fleet compensation', 'mid-rollout bindings edit', 'retire
         for await (const row of host.readBuildHistory!(readRequest)) {
             history.push(projectOpenedDeploymentHistoryEntryV1(row, environment.content.name));
         }
-        const { servingVersion, servingMembers, source } = projectDeploymentReceiptFactsV1(reopened, {
+        const { servingVersion, servingMembers, source, retainedRollbackTarget } = projectDeploymentReceiptFactsV1(reopened, {
             receipt: reopened.deployment, items: history, complete: true, runtime: link, targetLinks: [link],
             retainPreviousDeployments: environment.content.retainPreviousDeployments,
         });
         expect.soft(servingVersion).toBeUndefined();
+        // Going back means the release before this deploy; one server still runs what replaced it.
+        expect.soft(retainedRollbackTarget?.deploymentId).toBe('v1');
         expect.soft(servingMembers).toMatchObject({
             'machine-a': { version: { deploymentId: 'v2', revision: source }, health: 'healthy' },
             'machine-b': { version: null, health: 'unhealthy' },
             'machine-c': { version: { deploymentId: 'v2', revision: source }, health: 'healthy' },
         });
+        partial.receipt.deployment = fixtureDeployment;
 
         link.machines = [...machineIds];
         link.members = link.machines.map(machineId => link.members.find(member => member.machineId === machineId)!);

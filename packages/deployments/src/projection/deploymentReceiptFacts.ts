@@ -97,7 +97,9 @@ export function projectDeploymentReceiptRetainedHistoryV1(input: DeploymentRecei
             ? { deploymentId: serving.id, revision: serving.source ?? null, requestedAtMs: serving.requestedAtMs } : undefined;
     const usesPrevious = input.receipt.id === input.runtime.activeDeploymentId || !released;
     // The latest failure can leave the recorded active release displaced or no workload running.
-    const displaced = latest?.id === input.receipt.id && activation
+    // A partly failed fleet no longer runs it everywhere either.
+    const displaced = latest?.id === input.receipt.id
+        && (activation || versions?.some(member => member.version?.deploymentId !== active?.id))
         && active && active.id === input.receipt.predecessorDeploymentId
         && openedHistoryReceipts.get(latest)?.content.ownServer?.rollbackTarget?.deploymentId === active.id
         && active.operation !== 'teardown' && isDeploymentRollbackSourceEligibleV1(active.state) ? active : undefined;
