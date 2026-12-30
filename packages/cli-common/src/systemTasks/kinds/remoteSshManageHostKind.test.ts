@@ -542,7 +542,7 @@ describe('createRemoteSshManageHostTaskKind', () => {
     { signInInvokingApp: true, accountCreated: false, refuse: false },
     { signInInvokingApp: true, accountCreated: false, refuse: 'present_user_required' },
     { signInInvokingApp: true, accountCreated: false, refuse: 'ssh_connect_failed' },
-  ])('CX56 signs in the App on the just-created or retained Personal Home (%j)', async ({ signInInvokingApp, accountCreated, refuse }) => {
+  ])('signs in the App on the just-created or retained Personal Home (%j)', async ({ signInInvokingApp, accountCreated, refuse }) => {
     const descriptor = {
       v: 1 as const,
       homeServerIdentityId: 'srv_created_home',
@@ -558,7 +558,7 @@ describe('createRemoteSshManageHostTaskKind', () => {
       installRemoteCli: async () => {},
       runDaemonServiceCommand: async () => {},
       runRelayRuntimeCommand: async () => {},
-      runPersonalHomeCommand: async (command) => {
+      runPersonalHomeCommand: async (command): Promise<SystemTaskJsonObject> => {
         calls.push(command);
         const { args } = command;
         if (args.includes('approve') && refuse === 'ssh_connect_failed') throw new SystemTaskExecutionError(refuse, 'Connection closed');
