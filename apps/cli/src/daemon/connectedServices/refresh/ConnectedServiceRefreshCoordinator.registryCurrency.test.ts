@@ -365,7 +365,7 @@ describe('ConnectedServiceRefreshCoordinator runtime-registry currency', () => {
         content: { t: 'plain' as const, v: record },
       })),
       getConnectedServiceCredentialSealed: vi.fn(async () => null),
-      getConnectedServiceAuthGroup: vi.fn(async () => null),
+      getConnectedServiceAuthGroup: vi.fn(async () => { throw new Error('Pool read unavailable'); }),
       acquireConnectedServiceRefreshLease: vi.fn(async () => ({
         acquired: false,
         leaseUntil: now + 10,

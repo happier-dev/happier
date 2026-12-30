@@ -880,6 +880,8 @@ afterEach(() => {
     if (credentials.encryption.type !== 'legacy') throw new Error('fixture');
 
     const now = 1_000_000;
+    const update = revisionedExternalCredentialUpdate('openai-codex', 'work');
+    const applicationFailure = new Error('Second Session runtime unavailable');
     const record = buildConnectedServiceCredentialRecord({
       now,
       serviceId: 'openai-codex',
@@ -909,6 +911,7 @@ afterEach(() => {
         return groupState === 'pool-unselected' ? { activeProfileId: null, generation: 1 } : null;
       }),
       getConnectedServiceCredentialSealed: vi.fn(async () => ({
+        credentialRevision: `csr_${'a'.repeat(22)}`,
         sealed: { format: 'account_scoped_v1' as const, ciphertext: sealedCiphertext },
         metadata: {
           kind: 'oauth',
@@ -920,7 +923,17 @@ afterEach(() => {
     } as unknown as ApiClient;
     completeCredentialAuthorityBoundaryFixture(api);
 
-    const onAuthUpdated = vi.fn();
+    type OnAuthUpdated = NonNullable<ConstructorParameters<typeof ConnectedServiceRefreshCoordinator>[0]['onAuthUpdated']>;
+    const onAuthUpdated = vi.fn<OnAuthUpdated>(({ affectedTargets }) => {
+      const partialApplication = affectedTargets.some((target) => target.pid === 123)
+        && affectedTargets.some((target) => target.pid === 125);
+      return {
+        appliedRuntimeIdentityKeys: new Set(affectedTargets
+          .filter((target) => !partialApplication || target.pid !== 125)
+          .map((target) => target.runtimeIdentityKey)),
+        ...(partialApplication ? { applicationFailure: { cause: applicationFailure } } : {}),
+      };
+    });
     const coordinator = new ConnectedServiceRefreshCoordinator({
       api,
       credentials,
@@ -933,15 +946,23 @@ afterEach(() => {
       onAuthUpdated,
     });
 
-    coordinator.registerSpawnTarget({
-      pid: 123,
+    const registerDirectTarget = (pid: number) => coordinator.registerSpawnTarget({
+      pid,
       agentId: 'codex',
+      sessionId: `session-openai-${pid}`,
       connectedServicesBindingsRaw: {
         v: 1,
         bindingsByServiceId: { 'openai-codex': { source: 'connected', profileId: 'work' } },
       },
-      materializationKey: 'session-openai',
+      connectedServiceSelectionsEnv: {
+        [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
+          kind: 'profile', serviceId: 'openai-codex', profileId: 'work', credentialRevision: `csr_${'b'.repeat(22)}`,
+        }]),
+      },
+      materializationKey: `session-openai-${pid}`,
     });
+    registerDirectTarget(123);
+    if (groupState === 'pool-unavailable') registerDirectTarget(125);
 
     if (groupState !== 'direct-only') {
       coordinator.registerSpawnTarget({
@@ -968,11 +989,10 @@ afterEach(() => {
       });
     }
 
-    const delivery = coordinator.handleExternalCredentialUpdate(
-      revisionedExternalCredentialUpdate('openai-codex', 'work'),
-    );
+    const delivery = coordinator.handleExternalCredentialUpdate(update);
     if (groupState === 'pool-unavailable') {
-      await expect(delivery).rejects.toMatchObject({
+      await expect(delivery).rejects.toBe(applicationFailure);
+      await expect(coordinator.handleExternalCredentialUpdate(update)).rejects.toMatchObject({
         diagnostic: { providerErrorCode: 'canonical_group_state_unavailable' },
       });
     } else {
@@ -982,11 +1002,13 @@ afterEach(() => {
     const codexHome = resolveCodexHomeForMaterialization(activeServerDir);
     const auth = JSON.parse(await readFile(join(codexHome, 'auth.json'), 'utf8'));
     expect(auth.access_token).toBe('reconnected-access');
-    expect(onAuthUpdated).toHaveBeenCalledWith(expect.objectContaining({
+    expect(onAuthUpdated).toHaveBeenNthCalledWith(1, expect.objectContaining({
       binding: { serviceId: 'openai-codex', profileId: 'work' },
-      affectedTargets: [expect.objectContaining({ pid: 123, agentId: 'codex' })],
       mutation: 'replaced',
     }));
+    expect(onAuthUpdated.mock.calls.map(([event]) => event.affectedTargets.map((target) => target.pid)))
+      .toEqual(groupState === 'pool-unavailable' ? [[123, 125], [125]] : [[123]]);
+    expect(api.getConnectedServiceCredentialSealed).toHaveBeenCalledTimes(groupState === 'pool-unavailable' ? 3 : 1);
   });
 
   it.each(['missing', 'present', 'unavailable', 'new-recipient'] as const)('checks current profile presence before applying projected deletion (%s)', async (profilePresence) => {

@@ -8087,7 +8087,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
           return { appliedRuntimeIdentityKeys: new Set<string>() };
         }
 
-        const { appliedRuntimeIdentityKeys, restartTargets } = await applyRefreshedConnectedServiceAuthToTargets({
+        const { appliedRuntimeIdentityKeys, restartTargets, failures } = await applyRefreshedConnectedServiceAuthToTargets({
           event,
           applyAuth: applyRefreshedConnectedServiceAuth,
         });
@@ -8099,7 +8099,10 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             .filter(({ reason }) => reason === 'adapter_restart_required')
             .map(({ target }) => target.pid)),
         });
-        return { appliedRuntimeIdentityKeys };
+        return {
+          appliedRuntimeIdentityKeys,
+          ...(failures.length > 0 ? { applicationFailure: { cause: failures[0] } } : {}),
+        };
       };
       const refreshStartup = startConnectedServiceRefreshStartup({
         resolveProjectedCredentialHealth,
