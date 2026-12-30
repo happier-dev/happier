@@ -10,6 +10,7 @@ import { createSessionMessagesFixture } from '@/dev/testkit/fixtures/transcriptF
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { setActiveServerId, setServerProfileIdentityForUrl, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { projectManager } from '@/sync/runtime/orchestration/projectManager';
+import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
 import type { StorageState } from '@/sync/store/types';
 
 import { createSessionsDomain } from './sessions';
@@ -95,6 +96,30 @@ describe('sessions domain: single-Session apply cost', () => {
         expect({ small, large }).toEqual({ small, large: small });
         expect(small).toBeLessThan(10);
     });
+});
+
+it('keeps equivalent append pages from enumerating the stored Home rows when telemetry is off', () => {
+    const { get, set, domain } = createHarness();
+    const serverId = getActiveServerSnapshot().serverId;
+    const rows = ['first', 'second'].map((id, index) => buildSessionListRenderableFromSession(session(id, index)));
+    domain.applyServerScopedSessionListRows(serverId, rows, { source: 'ordinary', mode: 'replace' });
+
+    let enumeratedKeys = 0;
+    const storedRows = new Proxy(get().sessionListRowsByServerId[serverId]!, {
+        ownKeys(target) {
+            const keys = Reflect.ownKeys(target);
+            enumeratedKeys += keys.length;
+            return keys;
+        },
+    });
+    set({ sessionListRowsByServerId: { ...get().sessionListRowsByServerId, [serverId]: storedRows } });
+    const previousState = get();
+
+    expect(syncPerformanceTelemetry.isEnabled()).toBe(false);
+    domain.applyServerScopedSessionListRows(serverId, [{ ...storedRows.first! }], { source: 'ordinary', mode: 'append' });
+
+    expect(enumeratedKeys).toBe(0);
+    expect(get()).toBe(previousState);
 });
 
 it('publishes the removal of both exact-only and ordinary rows when their Home list is cleared', () => {

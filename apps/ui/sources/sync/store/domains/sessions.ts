@@ -2158,7 +2158,7 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                 const didMembershipChange = nextOrdinaryMembership !== previousOrdinaryMembership
                     || nextArchivedMembership !== previousArchivedMembership;
                 if (nextRows === previousRows && !didMembershipChange && !needsOrdinaryIndexRebuild && !hasScopeAliases) {
-                    syncPerformanceTelemetry.count(eventName, {
+                    syncPerformanceTelemetry.countLazy(eventName, () => ({
                         incoming: sessions.length,
                         previous: Object.keys(previousRows).length,
                         changed: 0,
@@ -2171,7 +2171,7 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                         staleMetadataPreserved: staleMetadataPreservedCount,
                         stalePendingFlagsPreserved: stalePendingFlagsPreservedCount,
                         warmCacheRelevant: 0,
-                    });
+                    }));
                     return state;
                 }
 
@@ -2235,7 +2235,7 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                     sessionListIndexByServerId: publishSessionListHomeValue(state.sessionListIndexByServerId, serverId, nextIndex),
                 };
 
-                syncPerformanceTelemetry.count(eventName, {
+                syncPerformanceTelemetry.countLazy(eventName, () => ({
                     incoming: sessions.length,
                     previous: Object.keys(previousRows).length,
                     changed: changedSessionIds.length,
@@ -2248,7 +2248,7 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                     staleMetadataPreserved: staleMetadataPreservedCount,
                     stalePendingFlagsPreserved: stalePendingFlagsPreservedCount,
                     warmCacheRelevant: (didAnyImmediateWarmCacheRelevantRenderableChange || didAnyDeferredWarmCacheRelevantRenderableChange) ? 1 : 0,
-                });
+                }));
 
                 const isActiveServer = Boolean(activeServerId) && serverId === activeServerId;
                 const shouldPublishDelta = publishedChangedSessionIds.length > 0
