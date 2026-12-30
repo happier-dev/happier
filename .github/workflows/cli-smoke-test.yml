@@ -302,7 +302,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2022, macos-15]
+        # GitHub often has no arm64 Mac free and then cancels the job; these tests don't depend on the chip.
+        os: [windows-2022, macos-15-intel]
     runs-on: ${{ matrix.os }}
 
     steps:
