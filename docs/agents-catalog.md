@@ -3220,8 +3220,10 @@ native session id (`turn.providerSessionId`), and calls `projectTerminalEvidence
 or refused prompt response, with `meta: null` when the response has no `_meta`.
 `agent/runtime/nativeFailures.ts` recognizes the terminal chunk or a `refusal`. After assistant prose,
 a terminal-looking line without a `refusal` is checked against the current turn's native error
-record. If the store is unreadable, Happier surfaces a generic failure and skips account recovery
-and automatic continuation on the warning alone. The CLI's plugin sign-in notice is informational. The classifier reads the native error record
+record. If the store is readable and has no current error record, the turn completes normally without
+an automatic continuation. If the store is unreadable, Happier surfaces a generic failure and skips
+account recovery and automatic continuation on the warning alone. The CLI's plugin sign-in notice
+is informational. The classifier reads the native error record
 read-only from the conversation's native store (`agent/runtime/turnErrorRecord.ts`:
 `<profile>/antigravity-cli/conversations/<id>.db`, the last error step, type 17, after the latest
 user-input step, type 14, that no planner response, type 15, followed; other bookkeeping steps may
