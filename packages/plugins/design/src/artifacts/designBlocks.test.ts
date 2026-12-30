@@ -67,6 +67,27 @@ it('refreshes at the same sibling position, preserves content slots and placemen
     expect(Object.values(editLayers(frame, reset.operations, 2).frame.layerTree.nodes)).toContainEqual({ kind: 'text', text: 'Default' });
 });
 
+it.each(['original', 'moved'] as const)('updates a copy at its %s position without counting placement as an override', position => {
+    const source = importDesignHtml('<article style="position:absolute;left:12px;top:20px;color:black"><p>Original</p></article>');
+    const block = { id: 'hero', title: 'Hero', revision: 1, layerTree: source };
+    const placed = placeDesignBlock(block, 'system', id => `placed-${id}`).layerTree;
+    const rootId = placed.roots[0]!;
+    const frame = { frameId: 'frame', frameRevision: 1, layerTree: placed, stylesheet: '', styles: {} };
+    const current = position === 'original' ? frame : editLayers(frame, [
+        { op: 'set_styles', nodeId: rootId, styles: { left: '36px', top: null, color: 'red' } },
+    ], 2).frame;
+    const latest = importDesignHtml('<article style="position:relative;left:99px;top:80px;right:5px;color:blue"><p>Updated</p></article>');
+
+    const refreshed = refreshDesignBlockInstance(current.layerTree, rootId, { ...block, revision: 2, layerTree: latest }, 'system');
+    const { frame: updated } = editLayers(current, refreshed.operations, 3);
+
+    const updatedRoot = updated.layerTree.nodes[rootId]!;
+    expect.soft(updatedRoot.kind === 'element' && updatedRoot.styles).toEqual(position === 'original'
+        ? { position: 'absolute', left: '12px', top: '20px', color: 'blue' }
+        : { position: 'absolute', left: '36px', color: 'red' });
+    expect(refreshed.localChangesKept).toBe(position === 'original' ? 0 : 1);
+});
+
 it.each(['crop', 'picture'] as const)('merges a local %s change with independent upstream image fields', edited => {
     const source = elementWithSlot('<img data-design-param="photo" alt="Original" style="object-position:50% 50%">', 'original');
     const before = { id: 'hero', title: 'Hero', revision: 1, layerTree: source };

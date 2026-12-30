@@ -318,7 +318,7 @@ function nodePaths(tree: DesignLayerTreeV1) {
 }
 
 function keepLocalProperties(base: DesignLayerV1, local: DesignLayerV1, next: DesignLayerV1,
-    keepDisplay: boolean, keepPictureFields: boolean) {
+    keepDisplay: boolean, keepPictureFields: boolean, isPlacementRoot: boolean) {
     if (base.kind === 'text' && local.kind === 'text' && next.kind === 'text') {
         if (base.text === local.text) return 0;
         next.text = local.text;
@@ -332,7 +332,7 @@ function keepLocalProperties(base: DesignLayerV1, local: DesignLayerV1, next: De
             if (field === 'attributes' && (designBlockProvenanceAttributes.has(key) || key === parameterAttribute
                 || (picture && mediaAttributionAttributes.has(key)))) continue;
             if (!keepPictureFields && (field === 'attributes' ? key === 'alt' : key === 'object-position')) continue;
-            if (field === 'styles' && key === 'display' && !keepDisplay) continue;
+            if (field === 'styles' && ((key === 'display' && !keepDisplay) || (isPlacementRoot && placement(key)))) continue;
             if (base[field][key] === local[field][key]) continue;
             setOptionalValue(next[field], key, local[field][key]);
             // Moved with its gradient, which is counted as a style.
@@ -635,7 +635,7 @@ export function refreshDesignBlockInstance(
                 || boundTextIds.has(baseId) || localBoundTextIds.has(baseId) || nextBoundTextIds.has(nextId)
                 || (path !== '0' && own.kind === 'element' && next.kind === 'element'
                 && own.tag !== next.tag && own.attributes[parameterAttribute] !== next.attributes[parameterAttribute])) continue;
-            localChangesKept += keepLocalProperties(own, local, next, !visibilityBinding, keepPictureFields);
+            localChangesKept += keepLocalProperties(own, local, next, !visibilityBinding, keepPictureFields, next === newRoot);
         }
         if (movedVisibility.size) {
             const destinations = new Map<string, Element[]>();
@@ -783,7 +783,8 @@ export function refreshDesignBlockInstance(
         }
         for (const [id, text] of textChanges) replacement.nodes[id] = { kind: 'text', text };
     }
-    if ((!base || !preserveParameters) && oldRoot.kind === 'element' && newRoot.kind === 'element') {
+    // The copy owns its root placement, including the absence of a library positioning style.
+    if (oldRoot.kind === 'element' && newRoot.kind === 'element') {
         for (const key of Object.keys(newRoot.styles).filter(placement)) delete newRoot.styles[key];
         for (const [key, value] of Object.entries(oldRoot.styles)) if (placement(key)) newRoot.styles[key] = value;
     }
