@@ -2196,6 +2196,55 @@ describe('DiscussionDetailsView selection', () => {
     ).toBe('Codex');
   });
 
+  it.each([
+    { name: 'returned by Home', returned: true, asker: 'session-a' },
+    { name: 'not returned by Home', returned: false, asker: 'session-a' },
+    { name: 'followed, but asked by another Session', returned: true, asker: 'session-other' },
+  ])('shows an answer Home gave back to the asking Session as sent and keeps the button for others ($name)', async ({ returned, asker }) => {
+    const messages = snapshot.threads['discussion-a']
+      .messages as unknown as Array<
+      (typeof snapshot.threads)['discussion-a']['messages'][number]
+    >;
+    const agent = messages[1]!;
+    const { messageRef: _agentRef, ...base } = agent;
+    messages[1] = openedMessage({ ...base, producerV1: { v: 1, kind: 'agent', sessionId: asker } });
+    messages.push(openedMessage({
+      ...base,
+      id: 'message-answer',
+      seq: 3,
+      createdAt: 3,
+      replyTarget: { kind: 'message', messageId: 'message-agent' },
+      producerV1: { v: 1, kind: 'agent', sessionId: 'session-reviewer',
+        replyReturn: { serverId: 'srv_discussion_selection_a', requestLocalId: 'request-a', outcome: 'answer' },
+        actionRequestAttributionV1: { requestRef: 'request-ref', requester: { serverId: 'srv_discussion_selection_a', accountId: 'viewer' },
+          persona: { serverId: 'srv_discussion_selection_a', sessionId: 'session-reviewer' }, origin: null } },
+      ...(returned ? { addressingV1: { throughSeq: 3, participantSessionIds: ['session-a'], watcherSessionIds: ['session-a'] } } : {}),
+      content: { v: 1, parts: [{ t: 'text', text: 'Take the smaller change' }] },
+    }));
+    const settled = returned && asker === 'session-a';
+    try {
+      const screen = await renderScreen(
+        <DiscussionDetailsView
+          target={{
+            kind: 'discussion',
+            address: { serverId: 'srv_discussion_selection_a' },
+            discussionId: 'discussion-a',
+          }}
+          active
+        />,
+      );
+      expect(screen.findByTestId('discussion-reply-send:message-answer:receipt') !== null).toBe(settled);
+      expect(screen.findByTestId('discussion-reply-send:message-answer:send') !== null).toBe(!settled);
+      const menu = dropdownProps.byKey.get('session-discussion-message-menu-message-answer');
+      expect(((menu?.items ?? []) as ReadonlyArray<{ id: string }>).some(({ id }) => id === 'send')).toBe(settled);
+      // The Agent wrote the question; the person only approved it.
+      expect(screen.findByTestId('session-discussion-message-attribution-message-answer')).toBeNull();
+    } finally {
+      messages.pop();
+      messages[1] = agent;
+    }
+  });
+
   it('leaves Open run to the Run itself: neither a Session answer in a Workflow round nor the Workflow\'s own result repeats it', async () => {
     const messages = snapshot.threads['discussion-a']
       .messages as unknown as Array<

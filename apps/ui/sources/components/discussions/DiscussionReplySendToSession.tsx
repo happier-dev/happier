@@ -28,6 +28,9 @@ type Attempt = Readonly<{
   sending: boolean;
 }>;
 
+/** What the chip says of a reply Home gave back by itself: it reached the Session as information. */
+const RETURNED_TARGET = { status: 'queued', requestBound: false } as const;
+
 /** Reopened rows observe the same in-flight Send and any retry keeps its localId. */
 const attempts = new Map<string, Attempt>();
 const attemptListeners = new Map<string, Set<() => void>>();
@@ -67,6 +70,8 @@ export function DiscussionReplySendToSession(
     prepare: () => PreparedReply | null;
     /** Whether the button stands under the reply (the newest answer); an older one is sent from its ⋯ and shows only what became of it. */
     shown?: boolean;
+    /** Home already gave this reply to that Session, whose question it answers; the reply's ⋯ can still send it again. */
+    returned?: boolean;
     /** The person chose Send in the reply's ⋯: it is sent once, as the button would. */
     sendRequested?: boolean;
     /** Invite another model or Session into this Discussion through its existing invite step. */
@@ -119,15 +124,24 @@ export function DiscussionReplySendToSession(
   }, [key, requested]);
 
   const receipt = attempt?.receipt ?? null;
-  if (props.shown === false && !requested && receipt === null && !sending) return null;
+  const returned = props.returned === true && attempt === null && !requested;
+  if (props.shown === false && !returned && !requested && receipt === null && !sending) return null;
   const testID = `discussion-reply-send:${props.messageId}`;
   return (
     <View style={styles.row} testID={testID}>
-      {receipt ? (
+      {returned ? (
+        <SessionAskTargetChip
+          target={RETURNED_TARGET}
+          reply="none"
+          sentTo={props.sessionName}
+          testID={`${testID}:receipt`}
+        />
+      ) : receipt ? (
         <>
           <SessionAskTargetChip
             target={receipt}
             reply="none"
+            sentTo={props.sessionName}
             testID={`${testID}:receipt`}
           />
           {receipt.status === 'queued' || receipt.status === 'unknown' ? (

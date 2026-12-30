@@ -44,6 +44,13 @@ const sentLocalIds = () =>
   execute.mock.calls.map((call) => (call[1] as { localId: string }).localId);
 
 describe('DiscussionReplySendToSession', () => {
+  it('says to whom a reply went that nobody here sent', async () => {
+    const screen = await renderScreen(React.cloneElement(row('reply-returned'), { returned: true }));
+    expect(screen.getTextContent()).toContain('Sent to Checkout UI');
+    expect(screen.findByTestId('discussion-reply-send:reply-returned:send')).toBeNull();
+    expect(execute).not.toHaveBeenCalled();
+  });
+
   it('stays out of an older answer until its menu sends it, then shows what became of it', async () => {
     execute.mockResolvedValueOnce({ ok: true, result: { status: 'accepted', localId: 'x' } });
     const quiet = await renderScreen(React.cloneElement(row('reply-old'), { shown: false }));

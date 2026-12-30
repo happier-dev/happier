@@ -90,9 +90,14 @@ export type SessionAskTargetChipTarget = Pick<SessionMessageInvocationTarget, 's
 export function SessionAskTargetChip(props: Readonly<{
   target: SessionAskTargetChipTarget;
   reply: 'none' | 'wait' | 'return';
+  /** The Session's name, where nothing beside the chip says where it went. */
+  sentTo?: string | null;
   testID?: string;
 }>) {
-  return <TargetStatePill state={describeTargetState(props.target, props.reply)} testID={props.testID} />;
+  const state = describeTargetState(props.target, props.reply);
+  return <TargetStatePill testID={props.testID} labelNumberOfLines={1}
+    state={props.sentTo && props.target.status === 'queued' && props.reply === 'none'
+      ? { ...state, label: t('tools.askUserQuestion.tellLeadSent', { name: props.sentTo }) } : state} />;
 }
 
 /** What one target's chip says. An unavailable read is never evidence of an answer or of its absence. */
@@ -222,7 +227,7 @@ function summarize(
 }
 
 function TargetStatePill(
-  props: Readonly<{ state: TargetState; testID?: string; style?: ViewStyle }>,
+  props: Readonly<{ state: TargetState; labelNumberOfLines?: number; testID?: string; style?: ViewStyle }>,
 ) {
   const { theme } = useUnistyles();
   const color =
@@ -234,6 +239,7 @@ function TargetStatePill(
       variant={props.state.variant}
       label={props.state.label}
       labelVariant="phrase"
+      labelNumberOfLines={props.labelNumberOfLines}
       leading={props.state.spinning ? (
         <ActivitySpinner size={ICON_SIZE.xs} color={color ?? theme.colors.text.secondary} />
       ) : (

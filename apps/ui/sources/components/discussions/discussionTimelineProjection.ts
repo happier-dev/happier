@@ -478,13 +478,14 @@ export function resolveDiscussionMessageSpeakerLabel(
  * name comes only from the sanitized projection for that exact Account; an unprojected or mismatched requester stays "another person", never the Bot's owner or poster. No
  * person cause (autonomous or older replies) says nothing. "Using <account>" is not offered: the reply
  * custody carries no exact outward-operation actor. A readable question quoted above the answer already
- * shows who asked, so the line says it only when that isn't the person who asked.
+ * shows who asked, so the line says it only when that isn't the person who asked. An Agent's question was
+ * asked by its Session, also when a person approved it: the quote names that Session, or this line does.
  */
 export function resolveDiscussionReplyAttributionLine(
   message: Pick<DiscussionOpenedMessageV1, 'producerV1'> &
     Partial<Pick<DiscussionOpenedMessageV1, 'requesterAccountActor'>>,
   viewer: Readonly<{ serverId: string; accountId: string }>,
-  labels?: Pick<DiscussionMessageSpeakerLabelResolvers, 'account'>,
+  labels?: Partial<Pick<DiscussionMessageSpeakerLabelResolvers, 'account' | 'session'>>,
   question?: Pick<DiscussionOpenedMessageV1, 'producerV1' | 'authorAccountId' | 'content'> | null,
 ): string | null {
   const producer = message.producerV1;
@@ -494,6 +495,11 @@ export function resolveDiscussionReplyAttributionLine(
       : undefined;
   if (!requester) return null;
   if (question?.content && question.producerV1 === null && question.authorAccountId === requester.accountId) return null;
+  if (question?.producerV1?.kind === 'agent') {
+    return question.content ? null : t('session.collaboration.discussion.attribution.askedBy', {
+      requester: labels?.session?.(question.producerV1.sessionId) ?? t('session.collaboration.discussion.heldParticipant'),
+    });
+  }
   const actor = message.requesterAccountActor;
   const name =
     requester.accountId === viewer.accountId &&

@@ -1080,7 +1080,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     // CL-B's row owns the send and its receipt; this page only says where and which reply.
     const replySendSessionId = discussion?.capabilities.sendToSession === true && props.source?.canSendToSession === true
         ? props.source.address.sessionId : null;
-    const renderReplySend = React.useCallback((message: DiscussionDisplayMessage, placement: Readonly<{ shown: boolean; sendRequested: boolean }>) => {
+    const renderReplySend = React.useCallback((message: DiscussionDisplayMessage, placement: Readonly<{ shown: boolean; returned: boolean; sendRequested: boolean }>) => {
         if (!discussionId || !replySendSessionId || !canSendDiscussionReply(message, replySendSessionId)) return null;
         return <DiscussionReplySendToSession scope={props.scope} sessionId={replySendSessionId} sessionName={anchorTitle}
             discussionId={discussionId} messageId={message.id} {...placement}
@@ -1919,12 +1919,13 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
             proposalDocRead={item.message.content && isDiscussionDocEditProposalContentV1(item.message.content)
                 ? readProposalDoc(item.message.content.proposal.target.ref.artifactId) : LOADING_PROPOSAL_DOC}
             viewerAccountId={props.scope.accountId}
-            attributionLine={resolveDiscussionReplyAttributionLine(item.message, props.scope, { account: labels.account }, parentMessage)}
+            attributionLine={resolveDiscussionReplyAttributionLine(item.message, props.scope, { account: labels.account, session: resolveSessionLabel }, parentMessage)}
             readUpToQuestion={answersBeforeLaterMessages.has(item.message.id)}
             requesterApprovals={requesterApprovalsByMessage.get(item.message.id)}
             returnHref={discussionReturnHref}
             renderReplySend={canSendDiscussionReply(item.message, replySendSessionId) ? renderReplySend : undefined}
             replySendShown={item.message.id === newestSendableAnswerId}
+            replyReturned={isDiscussionReplyReturnedTo(item.message, parentMessage, replySendSessionId)}
             replySendLabel={anchorTitle ? t('session.collaboration.discussion.secondOpinion.sendTo', { name: anchorTitle }) : t('session.collaboration.discussion.secondOpinion.sendToSession')}
             pendingMutation={pendingMutation}
             pendingMutationLabel={pendingMutationLabel}
@@ -2274,9 +2275,11 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
     message: DiscussionDisplayMessage;
     workflowRetry?: React.ReactNode;
     /** P3: the page's Send-to-Session row for a finished agent reply (CL-B owns it); absent where it can't send. */
-    renderReplySend?: (message: DiscussionDisplayMessage, placement: Readonly<{ shown: boolean; sendRequested: boolean }>) => React.ReactNode;
+    renderReplySend?: (message: DiscussionDisplayMessage, placement: Readonly<{ shown: boolean; returned: boolean; sendRequested: boolean }>) => React.ReactNode;
     /** The newest answer carries the button; an older one offers the same send in its ⋯. */
     replySendShown: boolean;
+    /** Home already gave this answer to the Session that asked, so its row says that instead of offering the send. */
+    replyReturned: boolean;
     replySendLabel: string;
     parentMessage?: DiscussionDisplayMessage;
     parentAuthorLabel: string | null;
@@ -2413,7 +2416,7 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
     }, [message.id, onReply, toggleSelection]);
     const messageMenu = <View ref={decisionAnchorRef} collapsable={false}>
         <DiscussionMessageMenu messageId={message.id} speakerLabel={speaker} select={actions}
-            sendLabel={props.renderReplySend && !props.replySendShown && !sendRequested ? props.replySendLabel : null}
+            sendLabel={props.renderReplySend && (!props.replySendShown || props.replyReturned) && !sendRequested ? props.replySendLabel : null}
             saveDecision={decisionSource !== null && !decisionSaved} reply={phoneActions && onReply !== undefined}
             react={phoneActions && reactable} reactions={reactionPills.length > 0}
             open={menuOpen} onOpenChange={setMenuOpen} onSelect={chooseMenuItem} />
@@ -2546,7 +2549,7 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
                 {/* DISC-19: the kept partial stays a readable answer; this says only that it isn't finished. */}
                 {stopped ? <Text testID={`session-discussion-message-stopped-${message.id}`}>{t('session.collaboration.discussion.reply.stopped')}</Text> : null}
             </Text> : null}
-            {props.renderReplySend ? props.renderReplySend(message, { shown: props.replySendShown, sendRequested }) : null}
+            {props.renderReplySend ? props.renderReplySend(message, { shown: props.replySendShown, returned: props.replyReturned, sendRequested }) : null}
             {isCommittedDisplayMessage(message) ? <DiscussionDeliveryNotice message={message} resolveSessionLabel={props.resolveSessionLabel}
                 onRetry={props.onRetryDelivery ? () => props.onRetryDelivery!(message.discussionId, message.id) : undefined}
                 textStyle={styles.meta} errorStyle={styles.error} retryStyle={styles.retry} retryTextStyle={styles.retryText} /> : null}
@@ -2595,6 +2598,12 @@ function extractDiscussionTimelineItemKey(item: DiscussionTimelineItem<Discussio
 function canSendDiscussionReply(message: DiscussionDisplayMessage, sessionId: string | null): boolean {
     return sessionId !== null && message.producerV1?.kind === 'agent' && message.producerV1.sessionId !== sessionId
         && resolveDiscussionReplyOutcome(message) === 'answer' && isCommittedDisplayMessage(message);
+}
+
+/** Home gives an answer to the Agent Session that asked and records that Session among the answer's receivers. */
+function isDiscussionReplyReturnedTo(message: DiscussionDisplayMessage, question: DiscussionDisplayMessage | undefined, sessionId: string | null): boolean {
+    return sessionId !== null && question?.producerV1?.kind === 'agent' && question.producerV1.sessionId === sessionId
+        && isCommittedDisplayMessage(message) && message.addressingV1?.watcherSessionIds?.includes(sessionId) === true;
 }
 
 const DiscussionMessageTimestamp = React.memo(function DiscussionMessageTimestamp(props: Readonly<{ messageId: string; createdAt: number; enabled: boolean }>) {

@@ -355,6 +355,15 @@ describe('resolveDiscussionReplyAttributionLine', () => {
         expect(resolveDiscussionReplyAttributionLine(reply('viewer', null), viewer, undefined, { ...question('viewer'), content: null })).not.toBeNull();
         expect(resolveDiscussionReplyAttributionLine(reply('viewer', null), viewer, undefined, question('bob'))).not.toBeNull();
     });
+
+    it('never says a person asked what an Agent wrote and the person only approved', () => {
+        const asked = { producerV1: { v: 1 as const, kind: 'agent' as const, sessionId: 'planner' }, authorAccountId: 'viewer', content: { v: 1 as const, parts: [] } };
+        const labels = { session: (sessionId: string) => sessionId === 'planner' ? 'Plan the release' : null };
+        // The quoted question names the Session above the answer.
+        expect(resolveDiscussionReplyAttributionLine(reply('viewer', null), viewer, labels, asked)).toBeNull();
+        expect(resolveDiscussionReplyAttributionLine(reply('viewer', null), viewer, labels, { ...asked, content: null }))
+            .toBe(t('session.collaboration.discussion.attribution.askedBy', { requester: 'Plan the release' }));
+    });
 });
 
 function workflowRun(id: string, params: Readonly<{ messageId: string; serverId?: string; discussionId?: string }>) {
