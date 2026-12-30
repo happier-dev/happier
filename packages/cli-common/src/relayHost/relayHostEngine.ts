@@ -2108,10 +2108,10 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
             return identity.homeServerIdentityId === manifest.homeServerIdentityId;
           },
           prepareConfiguration: async (configuration) => preparePersonalHomeSanitizedConfiguration(
-            await resolvePersonalHomeUpgradeLayout(), configuration,
+            await resolvePersonalHomeUpgradeLayout(), configuration, { preserveRestoredHomeSettingsOverrides: true },
           ),
           inspectConfigurationStorage: async (configuration) => inspectPersonalHomeSanitizedConfigurationStorage(
-            await resolvePersonalHomeUpgradeLayout(), configuration,
+            await resolvePersonalHomeUpgradeLayout(), configuration, { preserveRestoredHomeSettingsOverrides: true },
           ),
           readDataCountsFromDatabase: readPersonalHomeDataCountsFromSqlite,
           requireDataCountVerification: true,

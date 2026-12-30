@@ -345,11 +345,14 @@ export async function applyPersonalHomeSanitizedConfiguration(
   return { rollback: prepared.rollback };
 }
 
+type PersonalHomeSanitizedConfigurationOptions = Parameters<typeof personalHomeRestorableConfigurationEnvOverrides>[1];
+
 export async function preparePersonalHomeSanitizedConfiguration(
   layout: PersonalHomeRuntimeLayout,
   configuration: PersonalHomeRestorableConfigurationV1,
+  options?: PersonalHomeSanitizedConfigurationOptions,
 ): Promise<Readonly<{ rollbackArtifact: string; apply(): Promise<void>; rollback(): Promise<void> }>> {
-  const { envPath, previous, next } = await renderPersonalHomeSanitizedConfiguration(layout, configuration);
+  const { envPath, previous, next } = await renderPersonalHomeSanitizedConfiguration(layout, configuration, options);
   const id = randomUUID();
   const temporary = `${envPath}.${id}.restore.tmp`;
   const rollbackArtifact = `${envPath}.${id}.restore-rollback`;
@@ -384,10 +387,13 @@ function removeEnvironmentAssignment(envText: string, key: string): string {
   return next.endsWith('\n') ? next : `${next}\n`;
 }
 
-async function renderPersonalHomeSanitizedConfiguration(layout: PersonalHomeRuntimeLayout, configuration: PersonalHomeRestorableConfigurationV1): Promise<Readonly<{ envPath: string; previous: Buffer; next: string }>> {
+async function renderPersonalHomeSanitizedConfiguration(
+  layout: PersonalHomeRuntimeLayout,
+  configuration: PersonalHomeRestorableConfigurationV1,
+  options?: PersonalHomeSanitizedConfigurationOptions,
+): Promise<Readonly<{ envPath: string; previous: Buffer; next: string }>> {
   const envPath = join(layout.configDir, 'server.env'); const previous = await readFile(envPath);
-  const validated = parsePersonalHomeRestorableConfigurationV1(configuration);
-  const overrides = personalHomeRestorableConfigurationEnvOverrides(validated);
+  const overrides = personalHomeRestorableConfigurationEnvOverrides(configuration, options);
   const previousWithoutIrohRelayPolicy = removeEnvironmentAssignment(
     previous.toString('utf8'),
     PERSONAL_HOME_RESTORABLE_CONFIGURATION_ENV_KEYS.irohRelayPolicy,
@@ -400,8 +406,12 @@ async function renderPersonalHomeSanitizedConfiguration(layout: PersonalHomeRunt
   return { envPath, previous, next };
 }
 
-export async function inspectPersonalHomeSanitizedConfigurationStorage(layout: PersonalHomeRuntimeLayout, configuration: PersonalHomeRestorableConfigurationV1): Promise<Readonly<{ targetPath: string; incomingBytes: number; rollbackBytes: number }>> {
-  const rendered = await renderPersonalHomeSanitizedConfiguration(layout, configuration);
+export async function inspectPersonalHomeSanitizedConfigurationStorage(
+  layout: PersonalHomeRuntimeLayout,
+  configuration: PersonalHomeRestorableConfigurationV1,
+  options?: PersonalHomeSanitizedConfigurationOptions,
+): Promise<Readonly<{ targetPath: string; incomingBytes: number; rollbackBytes: number }>> {
+  const rendered = await renderPersonalHomeSanitizedConfiguration(layout, configuration, options);
   return { targetPath: rendered.envPath, incomingBytes: Buffer.byteLength(rendered.next), rollbackBytes: rendered.previous.byteLength };
 }
 

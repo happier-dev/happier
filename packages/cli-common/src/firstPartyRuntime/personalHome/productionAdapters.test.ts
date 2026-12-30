@@ -831,6 +831,41 @@ describe('Personal Home production adapters', () => {
     await applied.rollback();
   });
 
+  it('keeps restored Home settings editable and preserves deliberate deployment overrides during update rollback', async () => {
+    const homeDir = await mkdtemp(join(tmpdir(), 'happier-home-rollback-policy-'));
+    try {
+      const layout = resolvePersonalHomeRuntimeLayout({ homeDir, platform: 'linux', mode: 'user' });
+      const envPath = join(layout.configDir, 'server.env');
+      const restored = {
+        HAPPIER_SERVER_HOST: '127.0.0.1',
+        HAPPIER_CANONICAL_SERVER_URL: 'http://127.0.0.1:43110',
+        HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_CREDENTIALS_AT_REST: 'server_sealed',
+        AUTH_ANONYMOUS_SIGNUP_ENABLED: '1',
+      };
+      await mkdir(layout.configDir, { recursive: true });
+      await writeFile(envPath, Object.entries(restored).map(([key, value]) => `${key}=${value}\n`).join(''));
+      const configuration = normalizePersonalHomeRestorableConfigurationV1(
+        await readPersonalHomeSanitizedConfiguration(layout, { closingBootstrapAt: restored.HAPPIER_CANONICAL_SERVER_URL }),
+        'home-identity',
+      );
+      const options = { preserveRestoredHomeSettingsOverrides: true };
+      const storage = await inspectPersonalHomeSanitizedConfigurationStorage(layout, configuration, options);
+      const prepared = await preparePersonalHomeSanitizedConfiguration(layout, configuration, options);
+      await prepared.apply();
+
+      const applied = await readFile(envPath, 'utf8');
+      expect(storage.incomingBytes).toBe(Buffer.byteLength(applied));
+      const env = parseEnvText(applied);
+      expect(env.HAPPIER_HOME_DEVICE_APPROVAL_REQUIRED).toBeUndefined();
+      expect(env.HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_SETTINGS_AT_REST).toBeUndefined();
+      expect(env.HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_ARTIFACTS_AT_REST).toBeUndefined();
+      expect(env.HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_CREDENTIALS_AT_REST).toBe('server_sealed');
+      expect(env.AUTH_ANONYMOUS_SIGNUP_ENABLED).toBe('0');
+    } finally {
+      await rm(homeDir, { recursive: true, force: true });
+    }
+  });
+
   it('projects closed signup for the admitted loopback bootstrap restore point while public backup still refuses', async () => {
     const homeDir = await mkdtemp(join(tmpdir(), 'happier-home-bootstrap-restore-point-'));
     try {
