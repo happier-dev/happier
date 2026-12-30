@@ -32,6 +32,7 @@ import {
   type DesignStylesOf,
   type DesignSelectionColor,
 } from './designWorkProjection.js';
+import { DesignForm } from '../DesignForm.js';
 import { say, sayCount } from '../designText.js';
 
 /* ───────── result navigation (Details) ───────── */
@@ -820,8 +821,8 @@ function DesignColorTokenForm(props: {
   };
   const use = useMemo(() => token === undefined ? null : designTokenUse(props.work, token, props.stylesOf), [props.work, props.stylesOf, token]);
   return (
-    <form className="dce-tokform" onSubmit={(event) => { event.preventDefault(); if (props.onSave && (token !== undefined || free)) save(); }}
-      onKeyDown={(event) => { if (event.key === 'Escape') { event.stopPropagation(); props.onClose(); } }}>
+    <div onKeyDown={(event) => { if (event.key === 'Escape') { event.stopPropagation(); props.onClose(); } }}>
+    <DesignForm className="dce-tokform" onSubmit={() => { if (props.onSave && (token !== undefined || free)) save(); }}>
       {token === undefined ? (
         <label className="fld"><span>{say('plugins.design.ui.name2', 'Name')}</span>
           <span className="dce-f"><i>--</i>
@@ -867,7 +868,8 @@ function DesignColorTokenForm(props: {
             : <button type="submit" className="dce-btn primary sm">{say('plugins.design.ui.saveToken', 'Save token')}</button>}
         </div>
       ) : null}
-    </form>
+    </DesignForm>
+    </div>
   );
 }
 
