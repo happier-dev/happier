@@ -1092,6 +1092,8 @@ export function createDiscussionRepository(options: Readonly<{
         } else if (current.nextCursor) await loadMoreList(state, signal, anchorSessionId, { complete: true });
     };
 
+    const isGuestReviewMessage = (row: DiscussionOpenedMessageV1) => row.producerV1?.kind === 'public_share_guest';
+
     const refreshMessages = async (discussionId: string, signal?: AbortSignal, refreshedRootId?: string,
         changes?: DiscussionMessageChanges, snapshotRecovery = false): Promise<Readonly<{ status: DiscussionRepositoryStatus; errorCode: string }> | null> => {
         const operationEpoch = captureOperation(discussionId);
@@ -1195,29 +1197,12 @@ export function createDiscussionRepository(options: Readonly<{
         // originals. Ambiguous changes can carry delivery or attachment changes.
         if (changes?.appendedSeq === undefined || (retained.newestHistorySeq ?? 0) < changes.appendedSeq - 1) {
             const receivedIds = new Set(received.map(row => row.id));
-            // A public link's guest can change or take back what they wrote.
-            const byGuest = (row: DiscussionOpenedMessageV1) => row.producerV1?.kind === 'public_share_guest';
             const requiresExactFallback = (row: DiscussionOpenedMessageV1) =>
                 !!row.addressingV1?.participantSessionIds.length || changes?.seqs.has(row.seq) === true;
-            const originals = messages.filter(row => (snapshotRecovery || requiresExactFallback(row) || byGuest(row))
+            const originals = messages.filter(row => (snapshotRecovery || requiresExactFallback(row) || isGuestReviewMessage(row))
                 && !receivedIds.has(row.id) && row.id !== refreshedRootId);
-            const reopened = await readRetainedMessageBatch(discussionId, originals, signal);
+            await readRetainedMessageBatch(discussionId, originals, signal, requiresExactFallback);
             if (!isCurrentOperation(operationEpoch) || signal?.aborted) return null;
-            if (reopened) {
-                // The batch can omit a row whose key or quoted source is unavailable.
-                // The exact read still owns its typed refusal or locked projection.
-                const reopenedIds = new Set(reopened.map(row => row.id));
-                const thread = snapshot.threads[discussionId];
-                // With the key at hand, a guest's comment the Home no longer returns was deleted.
-                const removedIds = new Set(thread?.summary?.keyReadiness
-                    ? originals.filter(row => byGuest(row) && !reopenedIds.has(row.id)).map(row => row.id) : []);
-                if (thread && removedIds.size > 0) updateThread(discussionId, { ...thread, messages: thread.messages.filter(row => !removedIds.has(row.id)) });
-                for (const row of originals) {
-                    if (reopenedIds.has(row.id) || byGuest(row) || !requiresExactFallback(row)) continue;
-                    await readExactMessage(discussionId, row.id, signal);
-                    if (!isCurrentOperation(operationEpoch) || signal?.aborted) return null;
-                }
-            }
         }
         for (const intent of intents.values()) {
             if (intent.kind === 'post'
@@ -1396,15 +1381,38 @@ export function createDiscussionRepository(options: Readonly<{
     };
 
     const readRetainedMessageBatch = async (discussionId: string, rows: readonly DiscussionOpenedMessageV1[],
-        signal?: AbortSignal): Promise<readonly DiscussionOpenedMessageV1[] | null> => {
-        if (rows.length === 0 || signal?.aborted) return null;
+        signal?: AbortSignal, requiresExactFallback?: (row: DiscussionOpenedMessageV1) => boolean): Promise<void> => {
+        if (rows.length === 0 || signal?.aborted) return;
         const operation = captureOperation(discussionId);
         const reactionRead = captureReactionRead(discussionId, signal);
         const outcome = await client.exactMessages(rows.map(row => ({ discussionId, messageId: row.id })), signal, { includeReactions: true });
-        if (!isCurrentOperation(operation)) return null;
-        if (outcome.kind !== 'succeeded') return settleMessageRead(discussionId, outcome, reactionRead);
+        if (!isCurrentOperation(operation)) return;
+        if (outcome.kind !== 'succeeded') {
+            await settleMessageRead(discussionId, outcome, reactionRead);
+            return;
+        }
         const group = outcome.value.discussions.find(row => row.discussionId === discussionId);
-        return group ? settleMessageRead(discussionId, { kind: 'succeeded', value: group }, reactionRead) : [];
+        if (group) await settleMessageRead(discussionId, { kind: 'succeeded', value: group }, reactionRead);
+        if (!isCurrentOperation(operation) || signal?.aborted) return;
+        const reopenedIds = new Set(group?.messages.map(row => row.id));
+        const ownedReview = snapshot.threads[discussionId]?.summary?.publicReviewLinkV1 !== undefined;
+        const removedIds = new Set<string>();
+        for (const row of rows) {
+            if (reopenedIds.has(row.id)) continue;
+            const review = ownedReview || isGuestReviewMessage(row);
+            if (!review && !requiresExactFallback?.(row)) continue;
+            // A batch can omit unreadable content. An admitted exact read returning no row proves removal.
+            const exact = await readMessagePage(discussionId, { messageId: row.id }, signal);
+            if (!isCurrentOperation(operation) || signal?.aborted) return;
+            if (review && exact?.length === 0) removedIds.add(row.id);
+        }
+        const thread = snapshot.threads[discussionId];
+        if (thread && removedIds.size > 0) {
+            const messages = thread.messages.filter(row => !removedIds.has(row.id));
+            const incomplete = messages.some(row => row.content === null);
+            updateThread(discussionId, { ...thread, messages, incomplete,
+                status: thread.status === 'locked' && thread.errorCode === null && !incomplete ? 'ready' : thread.status });
+        }
     };
 
     const loadOlderMessages = async (discussionId: string, signal?: AbortSignal): Promise<void> => {

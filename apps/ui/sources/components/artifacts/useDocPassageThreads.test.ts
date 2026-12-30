@@ -343,9 +343,12 @@ describe('Doc passage thread demand', () => {
             const query = new URL(request.url).searchParams;
             const before = Number(query.get('beforeSeq') ?? 99);
             const localId = query.get('localId');
+            const messageId = query.get('messageId');
+            const exact = localId !== null || messageId !== null;
             // The Home hands out its history in pages, newest first.
-            const rows = messages.filter(row => row.seq < before && row.seq > Number(query.get('afterSeq') ?? 0) && (!localId || row.localId === localId));
-            return { body: { messages: localId ? rows : rows.slice(-2), hasMoreOlder: !localId && rows.length > 2, messageSeq: Math.max(...messages.map(row => row.seq)) } };
+            const rows = messages.filter(row => row.seq < before && row.seq > Number(query.get('afterSeq') ?? 0)
+                && (!localId || row.localId === localId) && (!messageId || row.id === messageId));
+            return { body: { messages: exact ? rows : rows.slice(-2), hasMoreOlder: !exact && rows.length > 2, messageSeq: Math.max(...messages.map(row => row.seq)) } };
         } });
         homes.answer(scope.serverId, 'POST /v1/discussions/messages/read', { select: input => {
             const asked = (input as { messages: readonly { messageId: string }[] }).messages.map(row => row.messageId);

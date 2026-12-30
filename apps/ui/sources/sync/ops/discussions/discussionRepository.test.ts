@@ -726,42 +726,61 @@ it.each(['catch-up-pending', 'socket'] as const)('keeps Workflow and Account-onl
     } finally { leave(); repository.clear(); }
 });
 
-it('refreshes an older ordinary reply and notifies a summary watcher after snapshot recovery', async () => {
+it('refreshes reactions across 450 retained replies and notifies a summary watcher after snapshot recovery', async () => {
     const id = 'discussion-a';
-    const target = storedMessage(id, 2);
-    const discussion = { ...storedSummary(id), messageSeq: 3 };
+    const rows: DiscussionMessagesResponseV1['messages'] = Array.from({ length: 450 }, (_, index) => storedMessage(id, index + 1));
+    const discussion = { ...storedSummary(id), messageSeq: rows.length };
     const { titleContent, keyReadiness, encryptionMode, dataEncryptionKey, taskKey } = discussion;
     const reaction = { kind: 'unicode', emoji: '👍' } as const;
-    const identity = { targetKind: 'discussion_message', targetId: target.id, actorId: 'account-peer' } as const;
-    const fact = { ...identity, equalityToken: deriveMessageReactionEqualityTokenV1(identity, reaction, null),
-        encryptedPayload: { t: 'plain', v: reaction } } as const;
-    const rows = [storedMessage(id, 1), target, storedMessage(id, 3)];
-    let edited: DiscussionMessagesResponseV1['messages'][number] = target;
+    const factFor = (targetId: string) => {
+        const identity = { targetKind: 'discussion_message', targetId, actorId: 'account-peer' } as const;
+        return { ...identity, equalityToken: deriveMessageReactionEqualityTokenV1(identity, reaction, null),
+            encryptedPayload: { t: 'plain', v: reaction } } as const;
+    };
+    const early = rows[1]!;
+    const late = rows[301]!;
+    rows[1] = { ...early, reactions: [factFor(early.id)] };
     let exact = 0;
     const repository = createDiscussionRepository({ scope, address, client: httpClient(async (path, init) => {
-        if (path === `/v1/discussions/${id}`) return response({ discussion });
-        if (path === '/v1/discussions/messages/read') {
+        const url = new URL(path, 'https://home.invalid');
+        if (url.pathname === `/v1/discussions/${id}`) return response({ discussion });
+        if (url.pathname === '/v1/discussions/messages/read') {
             exact++;
-            const requested: { messages: readonly { messageId: string }[] } = JSON.parse(String(init?.body));
+            const requested = DiscussionExactMessagesRequestV1Schema.parse(JSON.parse(String(init?.body)));
             const ids = new Set(requested.messages.map(row => row.messageId));
             return response({ discussions: [{ discussionId: id, titleContent,
                 keyContext: { keyReadiness, encryptionMode, dataEncryptionKey, taskKey },
-                messages: rows.map(row => row.id === target.id ? edited : row).filter(row => ids.has(row.id)),
+                messages: rows.filter(row => ids.has(row.id)),
             }] });
         }
-        return messagePageResponse(init, discussion, { messages: path.includes('afterSeq=') ? [] : rows, hasMoreOlder: false, messageSeq: 3 });
+        const before = Number(url.searchParams.get('beforeSeq') ?? rows.length + 1);
+        const after = Number(url.searchParams.get('afterSeq') ?? 0);
+        const messages = rows.filter(row => row.seq < before && row.seq > after).slice(-DISCUSSION_DEFAULT_PAGE_SIZE_V1);
+        return messagePageResponse(init, discussion, {
+            messages, hasMoreOlder: (messages[0]?.seq ?? 1) > 1, messageSeq: rows.length,
+        });
     }) });
     const summaryWatcher = vi.fn();
     const leave = repository.mount({ discussionId: id });
     const leaveSummary = repository.mount({ discussionId: id, projection: 'summary' });
     const unsubscribe = repository.subscribeSummaryObservation(id, summaryWatcher);
+    const thread = () => repository.getSnapshot().threads[id];
+    const reactions = (messageId: string) => thread()?.messages.find(row => row.id === messageId)?.reactions ?? [];
     try {
         await repository.refreshDiscussion(id);
-        edited = { ...target, reactions: [fact] };
+        for (let loaded = DISCUSSION_DEFAULT_PAGE_SIZE_V1; loaded < rows.length; loaded += DISCUSSION_DEFAULT_PAGE_SIZE_V1) {
+            await repository.loadOlderMessages(id);
+        }
+        expect(thread()?.messages).toHaveLength(450);
+        expect(reactions(early.id)).toHaveLength(1);
+        expect(reactions(late.id)).toHaveLength(0);
+        rows[1] = { ...early, reactions: [] };
+        rows[301] = { ...late, reactions: [factFor(late.id)] };
+
         publishHomeAccountChange(scope.serverId, undefined, { source: 'catch-up-pending' });
         await vi.waitFor(() => {
-            expect(repository.getSnapshot().threads[id]?.messages.find(row => row.id === target.id)?.reactions)
-                .toMatchObject([{ actorId: identity.actorId }]);
+            expect(reactions(early.id)).toHaveLength(0);
+            expect(reactions(late.id)).toMatchObject([{ actorId: 'account-peer' }]);
         });
         expect(summaryWatcher).toHaveBeenCalledOnce();
         expect(exact).toBe(1);
@@ -822,6 +841,63 @@ it.each(['retrying a failed reaction read', 'reopening after the last watch ende
         } finally { leave(); repository.clear(); }
     },
 );
+
+it('reopens a public review without a removed owner reply while keeping an omitted reply that still exists', async () => {
+    const id = 'discussion-a';
+    const root = { ...storedMessage(id, 1), authorAccountId: null, accountActor: null,
+        producerV1: { v: 1, kind: 'public_share_guest', shareId: 'share-1' } } as const;
+    const replyTarget = { kind: 'message', messageId: root.id } as const;
+    const removed = { ...storedMessage(id, 2), replyTarget };
+    const stillPresent = { ...storedMessage(id, 3), replyTarget };
+    const guestReply = { ...root, id: 'guest-reply', seq: 4, createdAt: 4, replyTarget };
+    const discussion = { ...storedSummary(id), messageSeq: 4, publicReviewLinkV1: {
+        artifactId: 'artifact-a', shareId: root.producerV1.shareId, everyoneSeesComments: false,
+    } };
+    const { titleContent, keyReadiness, encryptionMode, dataEncryptionKey, taskKey } = discussion;
+    const reaction = { kind: 'unicode', emoji: '👍' } as const;
+    const identity = { targetKind: 'discussion_message', targetId: removed.id, actorId: 'account-peer' } as const;
+    const fact = { ...identity, equalityToken: deriveMessageReactionEqualityTokenV1(identity, reaction, null),
+        encryptedPayload: { t: 'plain', v: reaction } } as const;
+    let rows: DiscussionMessagesResponseV1['messages'] = [root, { ...removed, reactions: [fact] }, stillPresent, guestReply];
+    let partial = false;
+    const transport = httpClient(async (path, init) => {
+        const url = new URL(path, 'https://home.invalid');
+        if (url.pathname === `/v1/discussions/${id}`) return response({ discussion });
+        if (url.pathname === '/v1/discussions/messages/read') {
+            const requested = DiscussionExactMessagesRequestV1Schema.parse(JSON.parse(String(init?.body)));
+            const ids = new Set(requested.messages.map(row => row.messageId));
+            return response({ discussions: [{ discussionId: id, titleContent,
+                keyContext: { keyReadiness, encryptionMode, dataEncryptionKey, taskKey },
+                // The exact batch can leave out existing rows that were not readable in its snapshot.
+                messages: rows.filter(row => ids.has(row.id) && !(partial && row.id === stillPresent.id)),
+            }] });
+        }
+        const messageId = url.searchParams.get('messageId');
+        const after = Number(url.searchParams.get('afterSeq') ?? 0);
+        return messagePageResponse(init, discussion, {
+            messages: rows.filter(row => row.seq > after && (messageId === null || row.id === messageId)),
+            hasMoreOlder: false, messageSeq: discussion.messageSeq,
+        });
+    });
+    const warm = createDiscussionRepository({ scope, address, client: transport });
+    const fresh = createDiscussionRepository({ scope, address, client: transport });
+    let close = warm.mount({ discussionId: id });
+    const messages = (repository: typeof warm) => repository.getSnapshot().threads[id]?.messages ?? [];
+    try {
+        await warm.refreshDiscussion(id);
+        expect(messages(warm).find(row => row.id === removed.id)?.reactions).toHaveLength(1);
+        close();
+        expect(getHomeAccountChangeDemandedServerIds()).not.toContain(scope.serverId);
+        rows = rows.filter(row => row.id !== removed.id);
+        partial = true;
+
+        close = warm.mount({ discussionId: id });
+        await warm.refreshDiscussion(id);
+        await fresh.refreshDiscussion(id);
+        expect(messages(fresh).map(row => row.id)).toEqual([root.id, stillPresent.id, guestReply.id]);
+        expect(messages(warm)).toEqual(messages(fresh));
+    } finally { close(); warm.clear(); fresh.clear(); }
+});
 
 it('shares snapshot attention with the mounted thread instead of rereading its occurrence', async () => {
     const requests: string[] = [];
