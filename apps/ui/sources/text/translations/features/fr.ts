@@ -6460,7 +6460,7 @@ const fr: ConnectedServicesSettingsCopy = {
     oauthOpenBody: 'S’ouvre dans un nouvel onglet.',
     oauthWaitingTitle: ({ host }: { host: string }) => `Termine sur ${host}`,
     oauthWaitingBodyCode: 'Connecte-toi là-bas, puis colle le code affiché.',
-    oauthWaitingBodyAddress: 'Connecte-toi là-bas, puis colle l’adresse où arrive ton navigateur.',
+    oauthWaitingBodyAddress: 'Connecte-toi là-bas, puis colle l’adresse où arrive ton navigateur ou le code qu’il affiche.',
     oauthOpenAgain: 'Rouvrir',
     oauthPastePlaceholder: 'Colle le code ou l’adresse',
     oauthShapeOk: 'Ressemble à un code de connexion',

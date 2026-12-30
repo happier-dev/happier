@@ -6425,7 +6425,7 @@ const ca: ConnectedServicesSettingsCopy = {
     oauthOpenBody: 'S’obre en una pestanya nova.',
     oauthWaitingTitle: ({ host }: { host: string }) => `Acaba a ${host}`,
     oauthWaitingBodyCode: 'Inicia-hi la sessió i enganxa el codi que et mostri.',
-    oauthWaitingBodyAddress: 'Inicia-hi la sessió i enganxa l’adreça on arribi el navegador.',
+    oauthWaitingBodyAddress: 'Inicia-hi la sessió i enganxa l’adreça on arribi el navegador o el codi que mostri.',
     oauthOpenAgain: 'Torna a obrir',
     oauthPastePlaceholder: 'Enganxa el codi o l’adreça',
     oauthShapeOk: 'Sembla un codi d’inici de sessió',

@@ -6419,7 +6419,7 @@ const pt: ConnectedServicesSettingsCopy = {
     oauthOpenBody: 'Abre em uma nova aba.',
     oauthWaitingTitle: ({ host }: { host: string }) => `Conclua em ${host}`,
     oauthWaitingBodyCode: 'Entre lá e cole o código que aparecer.',
-    oauthWaitingBodyAddress: 'Entre lá e cole o endereço onde o navegador chegar.',
+    oauthWaitingBodyAddress: 'Entre lá e cole o endereço onde o navegador chegar ou o código que ele mostrar.',
     oauthOpenAgain: 'Abrir de novo',
     oauthPastePlaceholder: 'Cole o código ou endereço',
     oauthShapeOk: 'Parece um código de login',

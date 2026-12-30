@@ -6449,7 +6449,7 @@ const pl: ConnectedServicesSettingsCopy = {
     oauthOpenBody: 'Otworzy się w nowej karcie.',
     oauthWaitingTitle: ({ host }: { host: string }) => `Dokończ w ${host}`,
     oauthWaitingBodyCode: 'Zaloguj się tam, a potem wklej pokazany kod.',
-    oauthWaitingBodyAddress: 'Zaloguj się tam, a potem wklej adres, na który trafi przeglądarka.',
+    oauthWaitingBodyAddress: 'Zaloguj się tam, a potem wklej adres, na który trafi przeglądarka, albo kod, który pokaże.',
     oauthOpenAgain: 'Otwórz ponownie',
     oauthPastePlaceholder: 'Wklej kod lub adres',
     oauthShapeOk: 'Wygląda na kod logowania',

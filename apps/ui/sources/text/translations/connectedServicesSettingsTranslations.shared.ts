@@ -208,7 +208,7 @@ export const en = {
     oauthOpenBody: 'Opens in a new tab.',
     oauthWaitingTitle: ({ host }: { host: string }) => `Finish on ${host}`,
     oauthWaitingBodyCode: 'Sign in there, then paste the code it shows you.',
-    oauthWaitingBodyAddress: 'Sign in there, then paste the address your browser lands on.',
+    oauthWaitingBodyAddress: 'Sign in there, then paste the address your browser lands on or the code it shows.',
     oauthOpenAgain: 'Open again',
     oauthPastePlaceholder: 'Paste the code or address',
     oauthShapeOk: 'Looks like a sign-in code',

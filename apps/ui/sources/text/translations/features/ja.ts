@@ -6384,7 +6384,7 @@ const ja: ConnectedServicesSettingsCopy = {
     oauthOpenBody: '新しいタブで開きます。',
     oauthWaitingTitle: ({ host }: { host: string }) => `${host} で完了してください`,
     oauthWaitingBodyCode: 'そこでサインインし、表示されたコードを貼り付けてください。',
-    oauthWaitingBodyAddress: 'そこでサインインし、ブラウザの移動先アドレスを貼り付けてください。',
+    oauthWaitingBodyAddress: 'そこでサインインし、ブラウザの移動先アドレスか、表示されたコードを貼り付けてください。',
     oauthOpenAgain: 'もう一度開く',
     oauthPastePlaceholder: 'コードまたはアドレスを貼り付け',
     oauthShapeOk: 'サインインコードのようです',

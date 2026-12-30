@@ -6320,7 +6320,7 @@ const es: ConnectedServicesSettingsCopy = {
     oauthOpenBody: 'Se abre en una pestaña nueva.',
     oauthWaitingTitle: ({ host }: { host: string }) => `Termina en ${host}`,
     oauthWaitingBodyCode: 'Inicia sesión allí y pega el código que te muestre.',
-    oauthWaitingBodyAddress: 'Inicia sesión allí y pega la dirección a la que llegue el navegador.',
+    oauthWaitingBodyAddress: 'Inicia sesión allí y pega la dirección a la que llegue el navegador o el código que muestre.',
     oauthOpenAgain: 'Abrir de nuevo',
     oauthPastePlaceholder: 'Pega el código o la dirección',
     oauthShapeOk: 'Parece un código de inicio de sesión',

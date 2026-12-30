@@ -6437,7 +6437,7 @@ const de: ConnectedServicesSettingsCopy = {
     oauthOpenBody: 'Öffnet sich in einem neuen Tab.',
     oauthWaitingTitle: ({ host }: { host: string }) => `Auf ${host} abschließen`,
     oauthWaitingBodyCode: 'Melde dich dort an und füge den angezeigten Code ein.',
-    oauthWaitingBodyAddress: 'Melde dich dort an und füge die Adresse ein, auf der dein Browser landet.',
+    oauthWaitingBodyAddress: 'Melde dich dort an und füge die Adresse ein, auf der dein Browser landet, oder den Code, den er zeigt.',
     oauthOpenAgain: 'Erneut öffnen',
     oauthPastePlaceholder: 'Code oder Adresse einfügen',
     oauthShapeOk: 'Sieht nach einem Anmeldecode aus',

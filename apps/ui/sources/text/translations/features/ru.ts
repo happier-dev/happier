@@ -6459,7 +6459,7 @@ const ru: ConnectedServicesSettingsCopy = {
     oauthOpenBody: 'Откроется в новой вкладке.',
     oauthWaitingTitle: ({ host }: { host: string }) => `Завершите на ${host}`,
     oauthWaitingBodyCode: 'Войдите там и вставьте показанный код.',
-    oauthWaitingBodyAddress: 'Войдите там и вставьте адрес, на который перейдёт браузер.',
+    oauthWaitingBodyAddress: 'Войдите там и вставьте адрес, на который перейдёт браузер, или код, который он покажет.',
     oauthOpenAgain: 'Открыть снова',
     oauthPastePlaceholder: 'Вставьте код или адрес',
     oauthShapeOk: 'Похоже на код входа',

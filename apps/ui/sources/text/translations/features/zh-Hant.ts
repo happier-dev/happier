@@ -6345,7 +6345,7 @@ const zhHant: ConnectedServicesSettingsCopy = {
     oauthOpenBody: '將在新分頁中開啟。',
     oauthWaitingTitle: ({ host }: { host: string }) => `在 ${host} 完成`,
     oauthWaitingBodyCode: '在那裡登入，然後貼上顯示的代碼。',
-    oauthWaitingBodyAddress: '在那裡登入，然後貼上瀏覽器跳轉到的網址。',
+    oauthWaitingBodyAddress: '在那裡登入，然後貼上瀏覽器跳轉到的網址或頁面顯示的代碼。',
     oauthOpenAgain: '再次開啟',
     oauthPastePlaceholder: '貼上代碼或網址',
     oauthShapeOk: '看起來是登入代碼',

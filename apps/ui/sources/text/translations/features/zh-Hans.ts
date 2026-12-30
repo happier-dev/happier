@@ -6324,7 +6324,7 @@ const zhHans: ConnectedServicesSettingsCopy = {
     oauthOpenBody: '将在新标签页中打开。',
     oauthWaitingTitle: ({ host }: { host: string }) => `在 ${host} 完成`,
     oauthWaitingBodyCode: '在那里登录，然后粘贴显示的代码。',
-    oauthWaitingBodyAddress: '在那里登录，然后粘贴浏览器跳转到的地址。',
+    oauthWaitingBodyAddress: '在那里登录，然后粘贴浏览器跳转到的地址或页面显示的代码。',
     oauthOpenAgain: '再次打开',
     oauthPastePlaceholder: '粘贴代码或地址',
     oauthShapeOk: '看起来是登录代码',
