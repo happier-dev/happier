@@ -186,24 +186,28 @@ export type ApprovedAskCollectionData = Readonly<{
   query?: RequestPluginCollectionQuery;
 }>;
 
-function readRequestPluginCollectionApproval(decider: ExternalActionExecutionAuthorizationV1): ApprovedAskPluginData | undefined {
-  if (decider.binding.accountEncryptionMode !== 'e2ee') return undefined;
+type AskCollectionOrigin = Readonly<{ accountId?: string; serverIdentityId?: string }> | undefined;
+
+function readRequestPluginCollectionApproval(
+  decider: ExternalActionExecutionAuthorizationV1,
+  origin: AskCollectionOrigin,
+): ApprovedAskPluginData | undefined {
+  const { accountId, serverIdentityId, accountEncryptionMode } = decider.binding;
+  if (accountEncryptionMode !== 'e2ee' || origin?.accountId !== accountId || origin.serverIdentityId !== serverIdentityId) return undefined;
   const request = approvedAskPluginData.get(decider);
   return request?.query && request.data.some(data => data.queries?.length) ? request : undefined;
 }
 
-export function hasRequestPluginCollectionApproval(decider: ExternalActionExecutionAuthorizationV1): boolean {
-  return readRequestPluginCollectionApproval(decider) !== undefined;
+export function hasRequestPluginCollectionApproval(decider: ExternalActionExecutionAuthorizationV1, origin: AskCollectionOrigin): boolean {
+  return readRequestPluginCollectionApproval(decider, origin) !== undefined;
 }
 
 /** The guest's App can open Collections for this one admitted Action. */
 export function readApprovedAskCollectionData(
-  origin: Readonly<{ accountId?: string; serverIdentityId?: string }> | undefined,
+  origin: AskCollectionOrigin,
   decider: ExternalActionExecutionAuthorizationV1,
 ): ApprovedAskCollectionData | undefined {
-  const { accountId, serverIdentityId } = decider.binding;
-  if (origin?.accountId !== accountId || origin.serverIdentityId !== serverIdentityId) return undefined;
-  const request = readRequestPluginCollectionApproval(decider);
+  const request = readRequestPluginCollectionApproval(decider, origin);
   if (!request) return undefined;
   return {
     collections: request.data.filter(data => data.queries?.length).map(({ pluginId, queries }) => ({ pluginId, kv: [], queries })),

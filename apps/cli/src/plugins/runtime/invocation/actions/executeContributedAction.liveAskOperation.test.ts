@@ -241,6 +241,19 @@ function memberRequest(requestId: string, pluginData: RequestPluginDataV1[] = []
     invocation: { requesterPolicy: { pluginData } } } } as never });
 }
 
+it('waits for the Collection continuation only for an Ask from the answering Account and Home', () => {
+  const decider = memberRequest('answer-with-collection', [{ pluginId: 'acme.guest-issues', kv: [], queries: ['issues'] }]);
+  const release = retainRequestPluginCollectionQuery(decider, async () => ({ rows: [] }));
+  const origin = { accountId: decider.binding.accountId, serverIdentityId: decider.binding.serverIdentityId };
+  try {
+    expect(hasRequestPluginCollectionApproval(decider, origin)).toBe(true);
+    expect(hasRequestPluginCollectionApproval(decider, { ...origin, accountId: 'other-account' })).toBe(false);
+    expect(hasRequestPluginCollectionApproval(decider, { ...origin, serverIdentityId: 'other-home' })).toBe(false);
+  } finally {
+    release();
+  }
+});
+
 const allowsSql = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [`${savedConnection.pluginId}/actions/run`]: ['agent'] } });
 
 async function guestAgentRunsSql(mode: 'read' | 'write', level: DatabaseMachineLocalAgentAccessV1 | typeof closed = closed,

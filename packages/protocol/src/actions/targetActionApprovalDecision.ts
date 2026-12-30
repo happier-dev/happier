@@ -89,7 +89,10 @@ export function createTargetActionApprovalDecision(deps: Readonly<{
   /** Only the original execution host can make a process-local liveness assertion. */
   hasLiveInvocation?: (artifactId: string) => boolean;
   /** A streamed approval operand stays open while the original invocation consumes it. */
-  hasDecisionCollectionContinuation?: (authorization: NonNullable<ActionExecutorContext['externalActionExecutionAuthorization']>) => boolean;
+  hasDecisionCollectionContinuation?: (
+    authorization: NonNullable<ActionExecutorContext['externalActionExecutionAuthorization']>,
+    origin: TargetActionApprovalRequestV1['executionOriginV1'],
+  ) => boolean;
   isRequesterSourceCurrent?: (request: TargetActionApprovalRequestV1, signal?: AbortSignal) => Promise<boolean>;
   executeApproved?: (args: Readonly<{
     artifactId: string;
@@ -332,7 +335,7 @@ function createDecision(deps: Parameters<typeof createTargetActionApprovalDecisi
       const decisionAuthorization = context?.externalActionExecutionAuthorization;
       const delivery = await coordinator.resolveBlockingDecision({ artifactId, request: approved, decision: 'approve', decisionAuthority: context?.authority ?? 'account_automation',
         ...(proof ? { requesterApprovalDecision: proof } : {}), ...(decisionAuthorization ? { decisionAuthorization } : {}),
-        ...(decisionAuthorization && deps.hasDecisionCollectionContinuation?.(decisionAuthorization) ? { waitForEffect: true } : {}) });
+        ...(decisionAuthorization && deps.hasDecisionCollectionContinuation?.(decisionAuthorization, approved.executionOriginV1) ? { waitForEffect: true } : {}) });
       // Persisted consent cannot wake a different process's private waiter.
       // Reuse the existing no-effect refusal when no live decision was delivered.
       return delivery.resolved ? buildTargetActionApprovalDecisionResult(approved) : await settleUnavailable();
