@@ -158,19 +158,22 @@ describe('registered native PR status observation', () => {
 
 it('propagates the caller-owned invocation lifetime through a never-settling detail read', async () => {
   const caller = new AbortController();
+  let markRequested = () => {};
+  const requested = new Promise<void>(resolve => { markRequested = resolve; });
   const stub = createStubGithubTransport({
     signal: caller.signal,
-    respond: (request) => new URL(request.url).pathname.endsWith('/timeline')
-      ? new Promise<StubHttpResponse>(() => {})
-      : undefined,
+    respond(request) {
+      if (!new URL(request.url).pathname.endsWith('/timeline')) return undefined;
+      markRequested();
+      return new Promise<StubHttpResponse>(() => {});
+    },
   });
   const pending = listGithubTimeline(planeInput(), stub.context);
-
-  caller.abort(new DOMException('The host invocation reached its deadline.', 'TimeoutError'));
-
+  await requested;
+  caller.abort();
   await expect(pending).resolves.toEqual({
     kind: 'unavailable',
-    failure: { class: 'transient', code: 'github_request_timed_out' },
+    failure: { class: 'transient', code: 'github_request_cancelled' },
   });
 });
 
@@ -2828,15 +2831,21 @@ describe('GitHub pull-request status operation', () => {
 
   it('propagates cancellation while a provider detail connection is pending', async () => {
     const caller = new AbortController();
+    let markRequested = () => {};
+    const requested = new Promise<void>(resolve => { markRequested = resolve; });
     const stub = createStubGithubTransport({
       signal: caller.signal,
-      respond: (request) => new URL(request.url).pathname.endsWith('/pulls/1284')
-        ? new Promise<StubHttpResponse>(() => {}) : undefined,
+      respond(request) {
+        if (!new URL(request.url).pathname.endsWith('/pulls/1284')) return undefined;
+        markRequested();
+        return new Promise<StubHttpResponse>(() => {});
+      },
     });
     const pending = readGithubPullRequestStatus(statusInput(), stub.context);
-    caller.abort(new DOMException('The host invocation reached its deadline.', 'TimeoutError'));
+    await requested;
+    caller.abort();
     await expect(pending).resolves.toEqual({
-      kind: 'unavailable', failure: { class: 'transient', code: 'github_request_timed_out' },
+      kind: 'unavailable', failure: { class: 'transient', code: 'github_request_cancelled' },
     });
   });
 });
