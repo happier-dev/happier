@@ -40,6 +40,7 @@ import type { HappierStoredImageHost } from '../presentation/content/StoredImage
 import type { DragSourceProps, DropTargetProps } from '../components/EntityDragDrop.js';
 import type { EntityFlatReorderListProps } from '../components/EntityFlatReorderList.js';
 import type { PluginUiWidgetAreaPortV1 } from '../hostApi/widgetArea.public.js';
+import type { HostTaskOwnWork } from '../hostApi/taskOwnWork.public.js';
 import type { HostTaskShareSheet } from '../hostApi/taskShareSheet.public.js';
 import type { HostPeopleDirectory, HostPeopleDirectoryRequest } from '../hostApi/peopleDirectory.public.js';
 import type { HostChangedFilesDisplay } from '../hostApi/changedFilesDisplay.public.js';
@@ -354,6 +355,8 @@ export type PluginUiPresentationHost = Readonly<{
   runPress?(event: unknown, invoke: () => unknown): unknown;
   /** Same-realm presentation capability; task reads and grants remain with the incumbent ShareSheet. */
   taskShareSheet?: HostTaskShareSheet;
+  /** Same-realm way into the person's own private composer; the Task gets only the note they write. */
+  taskOwnWork?: HostTaskOwnWork;
   /** Same-realm hook: a Machine this content waits for, in the app's words; null once it answers or is unknown. */
   useWaitingMachine?(machine: PluginUiMachineTarget): PluginUiWaitingMachine | null;
   artifactCovers?: ArtifactCoverPresenter;

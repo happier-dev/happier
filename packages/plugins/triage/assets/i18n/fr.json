@@ -1490,6 +1490,7 @@
   "plugins.triage.failure.linear/transitionUnavailable": "Cette modification est indisponible pour cette tâche.",
   "plugins.triage.failure.jira/transitionUnavailable": "Cette modification est indisponible pour cette tâche.",
   "plugins.triage.surface.actions.linkTask": "Associer à une tâche…",
+  "plugins.triage.surface.actions.workOnOwn": "Travailler de mon côté…",
   "plugins.triage.surface.detail.linkedTasks.many": "Tâches",
   "plugins.triage.surface.detail.linkedTasks.choose": "Choisir une tâche",
   "plugins.triage.surface.detail.linkedTasks.readFailed": "Les tâches associées n’ont pas pu être lues.",

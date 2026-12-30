@@ -1490,6 +1490,7 @@
   "plugins.triage.failure.linear/transitionUnavailable": "Este cambio no está disponible para esta tarea.",
   "plugins.triage.failure.jira/transitionUnavailable": "Este cambio no está disponible para esta tarea.",
   "plugins.triage.surface.actions.linkTask": "Vincular a una tarea…",
+  "plugins.triage.surface.actions.workOnOwn": "Trabajar por mi cuenta…",
   "plugins.triage.surface.detail.linkedTasks.many": "Tareas",
   "plugins.triage.surface.detail.linkedTasks.choose": "Elegir una tarea",
   "plugins.triage.surface.detail.linkedTasks.readFailed": "No se pudieron leer las tareas vinculadas.",

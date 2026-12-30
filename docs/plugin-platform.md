@@ -12491,6 +12491,13 @@ the viewer's Home and Account. `anchor` is the menu trigger's `anchorRef` (optio
 The host retains task reads, grants, and responsive sheet placement. This adds
 no wire method, registry, plugin-id exception, or second share UI.
 
+In 0.3 development source, `useHostTaskOwnWork()` from the same entry returns `null`
+when the host lacks the binding. `open({ taskRef, title, notes? })` asks for an optional note,
+posts it to the Task's Discussion under the person's own name, and opens the ordinary
+private New Session composer in a fresh draft with the title and notes as plain text.
+The composer receives no Task reference, and a note that isn't posted neither holds it back nor is dropped. Triage offers it to the person
+Responsible for somebody else's Task.
+
 In 0.3 development source, public `SelectionTiles` also exposes operation tiles
 through `variant: 'action'` and `onPress`. `HappierSelectionTiles` owns their
 measured narrow-page recomposition into one contained sheet of rows; the app

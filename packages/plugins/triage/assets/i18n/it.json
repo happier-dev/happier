@@ -1490,6 +1490,7 @@
   "plugins.triage.failure.linear/transitionUnavailable": "Questa modifica non è disponibile per questa attività.",
   "plugins.triage.failure.jira/transitionUnavailable": "Questa modifica non è disponibile per questa attività.",
   "plugins.triage.surface.actions.linkTask": "Collega a un’attività…",
+  "plugins.triage.surface.actions.workOnOwn": "Lavorarci per conto mio…",
   "plugins.triage.surface.detail.linkedTasks.many": "Attività",
   "plugins.triage.surface.detail.linkedTasks.choose": "Scegli un’attività",
   "plugins.triage.surface.detail.linkedTasks.readFailed": "Non è stato possibile leggere le attività collegate.",

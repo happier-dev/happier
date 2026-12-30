@@ -1492,6 +1492,7 @@
   "plugins.triage.failure.linear/transitionUnavailable": "Это изменение недоступно для задачи.",
   "plugins.triage.failure.jira/transitionUnavailable": "Это изменение недоступно для задачи.",
   "plugins.triage.surface.actions.linkTask": "Связать с задачей…",
+  "plugins.triage.surface.actions.workOnOwn": "Работать самостоятельно…",
   "plugins.triage.surface.detail.linkedTasks.many": "Задачи",
   "plugins.triage.surface.detail.linkedTasks.choose": "Выберите задачу",
   "plugins.triage.surface.detail.linkedTasks.readFailed": "Не удалось прочитать связанные задачи.",

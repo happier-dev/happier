@@ -1490,6 +1490,7 @@
   "plugins.triage.failure.linear/transitionUnavailable": "Aquest canvi no està disponible per a aquesta tasca.",
   "plugins.triage.failure.jira/transitionUnavailable": "Aquest canvi no està disponible per a aquesta tasca.",
   "plugins.triage.surface.actions.linkTask": "Enllaça amb una tasca…",
+  "plugins.triage.surface.actions.workOnOwn": "Treballar-hi pel meu compte…",
   "plugins.triage.surface.detail.linkedTasks.many": "Tasques",
   "plugins.triage.surface.detail.linkedTasks.choose": "Tria una tasca",
   "plugins.triage.surface.detail.linkedTasks.readFailed": "No s’han pogut llegir les tasques enllaçades.",

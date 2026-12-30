@@ -1492,6 +1492,7 @@
   "plugins.triage.failure.linear/transitionUnavailable": "Ta zmiana jest niedostępna dla tego zadania.",
   "plugins.triage.failure.jira/transitionUnavailable": "Ta zmiana jest niedostępna dla tego zadania.",
   "plugins.triage.surface.actions.linkTask": "Połącz z zadaniem…",
+  "plugins.triage.surface.actions.workOnOwn": "Pracuję samodzielnie…",
   "plugins.triage.surface.detail.linkedTasks.many": "Zadania",
   "plugins.triage.surface.detail.linkedTasks.choose": "Wybierz zadanie",
   "plugins.triage.surface.detail.linkedTasks.readFailed": "Nie udało się odczytać połączonych zadań.",

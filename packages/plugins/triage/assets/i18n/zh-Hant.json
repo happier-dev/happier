@@ -1490,6 +1490,7 @@
   "plugins.triage.failure.linear/transitionUnavailable": "此任務不支援這項變更。",
   "plugins.triage.failure.jira/transitionUnavailable": "此任務不支援這項變更。",
   "plugins.triage.surface.actions.linkTask": "連結到任務…",
+  "plugins.triage.surface.actions.workOnOwn": "自己來做…",
   "plugins.triage.surface.detail.linkedTasks.many": "任務",
   "plugins.triage.surface.detail.linkedTasks.choose": "選擇任務",
   "plugins.triage.surface.detail.linkedTasks.readFailed": "無法讀取連結的任務。",

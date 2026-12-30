@@ -19,6 +19,8 @@ export type ShareSheetProps<TRow extends ShareGrantRowModel> = Readonly<{
     onRequestClose?: () => void;
     /** Reviewed flows replace Done with their commit action in the one primary slot. */
     primaryAction?: NonNullable<React.ComponentProps<typeof HappierShareSheet>['done']> & Readonly<{ loading?: boolean }>;
+    /** The host's own field above the sheet is filled first: the search doesn't take the cursor on opening. */
+    hostFieldFirst?: boolean;
     /** A host's explicit navigation intent opens a row without replacing the sheet or its state. */
     openRowRequest?: Readonly<{ key: string }>;
     /** An entry can resume the directory step the person was using. */
@@ -247,7 +249,7 @@ export function ShareSheet<TRow extends ShareGrantRowModel>(props: ShareSheetPro
         {...(peopleComposition && rootStep.inputPlaceholder !== undefined ? { inputPlacement: 'field' as const, inputAside: <host.Button emphasis="secondary"
             label={host.text('shareSheet.invite')} testID={`${idPrefix}${adapter.namespace}-invite`} onPress={invite}
             loading={inviting} disabled={inviting} /> } : {})}
-        autoFocusInputOnWeb={!phone && presentation !== 'inline' && tab === 'people'} autoFocusInputOnNative={false}
+        autoFocusInputOnWeb={!phone && presentation !== 'inline' && tab === 'people' && !props.hostFieldFirst} autoFocusInputOnNative={false}
         surface={presentation === 'inline' ? 'none' : undefined}
         bodyFooter={help || summary || peopleFoot ? <>{help}{summary}{peopleFoot}</> : undefined}
         // A popover has no footer beside Done: its list keeps the note in view below the rows.

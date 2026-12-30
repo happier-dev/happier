@@ -18,6 +18,7 @@ import { t } from '@/text';
 
 import { createArtifactEditionShare } from './artifactEditionShare';
 import type { DocumentShareKind } from './documentShareAdapter';
+import { ReturnVersionToTask, useReturnableTasks } from './ReturnVersionToTask';
 import { ReviewedDocumentShareSheet, type DocumentShareSelection } from './ReviewedDocumentShareSheet';
 
 /** The version on screen, which can be shared on its own instead of the whole document. */
@@ -29,23 +30,27 @@ export type ShareableVersion = Readonly<{
     latest: boolean;
 }>;
 
-type Subject = 'document' | 'version';
+type Subject = 'document' | 'version' | 'task';
 
-/** Whole document, or only the version on screen: the choice stands above the sheet it changes. */
+/** Whole document, only the version on screen, or that version back to a Task the person is Responsible for: the choice stands above the sheet it changes. */
 export function ArtifactVersionShareChoice(props: Readonly<{
     version: ShareableVersion; kind: DocumentShareKind; scope: ServerAccountScope;
-    onRequestClose: () => void; onSubjectChange: (subject: Subject) => void; children: React.ReactNode;
+    onRequestClose: () => void; onSubjectChange: (subject: 'document' | 'version') => void; children: React.ReactNode;
 }>): React.ReactElement {
     const { version, onSubjectChange } = props;
     const [subject, setSubject] = React.useState<Subject>(version.latest ? 'document' : 'version');
     const [versionOpened, setVersionOpened] = React.useState(subject === 'version');
     if (subject === 'version' && !versionOpened) setVersionOpened(true);
-    React.useLayoutEffect(() => onSubjectChange(subject), [onSubjectChange, subject]);
+    const [taskOpened, setTaskOpened] = React.useState(false);
+    if (subject === 'task' && !taskOpened) setTaskOpened(true);
+    const tasks = useReturnableTasks(props.scope);
+    React.useLayoutEffect(() => onSubjectChange(subject === 'document' ? 'document' : 'version'), [onSubjectChange, subject]);
     return <View style={styles.root}>
         <View style={styles.choice}>
             <SegmentedTabBar testIDPrefix="document-share:subject" accessibilityLabel={t('shareSheet.documents.version.choice')}
                 tabs={[{ id: 'document', label: t('shareSheet.documents.version.whole') },
-                    { id: 'version', label: t('shareSheet.documents.version.only', { n: version.bodyVersion }) }]}
+                    { id: 'version', label: t('shareSheet.documents.version.only', { n: version.bodyVersion }) },
+                    ...(tasks.length > 0 ? [{ id: 'task' as const, label: t('sessionWork.cameBack.toTask.choice') }] : [])]}
                 activeTabId={subject} onSelectTab={setSubject} />
         </View>
         {subject === 'document' ? props.children : null}
@@ -53,6 +58,25 @@ export function ArtifactVersionShareChoice(props: Readonly<{
         {versionOpened ? <View style={subject === 'version' ? styles.root : styles.hidden}>
             <ArtifactVersionShareSheet version={version} kind={props.kind} scope={props.scope} onRequestClose={props.onRequestClose} />
         </View> : null}
+        {taskOpened ? <View style={subject === 'task' ? styles.root : styles.hidden}>
+            <ReturnVersionToTask version={version} kind={props.kind} scope={props.scope} tasks={tasks} onRequestClose={props.onRequestClose} />
+        </View> : null}
+    </View>;
+}
+
+/** What became of the version's own copy, and the way to it once there is one. */
+export function VersionCopyNote(props: Readonly<{ copyId: string; scope: ServerAccountScope; onRequestClose: () => void }>
+    & (Readonly<{ stage: 'open' | 'saved' | 'shared'; bodyVersion: number }> | Readonly<{ stage: 'saved' | 'shared'; bodyVersion?: undefined }>)) {
+    const router = useRouter();
+    return <View style={styles.noteRow}>
+        <Text style={styles.note} accessibilityLiveRegion="polite" testID="document-share:version-note">
+            {props.stage === 'open' ? t('shareSheet.documents.version.note', { n: props.bodyVersion }) : t(`shareSheet.documents.version.${props.stage}`)}
+        </Text>
+        {props.stage === 'open' ? null : <RoundButton testID="document-share:version-open" size="small" display="secondary"
+            title={t('shareSheet.documents.version.open')} onPress={() => {
+                props.onRequestClose();
+                router.push(artifactViewRoute(props.copyId, { serverId: props.scope.serverId }) as never);
+            }} />}
     </View>;
 }
 
@@ -61,12 +85,11 @@ function ArtifactVersionShareSheet(props: Readonly<{
     version: ShareableVersion; kind: DocumentShareKind; scope: ServerAccountScope; onRequestClose: () => void;
 }>) {
     const { version, scope } = props;
-    const router = useRouter();
     const [copyId] = React.useState(randomUUID);
     const [edition] = React.useState(() => createArtifactEditionShare({ artifactId: version.artifact.id, bodyVersion: version.bodyVersion,
         shown: version.artifact, copyId, scope }));
-    // `copied`: the copy exists, but not everybody chosen can open it yet.
-    const [stage, setStage] = React.useState<'open' | 'copied' | 'shared'>('open');
+    // `saved`: the copy exists, but not everybody chosen can open it yet.
+    const [stage, setStage] = React.useState<'open' | 'saved' | 'shared'>('open');
     const readBytes = React.useCallback<typeof sync.fetchArtifactBinary>(async (artifactId, reference, signal) => {
         // This byte reader serves the Home the app is on: another Home's file is never looked for there.
         if (!areServerAccountScopesEqual(getActiveServerAccountScope(), scope))
@@ -76,7 +99,7 @@ function ArtifactVersionShareSheet(props: Readonly<{
     const onSubmit = async (selection: DocumentShareSelection) => {
         const result = await edition.share(selection);
         if (result.kind !== 'shared') {
-            if (result.copied) setStage('copied');
+            if (result.copied) setStage('saved');
             throw createActionExecuteFailureError(result.failure);
         }
         setStage('shared');
@@ -90,17 +113,7 @@ function ArtifactVersionShareSheet(props: Readonly<{
                     readBytes={readBytes} scope={scope} />
             </View>
         </ScrollView>
-        <View style={styles.noteRow}>
-            <Text style={styles.note} accessibilityLiveRegion="polite" testID="document-share:version-note">
-                {stage === 'shared' ? t('shareSheet.documents.version.shared') : stage === 'copied' ? t('shareSheet.documents.version.saved')
-                    : t('shareSheet.documents.version.note', { n: version.bodyVersion })}
-            </Text>
-            {stage === 'open' ? null : <RoundButton testID="document-share:version-open" size="small" display="secondary"
-                title={t('shareSheet.documents.version.open')} onPress={() => {
-                    props.onRequestClose();
-                    router.push(artifactViewRoute(copyId, { serverId: scope.serverId }) as never);
-                }} />}
-        </View>
+        <VersionCopyNote stage={stage} bodyVersion={version.bodyVersion} copyId={copyId} scope={scope} onRequestClose={props.onRequestClose} />
     </View>;
     return <ReviewedDocumentShareSheet testID="document-share-version" artifactId={copyId} kind={props.kind} scope={scope} presentation="full" onRequestClose={props.onRequestClose}
         reviewedSelection={{ onSubmit, version: { shown } }} />;

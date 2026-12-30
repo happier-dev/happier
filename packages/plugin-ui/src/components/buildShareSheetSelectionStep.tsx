@@ -125,6 +125,7 @@ export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(in
     // there a removable row's one control is Remove, visible at rest rather than behind opening the row.
     const singleLevel = new Set(Object.values(levels).flatMap(level => level ? [level.label] : [])).size <= 1;
     const current: SelectionListOption[] = [];
+    const upcoming: SelectionListOption[] = [];
     if (model.owner) current.push({ id: model.owner.principal.key, label: model.owner.principal.displayName,
         ...viewerMark(model.owner.principal), subtitle: subtitle(model.owner.principal), accessibilityLabel: accessiblePrincipal(model.owner.principal),
         icon: visual(model.owner.principal), rightAccessory: () => <host.SecondaryText>{host.text('shareSheet.owner')}</host.SecondaryText> });
@@ -136,7 +137,7 @@ export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(in
     const retryOnRow = model.editable && failure?.retryable === true;
     const retryLabel = host.text('common.retry');
     const described = subtitle(row.principal, row);
-    current.push({
+    (row.upcoming ? upcoming : current).push({
         id: row.principal.key, testID: `${idPrefix}${ns}-grant-${row.principal.key}`,
         label: row.principal.displayName, ...viewerMark(row.principal),
         subtitle: subtitle(row.principal, row, [failure?.message]),
@@ -250,6 +251,7 @@ export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(in
         // Last-good rows keep their heading on a People tab too: it is the only word saying they may be out of date.
         roster.push({ kind: 'static', id: 'current', ...(model.stale ? { title: host.text('shareSheet.whoHasAccessStale') }
             : input.tabbed ? {} : { title: host.text('shareSheet.whoHasAccess') }), options: current });
+        if (upcoming.length > 0) roster.push({ kind: 'static', id: 'upcoming', title: host.text('shareSheet.folders.moveOut.gains'), options: upcoming });
         roster.push(...adapterSections.afterAccess ?? []);
         const publicLink = adapter.publicLink;
         if (publicLink) roster.push({ kind: 'static', id: 'public-link', options: [{

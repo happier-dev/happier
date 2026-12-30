@@ -24,9 +24,15 @@ import type { DocumentShareSheetProps } from './DocumentShareSheet';
 
 export type DocumentShareSelection = Readonly<{ recipients: readonly PrincipalRefV1[]; signedInLink: boolean }>;
 export type ReviewedDocumentShareSelection = Readonly<{
-    onSubmit(selection: DocumentShareSelection): Promise<void | Readonly<{ shareUrl?: string }>>;
+    onSubmit(selection: DocumentShareSelection): Promise<void | Readonly<{ shareUrl?: string; /** What went wrong, in words; everything chosen stays. */ failure?: string }>>;
     /** Shares one version of a document as its own: what goes out stands above the people it goes to. */
-    version?: Readonly<{ shown: React.ReactNode }>;
+    version?: Readonly<{
+        shown: React.ReactNode | ((chosen: readonly SharePrincipalPresentation[]) => React.ReactNode);
+        /** It goes back to a Task: its readers are chosen by name, never through a link. */
+        toTask?: Readonly<{ suggested: readonly SharePrincipalPresentation[]; ready: boolean;
+            /** Who was given the copy although it isn't on the Task yet; `again` finishes that return. */
+            given?: readonly string[]; /** All of `given` can open the copy already. */ open: boolean; again: boolean }>;
+    }>;
 }>;
 
 const EMPTY_TEAMS: readonly [] = [];
@@ -42,6 +48,13 @@ export function ReviewedDocumentShareSheet(props: DocumentShareSheetProps & Read
     scope: ServerAccountScope; reviewedSelection: ReviewedDocumentShareSelection;
 }>) {
     const [selected, setSelected] = React.useState<readonly SharePrincipalPresentation[]>([]);
+    // The Task's readers arrive while the person writes, and join whoever was added meanwhile. Another Task starts over.
+    const suggested = props.reviewedSelection.version?.toTask?.suggested;
+    const [joined, setJoined] = React.useState<typeof suggested>();
+    if (suggested !== joined) {
+        setJoined(suggested);
+        setSelected(rows => suggested?.length ? [...suggested, ...rows.filter(row => !suggested.some(reader => reader.key === row.key))] : []);
+    }
     const [query, setQuery] = React.useState('');
     const [signedInLink, setSignedInLink] = React.useState(false);
     const [pending, setPending] = React.useState(false);
@@ -63,6 +76,7 @@ export function ReviewedDocumentShareSheet(props: DocumentShareSheetProps & Read
     const present = owned ? audience.model.grants : EMPTY_GRANTS;
     const editable = !pending && !shared && (owned || unreleased);
     const version = props.reviewedSelection.version;
+    const toTask = version?.toTask;
     const firstDirectory = useSessionAccessDirectory({ scope: props.scope, availability: 'available', contextTeams: EMPTY_TEAMS,
         operations: EMPTY_OPERATIONS, revision: 0, enabled: editable && unreleased });
     const directory = owned ? { sections: audience.model.directory.sections, retry: audience.actions.retryDirectory,
@@ -76,7 +90,7 @@ export function ReviewedDocumentShareSheet(props: DocumentShareSheetProps & Read
         } } : {}),
     })), [directory.sections]);
     const remove = (principal: PrincipalRefV1) => {
-        if (editable) setSelected(rows => rows.filter(row => row.key !== sharePrincipalKey(principal)));
+        if (editable && !toTask?.given?.includes(sharePrincipalKey(principal))) setSelected(rows => rows.filter(row => row.key !== sharePrincipalKey(principal)));
     };
     const actions: ShareSheetActions = {
         setQuery, retryDirectory: directory.retry, loadMore: directory.loadMore,
@@ -102,7 +116,7 @@ export function ReviewedDocumentShareSheet(props: DocumentShareSheetProps & Read
             admin: { label: documentShareAccessLabel(props.artifactId, props.kind, 'admin') } },
         showsLevelLock: () => true,
         // The row the whole document's sheet has, staged until Share like the people above it.
-        ...(version ? { sections: context => {
+        ...(version && !toTask ? { sections: context => {
             const base = baseAdapter.sections?.(context) ?? {};
             if (context.directoryKind) return base;
             return { ...base, afterAccess: [...base.afterAccess ?? [], { kind: 'static', id: 'signed-in-link', options: [{
@@ -131,12 +145,13 @@ export function ReviewedDocumentShareSheet(props: DocumentShareSheetProps & Read
     // This sheet shares a version; levels are changed on the template's page.
     const levelHeld: ShareUiReason = { code: 'level_held_while_sharing', message: t(version ? 'shareSheet.documents.version.level' : 'botTemplates.levelHeldWhileSharing') };
     // A new version reaches everyone who has it already; a first release needs somebody to reach.
-    const canSubmit = editable && (owned || selected.length > 0 || signedInLink);
+    const canSubmit = editable && (toTask ? toTask.ready && selected.length > 0 : owned || selected.length > 0 || signedInLink);
     const submit = async () => {
         if (!canSubmit) return;
         setPending(true); setFailureMessage(null);
         try {
             const result = await props.reviewedSelection.onSubmit({ recipients: selected.map(row => row.ref), signedInLink });
+            if (result?.failure) { setFailureMessage(result.failure); return; }
             setShareUrl(result?.shareUrl ?? null);
             setShared(true);
         } catch (error) {
@@ -144,15 +159,15 @@ export function ReviewedDocumentShareSheet(props: DocumentShareSheetProps & Read
         } finally { setPending(false); }
     };
     return <View style={styles.root}>
-        {version?.shown}
+        {typeof version?.shown === 'function' ? version.shown(selected) : version?.shown}
         {failureMessage ? <AttentionBanner testID="document-share-error" tone="danger" title={failureMessage} /> : null}
         {/* Once shared, the sheet stands on who has it, also when Share was pressed from the list of people. */}
         <ShareSheet key={shared ? 'shared' : 'choosing'} host={SHARE_SHEET_HOST} presentation={props.presentation ?? 'full'} onRequestClose={props.onRequestClose}
-            testID={props.testID ?? 'document-share-editor'} adapter={adapter} actions={actions}
+            testID={props.testID ?? 'document-share-editor'} adapter={adapter} actions={actions} hostFieldFirst={toTask !== undefined}
             // Share is the sheet's one commit. Once shared, the sheet's own quiet Done ends it, like every share sheet
             // after its write, instead of a disabled "Shared" button the person has to close around.
             primaryAction={shared ? undefined
-                : { testID: 'document-share-submit', label: t('common.share'),
+                : { testID: 'document-share-submit', label: toTask ? t(toTask.again ? 'common.retry' : 'sessionWork.cameBack.toTask.submit') : t('common.share'),
                     loading: pending, disabled: !canSubmit, onPress: () => { void submit(); } }}
             model={{ revision: selected.length, draft: true, editable, stale: false,
                 owner: unreleased ? { principal: presentSharePrincipal({ ref: { kind: 'account', accountId: props.scope.accountId },
@@ -162,7 +177,8 @@ export function ReviewedDocumentShareSheet(props: DocumentShareSheetProps & Read
                     level: { kind: 'locked', value: row.level.value, reason: levelHeld }, removal: { kind: 'blocked', reason: levelHeld },
                 })), ...selected.map((principal): ShareGrantRowModel => ({ grant: principal.ref, principal,
                     level: { kind: 'locked', value: 'view', reason: levelHeld },
-                    removal: { kind: 'allowed' }, operation: { kind: 'idle' } }))],
+                    removal: toTask?.given?.includes(principal.key) ? { kind: 'blocked', reason: levelHeld } : { kind: 'allowed' }, operation: { kind: 'idle' },
+                    ...(shared || (toTask?.open && toTask.given?.includes(principal.key)) ? {} : { upcoming: true as const }) }))],
                 directory: { query, sections } }} />
     </View>;
 }

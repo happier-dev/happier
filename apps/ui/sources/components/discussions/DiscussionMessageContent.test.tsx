@@ -4,6 +4,10 @@ import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { HAPPIER_COMMUNITY_SOURCE_ID } from '@happier-dev/protocol/registries';
 import { COMPOSER_EXPRESSION_ATTACHMENT_V1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 
+import { buildMentionRefV1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
+
+import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
+import { t } from '@/text';
 import { act, renderScreen } from '@/dev/testkit';
 import { buildStoreListingRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { resolvePublicPackAssetStoreReference } from '@/components/store/catalog/resolvePublicPackAssetStoreReference';
@@ -235,4 +239,20 @@ describe('DiscussionMessageContent public sticker pack tap (E-C7)', () => {
             type: 'registryItem', kind: 'asset', sourceId: 'community:configured', itemId: 'party-pack', version: '2',
         }));
     });
+});
+
+it('draws a version returned to a Task under its sentence, and opens exactly that version', async () => {
+    routerPushSpy.mockReset();
+    const artifactId = '11111111-1111-4111-8111-111111111111';
+    const screen = await renderScreen(<DiscussionMessageContent serverId="srv-1" message={{ id: 'returned', content: { v: 1, parts: [
+        { t: 'text', text: 'The drop starts on step two.' },
+        { t: 'reference', reference: { kind: 'happier.artifactEdition', ref: buildMentionRefV1('artifact-edition', `${artifactId}/1`),
+            token: 'Checkout report', label: 'Checkout report' } },
+    ] } }} />);
+    // The version is a row of its own; the sentence doesn't repeat its name.
+    expect(screen.find(node => String(node.type) === 'MarkdownView').props.markdown.trim()).toBe('The drop starts on step two.');
+    expect(screen.getTextContent()).toContain('Checkout report');
+    expect(screen.getTextContent()).toContain(t('sessionWork.cameBack.toTask.reported'));
+    await screen.pressByTestIdAsync('session-discussion-message-content-returned-returned');
+    expect(routerPushSpy).toHaveBeenCalledWith(artifactViewRoute(artifactId, { serverId: 'srv-1', bodyVersion: 1 }));
 });

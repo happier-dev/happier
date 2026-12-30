@@ -146,7 +146,7 @@ import { isPersonalTaskReferenceV1 } from '../../internalTasks/identity.js';
 import { TriageTaskOrigin } from './taskOrigin.js';
 import { TriageTaskDiscussionLink } from './taskDiscussionLink.js';
 import { readTriageTaskShareRefV1 } from './taskProperties.js';
-import { useHostTaskShareSheet } from '@happier-dev/plugin-ui/hostApi';
+import { useHostTaskOwnWork, useHostTaskShareSheet } from '@happier-dev/plugin-ui/hostApi';
 import { TriageSourceMark } from '../list/sourceMark.js';
 import type { TriageListWindowErrorV1 } from '../../projection/listWindowStore.js';
 
@@ -419,6 +419,10 @@ function TriageEntryScopedActionRegion(props: Readonly<{
   taskSessionId?: string;
   /** Whether the reader opened this entry; it decides which action leads. */
   viewerIsAuthor: boolean;
+  /** Whether the reader is Responsible for this entry. */
+  viewerIsResponsible: boolean;
+  /** The Task's own text, for somebody who takes it into a Session of their own. */
+  taskNotes?: string;
   /**
    * The source's own write controls (merge, close, reviewers…). They stay one visible press away beside Ask and open
    * as an inline section under the action row: a form never rides inside a menu.
@@ -462,8 +466,11 @@ function TriageEntryScopedActionRegion(props: Readonly<{
   React.useLayoutEffect(() => { startSession.current = controller.start; }, [controller.start]);
   // A Happier task can be shared through the host's own ShareSheet; an older host without it offers nothing.
   const shareSheet = useHostTaskShareSheet();
+  const ownWork = useHostTaskOwnWork();
   const viewerScope = useSurfaceContext().accountScope;
   const shareRef = props.target.kind === 'entry' ? readTriageTaskShareRefV1(props.target.entryRef, viewerScope) : null;
+  // Only a colleague's Task has somebody to keep one's own agents from.
+  const ownWorkRef = props.viewerIsResponsible && shareRef !== null && shareRef.ownerAccountId !== shareRef.scope.accountId ? shareRef : null;
   const [orchestrationPrompt, setOrchestrationPrompt] = React.useState<string | null>(null);
   const promptFocus = usePluginUiFocusTarget();
   const editingOrchestration = orchestrationPrompt !== null;
@@ -763,6 +770,10 @@ function TriageEntryScopedActionRegion(props: Readonly<{
         sendControl={{ prepare: prepareSend, onSettled: controller.settleAction }}
         {...(props.workflowSubject === 'issue' ? { onLinkOnly: linkOnly.link } : {})}
         {...(props.onLinkTask === undefined ? {} : { onLinkTask: props.onLinkTask })}
+        {...(ownWork === null || ownWorkRef === null ? {} : {
+          onWorkOnOwn: () => { ownWork.open({ taskRef: ownWorkRef, title: props.presentation.label,
+            ...(props.taskNotes ? { notes: props.taskNotes } : {}) }); },
+        })}
         {...(props.onEditAction === undefined ? {} : { onEditAction: props.onEditAction })}
         {...(props.leading === undefined ? {} : { leading: props.leading })}
         {...(props.compact === true ? { compact: true } : {})}
@@ -1559,6 +1570,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   const actionRegionAvailable = display !== null && actionPresentation !== null && selected !== null;
   const actionRegionShown = workflowSubject !== null && actionRegionAvailable;
   const viewerIsAuthor = observation?.viewer.involvement.includes('author') === true;
+  const viewerIsResponsible = observation?.viewer.involvement.includes('assignee') === true;
   // Pushed (the detail is the page), the actions pin to the foot; why the entry is here is a fact, so it stays with
   // the title and facts above the story rather than riding in the thumb bar.
   const pinned = props.pushed === true && actionRegionAvailable;
@@ -1947,6 +1959,8 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           actionsNavigation={actionsNavigation}
           {...(sourcePrimaryWrite === null ? {} : { sourcePrimaryWrite })}
           viewerIsAuthor={viewerIsAuthor}
+          viewerIsResponsible={viewerIsResponsible}
+          {...(props.exactRead?.taskFields?.body ? { taskNotes: props.exactRead.taskFields.body } : {})}
           {...(sourceActions === undefined ? {} : { sourceActions, sourceLabel: header.sourceLabel })}
           {...(pinned || task.lead === null ? {} : { leading: task.lead })}
           compact={pinned}

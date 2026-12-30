@@ -13,8 +13,10 @@ import { Text } from '@/components/ui/text/Text';
 import { referenceChipFill } from '@/components/ui/referenceChip/referenceChipFill';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { readReturnedTaskEdition } from '@/sync/ops/discussions/returnTaskEdition';
 import { t } from '@/text';
 import { PackListingCallout } from '@/components/expressions/PackListingCallout';
+import { ReturnedEdition } from '@/components/results/ReturnedEdition';
 import { PostedExpressionList } from '@/components/expressions/PostedExpressionList';
 import { useExactPackAssetUris } from '@/components/expressions/useExactPackAssetUris';
 import { View } from 'react-native';
@@ -42,15 +44,22 @@ export function DiscussionMessageContent(props: Readonly<{
     const router = useRouter();
     const returnedTask = React.useMemo(() => readDiscussionReturnedTask(props.message),
         [props.message.content, props.message.producerV1]);
-    const projection = React.useMemo(() => props.message.content
-        ? projectDiscussionMessageReferences(props.message.content, {
+    // A version returned to a Task stands under the sentence as its own row, not as a chip inside it.
+    const returned = React.useMemo(() => props.message.content ? readReturnedTaskEdition(props.message.content) : null, [props.message.content]);
+    const content = React.useMemo(() => {
+        const authored = props.message.content;
+        return !returned || !authored || !('parts' in authored) ? authored
+            : { ...authored, parts: authored.parts.filter(part => readReturnedTaskEdition({ ...authored, parts: [part] }) === null) };
+    }, [props.message.content, returned]);
+    const projection = React.useMemo(() => content
+        ? projectDiscussionMessageReferences(content, {
             account: props.resolveAccountLabel, session: props.resolveSessionLabel,
             task: entry => entry === returnedTask?.entry ? returnedTask.title : props.resolveTaskSource?.(entry)?.title ?? null,
             omitTask: entry => entry === returnedTask?.entry && !props.resolveTaskSource?.(entry)?.href,
             ...(returnedTask ? { omitTextAt: 1 } : {}),
         }, undefined, props.attachmentsBelow ? 'omit' : 'append',
         props.profile === 'transcript' ? 'below' : 'label') : null,
-        [props.attachmentsBelow, props.message.content, props.profile, props.resolveAccountLabel, props.resolveSessionLabel, props.resolveTaskSource, returnedTask]);
+        [props.attachmentsBelow, content, props.profile, props.resolveAccountLabel, props.resolveSessionLabel, props.resolveTaskSource, returnedTask]);
     const ink = theme.colors.text.primary;
     // A pressed public pack image in the text names its pack beside the body and offers Get pack (Plan E).
     const bodyRef = React.useRef<View>(null);
@@ -104,15 +113,16 @@ export function DiscussionMessageContent(props: Readonly<{
         {packListing ? <PackListingCallout testID={`${testID}-pack`} listing={packListing} anchorRef={bodyRef}
             onClose={closePackListing} accountLifetime={lifetime} /> : null}
     </View> : markdown;
-    if (!expressions.length && !returnedTask) return body;
+    if (!expressions.length && !returnedTask && !returned) return body;
     if (returnedTask) return <View style={{ gap: theme.space.s8 }}>
         <Text testID={`${testID}-task-title`} selectable style={props.textStyle}>{returnedTask.title}</Text>
         {body}
         {expressions.length ? <PostedExpressionList expressions={expressions} accountLifetime={lifetime} /> : null}
     </View>;
-    // A posted sticker or GIF stands under the words it came with.
-    return <View style={{ gap: theme.space.s8 }}>
+    // A posted sticker or GIF, and a returned version, stand under the words they came with.
+    return <View style={{ gap: expressions.length ? theme.space.s8 : 0 }}>
         {projection.text.trim() ? body : null}
-        <PostedExpressionList expressions={expressions} accountLifetime={lifetime} />
+        {expressions.length ? <PostedExpressionList expressions={expressions} accountLifetime={lifetime} /> : null}
+        {returned ? <ReturnedEdition testID={`${testID}-returned`} serverId={props.serverId} {...returned} /> : null}
     </View>;
 }

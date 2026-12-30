@@ -1,0 +1,215 @@
+import * as React from 'react';
+import { act } from 'react-test-renderer';
+import { afterEach, expect, it, vi } from 'vitest';
+import { TaskAccessGrantsListResponseV1Schema, TaskResourcesListResponseV1Schema, TaskResourceV1Schema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { DiscussionCreateRequestV1Schema, DiscussionCreateResponseV1Schema, type DiscussionCreateResponseV1 } from '@happier-dev/protocol/discussions/api';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
+import { buildTriageEntryPageV1 } from '@happier-dev/triage-protocol/v1';
+
+import { buildPluginAppPageRoutePath } from '@/components/plugins/pages/pluginPageRoute';
+import { renderScreen } from '@/dev/testkit';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { t } from '@/text';
+import { ArtifactVersionShareChoice } from './ArtifactVersionShare';
+
+const navigation = vi.hoisted(() => ({ push: vi.fn() }));
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+vi.mock('expo-router', async () => {
+    const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
+    return createExpoRouterMock({ router: navigation }).module;
+});
+// Vitest substitutes Metro's lazy loader. The mounted Actions run normally.
+vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async importOriginal => {
+    const original = await importOriginal<typeof import('@/sync/ops/actions/frontDoorRuntimeActionExecutor')>();
+    const { createFrontDoorActionExecuteForVitest } = await import('@/dev/testkit/harness/frontDoorActionExecutorBoundary');
+    return { ...original, createFrontDoorActionExecute: createFrontDoorActionExecuteForVitest(original) };
+});
+
+const me = 'artifact-account';
+const header = { title: 'Checkout report', kind: 'markdown' };
+let fixture: Awaited<ReturnType<typeof createPlainArtifactHomeFixture>> | undefined;
+afterEach(async () => { await fixture?.dispose(); fixture = undefined; navigation.push.mockReset(); });
+
+type TaskRow = Readonly<{ taskId: string; ownerAccountId: string; title: string; responsible: string }>;
+const own: TaskRow = { taskId: 'mine', ownerAccountId: me, title: 'My own list', responsible: me };
+const elsewhere: TaskRow = { taskId: 'other', ownerAccountId: 'sarah', title: 'Somebody else does it', responsible: 'mira' };
+const given: TaskRow = { taskId: 'task-7', ownerAccountId: 'sarah', title: 'Checkout figures', responsible: me };
+
+/** Tasks, their readers and Discussions over the Home's HTTP; the document store is the shared fixture's. */
+async function openSheet(tasks: readonly TaskRow[]) {
+    const home = { responsible: undefined as string | undefined, losesAnswer: false, refusesPost: false, readersWait: undefined as Promise<void> | undefined, copiesAtPost: 0, posts: [] as string[], stored: undefined as DiscussionCreateResponseV1 | undefined };
+    const row = (task: TaskRow) => TaskResourceV1Schema.parse({ ownerAccountId: task.ownerAccountId, taskId: task.taskId,
+        ownerDisplayName: task.ownerAccountId === me ? null : 'Sarah', access: task.ownerAccountId === me ? 'owner' : 'edit',
+        encryptionMode: 'plain', encryptedDataKey: null, version: 1,
+        content: { t: 'plain', v: { id: task.taskId, title: task.title, done: false, createdAt: 1, updatedAt: 1, owner: home.responsible ?? task.responsible } } });
+    const store = fixture = await createPlainArtifactHomeFixture('https://return-version.test', { serverFeatures: createRootLayoutFeaturesResponse(), handleRequest: async (path, init) => {
+        const url = new URL(path, 'https://return-version.test');
+        const method = init?.method ?? 'GET';
+        if (path === '/v1/artifacts/report/revisions/2') return Response.json({
+            bodyVersion: 2, body: encodePlainArtifactStoredContent({ body: 'Two customers replied.' }), createdAt: 2, sizeBytes: 11 });
+        if (path.startsWith('/v1/artifact-signed-in-links?')) return Response.json({ publicShares: [] });
+        if (url.pathname === '/v1/kv/bulk') return Response.json({ values: [] });
+        if (url.pathname === '/v1/kv') return Response.json({ items: [] });
+        if (url.pathname === '/v1/tasks') return Response.json(TaskResourcesListResponseV1Schema.parse({ tasks: tasks.map(row) }));
+        for (const task of tasks) {
+            const base = `/v1/tasks/${task.ownerAccountId}/${task.taskId}`;
+            if (url.pathname === base) return Response.json(row(task));
+            if (url.pathname === `${base}/grants`) await home.readersWait;
+            if (url.pathname === `${base}/grants`) return Response.json(TaskAccessGrantsListResponseV1Schema.parse({
+                ownerAccountId: task.ownerAccountId, taskId: task.taskId, access: 'edit', grants: [
+                    { principal: { kind: 'account', accountId: me }, accessLevel: 'edit', createdByAccountId: 'sarah', createdAt: 1, display: { name: null } },
+                    { principal: { kind: 'account', accountId: 'mira' }, accessLevel: 'view', createdByAccountId: 'sarah', createdAt: 1, display: { name: 'Mira' } }] }));
+        }
+        if (url.pathname === '/v1/discussions' && method === 'GET') {
+            const wanted = url.searchParams.get('creationLocalId');
+            const hit = home.stored && (!wanted || wanted === home.stored.discussion.creationLocalId);
+            return Response.json({ discussions: hit ? [home.stored!.discussion] : [], nextCursor: null });
+        }
+        if (url.pathname === '/v1/discussions' && method === 'POST') {
+            const body = DiscussionCreateRequestV1Schema.parse(JSON.parse(String(init?.body)));
+            if (home.refusesPost) return Response.json({ error: 'discussion_archived' }, { status: 409 });
+            home.posts.push(JSON.stringify(body.firstMessage.content));
+            home.copiesAtPost = store.boundary.list().length - 1;
+            const message = { id: 'returned', discussionId: 'activity', localId: body.firstMessage.localId, seq: 1, authorAccountId: me,
+                accountActor: { v: 1, accountId: me, profile: null }, producerV1: null, content: body.firstMessage.content,
+                mentionedAccountIds: body.firstMessage.mentionedAccountIds, createdAt: 10 };
+            const { discussionId: _id, mentionedAccountIds: _mentions, ...latestMessage } = message;
+            home.stored = DiscussionCreateResponseV1Schema.parse({ discussion: { id: 'activity', ownerAccountId: 'sarah', encryptionMode: 'plain',
+                anchor: body.anchor, access: 'edit', keyReadiness: true, dataEncryptionKey: null, creationLocalId: body.creationLocalId,
+                titleContent: body.titleContent, latestMessage, messageSeq: 1, lastReadSeq: 1, unreadCount: 0, unreadMentionCount: 0,
+                recentAuthorAccountIds: [me], archivedAt: null, capabilities: { postMessages: true, rename: false, archive: false, restore: false,
+                    askAgent: false, sendToSession: false, manageAccess: false, leave: false } }, firstMessage: message });
+            if (home.losesAnswer) throw new TypeError('answer lost after the post');
+            return Response.json(home.stored);
+        }
+        if (home.stored && url.pathname === '/v1/discussions/activity') return Response.json({ discussion: home.stored.discussion });
+        if (home.stored && url.pathname === '/v1/discussions/activity/messages') {
+            const localId = url.searchParams.get('localId');
+            return Response.json({ messageSeq: 1, hasMoreOlder: false, messages: !localId || localId === home.stored.firstMessage.localId ? [home.stored.firstMessage] : [] });
+        }
+        return null;
+    } });
+    store.boundary.replaceStoredRow({ id: 'report', ownerAccountId: me, access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
+        header: encodePlainArtifactStoredContent(header), headerVersion: 1, body: encodePlainArtifactStoredContent({ body: 'Nine customers replied.' }),
+        bodyVersion: 3, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, seq: 3, createdAt: 1, updatedAt: 3 });
+    const screen = await renderScreen(<ArtifactVersionShareChoice kind="markdown" scope={{ serverId: store.home.id, accountId: me }} onRequestClose={() => {}}
+        onSubjectChange={() => {}} version={{ artifact: { id: 'report', title: header.title, headerVersion: 1, header }, bodyVersion: 2,
+            body: 'Two customers replied.', latest: true }}>{null}</ArtifactVersionShareChoice>);
+    const copies = () => store.boundary.list().filter(stored => stored.id !== 'report').map(stored => stored.id);
+    return { home, store, screen, copies };
+}
+
+it('returns the chosen version to a colleague’s Task, and shares nothing while somebody else is Responsible', async () => {
+    const { home, store, screen, copies } = await openSheet([own, elsewhere, given]);
+    const submit = () => screen.find(node => node.props.testID === 'document-share-submit' && typeof node.props.onPress === 'function');
+    await waitForHomeGovernance(() => expect(screen.findByTestId('document-share:subject:task')).toBeTruthy());
+    await screen.pressByTestIdAsync('document-share:subject:task');
+    // The one Task is chosen already, with everybody who will read it; a sentence is still needed.
+    const promised = t('sessionWork.cameBack.toTask.willRead', { names: 'Sarah and Mira', count: 2 });
+    // Who can open it now is only its owner. The others stand apart until they really can.
+    const beforeAccess = () => {
+        const shown = screen.getTextContent();
+        const [has, gains, sarah] = [t('shareSheet.whoHasAccess'), t('shareSheet.folders.moveOut.gains'), 'Sarah'].map(words => shown.lastIndexOf(words));
+        expect(has).toBeGreaterThan(-1);
+        expect(gains).toBeGreaterThan(has!);
+        expect(sarah).toBeGreaterThan(gains!);
+        expect(shown).toContain(promised);
+    };
+    await waitForHomeGovernance(beforeAccess);
+    expect(screen.getTextContent()).toContain('Checkout figures');
+    expect(submit().props.disabled).toBe(true);
+    await act(async () => { screen.changeTextByTestId('document-return:words', 'The drop starts on step two.'); });
+    expect(submit().props.disabled).toBeFalsy();
+
+    home.responsible = 'mira';
+    await screen.pressByTestIdAsync('document-share-submit');
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('sessionWork.cameBack.toTask.givenAway')));
+    expect(copies()).toEqual([]);
+    expect(home.posts).toEqual([]);
+    beforeAccess();
+    expect(screen.find(node => node.props.testID === 'document-return:words' && 'value' in node.props).props.value).toBe('The drop starts on step two.');
+
+    // Responsible again, but the Home's answer is lost: sending again finishes the same return.
+    home.responsible = me;
+    home.losesAnswer = true;
+    await screen.pressByTestIdAsync('document-share-submit');
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('sessionWork.cameBack.toTask.unknown')));
+    await screen.pressByTestIdAsync('document-share-submit');
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('sessionWork.cameBack.toTask.done', { title: 'Checkout figures' })));
+    expect(screen.getTextContent()).not.toContain(t('shareSheet.folders.moveOut.gains'));
+    expect(home.posts).toHaveLength(1);
+    expect(home.posts[0]).toContain('The drop starts on step two.');
+    expect(home.copiesAtPost).toBe(1);
+    expect(copies()).toHaveLength(1);
+    expect(store.boundary.readPlainBody(copies()[0]!)).toBe('Two customers replied.');
+
+    await screen.pressByTestIdAsync('document-return:open-task');
+    expect(navigation.push).toHaveBeenLastCalledWith(buildPluginAppPageRoutePath(buildTriageEntryPageV1({
+        source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('task-7', 'sarah') })));
+    await screen.unmount();
+});
+
+it('keeps the field the person types in while the Task’s readers are still being read', async () => {
+    const { home, screen } = await openSheet([given]);
+    let answer = () => {};
+    home.readersWait = new Promise(resolve => { answer = resolve; });
+    await waitForHomeGovernance(() => expect(screen.findByTestId('document-share:subject:task')).toBeTruthy());
+    await screen.pressByTestIdAsync('document-share:subject:task');
+    const field = () => screen.find(node => node.props.testID === 'document-return:words' && 'value' in node.props);
+    const first = field();
+    await act(async () => { answer(); });
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('sessionWork.cameBack.toTask.willRead', { names: 'Sarah and Mira', count: 2 })));
+    // The same input: a new one would drop the focus and whatever is typed next.
+    expect(field() === first).toBe(true);
+    await screen.unmount();
+});
+
+it('says that the copy is shared already when only the post was refused, and finishes with that same copy', async () => {
+    const { home, screen, copies } = await openSheet([given]);
+    const submitLabel = () => screen.getTextContent(screen.findByTestId('document-share-submit')!);
+    await waitForHomeGovernance(() => expect(screen.findByTestId('document-share:subject:task')).toBeTruthy());
+    await screen.pressByTestIdAsync('document-share:subject:task');
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('sessionWork.cameBack.toTask.willRead', { names: 'Sarah and Mira', count: 2 })));
+    await act(async () => { screen.changeTextByTestId('document-return:words', 'The drop starts on step two.'); });
+    expect(screen.findByTestId('document-share:version-open')).toBeFalsy();
+
+    home.refusesPost = true;
+    await screen.pressByTestIdAsync('document-share-submit');
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('shareSheet.documents.version.shared')));
+    expect(screen.findByTestId('document-share:version-open')).toBeTruthy();
+    expect(screen.getTextContent()).toContain(t('sessionWork.cameBack.toTask.readers', { names: 'Sarah and Mira', count: 2 }));
+    expect(screen.getTextContent()).not.toContain(t('shareSheet.folders.moveOut.gains'));
+    expect(submitLabel()).toContain(t('common.retry'));
+    expect(screen.getTextContent(screen.findByTestId('document-share-error')!)).toContain(t('sessionWork.cameBack.toTask.failed'));
+    expect(copies()).toHaveLength(1);
+
+    // Other words are another post, never another copy.
+    home.refusesPost = false;
+    await act(async () => { screen.changeTextByTestId('document-return:words', 'It starts on step three.'); });
+    await screen.pressByTestIdAsync('document-share-submit');
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('sessionWork.cameBack.toTask.done', { title: 'Checkout figures' })));
+    expect(home.posts).toHaveLength(1);
+    expect(home.posts[0]).toContain('It starts on step three.');
+    expect(home.posts[0]).toContain(copies()[0]!);
+    expect(copies()).toHaveLength(1);
+    await screen.unmount();
+});
+
+it('offers no return without a colleague’s Task to return to, and asks which when there are several', async () => {
+    const none = await openSheet([own, elsewhere]);
+    await waitForHomeGovernance(() => expect(none.store.requests.map(request => request.path)).toContainEqual(expect.stringMatching(/^\/v1\/tasks(\?|$)/)));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(none.screen.findByTestId('document-share:subject:version')).toBeTruthy();
+    expect(none.screen.findByTestId('document-share:subject:task')).toBeFalsy();
+    await none.screen.unmount();
+    await fixture?.dispose();
+
+    const several = await openSheet([given, { ...given, taskId: 'task-8', title: 'Refund wording' }]);
+    await waitForHomeGovernance(() => expect(several.screen.findByTestId('document-share:subject:task')).toBeTruthy());
+    await several.screen.pressByTestIdAsync('document-share:subject:task');
+    expect(several.screen.getTextContent()).toContain(t('sessionWork.cameBack.toTask.chooseTask'));
+    await several.screen.unmount();
+});

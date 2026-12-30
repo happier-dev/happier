@@ -175,6 +175,8 @@ export type TriageEntryActionControlsPropsV1 = Readonly<{
   onLinkOnly?: () => void;
   /** Opens the choice of an existing Happier Task to link. Absent where there is none to choose. */
   onLinkTask?: () => void;
+  /** Opens the person's own private composer, with nothing of it on the Task. Absent where the Task isn't a colleague's. */
+  onWorkOnOwn?: () => void;
   /** Opens the one actions editor on this action (the chevron's "Edit action…"); absent where no editor is mounted. */
   onEditAction?: (actionId: string) => void;
   /**
@@ -236,6 +238,7 @@ const ACTION_ITEM_PREFIX = 'triage-action:';
 const EXISTING_SESSION_ITEM_ID = 'triage-start:existing-session';
 const LINK_ONLY_ITEM_ID = 'triage-start:link-only';
 const LINK_TASK_ITEM_ID = 'triage-start:link-task';
+const WORK_ON_OWN_ITEM_ID = 'triage-start:own';
 const EXTRA_ITEM_PREFIX = 'triage-more:';
 const NO_PREPARATION_COPY =
   'This source cannot prepare a review workspace, so actions that need one cannot start here.';
@@ -546,6 +549,12 @@ export function TriageEntryActionControls(
     id: 'triage-start:task',
     accessibilityLabel: text('plugins.triage.tasks.column.task', 'Task'),
     items: [{ id: LINK_TASK_ITEM_ID, label: text('plugins.triage.surface.actions.linkTask', 'Link to a Task…') }],
+  }]), ...(props.onWorkOnOwn === undefined ? [] : [{
+    id: 'triage-start:private',
+    // One choice that says it all by itself.
+    showLabel: false,
+    accessibilityLabel: text('plugins.triage.surface.actions.workOnOwn', 'Work on my own…'),
+    items: [{ id: WORK_ON_OWN_ITEM_ID, label: text('plugins.triage.surface.actions.workOnOwn', 'Work on my own…') }],
   }])];
   const launchPrimary = (launchMode: TriageActionLaunchModeV1) => {
     if (primary !== null) press({ action: primary, entryRef, sourceInstanceId, launchMode });
@@ -643,6 +652,7 @@ export function TriageEntryActionControls(
           onSelectDestination={(id) => {
             if (id === LINK_ONLY_ITEM_ID) props.onLinkOnly?.();
             if (id === LINK_TASK_ITEM_ID) props.onLinkTask?.();
+            if (id === WORK_ON_OWN_ITEM_ID) props.onWorkOnOwn?.();
           }}
           {...(props.onEditAction === undefined ? {} : { onEdit: () => { props.onEditAction?.(primary.actionId); } })}
         />

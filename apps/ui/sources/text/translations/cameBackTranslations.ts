@@ -1,3 +1,7 @@
+type NoteFacts = { title: string; note: string };
+/** `names`: a finished list in the reader's language. */
+type ReaderFacts = { names: string; count: number };
+
 /** What came back (one part, used wherever a result is shown small): what a result is, how it opens, why a file wasn't kept. */
 type CameBackCopy = Readonly<{
     open: Readonly<{ page: string; picture: string; document: string; table: string; file: string; link: string }>;
@@ -7,6 +11,16 @@ type CameBackCopy = Readonly<{
     /** A file an older worker only named: it opens while that computer answers. */
     onWorkersComputer: string;
     notKept: Readonly<{ outside: string; missing: string; unreachable: string; somebodyElse: string; locked: string; other: string }>;
+    /** Somebody Responsible for a colleague's Task works on their own and gives one version back to it. */
+    toTask: Readonly<{
+        ownTitle: string; ownBody: string; ownNote: string; ownOpen: string; ownNoteNotPosted: (facts: NoteFacts) => string;
+        choice: string; task: string; chooseTask: string; words: string; submit: string;
+        /** `willRead` until the copy is out, `readers` once they can open it. */
+        willRead: (facts: ReaderFacts) => string; readers: (facts: ReaderFacts) => string; noReaders: string;
+        givenAway: string; unknown: string; failed: string; done: (facts: { title: string }) => string; openTask: string;
+        /** Until a review of this exact version can say otherwise. */
+        reported: string;
+    }>;
 }>;
 
 export const cameBackTranslations = {
@@ -23,6 +37,17 @@ export const cameBackTranslations = {
             locked: 'Not kept. It couldn’t be encrypted for your account. Ask the worker to send it again.',
             other: 'Not kept. Ask the worker to send it again.',
         },
+        toTask: {
+            ownTitle: 'Work on my own', ownBody: 'Your Session stays private. Only what you return goes to this Task.', ownNote: 'Add a note to the Task (optional)', ownOpen: 'Open composer',
+            ownNoteNotPosted: ({ title, note }: NoteFacts) => `Your note on “${title}” wasn’t posted: “${note}”`,
+            choice: 'Return to a Task', task: 'Task', chooseTask: 'Choose a Task', words: 'What is it, in a sentence?', submit: 'Return',
+            willRead: ({ names }: ReaderFacts) => `Once you return it, ${names} can read this version. Your Session stays private.`,
+            readers: ({ names }: ReaderFacts) => `${names} can read this version. Your Session stays private.`,
+            noReaders: 'Choose who can read this version. Your Session stays private.',
+            givenAway: 'This Task was given to somebody else. Nothing was returned or shared. Your words and this version are still here.',
+            unknown: 'No answer yet, so it may have been returned. Press Return again: it won’t be posted twice.',
+            failed: 'It wasn’t returned. Your words and this version are still here.', done: ({ title }: { title: string }) => `Returned to “${title}”.`, openTask: 'Open Task', reported: 'Reported · not reviewed',
+        },
     },
     de: {
         open: { page: 'Seite öffnen', picture: 'Bild öffnen', document: 'Dokument öffnen', table: 'Tabelle öffnen', file: 'Datei öffnen', link: 'Öffnen' },
@@ -36,6 +61,17 @@ export const cameBackTranslations = {
             somebodyElse: 'Nicht aufbewahrt. Jemand anderes hat darum gebeten, darum kommt es nicht in dein Konto.',
             locked: 'Nicht aufbewahrt. Es konnte nicht für dein Konto verschlüsselt werden. Bitte den Worker, es noch einmal zu senden.',
             other: 'Nicht aufbewahrt. Bitte den Worker, es noch einmal zu senden.',
+        },
+        toTask: {
+            ownTitle: 'Selbst daran arbeiten', ownBody: 'Deine Session bleibt privat. Nur was du zurückgibst, geht an diese Aufgabe.', ownNote: 'Notiz an die Aufgabe (optional)', ownOpen: 'Composer öffnen',
+            ownNoteNotPosted: ({ title, note }: NoteFacts) => `Deine Notiz zu „${title}“ wurde nicht gepostet: „${note}“`,
+            choice: 'An eine Aufgabe zurückgeben', task: 'Aufgabe', chooseTask: 'Aufgabe wählen', words: 'Was ist es, in einem Satz?', submit: 'Zurückgeben',
+            willRead: ({ names, count }: ReaderFacts) => `Sobald du sie zurückgibst, ${count === 1 ? 'kann' : 'können'} ${names} diese Version lesen. Deine Session bleibt privat.`,
+            readers: ({ names, count }: ReaderFacts) => `${names} ${count === 1 ? 'kann' : 'können'} diese Version lesen. Deine Session bleibt privat.`,
+            noReaders: 'Wähle, wer diese Version lesen kann. Deine Session bleibt privat.',
+            givenAway: 'Diese Aufgabe liegt jetzt bei jemand anderem. Es wurde nichts zurückgegeben oder geteilt. Dein Text und diese Version sind noch hier.',
+            unknown: 'Noch keine Antwort, vielleicht wurde es schon zurückgegeben. Drücke noch einmal auf Zurückgeben: Es wird nicht doppelt gepostet.',
+            failed: 'Es wurde nicht zurückgegeben. Dein Text und diese Version sind noch hier.', done: ({ title }: { title: string }) => `An „${title}“ zurückgegeben.`, openTask: 'Aufgabe öffnen', reported: 'Gemeldet · nicht geprüft',
         },
     },
     es: {
@@ -51,6 +87,17 @@ export const cameBackTranslations = {
             locked: 'No se guardó. No se pudo cifrar para tu cuenta. Pide al worker que lo envíe de nuevo.',
             other: 'No se guardó. Pide al worker que lo envíe de nuevo.',
         },
+        toTask: {
+            ownTitle: 'Trabajar por mi cuenta', ownBody: 'Tu sesión sigue siendo privada. Solo lo que devuelvas llega a esta tarea.', ownNote: 'Añade una nota a la tarea (opcional)', ownOpen: 'Abrir el editor',
+            ownNoteNotPosted: ({ title, note }: NoteFacts) => `Tu nota en «${title}» no se publicó: «${note}»`,
+            choice: 'Devolver a una tarea', task: 'Tarea', chooseTask: 'Elige una tarea', words: '¿Qué es, en una frase?', submit: 'Devolver',
+            willRead: ({ names, count }: ReaderFacts) => `Cuando la devuelvas, ${names} ${count === 1 ? 'podrá' : 'podrán'} leer esta versión. Tu sesión sigue siendo privada.`,
+            readers: ({ names, count }: ReaderFacts) => `${names} ${count === 1 ? 'puede' : 'pueden'} leer esta versión. Tu sesión sigue siendo privada.`,
+            noReaders: 'Elige quién puede leer esta versión. Tu sesión sigue siendo privada.',
+            givenAway: 'Esta tarea pasó a otra persona. No se devolvió ni se compartió nada. Tu texto y esta versión siguen aquí.',
+            unknown: 'Aún no hay respuesta, puede que ya se haya devuelto. Pulsa Devolver otra vez: no se publicará dos veces.',
+            failed: 'No se devolvió. Tu texto y esta versión siguen aquí.', done: ({ title }: { title: string }) => `Devuelto a «${title}».`, openTask: 'Abrir la tarea', reported: 'Informado · sin revisar',
+        },
     },
     fr: {
         open: { page: 'Ouvrir la page', picture: 'Ouvrir l’image', document: 'Ouvrir le document', table: 'Ouvrir le tableau', file: 'Ouvrir le fichier', link: 'Ouvrir' },
@@ -64,6 +111,17 @@ export const cameBackTranslations = {
             somebodyElse: 'Non conservé. Quelqu’un d’autre l’a demandé, il ne va donc pas dans ton compte.',
             locked: 'Non conservé. Il n’a pas pu être chiffré pour ton compte. Demande au worker de le renvoyer.',
             other: 'Non conservé. Demande au worker de le renvoyer.',
+        },
+        toTask: {
+            ownTitle: 'Travailler de mon côté', ownBody: 'Votre session reste privée. Seul ce que vous rendez arrive dans cette tâche.', ownNote: 'Ajouter une note à la tâche (facultatif)', ownOpen: 'Ouvrir l’éditeur',
+            ownNoteNotPosted: ({ title, note }: NoteFacts) => `Votre note sur « ${title} » n’a pas été publiée : « ${note} »`,
+            choice: 'Rendre à une tâche', task: 'Tâche', chooseTask: 'Choisir une tâche', words: 'De quoi s’agit-il, en une phrase ?', submit: 'Rendre',
+            willRead: ({ names, count }: ReaderFacts) => `Une fois rendue, ${names} ${count === 1 ? 'pourra' : 'pourront'} lire cette version. Votre session reste privée.`,
+            readers: ({ names, count }: ReaderFacts) => `${names} ${count === 1 ? 'peut' : 'peuvent'} lire cette version. Votre session reste privée.`,
+            noReaders: 'Choisissez qui peut lire cette version. Votre session reste privée.',
+            givenAway: 'Cette tâche a été confiée à quelqu’un d’autre. Rien n’a été rendu ni partagé. Votre texte et cette version sont toujours là.',
+            unknown: 'Pas encore de réponse, c’est peut-être déjà rendu. Appuyez encore sur Rendre : rien ne sera publié deux fois.',
+            failed: 'Rien n’a été rendu. Votre texte et cette version sont toujours là.', done: ({ title }: { title: string }) => `Rendu à « ${title} ».`, openTask: 'Ouvrir la tâche', reported: 'Signalé · non vérifié',
         },
     },
     it: {
@@ -79,6 +137,17 @@ export const cameBackTranslations = {
             locked: 'Non conservato. Non è stato possibile cifrarlo per il tuo account. Chiedi al worker di inviarlo di nuovo.',
             other: 'Non conservato. Chiedi al worker di inviarlo di nuovo.',
         },
+        toTask: {
+            ownTitle: 'Lavorarci per conto mio', ownBody: 'La tua sessione resta privata. Solo ciò che restituisci arriva a questa attività.', ownNote: 'Aggiungi una nota all’attività (facoltativo)', ownOpen: 'Apri l’editor',
+            ownNoteNotPosted: ({ title, note }: NoteFacts) => `La tua nota su “${title}” non è stata pubblicata: “${note}”`,
+            choice: 'Restituisci a un’attività', task: 'Attività', chooseTask: 'Scegli un’attività', words: 'Che cos’è, in una frase?', submit: 'Restituisci',
+            willRead: ({ names, count }: ReaderFacts) => `Quando la restituisci, ${names} ${count === 1 ? 'potrà' : 'potranno'} leggere questa versione. La tua sessione resta privata.`,
+            readers: ({ names, count }: ReaderFacts) => `${names} ${count === 1 ? 'può' : 'possono'} leggere questa versione. La tua sessione resta privata.`,
+            noReaders: 'Scegli chi può leggere questa versione. La tua sessione resta privata.',
+            givenAway: 'Questa attività è passata a qualcun altro. Nulla è stato restituito o condiviso. Il tuo testo e questa versione sono ancora qui.',
+            unknown: 'Ancora nessuna risposta, forse è già stato restituito. Premi di nuovo Restituisci: non verrà pubblicato due volte.',
+            failed: 'Non è stato restituito. Il tuo testo e questa versione sono ancora qui.', done: ({ title }: { title: string }) => `Restituito a “${title}”.`, openTask: 'Apri l’attività', reported: 'Riferito · non verificato',
+        },
     },
     pt: {
         open: { page: 'Abrir a página', picture: 'Abrir a imagem', document: 'Abrir o documento', table: 'Abrir a tabela', file: 'Abrir o arquivo', link: 'Abrir' },
@@ -92,6 +161,17 @@ export const cameBackTranslations = {
             somebodyElse: 'Não foi guardado. Foi outra pessoa que pediu, por isso não vai para a sua conta.',
             locked: 'Não foi guardado. Não foi possível criptografá-lo para a sua conta. Peça ao worker para enviá-lo de novo.',
             other: 'Não foi guardado. Peça ao worker para enviá-lo de novo.',
+        },
+        toTask: {
+            ownTitle: 'Trabalhar por conta própria', ownBody: 'Sua sessão continua privada. Só o que você devolver chega a esta tarefa.', ownNote: 'Adicione uma nota à tarefa (opcional)', ownOpen: 'Abrir o editor',
+            ownNoteNotPosted: ({ title, note }: NoteFacts) => `Sua nota em “${title}” não foi publicada: “${note}”`,
+            choice: 'Devolver a uma tarefa', task: 'Tarefa', chooseTask: 'Escolha uma tarefa', words: 'O que é, em uma frase?', submit: 'Devolver',
+            willRead: ({ names, count }: ReaderFacts) => `Quando você devolver, ${names} ${count === 1 ? 'poderá' : 'poderão'} ler esta versão. Sua sessão continua privada.`,
+            readers: ({ names, count }: ReaderFacts) => `${names} ${count === 1 ? 'pode' : 'podem'} ler esta versão. Sua sessão continua privada.`,
+            noReaders: 'Escolha quem pode ler esta versão. Sua sessão continua privada.',
+            givenAway: 'Esta tarefa passou para outra pessoa. Nada foi devolvido nem compartilhado. Seu texto e esta versão continuam aqui.',
+            unknown: 'Ainda sem resposta, talvez já tenha sido devolvido. Pressione Devolver de novo: não será publicado duas vezes.',
+            failed: 'Não foi devolvido. Seu texto e esta versão continuam aqui.', done: ({ title }: { title: string }) => `Devolvido a “${title}”.`, openTask: 'Abrir a tarefa', reported: 'Relatado · não revisado',
         },
     },
     ca: {
@@ -107,6 +187,17 @@ export const cameBackTranslations = {
             locked: 'No s’ha desat. No s’ha pogut xifrar per al teu compte. Demana al worker que el torni a enviar.',
             other: 'No s’ha desat. Demana al worker que el torni a enviar.',
         },
+        toTask: {
+            ownTitle: 'Treballar-hi pel meu compte', ownBody: 'La teva sessió continua sent privada. Només el que retornis arriba a aquesta tasca.', ownNote: 'Afegeix una nota a la tasca (opcional)', ownOpen: 'Obre l’editor',
+            ownNoteNotPosted: ({ title, note }: NoteFacts) => `La teva nota a «${title}» no s’ha publicat: «${note}»`,
+            choice: 'Retorna a una tasca', task: 'Tasca', chooseTask: 'Tria una tasca', words: 'Què és, en una frase?', submit: 'Retorna',
+            willRead: ({ names, count }: ReaderFacts) => `Quan la tornis, ${names} ${count === 1 ? 'podrà' : 'podran'} llegir aquesta versió. La teva sessió continua sent privada.`,
+            readers: ({ names, count }: ReaderFacts) => `${names} ${count === 1 ? 'pot' : 'poden'} llegir aquesta versió. La teva sessió continua sent privada.`,
+            noReaders: 'Tria qui pot llegir aquesta versió. La teva sessió continua sent privada.',
+            givenAway: 'Aquesta tasca ha passat a una altra persona. No s’ha retornat ni compartit res. El teu text i aquesta versió encara són aquí.',
+            unknown: 'Encara no hi ha resposta, potser ja s’ha retornat. Prem Retorna una altra vegada: no es publicarà dues vegades.',
+            failed: 'No s’ha retornat. El teu text i aquesta versió encara són aquí.', done: ({ title }: { title: string }) => `Retornat a «${title}».`, openTask: 'Obre la tasca', reported: 'Informat · sense revisar',
+        },
     },
     pl: {
         open: { page: 'Otwórz stronę', picture: 'Otwórz obraz', document: 'Otwórz dokument', table: 'Otwórz tabelę', file: 'Otwórz plik', link: 'Otwórz' },
@@ -120,6 +211,17 @@ export const cameBackTranslations = {
             somebodyElse: 'Nie zachowano. Poprosił o to ktoś inny, więc nie trafia na twoje konto.',
             locked: 'Nie zachowano. Nie udało się zaszyfrować go dla twojego konta. Poproś workera, aby wysłał go ponownie.',
             other: 'Nie zachowano. Poproś workera, aby wysłał to ponownie.',
+        },
+        toTask: {
+            ownTitle: 'Pracuję samodzielnie', ownBody: 'Twoja sesja pozostaje prywatna. Do tego zadania trafi tylko to, co zwrócisz.', ownNote: 'Dodaj notatkę do zadania (opcjonalnie)', ownOpen: 'Otwórz edytor',
+            ownNoteNotPosted: ({ title, note }: NoteFacts) => `Notatka do „${title}” nie została opublikowana: „${note}”`,
+            choice: 'Zwróć do zadania', task: 'Zadanie', chooseTask: 'Wybierz zadanie', words: 'Co to jest, w jednym zdaniu?', submit: 'Zwróć',
+            willRead: ({ names, count }: ReaderFacts) => `Gdy ją zwrócisz, ${names} ${count === 1 ? 'przeczyta' : 'przeczytają'} tę wersję. Twoja sesja pozostaje prywatna.`,
+            readers: ({ names, count }: ReaderFacts) => `${names} ${count === 1 ? 'może' : 'mogą'} przeczytać tę wersję. Twoja sesja pozostaje prywatna.`,
+            noReaders: 'Wybierz, kto może przeczytać tę wersję. Twoja sesja pozostaje prywatna.',
+            givenAway: 'To zadanie przekazano komuś innemu. Niczego nie zwrócono ani nie udostępniono. Twój tekst i ta wersja nadal tu są.',
+            unknown: 'Nie ma jeszcze odpowiedzi, być może już zwrócono. Naciśnij Zwróć ponownie: nic nie zostanie opublikowane dwa razy.',
+            failed: 'Nie zwrócono. Twój tekst i ta wersja nadal tu są.', done: ({ title }: { title: string }) => `Zwrócono do „${title}”.`, openTask: 'Otwórz zadanie', reported: 'Zgłoszone · niesprawdzone',
         },
     },
     ru: {
@@ -135,6 +237,17 @@ export const cameBackTranslations = {
             locked: 'Не сохранено. Не удалось зашифровать это для вашего аккаунта. Попросите исполнителя отправить снова.',
             other: 'Не сохранено. Попросите исполнителя отправить снова.',
         },
+        toTask: {
+            ownTitle: 'Работать самостоятельно', ownBody: 'Ваша сессия остаётся приватной. В эту задачу попадёт только то, что вы вернёте.', ownNote: 'Заметка к задаче (необязательно)', ownOpen: 'Открыть редактор',
+            ownNoteNotPosted: ({ title, note }: NoteFacts) => `Ваша заметка к «${title}» не опубликована: «${note}»`,
+            choice: 'Вернуть в задачу', task: 'Задача', chooseTask: 'Выберите задачу', words: 'Что это, одним предложением?', submit: 'Вернуть',
+            willRead: ({ names, count }: ReaderFacts) => `Когда вы вернёте её, ${names} ${count === 1 ? 'сможет' : 'смогут'} прочитать эту версию. Ваша сессия остаётся приватной.`,
+            readers: ({ names, count }: ReaderFacts) => `${names} ${count === 1 ? 'может' : 'могут'} прочитать эту версию. Ваша сессия остаётся приватной.`,
+            noReaders: 'Выберите, кто может прочитать эту версию. Ваша сессия остаётся приватной.',
+            givenAway: 'Эту задачу передали другому человеку. Ничего не возвращено и не открыто. Ваш текст и эта версия на месте.',
+            unknown: 'Ответа пока нет, возможно, уже возвращено. Нажмите «Вернуть» ещё раз: дважды не опубликуется.',
+            failed: 'Не возвращено. Ваш текст и эта версия на месте.', done: ({ title }: { title: string }) => `Возвращено в «${title}».`, openTask: 'Открыть задачу', reported: 'Сообщено · не проверено',
+        },
     },
     ja: {
         open: { page: 'ページを開く', picture: '画像を開く', document: 'ドキュメントを開く', table: '表を開く', file: 'ファイルを開く', link: '開く' },
@@ -148,6 +261,17 @@ export const cameBackTranslations = {
             somebodyElse: '保存されませんでした。別の人が依頼したものなので、あなたのアカウントには入りません。',
             locked: '保存されませんでした。あなたのアカウント用に暗号化できませんでした。もう一度送るようワーカーに頼んでください。',
             other: '保存されませんでした。もう一度送るようワーカーに頼んでください。',
+        },
+        toTask: {
+            ownTitle: '自分で進める', ownBody: 'あなたのセッションは非公開のままです。返したものだけがこのタスクに届きます。', ownNote: 'タスクにメモを追加（任意）', ownOpen: '作成画面を開く',
+            ownNoteNotPosted: ({ title, note }: NoteFacts) => `「${title}」へのメモを投稿できませんでした：「${note}」`,
+            choice: 'タスクに返す', task: 'タスク', chooseTask: 'タスクを選択', words: 'これは何かを一文で', submit: '返す',
+            willRead: ({ names }: ReaderFacts) => `返すと、${names}がこのバージョンを読めるようになります。あなたのセッションは非公開のままです。`,
+            readers: ({ names }: ReaderFacts) => `${names}がこのバージョンを読めます。あなたのセッションは非公開のままです。`,
+            noReaders: 'このバージョンを読める人を選んでください。あなたのセッションは非公開のままです。',
+            givenAway: 'このタスクは別の人の担当になりました。何も返されず、共有もされていません。文章とこのバージョンは残っています。',
+            unknown: 'まだ応答がありません。すでに返されている可能性があります。もう一度「返す」を押しても、二重には投稿されません。',
+            failed: '返せませんでした。文章とこのバージョンは残っています。', done: ({ title }: { title: string }) => `「${title}」に返しました。`, openTask: 'タスクを開く', reported: '報告済み · 未確認',
         },
     },
     'zh-Hans': {
@@ -163,6 +287,17 @@ export const cameBackTranslations = {
             locked: '未保存。无法为你的账户加密。请让工作会话再发送一次。',
             other: '未保存。请让工作会话再发送一次。',
         },
+        toTask: {
+            ownTitle: '自己来做', ownBody: '你的会话保持私密。只有你交回的内容会进入此任务。', ownNote: '给任务添加备注（可选）', ownOpen: '打开编辑器',
+            ownNoteNotPosted: ({ title, note }: NoteFacts) => `你在“${title}”上的备注未发布：“${note}”`,
+            choice: '交回任务', task: '任务', chooseTask: '选择任务', words: '用一句话说明这是什么', submit: '交回',
+            willRead: ({ names }: ReaderFacts) => `你交回后，${names}可以阅读此版本。你的会话保持私密。`,
+            readers: ({ names }: ReaderFacts) => `${names}可以阅读此版本。你的会话保持私密。`,
+            noReaders: '选择谁可以阅读此版本。你的会话保持私密。',
+            givenAway: '此任务已交给其他人。没有交回或共享任何内容。你的文字和此版本仍在这里。',
+            unknown: '尚无回应，可能已经交回。请再按一次“交回”：不会重复发布。',
+            failed: '未能交回。你的文字和此版本仍在这里。', done: ({ title }: { title: string }) => `已交回“${title}”。`, openTask: '打开任务', reported: '已报告 · 未审核',
+        },
     },
     'zh-Hant': {
         open: { page: '開啟網頁', picture: '開啟圖片', document: '開啟文件', table: '開啟表格', file: '開啟檔案', link: '開啟' },
@@ -176,6 +311,17 @@ export const cameBackTranslations = {
             somebodyElse: '未保存。這是別人要求的，所以不會進入你的帳戶。',
             locked: '未保存。無法為你的帳戶加密。請讓工作階段再傳送一次。',
             other: '未保存。請讓工作階段再傳送一次。',
+        },
+        toTask: {
+            ownTitle: '自己來做', ownBody: '你的工作階段保持私密。只有你交回的內容會進入此任務。', ownNote: '為任務加上備註（選填）', ownOpen: '開啟編輯器',
+            ownNoteNotPosted: ({ title, note }: NoteFacts) => `你在「${title}」上的備註未發佈：「${note}」`,
+            choice: '交回任務', task: '任務', chooseTask: '選擇任務', words: '用一句話說明這是什麼', submit: '交回',
+            willRead: ({ names }: ReaderFacts) => `你交回後，${names}可以閱讀此版本。你的工作階段保持私密。`,
+            readers: ({ names }: ReaderFacts) => `${names}可以閱讀此版本。你的工作階段保持私密。`,
+            noReaders: '選擇誰可以閱讀此版本。你的工作階段保持私密。',
+            givenAway: '此任務已交給其他人。沒有交回或分享任何內容。你的文字和此版本仍在這裡。',
+            unknown: '尚無回應，可能已經交回。請再按一次「交回」：不會重複發佈。',
+            failed: '未能交回。你的文字和此版本仍在這裡。', done: ({ title }: { title: string }) => `已交回「${title}」。`, openTask: '開啟任務', reported: '已回報 · 未審核',
         },
     },
 } satisfies Record<string, CameBackCopy>;

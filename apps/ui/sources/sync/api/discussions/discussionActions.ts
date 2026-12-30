@@ -855,7 +855,9 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
             return { ...failure(code), ...(error instanceof Error && 'details' in error
                 && (code === 'team_authentication_required' || code === 'discussion_invalid_mention' || code === 'discussion_access_forbidden')
                 ? { details: error.details } : {}),
-                ...(preparingRecipients ? { effectAttempted: true } : {}), ...(context.actionRequestId ? { requestId: context.actionRequestId } : {}),
+                ...(preparingRecipients ? { effectAttempted: true }
+                    : actionId === 'discussion.create' || actionId === 'discussion.post' ? { effectAttempted: dispatched } : {}),
+                ...(context.actionRequestId ? { requestId: context.actionRequestId } : {}),
                 failureCause: projectActionFailureCauseV1(error,
                     !dispatched && code === 'discussion_encryption_mode_mismatch' ? 'discussion.prepare' : actionId) };
         }

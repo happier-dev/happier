@@ -31,6 +31,8 @@ import { readTriageSavedViewsForSurface } from '../actions/savedViews.js';
 import { TriageReadActionsInputV1Schema } from '../actions/actionsCatalogProtocol.js';
 import { TriageReadSavedViewsInputV1Schema } from '../actions/savedViewsProtocol.js';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
+import type { HostTaskOwnWork } from '@happier-dev/plugin-ui/hostApi';
+import { PluginUiPresentationHostProviderInternal, useOptionalPluginUiPresentationHost } from '../../../../plugin-ui/src/presentationHost/context.js';
 import { TriageDetailInstance, useTriagePostMutationCompletion, useTriageEvidenceDisclosure, type TriageDetailPrimaryWriteV1 } from '@happier-dev/triage-sources/ui';
 import { triageSourcePanelIntentKeyV1 } from '@happier-dev/triage-sources/runtime';
 import { PLUGIN_UI_SUB_PATH_MAX_UTF8_BYTES_V1 } from '@happier-dev/plugin-sdk/ui';
@@ -404,9 +406,10 @@ const OTHER_ADMITTED_MOUNT = Object.freeze({
 });
 
 function surfaceContext(options: Readonly<{ contributesDetail?: boolean; tabbedDetail?: boolean; sourceSessionTab?: boolean; securityAlert?: boolean; localNavigation?: boolean;
-    fixPullRequestState?: 'unprojected' | 'unreachable'; taskEdit?: boolean; sharedTask?: boolean; taskGraph?: TaskGraphFixture }> = {}) {
+    fixPullRequestState?: 'unprojected' | 'unreachable'; taskEdit?: boolean; sharedTask?: boolean; responsible?: boolean; taskGraph?: TaskGraphFixture }> = {}) {
     const contributesDetail = options.contributesDetail !== false;
     return createSurfaceContextFixture({
+        ...(options.responsible === undefined ? {} : { accountScope: { serverId: 'task-home', accountId: 'task-viewer' } }),
         ...(options.taskGraph === undefined ? {} : { accountScope: options.taskGraph.viewer }),
         mount: {
             kind: 'destination',
@@ -575,6 +578,8 @@ function createHarness(options: Readonly<{
     uninstalledSource?: boolean;
     noActiveSource?: boolean;
     unavailableSourceCode?: string;
+    /** The viewer is Responsible for the shared Task. */
+    responsible?: boolean;
     absentEntryIds?: readonly string[];
     exactReadFailure?: TriageSourceFailureV1;
     partialScan?: boolean;
@@ -690,7 +695,7 @@ function createHarness(options: Readonly<{
                     ? 'Another source matching entry'
                     : 'Replace the duplicated normalizer',
             }),
-            viewer: testkitViewer({ involvement: options.taskEdit ? ['assignee'] : [] }),
+            viewer: testkitViewer({ involvement: options.taskEdit || options.responsible ? ['assignee'] : [] }),
             sourceUpdatedAtMs: observationRevision.current,
         }, {
             kind: 'present',
@@ -838,9 +843,9 @@ function createHarness(options: Readonly<{
                                         ? 'Replace the duplicated normalizer after mutation'
                                         : 'Replace the duplicated normalizer',
                         }),
-                        viewer: testkitViewer({ involvement: options.taskEdit ? ['assignee'] : [] }),
+                        viewer: testkitViewer({ involvement: options.taskEdit || options.responsible ? ['assignee'] : [] }),
                         sourceUpdatedAtMs: observationRevision.current,
-                        ...(options.taskEdit ? { taskFields: {
+                        ...(options.responsible ? { taskFields: { title: 'Review onboarding checklist', body: 'Read it before Friday.' } } : options.taskEdit ? { taskFields: {
                             title: mutated ? 'Replace the duplicated normalizer after mutation' : 'Replace the duplicated normalizer',
                             body: 'Complete source notes\n\nPreserve Markdown.  \n', dueDate: '2026-11-20',
                         } } : {}),
@@ -989,6 +994,13 @@ let currentHarness: ReturnType<typeof createHarness> | null = null;
 let lastPageLocation: Readonly<{ subPath: string; backLocation: string | undefined }> | null = null;
 let lastPageNavigation: PluginUiPageNavigationV1 | null = null;
 
+function TaskOwnWorkHost(props: React.PropsWithChildren<{ taskOwnWork: HostTaskOwnWork }>) {
+    const host = useOptionalPluginUiPresentationHost()!;
+    return <PluginUiPresentationHostProviderInternal host={{ ...host, taskOwnWork: props.taskOwnWork }}>
+        {props.children}
+    </PluginUiPresentationHostProviderInternal>;
+}
+
 async function mountShell(
     options: Readonly<{
         contributesDetail?: boolean;
@@ -1001,6 +1013,9 @@ async function mountShell(
         explicitOpen?: boolean;
         deferSourceDescriptor?: boolean;
         absentEntryIds?: readonly string[];
+        /** The host's private-work door, as the app binds it. */
+        taskOwnWork?: HostTaskOwnWork;
+        responsible?: boolean;
         exactReadFailure?: TriageSourceFailureV1;
         partialScan?: boolean;
     revokedEntryIds?: readonly string[];
@@ -1085,6 +1100,7 @@ async function mountShell(
         ...(options.deferLinkedEntry === undefined ? {} : { deferLinkedEntry: options.deferLinkedEntry }),
         ...(options.taskEdit === undefined ? {} : { taskEdit: options.taskEdit }),
         ...(options.sharedTask === undefined ? {} : { sharedTask: options.sharedTask }),
+        ...(options.responsible === undefined ? {} : { responsible: options.responsible }),
         ...(options.taskGraph === undefined ? {} : { taskGraph: options.taskGraph }),
         ...(options.uninstalledSource === undefined ? {} : { uninstalledSource: options.uninstalledSource }),
         ...(options.noActiveSource === undefined ? {} : { noActiveSource: options.noActiveSource }),
@@ -1137,10 +1153,12 @@ async function mountShell(
                         ...(options.deliveredLaunch === undefined ? {} : { launchInput: options.deliveredLaunch.current }),
                         ...(pageLaunch === undefined ? {} : { launch: pageLaunch }),
                         activity: { active: options.activeSurface ?? true } });
-                return options.accountData === true
+                const shown = options.accountData === true
                     ? React.cloneElement(entry as unknown as React.ReactElement<{ dataClient?: PluginUiDataClient }>,
                         { dataClient: harnessDataClient(harness, options.watchAccountData) })
                     : entry;
+                return options.taskOwnWork === undefined ? shown
+                    : <TaskOwnWorkHost taskOwnWork={options.taskOwnWork}>{shown as React.ReactNode}</TaskOwnWorkHost>;
             },
             surfaceContext: options.hostTarget?.ready === false
                 ? { ...accountSurface, machineConnectionPending: options.hostTarget.pending ?? true,
@@ -4291,6 +4309,36 @@ describe('opening a row into the source detail', () => {
         await expect(pr.getByRole('menuitem', { name: 'Add instructions…' })).resolves.toBeDefined();
         await expect(pr.queryByRole('menuitem', { name: linkLabel })).resolves.toBeUndefined();
     }, 60_000);
+
+    it('offers private work only to the person Responsible for a colleague’s Task, and names exactly that Task', async () => {
+        const entryId = 'a53badec-991d-4c1a-8747-078c17d09b5f';
+        const label = 'Work on my own…';
+        const openStart = async (owner: string | undefined, responsible: boolean) => {
+            const open = vi.fn<HostTaskOwnWork['open']>();
+            const shell = await mountShell({
+                subPath: buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1,
+                    selection: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(entryId, owner) } }),
+                activeSurface: true, automaticDemandOnly: true, accountData: true, noScannedEntries: true,
+                sharedTask: true, responsible, taskOwnWork: { open },
+            });
+            await expect(shell.getByRole('heading', { name: 'Review onboarding checklist' })).resolves.toBeDefined();
+            const options = await vi.waitFor(async () => {
+                const button = (await shell.queryAllByRole('button')).find(candidate => candidate.state?.disabled !== true && /options$/i.test(candidate.name ?? ''));
+                if (button === undefined) throw new Error('The Task has no start options yet.');
+                return button;
+            });
+            await act(async () => { await shell.press(options); });
+            await expect(shell.getByRole('menuitem', { name: 'Add instructions…' })).resolves.toBeDefined();
+            return { shell, open };
+        };
+        const colleague = await openStart('task-owner', true);
+        await act(async () => { await colleague.shell.press(await colleague.shell.getByRole('menuitem', { name: label })); });
+        expect(colleague.open).toHaveBeenCalledExactlyOnceWith({ title: 'Review onboarding checklist', notes: 'Read it before Friday.',
+            taskRef: { taskId: entryId, ownerAccountId: 'task-owner', scope: { serverId: 'task-home', accountId: 'task-viewer' } } });
+        for (const other of [await openStart('task-owner', false), await openStart(undefined, true)]) {
+            await expect(other.shell.queryByRole('menuitem', { name: label })).resolves.toBeUndefined();
+        }
+    });
 
     it.each(['readable', 'locked'] as const)('names an owner-qualified shared Task opened by link (%s)', async (access) => {
         const entryId = 'a53badec-991d-4c1a-8747-078c17d09b5f';

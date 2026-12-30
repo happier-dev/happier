@@ -1490,6 +1490,7 @@
   "plugins.triage.failure.linear/transitionUnavailable": "This change is not available for this task.",
   "plugins.triage.failure.jira/transitionUnavailable": "This change is not available for this task.",
   "plugins.triage.surface.actions.linkTask": "Link to a Task…",
+  "plugins.triage.surface.actions.workOnOwn": "Work on my own…",
   "plugins.triage.surface.detail.linkedTasks.many": "Tasks",
   "plugins.triage.surface.detail.linkedTasks.choose": "Choose a Task",
   "plugins.triage.surface.detail.linkedTasks.readFailed": "Linked Tasks could not be read.",

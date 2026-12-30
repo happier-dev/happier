@@ -41,7 +41,7 @@ const actions: ShareSheetActions = {
 const adapter = { ...createDocumentShareAdapter({ artifactId: 'board', kind: 'work-board.v1',
     grants: [], loading: false, readOnly: false, retryContent: noop }), composition: 'people' as const };
 
-function BoardShare({ onClose }: CustomModalInjectedProps) {
+function BoardShare({ onClose, hostFieldFirst }: CustomModalInjectedProps & Readonly<{ hostFieldFirst: boolean }>) {
     const [ready, setReady] = React.useState(false);
     React.useEffect(() => {
         const ready = () => setReady(true);
@@ -49,11 +49,11 @@ function BoardShare({ onClose }: CustomModalInjectedProps) {
         return () => window.removeEventListener('directory-ready', ready);
     }, []);
     return <ShareSheet host={SHARE_SHEET_HOST} model={ready ? model : { ...model, directory: { query: '', sections: [] } }} actions={actions} adapter={adapter}
-        presentation="full" onRequestClose={onClose} testID="board-share" />;
+        presentation="full" onRequestClose={onClose} testID="board-share" hostFieldFirst={hostFieldFirst} />;
 }
 
-it.each([{ width: 1440, phone: false }, { width: 375, phone: true }])(
-    'gives Board Share search initial focus only on a wide web viewport ($width px)', async ({ width, phone }) => {
+it.each([{ width: 1440, rests: false }, { width: 375, rests: true }, { width: 1440, rests: true, hostFieldFirst: true }])(
+    'gives Board Share search initial focus only on a wide web viewport without a field of its host’s own ($width px, $hostFieldFirst)', async ({ width, rests, hostFieldFirst = false }) => {
         const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ width, height: 900, fontScale: 1, scale: 1 });
         const container = document.body.appendChild(document.createElement('div'));
         const root = createRoot(container);
@@ -65,7 +65,7 @@ it.each([{ width: 1440, phone: false }, { width: 375, phone: true }])(
         try {
             await act(async () => root.render(<ModalProvider>
                 <button ref={trigger} onClick={() => presentShareSheet({
-                    component: BoardShare, props: {}, title: 'Share Board', testID: 'board-share-modal',
+                    component: BoardShare, props: { hostFieldFirst }, title: 'Share Board', testID: 'board-share-modal',
                     anchor: { kind: 'view', ref: trigger },
                 })}>Share Board</button>
             </ModalProvider>));
@@ -80,7 +80,7 @@ it.each([{ width: 1440, phone: false }, { width: 375, phone: true }])(
                 return input;
             });
             expect(search).toBeInstanceOf(HTMLInputElement);
-            if (phone) {
+            if (rests) {
                 expect(document.activeElement).not.toBe(search);
                 await act(async () => search!.focus());
             }

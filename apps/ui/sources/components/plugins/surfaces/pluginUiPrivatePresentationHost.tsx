@@ -44,7 +44,8 @@ import { createDatabaseActivityController } from '@/hooks/databases/activityCont
 import { useWorktreeDatabaseTargetChanges } from '@/hooks/databases/useWorktreeDatabaseTargetChanges';
 import { useMachinePresenceSummary, type MachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { createDatabaseStatsLastLook } from '@/sync/domains/databases/lastLook';
-import type { HostDatabaseWorkbench, HostTaskShareSheet } from '@happier-dev/plugin-ui/hostApi';
+import type { HostDatabaseWorkbench, HostTaskOwnWork, HostTaskShareSheet } from '@happier-dev/plugin-ui/hostApi';
+import { showTaskOwnWork } from '@/components/sharing/tasks/showTaskOwnWork';
 import { showTaskShareSheet } from '@/components/sharing/tasks/showTaskShareSheet';
 import { PluginUiMenuPresentation } from './pluginUiMenuPresentation';
 import type { PluginUiPresentationHost } from '@happier-dev/plugin-ui/advanced';
@@ -565,6 +566,9 @@ function createPluginUiPrivatePresentationRenderers(direction?: PluginUiIconDire
             });
         },
     } satisfies HostTaskShareSheet,
+    taskOwnWork: {
+        open(input) { void showTaskOwnWork(input); },
+    } satisfies HostTaskOwnWork,
     collectionAddMenu: CORE_COLLECTION_ADD_MENU_HOST,
     collectionColumns: { useShownFieldKeys: useCollectionShownFieldKeys },
     renderPassiveControlTooltip(input: Parameters<NonNullable<PluginUiPresentationHost['renderPassiveControlTooltip']>>[0]) {

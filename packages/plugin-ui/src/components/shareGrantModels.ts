@@ -56,6 +56,8 @@ export type ShareGrantRowModel<TLevel extends ShareAccessLevel = ShareAccessLeve
     level: ShareLevelControlModel<TLevel>;
     removal: ShareRemovalModel;
     operation: ShareOperationModel;
+    /** Chosen, but given only by the host's write: this row never stands under who has access now. */
+    upcoming?: true;
 }>;
 export type ShareCandidateRowModel = Readonly<{
     principal: SharePrincipalPresentation;
