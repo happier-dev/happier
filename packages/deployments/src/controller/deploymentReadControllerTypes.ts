@@ -22,6 +22,8 @@ export type DeploymentEnvironmentReadDetailV1 = DeploymentEnvironmentDetailV1 & 
     /** Built-in routing addresses from the opened serving receipt; null until observed, [] when observed absent. */
     builtInUrls: DeploymentReceiptFactsV1['builtInUrls'];
     memberVersions: Readonly<Record<string, DeploymentMemberVersionV1>>;
+    /** Several own servers: what each one is known to serve, from every receipt the opened page holds. */
+    servingMembers?: DeploymentReceiptFactsV1['servingMembers'];
     secretRevisions: readonly Readonly<{ machineId: string; installationId: string; facts: readonly DeploymentSecretRevisionFactV1[] }>[];
     healthFeed?: DeploymentEnvironmentHealthFeedV1;
 }>;

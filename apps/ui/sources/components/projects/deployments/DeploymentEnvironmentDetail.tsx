@@ -105,6 +105,7 @@ import { MiddleEllipsisText } from '@/components/ui/text/MiddleEllipsisText';
 import { Text } from '@/components/ui/text/Text';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Typography } from '@/constants/Typography';
+import { joinList } from '@/utils/text/joinList';
 import type { DeploymentContentV1, DeploymentReceiptFailureV1, DeploymentSourceMethodV1, DeploymentStepV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentReviewRevisionV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 
@@ -120,6 +121,7 @@ import {
   deploymentRemovalTitle,
   readDeploymentMachineOnline,
   deploymentEnvironmentSubject,
+  deploymentMachineHealthLabel,
   deploymentRevisionLabel,
   deploymentOperationLabel,
   readDeploymentPromotionTarget,
@@ -460,6 +462,15 @@ export const DeploymentEnvironmentDetail = React.memo(
     // keeps them in place while it runs, from its own receipt, so the page does not drop them and bring them back.
     const newestAttempt = history.result.items[0] ?? null;
     const newestAttemptId = newestAttempt?.id;
+    // The link names the last release every server took; a partly failed rollout after it leaves servers on others. One
+    // release speaks for several servers only once the newest attempts are read and every active server runs it.
+    const servingMembers = detail?.servingMembers;
+    const servingVersions = servingMembers ? runtime?.members.filter(member => member.state === 'active')
+      .map(member => servingMembers[member.machineId]?.version ?? null) ?? [] : [];
+    const fleetServing = !servingMembers || newestAttemptId === activeId
+      || (history.snapshot.value !== null && servingVersions.every(version => version?.deploymentId === activeId)) ? 'one'
+      : history.snapshot.value === null ? 'pending' : 'several';
+    const uniformId = fleetServing === 'one' ? activeId : null;
     const pendingAttemptId = newestAttempt && IN_PROGRESS_STATES.includes(newestAttempt.state) ? newestAttempt.id : null;
     const pendingHealthAttempt = React.useRef<{ controller: typeof props.controller; environmentId: string; id: string } | null>(null);
     const { controller, environmentId: openedEnvironmentId, lifetime: healthLifetime } = props;
@@ -1034,6 +1045,9 @@ export const DeploymentEnvironmentDetail = React.memo(
       await pressOnOverview(requestKey => deploy(hosted ? { environmentId, ...hosted, requestKey, ...(usesSelectedBranch && branch ? { branch } : {}) }
         : { environmentId, targetLinkId, requestKey, ...(onFailure ? { onFailure } : {}), ...(sourceMethod ? { sourceMethod } : {}) }));
     };
+    const noSingleVersion = fleetServing !== 'several' ? null
+      : new Set(servingVersions.flatMap(version => version?.deploymentId ?? [])).size > 1
+        ? t('projects.deployments.editors.versionsDiffer') : t('projects.deployments.stateUnknownShort');
     const liveSource = active.snapshot.value?.facts?.source ?? null;
     const liveSha = liveSource?.kind === 'repository' ? liveSource.sha : null;
     const hostedRuntime = readHostedDeploymentTarget(detail);
@@ -1476,6 +1490,10 @@ export const DeploymentEnvironmentDetail = React.memo(
       </EnvironmentHeaderMenu>
     );
     const machineLabel = machineName(machineIds[0] ?? '');
+    // Several servers are all named, or those known to run something while they differ.
+    const runningServerNames = !servingMembers ? machineLabel : fleetServing === 'pending' ? null
+      : joinList((runtime?.members ?? []).filter(member => member.state === 'active'
+        && (fleetServing === 'one' || servingMembers[member.machineId]?.version)).map(member => machineName(member.machineId)));
     const offlineMachine = offline ? knownMachine(machineIds[0]) : null;
     const receipts = history.result.items;
     const recentReceipts = receipts.slice(0, RECENT_COUNT);
@@ -1968,8 +1986,9 @@ export const DeploymentEnvironmentDetail = React.memo(
                   {/* The one card on the page that leads (dEnvOv overlay): drawn as a card, so the facts under it read as
                       the page's and never as a second grid of the same weight (UI-FIDELITY-R2 N2). */}
                   <ItemGroup testID="project-deployments.environment.serving" surface="sheet">
-                    <DeploymentServingReceipt receipt={activeReceipt ?? null}
-                      still={attention?.kind === 'latestFailed' && !failedActivation}
+                    <DeploymentServingReceipt receipt={fleetServing === 'one' ? activeReceipt ?? null : null}
+                      noSingleVersion={noSingleVersion}
+                      still={fleetServing === 'one' && attention?.kind === 'latestFailed' && !failedActivation}
                       down={platformRef !== null && deploymentEnvironmentHealthKind(detail.healthAggregate) === 'down'}
                       address={liveUrl && failedActivation?.runningDeploymentId !== null ? {
                         text: formatDeploymentLiveAddress(liveUrl),
@@ -1978,8 +1997,8 @@ export const DeploymentEnvironmentDetail = React.memo(
                         actions: liveActions(liveUrl),
                       } : null}
                       // Serving on its Machine with no address: the same line and Add address the deploy result shows.
-                      noAddress={!liveUrl && activeReceipt && !platformRef && !cardRun ? {
-                        machine: machineLabel,
+                      noAddress={!liveUrl && activeReceipt && !platformRef && !cardRun && runningServerNames ? {
+                        machine: runningServerNames,
                         healthy: deploymentEnvironmentHealthKind(detail.healthAggregate) === 'up',
                         ...(manage ? { onAddAddress: () => {
                           openInlineAddDraft(inlineAddDraftKey(props.controller.scope, props.environmentId, 'domains'), true);
@@ -2159,7 +2178,7 @@ export const DeploymentEnvironmentDetail = React.memo(
               ) : null}
               {detail.content.definition.kind === 'stored' ? <StoredDefinitionOverview
                 revision={detail.content.definition.contentRevision}
-                deployedRevision={active.snapshot.value?.content?.sourceIntent?.kind === 'stored'
+                deployedRevision={fleetServing === 'one' && active.snapshot.value?.content?.sourceIntent?.kind === 'stored'
                   ? active.snapshot.value.content.sourceIntent.contentRevision : null}
                 editable={environmentEditing !== null && detail.environment.capabilities.manage}
                 onOpen={() => openTab('settings')}
@@ -2168,7 +2187,7 @@ export const DeploymentEnvironmentDetail = React.memo(
                   ? () => openTab('settings') : null} /> : null}
               {/* A repository's deployed commit against its branch stays with its comparison; a stored definition's
                   deployed revision is compared from the Definition section. */}
-              {active.snapshot.value?.content?.sourceIntent && active.snapshot.value.content.sourceIntent.kind !== 'stored'
+              {fleetServing === 'one' && active.snapshot.value?.content?.sourceIntent && active.snapshot.value.content.sourceIntent.kind !== 'stored'
                 ? <DeploymentVersionComparison presentation="summary"
                 source={active.snapshot.value.content.sourceIntent} revision={liveSource} current={detail.content.definition}
                 workspaceRef={props.workspaceRef} serverId={props.serverId} accountId={props.accountId} demand={props.demand} /> : null}
@@ -2220,6 +2239,7 @@ export const DeploymentEnvironmentDetail = React.memo(
                 <EnvironmentServersSection
                   members={runtime.members}
                   memberVersions={detail.memberVersions}
+                  servingMembers={fleetServing === 'pending' || !activeId ? undefined : servingMembers}
                   failurePolicy={canDeploy && onFailure ? {
                     value: onFailure,
                     disabled: !ready || deploying || reviewPending,
@@ -2307,7 +2327,7 @@ export const DeploymentEnvironmentDetail = React.memo(
               demand={props.demand}
               accountId={props.accountId}
               lifetime={props.lifetime ?? null}
-              activeId={activeId}
+              activeId={uniformId}
               removalSubject={deploymentEnvironmentSubject(props.project?.name, detail.content.name)}
               detail={detail}
               phone={props.phone}
@@ -3343,6 +3363,8 @@ function EnvironmentServersSection(
   props: Readonly<{
     members: readonly Readonly<{ machineId: string; state: 'joining' | 'active' }>[];
     memberVersions: import('@happier-dev/deployments').DeploymentEnvironmentReadDetailV1['memberVersions'];
+    /** What each server is known to serve; absent while the newest attempts are read, so no older release is named. */
+    servingMembers: import('@happier-dev/deployments').DeploymentEnvironmentReadDetailV1['servingMembers'];
     failurePolicy: Readonly<{
       value: DeploymentOnFailureV1; disabled: boolean; onChange: (value: DeploymentOnFailureV1) => void;
     }> | null;
@@ -3371,11 +3393,19 @@ function EnvironmentServersSection(
     >
       {props.members.map((member) => {
         const status = props.health?.members.find((row) => row.machineId === member.machineId)?.status;
-        const sentence = member.state === 'joining'
+        const joining = member.state === 'joining';
+        const serving = joining ? undefined : props.servingMembers?.[member.machineId];
+        const revision = serving?.version?.revision;
+        // Live health speaks first; without it, what the last rollout found there.
+        const unhealthy = status !== 'up' && serving?.health === 'unhealthy';
+        // An unhealthy server's older version is not proven, so only a known one is called older.
+        const behind = Boolean(serving?.version) && props.memberVersions[member.machineId]?.behind === true;
+        const sentence = joining
           ? t('projects.deployments.overviewStatus.joining')
           : status === 'down' ? t('projects.deployments.healthDown')
             : status === 'degraded' ? t('projects.deployments.healthDegraded')
-              : props.memberVersions[member.machineId]?.behind ? t('projects.deployments.overviewStatus.behind') : undefined;
+              : unhealthy ? deploymentMachineHealthLabel(serving)
+                : behind ? t('projects.deployments.overviewStatus.behind') : undefined;
         return (
           <Item
             key={member.machineId}
@@ -3383,6 +3413,8 @@ function EnvironmentServersSection(
             icon={<Icon name="hard-drives" size={ICON_SIZE.md} color={theme.colors.text.secondary} />}
             title={props.machineName(member.machineId)}
             subtitle={sentence}
+            detail={serving ? revision ? deploymentRevisionLabel(revision) : t('projects.deployments.stateUnknownShort') : undefined}
+            detailStyle={revision ? styles.mono : undefined}
             mode="info"
           />
         );

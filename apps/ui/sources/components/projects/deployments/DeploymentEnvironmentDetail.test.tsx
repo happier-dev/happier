@@ -6995,6 +6995,85 @@ describe('Environment Overview attention and status (L-A, DEPLOY-COMPOSE P1)', (
     } finally { controller.retire(); }
   });
 
+  it.each(['uniform', 'partly failed', 'partly failed, next one stopped', 'one server restored, next one stopped'] as const)(
+    'names one serving version after a fresh read only when every server runs it (%s)', async scenario => {
+    const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+    const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+    const { t } = await import('@/text');
+    const names = { 'srv-a': 'vps-2', 'srv-b': 'vps-3' };
+    const members = Object.keys(names).map(machineId => ({ machineId, installationId: `${machineId}-installation`, state: 'active' as const }));
+    await publishMachineInventoryForTest(scope, members.map(({ machineId, installationId }) => {
+      const machine = createMachineFixture({ id: machineId, installationId, activeAt: Date.now() });
+      return { ...machine, metadata: { ...machine.metadata!, displayName: names[machineId as keyof typeof names] } };
+    }));
+    const content = createDeploymentReceiptDetailV1().content;
+    if (content.sourceIntent.kind !== 'repository') throw new Error('Expected repository fixture');
+    const { sourceIntent } = content;
+    const release = (id: string, sha: string, requestedAtMs: number, state: 'succeeded' | 'failed' | 'cancelled', results: readonly object[]) =>
+      createDeploymentReceiptDetailV1({
+        deployment: createOpenedReceiptHeaderV1({ id, state, requestedAtMs, startedAtMs: requestedAtMs + 1, settledAtMs: requestedAtMs + 2 }),
+        content: DeploymentOwnServerContentV1Schema.parse({ ...content, sourceIntent: { ...sourceIntent, sha: sha.repeat(40) },
+          machines: members.map(member => member.machineId),
+          machineResults: results.map((result, index) => ({ machineId: members[index]!.machineId, installationId: members[index]!.installationId,
+            steps: [], activation: 'succeeded', currentDeploymentId: id, health: 'healthy', ...result })),
+          ...(state === 'failed' ? { failure: { code: 'native_failed', phase: 'activate' } } : {}) }),
+      });
+    const serving = release('serving', 'b', 1000, 'succeeded', [{}, {}]);
+    const restored = scenario === 'one server restored, next one stopped';
+    const partial = release('partial', 'e', 2000, 'failed', [{}, restored
+      ? { activation: 'failed', restoration: 'succeeded', currentDeploymentId: 'serving' }
+      : { activation: 'failed', health: 'unhealthy', currentDeploymentId: 'serving' }]);
+    const untouched = { activation: 'pending', health: 'unknown', currentDeploymentId: undefined };
+    const stopped = release('stopped', 'd', 3000, 'cancelled', [untouched, untouched]);
+    const history = scenario === 'uniform' ? [serving] : scenario === 'partly failed' ? [partial, serving] : [stopped, partial, serving];
+    const base = environmentDetailForHome();
+    const detail = { ...base, targetLinks: base.targetLinks.map(link => link.targetLink.id === base.environment.runtimeTargetLinkId
+      ? { ...link, targetLink: { ...link.targetLink, machines: members.map(member => member.machineId), members, activeDeploymentId: 'serving' } } : link) };
+    // A reload: the serving receipt answers from its own read before History does.
+    let answerHistory = () => {};
+    const historyHeld = new Promise<void>(resolve => { answerHistory = resolve; });
+    const controller = createDeploymentReadControllerV1({ scope, transport: {
+      listDomains: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
+      listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
+      readEnvironment: async () => ({ ok: true, value: detail }),
+      listHistory: async () => {
+        await historyHeld;
+        return { ok: true, value: { ok: true, items: history.map(row => projectOpenedDeploymentHistoryEntryV1(row, row.deployment.id)), nextCursor: null } };
+      },
+      readReceipt: async (_scope, _environmentId, id) => ({ ok: true, value: history.find(row => row.deployment.id === id)! }),
+    } });
+    try {
+      const screen = await render(controller, detail);
+      const words = (testID: string) => screen.findByTestId(testID)?.findAll(node => typeof node.type === 'string' && typeof node.props.children === 'string')
+        .map(node => node.props.children).join(' | ') ?? '';
+      const card = () => words('project-deployments.environment.serving');
+      const server = (machineId: string) => { const row = screen.findAll(node =>
+        node.props.testID === `project-deployments.environment.servers.${machineId}` && node.props.title !== undefined)[0]?.props;
+        return row && [row.title, row.subtitle, row.detail]; };
+      await waitForContent(screen, 'project-deployments.environment.servers');
+      await waitForHomeGovernance(async () => { await act(async () => {});
+        expect(controller.acquireReceipt(detail.environment.id, 'serving', shown).getSnapshot().status).toBe('ready'); });
+      expect(card()).not.toContain('bbbbbbb');
+      expect(server('srv-a')?.[2]).toBeUndefined();
+      await act(async () => { answerHistory(); await historyHeld; });
+      const older = t('projects.deployments.overviewStatus.behind');
+      const unconfirmed = t('projects.deployments.stateUnknownShort');
+      await waitForHomeGovernance(async () => { await act(async () => {});
+        expect(server('srv-a')).toEqual(['vps-2', undefined, scenario === 'uniform' ? 'bbbbbbb' : 'eeeeeee']); });
+      expect(server('srv-b')).toEqual(scenario === 'uniform' ? ['vps-3', undefined, 'bbbbbbb']
+        : restored ? ['vps-3', older, 'bbbbbbb'] : ['vps-3', t('projects.deployments.healthUnhealthy'), unconfirmed]);
+      if (scenario === 'uniform') {
+        expect(card()).toContain('bbbbbbb');
+        expect(card()).toContain('vps-2 and vps-3');
+      } else {
+        expect(card()).not.toContain('bbbbbbb');
+        expect(card()).not.toContain(t('projects.deployments.overviewStatus.stillServing'));
+        if (scenario !== 'partly failed') expect(card()).toContain(restored ? t('projects.deployments.editors.versionsDiffer') : unconfirmed);
+      }
+      await screen.unmount();
+    } finally { answerHistory(); controller.retire(); }
+  });
+
   it('keeps a single-server Environment free of a Servers section', async () => {
     const { controller, detail } = controllerFor({});
     try {

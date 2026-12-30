@@ -15,7 +15,8 @@ import { createDeploymentRetainedHistoryLease } from './deploymentRetainedHistor
 import { createDeploymentReadFactLeaseV1 } from './deploymentReadFactLease.js';
 import { projectDeploymentChipV1 } from '../projection/deploymentSurfaceFacts.js';
 import { projectDeploymentVersionChangesV1, type DeploymentVersionChangesPageV1 } from '../projection/deploymentVersionViews.js';
-import { projectDeploymentReceiptFactsV1, projectDeploymentReceiptUrlFactsV1, projectOpenedDeploymentHistoryEntryV1 } from '../projection/deploymentReceiptFacts.js';
+import { projectDeploymentReceiptFactsV1, projectDeploymentReceiptUrlFactsV1, projectDeploymentServingMembersV1, projectOpenedDeploymentHistoryEntryV1,
+    readOpenedDeploymentHistoryReceiptV1 } from '../projection/deploymentReceiptFacts.js';
 import { readDeploymentSecretRevisionFacts } from '../secrets/readDeploymentSecretRevisionFacts.js';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { deploymentInProgressStates } from '@happier-dev/protocol/deployments/deploymentStateV1';
@@ -271,10 +272,20 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
     }
     function withMemberVersions(detail: DeploymentEnvironmentDetailV1,
         link: DeploymentTargetLinkHeaderV1 | null = selectDeploymentRuntimeTargetLinkV1(detail)): DeploymentEnvironmentReadDetailV1 {
-        const retained = [...entries.values()].flatMap(entry => {
-            const opened = entry.resource.environmentId === detail.environment.id ? receipt(entry) : null;
-            return opened ? [opened] : [];
-        });
+        // History rows carry the receipts they were opened from. The link's pointer stays on the last uniform release, so
+        // after a reload the newer attempt that moved some servers is known only from there.
+        const byId = new Map<string, DeploymentReceiptDetailV1>();
+        for (const entry of entries.values()) {
+            if (entry.resource.environmentId !== detail.environment.id) continue;
+            const opened = entry.resource.kind === 'history'
+                ? (entry.projection.getSnapshot().value as DeploymentHistoryPageV1 | null)?.items.map(readOpenedDeploymentHistoryReceiptV1) ?? []
+                : [receipt(entry)];
+            for (const candidate of opened) {
+                const known = candidate && byId.get(candidate.deployment.id);
+                if (candidate && (!known || candidate.deployment.revision >= known.deployment.revision)) byId.set(candidate.deployment.id, candidate);
+            }
+        }
+        const retained = [...byId.values()];
         const memberVersions = link ? deriveDeploymentMemberVersionsV1(link, retained,
             detail.targetLinks.map(item => item.targetLink)) : {};
         const serving = link && retained.find(receipt => receipt.deployment.id === link.activeDeploymentId
@@ -289,7 +300,9 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
                     ...(runningBindings === undefined ? {} : { runningBindings }),
                     ...(detail.savedSecretRevisions === undefined ? {} : { savedSecretRevisions: detail.savedSecretRevisions }) }) };
         });
-        return { ...detail, runtimeTargetLink: link, builtInUrls, memberVersions, secretRevisions };
+        return { ...detail, runtimeTargetLink: link, builtInUrls, memberVersions, secretRevisions,
+            ...(link?.source.kind === 'host' && link.members.length > 1
+                ? { servingMembers: projectDeploymentServingMembersV1(memberVersions, retained) } : {}) };
     }
     function refreshMemberVersions(environmentId: string) {
         for (const entry of entries.values()) {
@@ -414,6 +427,7 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
         }
         entry.projection.publish({ status: 'ready', value, failure: null });
         syncHealthObservation(entry);
+        if (entry.resource.kind === 'history' && entry.resource.environmentId) refreshMemberVersions(entry.resource.environmentId);
         if (observedReceipt) {
             refreshMemberVersions(entry.resource.environmentId!);
             publishReceiptObservation(entry, observedReceipt);

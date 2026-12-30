@@ -166,15 +166,23 @@ function projectFleetServingMembers(
     entries: DeploymentReceiptHistoryV1['items'],
     targetLinks: readonly DeploymentTargetLinkHeaderV1[],
 ): Readonly<Record<string, ServingMember>> {
-    const rows = new Map(entries.map(row => [row.id, row]));
     const receipts = entries.flatMap(row => openedHistoryReceipts.get(row) ?? []);
-    const members = deriveDeploymentMemberVersionsV1(runtime, receipts, targetLinks);
+    return projectDeploymentServingMembersV1(deriveDeploymentMemberVersionsV1(runtime, receipts, targetLinks), receipts);
+}
+
+/** What each server is known to serve: its proven version while its health does not contradict it, else none. */
+export function projectDeploymentServingMembersV1(
+    members: ReturnType<typeof deriveDeploymentMemberVersionsV1>,
+    receipts: readonly DeploymentReceiptDetailV1[],
+): Readonly<Record<string, ServingMember>> {
+    const opened = new Map(receipts.map(receipt => [receipt.deployment.id, receipt]));
     return Object.fromEntries(Object.values(members).map(member => {
         const health = member.health ?? 'unknown';
         const serving = !member.uncertain && member.deploymentId && (health === 'healthy' || health === 'unverified')
-            ? rows.get(member.deploymentId) : undefined;
-        const version = serving ? { deploymentId: serving.id, revision: serving.source ?? null,
-            requestedAtMs: serving.requestedAtMs } : null;
+            ? opened.get(member.deploymentId) : undefined;
+        const version = serving ? { deploymentId: serving.deployment.id,
+            revision: projectDeploymentReceiptSourceFactsV1(serving.content).source ?? null,
+            requestedAtMs: serving.deployment.requestedAtMs } : null;
         return [member.machineId, { health, version }];
     }));
 }
@@ -262,6 +270,11 @@ const openedHistoryFacts = new WeakMap<object, DeploymentReceiptFactsV1>();
 export function retainOpenedDeploymentHistoryReceiptV1(incoming: object, retained: object): void {
     const detail = openedHistoryReceipts.get(incoming);
     if (detail) openedHistoryReceipts.set(retained, detail);
+}
+
+/** The private receipt an opened History row was projected from; null for a header-only row. */
+export function readOpenedDeploymentHistoryReceiptV1(item: object): DeploymentReceiptDetailV1 | null {
+    return openedHistoryReceipts.get(item) ?? null;
 }
 
 /** Lazily projects full receipt facts from an already-opened history item without a second Home read. */

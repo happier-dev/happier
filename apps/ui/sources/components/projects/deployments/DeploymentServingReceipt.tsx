@@ -79,6 +79,8 @@ export const DeploymentServingReceipt = React.memo(
       /** A newer deploy failed and this one still serves (lab `envFail`): its own word. */
       still: boolean;
       down?: boolean;
+      /** The servers don't all run one release: what the Version cell says instead of any single one. `receipt` is null then. */
+      noSingleVersion?: string | null;
       address: Readonly<{
         text: string;
         /** Optional leading status indicator (e.g. health-warming spinner for f-e17). */
@@ -153,7 +155,8 @@ export const DeploymentServingReceipt = React.memo(
     const settledAt = receipt ? deploymentReceiptAtMs(receipt.deployment) : null;
     const framed = props.framedInModal === true;
     const settledAge = useRelativeTime(settledAt ?? 0);
-    const facts = receipt && settledAt !== null ? servingCells(receipt, props.byYou, settledAge, framed) : pendingServingCells();
+    const facts = receipt && settledAt !== null ? servingCells(receipt, props.byYou, settledAge, framed)
+      : props.noSingleVersion ? pendingServingCells(props.noSingleVersion) : pendingServingCells();
     // What built it is the receipt's own record, said as the receipt page says it (R9 D1).
     const builtOn = useDeploymentReceiptBuiltOn(receipt, props.serverId, props.platformTitle ?? null);
     const built = !run && !props.still && receipt ? receiptLine(receipt, builtOn) : null;
@@ -570,10 +573,13 @@ function shortDigest(digest: string) {
 const capitalize = (text: string) => text.length > 0 ? `${text[0]!.toUpperCase()}${text.slice(1)}` : text;
 
 /** The cells every serving receipt has (Version, Deployed), pending as the facts strip's pending cells are. */
-function pendingServingCells(): HappierFactStripFact[] {
+function pendingServingCells(version?: string): HappierFactStripFact[] {
+  const cell = { key: 'version', testID: 'project-deployments.environment.serving.cells.version',
+    label: t('projects.deployments.overviewStatus.cellVersion'), value: version ?? '—' };
+  // Settled without one release: when each server's was deployed is on that release's receipt.
+  if (version) return [cell];
   return [
-    { key: 'version', testID: 'project-deployments.environment.serving.cells.version',
-      label: t('projects.deployments.overviewStatus.cellVersion'), value: '—' },
+    cell,
     { key: 'deployed', testID: 'project-deployments.environment.serving.cells.deployed',
       label: t('projects.deployments.overviewStatus.cellDeployed'), value: '—' },
   ];
