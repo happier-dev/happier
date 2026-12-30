@@ -13,6 +13,123 @@ export const VISUAL_SNAPSHOT_CAPTURE_GUEST_SCRIPT = String.raw`
     ];
     const isInlineImage = (url) => /^data:image\//i.test(url);
 
+    const partSelector = '[data-part]';
+    const headingSelector = 'h1,h2,h3,h4,h5,h6';
+    const hiddenParts = new Map();
+    let authorParent = null;
+    let authorOrder = [];
+    let arrangement = null;
+    let observer;
+    let published = '';
+
+    // Anchor each run of new parts to the nearest preceding part with a saved position.
+    // Unknown saved ids never acquire a slot.
+    function mergeOrder(author, preferred) {
+        const known = new Set(preferred);
+        const first = [];
+        const following = new Map();
+        let run = first;
+        for (const part of author) {
+            if (known.has(part)) {
+                run = [];
+                following.set(part, run);
+            } else {
+                run.push(part);
+            }
+        }
+        return first.concat(preferred.filter(part => following.has(part)).flatMap(part => [part, ...following.get(part)]));
+    }
+
+    function showParts(parent, parts, order) {
+        const next = new Set(parts);
+        let index = 0;
+        const children = Array.from(parent.childNodes, node => next.has(node) ? order[index++] : node);
+        let anchor = null;
+        for (let i = children.length - 1; i >= 0; i--) {
+            const node = children[i];
+            if (next.has(node) && node.nextSibling !== anchor) {
+                if (typeof parent.moveBefore === 'function') parent.moveBefore(node, anchor);
+                else parent.insertBefore(node, anchor);
+            }
+            anchor = node;
+        }
+    }
+
+    function revealPart(part, style) {
+        if (style.value) part.style.setProperty('display', style.value, style.priority);
+        else part.style.removeProperty('display');
+        hiddenParts.delete(part);
+    }
+
+    function readAndApply(moved = new Set()) {
+        const parts = Array.from(document.querySelectorAll(partSelector));
+        const parent = parts[0]?.parentElement;
+        const byId = new Map(parts.map(part => [part.getAttribute('data-part'), part]));
+        const valid = parent && !byId.has('') && byId.size === parts.length
+            && parts.every(part => part.parentElement === parent && part.style);
+        if (!valid) {
+            if (authorParent?.isConnected) {
+                const remaining = authorOrder.filter(part => part.parentElement === authorParent);
+                showParts(authorParent, remaining, remaining);
+            }
+            for (const [part, style] of hiddenParts) revealPart(part, style);
+            authorParent = null;
+            authorOrder = [];
+            observer?.takeRecords();
+            return null;
+        }
+        authorOrder = authorParent === parent ? mergeOrder(parts, authorOrder.filter(part => !moved.has(part))) : parts;
+        authorParent = parent;
+        const preferred = Array.from(new Set(arrangement?.order || []), id => byId.get(id));
+        const order = mergeOrder(authorOrder, preferred);
+        const excluded = new Set((arrangement?.takenOut || []).map(id => byId.get(id)));
+        for (const [part, style] of hiddenParts) if (!excluded.has(part)) revealPart(part, style);
+        for (const part of order) {
+            if (!excluded.has(part) || hiddenParts.has(part)) continue;
+            hiddenParts.set(part, { value: part.style.getPropertyValue('display'), priority: part.style.getPropertyPriority('display') });
+            part.style.setProperty('display', 'none', 'important');
+        }
+        showParts(parent, parts, order);
+        observer?.takeRecords();
+        return order.map(part => {
+            const id = part.getAttribute('data-part');
+            return { id, label: part.getAttribute('aria-label')?.trim() || part.querySelector(headingSelector)?.textContent?.trim() || id,
+                takenOut: hiddenParts.has(part) };
+        });
+    }
+
+    function changesParts(record) {
+        const target = record.target.nodeType === 1 ? record.target : record.target.parentElement;
+        if (record.type === 'attributes') return record.attributeName === 'data-part' || target.matches(partSelector);
+        if (target?.closest(headingSelector)?.closest(partSelector)) return true;
+        if (record.type !== 'childList') return false;
+        const insidePart = target?.closest(partSelector);
+        return [...record.addedNodes, ...record.removedNodes].some(node => node.nodeType === 1 &&
+            (node.matches(partSelector) || node.querySelector(partSelector) ||
+                (insidePart && (node.matches(headingSelector) || node.querySelector(headingSelector)))));
+    }
+
+    function applyPageArrangement(params, publish) {
+        observer?.disconnect();
+        observer = undefined;
+        if (!params.watch) return null;
+        arrangement = params.arrangement;
+        observer = new MutationObserver(records => {
+            if (!records.some(changesParts)) return;
+            const moved = new Set(records.flatMap(record => Array.from(record.addedNodes).filter(node => node.parentElement === authorParent)));
+            const parts = readAndApply(moved);
+            const next = JSON.stringify(parts);
+            if (next === published) return;
+            published = next;
+            publish(parts);
+        });
+        observer.observe(document, { subtree: true, childList: true, characterData: true,
+            attributes: true, attributeFilter: ['data-part', 'aria-label'] });
+        const parts = readAndApply();
+        published = JSON.stringify(parts);
+        return parts;
+    }
+
     function snapshotPicture(source, copy, target, url, alternative, missing) {
         const picture = target.createElement(missing ? 'span' : 'img');
         for (const attribute of copy.attributes) picture.setAttribute(attribute.name, attribute.value);
@@ -87,7 +204,7 @@ export const VISUAL_SNAPSHOT_CAPTURE_GUEST_SCRIPT = String.raw`
         }
     }
 
-    return function captureVisualSnapshot() {
+    function captureVisualSnapshot() {
         // A detached document keeps author-defined elements out of the copy operation.
         const target = document.implementation.createHTMLDocument('');
         const root = target.importNode(document.documentElement, true);
@@ -96,7 +213,7 @@ export const VISUAL_SNAPSHOT_CAPTURE_GUEST_SCRIPT = String.raw`
 
         for (const [source, copy] of pairs) {
             const tag = source.localName;
-            if (discardedElements.has(tag) || (tag === 'meta' && source.hasAttribute('http-equiv'))) {
+            if (hiddenParts.has(source) || discardedElements.has(tag) || (tag === 'meta' && source.hasAttribute('http-equiv'))) {
                 copy.remove();
                 continue;
             }
@@ -202,6 +319,8 @@ export const VISUAL_SNAPSHOT_CAPTURE_GUEST_SCRIPT = String.raw`
         }
         snapshotTheme(root);
         return { html: '<!doctype html>' + root.outerHTML, unavailablePlaces };
-    };
+    }
+
+    return { capture: captureVisualSnapshot, arrange: applyPageArrangement };
 })()
 `;

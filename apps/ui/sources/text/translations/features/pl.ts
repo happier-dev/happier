@@ -27348,6 +27348,13 @@ const Domain_keptPagesTranslations = {
             snapshotFailed: "Nie udało się skopiować strony. Spróbuj ponownie, gdy się wczyta.",
             snapshotPost: "Opublikuj",
             snapshotKept: "Twoja migawka jest zachowana",
+            arrange: "Ułóż stronę…",
+            arrangeMenuHint: "Twoja kolejność, tylko dla ciebie",
+            arrangeTitle: "Ułóż stronę",
+            arrangeHint: "Zmienia się tylko twój widok. Strona działa dalej jak dotąd.",
+            arrangeOut: "Wyjęte",
+            arrangeBack: "Włóż z powrotem",
+            arrangeReset: "Wróć do kolejności strony",
         } satisfies KeptPagesTranslations,
     },
 } as const;

@@ -27337,6 +27337,13 @@ const Domain_keptPagesTranslations = {
             snapshotFailed: "No s’ha pogut copiar la pàgina. Torna-ho a provar quan s’hagi carregat.",
             snapshotPost: "Publica",
             snapshotKept: "La teva instantània està desada",
+            arrange: "Ordena la pàgina…",
+            arrangeMenuHint: "El teu propi ordre, només per a tu",
+            arrangeTitle: "Ordena la pàgina",
+            arrangeHint: "Només canvia com la veus tu. La pàgina continua com abans.",
+            arrangeOut: "Tret",
+            arrangeBack: "Torna a posar",
+            arrangeReset: "Torna a l’ordre de la pàgina",
         } satisfies KeptPagesTranslations,
     },
 } as const;

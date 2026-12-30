@@ -27139,6 +27139,13 @@ const Domain_keptPagesTranslations = {
             snapshotFailed: "无法复制页面。请在页面加载完后重试。",
             snapshotPost: "发布",
             snapshotKept: "你的快照已保留",
+            arrange: "排列页面…",
+            arrangeMenuHint: "你自己的顺序，只有你能看到",
+            arrangeTitle: "排列页面",
+            arrangeHint: "只改变你看到的样子。页面照常继续。",
+            arrangeOut: "已取出",
+            arrangeBack: "放回",
+            arrangeReset: "恢复页面原来的顺序",
         } satisfies KeptPagesTranslations,
     },
 } as const;

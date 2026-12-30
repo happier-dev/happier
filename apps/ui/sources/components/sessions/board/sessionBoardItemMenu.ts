@@ -69,6 +69,8 @@ export type SessionBoardItemMenuInput = Readonly<{
      * stands in for Add to Companion, so one page never offers two ways to keep it at hand.
      */
     keep?: Readonly<{ kept: boolean; settled: boolean; onKeep: () => void; onTakeOut: () => void }> | undefined;
+    /** The viewer's own order of a live page's parts; present only when the page names them. */
+    onArrangePage?: (() => void) | undefined;
     /** A live page's dated copy, seen in both of its forms before it is kept. */
     onPageSnapshot?: (() => void) | undefined;
     /** Viewer-local placement only; it never mutates or duplicates the shared item. */
@@ -171,6 +173,8 @@ export function buildSessionBoardItemActions(input: SessionBoardItemMenuInput): 
     const promotable = canPromoteSessionWidgetDefinitionSourceV1(item.source);
     actions.push(...buildWidgetDefinitionActions({ ...input.definition,
         ...(!promotable ? { onAddTo: undefined, onSaveAsYours: undefined } : {}), group: contentGroup }));
+    if (input.onArrangePage) actions.push({ id: 'arrange-page', title: t('keptPages.arrange'), subtitle: t('keptPages.arrangeMenuHint'),
+        icon: 'arrows-down-up', group: contentGroup, onPress: input.onArrangePage });
     if (input.onPageSnapshot) actions.push({ id: 'page-snapshot', title: t('keptPages.snapshot'), subtitle: t('keptPages.snapshotMenuHint'),
         icon: 'image', group: contentGroup, onPress: input.onPageSnapshot });
     if (input.visualCopy?.onSaveArtifact) actions.push({ id: 'saveArtifact', title: t('widgetDefinition.visualSaveMenu'),

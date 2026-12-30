@@ -27235,6 +27235,13 @@ const Domain_keptPagesTranslations = {
             snapshotFailed: "ページをコピーできませんでした。読み込みが終わってからもう一度お試しください。",
             snapshotPost: "投稿",
             snapshotKept: "スナップショットを保存しました",
+            arrange: "ページを並べ替え…",
+            arrangeMenuHint: "自分だけの並び順",
+            arrangeTitle: "ページを並べ替え",
+            arrangeHint: "変わるのは自分の見え方だけです。ページはこれまでどおり続きます。",
+            arrangeOut: "外したもの",
+            arrangeBack: "戻す",
+            arrangeReset: "ページ本来の順番に戻す",
         } satisfies KeptPagesTranslations,
     },
 } as const;

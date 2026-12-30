@@ -16,6 +16,16 @@ function isKeptPagesSurfaceV1({ owner }: WidgetSurfaceRefV1): boolean {
 const keptPageDefinition = { kind: 'builtin', id: 'session_page' } as const;
 const instanceIdPrefix = `${keptPageDefinition.id}:`;
 export const KEPT_PAGE_VISIBILITY_PATH_V1 = 'kept';
+export const KEPT_PAGE_ARRANGEMENT_PATH_V1 = 'arrangement';
+
+const KeptPageArrangementV1Schema = lazyZodSchema(() => z.strictObject({
+    order: z.array(z.string().check(z.minLength(1))),
+    takenOut: z.array(z.string().check(z.minLength(1))),
+}));
+export type KeptPageArrangementV1 = Readonly<{
+    order: readonly string[];
+    takenOut: readonly string[];
+}>;
 
 const KeptPageAddressSchema = lazyZodSchema(() => z.tuple([
     VoiceTrackedSessionAddressV1Schema.shape.serverId,
@@ -23,7 +33,7 @@ const KeptPageAddressSchema = lazyZodSchema(() => z.tuple([
     SessionSurfaceItemIdSchema,
 ]));
 type KeptPageAddressV1 = Readonly<{ serverId: string; sessionId: string; itemId: string }>;
-export type KeptPageEntryV1 = KeptPageAddressV1 & Readonly<{ id: string; kept: boolean }>;
+export type KeptPageEntryV1 = KeptPageAddressV1 & Readonly<{ id: string; kept: boolean; arrangement?: KeptPageArrangementV1 }>;
 
 export function buildKeptPagesSurfaceV1(scope: Readonly<{ serverId: string; accountId: string }>): WidgetSurfaceRefV1 {
     return WidgetSurfaceRefV1Schema.parse({ serverId: scope.serverId, accountId: scope.accountId, owner: keptPagesOwner });
@@ -31,6 +41,11 @@ export function buildKeptPagesSurfaceV1(scope: Readonly<{ serverId: string; acco
 
 export function keptPageVisibilityBindingsV1(kept: boolean): WidgetInputBindingsV1 {
     return { [KEPT_PAGE_VISIBILITY_PATH_V1]: { kind: 'value', value: kept } };
+}
+
+export function keptPageArrangementBindingsV1(arrangement: KeptPageArrangementV1 | null): WidgetInputBindingsV1 {
+    return { [KEPT_PAGE_ARRANGEMENT_PATH_V1]: { kind: 'value', value: arrangement
+        ? { order: [...arrangement.order], takenOut: [...arrangement.takenOut] } : null } };
 }
 
 export function buildKeptPageInstanceV1(address: KeptPageAddressV1, kept = true): WidgetInstanceV1 | null {
@@ -60,14 +75,33 @@ export function readKeptPageEntriesV1({ surface, items }: Readonly<{
     return flattenWidgetLayoutWidgetsV1(items).flatMap(({ instance }) => {
         const address = readKeptPageAddress(instance, surface);
         const kept = instance.bindings[KEPT_PAGE_VISIBILITY_PATH_V1];
-        return address && kept?.kind === 'value' && typeof kept.value === 'boolean'
-            ? [{ ...address, id: instance.id, kept: kept.value }] : [];
+        if (!address || kept?.kind !== 'value' || typeof kept.value !== 'boolean') return [];
+        const arrangement = instance.bindings[KEPT_PAGE_ARRANGEMENT_PATH_V1];
+        const parsed = KeptPageArrangementV1Schema.safeParse(arrangement?.kind === 'value' ? arrangement.value : undefined);
+        return [{ ...address, id: instance.id, kept: kept.value, ...(parsed.success ? { arrangement: parsed.data } : {}) }];
     });
 }
 
 const keptPagePlacement: WidgetInputDescriptorV1 = {
     sizeDeclaration: { sizes: [...WIDGET_SIZE_POLICY_V1.corePage.sizes], defaultSize: WIDGET_SIZE_POLICY_V1.corePage.defaultSize },
-    inputs: { fields: [{ path: KEPT_PAGE_VISIBILITY_PATH_V1, title: KEPT_PAGE_VISIBILITY_PATH_V1, widget: 'boolean', contextMode: 'own', required: true }] },
+    inputs: { fields: [
+        { path: KEPT_PAGE_VISIBILITY_PATH_V1, title: KEPT_PAGE_VISIBILITY_PATH_V1, widget: 'boolean', contextMode: 'own', required: true },
+        { path: KEPT_PAGE_ARRANGEMENT_PATH_V1, title: KEPT_PAGE_ARRANGEMENT_PATH_V1, widget: 'json', contextMode: 'own' },
+    ] },
+    inputSchema: {
+        type: 'object',
+        required: [KEPT_PAGE_VISIBILITY_PATH_V1],
+        properties: {
+            [KEPT_PAGE_VISIBILITY_PATH_V1]: { type: 'boolean' },
+            [KEPT_PAGE_ARRANGEMENT_PATH_V1]: { anyOf: [{ type: 'null' }, {
+                type: 'object', additionalProperties: false, required: ['order', 'takenOut'],
+                properties: {
+                    order: { type: 'array', items: { type: 'string', minLength: 1 } },
+                    takenOut: { type: 'array', items: { type: 'string', minLength: 1 } },
+                },
+            }] },
+        },
+    },
 };
 
 /** This placement-only definition is reachable through the personal layout's existing Actions. */

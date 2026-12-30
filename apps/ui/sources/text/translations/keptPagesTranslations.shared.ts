@@ -21,6 +21,13 @@ export const en = {
     snapshotFailed: "The page couldn’t be copied. Try again once it has loaded.",
     snapshotPost: "Post it",
     snapshotKept: "Your snapshot is kept",
+    arrange: "Arrange the page…",
+    arrangeMenuHint: "Your own order, only for you",
+    arrangeTitle: "Arrange the page",
+    arrangeHint: "Only how you see it. The page goes on as before.",
+    arrangeOut: "Taken out",
+    arrangeBack: "Put it back",
+    arrangeReset: "Back to the page’s own order",
 } as const;
 
 export type KeptPagesTranslations = Record<keyof typeof en, string>;

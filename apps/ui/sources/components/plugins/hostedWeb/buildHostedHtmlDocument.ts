@@ -8,7 +8,7 @@ import {
 import type { PluginHostedHtmlSourceV1 } from '@happier-dev/protocol/plugins/contributions/ui/hostedHtmlSourceV1';
 import { PluginHostedWebBridgeBootstrapConfigV1Schema, type PluginHostedWebBridgeBootstrapConfigV1 } from '@happier-dev/protocol/plugins/ui/hostedWebBridge';
 
-import { HOSTED_HTML_VISUAL_SNAPSHOT_METHOD } from './hostedHtmlVisualSnapshotCapture';
+import { HOSTED_HTML_PAGE_PARTS_CHANGED, HOSTED_HTML_PAGE_PARTS_METHOD, HOSTED_HTML_VISUAL_SNAPSHOT_METHOD } from './hostedHtmlVisualSnapshotCapture';
 
 type HostedHtmlDocumentIsolation = Readonly<{
     networkOrigins?: readonly UiSurfaceNetworkOriginV1[];
@@ -32,16 +32,23 @@ async function loadGuestBootstrapScript(): Promise<string> {
 function withVisualSnapshotReceiver(script: string, capture: string, identity: PluginHostedWebBridgeBootstrapConfigV1['identity']): string {
     return `(() => {
 'use strict';
-const capture = (${capture});
+const page = (${capture});
 const identity = ${JSON.stringify(identity)};
-const __happierAnswerPrivateHtmlHostMessage = (message) => {
-    if (message?.jsonrpc !== '2.0' || message.method !== ${JSON.stringify(HOSTED_HTML_VISUAL_SNAPSHOT_METHOD)}
+const captureMethod = ${JSON.stringify(HOSTED_HTML_VISUAL_SNAPSHOT_METHOD)};
+const partsMethod = ${JSON.stringify(HOSTED_HTML_PAGE_PARTS_METHOD)};
+const __happierAnswerPrivateHtmlHostMessage = (message, reply) => {
+    if (message?.jsonrpc !== '2.0' || (message.method !== captureMethod && message.method !== partsMethod)
         || typeof message.id !== 'string' || message.params?.identity?.instanceId !== identity.instanceId
         || message.params?.identity?.mountNonce !== identity.mountNonce) return;
     try {
-        return { jsonrpc: '2.0', id: message.id, result: capture() };
+        const result = message.method === captureMethod
+            ? page.capture()
+            : page.arrange(message.params, (parts) => reply({
+                jsonrpc: '2.0', method: ${JSON.stringify(HOSTED_HTML_PAGE_PARTS_CHANGED)}, params: { watchId: message.id, parts }
+            }));
+        return { jsonrpc: '2.0', id: message.id, result };
     } catch {
-        return { jsonrpc: '2.0', id: message.id, error: { code: -32603, message: 'Capture failed' } };
+        return { jsonrpc: '2.0', id: message.id, error: { code: -32603, message: 'Private page request failed' } };
     }
 };
 ${script}

@@ -45,6 +45,8 @@ import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions
 import { runWidgetDefinitionCommand } from '@/components/widgets/definitions/widgetDefinitionCommands';
 import { HostedHtmlVisualSnapshotCaptureContext, type HostedHtmlVisualSnapshotReader } from '@/components/plugins/hostedWeb/hostedHtmlVisualSnapshotCapture';
 import { isLivePage, useKeepPageMenu } from './kept/useKeepPageMenu';
+import { usePageParts } from './kept/usePageParts';
+import { ArrangePagePanel } from './ArrangePagePanel';
 import { SessionPageSnapshotPanel } from './SessionPageSnapshotPanel';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { WidgetSnapshotCaptureContext } from '@/components/widgets/definitions/widgetSnapshotCapture';
@@ -490,6 +492,20 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
         item: readyItem, menuOpen, active: props.bodyActive !== false && props.density !== 'preview',
     });
     const copyAccount = boardSurface.scope && viewerScope?.serverId === boardSurface.scope.serverId ? viewerScope : null;
+    const pageParts = usePageParts({
+        serverId: copyAccount?.serverId ?? '',
+        accountId: copyAccount?.accountId ?? null,
+        sessionId: props.sessionId,
+        itemId: props.item.itemId,
+        revision: props.item.revision,
+        enabled: copyAccount !== null && bodyActive && presentation.kind === 'content'
+            && readyItem?.source.kind === 'hostedHtml' && props.item.revision !== null && Boolean(props.callerHostedHtmlRuntime),
+    });
+    const [arrangeOpen, setArrangeOpen] = React.useState(false);
+    const closeArrange = React.useCallback(() => setArrangeOpen(false), []);
+    // Only a page that names its parts can be put in one's own order.
+    const arrangeable = (pageParts.parts?.length ?? 0) > 1;
+    const arrangePage = React.useMemo(() => arrangeable ? () => { card.reveal(); setArrangeOpen(true); } : undefined, [arrangeable, card]);
     // The mounted page lends how to copy what it shows; it is asked only when the person posts a snapshot.
     const pageReader = React.useRef<HostedHtmlVisualSnapshotReader | null>(null);
     const lendPageReader = React.useCallback((read: HostedHtmlVisualSnapshotReader) => {
@@ -625,6 +641,7 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
         reportedHeight: props.reportedHeight ?? hostedFrameReportedHeight,
         onSetHeight: props.onSetHeight,
         keep: keepPage,
+        onArrangePage: arrangePage,
         onPageSnapshot: pageSnapshot,
         onAddToCompanion: props.onAddToCompanion,
         onRemoveFromCompanion: props.onRemoveFromCompanion,
@@ -665,6 +682,7 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
         hostedFrameReportedHeight,
         props.onSetHeight,
         keepPage,
+        arrangePage,
         pageSnapshot,
         props.onAddToCompanion,
         props.onRemoveFromCompanion,
@@ -894,6 +912,7 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
                             contentFromAnotherPerson={fromAnotherPerson}
                             boardActionContentWrittenByViewer={boardActionContentWrittenByViewer}
                             runtime={props.callerHostedHtmlRuntime}
+                            pageParts={pageParts.bridge}
                             onIntrinsicHeightChange={onReportIntrinsicHeight}
                             testID={`${testID}-hosted-html`}
                         /></HostedHtmlVisualSnapshotCaptureContext.Provider>
@@ -1038,6 +1057,10 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
                 onRequestClose={closeNetworkFlow} testID={`${testID}.networkShell`}>
                 <SessionVisualNetworkPanel current={readSessionVisualNetworkChoice(readyItem)} testID={`${testID}.network`} onClose={closeNetworkFlow}
                     onSave={(choice) => onSetNetwork?.(choice) ?? Promise.resolve({ ok: false, message: t('sessionBoard.item.network.failed') })} />
+            </WidgetFlowShell> : null}
+            {arrangeOpen && readyItem ? <WidgetFlowShell anchorRef={card.anchorRef}
+                title={t('keptPages.arrangeTitle')} onRequestClose={closeArrange} testID={`${testID}.arrangeShell`}>
+                <ArrangePagePanel page={pageParts} onClose={closeArrange} testID={`${testID}.arrange`} />
             </WidgetFlowShell> : null}
             {snapshotOpen && readyItem && copyAccount && props.item.revision !== null ? <WidgetFlowShell anchorRef={card.anchorRef}
                 title={t('keptPages.snapshotTitle')} onRequestClose={closeSnapshot} testID={`${testID}.snapshotShell`}>

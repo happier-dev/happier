@@ -26,6 +26,7 @@ import type { HostedInlineDocumentFrameUnavailableCode } from '@/components/plug
 import {
     createHostedHtmlVisualSnapshotExchange,
     HostedHtmlVisualSnapshotCaptureContext,
+    type HostedHtmlPagePartsBinding,
     type HostedHtmlVisualSnapshotFailure,
 } from '@/components/plugins/hostedWeb/hostedHtmlVisualSnapshotCapture';
 import { createHostedFrameIntrinsicHeightReporter } from '@/components/plugins/hostApi/hostedFrameIntrinsicHeight';
@@ -112,6 +113,7 @@ type CallerHostedHtmlSurfaceProps = Readonly<{
     contentFromAnotherPerson?: boolean;
     boardActionContentWrittenByViewer?: true;
     runtime: CallerHostedHtmlRuntime;
+    pageParts?: HostedHtmlPagePartsBinding | null;
     onIntrinsicHeightChange?: (height: number) => void;
     testID: string;
 }>;
@@ -408,6 +410,12 @@ function CallerHostedHtmlSurface(props: CallerHostedHtmlSurfaceProps): React.Rea
             unregister();
         };
     }, [captureExchange, frameIdentity, mount.isCurrent, props.recordRevision, registerVisualSnapshot]);
+    React.useLayoutEffect(() => {
+        const send = frameSink.current;
+        if (captureFailureRef.current || !presentationActive || !mount.isCurrent() || !send || !props.pageParts) return;
+        return captureExchange?.watchParts(send, props.pageParts);
+    }, [captureExchange, frameUnavailable, lifecycle.failure, lifecycle.loaded, lifecycle.ready, mount.isCurrent,
+        prepared, presentationActive, props.pageParts]);
     if (frameIdentity === null || prepared === null) {
         return (
             <SurfaceStateCard

@@ -27357,6 +27357,13 @@ const Domain_keptPagesTranslations = {
             snapshotFailed: "Страницу не удалось скопировать. Попробуйте ещё раз, когда она загрузится.",
             snapshotPost: "Опубликовать",
             snapshotKept: "Ваш снимок сохранён",
+            arrange: "Расположить страницу…",
+            arrangeMenuHint: "Ваш порядок, только для вас",
+            arrangeTitle: "Расположить страницу",
+            arrangeHint: "Меняется только ваш вид. Страница работает как прежде.",
+            arrangeOut: "Убрано",
+            arrangeBack: "Вернуть",
+            arrangeReset: "Вернуть порядок страницы",
         } satisfies KeptPagesTranslations,
     },
 } as const;

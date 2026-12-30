@@ -27397,6 +27397,13 @@ const Domain_keptPagesTranslations = {
             snapshotFailed: "La page n’a pas pu être copiée. Réessayez une fois qu’elle est chargée.",
             snapshotPost: "Publier",
             snapshotKept: "Votre instantané est gardé",
+            arrange: "Disposer la page…",
+            arrangeMenuHint: "Votre propre ordre, pour vous seul",
+            arrangeTitle: "Disposer la page",
+            arrangeHint: "Seulement votre façon de la voir. La page continue comme avant.",
+            arrangeOut: "Retiré",
+            arrangeBack: "Remettre",
+            arrangeReset: "Revenir à l’ordre de la page",
         } satisfies KeptPagesTranslations,
     },
 } as const;

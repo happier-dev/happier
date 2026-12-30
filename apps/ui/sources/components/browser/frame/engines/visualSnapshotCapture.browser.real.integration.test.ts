@@ -40,6 +40,9 @@ async function mountHostedHtml(page: Page, html: string, id: string, sandbox: st
             if (event.data?.kind !== 'ready' || !port) return;
             port.onmessage = ({ data }) => {
                 if (data?.id === 'snapshot-request') frame.dataset.capture = JSON.stringify(data);
+                if (data?.id === 'parts-request' || data?.method === 'ui/page-parts/changed') {
+                    frame.dataset.parts = JSON.stringify(data.result ?? data.params?.parts ?? null);
+                }
             };
             port.postMessage({
                 version: 1, direction: 'hostToFrame', identity, origin: 'null', sequence: 1, kind: 'bootstrap',
@@ -52,6 +55,10 @@ async function mountHostedHtml(page: Page, html: string, id: string, sandbox: st
             frame.addEventListener('capture', () => {
                 port.postMessage({ jsonrpc: '2.0', id: 'snapshot-request', method, params: { identity } });
             }, { once: true });
+            frame.addEventListener('arrange', event => {
+                port.postMessage({ jsonrpc: '2.0', id: 'parts-request', method: 'ui/page-parts/arrange',
+                    params: { identity, arrangement: (event as CustomEvent).detail, watch: true } });
+            });
             frame.dataset.ready = 'true';
         });
         document.body.append(frame);
@@ -228,6 +235,102 @@ it('replays a dated copy of the displayed page with readable pictures and two si
         expect(await reopened.locator('script').count()).toBe(0);
         expect(assetRequests).toEqual(requestsBeforeReplay);
         expect(captures).toBe(1);
+    } finally {
+        await browser.close();
+    }
+});
+
+it('moves live parts with their state and captures only the shown parts in both forms', async () => {
+    const browser = await chromium.launch({ executablePath: resolveChromiumExecutable() });
+    try {
+        const page = await browser.newPage();
+        const wrapper = await readFile(new URL('../../../../../public/mcp-app-sandbox.html', import.meta.url), 'utf8');
+        await page.route(host + '/**', route => {
+            const pathname = new URL(route.request().url()).pathname;
+            const html = pathname === WEB_APP_SANDBOX_PATH ? wrapper : '<!doctype html><title>Arranged page</title>';
+            return route.fulfill({ contentType: 'text/html', body: html, headers: {
+                'Content-Security-Policy': buildWebAppContentSecurityPolicy({ html, pathname, documentPathname: pathname }).enforced,
+            } });
+        });
+        await page.goto(host);
+        const html = await buildHostedHtmlDocument(artifactHtmlBundleFromBodyV1(`
+            <main>
+                <section data-part="count"><h2>Count</h2><button id="count">0</button></section>
+                <section data-part="secret"><h2>Excluded words</h2></section>
+                <section data-part="text" aria-label="Text entry"><input id="entry"></section>
+            </main>
+            <button id="add">Add part</button>
+            <script>
+                const count = document.querySelector('#count');
+                count.onclick = () => count.textContent = Number(count.textContent) + 1;
+                document.querySelector('#add').onclick = () => {
+                    const part = document.createElement('section');
+                    part.dataset.part = 'extra';
+                    part.textContent = 'New part';
+                    document.querySelector('[data-part="count"]').after(part);
+                };
+            </script>`), { identity, frameOrigin: 'null', hostOrigin: 'null' }, { visualSnapshotCapture: true });
+        const live = await mountHostedHtml(page, html, 'parts-live', 'allow-scripts');
+        const frame = page.locator('#parts-live[data-ready]');
+        const currentParts = () => frame.getAttribute('data-parts').then(value => value && JSON.parse(value));
+        await live.locator('#count').click();
+        await live.locator('#entry').fill('Still typed');
+        const arrangement = { order: ['text', 'count', 'secret'], takenOut: ['secret'] };
+        await frame.evaluate((node, detail) => node.dispatchEvent(new CustomEvent('arrange', { detail })), arrangement);
+        await expect.poll(currentParts).toEqual([
+            { id: 'text', label: 'Text entry', takenOut: false },
+            { id: 'count', label: 'Count', takenOut: false },
+            { id: 'secret', label: 'Excluded words', takenOut: true },
+        ]);
+        expect(await live.locator('#count').textContent()).toBe('1');
+        expect(await live.locator('#entry').inputValue()).toBe('Still typed');
+        expect(await live.locator('[data-part="secret"]').isVisible()).toBe(false);
+        await live.locator('#add').click();
+        await expect.poll(async () => (await currentParts())?.map((part: { id: string }) => part.id))
+            .toEqual(['text', 'count', 'extra', 'secret']);
+
+        const opened = await openVisualSnapshot({
+            source: { sessionId: 'session-test', itemId: 'chart-test', revision: 'r1' },
+            create: (await createVisualSnapshotArtifactBoundary('plain')).create,
+            title: 'Arranged page',
+            capture: { kind: 'hostedHtml', read: async () => {
+                await frame.dispatchEvent('capture');
+                await page.locator('#parts-live[data-capture]').waitFor();
+                const response = JSON.parse((await frame.getAttribute('data-capture'))!);
+                return { ok: true, ...response.result };
+            } },
+        });
+        if (!opened.ok) throw new Error(opened.code);
+        const words = opened.preview.words.text;
+        expect(words).not.toContain('Excluded words');
+        expect(words).toContain('Still typed');
+        expect(words.indexOf('Still typed')).toBeLessThan(words.indexOf('Count'));
+        const replay = await mountHostedHtml(page, buildArtifactHtmlDocumentV1(opened.preview.bundle), 'arranged-copy', '');
+        await replay.locator('#entry').waitFor();
+        expect(await replay.locator('[data-part]').evaluateAll(nodes => nodes.map(node => node.getAttribute('data-part'))))
+            .toEqual(['text', 'count', 'extra']);
+
+        await frame.evaluate(node => node.dispatchEvent(new CustomEvent('arrange', { detail: null })));
+        await expect.poll(async () => (await currentParts())?.map((part: { id: string }) => part.id))
+            .toEqual(['count', 'extra', 'secret', 'text']);
+        expect(await live.locator('[data-part="secret"]').isVisible()).toBe(true);
+
+        const revised = await mountHostedHtml(page, await buildHostedHtmlDocument(artifactHtmlBundleFromBodyV1(`
+            <main><section data-part="count">Count</section><section data-part="extra">New part</section>
+            <section data-part="secret">Excluded words</section><section data-part="text">Text</section></main>
+        `), { identity, frameOrigin: 'null', hostOrigin: 'null' }, { visualSnapshotCapture: true }), 'revised-parts', 'allow-scripts');
+        const revisedFrame = page.locator('#revised-parts[data-ready]');
+        await revisedFrame.evaluate((node, detail) => node.dispatchEvent(new CustomEvent('arrange', { detail })), arrangement);
+        await expect.poll(() => revised.locator('[data-part]').evaluateAll(nodes => nodes.map(node => node.getAttribute('data-part'))))
+            .toEqual(['text', 'count', 'extra', 'secret']);
+        expect(await revised.locator('[data-part="secret"]').isVisible()).toBe(false);
+
+        const unmarked = await mountHostedHtml(page, await buildHostedHtmlDocument(artifactHtmlBundleFromBodyV1('<p>Unmarked</p>'),
+            { identity, frameOrigin: 'null', hostOrigin: 'null' }, { visualSnapshotCapture: true }), 'no-parts', 'allow-scripts');
+        await unmarked.getByText('Unmarked').waitFor();
+        const plainFrame = page.locator('#no-parts[data-ready]');
+        await plainFrame.evaluate(node => node.dispatchEvent(new CustomEvent('arrange', { detail: null })));
+        await expect.poll(() => plainFrame.getAttribute('data-parts')).toBe('null');
     } finally {
         await browser.close();
     }

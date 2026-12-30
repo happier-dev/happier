@@ -76,7 +76,7 @@ type InstallHostedWebPluginUiHostApiClientBootstrapOptions = Readonly<{
     /** Host-owned plain HTML needs presentation without an authored SDK import. */
     callerPresentation?: boolean;
     /** A by-value document's host-owned responder, carried by the exact document transport. */
-    answerPrivateHostMessage?: (message: unknown) => unknown;
+    answerPrivateHostMessage?: (message: unknown, reply: (message: unknown) => void) => unknown;
 }>;
 
 type HostedWebBootstrapConfig = Readonly<PluginHostedWebBridgeBootstrapConfigV1>;
@@ -958,7 +958,7 @@ function createHostedWebBootstrapController(
     };
     const handleHostData = (data: unknown): void => {
         if (state === 'bootstrapped' && options.answerPrivateHostMessage) {
-            const answer = options.answerPrivateHostMessage(data);
+            const answer = options.answerPrivateHostMessage(data, sendEnvelope);
             if (answer !== undefined) {
                 sendEnvelope(answer);
                 return;

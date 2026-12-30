@@ -7,6 +7,7 @@ import {
     WidgetAreaLayoutV1Schema,
     WidgetInstanceV1Schema,
     WIDGET_SURFACE_ARTIFACT_KIND_V1,
+    type KeptPageArrangementV1,
     type WidgetSurfaceRefV1,
 } from '@happier-dev/protocol/widgets';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -46,6 +47,8 @@ const { useKeptPages } = await import('./useKeptPages');
 const { useKeepPage } = await import('./useKeepPage');
 const { useKeepPageMenu } = await import('./useKeepPageMenu');
 const { KeptPagesGroup } = await import('./KeptPagesGroup');
+const { usePageParts } = await import('./usePageParts');
+const { ArrangePagePanel } = await import('../ArrangePagePanel');
 const { readPresentationNotice, retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
 const { SessionSurfaceItemV1Schema, createSessionSurfaceNoteDocumentV1 } = await import('@happier-dev/protocol/sessions/board');
 const { t } = await import('@/text');
@@ -177,6 +180,133 @@ const list = (enabled = true) => useKeptPages({ serverId, sessionIds, enabled })
 const page = (id = itemId) => useKeepPage({ serverId, sessionId, itemId: id, enabled: true });
 
 describe('Keep in Overview through the owner Action and Artifact', () => {
+    it('shares the visible page read and reopens its arrangement independently of Keep', async () => {
+        const before = keptReads().length;
+        const viewer = await renderHook((enabled: boolean) => ({
+            layout: useKeepPage({ serverId, sessionId, itemId, enabled }),
+            overview: useKeptPages({ serverId, sessionIds, enabled }),
+        }), { initialProps: false });
+        expect(keptReads()).toHaveLength(before);
+        await viewer.rerender(true);
+        await vi.waitFor(() => expect(viewer.getCurrent().layout.settled).toBe(true));
+        expect(keptReads()).toHaveLength(before + 1);
+        const arrangement = { order: ['notes', 'chart'], takenOut: ['notes'] };
+        await act(async () => expect(await viewer.getCurrent().layout.arrange(arrangement)).toMatchObject({ ok: true }));
+        expect(viewer.getCurrent().overview.entries).toEqual([]);
+        expect(viewer.getCurrent().layout.arrangement).toEqual(arrangement);
+        await viewer.unmount();
+
+        await reopen();
+        const reopened = await renderHook(() => page());
+        await vi.waitFor(() => expect(reopened.getCurrent().arrangement).toEqual(arrangement));
+        await act(async () => expect(await reopened.getCurrent().keep()).toMatchObject({ ok: true }));
+        expect(reopened.getCurrent()).toMatchObject({ kept: true, arrangement });
+        await act(async () => expect(await reopened.getCurrent().takeOut()).toMatchObject({ ok: true }));
+        expect(reopened.getCurrent()).toMatchObject({ kept: false, arrangement });
+
+        homes.answer(serverId, `POST /v1/artifacts/${keptArtifactId()}`, {
+            status: 403, body: { error: 'artifact_access_forbidden' },
+        });
+        await act(async () => expect(await reopened.getCurrent().arrange(null))
+            .toMatchObject({ ok: false, errorCode: 'artifact_access_forbidden' }));
+        expect(reopened.getCurrent()).toMatchObject({ arrangement, pending: false, failure: { errorCode: 'artifact_access_forbidden' } });
+    });
+
+    it('shows each step on the page, keeps nothing until Done, and stays open when Done is refused', async () => {
+        const authored = [{ id: 'order', label: 'To order' }, { id: 'shelf', label: 'The shelf' }, { id: 'counts', label: 'Counts' }];
+        const onClose = vi.fn();
+        let shown: KeptPageArrangementV1 | null = null;
+        let answers = true;
+        function ArrangedPage() {
+            const parts = usePageParts({ serverId, accountId, sessionId, itemId, revision: 'r1', enabled: true });
+            const { bridge } = parts;
+            // The page itself: it answers each arrangement with its parts as it now shows them.
+            React.useEffect(() => {
+                shown = bridge?.arrangement ?? null;
+                if (!bridge || !answers) return;
+                const order = shown?.order ?? authored.map(part => part.id);
+                bridge.onParts([...authored].sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id))
+                    .map(part => ({ ...part, takenOut: shown?.takenOut.includes(part.id) ?? false })));
+            }, [bridge]);
+            return <ArrangePagePanel page={parts} onClose={onClose} testID="arrange" />;
+        }
+        const screen = await renderScreen(<ArrangedPage />);
+        await screen.pressByTestIdAsync('arrange.down:order');
+        // A second press builds on the first even before the page has answered.
+        answers = false;
+        await screen.pressByTestIdAsync('arrange.down:order');
+        expect(shown).toEqual({ order: ['shelf', 'counts', 'order'], takenOut: [] });
+        answers = true;
+        await screen.pressByTestIdAsync('arrange.out:counts');
+        expect(shown).toEqual({ order: ['shelf', 'counts', 'order'], takenOut: ['counts'] });
+        expect(screen.findByTestId('arrange.part:counts')).toBeNull();
+        expect(storedLayout().items).toEqual([]);
+
+        await screen.pressByTestIdAsync('arrange.done');
+        await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+        await screen.unmount();
+
+        const reopened = await renderScreen(<ArrangedPage />);
+        await vi.waitFor(() => expect(shown).toEqual({ order: ['shelf', 'counts', 'order'], takenOut: ['counts'] }));
+        homes.answer(serverId, `POST /v1/artifacts/${keptArtifactId()}`, {
+            status: 403, body: { error: 'artifact_access_forbidden' },
+        });
+        await reopened.pressByTestIdAsync('arrange.back:counts');
+        await reopened.pressByTestIdAsync('arrange.done');
+        await vi.waitFor(() => expect(reopened.getTextContent()).toContain(t('keptPages.failed')));
+        expect(onClose).toHaveBeenCalledOnce();
+        // The page still shows what the person tried; what is kept hasn't changed.
+        expect(shown).toEqual({ order: ['shelf', 'counts', 'order'], takenOut: [] });
+        expect(JSON.stringify(storedLayout())).toContain('"takenOut":["counts"]');
+    });
+
+    it('retires the optimistic arrangement and its failure on a Home and Account switch', async () => {
+        const writer = await renderHook(() => page());
+        await act(async () => expect(await writer.getCurrent().keep()).toMatchObject({ ok: true }));
+        await writer.unmount();
+
+        const releaseWrite = createDeferred<void>();
+        const request = readerRequest();
+        let writeIsHeld = false;
+        await reopen({ request: async (url, init) => {
+            if (init?.method === 'POST' && decodeURIComponent(new URL(String(url)).pathname) === '/v1/artifacts/' + keptArtifactId()) {
+                writeIsHeld = true;
+                await releaseWrite.promise;
+                return Response.json({ error: 'artifact_access_forbidden' }, { status: 403 });
+            }
+            return request(url, init);
+        } });
+        const heldConnection = connection;
+        const viewer = await renderHook((home: string) => useKeepPage({ serverId: home, sessionId, itemId, enabled: true }), {
+            initialProps: serverId,
+        });
+        let result: Promise<ActionExecuteResult> | undefined;
+        try {
+            await vi.waitFor(() => expect(viewer.getCurrent().kept).toBe(true));
+            const arrangement = { order: ['notes', 'chart'], takenOut: ['notes'] };
+            await act(async () => { result = viewer.getCurrent().arrange(arrangement); });
+            await vi.waitFor(() => expect(writeIsHeld).toBe(true));
+            expect(viewer.getCurrent()).toMatchObject({ arrangement, pending: true });
+
+            const anotherUrl = 'https://other-layout.test';
+            const anotherAccount = 'other-layout-account';
+            const anotherHome = await homes.addHome({ name: 'Other Home', serverUrl: anotherUrl, accountId: anotherAccount });
+            seedBlankLayout(anotherHome, anotherAccount);
+            await restore({ serverUrl: anotherUrl, accountId: anotherAccount, activation: 'switch' });
+            await viewer.rerender(anotherHome);
+            await vi.waitFor(() => expect(viewer.getCurrent().settled).toBe(true));
+            expect(viewer.getCurrent()).toMatchObject({ arrangement: null, pending: false, failure: null });
+            await act(async () => {
+                releaseWrite.resolve();
+                expect(await result).toMatchObject({ ok: false });
+            });
+            expect(viewer.getCurrent()).toMatchObject({ arrangement: null, pending: false, failure: null });
+        } finally {
+            releaseWrite.resolve();
+            if (heldConnection !== connection) await heldConnection?.dispose();
+        }
+    });
+
     it('can write the personal Overview area through the existing widget Action', async () => {
         const instance = WidgetInstanceV1Schema.parse({
             v: 1, id: 'control', bindings: {}, definition: { kind: 'inline', definition: {

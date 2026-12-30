@@ -1,5 +1,6 @@
 import * as React from 'react';
 import type { PluginUiHostApiWireIdentityV1 } from '@happier-dev/protocol/plugins/ui';
+import type { KeptPageArrangementV1 } from '@happier-dev/protocol/widgets';
 import type { BrowserFrameHostMessageSend } from '@/components/browser/frame/types';
 
 export type HostedHtmlVisualSnapshotFailure =
@@ -25,6 +26,14 @@ export const HostedHtmlVisualSnapshotCaptureContext = React.createContext<Hosted
 export type HostedHtmlVisualSnapshotResponseHandler = (message: unknown) => boolean;
 
 export const HOSTED_HTML_VISUAL_SNAPSHOT_METHOD = 'ui/snapshot/capture';
+export const HOSTED_HTML_PAGE_PARTS_METHOD = 'ui/page-parts/arrange';
+export const HOSTED_HTML_PAGE_PARTS_CHANGED = 'ui/page-parts/changed';
+
+export type HostedHtmlPagePart = Readonly<{ id: string; label: string; takenOut: boolean }>;
+export type HostedHtmlPagePartsBinding = Readonly<{
+    arrangement: KeptPageArrangementV1 | null;
+    onParts(parts: readonly HostedHtmlPagePart[] | null): void;
+}>;
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
     return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -36,10 +45,24 @@ export function createHostedHtmlVisualSnapshotExchange(
     mountSignal: AbortSignal,
 ) {
     let nextRequest = 0;
+    let watch: { id: string; onParts: HostedHtmlPagePartsBinding['onParts'] } | undefined;
     const pending = new Map<string, (result: HostedHtmlVisualSnapshotResult) => void>();
 
     const receive: HostedHtmlVisualSnapshotResponseHandler = (message) => {
-        if (!isRecord(message) || message.jsonrpc !== '2.0' || typeof message.id !== 'string') return false;
+        if (!isRecord(message) || message.jsonrpc !== '2.0') return false;
+        const change = message.method === HOSTED_HTML_PAGE_PARTS_CHANGED;
+        if (change || (watch && message.id === watch.id)) {
+            const params = isRecord(message.params) ? message.params : null;
+            if (watch && (!change || params?.watchId === watch.id)) {
+                const parts: unknown = change ? params?.parts : message.result;
+                if (parts === null || (Array.isArray(parts) && parts.every((part): part is HostedHtmlPagePart =>
+                    isRecord(part) && typeof part.id === 'string' && typeof part.label === 'string' && typeof part.takenOut === 'boolean'))) {
+                    watch.onParts(parts);
+                }
+            }
+            return true;
+        }
+        if (typeof message.id !== 'string') return false;
         const finish = pending.get(message.id);
         if (!finish) return false;
 
@@ -58,6 +81,26 @@ export function createHostedHtmlVisualSnapshotExchange(
         receive,
         cancel(code: 'frame_unavailable' | 'frame_replaced'): void {
             for (const finish of pending.values()) finish({ ok: false, code });
+            watch = undefined;
+        },
+        watchParts(send: BrowserFrameHostMessageSend, binding: HostedHtmlPagePartsBinding): () => void {
+            const id = `${identity.mountNonce}:parts:${++nextRequest}`;
+            watch = { id, onParts: binding.onParts };
+            const post = (watching: boolean) => {
+                try {
+                    const delivery = send({ jsonrpc: '2.0', id, method: HOSTED_HTML_PAGE_PARTS_METHOD,
+                        params: { identity, watch: watching, arrangement: binding.arrangement } });
+                    if (delivery) void Promise.resolve(delivery).catch(() => undefined);
+                } catch {
+                    // Frame lifecycle owns availability and retires the subscription.
+                }
+            };
+            post(true);
+            return () => {
+                if (watch?.id !== id) return;
+                watch = undefined;
+                if (!mountSignal.aborted) post(false);
+            };
         },
         request(send: BrowserFrameHostMessageSend, signal?: AbortSignal): Promise<HostedHtmlVisualSnapshotResult> {
             if (mountSignal.aborted) return Promise.resolve({ ok: false, code: 'frame_replaced' });

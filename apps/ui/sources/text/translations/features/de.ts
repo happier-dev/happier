@@ -26830,6 +26830,13 @@ const Domain_keptPagesTranslations = {
             snapshotFailed: "Die Seite ließ sich nicht kopieren. Versuch es noch einmal, wenn sie geladen ist.",
             snapshotPost: "Erstellen",
             snapshotKept: "Deine Momentaufnahme ist gesichert",
+            arrange: "Seite anordnen…",
+            arrangeMenuHint: "Deine eigene Reihenfolge, nur für dich",
+            arrangeTitle: "Seite anordnen",
+            arrangeHint: "Nur so, wie du sie siehst. Die Seite läuft weiter wie bisher.",
+            arrangeOut: "Herausgenommen",
+            arrangeBack: "Wieder hineinnehmen",
+            arrangeReset: "Zurück zur Reihenfolge der Seite",
         } satisfies KeptPagesTranslations,
     },
 } as const;

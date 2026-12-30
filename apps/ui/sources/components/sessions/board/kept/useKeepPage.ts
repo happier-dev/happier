@@ -1,10 +1,15 @@
 import * as React from 'react';
 import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { buildKeptPageInstanceV1, keptPageVisibilityBindingsV1, KEPT_PAGE_VISIBILITY_PATH_V1 } from '@happier-dev/protocol/widgets';
+import {
+    buildKeptPageInstanceV1, keptPageArrangementBindingsV1, keptPageVisibilityBindingsV1,
+    KEPT_PAGE_ARRANGEMENT_PATH_V1, KEPT_PAGE_VISIBILITY_PATH_V1, type KeptPageArrangementV1,
+} from '@happier-dev/protocol/widgets';
 
 import { keptAreaFailure, useKeptPagesObservation } from './keptPagesObservation';
 
 const noSubscription = () => () => undefined;
+
+type Change = { kept: boolean } | { arrangement: KeptPageArrangementV1 | null };
 
 export type KeepPage = Readonly<{
     kept: boolean;
@@ -12,6 +17,8 @@ export type KeepPage = Readonly<{
     settled: boolean;
     keep(): Promise<ActionExecuteResult>;
     takeOut(): Promise<ActionExecuteResult>;
+    arrangement: KeptPageArrangementV1 | null;
+    arrange(next: KeptPageArrangementV1 | null): Promise<ActionExecuteResult>;
     pending: boolean;
     failure: ActionExecuteFailure | null;
 }>;
@@ -30,38 +37,50 @@ export function useKeepPage(input: Readonly<{
         [observation, binding, instance, input.enabled]);
     const currentTarget = React.useRef(target);
     currentTarget.current = target;
-    const getKept = React.useCallback(() => observation?.getSnapshot().entries.some(entry => entry.id === instance?.id && entry.kept) ?? false,
+    const getEntry = React.useCallback(() => observation?.getSnapshot().entries.find(entry => entry.id === instance?.id),
         [instance, observation]);
-    const kept = React.useSyncExternalStore(input.enabled && binding && observation ? observation.subscribe : noSubscription, getKept, getKept);
+    const subscribe = input.enabled && binding && observation ? observation.subscribe : noSubscription;
+    const entry = React.useSyncExternalStore(subscribe, getEntry, getEntry);
     const getSettled = React.useCallback(() => observation?.getSnapshot().settled ?? false, [observation]);
-    const settled = React.useSyncExternalStore(input.enabled && binding && observation ? observation.subscribe : noSubscription, getSettled, getSettled);
+    const settled = React.useSyncExternalStore(subscribe, getSettled, getSettled);
     const mounted = React.useRef(true);
     React.useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
     const write = React.useRef<{ target: typeof target; promise: Promise<ActionExecuteResult> } | null>(null);
-    const [status, setStatus] = React.useState<{ target: typeof target; pending: boolean; failure: ActionExecuteFailure | null } | null>(null);
+    const [status, setStatus] = React.useState<{ target: typeof target; pending: boolean; failure: ActionExecuteFailure | null; change?: Change } | null>(null);
 
-    const change = React.useCallback((kept: boolean): Promise<ActionExecuteResult> => {
+    const change = React.useCallback((next: Change): Promise<ActionExecuteResult> => {
         if (!mounted.current || !target.enabled || !target.observation || !target.binding?.isCurrent() || currentTarget.current !== target) {
             return Promise.resolve(keptAreaFailure('widget_area_scope_retired'));
         }
         if (!target.instance) return Promise.resolve(keptAreaFailure('invalid_input'));
         if (write.current?.target === target) return write.current.promise;
         const { observation, instance } = target;
-        setStatus({ target, pending: true, failure: null });
+        setStatus({ target, pending: true, failure: null, change: next });
         const promise = (async (): Promise<ActionExecuteResult> => {
             await observation.whenRead();
             if (!mounted.current || currentTarget.current !== target || !target.binding?.isCurrent()) return keptAreaFailure('widget_area_scope_retired');
             const latest = observation.getSnapshot();
             if (latest.failure) return latest.failure;
-            const entry = latest.entries.find(candidate => candidate.id === instance.id);
-            if ((!entry && !kept) || entry?.kept === kept) return { ok: true, result: null };
+            const existing = latest.entries.find(candidate => candidate.id === instance.id);
+            const visibility = 'kept' in next;
+            if (visibility && ((!existing && !next.kept) || existing?.kept === next.kept)) return { ok: true, result: null };
+            if (!visibility && !existing && next.arrangement === null) return { ok: true, result: null };
             const surface = observation.surface;
-            const result = entry
-                ? await observation.execute('widgets.item.inputs.set', {
-                    ref: { surface, instanceId: instance.id }, bindings: keptPageVisibilityBindingsV1(kept),
-                    paths: [KEPT_PAGE_VISIBILITY_PATH_V1],
-                })
-                : await observation.execute('widgets.item.add', { surface, instance });
+            const bindings = visibility ? keptPageVisibilityBindingsV1(next.kept) : keptPageArrangementBindingsV1(next.arrangement);
+            const update = () => observation.execute('widgets.item.inputs.set', {
+                ref: { surface, instanceId: instance.id }, bindings,
+                paths: [visibility ? KEPT_PAGE_VISIBILITY_PATH_V1 : KEPT_PAGE_ARRANGEMENT_PATH_V1],
+            });
+            let result = existing ? await update() : await observation.execute('widgets.item.add', {
+                surface,
+                instance: { ...instance, bindings: { ...keptPageVisibilityBindingsV1(visibility), ...bindings } },
+            });
+            // The first Keep and first arrangement can create the same entry on different devices.
+            // Apply just the requested input to the winner of that create.
+            if (!existing && !result.ok && result.errorCode === 'widget_instance_already_exists'
+                && mounted.current && currentTarget.current === target && target.binding?.isCurrent()) {
+                result = await update();
+            }
             if (result.ok) await observation.refresh();
             return result;
         })().then(result => {
@@ -75,7 +94,14 @@ export function useKeepPage(input: Readonly<{
         return promise;
     }, [target]);
 
-    const keep = React.useCallback(() => change(true), [change]);
-    const takeOut = React.useCallback(() => change(false), [change]);
-    return { kept, settled, keep, takeOut, pending: status?.target === target && status.pending, failure: status?.target === target ? status.failure : null };
+    const keep = React.useCallback(() => change({ kept: true }), [change]);
+    const takeOut = React.useCallback(() => change({ kept: false }), [change]);
+    const arrange = React.useCallback((arrangement: KeptPageArrangementV1 | null) => change({ arrangement }), [change]);
+    const currentStatus = status?.target === target ? status : null;
+    const optimistic = currentStatus?.change;
+    const arrangement = optimistic && 'arrangement' in optimistic ? optimistic.arrangement : entry?.arrangement ?? null;
+    return {
+        kept: entry?.kept ?? false, settled, keep, takeOut, arrangement, arrange,
+        pending: currentStatus?.pending ?? false, failure: currentStatus?.failure ?? null,
+    };
 }

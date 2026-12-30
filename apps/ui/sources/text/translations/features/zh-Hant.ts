@@ -27160,6 +27160,13 @@ const Domain_keptPagesTranslations = {
             snapshotFailed: "無法複製頁面。請在頁面載入完後再試一次。",
             snapshotPost: "發佈",
             snapshotKept: "你的快照已保留",
+            arrange: "排列頁面…",
+            arrangeMenuHint: "你自己的順序，只有你看得到",
+            arrangeTitle: "排列頁面",
+            arrangeHint: "只改變你看到的樣子。頁面照常繼續。",
+            arrangeOut: "已取出",
+            arrangeBack: "放回",
+            arrangeReset: "恢復頁面原來的順序",
         } satisfies KeptPagesTranslations,
     },
 } as const;
