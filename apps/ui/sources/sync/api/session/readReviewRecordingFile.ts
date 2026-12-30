@@ -2,7 +2,7 @@ import { readSessionFilesMachineId, resolveSessionWorkspaceRootForMachine } from
 import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspacePathSpellingV1';
 
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { readStoredSessionMediaMessageMeta } from '@/sync/domains/session/media/sessionMediaMessageMeta';
+import { readStoredSessionMediaMessageMeta, type SessionMediaInlineVideoAvailableSummary } from '@/sync/domains/session/media/sessionMediaMessageMeta';
 import { t } from '@/text';
 
 import { readSourceRow, withSourceTranscript } from './sessionMessageInvocationApi';
@@ -19,7 +19,7 @@ export async function readReviewRecordingFile(input: Readonly<{
     }, async context => {
         const row = await readSourceRow(context, input.sessionId, input.recordingId);
         const media = readStoredSessionMediaMessageMeta(row?.raw?.meta)?.inlineMedia.find(
-            item => item.mediaKind === 'video' && item.id === input.mediaId,
+            (item): item is SessionMediaInlineVideoAvailableSummary => item.mediaKind === 'video' && item.id === input.mediaId,
         );
         const metadata = context.session.metadata;
         const machineId = readSessionFilesMachineId(metadata);
