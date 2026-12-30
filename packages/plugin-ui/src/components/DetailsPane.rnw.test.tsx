@@ -12,7 +12,7 @@ import { HAPPIER_PAGE_METRICS } from '../presentation/layout/pageMetrics.js';
 import { mountThroughReactNativeWeb } from '../rnwMount.testSupport.js';
 import { createHostApiStub, createSurfaceContext } from '../surfaceFixture.testSupport.js';
 import { DetailPage, DetailsPane, DetailsPaneFooter, PushedDetailHeader, useDetailPageLead } from './DetailsPane.js';
-import { Button } from './Button.js';
+import { Button, IconButton } from './Button.js';
 import { Menu, Popover } from './Overlay.js';
 import { PluginUiProviderInternal, usePluginTheme, usePluginTranslation, useSurfaceContext } from './PluginUiProvider.js';
 import { ReviewPublicationSheet } from './ReviewPublicationSheet.js';
@@ -439,6 +439,25 @@ describe('DetailPage (an item that is its own page)', () => {
     const beside = mountWithPane(foot, null);
     await flush();
     expect(heights(beside)).toEqual(['28px', '28px']);
+    beside.unmount();
+  });
+
+  it('gives an icon at its foot a press area as tall as the buttons beside it, and only there', async () => {
+    const foot = <DetailsPaneFooter testID="foot">
+      <Menu open={false} onOpenChange={() => undefined} trigger="More actions" triggerIcon="more" triggerAccessibilityLabel="More actions" items={[]} onSelect={() => undefined} />
+      <IconButton icon={null} accessibilityLabel="Pin" onPress={() => undefined} />
+    </DetailsPaneFooter>;
+    const areas = (view: ReturnType<typeof mountWithPane>) => [...view.container.querySelectorAll<HTMLElement>('[data-testid="foot"] [role="button"], [data-testid="foot"] button')]
+      .map((button) => getComputedStyle(button).height);
+    const page = mountWithPane(<DetailPage title="Build" onBack={() => undefined} pushedBelowWidthPx={720} testID="entry-page">{() => foot}</DetailPage>, null);
+    await flush();
+    measure(page, 390);
+    expect(areas(page)).toEqual(['44px', '44px']);
+    page.unmount();
+    const beside = mountWithPane(foot, null);
+    await flush();
+    expect(areas(beside)).toHaveLength(2);
+    expect(areas(beside)).not.toContain('44px');
     beside.unmount();
   });
 

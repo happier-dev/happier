@@ -847,4 +847,15 @@ describe('plugin-ui Button renders real React Native pressable semantics', () =>
       .toBe(parseFloat(resting.paddingLeft) + parseFloat(resting.paddingRight));
     expect(ended.left).not.toMatch(/^\d*[1-9]/);
   });
+
+  it('draws an icon alone in the middle, with no empty label beside it', () => {
+    const pieces = (button: ReactNode) => {
+      const mount = mountSurface(button);
+      const count = [...findButton(mount.container).children].filter(child => child.querySelector('[data-testid="glyph"]') || child.textContent === 'Ask' || child.children.length > 0).length;
+      mount.unmount();
+      return count;
+    };
+    expect(pieces(<Button title="Ask" icon={<View testID="glyph" />} onPress={() => {}} />)).toBe(2);
+    expect(pieces(<Button accessibilityLabel="Ask" icon={<View testID="glyph" />} onPress={() => {}} />)).toBe(1);
+  });
 });

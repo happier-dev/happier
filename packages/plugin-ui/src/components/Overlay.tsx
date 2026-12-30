@@ -45,7 +45,7 @@ import { HappierTextField } from '../presentation/form/Fields.js';
 import { resolveHappierUiPalette, useOptionalHappierUiPalette, useOptionalHappierUiTypography } from '../environment/context.js';
 import { resolveHappierTextStepStyle } from '../presentation/layout/pageText.js';
 import { resolveHappierIconSize } from '../presentation/content/Icon.js';
-import { PluginUiPhoneSheetActionContext, useButtonFace, usePluginIconButtonColors } from './Button.js';
+import { PluginUiPhoneSheetActionContext, useButtonFace, usePhoneFootIconFrameStyle, usePluginIconButtonColors } from './Button.js';
 import { ComposerStatusBadge, type ComposerStatusBadgeProps } from './ComposerStatusBadge.js';
 import { Icon, PluginUiIconGlyph, type IconName } from './Icon.js';
 import { TaskStatusGlyph, type TaskStatusCategory } from './TaskStatusGlyph.js';
@@ -335,6 +335,7 @@ function PopoverPresentation({
       : triggerAppearance === 'control' ? controlFace
         : statusTrigger ? statusFace : null;
   const iconColors = usePluginIconButtonColors();
+  const footIconFrame = usePhoneFootIconFrameStyle();
   const iconChrome = (state: HappierPressableStyleState) => resolveHappierIconButtonChrome({
     size: well ? HAPPIER_ICON_BUTTON_WELL_SIZE : rowControl?.sizePx ?? HAPPIER_ICON_BUTTON_SIZE, variant: well ? 'well' : 'plain',
     selected: state.selected,
@@ -429,7 +430,7 @@ function PopoverPresentation({
           // on a narrow row it takes the row's width up to the field box's own maximum.
           // The field box inside draws the ring.
           ...(fieldTrigger ? { alignSelf: fieldTrigger.density === 'chip' ? 'flex-start' : 'stretch', alignItems: 'stretch', ...HAPPIER_FOCUS_RING_DELEGATED_STYLE } : {}),
-          ...(!fieldTrigger && iconOnly ? iconChrome(state).frame : {}),
+          ...(!fieldTrigger && iconOnly ? { ...iconChrome(state).frame, ...footIconFrame } : {}),
           opacity: state.disabled ? 0.45 : state.pressed ? HAPPIER_PRESS_FEEDBACK_V1.opacity : 1,
           ...happierInteractionTransitionStyle(state, ['opacity']),
         })}
