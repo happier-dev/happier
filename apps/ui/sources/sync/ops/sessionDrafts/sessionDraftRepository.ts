@@ -204,7 +204,17 @@ type UndeliveredFirstMessage = Readonly<{
     attachmentSourceIds: readonly string[];
 }>;
 
+const botTemplateTryDraftSchema = z.object({
+    releaseKey: z.string(),
+    agentName: z.string(),
+    question: z.string(),
+    reason: z.enum(['app_closed', 'computer_stopped']),
+});
+type BotTemplateTryDraft = Readonly<z.infer<typeof botTemplateTryDraftSchema>>;
+
 export type SessionDraftLocalSupplement = Readonly<{
+    /** A Try can be interrupted before its template is copied to a New Session. */
+    botTemplateTry?: BotTemplateTryDraft;
     /** Messages that left the box at Send and are still in this device's custody, oldest first. */
     submittedComposers?: readonly SubmittedComposerDraft[];
     /** Local action-operation correlation; never sealed or sent to the server. */
@@ -1128,6 +1138,7 @@ function normalizeLocalSupplement(value: unknown, expectedAddress: SessionDraftA
         ? candidate.launchUserAttemptId.trim()
         : '';
     const normalized: {
+        botTemplateTry?: BotTemplateTryDraft;
         submittedComposers?: readonly SubmittedComposerDraft[];
         launchUserAttemptId?: string;
         embedNewSessionOwnerId?: string;
@@ -1139,6 +1150,10 @@ function normalizeLocalSupplement(value: unknown, expectedAddress: SessionDraftA
         legacyNewSessionDraftV1?: true;
         legacyExistingSessionDraftV1?: true;
     } = {};
+    if (expectedAddress.kind === 'newSession') {
+        const tried = botTemplateTryDraftSchema.safeParse(candidate.botTemplateTry);
+        if (tried.success) normalized.botTemplateTry = tried.data;
+    }
     if (launchUserAttemptId) normalized.launchUserAttemptId = launchUserAttemptId;
     const submittedComposers = z.array(submittedComposerDraftSchema).safeParse(candidate.submittedComposers);
     if (submittedComposers.success) normalized.submittedComposers = submittedComposers.data;
@@ -1678,8 +1693,8 @@ export class SessionDraftRepository {
         const state = this.getScopeState(scope);
         const recordKey = this.storageKey(scope);
         for (const [key, replica] of state.replicas) {
-            // Unauthored New Session context lives only for this process (see `seededContext`).
-            const stored = isUnauthoredNewSessionContext(replica) ? undefined : replica;
+            // A Try needs local recovery even before Make own authors a Session draft.
+            const stored = isUnauthoredNewSessionContext(replica) && !replica.localSupplement.botTemplateTry ? undefined : replica;
             if (state.persisted.get(key) === stored) continue;
             if (stored) {
                 this.storage.set(sessionDraftRowKey(recordKey, key), serializeSessionDraftReplica(stored));
@@ -2099,6 +2114,7 @@ export class SessionDraftRepository {
             discussionMutationAttempt?: SessionDiscussionDraftMutationAttempt | null;
             sessionMessagingMutationAttempt?: SessionMessagingDraftMutationAttempt | null;
             newSessionLocalState?: NewSessionDraftLocalState | null;
+            botTemplateTry?: BotTemplateTryDraft | null;
             legacyNewSessionDraftV1?: true | null;
             legacyExistingSessionDraftV1?: true | null;
         }>;
@@ -2126,6 +2142,10 @@ export class SessionDraftRepository {
             const ownerId = params.patch.embedNewSessionOwnerId.trim();
             if (ownerId) nextSupplement.embedNewSessionOwnerId = ownerId;
             else delete nextSupplement.embedNewSessionOwnerId;
+        }
+        if (params.address.kind === 'newSession') {
+            if (params.patch.botTemplateTry === null) delete nextSupplement.botTemplateTry;
+            else if (params.patch.botTemplateTry !== undefined) nextSupplement.botTemplateTry = params.patch.botTemplateTry;
         }
         if (params.patch.newSessionLocalState === null) delete nextSupplement.newSessionLocalState;
         else if (params.patch.newSessionLocalState !== undefined) nextSupplement.newSessionLocalState = params.patch.newSessionLocalState;

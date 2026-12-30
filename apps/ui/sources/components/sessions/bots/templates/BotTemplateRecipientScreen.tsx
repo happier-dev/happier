@@ -31,6 +31,10 @@ import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveAc
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 
+function botTemplateDraftId(source: BotTemplateReleaseSourceV2, words?: string): string {
+    return uuidv5(JSON.stringify(['happier.bot-template-draft.v1', source, ...(words === undefined ? [] : [words])]), uuidv5.URL);
+}
+
 const UpdateReview = React.lazy(() => import('./BotTemplateUpdateReview').then(module => ({ default: module.BotTemplateUpdateReview })));
 
 type BotTemplateRecipientProps = Readonly<{
@@ -80,8 +84,15 @@ function RecipientWithSetup({ reader, ...props }: Pick<React.ComponentProps<type
     const content = preview?.release.content;
     const scope = presented && execution.ready ? execution.binding?.scope ?? null : null;
     const target = useBotTemplateTryTarget(content ? scope : null, content ?? null);
+    const words = props.ownWords?.words;
+    const draftId = React.useMemo(() => botTemplateDraftId(props.source, words), [props.source, words]);
+    const releaseKey = preview ? JSON.stringify([preview.release.version, preview.revision]) : null;
+    const draft = React.useMemo(() => scope && releaseKey ? {
+        scope, address: { kind: 'newSession' as const, draftId }, releaseKey,
+    } : null, [scope, draftId, releaseKey]);
     const tryIt = useBotTemplateTry({
-        templateKey: scope && preview ? JSON.stringify([scope, execution.binding?.revision, preview.source, preview.release.version, preview.revision]) : null,
+        draft,
+        templateKey: scope && preview ? JSON.stringify([scope, execution.binding?.revision, draftId, preview.source, preview.release.version, preview.revision]) : null,
         instructions: content ? readRoleInlineInstructionsV1(content.startsAs.role.instructions) : '',
         target,
         getSignal: execution.getSignal,
@@ -135,7 +146,7 @@ export function BotTemplateRecipientBody({ reader, source, serverId, onDraftOpen
         if (onMakeOwn) { onMakeOwn(); return; }
         const { binding } = execution;
         if (!binding || !execution.isCurrent()) return;
-        const draftId = uuidv5(JSON.stringify(['happier.bot-template-draft.v1', source, ...(ownWords ? [ownWords.words] : [])]), uuidv5.URL);
+        const draftId = botTemplateDraftId(source, ownWords?.words);
         // Making it again returns to the Bot already begun, with the person's own edits; a sent draft is gone and starts fresh.
         if (getSessionDraftSnapshot(binding.scope, { kind: 'newSession', draftId })?.materialized) {
             if (selections) {
