@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPostgresqlObservationNormalizer } from '@happier-dev/databases/postgresql';
 import { TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/database-protocol';
+import { PAGE_EVENT_MISSING_ANALYTICS_NAME_V1 } from '@happier-dev/protocol/deployments/telemetryAnalyticsV1';
 import { readPostSiteVisits } from '../../../social/src/posting.js';
 import { scheduledPosts } from '../../../social/src/postRecords.js';
 import { readWeeklyLearningDocument } from '../../../social/src/workflows.js';
@@ -898,6 +899,36 @@ function storeContract(open: () => Promise<StoreFixture>) {
         expect(await store.deleteActor(partition, 'one')).toEqual({ deleted: 0 });
         expect(await store.exportEvents({ ...window(), limit: 5 })).toMatchObject({ events: [{ id: 'b' }], hasMore: false });
         expect(await store.exportEvents({ ...window(), partition: other, limit: 5 })).toMatchObject({ events: [{ id: 'a' }] });
+    });
+
+    it('pages the latest missing observation per rule within one Environment', async () => {
+        const { store } = fixture;
+        const missing = (id: string, ruleId: string | number, at: number) => ({
+            id, name: PAGE_EVENT_MISSING_ANALYTICS_NAME_V1, at, properties: { ruleId, path: '/offer' },
+        });
+        await store.ingest(partition, [missing('latest', 'offer', start + 8), missing('earlier', 'offer', start + 1),
+            missing('second-rule', 'receipt', start + 2), missing('malformed', 7, start + 3),
+            missing('outside-window', 'offer', now)]);
+        await store.ingest(other, [missing('other-environment', 'offer', start + 30)]);
+        const input = { ...window(), kind: 'names', limit: 1 } as const;
+
+        const names = await store.listCatalog({ ...input, arrivalHistory: true });
+        expect(TELEMETRY_ANALYTICS_SCHEMAS_V1.names.result.parse(names)).toEqual({
+            events: [{ name: PAGE_EVENT_MISSING_ANALYTICS_NAME_V1, count: 4, days: [0, 0, 0, 0, 0, 0, 4], lastArrivedAtMs: start + 8 }],
+            hasMore: false, pageEventObservations: [],
+        });
+        expect(await store.listCatalog(input)).toEqual({
+            events: [{ name: PAGE_EVENT_MISSING_ANALYTICS_NAME_V1, count: 4 }], hasMore: false,
+        });
+
+        const observations = { ...input, pageEventObservations: true } as const;
+        const first = await store.listCatalog(observations);
+        expect(TELEMETRY_ANALYTICS_SCHEMAS_V1.names.result.parse(first)).toEqual({
+            events: [], pageEventObservations: [{ ruleId: 'offer', sinceMs: start + 8 }], hasMore: true,
+        });
+        expect(await store.listCatalog({ ...observations, offset: 1 })).toEqual({
+            events: [], pageEventObservations: [{ ruleId: 'receipt', sinceMs: start + 2 }], hasMore: false,
+        });
     });
 
     it('pages catalog results and clears only the requested partition', async () => {

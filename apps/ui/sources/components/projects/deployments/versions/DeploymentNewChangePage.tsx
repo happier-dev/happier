@@ -8,12 +8,9 @@ import { useLayoutPresentationActive } from '@/components/ui/presentation/Plugin
 import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 import { Modal } from '@/modal';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { selectMostRecentSourceCheckout } from '@/sync/domains/workspaces/workspaceRefs';
-import { useServerScopedMachine, useWorkspaceRefsSelector } from '@/sync/store/hooks';
 import { t } from '@/text';
 
 import { deploymentInsightsPath } from '../deploymentInsightsNavigation';
-import { readDeploymentMachineOnline } from '../deploymentPresentation';
 import { useDeploymentPlatformTargets } from '../DeploymentPlatformTargetSheet';
 import { useDeploymentProject } from '../useDeploymentProject';
 import { useDeploymentCollection, useDeploymentEnvironmentRecord } from '../useDeploymentReads';
@@ -25,7 +22,7 @@ import { buildFinishedDesign } from './newChange/useFinishedDesigns';
 import { VisitorChangeComposer } from './newChange/VisitorChangeComposer';
 import { useVisitorChangeDrafts } from './newChange/useVisitorChangeDraft';
 import { openTestStart } from './openTestStart';
-import { useDeploymentPagePictures } from './useDeploymentPagePictures';
+import { useDeploymentPagePictures, useDeploymentPictureMachineId } from './useDeploymentPagePictures';
 import { useDeploymentPages } from './useDeploymentPages';
 import { useDeploymentChanges, useDeploymentVersionActions } from './useDeploymentVersions';
 
@@ -53,8 +50,7 @@ export function DeploymentNewChangePage({ lifetime, projectSourceId, environment
         candidate.deletedAtMs === undefined && candidate.capabilities.deploy ? [{ environmentId: candidate.id, name: title }] : []), [inventory]);
     const pages = useDeploymentPages(lifetime, { projectSourceId, environmentId });
     const [inView, setInView] = React.useState<readonly string[]>(NO_PAGES);
-    const checkoutMachineId = useWorkspaceRefsSelector((refs) => selectMostRecentSourceCheckout(refs, projectSourceId, serverId, 'machine')?.machineId ?? null);
-    const pictureMachineId = useServerScopedMachine(serverId, checkoutMachineId, readDeploymentMachineOnline) === true ? checkoutMachineId : null;
+    const pictureMachineId = useDeploymentPictureMachineId(serverId, projectSourceId);
     const siteAddress = pages.address;
     const pageAddresses = React.useMemo(() => siteAddress === null ? NO_PAGES : inView.map((path) => new URL(path, siteAddress).href), [inView, siteAddress]);
     const taken = useDeploymentPagePictures(lifetime, pictureMachineId, pageAddresses);

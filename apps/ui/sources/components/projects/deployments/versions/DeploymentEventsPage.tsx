@@ -1,0 +1,42 @@
+import * as React from 'react';
+import type { DeploymentReadDemandV1 } from '@happier-dev/deployments';
+
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { t } from '@/text';
+
+import { deploymentInsightsPath } from '../deploymentInsightsNavigation';
+import { DeploymentEventsView } from './DeploymentEventsView';
+import { useDeploymentPagePictures, useDeploymentPictureMachineId } from './useDeploymentPagePictures';
+import { useDeploymentEvents } from './useDeploymentEvents';
+
+/** What the app of one Environment tells Insights. */
+export function DeploymentEventsPage({ lifetime, demand, projectSourceId, environmentId, open }: Readonly<{
+    lifetime: ServerAccountScopeLifetime;
+    demand: DeploymentReadDemandV1;
+    projectSourceId: string;
+    environmentId: string;
+    open: (subPath: string) => void;
+}>) {
+    const address = React.useMemo(() => ({ id: environmentId, projectSourceId }), [environmentId, projectSourceId]);
+    const read = useDeploymentEvents(lifetime, { projectSourceId, environmentId }, demand);
+    const { items } = read;
+    const nowMs = React.useMemo(() => Date.now(), [items]);
+    const pictureMachineId = useDeploymentPictureMachineId(lifetime.scope.serverId, projectSourceId);
+    const pageAddresses = React.useMemo(() => [...new Set(items.flatMap(({ place }) => place ? [place.address] : []))], [items]);
+    const pictures = useDeploymentPagePictures(lifetime, pictureMachineId, pageAddresses);
+    if (items.length === 0 && read.status !== 'ready') {
+        if (read.status === 'off') {
+            return <SurfaceStateCard kind="empty" title={t('visitorVersions.eventsEmptyTitle')} reason={t('visitorVersions.eventsOff')}
+                action={{ label: t('visitorVersions.turnOnInsights'), onPress: () => open(deploymentInsightsPath(address, 'enable')) }} />;
+        }
+        const loading = read.status === 'loading', older = read.code === 'telemetry_arrival_history_unavailable';
+        return <SurfaceStateCard kind={loading ? 'loading' : read.status === 'denied' ? 'denied' : 'unavailable'}
+            title={t(loading ? 'common.loading' : older ? 'visitorVersions.eventsOlder' : 'visitorVersions.notRead')} reason={older ? t('visitorVersions.eventsOlderBody') : undefined} diagnosticCode={read.code ?? undefined}
+            action={read.failure?.retryable ? { label: t('common.retry'), onPress: read.retry } : undefined} />;
+    }
+    return <DeploymentEventsView events={items} nowMs={nowMs} pictures={pictures} incomplete={read.status === 'unavailable'} onRetry={read.failure?.retryable ? read.retry : undefined}
+        onOpenUse={(use) => open(use.kind === 'test' ? deploymentInsightsPath(address, 'tests', use.id) : deploymentInsightsPath(address, 'product'))}
+        onOpenTests={() => open(deploymentInsightsPath(address, 'tests'))}
+        onUseInTest={() => open(deploymentInsightsPath(address, 'newTest'))} />;
+}

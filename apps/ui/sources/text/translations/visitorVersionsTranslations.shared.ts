@@ -465,6 +465,15 @@ export type VisitorVersionsCopy = Readonly<{
     lastOne: string;
     usedMore: string;
     partMissing: string;
+    eventPageview: string;
+    partGone: string;
+    firstArrived: string;
+    useInTest: string;
+    testCount: string;
+    eventsEmptyCode: string;
+    eventsSomeMissing: string;
+    eventsOlder: string;
+    eventsOlderBody: string;
     eventsOff: string;
     changeShares: string;
     changeSharesBody: string;
@@ -551,6 +560,7 @@ export function createVisitorVersionsTranslations(copy: VisitorVersionsCopy) {
             closedAskSeveral: fillTranslation<{ names: string; environment: string }>(copy.closedAskSeveral),
             lastOne: fillTranslation<{ when: string }>(copy.lastOne),
             usedMore: fillTranslation<{ count: number }>(copy.usedMore),
+            testCount: fillTranslation<{ count: number }>(copy.testCount),
             partMissing: fillTranslation<{ address: string; when: string }>(copy.partMissing),
             takeOut: fillTranslation<{ name: string }>(copy.takeOut),
             whyGroup: fillTranslation<{ group: string }>(copy.whyGroup),

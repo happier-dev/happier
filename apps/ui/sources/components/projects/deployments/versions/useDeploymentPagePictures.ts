@@ -3,6 +3,10 @@ import * as React from 'react';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { captureBrowserPagePictureViaMachineRpc } from '@/sync/domains/browser/control/machineRpc';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { selectMostRecentSourceCheckout } from '@/sync/domains/workspaces/workspaceRefs';
+import { useServerScopedMachine, useWorkspaceRefsSelector } from '@/sync/store/hooks';
+
+import { readDeploymentMachineOnline } from '../deploymentPresentation';
 
 export type DeploymentPagePicture = Readonly<{ uri: string; title: string | null }>;
 
@@ -18,7 +22,13 @@ type PictureRequest = Readonly<{
     cancellation: AbortController;
 }>;
 
-/** The composer supplies its connected Machine and the addresses currently on screen. An address without a picture answers null, one still on its way is missing. */
+/** The connected computer with this Project's latest folder takes the pictures; without one there are none. */
+export function useDeploymentPictureMachineId(serverId: string, projectSourceId: string): string | null {
+    const machineId = useWorkspaceRefsSelector((refs) => selectMostRecentSourceCheckout(refs, projectSourceId, serverId, 'machine')?.machineId ?? null);
+    return useServerScopedMachine(serverId, machineId, readDeploymentMachineOnline) === true ? machineId : null;
+}
+
+/** The page supplies its connected Machine and the addresses currently on screen. An address without a picture answers null, one still on its way is missing. */
 export function useDeploymentPagePictures(
     lifetime: ServerAccountScopeLifetime | null,
     machineId: string | null,

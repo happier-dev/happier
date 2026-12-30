@@ -130,7 +130,7 @@ export function createAnalyticsActions(admitSource: CaptureSourceAdmission): Rec
                 (input, { store, partition }) => store.queryReferralChannels({ ...input, partition })),
         [database.databaseActionLocalIdV1(database.TELEMETRY_EVENTS_NAMES_LIST_ACTION_ID_V1)]:
             read(database.TELEMETRY_EVENTS_NAMES_LIST_ACTION_ID_V1, schemas.names, [...windowFields, ...pageFields],
-                (input, { store, partition }) => store.listCatalog({ ...input, partition, kind: 'names' })),
+                (input, { store, partition }, { signal }) => store.listCatalog({ ...input, partition, kind: 'names', signal })),
         [database.databaseActionLocalIdV1(database.TELEMETRY_EVENTS_PROPERTIES_LIST_ACTION_ID_V1)]:
             read(database.TELEMETRY_EVENTS_PROPERTIES_LIST_ACTION_ID_V1, schemas.properties, [...windowFields, ...pageFields, event],
                 (input, { store, partition }) => store.listCatalog({ ...input, partition, kind: 'properties' })),

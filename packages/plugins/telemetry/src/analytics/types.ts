@@ -33,6 +33,11 @@ export type ReferralQuery = AnalyticsWindow & Readonly<{
     attribution?: ReturnType<typeof TELEMETRY_ANALYTICS_SCHEMAS_V1['referralChannels']['input']['parse']>['attribution'];
 }>;
 export type Page = Readonly<{ limit: number; offset?: number }>;
+export type AnalyticsCatalogNamesInput = AnalyticsWindow & Page & { kind: 'names' } & Pick<
+    ReturnType<typeof TELEMETRY_ANALYTICS_SCHEMAS_V1.names.input.parse>, 'arrivalHistory' | 'pageEventObservations'
+>;
+export type AnalyticsPageEventObservation = NonNullable<AnalyticsCatalogNames['pageEventObservations']>[number];
+export type AnalyticsCatalogNames = Result<'names'>;
 
 export type AnalyticsExportInput = AnalyticsWindow & Page & { format?: 'json' | 'ndjson' };
 export type AnalyticsExportEvent = Extract<Result<'export'>, { format: 'json' }>['events'][number];
@@ -79,7 +84,7 @@ export interface AnalyticsStore {
         }
     >;
     queryLive(input: { partition: string; until: number; signal?: AbortSignal }): Promise<Result<'live'>>;
-    listCatalog(input: AnalyticsWindow & Page & { kind: 'names' }): Promise<Result<'names'>>;
+    listCatalog(input: AnalyticsCatalogNamesInput): Promise<AnalyticsCatalogNames>;
     listCatalog(input: AnalyticsWindow & Page & { kind: 'properties'; event?: string }): Promise<Result<'properties'>>;
     lastSampleAt(partition: string): Promise<number | null>;
     listPartitions(prefix: string): Promise<readonly string[]>;

@@ -16,6 +16,8 @@ import { comparisonQuery, versionCohortDayMs } from './versionComparisonQuery.js
 import { botTrafficDayMs, botTrafficPageSize, botVisitEvent, productEventPredicate, projectBotTrafficPage, type BotTrafficRow } from './botTraffic.js';
 import { selectWebVitalSamples, webVitalEvent, webVitalMetricSql, webVitalPageSize, type WebVitalsRow } from './webVitals.js';
 import { projectVisits, visitMetricsSql, visitPageviewWindow, type AnalyticsVisitMetrics } from './visits.js';
+import { catalogArrivalDays, catalogArrivalPage, missingEventName } from './catalogArrivalHistory.js';
+import type { AnalyticsCatalogNames, AnalyticsCatalogNamesInput, AnalyticsPageEventObservation, Page } from './types.js';
 
 export const analyticsDatabaseDefinition = {
     migrations: [{ version: 1, id: 'analytics-events', async up(tx: DaemonDatabaseMigrationTransaction) {
@@ -192,16 +194,31 @@ export function createSqliteAnalyticsStore(
         }), hasMore: rows.length > input.limit };
     };
 
-    async function listCatalog(input: AnalyticsWindow & { kind: 'names'; limit: number; offset?: number }): Promise<{ events: { name: string; count: number }[]; hasMore: boolean }>;
-    async function listCatalog(input: AnalyticsWindow & { kind: 'properties'; limit: number; offset?: number; event?: string }): Promise<{ propertyKeys: string[]; hasMore: boolean }>;
-    async function listCatalog(input: AnalyticsWindow & { kind: 'names' | 'properties'; limit: number; offset?: number; event?: string }) {
-        const { where, params } = selection(input);
+    async function listCatalog(input: AnalyticsCatalogNamesInput): Promise<AnalyticsCatalogNames>;
+    async function listCatalog(input: AnalyticsWindow & Page & { kind: 'properties'; event?: string }): Promise<{ propertyKeys: string[]; hasMore: boolean }>;
+    async function listCatalog(input: AnalyticsCatalogNamesInput | (AnalyticsWindow & Page & { kind: 'properties'; event?: string })) {
+        input.signal?.throwIfAborted();
+        const observations = input.kind === 'names' && input.pageEventObservations;
+        const { where, params } = selection(observations ? { ...input, event: missingEventName } : input);
         const paging = [...params, input.limit + 1, input.offset ?? 0];
+        if (observations) {
+            const rows = await database.query<AnalyticsPageEventObservation>(`
+                SELECT json_extract(properties, '$.ruleId') AS ruleId, MAX(at) AS sinceMs
+                FROM analyticsEvents WHERE ${where} AND json_type(properties, '$.ruleId') = 'text' AND ruleId <> ''
+                GROUP BY ruleId ORDER BY ruleId LIMIT ? OFFSET ?`, paging);
+            return { events: [], pageEventObservations: rows.slice(0, input.limit), hasMore: rows.length > input.limit };
+        }
         if (input.kind === 'names') {
-            const rows = await database.query<{ name: string; count: number }>(`
-                SELECT name, COUNT(*) AS count FROM analyticsEvents WHERE ${where}
-                GROUP BY name ORDER BY count DESC, name LIMIT ? OFFSET ?`, paging);
-            return { events: [...rows.slice(0, input.limit)], hasMore: rows.length > input.limit };
+            const days = input.arrivalHistory ? catalogArrivalDays(input.until) : [];
+            const history = input.arrivalHistory
+                ? `, MAX(at) AS lastArrivedAtMs, json_array(${days.map(() => 'COUNT(*) FILTER (WHERE at >= ? AND at < ?)').join(', ')}) AS dailyCounts`
+                : '';
+            const rows = await database.query<{ name: string; count: number; lastArrivedAtMs?: number; dailyCounts?: string }>(`
+                SELECT name, COUNT(*) AS count${history} FROM analyticsEvents WHERE ${where}
+                GROUP BY name ORDER BY count DESC, name LIMIT ? OFFSET ?`, [...days.flatMap(day => [day.start, day.end]), ...paging]);
+            const events = rows.slice(0, input.limit).map(({ dailyCounts, ...row }) =>
+                dailyCounts === undefined ? row : { ...row, days: JSON.parse(dailyCounts) as number[] });
+            return catalogArrivalPage(input, events, rows.length > input.limit);
         }
         const rows = await database.query<{ key: string }>(`
             SELECT DISTINCT p.key FROM analyticsEvents, json_each(properties) p WHERE ${where} AND p.key <> ''

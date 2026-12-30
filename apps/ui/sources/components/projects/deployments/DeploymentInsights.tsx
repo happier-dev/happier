@@ -35,6 +35,9 @@ const LazyDeploymentEnvironmentTelemetry = React.lazy(async () => ({
 const LazyDeploymentNewChangePage = React.lazy(async () => ({
     default: (await import('./versions/DeploymentNewChangePage')).DeploymentNewChangePage,
 }));
+const LazyDeploymentEventsPage = React.lazy(async () => ({
+    default: (await import('./versions/DeploymentEventsPage')).DeploymentEventsPage,
+}));
 const LazyDeploymentVersionsPage = React.lazy(async () => ({
     default: (await import('./versions/DeploymentVersionsPage')).DeploymentVersionsPage,
 }));
@@ -89,7 +92,7 @@ function insightsLensTitles(errorsLabel: string, locale: string): Record<typeof 
 
 /** Tests and flags work without Analytics; events are what Analytics counts. */
 function insightsLenses(row: InventoryRow): readonly (typeof DEPLOYMENT_INSIGHTS_LENSES[number] | typeof DEPLOYMENT_INSIGHTS_KEYED_LENSES[number])[] {
-    return row.environment.telemetryPlacement ? [...DEPLOYMENT_INSIGHTS_LENSES, 'tests', 'flags'] : ['tests', 'flags'];
+    return row.environment.telemetryPlacement ? [...DEPLOYMENT_INSIGHTS_LENSES, 'tests', 'events', 'flags'] : ['tests', 'flags'];
 }
 
 function InsightsInventory({ lifetime, demand, location, picker, column, autoOpen, open }: InsightsScope & Readonly<{
@@ -261,6 +264,11 @@ export function DeploymentInsights({ lifetime, placement, subPath, columnVisible
         return <React.Suspense fallback={<SurfaceStateCard kind="loading" title={t('common.loading')} />}>
             <LazyDeploymentVersionsPage lifetime={lifetime} demand={demand} projectSourceId={location.projectSourceId} environmentId={location.environmentId}
                 lens={location.lens} changeKey={location.key} round={location.round} open={open} />
+        </React.Suspense>;
+    }
+    if (placement === 'page' && location.kind === 'environment' && location.lens === 'events') {
+        return <React.Suspense fallback={<SurfaceStateCard kind="loading" title={t('common.loading')} />}>
+            <LazyDeploymentEventsPage key={location.environmentId} lifetime={lifetime} demand={demand} projectSourceId={location.projectSourceId} environmentId={location.environmentId} open={open} />
         </React.Suspense>;
     }
     if (placement === 'page' && location.kind === 'environment' && (location.lens === 'newTest' || location.lens === 'newFlag')) {

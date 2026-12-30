@@ -40,7 +40,10 @@ const pageEventObservation = {
     key: text, revision: positive, versionId: text, ruleId: text, pathIndex: integer,
 };
 export type PageEventMissingObservationV1 = z.infer<typeof pageEventMissingObservationSchema>;
-const pageEventMissingObservationSchema = z.strictObject({ ...pageEventObservation, sinceMs: integer });
+const pageEventMissingObservationSchema = z.union([
+    z.strictObject({ ruleId: text, sinceMs: integer }),
+    z.strictObject({ ...pageEventObservation, sinceMs: integer }),
+]);
 
 const analyticsVersionOutcome = z.enum(['assigned', 'shown', 'couldnt_show']);
 const analyticsVersionContext = z.discriminatedUnion('kind', [
@@ -296,7 +299,8 @@ const exportPagination = { hasMore: z.boolean(), nextOffset: z.nullable(integer)
 
 /** The same closed operands and results are used by every transport of the analytics Actions. */
 export const TELEMETRY_ANALYTICS_SCHEMAS_V1 = {
-    names: { input: projectZodProtocolSchema(namesInput), result: projectZodProtocolSchema(z.strictObject({
+    names: { pageEventMissingName: PAGE_EVENT_MISSING_ANALYTICS_NAME_V1,
+        input: projectZodProtocolSchema(namesInput), result: projectZodProtocolSchema(z.strictObject({
         events: z.array(z.strictObject({
             name: text, count: integer,
             days: z.optional(z.array(integer).check(z.length(7))), lastArrivedAtMs: z.optional(integer),
