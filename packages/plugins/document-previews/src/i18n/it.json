@@ -132,5 +132,6 @@
   "plugins.documentPreviews.officePage.ordinals": "1|2|3|4|5|6|7|8|9|10",
   "plugins.documentPreviews.officePage.newWords": "Nuovo testo in questo paragrafo",
   "plugins.documentPreviews.officePage.restAsWas": "Tutto il resto è come prima.",
-  "plugins.documentPreviews.word.contents": "I numeri di pagina si aggiornano quando Word apre il file."
+  "plugins.documentPreviews.word.contents": "I numeri di pagina si aggiornano quando Word apre il file.",
+  "plugins.documentPreviews.word.gone": "La versione precedente non è più conservata, quindi non ci sono né Annulla né la copia con revisioni."
 }

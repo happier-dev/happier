@@ -132,5 +132,6 @@
   "plugins.documentPreviews.officePage.ordinals": "erste|zweite|dritte|vierte|fünfte|sechste|siebte|achte|neunte|zehnte",
   "plugins.documentPreviews.officePage.newWords": "Neuer Text in diesem Absatz",
   "plugins.documentPreviews.officePage.restAsWas": "Alles andere ist wie vorher.",
-  "plugins.documentPreviews.word.contents": "Die Seitenzahlen stimmen wieder, sobald Word die Datei öffnet."
+  "plugins.documentPreviews.word.contents": "Die Seitenzahlen stimmen wieder, sobald Word die Datei öffnet.",
+  "plugins.documentPreviews.word.gone": "Die frühere Version ist nicht mehr da. Darum gibt es kein Rückgängig und keine Kopie mit markierten Änderungen."
 }

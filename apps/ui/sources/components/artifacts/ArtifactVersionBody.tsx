@@ -33,5 +33,6 @@ export function ArtifactVersionBody(props: Readonly<{
         <ArtifactProseBody markdown={body} />
     </ArtifactReadOnlyPreview>;
     return <ArtifactBinaryBody artifactId={artifact.id} reference={body} bodyVersion={bodyVersion} name={artifact.title || t('artifacts.untitled')}
+        officeWordReview={artifact.rawHeader?.officeWordReview}
         readBytes={readBytes} scope={props.scope} onReadFailedForGood={props.onReadFailedForGood} />;
 }

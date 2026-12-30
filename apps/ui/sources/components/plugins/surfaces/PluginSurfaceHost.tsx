@@ -1,5 +1,7 @@
 import { PluginSurfaceFailureSummaryContext } from '@/components/plugins/shared/pluginSurfaceStateTitle';
 import { resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedPluginText';
+import { resolveAccountDisplayLabelV1 } from '@happier-dev/protocol/account/accountDisplayProfileV1';
+import { useShareViewerProfile } from '@/components/sharing/useShareViewerProfile';
 import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/protocol/account/encryptionMode';
 import * as React from 'react';
 import { randomUUID } from '@/platform/randomUUID';
@@ -2779,6 +2781,10 @@ function PluginSurfaceHostMount(props: Readonly<(
     // The bound file and the checkout are both selected by the host.
     const stagedWorkspaceFileTarget = mountedWorkspaceFile && resolvedSurfaceTarget.resolved ? resolvedSurfaceTarget.target : undefined;
     const stagedWorkspaceFileAccount = mountedWorkspaceFile ? accountLifetime?.scope : undefined;
+    const wordViewerScope = mountedPluginId === 'happier.document-previews' && mountedWorkspaceFile?.path.toLowerCase().endsWith('.docx')
+        ? stagedWorkspaceFileAccount ?? null : null;
+    const wordAuthor = useShareViewerProfile(wordViewerScope);
+    const wordAuthorName = wordAuthor ? resolveAccountDisplayLabelV1(wordAuthor) ?? undefined : undefined;
     const ordinaryLaunchInput = React.useMemo(() => {
         if (stagedWorkspaceFile) {
             return readMountedWorkspaceFileViewerLaunch({
@@ -2788,17 +2794,18 @@ function PluginSurfaceHostMount(props: Readonly<(
             });
         }
         if (mountedContent?.workspaceFile) {
-            return readMountedOpaqueWorkspaceFileViewerLaunch({
+            const checkout = readMountedOpaqueWorkspaceFileViewerLaunch({
                 target: stagedWorkspaceFileTarget,
                 account: stagedWorkspaceFileAccount,
                 binding: mountedContent,
                 fileViewerPosition,
                 pageCodeForeign,
             });
+            return wordAuthorName && 'workspaceFile' in checkout ? { ...checkout, authorName: wordAuthorName } : checkout;
         }
         return rawLaunchInput === undefined ? undefined
             : cloneStrictPluginJsonValue(rawLaunchInput, 'surface.launchInput') as PluginUiLaunchInputV1;
-    }, [rawLaunchInput, mountedContent, fileViewerPosition, pageCodeForeign, stagedWorkspaceFile, stagedWorkspaceFileAccount, stagedWorkspaceFileTarget]);
+    }, [rawLaunchInput, mountedContent, fileViewerPosition, pageCodeForeign, stagedWorkspaceFile, stagedWorkspaceFileAccount, stagedWorkspaceFileTarget, wordAuthorName]);
     const ordinaryLaunch = React.useMemo<RenderContext['launch']>(() => props.launch === undefined ? undefined
         : Object.freeze({ kind: 'explicit', ...(ordinaryLaunchInput === undefined ? {} : { input: ordinaryLaunchInput }) }),
     [ordinaryLaunchInput, props.launch]);

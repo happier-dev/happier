@@ -53,6 +53,7 @@ export function OfficeChangeCard({ review, head, notes = [], onPrevious, onNext,
             </div>
         </section>;
     }
+    const earlierVersionGone = change.notices.includes('earlier_version_gone');
     const count = change.changes.length;
     const oldText = shown(delta.beforeText, delta.before);
     const newText = shown(delta.afterText, delta.after);
@@ -83,9 +84,9 @@ export function OfficeChangeCard({ review, head, notes = [], onPrevious, onNext,
             {listed && count > 1 ? <OfficeChangeList changes={change.changes} current={index} earlierVersionGone={change.notices.includes('earlier_version_gone')}
                 onChoose={chosen => { closeList(); onChoose(chosen); }} onClose={closeList} /> : null}
         </div>
-        {review.code ? <p className="office-card-problem" role="status">{copy('officePage.notUndone')}</p> : null}
+        {review.code && !earlierVersionGone ? <p className="office-card-problem" role="status">{copy('officePage.notUndone')}</p> : null}
         <div className="office-card-answers">
-            <Button title={copy(count > 1 ? 'officePage.undoAll' : 'officePage.undo')} variant="secondary" disabled={busy} onPress={onUndo} testID="office-change-undo" />
+            {!earlierVersionGone ? <Button title={copy(count > 1 ? 'officePage.undoAll' : 'officePage.undo')} variant="secondary" disabled={busy} onPress={onUndo} testID="office-change-undo" /> : null}
             <Button title={copy(count > 1 ? 'officePage.keepAll' : 'officePage.keep')} variant="primary" disabled={busy} onPress={onKeep} testID="office-change-keep" />
         </div>
     </section>;

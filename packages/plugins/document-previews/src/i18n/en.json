@@ -132,5 +132,6 @@
   "plugins.documentPreviews.officePage.ordinals": "first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth",
   "plugins.documentPreviews.officePage.newWords": "New words in this paragraph",
   "plugins.documentPreviews.officePage.restAsWas": "Everything else is as it was.",
-  "plugins.documentPreviews.word.contents": "Page numbers update when Word opens it."
+  "plugins.documentPreviews.word.contents": "Page numbers update when Word opens it.",
+  "plugins.documentPreviews.word.gone": "The earlier version is no longer kept, so there is no Undo and no copy with tracked changes."
 }

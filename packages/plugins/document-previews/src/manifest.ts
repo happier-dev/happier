@@ -37,7 +37,8 @@ const viewFormats = Object.entries(formats).flatMap(([format, titleKey]) =>
             instancePolicy: 'singleton',
         } as const;
         const view: PluginUiViewV2Input = kind === 'app'
-            ? { ...detailsTab, container: 'detailsTab', target: { kind: 'app' } }
+            ? { ...detailsTab, ...(format === 'docx' ? { renderer: 'office-kept-word' } : {}),
+                    container: 'detailsTab', target: { kind: 'app' } }
             : kind === 'project'
                 ? { ...detailsTab, container: 'detailsTab', target: { kind: 'project' } }
                 : { ...detailsTab, container: 'detailsTab', target: { kind: 'session' } };
@@ -101,7 +102,10 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
             id: `office-${format}`, kind: 'hostedWeb' as const,
             source: { kind: 'artifact' as const, artifact: `office-${format}` }, mountedRender: true,
             requiredHostMethods: officeHostMethods,
-        }))],
+        })), {
+            id: 'office-kept-word', kind: 'hostedWeb', source: { kind: 'artifact', artifact: 'office-docx' }, mountedRender: true,
+            requiredHostMethods: officeHostMethods.filter(method => method !== 'watchOpenableContent'),
+        }],
     },
 });
 

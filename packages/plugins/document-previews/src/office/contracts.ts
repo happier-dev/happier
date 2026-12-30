@@ -23,7 +23,7 @@ const delta = object({
     place: OfficePlaceSchema, label: nonempty, before: value, after: value,
     name: nonempty.optional(), beforeText: string().optional(), afterText: string().optional(),
 }, closed);
-const version = object({ sha256: OfficeHashSchema }, closed);
+const version = object({ sha256: OfficeHashSchema, revision: nonempty.optional() }, closed);
 
 export const OfficeChangeSchema = object({
     changeId, source: OfficeSourceSchema, before: version, after: version,
@@ -36,7 +36,7 @@ export const OfficeInspectInputSchema = union([
     object({ source: OfficeSourceSchema, changeId: changeId.optional(), observedSha256: OfficeHashSchema.optional() }, closed),
 ]);
 export const OfficeInspectResultSchema = union([
-    object({ kind: literal('no_review') }, closed),
+    object({ kind: literal('no_review'), notices: array(nonempty).optional() }, closed),
     object({
         kind: literal('inspected'), address: OfficeAddressSchema, sheets: array(nonempty),
         cells: array(object({ ref: cellRef, value, formula: string().optional(), name: nonempty.optional(), text: string().optional() }, closed)),

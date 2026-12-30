@@ -132,5 +132,6 @@
   "plugins.documentPreviews.officePage.ordinals": "Pierwszy|Drugi|Trzeci|Czwarty|Piąty|Szósty|Siódmy|Ósmy|Dziewiąty|Dziesiąty",
   "plugins.documentPreviews.officePage.newWords": "Nowy tekst w tym akapicie",
   "plugins.documentPreviews.officePage.restAsWas": "Cała reszta jest jak wcześniej.",
-  "plugins.documentPreviews.word.contents": "Numery stron zaktualizują się po otwarciu w Wordzie."
+  "plugins.documentPreviews.word.contents": "Numery stron zaktualizują się po otwarciu w Wordzie.",
+  "plugins.documentPreviews.word.gone": "Wcześniejsza wersja nie jest już przechowywana, więc nie ma Cofnij ani kopii ze śledzonymi zmianami."
 }

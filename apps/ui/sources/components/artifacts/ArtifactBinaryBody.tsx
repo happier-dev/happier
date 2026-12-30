@@ -29,6 +29,9 @@ import { usePluginAccountUiProjectionInputs } from '@/sync/domains/plugins/avail
 import { resolvePluginUiClientExecutablePlatform } from '@/sync/domains/plugins/ui/projection';
 import { resolvePluginUiRuntimeFormFactor } from '@/components/appShell/panes/layout/resolveMultiPaneDeviceType';
 import { useDeviceType } from '@/utils/platform/responsive';
+import { resolveAccountDisplayLabelV1 } from '@happier-dev/protocol/account/accountDisplayProfileV1';
+import type { JsonObject } from '@happier-dev/protocol/json/strictJsonValue';
+import { useShareViewerProfile } from '@/components/sharing/useShareViewerProfile';
 
 /** A PDF well fits one page at the column's width (US Letter, the common page; taller A4 pages scroll a few points). */
 const PDF_PAGE_ASPECT = 11 / 8.5;
@@ -57,19 +60,30 @@ type ArtifactViewerMountProps = Pick<React.ComponentProps<typeof PluginSurfacePl
     source: NonNullable<ReturnType<typeof resolveArtifactFileViewer>>['source'];
     fallback: React.ReactElement;
     maxHeight: number;
+    prepare?: NonNullable<ReturnType<typeof resolveArtifactFileViewer>>['prepare'];
+    authorName?: string;
 }>;
 
-function ArtifactViewerMount({ bind, source, fallback, maxHeight, ...host }: ArtifactViewerMountProps) {
-    const [mounted] = React.useState(() => ({ bind, source }));
+function ArtifactViewerMount({ bind, source, fallback, maxHeight, prepare, authorName, ...host }: ArtifactViewerMountProps) {
+    const [mounted] = React.useState(() => ({ bind, source, prepare }));
     const [openableContent, setOpenableContent] = React.useState<ReturnType<typeof bind>>();
+    const [reviewLaunch, setReviewLaunch] = React.useState<JsonObject>();
     React.useEffect(() => {
         const controller = new AbortController();
+        if (mounted.prepare) {
+            void mounted.prepare(mounted.bind(controller.signal), controller.signal).then(prepared => {
+                if (controller.signal.aborted) return;
+                setReviewLaunch(prepared.launch);
+                setOpenableContent(prepared.binding);
+            });
+            return () => controller.abort();
+        }
         setOpenableContent(mounted.bind(controller.signal));
         return () => controller.abort();
     }, [mounted]);
     const binding = React.useMemo(() => openableContent ? { openableContent } : undefined, [openableContent]);
-    const launchInput = React.useMemo(() => openableContent ? { ref: openableContent.ref, source: mounted.source } : undefined,
-        [openableContent, mounted]);
+    const launchInput = React.useMemo(() => openableContent ? { ref: openableContent.ref, source: mounted.source,
+        ...reviewLaunch, ...(authorName ? { authorName } : {}) } : undefined, [openableContent, mounted, reviewLaunch, authorName]);
     if (!binding) return fallback;
     return <View style={{ maxHeight }}>
         <PluginSurfacePlacementHost {...host} optionalContent={fallback} binding={binding}
@@ -82,6 +96,7 @@ export function ArtifactBinaryBody(props: Readonly<{ artifactId: string; name: s
     /** The version these bytes belong to: Download saves the same one, also after a newer save. */
     bodyVersion?: number;
     writableRevision?: ArtifactRevisionV1;
+    officeWordReview?: unknown;
     readBytes: (artifactId: string, reference: ArtifactBlobReferenceV1, signal?: AbortSignal) => Promise<Uint8Array>;
     /** Bytes opened by the parent view's completed finite Account operation. */
     initialBytes?: Uint8Array;
@@ -108,9 +123,11 @@ export function ArtifactBinaryBody(props: Readonly<{ artifactId: string; name: s
         if (!projection || !scope || props.bodyVersion === undefined) return null;
         return resolveArtifactFileViewer({ artifactId: props.artifactId, bodyVersion: props.bodyVersion,
             name: props.name, mime: reference.mime, reference, readBytes: props.readBytes, initialBytes: props.initialBytes,
-            scope, projection, platform, formFactor, writableRevision: props.writableRevision });
+            scope, projection, platform, formFactor, writableRevision: props.writableRevision, officeWordReview: props.officeWordReview });
     }, [projection, scope, props.artifactId, props.bodyVersion, props.name, props.writableRevision, props.readBytes,
-        props.initialBytes, reference, platform, formFactor]);
+        props.initialBytes, reference, platform, formFactor, props.officeWordReview]);
+    const wordAuthor = useShareViewerProfile(pluginViewer?.keptWord ? scope : null);
+    const wordAuthorName = wordAuthor ? resolveAccountDisplayLabelV1(wordAuthor) ?? undefined : undefined;
     const window = useWindowDimensions();
     const [preview, setPreview] = React.useState<Preview>({ key, phase: 'loading' });
     const [attempt, setAttempt] = React.useState(0);
@@ -203,7 +220,8 @@ export function ArtifactBinaryBody(props: Readonly<{ artifactId: string; name: s
             : binaryFallback ? pluginViewer ? <ArtifactViewerMount
                 key={JSON.stringify([scope?.serverId, scope?.accountId, key, props.bodyVersion, props.name,
                     pluginViewer.placement.id, props.writableRevision?.headerVersion])}
-                {...pluginViewer} pluginUiProjection={projection}
+                bind={pluginViewer.bind} source={pluginViewer.source} placement={pluginViewer.placement}
+                prepare={pluginViewer.prepare} authorName={wordAuthorName} pluginUiProjection={projection}
                 serverId={scope?.serverId} platform={platform} formFactor={formFactor}
                 fallback={binaryFallback} maxHeight={scrollingWellHeight} /> : binaryFallback : card}
         {!hasBodyActions || hosted ? null : <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8 }}>

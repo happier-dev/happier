@@ -132,5 +132,6 @@
   "plugins.documentPreviews.officePage.ordinals": "一|二|三|四|五|六|七|八|九|十",
   "plugins.documentPreviews.officePage.newWords": "此段落的新文字",
   "plugins.documentPreviews.officePage.restAsWas": "其他內容保持原樣。",
-  "plugins.documentPreviews.word.contents": "用 Word 開啟時會更新頁碼。"
+  "plugins.documentPreviews.word.contents": "用 Word 開啟時會更新頁碼。",
+  "plugins.documentPreviews.word.gone": "較早的版本已不再保留，因此無法復原，也無法製作含追蹤修訂的副本。"
 }

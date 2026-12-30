@@ -49,7 +49,8 @@ beforeAll(async () => {
     await import('@/components/plugins/surfaces/PluginSurfaceHost');
     const { manifest: source } = await import('@happier-dev/plugins-document-previews/manifest');
     const { ui, openableContentViewers } = source.contributes;
-    const views = ui.views.filter(view => view.renderer === 'docx' && view.target.kind === 'app');
+    const views = ui.views.filter(view => view.id === 'docx-app-file' && view.target.kind === 'app')
+        .map(view => ({ ...view, renderer: 'docx' }));
     const manifest = PluginPortableReleaseManifestV1Schema.parse({ ...source, contributes: { ...source.contributes,
         ui: { ...ui, views, renderers: ui.renderers.filter(renderer => renderer.id === 'docx') },
         openableContentViewers: openableContentViewers.filter(viewer => views.some(view => view.id === viewer.destination)),

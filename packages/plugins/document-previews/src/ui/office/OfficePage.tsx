@@ -163,12 +163,14 @@ export function OfficePage({ context, file, loadAdapter, watchFile }: OfficePage
             : missingFonts.length > 0 ? <p className="office-note" data-testid="office-missing-fonts">{file.format === 'docx' ? <OfficeGlyph name="info" size={16} /> : null}<span>{missingFonts.length === 1
                 ? copy('officePage.font', { font: missingFonts[0]! })
                 : copy('officePage.fonts', { fonts: new Intl.ListFormat(locale).format(missingFonts) })}</span></p> : null}
+        {file.format === 'docx' && !paragraph && office.earlierVersionGone ? <p className="office-note">{copy('word.gone')}</p> : null}
         {typing && hasTypingSeat(typed) ? <OfficeTypingSeat typing={typing} state={typed} narrow={narrow} /> : null}
         {review ? <OfficeChangeCard key={review.change?.changeId} review={review}
             head={paragraph ? paragraphNamed ? copy('officePage.paragraphNew', { paragraph: paragraphNamed }) : copy('officePage.newWords') : undefined}
             notes={paragraph ? [
                 ...review.change?.notices.includes('table_of_contents_present') ? [copy('word.contents')]
                     : review.change?.changes.length === 1 ? [copy('officePage.restAsWas')] : [],
+                ...office.earlierVersionGone ? [copy('word.gone')] : [],
             ] : []}
             onPrevious={() => { void office.previousChange(); }} onNext={() => { void office.nextChange(); }}
             onChoose={index => { void office.showChange(index); }}

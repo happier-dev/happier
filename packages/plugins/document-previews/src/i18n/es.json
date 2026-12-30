@@ -132,5 +132,6 @@
   "plugins.documentPreviews.officePage.ordinals": "primer|segundo|tercer|cuarto|quinto|sexto|séptimo|octavo|noveno|décimo",
   "plugins.documentPreviews.officePage.newWords": "Texto nuevo en este párrafo",
   "plugins.documentPreviews.officePage.restAsWas": "Todo lo demás está como antes.",
-  "plugins.documentPreviews.word.contents": "Los números de página se actualizan al abrirlo en Word."
+  "plugins.documentPreviews.word.contents": "Los números de página se actualizan al abrirlo en Word.",
+  "plugins.documentPreviews.word.gone": "La versión anterior ya no se conserva, así que no hay Deshacer ni copia con cambios marcados."
 }

@@ -18,9 +18,14 @@ export type OfficeDocumentOptions = {
         & Partial<Pick<PluginUiHostApi, 'saveOpenableContent'>>;
     file: Readonly<{
         ref: OpenableContentRef;
-        source: Extract<OfficeSource, { kind: 'workspaceFile' }>;
+        source: OfficeSource;
         format: HostedOfficeFormat;
         changeId?: string;
+        beforeRef?: OpenableContentRef;
+        change?: OfficeChange;
+        authorName?: string;
+        inspectArtifactReview?: true;
+        beforeFailure?: string;
     }>;
     container: HTMLElement | null;
     loadAdapter: () => Promise<CreateOfficeAdapter>;
@@ -53,6 +58,7 @@ const empty = {
     fontSubstitutions: [] as readonly OfficeFontSubstitution[],
     review: null as Review | null,
     changedParagraph: null as Readonly<{ paragraph: number; name: OfficeParagraphName }> | null,
+    settledEarlierVersionGone: false,
     typing: null as OfficeTyping | null,
 };
 
@@ -66,7 +72,8 @@ export function useOfficeDocument({ host, file, container, loadAdapter, watchFil
         operate: (kind: ReviewOperation) => Promise<void>;
         checkReview: () => Promise<void>;
     } | null>(null);
-    const fileKey = JSON.stringify([file.ref, file.source, file.format, file.changeId]);
+    const fileKey = JSON.stringify([file.ref, file.source, file.format, file.changeId,
+        file.beforeRef, file.change?.before.sha256, file.change?.after.sha256, file.inspectArtifactReview, file.beforeFailure]);
     const options = useRef({ file, host, loadAdapter, watchFile, locale, beforeLabel });
     options.current = { file, host, loadAdapter, watchFile, locale, beforeLabel };
 
@@ -133,8 +140,10 @@ export function useOfficeDocument({ host, file, container, loadAdapter, watchFil
 
         async function inspectReview(requested: string | undefined) {
             if (signal.aborted) return;
+            const artifact = file.source.kind === 'artifact';
+            if (artifact && (!file.inspectArtifactReview || !file.change || file.change.after.sha256 !== observedSha256)) return;
             const previous = changeId;
-            const selectedChange = requested;
+            const selectedChange = requested || (artifact ? file.change?.changeId : undefined);
             const inspectedSha256 = observedSha256;
             try {
                 const result = OfficeInspectResultSchema.parse(await host.executeAction(OFFICE_ACTION_REFS.inspect, {
@@ -142,11 +151,37 @@ export function useOfficeDocument({ host, file, container, loadAdapter, watchFil
                     ...(inspectedSha256 ? { observedSha256: inspectedSha256 } : {}),
                 }, { signal }));
                 if (signal.aborted || changeId !== previous || observedSha256 !== inspectedSha256) return;
-                if (result.kind === 'no_review') { changeId = undefined; showReview(null); return; }
+                if (result.kind === 'no_review') {
+                    publish({ settledEarlierVersionGone: result.notices?.includes('earlier_version_gone') === true });
+                    changeId = undefined;
+                    showReview(null);
+                    return;
+                }
                 if (result.kind !== 'review') throw new Error();
-                const change = result.change ?? review?.change;
+                let change = result.change ?? review?.change;
                 const index = change && review?.change?.changeId === change.changeId ? review.index : 0;
                 changeId = change?.changeId ?? selectedChange ?? previous;
+                if (artifact && result.state === 'prepared' && change) {
+                    const gone = change.notices.includes('earlier_version_gone') || file.beforeFailure === 'earlier_version_gone';
+                    if (gone && !change.notices.includes('earlier_version_gone')) {
+                        change = { ...change, notices: [...change.notices, 'earlier_version_gone'] };
+                    }
+                    if (!gone) {
+                        let code: string | undefined = file.beforeFailure ?? 'version_mismatch';
+                        if (file.beforeRef && file.change?.before.sha256 === change.before.sha256
+                            && file.change?.before.revision === change.before.revision) {
+                            const earlier = await readDocumentBytes(host, file.beforeRef, signal);
+                            if (signal.aborted || changeId !== change.changeId || observedSha256 !== inspectedSha256) return;
+                            code = earlier.status === 'ready'
+                                ? computeSha256HexDigest(earlier.bytes) === change.before.sha256 ? undefined : 'version_mismatch'
+                                : 'code' in earlier && earlier.code ? earlier.code : earlier.status;
+                        }
+                        if (code) {
+                            showReview({ state: 'could_not_check', change, index, code, busy: actionPending });
+                            return;
+                        }
+                    }
+                }
                 showReview({ ...result, change, index, busy: actionPending });
             } catch (error) {
                 if (signal.aborted || changeId !== previous || observedSha256 !== inspectedSha256) return;
@@ -297,8 +332,12 @@ export function useOfficeDocument({ host, file, container, loadAdapter, watchFil
         };
     }, [container, fileKey]);
 
+    const mountedEarlierVersionGone = file.beforeFailure === 'earlier_version_gone' && state.content.status === 'ready'
+        && file.change?.after.sha256 === state.content.sha256;
     return {
         ...state,
+        earlierVersionGone: mountedEarlierVersionGone || state.settledEarlierVersionGone
+            || state.review?.change?.notices.includes('earlier_version_gone') === true,
         showPart: (index: number) => active.current?.adapter()?.showPart(index) ?? Promise.resolve(),
         goTo: (place: OfficePlace) => active.current?.adapter()?.goTo(place) ?? Promise.resolve(),
         previousChange: () => active.current?.showChange(shown => shown - 1) ?? Promise.resolve(),

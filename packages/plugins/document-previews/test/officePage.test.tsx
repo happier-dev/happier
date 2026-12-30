@@ -84,7 +84,8 @@ it('routes workbooks and Word to their hosted viewers and keeps the existing Art
         for (const format of ['docx', 'pptx', 'xlsx']) {
             const view = PLUGIN_MANIFEST.contributes.ui?.views.find(candidate => candidate.id === `${format}-${kind}-file`);
             const hosted = kind !== 'app' && (format === 'xlsx' || format === 'docx');
-            expect(view).toMatchObject(hosted ? { renderer: `office-${format}`, fallbackRenderers: [format] } : { renderer: format });
+            expect(view).toMatchObject(hosted ? { renderer: `office-${format}`, fallbackRenderers: [format] }
+                : { renderer: kind === 'app' && format === 'docx' ? 'office-kept-word' : format });
         }
     }
     expect(viewers?.find(viewer => viewer.id === 'xlsx-app-file-viewer')?.mimeTypes).toContain('application/vnd.ms-excel.sheet.macroEnabled.12');
@@ -136,11 +137,12 @@ async function setup() {
     });
     const goTo = vi.fn(async (_place: typeof places[number]) => {});
     const dispose = vi.fn();
+    const mark = vi.fn<import('../src/office/viewer/adapter.js').OfficeAdapter['mark']>();
     let select: ((selection: OfficeSelection | null) => void) | undefined;
     const loadAdapter = vi.fn<OfficeDocumentOptions['loadAdapter']>(async () => () => ({
         open, goTo, dispose,
         onSelect(listener) { select = listener; return () => { select = undefined; }; }, onParts: () => () => {}, showPart: async () => {},
-        mark() {},
+        mark,
         async read() { return { ok: true, input: 'text', typed: cell, shown: cell }; },
         async following() { return []; },
         async edit(edit) {
@@ -165,7 +167,7 @@ async function setup() {
     function Probe() { current = useOfficeDocument(options); return null; }
     let root: ReturnType<typeof createRoot>;
     return {
-        options, stat, read, action, open, goTo, dispose, loadAdapter, save,
+        options, stat, read, action, open, goTo, mark, dispose, loadAdapter, save,
         view: () => current,
         select: (selection: OfficeSelection) => act(async () => { select?.(selection); }),
         async mount() {
@@ -183,6 +185,80 @@ async function setup() {
 async function settle(assertion: () => void) {
     await vi.waitFor(async () => { await act(async () => {}); assertion(); });
 }
+
+it('shows Before from the verified kept Word pair, then preserves Keep after History trims the earlier edition', async () => {
+    const page = await setup();
+    window.matchMedia = vi.fn(() => ({
+        matches: false, addEventListener() {}, removeEventListener() {},
+    }) as MediaQueryList);
+    const before = zipSync({ 'word/document.xml': strToU8('<document>Earlier wording</document>') });
+    const after = zipSync({ 'word/document.xml': strToU8('<document>Later wording</document>') });
+    const source = { kind: 'artifact', artifactId: 'letter', revision: '7' } as const;
+    const ref = { kind: 'artifact', handle: 'exact-after' } as const;
+    const beforeRef = { kind: 'artifact', handle: 'exact-before' } as const;
+    const change = {
+        changeId, source,
+        before: { revision: '6', sha256: computeSha256HexDigest(before) },
+        after: { revision: '7', sha256: computeSha256HexDigest(after) },
+        changes: [{ place: { format: 'docx' as const, paragraph: 1, text: 'Earlier wording' },
+            label: 'Paragraph 2', before: 'Earlier wording', after: 'Later wording' }],
+        consequences: [], notices: [],
+    };
+    const bound = readOfficeFile({ launchInput: { ref, source, beforeRef, change, writable: true } });
+    if (!bound) throw new Error('Expected the mounted kept Word view');
+    let trimmed = false;
+    let kept = false;
+    const edition = (handle: string) => handle === beforeRef.handle ? { bytes: before, revision: 'artifact:6:before' }
+        : { bytes: after, revision: 'artifact:7:after' };
+    page.stat.mockImplementation(async ref => {
+        if (trimmed && ref.handle === beforeRef.handle) return { status: 'unavailable', errorCode: 'artifact_revision_unavailable' };
+        const { bytes, revision } = edition(ref.handle);
+        return { status: 'ready', sizeBytes: bytes.length, contentClass: 'binary',
+            mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', revision };
+    });
+    page.read.mockImplementation(async ({ ref }) => {
+        const { bytes, revision } = edition(ref.handle);
+        return { status: 'ready', revision, content: { kind: 'base64', base64: Buffer.from(bytes).toString('base64') } };
+    });
+    page.action.mockImplementation(async (_identity, input) => {
+        if (input && typeof input === 'object' && 'operation' in input) {
+            if (!trimmed) {
+                trimmed = true;
+                throw Object.assign(new Error('Earlier version unavailable'), { code: 'not_found' });
+            }
+            kept = true;
+            return { kind: 'kept' };
+        }
+        if (kept) return { kind: 'no_review', notices: ['earlier_version_gone'] };
+        return { kind: 'review', state: 'prepared', change: { ...change, notices: trimmed ? ['earlier_version_gone'] : [] } };
+    });
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    mounted.push(root);
+    await act(async () => root.render(officeSurface({ file: bound, loadAdapter: page.loadAdapter })({
+        surface: createSurfaceContextFixture({ colorScheme: 'light' }),
+        plugin: { id: 'com.acme.fixture', version: '1' },
+        signal: new AbortController().signal,
+        hostApi: { ...page.options.host, readResource: vi.fn<PluginUiHostApi['readResource']>(),
+            async watchContext() { return { async dispose() {} }; } } as RenderContext['hostApi'],
+    })));
+    const find = (testId: string) => container.querySelector<HTMLButtonElement>(`[data-testid="${testId}"]`);
+    await settle(() => expect(page.mark).toHaveBeenLastCalledWith(expect.arrayContaining([
+        expect.objectContaining({ kind: 'change', before: 'Earlier wording' }),
+    ])));
+    expect(page.read.mock.calls.some(([request]) => request.ref.handle === beforeRef.handle)).toBe(true);
+    await act(async () => { find('office-change-undo')?.click(); });
+    await settle(() => {
+        expect(page.mark).toHaveBeenLastCalledWith(expect.arrayContaining([
+            expect.objectContaining({ kind: 'change', before: null }),
+        ]));
+        expect(find('office-change-undo')).toBeNull();
+        expect(find('office-change-keep')).not.toBeNull();
+    });
+    await act(async () => { find('office-change-keep')?.click(); });
+    await settle(() => expect(find('office-change-card')).toBeNull());
+    expect(kept).toBe(true);
+});
 
 it('keeps the workbook cells readable in the hosted quick preview when the interactive viewer fails', async () => {
     const page = await setup();

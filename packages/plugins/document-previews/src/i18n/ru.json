@@ -132,5 +132,6 @@
   "plugins.documentPreviews.officePage.ordinals": "Первый|Второй|Третий|Четвёртый|Пятый|Шестой|Седьмой|Восьмой|Девятый|Десятый",
   "plugins.documentPreviews.officePage.newWords": "Новый текст в этом абзаце",
   "plugins.documentPreviews.officePage.restAsWas": "Всё остальное как было.",
-  "plugins.documentPreviews.word.contents": "Номера страниц обновятся, когда файл откроет Word."
+  "plugins.documentPreviews.word.contents": "Номера страниц обновятся, когда файл откроет Word.",
+  "plugins.documentPreviews.word.gone": "Предыдущая версия больше не хранится, поэтому нет ни отмены, ни копии с исправлениями."
 }
