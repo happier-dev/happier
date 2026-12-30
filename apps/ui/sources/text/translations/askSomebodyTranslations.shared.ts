@@ -5,6 +5,10 @@
 export type AskSomebodyCopy = Readonly<{
     open: string;
     openDescription: string;
+    /** The accessible name of a question's "…" menu. */
+    more: string;
+    /** Under "Dismiss question" there: what the asker does then. */
+    dismissDescription: string;
     title: (params: { count: number }) => string;
     /** The radio group's accessible name. */
     who: string;

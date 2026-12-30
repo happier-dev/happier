@@ -7,6 +7,8 @@ const сессии = (count: number) => `${count} ${pluralRu(count, 'сесси�
 export const askSomebody = createAskSomebodyTranslations({
     open: "Спросить кого-нибудь…",
     openDescription: "Агента, сессию, бота или человека",
+    more: "Ещё об этом вопросе",
+    dismissDescription: "Работа продолжится без вашего ответа",
     title: ({ count }) => count === 1 ? 'Кто посмотрит вопрос?' : `Кто посмотрит ${вопросы(count)}?`,
     who: "Кого спросить",
     kinds: {

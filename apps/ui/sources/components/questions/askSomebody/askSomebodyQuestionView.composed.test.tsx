@@ -5,6 +5,8 @@ import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/
 
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { AskUserQuestionView } from '@/components/tools/renderers/workflow/AskUserQuestionView';
+import { ToolHeaderActionsContext } from '@/components/tools/shell/presentation/ToolHeaderActionsContext';
+import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { normalizeAskUserQuestionInput } from '@/components/tools/renderers/workflow/askUserQuestionContent';
 import { act, changeTextTestInstance, createRootLayoutFeaturesResponse, createTestSessionTranscriptSource,
     makeToolCall, makeToolViewProps, pressTestInstanceAsync, renderWithSessionTranscriptSource, standardCleanup } from '@/dev/testkit';
@@ -21,6 +23,13 @@ installHomeGovernanceBoundaries(homes);
 installDisconnectedServerSocketBoundary();
 
 afterEach(standardCleanup);
+
+/** The card around a question: what the question offers beside answering stands in its head. */
+function CardHead(props: Readonly<{ children: React.ReactNode }>) {
+    const [actions, setHeaderActions] = React.useState<React.ReactNode | null>(null);
+    const api = React.useMemo(() => ({ setHeaderActions }), []);
+    return <ToolHeaderActionsContext.Provider value={api}>{actions}{props.children}</ToolHeaderActionsContext.Provider>;
+}
 
 it.each(['session', 'run'] as const)('shows %s advice below its fields, drafts once, and preserves edits when reopening or replacing the question', async kind => {
     await homes.reset();
@@ -61,10 +70,10 @@ it.each(['session', 'run'] as const)('shows %s advice below its fields, drafts o
         actions: { answerUserAction, respondToPermission: async () => {}, abort: async () => {}, submitMessage: async () => {} },
     });
     const view = (turnId: string, createdAt: number) => <AppPaneProvider>
-        <AskUserQuestionView {...makeToolViewProps(makeToolCall({
+        <CardHead><AskUserQuestionView {...makeToolViewProps(makeToolCall({
             name: 'AskUserQuestion', id: requestId, state: 'running', input: rawInput,
             permission: { id: requestId, status: 'pending', turnId, date: createdAt },
-        }), { serverId, sessionId: kind === 'session' ? sessionId : undefined, executionRun })} />
+        }), { serverId, sessionId: kind === 'session' ? sessionId : undefined, executionRun })} /></CardHead>
     </AppPaneProvider>;
     const screen = await renderWithSessionTranscriptSource(view('initial-turn', 1), source);
     const field = (index: number) => screen.findByProps({ testID: `ask-user-question.freeform:${index}` });
@@ -90,7 +99,11 @@ it.each(['session', 'run'] as const)('shows %s advice below its fields, drafts o
     await vi.waitFor(() => expect(field(0).props.value).toBe('Amsterdam'));
     expect(field(1).props.value).toBe('My train');
     expect(screen.findAllByTestId('question-help.said').length).toBeGreaterThan(0);
-    expect(screen.findAllByTestId('ask-user-question.ask-somebody').length).toBeGreaterThan(0);
+    // The "…" of the card's head holds both; the bar keeps only the words that dismiss.
+    expect(screen.findAllByTestId('ask-user-question.ask-somebody')).toHaveLength(0);
+    const menu = () => screen.findAllByType(DropdownMenu)[0]!.props;
+    await act(async () => menu().onOpenChange(true));
+    expect(menu().items.map((item: { id: string }) => item.id)).toEqual(['ask', 'dismiss']);
 
     await screen.update(<></>);
     await screen.update(view('initial-turn', 1));

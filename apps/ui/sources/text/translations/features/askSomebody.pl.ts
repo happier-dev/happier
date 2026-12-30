@@ -7,6 +7,8 @@ const sesje = (count: number) => `${count} ${pluralPl(count, 'sesja', 'sesje', '
 export const askSomebody = createAskSomebodyTranslations({
     open: "Zapytaj kogoś…",
     openDescription: "Agenta, sesję, bota lub inną osobę",
+    more: "Więcej o tym pytaniu",
+    dismissDescription: "Działa dalej bez Twojej odpowiedzi",
     title: ({ count }) => count === 1 ? 'Kto ma na to spojrzeć?' : `Kto ma przejrzeć ${pytania(count)}?`,
     who: "Kogo zapytać",
     kinds: {

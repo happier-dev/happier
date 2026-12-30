@@ -108,7 +108,6 @@ const GenericUserActionPromptCard = React.memo(function GenericUserActionPromptC
                         </View>
                     ) : null}
                 </View>
-                {headerActions ? <View style={styles.headerActions}>{headerActions}</View> : null}
                 {canOpenToolRoute ? (
                     <Pressable
                         testID="user-action-prompt-view-tool"
@@ -120,6 +119,7 @@ const GenericUserActionPromptCard = React.memo(function GenericUserActionPromptC
                         <Icon name="arrow-square-out" size={16} color={theme.colors.text.secondary} />
                     </Pressable>
                 ) : null}
+                {headerActions ? <View style={styles.headerActions}>{headerActions}</View> : null}
             </View>}
 
             <View style={styles.preview}>

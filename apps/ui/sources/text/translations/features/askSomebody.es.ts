@@ -5,6 +5,8 @@ const preguntas = (count: number) => count === 1 ? 'la pregunta' : `las ${count}
 export const askSomebody = createAskSomebodyTranslations({
     open: "Preguntar a alguien…",
     openDescription: "Un agente, una sesión, un bot o una persona",
+    more: "Más sobre esta pregunta",
+    dismissDescription: "Continúa sin tu respuesta",
     title: ({ count }) => count === 1 ? '¿Quién puede echarle un vistazo?' : `¿Quién puede revisar estas ${count} preguntas?`,
     who: "A quién preguntar",
     kinds: {

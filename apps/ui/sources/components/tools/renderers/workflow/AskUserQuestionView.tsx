@@ -7,6 +7,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { ToolViewProps } from '../core/_registry';
 import { resolvePermissionRequestId } from '../core/resolvePermissionRequestId';
 import { ToolSectionView } from '../../shell/presentation/ToolSectionView';
+import { ToolHeaderActionsContext, useToolHeaderActions } from '../../shell/presentation/ToolHeaderActionsContext';
 import { useTranscriptRowLayoutMutation } from '@/components/sessions/transcript/measurement/TranscriptRowLayoutMutationContext';
 import { useTranscriptRowContentDemand } from '@/components/sessions/transcript/viewport/visibility/TranscriptRowContentDemand';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
@@ -21,7 +22,7 @@ import {
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
-import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { Icon } from '@/components/ui/icons/Icon';
 import { getAgentBehavior } from '@/agents/catalog/catalog';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import { AGENT_SCOPED_PLUGIN_SETTINGS_SECTIONS } from '@/agents/registry/agentScopedPluginSettingsDeclarations';
@@ -48,6 +49,7 @@ import { PermissionDecisionButton } from '@/components/tools/shell/permissions/P
 import { PermissionAnswerUnconfirmedNotice } from '@/components/tools/shell/permissions/PermissionAnswerUnconfirmedNotice';
 import { PermissionAnswerWaitingNotice } from '@/components/tools/shell/permissions/PermissionAnswerWaitingNotice';
 import { useDeviceType } from '@/utils/platform/responsive';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { isQuestionAnsweredAfterResume, requestWaitsForMachine } from '@/utils/sessions/deriveTranscriptInteraction';
 import { SleepingComputerNotice } from '@/components/tools/shell/permissions/SleepingComputerNotice';
 import {
@@ -65,6 +67,7 @@ import type { SaveMemoryDecisionSeed } from '@/components/memory/memoryDecisionS
 import { readAnsweringClientCategory } from '@/sync/ops/sessions';
 import { resolveAskUserQuestionFooterHint, resolveAskUserQuestionLead, resolveAskUserQuestionRecommendation, type AskUserQuestionFooterHint, type AskUserQuestionLead } from './askUserQuestionCardState';
 import { QuestionHelpLine } from '@/components/questions/askSomebody/QuestionHelpLine';
+import { QuestionMenu } from '@/components/questions/askSomebody/QuestionMenu';
 import { useQuestionHelp } from '@/components/questions/askSomebody/useQuestionHelp';
 import { QuestionAnswerPage, QuestionHeldAnswer, QuestionKeptPicture } from './QuestionAnswerMedia';
 import { QuestionFields } from './QuestionFields';
@@ -479,8 +482,9 @@ const styles = StyleSheet.create((theme) => ({
         backgroundColor: 'transparent',
         paddingHorizontal: theme.space.s4,
     },
-    dismissMark: { display: { xs: 'flex', md: 'none' } },
-    dismissWords: { display: { xs: 'none', md: 'flex' } },
+    menuAlone: {
+        alignSelf: 'flex-end',
+    },
     submitButtonDisabled: {
         opacity: 0.5,
     },
@@ -929,40 +933,33 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
 
     const showActions = canInteract || isSubmitting || answerUnconfirmed;
     const dismissInBar = grouped && sendFooter.single && groupedQuestionId !== null;
-    const askSomebodyLabel = t('askSomebody.open');
+    // Asking somebody, and dismissing once more, stand in the "…" of the card's head.
+    // The head keeps the node it is given, so what the menu calls stays the same function from one render to the next.
+    const askFromMenu = useEventCallback(questionHelp.open);
+    const dismissFromMenu = useEventCallback(() => { void handleDismiss(); });
+    const offersMenu = showActions && questionHelp.mayAsk;
+    const questionMenu = React.useMemo(() => offersMenu
+        ? <QuestionMenu onAsk={askFromMenu} onDismiss={dismissFromMenu} disabled={isSubmitting || answerUnconfirmed} />
+        : null, [offersMenu, askFromMenu, dismissFromMenu, isSubmitting, answerUnconfirmed]);
+    // A question on a page of its own has no card head.
+    const hasCardHead = React.useContext(ToolHeaderActionsContext) !== null;
+    useToolHeaderActions(questionMenu);
     const dismissAction = React.useMemo(() => showActions ? (
-        <>
-            <PermissionDecisionButton
-                testID="ask-user-question.dismiss"
-                hitReach={theme.space.s12 / 2}
-                accessibilityRole="button"
-                accessibilityLabel={t('tools.askUserQuestion.dismiss')}
-                accessibilityState={{ disabled: isSubmitting || answerUnconfirmed, busy: isSubmitting }}
-                // Dismissing is the rare way out: words, beside the one button that answers.
-                style={[styles.submitButton, styles.dismissButton, (isSubmitting || answerUnconfirmed) && styles.submitButtonDisabled]}
-                onPress={handleDismiss}
-                disabled={isSubmitting || answerUnconfirmed}
-                activeOpacity={0.7}
-            >
-                {/* A phone has no room for two sentences beside the answer button in every language. */}
-                {questionHelp.mayAsk ? <View style={styles.dismissMark}>
-                    <Icon name="x" size={ICON_SIZE.md} color={theme.colors.text.secondary} />
-                </View> : null}
-                <Text style={[styles.submitButtonText, styles.submitButtonTextQuiet, questionHelp.mayAsk ? styles.dismissWords : null]}>{t('tools.askUserQuestion.dismiss')}</Text>
-            </PermissionDecisionButton>
-            {questionHelp.mayAsk ? <PermissionDecisionButton
-                testID="ask-user-question.ask-somebody"
-                hitReach={theme.space.s12 / 2}
-                accessibilityRole="button"
-                accessibilityLabel={askSomebodyLabel}
-                style={[styles.submitButton, styles.dismissButton]}
-                onPress={questionHelp.open}
-                activeOpacity={0.7}
-            >
-                <Text style={[styles.submitButtonText, styles.submitButtonTextQuiet]}>{askSomebodyLabel}</Text>
-            </PermissionDecisionButton> : null}
-        </>
-    ) : null, [showActions, theme, isSubmitting, answerUnconfirmed, handleDismiss, askSomebodyLabel, questionHelp.mayAsk, questionHelp.open]);
+        <PermissionDecisionButton
+            testID="ask-user-question.dismiss"
+            hitReach={theme.space.s12 / 2}
+            accessibilityRole="button"
+            accessibilityLabel={t('tools.askUserQuestion.dismiss')}
+            accessibilityState={{ disabled: isSubmitting || answerUnconfirmed, busy: isSubmitting }}
+            // Dismissing is the rare way out: words, beside the one button that answers.
+            style={[styles.submitButton, styles.dismissButton, (isSubmitting || answerUnconfirmed) && styles.submitButtonDisabled]}
+            onPress={handleDismiss}
+            disabled={isSubmitting || answerUnconfirmed}
+            activeOpacity={0.7}
+        >
+            <Text style={[styles.submitButtonText, styles.submitButtonTextQuiet]}>{t('tools.askUserQuestion.dismiss')}</Text>
+        </PermissionDecisionButton>
+    ) : null, [showActions, theme, isSubmitting, answerUnconfirmed, handleDismiss]);
 
     if (questions.length === 0) return null;
 
@@ -1234,6 +1231,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
     return (
         <ToolSectionView>
             <View testID="ask-user-question" style={styles.container}>
+                {!hasCardHead && questionMenu ? <View style={styles.menuAlone}>{questionMenu}</View> : null}
                 {input?.title ? (
                     <View style={styles.headerChip}>
                         <ToolFindText messageId={messageId} blockId="tool-question-title" text={input.title} style={styles.headerText} />

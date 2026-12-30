@@ -5,6 +5,8 @@ const questions = (count: number) => count === 1 ? '这个问题' : `这 ${count
 export const askSomebody = createAskSomebodyTranslations({
     open: "问问别人…",
     openDescription: "可以问智能体、会话、机器人或其他人",
+    more: "此问题的更多操作",
+    dismissDescription: "它会在没有你的回答的情况下继续",
     title: ({ count }) => count === 1 ? '想请谁看看？' : `想请谁看看这 ${count} 个问题？`,
     who: "询问对象",
     kinds: {

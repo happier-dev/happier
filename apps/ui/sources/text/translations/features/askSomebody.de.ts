@@ -5,6 +5,8 @@ const fragen = (count: number) => count === 1 ? 'die Frage' : `die ${count} Frag
 export const askSomebody = createAskSomebodyTranslations({
     open: "Jemanden fragen…",
     openDescription: "Ein Agent, eine Session, ein Bot oder eine Person",
+    more: "Mehr zu dieser Frage",
+    dismissDescription: "Es geht ohne deine Antwort weiter",
     title: ({ count }) => count === 1 ? 'Wer soll sich die Frage ansehen?' : `Wer soll sich die ${count} Fragen ansehen?`,
     who: "Wen möchtest du fragen",
     kinds: {
