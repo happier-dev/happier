@@ -16,6 +16,7 @@ import { normalizeRemoteFirstPartyHomeDir } from '../../systemTasks/ssh/remoteFi
 import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 import { readUnexpectedActionErrorDiagnosticV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SystemTaskExecutionError } from '../../systemTasks/runSystemTask.js';
+import { projectGuestSharedLibraryFailure } from '../../systemTasks/flows/remoteHomeEnrollmentFailure.js';
 import type { ManagedNativeBootstrapIO } from '../../systemTasks/kinds/managedMachineEnrollment.js';
 import { createManagedNativeBootstrapIO } from './nativeBootstrap.js';
 import { ManagedEnrollmentPolicyRefusal } from './enrollmentPolicy.js';
@@ -501,7 +502,8 @@ export async function reconcileManagedMachine(input: ManagedMachineReconciliatio
             ? error.details.nativeCause : undefined;
         if (nativeCause && 'localCause' in nativeCause && nativeCause.localCause === 'native_command_failed') {
             const { stderr: _stderr, stderrTruncated: _stderrTruncated, ...closedCause } = nativeCause;
-            nativeCause = closedCause;
+            const stderr = projectGuestSharedLibraryFailure(_stderr);
+            nativeCause = stderr ? { ...closedCause, stderr } : closedCause;
         }
         const carrierFailure = (error instanceof ManagedMachineControllerError || error instanceof SystemTaskExecutionError)
             && error.details?.kind === 'managedGuestHome' ? error.details.carrierFailure : undefined;

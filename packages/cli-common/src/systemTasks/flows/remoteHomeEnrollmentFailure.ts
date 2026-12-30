@@ -8,6 +8,12 @@ import type { HomeTargetInput } from '../../homeTarget/homeTarget.js';
 import type { HappierTextResult } from '../executors/happierJsonExecutor.js';
 import { SystemTaskExecutionError } from '../runSystemTask.js';
 
+/** The same closed loader diagnostic can be read from stderr or a retained cause. */
+export function projectGuestSharedLibraryFailure(stderr: string | undefined): string | undefined {
+  const library = /(?:^|: )error while loading shared libraries: ([A-Za-z0-9_+-][A-Za-z0-9_.+-]{0,250}\.so(?:\.[0-9]+)*)(?:: cannot open shared object file|$)/u.exec(stderr ?? '')?.[1];
+  return library ? `error while loading shared libraries: ${library}` : undefined;
+}
+
 /** Only closed process/loader facts cross this boundary; raw auth stderr stays private. */
 export function projectRemoteEnrollmentNativeFailureDetails(params: Readonly<{
   phase: 'auth.request' | 'auth.wait' | 'auth.enroll-remote';
@@ -17,9 +23,7 @@ export function projectRemoteEnrollmentNativeFailureDetails(params: Readonly<{
   guestHttpStatus?: number;
 }>): ManagedNativeFailureDetailsV1 | undefined {
   if (params.exitStatus === undefined) return undefined;
-  const library = typeof params.stderr === 'string'
-    ? /: error while loading shared libraries: ([A-Za-z0-9_+-][A-Za-z0-9_.+-]{0,250}\.so(?:\.[0-9]+)*): cannot open shared object file/u.exec(params.stderr)?.[1]
-    : undefined;
+  const stderr = projectGuestSharedLibraryFailure(params.stderr);
   return {
     kind: 'managedNative',
     nativeCause: {
@@ -33,7 +37,7 @@ export function projectRemoteEnrollmentNativeFailureDetails(params: Readonly<{
         ...(params.guestCliCode ? { nativeErrorCode: params.guestCliCode } : {}),
         httpStatus: params.guestHttpStatus ?? null,
       },
-      ...(library ? { stderr: `error while loading shared libraries: ${library}` } : {}),
+      ...(stderr ? { stderr } : {}),
     },
   };
 }

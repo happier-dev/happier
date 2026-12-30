@@ -1,7 +1,7 @@
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { GuestCliIdentityV1Schema, type GuestCliIdentityV1, type GuestCliPayloadV1 } from '@happier-dev/protocol/features';
 import type { ManagedGuestCliBuildInputV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetPreparationBuildInputV1';
-import { ManagedGuestCliBuildTargetV1Schema, type ManagedGuestCliBuildTargetV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
+import { ManagedGuestCliBuildTargetV1Schema, projectMachineProvisionerGuestCommandFailure, type ManagedGuestCliBuildTargetV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { homeGuestCliVersionIdV1 } from '@happier-dev/protocol/machines/managed/homeGuestCliV1';
 import { normalizePublicReleaseRingId, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 import { GitHubReleaseRateLimitError } from '@happier-dev/release-runtime/github';
@@ -9,6 +9,7 @@ import { assertManagedGuestCliVersion, ManagedGuestCliReleaseError, resolveManag
 import { doesVersionMatchReleaseRing } from '../../update/releaseRingVersion.js';
 import { resolveDescriptorApplicationOrigin } from '../../homeEnrollment/homeCarrierPolicy.js';
 import { SystemTaskExecutionError } from '../runSystemTask.js';
+import { projectGuestSharedLibraryFailure } from '../flows/remoteHomeEnrollmentFailure.js';
 import { buildRemoteFirstPartyStagingCleanupCommand } from './remoteFirstPartyStagingCleanup.js';
 import { quoteRemotePathWithHomeExpansion, safeBashSingleQuote } from '../../ssh/shellQuote.js';
 import { REMOTE_SHA256_FILE_FUNCTION } from '../../ssh/shellSha256.js';
@@ -468,7 +469,14 @@ export async function installManagedGuestCliViaRemoteDownload(input: ManagedGues
     const result = await executeRemoteSelfDownloadFirstPartyInstallPlan({ componentId: 'happier-cli', channel: input.channel, remoteHomeDir: input.remoteHomeDir,
       plan, runRemoteText: input.runRemoteText, onPromotionBranch: input.onPromotionBranch,
       ...(versionsDirKnownAbsent ? { versionsDirKnownAbsent: true } : {}) });
-    if (result.status !== 0) throw new SystemTaskExecutionError('remote_command_failed', `Guest CLI promotion failed (exit ${result.status}).`);
+    if (result.status !== 0) {
+      const nativeCause = projectMachineProvisionerGuestCommandFailure({
+        command: 'run', exitCode: result.status, stderr: projectGuestSharedLibraryFailure(result.stderr),
+      });
+      throw new SystemTaskExecutionError('remote_command_failed', `Guest CLI promotion failed (exit ${result.status}).`, {
+        details: { kind: 'managedNative', nativeCause },
+      });
+    }
     cleanupUpload = undefined;
     return { binaryPath: plan.binaryPath, versionId: plan.versionId, source: plan.source };
   } finally {

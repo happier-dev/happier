@@ -9,7 +9,7 @@ import { bindManagedMachineRoleCredentials, captureManagedPendingNativeIdentity,
 import { executeManagedMachineAcquire } from './acquire.js';
 import { executeManagedMachineDeleteIntent, prepareManagedMachineDeleteIntent } from './destroy.js';
 import { SystemTaskExecutionError } from '../../systemTasks/runSystemTask.js';
-import { selectManagedGuestCliPayload } from '../../systemTasks/ssh/managedGuestCliSupplier.js';
+import { installManagedGuestCliViaRemoteDownload, selectManagedGuestCliPayload } from '../../systemTasks/ssh/managedGuestCliSupplier.js';
 import { ManagedConfigurationFactsV1Schema } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import { ManagedControllerReportV1Schema, projectManagedEnrollmentCorrelationV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachineControllerError, ManagedMachineNativeRefusal } from './controllerErrors.js';
@@ -754,6 +754,59 @@ describe('portable managed reconciliation', () => {
         });
     });
 
+    it('reports the guest loader failure from archive promotion without retaining private command output', async () => {
+        const run = boundary({ ...machine, allocation: 'bound', resource });
+        const utf8 = new TextEncoder();
+        const loaderReason = 'error while loading shared libraries: libatomic.so.1';
+        const guestStderr = [
+            'Authorization: Bearer fixture-private-bearer-token',
+            '/home/guest/.happier/cli/versions/payload/happier: ' + loaderReason
+                + ': cannot open shared object file: No such file or directory',
+        ].join('\n');
+        const reconcile = reconcileManagedMachine({
+            ...run.input,
+            createNative: (...args) => {
+                const vendor = run.input.createNative(...args);
+                return { ...vendor, invoke: async (role, payload, options) => {
+                    if (role === 'putFile') return { kind: 'confirmed' };
+                    if (role !== 'exec') return vendor.invoke(role, payload, options);
+                    if (!payload || typeof payload !== 'object' || !('argv' in payload) || !Array.isArray(payload.argv)) {
+                        throw new Error('Missing native command');
+                    }
+                    const command = String(payload.argv[2]);
+                    const staging = command.includes('mktemp -d') && command.includes('versions_absent');
+                    const promoting = command.includes('promotion_status=');
+                    return {
+                        stdoutBase64: encodeBase64(utf8.encode(staging ? '/home/guest/bootstrap-upload.test\nversions_absent\n' : '')),
+                        stderrBase64: encodeBase64(utf8.encode(promoting ? guestStderr : '')),
+                        stdoutTruncated: false, stderrTruncated: false,
+                        termination: { requestedBy: { kind: 'none' }, observed: { kind: 'exit', exitCode: promoting ? 127 : 0 } },
+                    };
+                } };
+            },
+            bootstrap: { ...run.input.bootstrap, enroll: async ({ machine: row, native }) => {
+                if (!native) throw new Error('Expected the native guest transport');
+                await installManagedGuestCliViaRemoteDownload({
+                    homeUrl: 'https://home.test', channel: 'stable', os: 'linux', arch: 'x64',
+                    guestCli: { source: 'home-payload', line: '0.3', channel: 'stable', payloads: [{
+                        target: { os: 'linux', arch: 'x64' }, sha256: 'a'.repeat(64), url: '/guest-cli/stable/linux/x64',
+                    }] },
+                    runRemoteText: command => native.exec({ command }),
+                    homeFetchImpl: async () => new Response(new Uint8Array([1, 2, 3])),
+                    transferArchive: async ({ path, chunks }) => {
+                        for await (const bytes of chunks) await native.putFile({ path, bytes });
+                    },
+                });
+                return row;
+            } },
+        });
+        const failure = await reconcile.catch((error: unknown) => error);
+        expect(failure).toMatchObject({ code: 'remote_command_failed' });
+        const nativeCause = { localCause: 'native_command_failed', command: 'run', exitCode: 127, stderr: loaderReason };
+        expect(run.read().observation).toMatchObject({ reason: 'bootstrap.remote_command_failed', nativeCause });
+        expect(failure).toMatchObject({ details: { kind: 'managedNative', nativeCause } });
+    });
+
     it('retains a SystemTaskExecutionError managedNative cause on the reported bootstrap observation', async () => {
         const run = boundary({ ...machine, allocation: 'bound', resource });
         const nativeCause = {
@@ -780,7 +833,7 @@ describe('portable managed reconciliation', () => {
             nativeCause: { localCause: nativeCause.localCause, command: nativeCause.command,
                 exitCode: nativeCause.exitCode, failureCause: nativeCause.failureCause },
         });
-        expect(run.read().observation?.nativeCause).not.toHaveProperty('stderr');
+        expect(run.read().observation?.nativeCause).toEqual(nativeCause);
         expect(failure.details).toEqual({ kind: 'managedNative', nativeCause });
     });
 
