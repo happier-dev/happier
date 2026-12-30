@@ -2,12 +2,10 @@ import * as React from 'react';
 import { StyleSheet } from 'react-native-unistyles';
 import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 
-import { getProfileDisplayName } from '@/components/profiles/profileDisplay';
+import { useSessionPresetDisplayName } from '@/components/profiles/useSessionPresetDisplayName';
 import { StartAsFacts } from '@/components/sessions/new/startAs/StartAsDetails';
 import { WorkSectionBlock } from '@/components/sessions/work/WorkSection';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { resolveProfileById } from '@/sync/domains/profiles/profileUtils';
-import { useAiLaunchProfilesForLegacyUi } from '@/sync/store/useAiLaunchProfiles';
 import { t } from '@/text';
 
 import { useSessionStartedWithFacts } from './useSessionStartedWithFacts';
@@ -21,10 +19,8 @@ export function SessionInfoStartedWithSection(props: StartedWithProps) {
 }
 
 function StartedWith(props: StartedWithProps & Pick<Parameters<typeof useSessionStartedWithFacts>[0], 'birth'>) {
-  const profileId = props.metadata?.profileId;
-  const profiles = useAiLaunchProfilesForLegacyUi(typeof profileId === 'string' && profileId.length > 0);
-  const profile = profileId ? resolveProfileById(profileId, profiles) : null;
-  const facts = useSessionStartedWithFacts({ ...props, presetName: profile ? getProfileDisplayName(profile) : null });
+  const presetName = useSessionPresetDisplayName(props.serverId, props.metadata?.profileId);
+  const facts = useSessionStartedWithFacts({ ...props, presetName });
   return (
     <ItemGroup testID="session-info-started-with.section" title={t('newSession.startAs.startedWith')}
       description={t('newSession.startAs.startedWithHint')}>

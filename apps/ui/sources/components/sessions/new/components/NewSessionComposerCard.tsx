@@ -388,6 +388,7 @@ export function NewSessionComposerCard(input: Readonly<{
                         {...(props.profilePopover
                             ? {
                                 profileId: props.selectedProfileId,
+                                profileServerId: props.targetServerId,
                                 profileSelectionLabel: props.startAsLabel,
                                 profilePopover: props.profilePopover,
                                 onProfileClick: undefined,

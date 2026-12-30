@@ -926,6 +926,7 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                         onAttachmentsPicked={addPickedAttachments}
                                         {...(profilePopover ? {
                                             profileId: selectedProfileId,
+                                            profileServerId: serverId,
                                             profileSelectionLabel: props.profiles.startAsLabel,
                                             profilePopover,
                                             envVarsCount: undefined,

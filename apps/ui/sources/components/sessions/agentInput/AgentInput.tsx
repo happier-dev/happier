@@ -3,7 +3,6 @@ import { useHappierThemeSurfaceOverridesEnabled } from '@happier-dev/plugin-ui/p
 import { themeSurfaceStyles } from '@/theme/css/themeSurfaceStyles';
 import { readSessionRecordingVisibility } from '@/sync/store/sessionRecordingVisibility';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
-import { useAiLaunchProfilesForLegacyUi } from '@/sync/store/useAiLaunchProfiles';
 import type { PromptPickerOpenRequest } from './commandMenu/promptPickerActionPort';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { areSameAgentRoutingIdentity, resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
@@ -143,8 +142,7 @@ import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogPr
 // From the registry rather than the catalog facade: this narrows an id the picker
 // supplied, which is the same check the send control's presentation resolver makes.
 import { isBundledAgentId } from '@/agents/registry/registryCore';
-import { resolveProfileById } from '@/sync/domains/profiles/profileUtils';
-import { getProfileDisplayName } from '@/components/profiles/profileDisplay';
+import { useSessionPresetDisplayName } from '@/components/profiles/useSessionPresetDisplayName';
 import { useScrollEdgeFades } from '@/components/ui/scroll/useScrollEdgeFades';
 import { AgentInputScrollableChipRow } from './layout/AgentInputScrollableChipRow';
 import { PathAndResumeRow } from './layout/PathAndResumeRow';
@@ -832,6 +830,7 @@ interface AgentInputProps {
      */
     panelMaxHeightMode?: AgentInputPanelMaxHeightMode;
     profileId?: string | null;
+    profileServerId?: string | null;
     profileSelectionLabel?: string;
     onProfileClick?: () => void;
     profilePopover?: AgentInputContentPopoverConfig;
@@ -1855,29 +1854,16 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const permissionChipLabel = permissionModeMixed ? props.permissionModeUnselectedLabel! : authoringPermissionChipLabel;
     const effectivePermissionLabel = permissionModeMixed ? props.permissionModeUnselectedLabel! : authoringEffectivePermissionLabel;
 
-    // Profile data
-    const profiles = useAiLaunchProfilesForLegacyUi(Boolean(props.profileId?.trim()));
-    const currentProfile = React.useMemo(() => {
-        if (props.profileId === undefined || props.profileId === null || props.profileId.trim() === '') {
-            return null;
-        }
-        return resolveProfileById(props.profileId, profiles);
-    }, [profiles, props.profileId]);
-
-        const profileLabel = React.useMemo(() => {
-            if (props.profileSelectionLabel !== undefined) return props.profileSelectionLabel;
-            if (props.profileId === undefined) {
-                return null;
-            }
-            if (props.profileId === null || props.profileId.trim() === '') {
-                return t('profiles.noProfile');
-            }
-        if (currentProfile) {
-            return getProfileDisplayName(currentProfile);
-        }
+    const presetName = useSessionPresetDisplayName(props.profileServerId,
+        props.profileSelectionLabel === undefined && props.profileId?.trim() ? props.profileId : null);
+    const profileLabel = React.useMemo(() => {
+        if (props.profileSelectionLabel !== undefined) return props.profileSelectionLabel;
+        if (props.profileId === undefined) return null;
+        if (!props.profileId?.trim()) return t('profiles.noProfile');
+        if (presetName !== null) return presetName;
         const shortId = props.profileId.length > 8 ? `${props.profileId.slice(0, 8)}…` : props.profileId;
         return `${t('status.unknown')} (${shortId})`;
-        }, [props.profileId, props.profileSelectionLabel, currentProfile]);
+    }, [props.profileId, props.profileSelectionLabel, presetName]);
 
     const profileIcon = props.profilePopover?.selectionIcon ?? 'code';
     const profileIconColor = props.profilePopover?.selectionUnavailable ? theme.colors.state.warning.foreground : undefined;

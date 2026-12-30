@@ -188,9 +188,10 @@ export function useRoleCatalog(serverId?: string | null, addressed?: ServerAccou
 }
 
 /** Detail reads subscribe to the exact Role; cross-Role consumers use the same projection separately. */
-export function useRoleCatalogEntry(roleId: string | null, serverId?: string | null): Readonly<Pick<RoleCatalogState, 'status' | 'refresh'> & { entry: RoleCatalogEntry | null }> {
+export function useRoleCatalogEntry(roleId: string | null, serverId?: string | null,
+    addressed?: ServerAccountScopeLifetime): Readonly<Pick<RoleCatalogState, 'status' | 'refresh'> & { entry: RoleCatalogEntry | null }> {
     const select = React.useCallback((entries: ReadonlyArray<RoleCatalogEntry>) => entries.find((entry) => entry.roleId === roleId) ?? null, [roleId]);
-    const { selection: entry, status, refresh } = useRoleCatalogSelection(select, true, serverId, roleId !== null);
+    const { selection: entry, status, refresh } = useRoleCatalogSelection(select, true, serverId, roleId !== null, addressed);
     return React.useMemo(() => ({ entry, status, refresh }), [entry, status, refresh]);
 }
 

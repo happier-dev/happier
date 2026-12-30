@@ -10,7 +10,8 @@ import { resolvedRoleToArtifact, roleDisplayName } from '@/sync/domains/roles/ro
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
 import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
-import { useRoleCatalogEntryValue } from '@/components/roles/catalog/useRoleCatalog';
+import { useRoleCatalogEntry, useRoleCatalogEntryValue, type RoleCatalogState } from '@/components/roles/catalog/useRoleCatalog';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { RolesRailDetail } from '@/components/roles/rail/RolesRailDetail';
 import type { RolesRailPickerOptionParams } from '@/components/roles/rail/buildRolesRailPickerOption';
 import type { RoleRailItem } from '@/components/roles/rail/rolesRailTypes';
@@ -123,6 +124,7 @@ export async function settleSessionRoleWrite(result: SessionRoleWriteResult): Pr
 export function useSessionRoleSelection(sessionId: string, roleId: string | null, serverId?: string | null, refreshOnMount = true): Readonly<{
     sessionRoles: ReturnType<typeof readSessionRolesV1>;
     selection: ResolvedRoleV1 | null;
+    catalogStatus: RoleCatalogState['status'];
     handsOff: boolean;
     sessionRestrictsWrites: boolean;
 }> {
@@ -131,7 +133,9 @@ export function useSessionRoleSelection(sessionId: string, roleId: string | null
         return work && typeof work === 'object' && 'sessionRolesV1' in work ? work.sessionRolesV1 : null;
     });
     const sessionRoles = React.useMemo(() => readSessionRolesV1({ work: { sessionRolesV1: snapshot } }), [snapshot]);
-    const entry = useRoleCatalogEntryValue(roleId, serverId, refreshOnMount);
+    const { binding, resolution } = useServerCredentialAccountScopeBinding(roleId ? serverId : null);
+    const catalogServerId = roleId && (serverId === undefined || binding) ? serverId : null;
+    const entry = useRoleCatalogEntryValue(roleId, catalogServerId, refreshOnMount, binding ?? undefined);
     const selection = React.useMemo(() => {
         if (!roleId) return null;
         const resolved = resolveRoleSelectionV1({
@@ -142,11 +146,13 @@ export function useSessionRoleSelection(sessionId: string, roleId: string | null
         });
         return resolved.ok ? resolved.selection : null;
     }, [entry, roleId, sessionRoles]);
+    const { status } = useRoleCatalogEntry(!refreshOnMount && !selection ? roleId : null, catalogServerId, binding ?? undefined);
+    const catalogStatus = resolution.kind === 'resolving' ? 'loading' : status;
     const sessionRestrictsWrites = useSessionSelector(sessionId, serverId, session => {
         const workspaceWrites = session ? readSessionOwnerMetadataView(session)?.workspaceWrites : undefined;
         return readSessionWorkspaceWritesPolicyV1({ workspaceWrites }) === 'deny';
     });
-    return { sessionRoles, selection, sessionRestrictsWrites, handsOff: sessionRestrictsWrites || selection?.workspaceWrites === 'deny' };
+    return { sessionRoles, selection, catalogStatus, sessionRestrictsWrites, handsOff: sessionRestrictsWrites || selection?.workspaceWrites === 'deny' };
 }
 
 /**

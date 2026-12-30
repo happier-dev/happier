@@ -8409,6 +8409,7 @@ export function useSessionComposerController({
                 metadata={ownerMetadata}
                 composerOptionsInput={composerOptionsInput}
                 profileId={liveComposerState.profileId ?? undefined}
+                profileServerId={sessionRouteServerId}
                 onProfileClick={!embedded && liveComposerState.profileId !== null ? () => {
                     const profileId = liveComposerState.profileId;
                     const profileInfo = (profileId === null || (typeof profileId === 'string' && profileId.trim() === ''))

@@ -17,6 +17,7 @@ import { resolveSessionMachineId } from '@/sync/domains/session/external/resolve
 import { useActiveServerAccountScope, useStorage } from '@/sync/domains/state/storage';
 import { isPromptStackEntryUnavailable, usePromptStackEntryPresentations, type PromptStackEntryPresentation, type PromptStackEntryPresentationStatus } from '@/components/settings/prompts/stacks/promptStackEntryPresentation';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { readCurrentProjectAccountRows, readProjectAccountWorkspaceRefs } from '@/sync/domains/workspaces/projectAccountRows';
 import { workspaceRefResolutionContextV1 } from '@/sync/domains/workspaces/workspaceRefs';
 import { useProjectSource } from '@/components/projects/sources/useProjectSources';
@@ -40,7 +41,7 @@ export type SessionContextRow = Readonly<{
     off: 'source' | 'session' | 'memory' | null;
 }>;
 export type SessionContextLayers = Readonly<{
-    /** This device holds the Session Home's Account, so its Account and Profile layers are known here. */
+    /** The Account layer has an active scope on the Session Home. */
     accountKnown: boolean;
     accountStatus: 'pending' | 'ready' | 'unavailable';
     isBot: boolean;
@@ -90,7 +91,8 @@ export function useSessionContextLayers(params: Readonly<{
     const accountKnown = Boolean(activeScope && areServerProfileIdentifiersEquivalent(activeScope.serverId, serverId));
     const coding = usePromptLibraryCatalogValue('coding', accountKnown ? activeScope : null);
     const profileId = text(field(ownerMetadata, 'profileId'));
-    const profileCatalog = useHomeAiLaunchProfileCatalog(accountKnown && profileId ? activeScope : null, profileId);
+    const profileAccount = useServerCredentialAccountScopeResolution(profileId ? serverId : null);
+    const profileCatalog = useHomeAiLaunchProfileCatalog(profileAccount.kind === 'bound' ? profileAccount.scope : null, profileId);
     // Retained raw rows remain readable display content; only the admitted selection establishes readiness.
     const profile = profileCatalog.selectedProfile ?? profileCatalog.profiles.find(candidate => candidate.id === profileId);
     // The Account sync/change owner admits and refreshes these rows. Display never starts a census.
@@ -157,7 +159,7 @@ export function useSessionContextLayers(params: Readonly<{
             isBot,
             memoryEnabled,
             account: rows('account', coding.value?.entries ?? NO_ENTRIES),
-            profile: { status: !profileId ? 'ready' : profileCatalog.status === 'loading' ? 'pending'
+            profile: { status: !profileId ? 'ready' : profileAccount.kind === 'resolving' || profileCatalog.status === 'loading' ? 'pending'
                 : profileCatalog.status === 'ready' && profileCatalog.selectedProfile ? 'ready' : 'unavailable',
                 name: profile?.name ?? null, rows: rows('profile', profile?.promptStack ?? NO_ENTRIES) },
             project: {
@@ -169,5 +171,5 @@ export function useSessionContextLayers(params: Readonly<{
             session: rows('session', stack.success ? stack.data : NO_ENTRIES),
             sessionStackValid: stack.success,
         };
-    }, [activeLifetime, accountKnown, presentations, stack, coding.status, coding.value?.entries, ownerMetadata, path, profileId, profileCatalog.status, profileCatalog.selectedProfile, profile?.name, profile?.promptStack, projectStatus, projectRefreshing, projectEntries, work]);
+    }, [activeLifetime, accountKnown, presentations, stack, coding.status, coding.value?.entries, ownerMetadata, path, profileId, profileAccount.kind, profileCatalog.status, profileCatalog.selectedProfile, profile?.name, profile?.promptStack, projectStatus, projectRefreshing, projectEntries, work]);
 }

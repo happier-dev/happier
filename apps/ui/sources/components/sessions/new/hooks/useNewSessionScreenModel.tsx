@@ -1315,7 +1315,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     [authoredAgentChoice, managedSessionDefaults.read.context, launchProjectContext, resumeSessionId, sourceContextState.sourceContext]);
     const hasActionDefault = persistedDraft?.actionDefault !== undefined;
     const { profiles: launchProfiles, hasCompleteData, stale, status: profileCatalogStatus } = useHomeAiLaunchProfileCatalog(
-        accountSettingsScope, undefined, newSessionRouteIsFocused && newSessionLayoutPresented,
+        targetServerId ? temporaryComputerTargetScope : accountSettingsScope, undefined, newSessionRouteIsFocused && newSessionLayoutPresented,
     );
     const [secretBindingsByProfileId, setSecretBindingsByProfileId] = useCurrentSecretBindingsByProfileIdMutable(launchProfiles);
     const profileCatalogCurrent = hasCompleteData && !stale;

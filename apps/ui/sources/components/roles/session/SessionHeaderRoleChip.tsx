@@ -9,7 +9,6 @@ import { StatusPill } from '@/components/ui/status/StatusPill';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { SESSION_HEADER_ICON_SIZE_PX } from '@/components/sessions/actions/sessionHeaderIconMetrics';
 import { SessionHeaderTitleAccessoryCompactContext } from '@/components/sessions/shell/view/sessionHeaderTitleCompact';
-import { useRoleCatalogEntry } from '@/components/roles/catalog/useRoleCatalog';
 import { roleDisplayName } from '@/sync/domains/roles/roleCatalog';
 import { t } from '@/text';
 
@@ -21,10 +20,9 @@ export const SessionHeaderRoleChip = React.memo(function SessionHeaderRoleChip(p
     roleId: string;
 }>) {
     const { theme } = useUnistyles();
-    const { selection } = useSessionRoleSelection(props.sessionId, props.roleId, props.serverId, false);
-    const { status } = useRoleCatalogEntry(selection ? null : props.roleId, props.serverId);
+    const { selection, catalogStatus } = useSessionRoleSelection(props.sessionId, props.roleId, props.serverId, false);
     const roleName = selection ? roleDisplayName(selection)
-        : t(status === 'loading' ? 'common.loading' : 'roles.session.refusal.roleUnavailableTitle');
+        : t(catalogStatus === 'loading' ? 'common.loading' : 'roles.session.refusal.roleUnavailableTitle');
     const anchorRef = React.useRef<View>(null);
     const [open, setOpen] = React.useState(false);
     const toggle = React.useCallback(() => setOpen((current) => !current), []);

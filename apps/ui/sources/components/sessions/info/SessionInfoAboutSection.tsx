@@ -11,18 +11,16 @@ import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { DisclosureCaret } from '@/components/ui/lists/DisclosureCaret';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { getProfileDisplayName } from '@/components/profiles/profileDisplay';
+import { useSessionPresetDisplayName } from '@/components/profiles/useSessionPresetDisplayName';
 import { buildSessionDebugInformationForSession } from '@/components/sessions/debug/sessionDebugInformation';
 import { stringifySessionDebugJson } from '@/components/sessions/debug/sessionDebugRedaction';
 import { Typography } from '@/constants/Typography';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { useMachinePoolOriginName } from '@/sync/engine/machines/useMachinePoolOriginName';
 import type { MachinePoolProjectionMachine } from '@/sync/engine/machines/useMachinePoolProjections';
-import { resolveProfileById } from '@/sync/domains/profiles/profileUtils';
 import { useMachineListForServer } from '@/sync/domains/state/storage';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { listPendingSessionRequests } from '@/sync/domains/session/pending/listPendingSessionRequests';
-import { useAiLaunchProfilesForLegacyUi } from '@/sync/store/useAiLaunchProfiles';
 import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter, formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { formatSessionPath } from '@/utils/sessions/formatPathRelativeToHome';
@@ -82,7 +80,7 @@ export const SessionInfoAboutSection = React.memo(
     const router = useRouter();
     const { session, metadata } = props;
     const [moreExpanded, setMoreExpanded] = React.useState(false);
-    const profiles = useAiLaunchProfilesForLegacyUi(moreExpanded && typeof metadata?.profileId === 'string' && metadata.profileId.length > 0);
+    const presetName = useSessionPresetDisplayName(props.serverId, moreExpanded ? metadata?.profileId : null);
     const toggleMore = React.useCallback(() => setMoreExpanded(current => !current), []);
     const openUsage = React.useCallback(() => router.push(buildScopedSessionRouteHref({
       sessionId: props.session.id, serverId: props.serverId, suffix: '/usage',
@@ -93,14 +91,7 @@ export const SessionInfoAboutSection = React.memo(
     const formatDate = (timestamp: number) =>
       formatWithCachedDateTimeFormatter(timestamp);
 
-    const profileLabel = React.useMemo(() => {
-      const profileId = metadata?.profileId;
-      if (profileId === null || profileId === '')
-        return t('profiles.noProfile');
-      if (typeof profileId !== 'string') return t('status.unknown');
-      const resolved = resolveProfileById(profileId, profiles);
-      return resolved ? getProfileDisplayName(resolved) : t('status.unknown');
-    }, [metadata?.profileId, profiles]);
+    const profileLabel = presetName ?? t('status.unknown');
     const attachCommand = getAttachCommandForSession({
       sessionId: session.id,
       terminal: metadata?.terminal,

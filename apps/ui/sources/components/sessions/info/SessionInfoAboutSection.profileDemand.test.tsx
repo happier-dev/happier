@@ -67,6 +67,45 @@ it('reads Profiles only when About displays an addressed profile, and resumes on
     await screen.unmount();
 });
 
+it.each(['Started with', 'About'] as const)('shows the Session Home’s Preset in %s with another Home in front', async section => {
+    storage.setState(storage.getInitialState(), true);
+    network.resetRequests();
+    const front = await network.addHome('https://info-profile-front.test', 'front-owner');
+    const other = await network.addHome('https://info-profile-other.test', 'other-owner');
+    const profileId = 'same-profile';
+    network.setHttpResponder(async input => {
+        const url = new URL(String(input));
+        if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+        if (url.pathname === '/v1/artifacts') return Response.json({ items: [], hasUnclassified: false,
+            coverage: { status: 'complete', unclassifiedCount: 0 } });
+        const profile = { id: profileId, name: url.origin === front.serverUrl ? 'Front Preset' : 'Session Preset' };
+        return createProfileCatalogHttpResponse(url.pathname, { profiles: [profile], profileEnabledById: {} });
+    });
+    await upsertAndActivateServer({ serverUrl: front.serverUrl });
+    await restoreConnectionToActiveServer({ token: front.token });
+    await vi.waitFor(() => expect(storage.getState().settingsScope).toEqual({ serverId: front.id, accountId: front.accountId }));
+
+    const session = createSessionFixture({ id: 'info-profile-other-session', serverId: other.id });
+    const metadata = { ...session.metadata!, profileId, sessionCreationCorrespondenceV1: buildSessionCreationCorrespondence({
+        identity: { callerCreationNamespace: 'account', creationKey: 'info-profile-other-session' },
+        recipe: { execution: { machineId: 'm1', directory: { kind: 'path', path: '/srv/code/repo' } },
+            organization: { folderId: null, tagIds: [] },
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
+    }) } as ReturnType<typeof readSessionOwnerMetadataView>;
+    const screen = await renderScreen(section === 'Started with'
+        ? <SessionInfoStartedWithSection metadata={metadata} serverId={other.id} agentId="codex" agentTitle="Codex" />
+        : <SessionInfoAboutSection
+            session={session} metadata={metadata} serverId={other.id}
+            agentId="codex" agentTitle="Codex" providerDisplayName="Codex" isConnected={false} isCliOutdated={false}
+            vendorResumeId={null} vendorResumeLabel={null} executionMachineId={null} executionMachineLabel={null}
+            showUsage={false} />);
+    if (section === 'About') await screen.pressByTestIdAsync('session-info-about-more');
+
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Session Preset'));
+    expect(screen.getTextContent()).not.toContain('Front Preset');
+    await screen.unmount();
+});
+
 it('shows what the Session started with in the lines from before Send, and only the values when no source was recorded', async () => {
     storage.setState(storage.getInitialState(), true);
     const session = createSessionFixture({ id: 'started-with', serverId: 'started-with-home' });
