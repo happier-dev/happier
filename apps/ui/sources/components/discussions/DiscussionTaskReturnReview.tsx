@@ -84,6 +84,8 @@ export function DiscussionTaskReturnDraft(props: ReviewProps & Readonly<{
     agent: Readonly<{ id: string | null; machineId: string | null; name: string }>;
     /** What the thread insets its text by: the frame starts at the faces. */
     outset: number;
+    /** The Home refused to post because other people can read it by now: they are named before the next answer. */
+    readersChanged: boolean;
     footer: (facts: React.ReactElement) => React.ReactElement;
 }>) {
     const { agent, testID } = props;
@@ -95,7 +97,7 @@ export function DiscussionTaskReturnDraft(props: ReviewProps & Readonly<{
             <StatusPill variant="neutral" hideDot labelVariant="phrase" label={t('session.collaboration.discussion.work.draft')} />
         </View>
         <SurfaceCard style={styles.result}><DraftResult testID={testID} draft={props.draft} review={props.review} /></SurfaceCard>
-        {props.footer(<DiscussionTaskReturnFacts testID={testID} review={props.review} />)}
+        {props.footer(<DiscussionTaskReturnFacts testID={testID} review={props.review} inThread={{ readersChanged: props.readersChanged }} />)}
     </View>;
 }
 
@@ -115,12 +117,15 @@ function DraftResult({ draft, review, testID }: ReviewProps) {
     </>;
 }
 
-function DiscussionTaskReturnFacts(props: Readonly<{ testID: string; review: DiscussionTaskReturnReviewState }>) {
-    const { review, testID } = props;
+/** In the thread the header already says where this is and who reads it, so only what it doesn't say joins the first line. */
+function DiscussionTaskReturnFacts(props: Readonly<{ testID: string; review: DiscussionTaskReturnReviewState; inThread?: Readonly<{ readersChanged: boolean }> }>) {
+    const { review, testID, inThread } = props;
+    const unavailable = !review.readers && !review.loading;
+    const showsReaders = !inThread || inThread.readersChanged || review.homeReadable || unavailable;
     return <View style={styles.facts}>
             <Fact testID={`${testID}-private`} icon="lock" text={t('session.collaboration.discussion.draftReview.onlyYou')} />
-            <Fact testID={`${testID}-destination`} icon="chats-circle" text={review.discussionTitle} />
-            {review.readers ? <Fact testID={`${testID}-readers`} icon="eye"
+            {inThread ? null : <Fact testID={`${testID}-destination`} icon="chats-circle" text={review.discussionTitle} />}
+            {!showsReaders ? null : review.readers ? <Fact testID={`${testID}-readers`} icon="eye"
                 text={review.homeReadable ? `${review.readers} · ${t('session.collaboration.discussion.reviewedAudience.homeReadable')}` : review.readers} />
                 : review.loading ? <Fact testID={`${testID}-readers`} icon="eye" text={t('common.loading')} />
                     : <View style={styles.unavailable}>

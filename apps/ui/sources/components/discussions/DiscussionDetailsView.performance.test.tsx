@@ -2529,8 +2529,9 @@ it.each([['post', 'focused'], ['reply', 'focused'], ['post', 'secondary'], ['rep
 });
 
 it.each([
-    ['two people', 1], ['two people and a failed read', 1], ['one person', 0], ['two people and an agent that is named already', 0],
+    ['two people', 1], ['two people and a failed read', 1], ['one person', 0], ['two people and an agent that is named already', 1],
 ] as const)('reads the participants of a Discussion with %s %i time(s) on opening and never again while the person writes', async (who, reads) => {
+    const { t } = await import('@/text');
     const { serverId, repository, roster, setRoster, setParticipantAccounts, setParticipantSessionIds, fixture, newMessage } = await prepareLongDiscussion();
     const path = '/v1/discussions/committed-thread/participants';
     const actors = roster.accountActors ?? [];
@@ -2549,6 +2550,9 @@ it.each([
     await vi.waitFor(() => expect(repository.getSnapshot().threads['committed-thread']?.messages).toHaveLength(300));
     await flushHookEffects();
     expect(homes.requestsFor(path)).toHaveLength(reads);
+    const readableBy = t('session.collaboration.discussion.participants.invitedOnly');
+    if (reads === 1 && who !== 'two people and a failed read') expect(screen.getTextContent()).toContain(readableBy);
+    else expect(screen.getTextContent()).not.toContain(readableBy);
     const input = (): React.ComponentProps<typeof AgentInput> => screen.root.findByType(AgentInput).props;
     for (const text of ['D', 'Dr', 'Dra']) await act(async () => { input().onChangeText?.(text); });
     await screen.update(page());
@@ -2564,7 +2568,26 @@ it.each([
     await act(async () => { await repository.refreshMessages('committed-thread'); });
     await flushHookEffects();
     expect(homes.requestsFor(path)).toHaveLength(reads);
-    expect(invitationLines()).toBe(who === 'two people' ? 1 : 0);
+    expect(invitationLines()).toBe(who === 'two people' || who === 'two people and an agent that is named already' ? 1 : 0);
+    await screen.unmount();
+});
+
+it('says on a phone how many take part and who can read it', async () => {
+    const { t } = await import('@/text');
+    const { DiscussionPaneHost } = await import('./DiscussionRightSidebar');
+    const { serverId, accountLifetime, roster, setParticipantAccounts } = await prepareLongDiscussion();
+    setParticipantAccounts((roster.accountActors ?? []).slice(0, 2));
+    const screen = await renderScreen(<PresentedDetailNavigationProvider><AppPaneProvider><SurfaceStateSizeProvider size="phone">
+        <DiscussionPaneHost discussionId="committed-thread" scope={accountLifetime.scope} phoneSurface="chat" onSurfaceChange={() => {}}
+            main={<DiscussionDetailsView target={{ kind: 'discussion', address: { serverId }, discussionId: 'committed-thread' }} active standaloneSurface />} />
+    </SurfaceStateSizeProvider></AppPaneProvider></PresentedDetailNavigationProvider>);
+    await vi.waitFor(() => {
+        const header = screen.findByTestId('session-discussion-header');
+        const words = header ? screen.getTextContent(header) : '';
+        expect(words).toContain(t('session.collaboration.discussion.participants.people', { count: 5 }));
+        expect(words).toContain(t('session.collaboration.discussion.participants.invitedOnly'));
+        expect(screen.findByTestId('session-discussion-roster-faces')).not.toBeNull();
+    });
     await screen.unmount();
 });
 
@@ -4139,7 +4162,7 @@ it.each(['waiting card', 'request page', 'Session card'] as const)('reviews the 
         const { release, reviewedAudience, name, accountId } = audiences[audienceReads++]!;
         await release.promise;
         return { body: DiscussionParticipantsListResponseV1Schema.parse({ ...roster, audiencePreview: {
-            reviewedAudience, namedReaders: [{ accountId, name }], homeReadable: true,
+            reviewedAudience, namedReaders: [{ accountId, name }], homeReadable: false,
             hasUnnamedReaders: false, includesFutureTeamMembers: false,
         } }) };
     } });
@@ -4191,7 +4214,8 @@ it.each(['waiting card', 'request page', 'Session card'] as const)('reviews the 
         await vi.waitFor(() => {
             expect(unavailable()).toBe(true);
             expect(fact('task')).toContain(taskResultTitle);
-            expect(fact('destination')).toContain(discussionTitle);
+            // The thread's own header says where this is; only a surface outside it names the place.
+            if (!card) expect(fact('destination')).toContain(discussionTitle);
             expect(screen.getTextContent()).toContain(taskResultWords);
             expect(audienceReads).toBe(1);
         });
@@ -4203,7 +4227,11 @@ it.each(['waiting card', 'request page', 'Session card'] as const)('reviews the 
         for (const [index, audience] of audiences.entries()) {
             await act(async () => { audience.release.resolve(); });
             await vi.waitFor(() => {
-                expect(fact('readers')).toContain(t('session.collaboration.discussion.reviewedAudience.visibleTo', { who: audience.name }));
+                // In the thread the draft has one line under it until the Home refused because the readers changed.
+                if (card && index === 0) {
+                    expect(fact('private')).toContain(t('session.collaboration.discussion.draftReview.onlyYou'));
+                    expect(fact('destination') + fact('readers')).toBe('');
+                } else expect(fact('readers')).toContain(t('session.collaboration.discussion.reviewedAudience.visibleTo', { who: audience.name }));
                 expect(postControl()).not.toBeNull();
                 expect(unavailable()).toBe(false);
             });

@@ -113,9 +113,8 @@ function Card(props: Readonly<{
   const decision = React.useMemo(() => taskReturn && inline.review?.admission?.status === 'available'
     ? { ...inline, decidesHere: true } : inline, [inline, taskReturn]);
   const reviewAgain = taskReturn?.retry;
-  React.useEffect(() => {
-    if (readApprovalDecisionFailure(inline.failure?.cause)?.errorCode === 'discussion_audience_changed') reviewAgain?.();
-  }, [inline.failure, reviewAgain]);
+  const readersChanged = readApprovalDecisionFailure(inline.failure?.cause)?.errorCode === 'discussion_audience_changed';
+  React.useEffect(() => { if (readersChanged) reviewAgain?.(); }, [inline.failure, readersChanged, reviewAgain]);
   const titleInput = readApprovalArtifactTitleInput(artifact, props.parsed, [sessionId]);
   const requestTitle = useApprovalRequestTitle(titleInput, props.serverId).title;
   const draft = draftApproval !== null;
@@ -153,7 +152,7 @@ function Card(props: Readonly<{
       reason: t('session.collaboration.discussion.draftReview.stillHere'), again: t('session.collaboration.discussion.draftReview.again') } : undefined}
   />;
   if (taskReturn && draftApproval) return <DiscussionTaskReturnDraft cardTestID="session-discussion-waiting-approval"
-    testID="session-discussion-waiting-approval-draft" draft={draftApproval} review={taskReturn} serverId={props.serverId} outset={props.textInset ?? 0}
+    testID="session-discussion-waiting-approval-draft" draft={draftApproval} review={taskReturn} serverId={props.serverId} outset={props.textInset ?? 0} readersChanged={readersChanged}
     agent={{ id: agentId, machineId: null, name: agentId ? resolveAgentCatalogTitle(agentId) : t('session.collaboration.discussion.viaAgent') }}
     footer={bar} />;
   return (

@@ -34,8 +34,9 @@ export type ApprovalDecisionBarProps = Omit<HappierDecisionBarProps, 'Button' | 
    * A row in a long list of requests (the Inbox): the one-shot answer is a bordered button and Deny is plain text, so a
    * page of requests doesn't shout with a filled button on every row (lab P4). A single request keeps the filled primary.
    * `reject`: only the refusal is plain text, as beside a permission's filled answer in the composer.
+   * `rejectSecondary`: that plain refusal in the secondary ink, as beside a private draft's "Post" (lab 11-5).
    */
-  quiet?: boolean | 'reject';
+  quiet?: boolean | 'reject' | 'rejectSecondary';
   /** On a phone the plain refusal keeps its word's width and the answer takes the rest of the line. */
   primaryFills?: boolean;
   approve?: ApprovalDecisionAction;
@@ -44,11 +45,11 @@ export type ApprovalDecisionBarProps = Omit<HappierDecisionBarProps, 'Button' | 
 }>;
 
 /** Host button/font/focus boundary only; the shared bar owns all decision presentation. */
-function ApprovalDecisionButton(props: Omit<HappierDecisionButtonProps, 'emphasis'> & Readonly<{ emphasis: HappierDecisionButtonProps['emphasis'] | 'destructive' | 'quietDestructive' }>) {
+function ApprovalDecisionButton(props: Omit<HappierDecisionButtonProps, 'emphasis'> & Readonly<{ emphasis: HappierDecisionButtonProps['emphasis'] | 'destructive' | 'quietDestructive' | 'ghost' }>) {
   return <RoundButtonSizeScope size={props.size} presentation="uniform">
     <RoundButton size={props.size} title={props.label} accessibilityLabel={props.label}
       accessibilityHint={props.accessibilityHint} titleNumberOfLines="complete"
-      display={props.emphasis === 'destructive' || props.emphasis === 'quietDestructive' ? props.emphasis : props.emphasis === 'primary' ? 'default' : props.emphasis === 'plain' ? 'inverted' : 'secondary'}
+      display={props.emphasis === 'destructive' || props.emphasis === 'quietDestructive' || props.emphasis === 'ghost' ? props.emphasis : props.emphasis === 'primary' ? 'default' : props.emphasis === 'plain' ? 'inverted' : 'secondary'}
       disabled={props.disabled} loading={props.busy} testID={props.testID} controlRef={props.controlRef}
       onPress={props.onPress} />
   </RoundButtonSizeScope>;
@@ -69,6 +70,11 @@ function QuietRejectApprovalDecisionButton(props: HappierDecisionButtonProps) {
   return <ApprovalDecisionButton {...props} emphasis={props.emphasis === 'secondary' ? 'plain' : props.emphasis} />;
 }
 
+/** A private draft: declining it is the quiet way out, in the secondary ink. */
+function SecondaryRejectApprovalDecisionButton(props: HappierDecisionButtonProps) {
+  return <ApprovalDecisionButton {...props} emphasis={props.emphasis === 'secondary' ? 'ghost' : props.emphasis} />;
+}
+
 /**
  * A row's answer to an irreversible request: the approval keeps its danger ink without an outline, so a
  * list of such requests doesn't read as a column of alarms and nothing on the row invites the press.
@@ -82,7 +88,7 @@ function QuietIrreversibleApprovalDecisionButton(props: HappierDecisionButtonPro
 export function ApprovalDecisionBar({ approve, reject, dismiss, irreversible, destructive, note, noteTestID, hideIrreversibleNote, hitReach, quiet, layout, ...props }: ApprovalDecisionBarProps) {
   const stacked = useIsBottomSheet() || layout === 'stacked';
   const compact = useDeviceType(!stacked) === 'phone';
-  const decisionBar = <HappierDecisionBar {...props} layout={stacked ? 'stacked' : 'inline'} compact={compact} Button={quiet === 'reject' ? QuietRejectApprovalDecisionButton : quiet
+  const decisionBar = <HappierDecisionBar {...props} layout={stacked ? 'stacked' : 'inline'} compact={compact} Button={quiet === 'reject' ? QuietRejectApprovalDecisionButton : quiet === 'rejectSecondary' ? SecondaryRejectApprovalDecisionButton : quiet
       ? (destructive || irreversible ? QuietIrreversibleApprovalDecisionButton : QuietApprovalDecisionButton)
       : (destructive || irreversible ? IrreversibleApprovalDecisionButton : ApprovalDecisionButton)}
     approve={approve ? { ...approve, label: approve.label ?? t('approvals.approve') } : undefined}

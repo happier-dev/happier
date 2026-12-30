@@ -1253,9 +1253,9 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     const namedRosterParticipant = threadViewed && !accessRevoked && Boolean(
         discussion?.participantSessionIds?.some(sessionId => sessionLabels.has(sessionId)),
     );
-    // The opened Discussion names only agents that already started. Where other people take part, its participants are read
-    // once its messages are shown, so everybody sees that agents were invited; nothing waits for the answer.
-    const opensWithOthers = threadViewed && messages.length > 0 && !accessRevoked && !embeddedItemThread && Boolean(discussion && !discussion.participantSessionIds?.length
+    // The opened Discussion names only agents that already started, and not who can read it. Where other people take part,
+    // its participants are read once its messages are shown, for its header and its invitations; nothing waits for the answer.
+    const opensWithOthers = threadViewed && messages.length > 0 && !accessRevoked && !embeddedItemThread && Boolean(discussion
         && (discussion.ownerAccountId !== props.scope.accountId || (discussion.participantAccounts?.length ?? 0) > 1));
     const rosterDemanded = participantsReadable && (opensWithOthers || draft.recipients.length > 0 || namedRosterParticipant || repliedSessionId !== null
         || defaultResponder != null || (defaultResponderAllowed && props.detailsPresented && defaultResponder !== undefined));
@@ -2137,7 +2137,17 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         /> : null}
         {railHosted ? null : participantsPopover}
     </View>;
-    const rosterLine = roster ? formatDiscussionRosterLine(summarizeDiscussionRoster(roster)) : null;
+    // Who is in it and who can read it: the same facts and faces in the phone's band and the header of a wide page.
+    const rosterSummary = roster ? summarizeDiscussionRoster(roster) : null;
+    const rosterFacts = rosterSummary ? {
+        who: { key: 'roster', text: formatDiscussionRosterLine(rosterSummary), testID: 'session-discussion-roster' },
+        audience: { key: 'audience', icon: rosterSummary.inherited ? 'users' as const : 'lock' as const,
+            text: t(rosterSummary.inherited ? 'session.collaboration.discussion.participants.teamCanRead' : 'session.collaboration.discussion.participants.invitedOnly') },
+    } : null;
+    const rosterFaces = roster && rosterFacts ? <DiscussionRosterFaces roster={roster} serverId={props.scope.serverId} accountActors={participantProfiles.accounts}
+        viewerAccountId={props.scope.accountId} accessibilityLabel={rosterFacts.who.text} />
+        : <DiscussionRosterFaces members={summaryParticipants} serverId={props.scope.serverId} accountActors={participantProfiles.accounts}
+            viewerAccountId={props.scope.accountId} accessibilityLabel={t('session.collaboration.discussion.participants.title')} />;
     // A phone folds the header into its one navigation band; the way back to the source moves into ⋯.
     const anchorOpen = anchorFact && anchorFact.kind !== 'diffStat' ? anchorFact.onPress : undefined;
     // With the phone bar's Details surface, the band keeps only what that surface does not offer.
@@ -2148,8 +2158,10 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     const phoneHeader = phoneChrome && rename === null ? <DetailsTabHeader
         testID="session-discussion-header"
         title={discussion.title ?? t('session.collaboration.discussion.encryptedTitle')}
-        meta={[rosterLine, anchorFact && anchorFact.kind !== 'diffStat' ? anchorFact.text : null].filter((text): text is string => Boolean(text))
-            .map((text, index) => ({ key: `fact:${index}`, text }))}
+        meta={[...(rosterFacts ? [rosterFacts.who] : []), ...(anchorFact && anchorFact.kind !== 'diffStat' ? [{ key: 'anchor', text: anchorFact.text }] : []),
+            ...(rosterFacts ? [rosterFacts.audience] : [])]}
+        metaLeadingKind="mark"
+        metaLeading={roster || summaryParticipants.accountIds.length > 0 ? rosterFaces : undefined}
         navigation={{ onBack: closeSurface, includeTopInset: true }}
         actionsFit="compact"
         actions={headerActions}
@@ -2215,15 +2227,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
                 // Who is in it and who can read it (lab T2-A header line); live presence leads it.
                 // The way back to the source needs no roster, which this page reads only on demand.
                 // Who is here is the first fact: the one that gives way when the pane is narrow.
-                meta={roster ? (() => {
-                    const facts = summarizeDiscussionRoster(roster);
-                    return [
-                        ...presenceFact,
-                        { key: 'roster', text: formatDiscussionRosterLine(facts), testID: 'session-discussion-roster' },
-                        ...(anchorFact ? [anchorFact] : []),
-                        { key: 'audience', text: facts.inherited ? t('session.collaboration.discussion.participants.teamCanRead') : t('session.collaboration.discussion.participants.invitedOnly'), icon: facts.inherited ? 'users' as const : 'lock' as const },
-                    ];
-                })() : [...presenceFact, ...(anchorFact ? [anchorFact] : [])]}
+                meta={[...presenceFact, ...(rosterFacts ? [rosterFacts.who] : []), ...(anchorFact ? [anchorFact] : []), ...(rosterFacts ? [rosterFacts.audience] : [])]}
                 // With the rail, Save as pattern (from Details) hangs from the header's actions instead of a ⋯ menu.
                 // Invite keeps its place beside the name from the first paint; the line's last facts give way.
                 actionsFit="compact"
@@ -2231,10 +2235,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
                 // Who is in it leads the line (lab T2-A); live presence follows the faces when someone is here.
                 metaLeadingKind="mark"
                 metaLeading={roster || summaryParticipants.accountIds.length > 0 || presenceLabel ? <View style={styles.presenceRow}>
-                            {roster ? <DiscussionRosterFaces roster={roster} serverId={props.scope.serverId} accountActors={participantProfiles.accounts} viewerAccountId={props.scope.accountId} accessibilityLabel={formatDiscussionRosterLine(summarizeDiscussionRoster(roster))} />
-                                : <DiscussionRosterFaces members={summaryParticipants}
-                                    serverId={props.scope.serverId} accountActors={participantProfiles.accounts} viewerAccountId={props.scope.accountId}
-                                    accessibilityLabel={t('session.collaboration.discussion.participants.title')} />}
+                            {rosterFaces}
                             {presenceLabel ? <>
                                 <DiscussionPresenceFaces viewers={presentViewers} stale={presenceStale} />
                                 <PoliteAccessibilityStatus statusTestID="session-discussion-presence" announcement={presenceLabel} transitionKey={presenceLabel} />

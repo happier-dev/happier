@@ -119,7 +119,7 @@ export function ApprovalInlineDecisionBar(props: Readonly<{
   const lost = notArrived !== undefined && failure?.reason === notArrived.reason;
   const bar = <ApprovalDecisionBar
       size={props.leading && props.layout === 'stacked' ? 'normal' : 'small'}
-      quiet={props.leading ? 'reject' : undefined}
+      quiet={props.leading ? 'rejectSecondary' : undefined}
       primaryFills={props.leading !== undefined}
       layout={props.leading ? 'inline' : props.layout}
       disabled={decision.deciding !== null}
