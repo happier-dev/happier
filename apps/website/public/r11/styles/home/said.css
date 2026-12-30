@@ -1,49 +1,35 @@
 @import url("/r11/styles/shared/said.css");
-/* Home, what they say when we're not in the room: a party in the evening, and one of ours behind the curtain. */
-.sc--said { --cur: #7c2238; --wire: #7d5a70; color: #fff1e2; background: linear-gradient(#331a2c, #472138 62%, #3a1b2d); }
-:root[data-theme="light"] .sc--said { --cur: #a93a4f; --wire: #3f1f33; background: linear-gradient(#5c2d49, #7a3a58 62%, #683049); }
+/* Home, what people say: cards on washing lines in the last light. Three lines in front stay; the ones behind are smaller, paler and pulled along. */
+.sc--said { --rope: #a08a86; color: #fff3e6; background: linear-gradient(#24233f, #4a3457 46%, #7d4a5c 82%, #8d5559); }
+:root[data-theme="light"] .sc--said { --rope: #a98a74; color: #33201c; background: linear-gradient(#fdebd2, #fbd9c0 50%, #f4bfae); }
 .scenes .sc--said :is(.sc__h p, .sc__more, .sc__more a:hover) { color: inherit; }
 .sc--said .sc__h { z-index: 4; }
-.sc--said .pt { --u: max(1px, 100vw / 2000); position: relative; height: calc(560 * var(--u)); margin-top: -76px; touch-action: pan-y; }
-.sc--said .pt__room { position: absolute; left: 50%; top: 0; width: calc(2000 * var(--u)); height: 100%; margin-left: calc(-1000 * var(--u)); overflow: visible; }
-/* The lines above the room: cards on pegs, all alike, and they stay. */
-.sc--said .ln { position: relative; z-index: 3; margin-top: 46px; } .sc--said .ln--1 { margin-top: 26px; }
-.sc--said .ln > svg { position: absolute; left: 0; top: 0; width: 100%; height: 44px; }
-.sc--said .ln ul { display: flex; justify-content: center; align-items: flex-start; gap: 16px; margin: 0; padding: 14px 24px 26px 104px; list-style: none; }
-.sc--said .ln--1 ul { padding-left: 132px; padding-right: 0; }
-.sc--said .ln .said { --said-bg: #fff9ee; --said-line: transparent; --fg: #2a1420; --fg-2: #6b4a58; --fill-2: rgba(60, 20, 40, .08); position: relative; flex: 1 1 0; min-width: 0; max-width: 252px; margin-top: calc(var(--y) * 1px); padding: 20px 17px 10px; gap: 10px; border-radius: 7px; box-shadow: 0 20px 36px -22px rgba(0, 0, 0, .75); transform-origin: 50% 0; animation: ln 4.8s calc(var(--d) * -1s) ease-in-out infinite alternate; }
-@keyframes ln { from { transform: rotate(-1.5deg); } to { transform: rotate(1.5deg); } }
+.sc--said .wl { position: relative; margin-top: clamp(34px, 5vh, 56px); }
+.sc--said .ln { position: relative; z-index: 3; pointer-events: none; } .sc--said .ln + .ln { margin-top: 34px; }
+.sc--said :is(.ln, .wl__b) > svg { position: absolute; left: 0; top: 0; width: 100%; height: 44px; }
+.sc--said .ln ul { display: flex; justify-content: center; align-items: flex-start; gap: clamp(16px, 2.2vw, 44px); margin: 0; padding: 14px 28px 20px; list-style: none; }
+.sc--said .ln--0 ul { padding-right: 64px; } .sc--said .ln--1 ul { padding-left: 70px; padding-right: 12px; }
+.sc--said .wl :is(.ln, .wl__t, .wl__up) .said { --said-bg: #fffaf0; --said-line: transparent; --fg: #2a1a1c; --fg-2: #6d5155; --fill-2: rgba(70, 30, 30, .08); position: relative; padding: 20px 17px 10px; gap: 10px; border-radius: 7px; box-shadow: 0 20px 36px -22px rgba(30, 10, 20, .7); }
+.sc--said .ln .said { flex: 1 1 0; min-width: 0; max-width: 246px; margin-top: calc(var(--y) * 1px); pointer-events: auto; transform-origin: 50% 0; animation: ln 4.8s calc(var(--d) * -1s) ease-in-out infinite alternate; }
+@keyframes ln { from { transform: rotate(-1.4deg); } to { transform: rotate(1.4deg); } }
 .sc--said .ln .said:nth-child(1) { --y: 0; --d: 1.1; } .sc--said .ln .said:nth-child(2) { --y: 9; --d: 3.4; } .sc--said .ln .said:nth-child(3) { --y: 14; --d: .4; } .sc--said .ln .said:nth-child(4) { --y: 14; --d: 2.6; } .sc--said .ln .said:nth-child(5) { --y: 9; --d: 4.1; } .sc--said .ln .said:nth-child(6) { --y: 4; --d: 1.8; } .sc--said .ln .said:nth-child(7) { --y: 0; --d: 3; }
-.sc--said .ln .said::before { content: ""; position: absolute; left: calc(50% - 6px); top: -13px; width: 12px; height: 29px; border-radius: 3px; background: linear-gradient(90deg, #dcab6a, #b67f40); }
-.sc--said .ln blockquote > p { font-size: 15.500px; line-height: 1.38; } .sc--said .ln .said__f { width: 46px; height: 46px; } .sc--said .ln figcaption { font-size: 13.500px; } .sc--said .ln figcaption { gap: 0 11px; padding-bottom: 6px; } .sc--said .ln figcaption > a { flex: 1 1 calc(100% - 58px); padding: 2px 0; line-height: 1.32; }
-.sc--said .ln figcaption > a > * { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .sc--said .ln figcaption > a > em { white-space: normal; } .sc--said .ln figcaption i { display: none; }
-.sc--said .ln figcaption > small { margin: 4px 0 2px 57px; } .sc--said .ln .said__t { min-height: 32px; margin: 0 -8px -6px auto; padding: 0 8px; }
+.sc--said .wl .said::before { content: ""; position: absolute; left: calc(50% - 6px); top: -13px; width: 12px; height: 29px; border-radius: 3px; background: linear-gradient(90deg, #dcab6a, #b67f40); }
+.sc--said .wl blockquote > p { font-size: 15.500px; line-height: 1.38; } .sc--said .wl .said__f { width: 46px; height: 46px; }
+.sc--said .wl figcaption { gap: 0 11px; padding-bottom: 6px; font-size: 13.500px; } .sc--said .wl figcaption > a { flex: 1 1 calc(100% - 58px); padding: 2px 0; line-height: 1.32; }
+.sc--said .wl figcaption > a > * { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .sc--said .wl figcaption > a > em { white-space: normal; } .sc--said .wl figcaption i { display: none; }
+.sc--said .wl figcaption > small { margin: 4px 0 2px 57px; } .sc--said .wl .said__t { min-height: 32px; margin: 0 -8px -6px auto; padding: 0 8px; }
+/* The lines behind. */
+.sc--said .wl__b { position: absolute; z-index: 1; left: -4%; width: 108%; opacity: .42; filter: blur(.5px) saturate(.8); }
+.sc--said .wl__b--0 { top: 17%; } .sc--said .wl__b--1 { top: 48%; } .sc--said .wl__b--2 { top: 78%; }
+.sc--said .wl__b > svg { height: 26px; }
+.sc--said .wl__t { display: flex; align-items: flex-start; gap: 46px; width: max-content; padding-top: 10px; will-change: transform; }
+.sc--said .wl__t .said { flex: none; zoom: .7; width: 250px; box-shadow: none; cursor: pointer; } .sc--said .wl__t .said * { pointer-events: none; }
+.sc--said .wl__up { position: absolute; inset: 0; z-index: 6; pointer-events: none; }
+.sc--said .wl__up .said { position: absolute; width: 300px; pointer-events: auto; box-shadow: 0 34px 60px -24px rgba(20, 5, 15, .8); animation: up .28s cubic-bezier(.3, 1.4, .5, 1); }
+@keyframes up { from { transform: scale(.62); opacity: .4; } }
+.sc--said .wl__do { position: relative; z-index: 4; display: flex; justify-content: center; padding: 30px 20px 64px; }
+.sc--said .wl__do button { height: 46px; padding: 0 22px; border-radius: 13px; font-size: 16px; font-weight: 500; color: inherit; background: rgba(255, 255, 255, .14); transition: background .2s; } .sc--said .wl__do button:hover { background: rgba(255, 255, 255, .24); }
+:root[data-theme="light"] .sc--said .wl__do button { background: rgba(90, 30, 20, .1); } .sc--said .wl__do button[aria-pressed="true"] { background: #ffd34d; color: #2a1a10; }
 @media (max-width: 1799px) { .sc--said .ln .said:nth-child(7) { display: none; } } @media (max-width: 1499px) { .sc--said .ln .said:nth-child(6) { display: none; } } @media (min-width: 700px) and (max-width: 1019px) { .sc--said .ln .said:nth-child(5) { display: none; } }
-/* The further back, the deeper in the evening. */
-.sc--said .pt__row--0 { filter: brightness(.62) saturate(.85); } .sc--said .pt__row--1 { filter: brightness(.76); } .sc--said .pt__row--2 { filter: brightness(.9); }
-.sc--said .pt__g > g { transform-box: fill-box; transform-origin: 50% 100%; animation: pt-g 1.5s calc(var(--i) * -.5s) ease-in-out infinite alternate; }
-@keyframes pt-g { from { transform: rotate(-2.4deg); } to { transform: rotate(2.4deg) translateY(-4px); } }
-.sc--said .pt__g[data-says] > g { animation: pt-s .36s ease-in-out infinite alternate; }
-@keyframes pt-s { from { transform: translateY(0) scale(1.03); } to { transform: translateY(-9px) scale(1.06); } }
-/* A bubble belongs to one third of the room, so two never lie on each other. */
-.sc--said .pt__b { position: absolute; z-index: 3; width: min(360px, 27.4vw - 18px); left: max(200px, 16.6% - 60px); bottom: 62%; --tail: 120px; }
-.sc--said .pt__b--1 { left: calc(50% - 180px); } .sc--said .pt__b--2 { left: calc(83.3% - 190px); }
-.sc--said .pt__b[hidden] { display: none; }
-.sc--said .pt__b .said { --said-bg: #fff9ee; --said-line: transparent; --fg: #2a1420; --fg-2: #6b4a58; --fill-2: rgba(60, 20, 40, .08); width: fit-content; max-width: 100%; padding: 16px 20px 9px; gap: 8px; border-radius: 24px; box-shadow: 0 18px 40px -18px rgba(0, 0, 0, .65); }
-.sc--said .pt__b blockquote > p { font-size: 17px; line-height: 1.38; letter-spacing: -.01em; }
-.sc--said .pt__b::after { content: ""; position: absolute; left: calc(var(--tail) - 14px); top: calc(100% - 1px); width: 28px; height: 20px; background: #fff9ee; clip-path: path("M0 0h28C25 10 20 16 14 20 14 12 8 6 0 0z"); }
-.sc--said .pt__b[data-on] { animation: pt-b .34s cubic-bezier(.3, 1.45, .5, 1) backwards; transform-origin: var(--tail) 100%; }
-@keyframes pt-b { from { opacity: 0; transform: translateY(14px) scale(.72); } }
-/* Ours. It looks out from behind the curtain, and is gone when you come near. */
-.sc--said .pt__spy { overflow: visible; position: absolute; z-index: 2; left: 0; bottom: 0; height: 100%; width: calc(300 * var(--u)); }
-.sc--said .pt__me { animation: pt-m 7s ease-in-out infinite; }
-@keyframes pt-m { 0%, 100% { transform: translateX(-34px) rotate(-3deg); } 12%, 62% { transform: translateX(26px) rotate(2deg); } 74%, 88% { transform: translateX(-80px); } }
-.sc--said .pt__spy[data-hide] .pt__me { animation: none; transform: translateX(-170px); transition: transform .18s; }
-.sc--said .pt__do { position: relative; z-index: 4; display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 10px; padding: 24px 20px 40px; background: #22101b; }
-:root[data-theme="light"] .sc--said .pt__do { background: #45203a; }
-.sc--said .pt__do button { height: 46px; padding: 0 20px; border-radius: 13px; font-size: 16px; font-weight: 500; color: inherit; }
-.sc--said .pt__do .act { background: #ffd34d; color: #2a1018; }
-.sc--said .pt__en:hover, .sc--said .pt__en[aria-pressed="true"] { background: rgba(255, 255, 255, .14); }
-@media (max-width: 1019px) { .sc--said .pt__b { width: min(340px, 50vw - 32px); } .sc--said .pt__b--2 { display: none; } }
-@media (max-width: 699px) { .sc--said .ln ul, .sc--said .ln--1 ul { justify-content: flex-start; overflow-x: auto; padding: 14px 20px 26px 42px; scroll-snap-type: x proximity; scrollbar-width: none; } .sc--said .ln .said.said { display: flex; flex: 0 0 236px; scroll-snap-align: center; } .sc--said .pt { --u: .92px; margin-top: 10px; } .sc--said .pt__b { width: calc(100vw - 40px); left: 20px; } .sc--said .pt__b--1 { display: none; } .sc--said .pt__b .said { max-width: 340px; } .sc--said .pt__spy { left: calc(-58 * var(--u)); } .sc--said .sc__h { padding-left: 34px; padding-right: 34px; } }
-@media (prefers-reduced-motion: reduce) { .sc--said :is(.ln .said, .pt__g > g, .pt__b, .pt__me) { animation: none !important; } .sc--said .pt__me { transform: translateX(26px); } }
+@media (max-width: 699px) { .sc--said .wl__b { display: none; } .sc--said .ln { pointer-events: auto; } .sc--said .wl .ln ul { justify-content: flex-start; gap: 16px; overflow-x: auto; padding: 14px 20px 26px; scroll-snap-type: x proximity; scrollbar-width: none; } .sc--said .ln--1 ul { scroll-padding: 0; } .sc--said .ln .said.said { display: flex; flex: 0 0 236px; scroll-snap-align: center; } .sc--said .ln + .ln { margin-top: 14px; } }
+@media (prefers-reduced-motion: reduce) { .sc--said .wl .said { animation: none; } }

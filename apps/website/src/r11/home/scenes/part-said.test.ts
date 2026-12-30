@@ -7,34 +7,31 @@ afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); document.body.inn
 type Scene = { html: (words: { id: string; more: string }) => string; mount: (section: Element) => void };
 type Words = { by: string; href: string; text: string; lang?: string; en?: string };
 
-async function party() {
+async function lines() {
     vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: () => {} }));
     vi.stubGlobal('IntersectionObserver', class { observe() {} });
-    // No layout here: a room the size of a small laptop.
-    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ x: 0, y: 0, left: 0, top: 0, right: 1256, bottom: 560, width: 1256, height: 560, toJSON: () => ({}) });
+    vi.stubGlobal('ResizeObserver', class { observe() {} });
     vi.resetModules();
     const { html, mount } = (await (import('./said.js') as Promise<unknown>)) as Scene;
     document.body.innerHTML = `<section>${html({ id: 'what-people-say', more: '' })}</section>`;
     const section = document.querySelector('section')!;
     mount(section);
-    const press = (name: string) => [...section.querySelectorAll('button')].find((b) => b.textContent === name)!.click();
-    return { section, press, heard: () => [...section.querySelectorAll<HTMLElement>('.ln [data-said], .pt__b:not([hidden]) [data-said]')].map((s) => s.dataset.said!) };
+    return section;
 }
 
-it('lets you hear everybody in the room, one after the other', async () => {
+it('hangs everybody up, each in front or behind, and nobody in both', async () => {
     const { EVERYBODY } = (await (import('../../shared/said.js') as Promise<unknown>)) as { EVERYBODY: string[] };
-    const { press, heard } = await party(), all = new Set(heard());
-    for (let i = 0; i < EVERYBODY.length + 3; i++) { press('Who else?'); heard().forEach((who) => all.add(who)); }
-    expect([...all].sort()).toEqual([...EVERYBODY].sort());
+    const section = await lines(), who = (selector: string) => [...section.querySelectorAll<HTMLElement>(`${selector} [data-said]`)].map((s) => s.dataset.said!);
+    const front = who('.ln'), behind = [...new Set(who('.wl__t'))];
+    expect([...front, ...behind].sort()).toEqual([...EVERYBODY].sort());
 });
 
-it('keeps English on for whoever speaks next', async () => {
-    const { section, press } = await party();
-    press('All in English');
-    for (let i = 0; i < 20; i++) {
-        press('Who else?');
-        expect([...section.querySelectorAll<HTMLInputElement>('.pt__b input')].every((box) => box.checked)).toBe(true);
-    }
+it('reads everybody in English, also whoever comes to the front later', async () => {
+    const section = await lines();
+    section.querySelector<HTMLButtonElement>('.wl__en')!.click();
+    expect([...section.querySelectorAll<HTMLInputElement>('.wl input')].every((box) => box.checked)).toBe(true);
+    section.querySelector('.wl__t .said:has(input)')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(section.querySelector<HTMLInputElement>('.wl__up input')!.checked).toBe(true);
 });
 
 it('links every quote to its source, uses none from Discord, translates every language but English, and has every picture it names', async () => {
