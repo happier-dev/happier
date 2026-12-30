@@ -130,7 +130,7 @@ export function CommunityReportListing({ lifetime, reportId, result, retry, refr
         void Modal.alertAsync(t('common.error'), t('capabilities.store.community.listing.previewUnavailable'));
         return;
       }
-      refreshIfVersionChanged(preview.summary.version);
+      if (preview.summary.version) refreshIfVersionChanged(preview.summary.version);
       const title = preview.summary.title;
       const subtitle = `${comparison.summary.version} → ${preview.summary.version}`;
       if (comparison.payload.kind === 'asset' && preview.payload.kind === 'asset') {

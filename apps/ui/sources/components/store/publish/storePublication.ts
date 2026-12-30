@@ -112,6 +112,9 @@ export function storePublishFailureMessage(failure: CommunityIndexPublisherFailu
       used: formatAppDataBytes(failure.quota.usedBytes, { kind: 'storage' }),
       limit: formatAppDataBytes(failure.quota.limitBytes, { kind: 'storage' }),
     });
+  // Only the verification check answers this one, never a publisher's own request.
+  if (failure.code === 'community_index_publication_changed')
+    return t('capabilities.store.community.publish.errors.failed');
   const code = failure.code === 'community_index_not_found' ? 'not_found' : failure.code;
   return t(`capabilities.store.community.publish.errors.${code}`);
 }
