@@ -567,9 +567,13 @@ export const DeploymentTargetDataRemovalResultV1ProtocolSchema = projectZodProto
 export { DeploymentTargetRoleFailureV1Schema, type DeploymentTargetRoleFailureV1 } from './deploymentTargetRoleFailureV1.js';
 
 /** Prepare the same desired set, ownership delta and choices for the Controller and Home. */
-export function projectDeploymentTargetVariableChangesV1({ owned, desiredRevision, set, useOurs, keepTheirs }: Pick<
-    DeploymentTargetVariablesSyncInputV1, 'owned' | 'desiredRevision' | 'set' | 'useOurs' | 'keepTheirs'
->): Pick<DeploymentTargetVariablesSyncInputV1, 'owned' | 'desiredRevision' | 'set' | 'remove' | 'useOurs' | 'keepTheirs'> {
+export function projectDeploymentTargetVariableChangesV1<
+    Binding extends Pick<DeploymentTargetVariablesSyncInputV1['set'][number], 'name'>,
+>({ owned, desiredRevision, set, useOurs, keepTheirs }: Pick<
+    DeploymentTargetVariablesSyncInputV1, 'owned' | 'desiredRevision' | 'useOurs' | 'keepTheirs'
+> & { set: Binding[] }): Pick<
+    DeploymentTargetVariablesSyncInputV1, 'owned' | 'desiredRevision' | 'remove' | 'useOurs' | 'keepTheirs'
+> & { set: Binding[] } {
     const desiredKeys = new Set(set.map(binding => binding.name));
     return { owned, desiredRevision, set, remove: owned.filter(row => !desiredKeys.has(row.key)).map(row => row.key), useOurs, keepTheirs };
 }
