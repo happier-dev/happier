@@ -21,6 +21,9 @@ export function projectSessionRowStatus(
     };
 }
 
+/** Sets the count off from the status after it by more than the count's own gaps. */
+const COUNT_BEFORE_STATUS = { flexDirection: 'row', alignItems: 'center', marginRight: 4 } as const;
+
 type Chrome = React.ComponentProps<typeof CollectionRowContent>;
 type Parts = Readonly<Partial<Record<Exclude<SessionRowLayoutSlot, 'title' | 'spacer'>, React.ReactNode>>>;
 
@@ -87,7 +90,9 @@ export function SessionRowLayoutBody({
                 : renderSlot(slot, index))}
             {countYields && liftedCounts.length ? <CollectionRowBadges>{liftedCounts}</CollectionRowBadges> : null}
         </>}
-        trailing={<>{countYields ? null : liftedCounts}{statusAtEnd ? status : null}{trailing}</>}
+        trailingHoldsCount={!countYields && liftedCounts.length > 0}
+        trailing={<>{countYields || !liftedCounts.length ? null
+            : statusAtEnd && status ? <View style={COUNT_BEFORE_STATUS}>{liftedCounts}</View> : liftedCounts}{statusAtEnd ? status : null}{trailing}</>}
         lines={lines}
     />;
 }

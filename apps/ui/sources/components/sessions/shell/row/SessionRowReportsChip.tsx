@@ -46,9 +46,9 @@ const stylesheet = StyleSheet.create((theme) => ({
         alignItems: 'center',
         gap: theme.space.s4,
         marginRight: theme.space.s2,
-        // The row's end holds this chip and the status word; in a narrow row the label gives way, not the title.
-        flexShrink: 1,
-        minWidth: 0,
+        // The chip keeps its width, so nothing beside it ever lies over its counts; the title gives way, and a long
+        // label is cut at its own maximum.
+        flexShrink: 0,
     },
     needsYou: {
         ...Typography.tabular(),
@@ -64,7 +64,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     // Room for a short label ("QA"). An Agent that writes a sentence there gets it cut here, never over the title.
     label: {
-        maxWidth: 72,
+        maxWidth: 48,
         flexShrink: 1,
         minWidth: 0,
     },
