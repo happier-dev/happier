@@ -26,6 +26,8 @@ export type SaveFileAsArtifactDialogProps = CustomModalInjectedProps & Readonly<
     /** Opens the created Artifact. */
     onOpenArtifact?: (artifactId: string) => void;
     onOpenLatest?: () => void;
+    /** The copy is kept to be shared: the window says so, and the share window that follows asks who gets it. */
+    share?: boolean;
 }>;
 
 /**
@@ -64,7 +66,7 @@ export function SaveFileAsArtifactDialog(props: SaveFileAsArtifactDialogProps) {
     };
     // Who can see it: the source's Team when it has one. While that is read the choice keeps its place with
     // Only you; when it can't be read the copy stays private and the line says why (never a guessed Team).
-    const audience = model.team ? [
+    const audience = props.share ? null : model.team ? [
         { id: 'private' as const, label: t('files.pane.page.artifactOnlyYou') },
         { id: 'team' as const, label: model.team.name },
     ] : model.audienceLoading || model.audienceUnavailable ? [
@@ -79,8 +81,9 @@ export function SaveFileAsArtifactDialog(props: SaveFileAsArtifactDialogProps) {
     return (
         <ModalCardFrame
             testID="save-as-artifact-dialog"
-            title={t('files.pane.page.artifactTitle')}
-            subtitle={model.folder ? t('files.pane.page.artifactFolderDescription') : t('files.pane.page.artifactDescription')}
+            title={t(props.share ? 'files.pane.page.artifactShareTitle' : 'files.pane.page.artifactTitle')}
+            subtitle={model.folder ? t('files.pane.page.artifactFolderDescription')
+                : t(props.share ? 'files.pane.page.artifactShareDescription' : 'files.pane.page.artifactDescription')}
             onClose={close}
             dimensions={{ width: HAPPIER_PAGE_METRICS.dialogWidthPx.default, size: 'dialog' }}
             footer={(
@@ -100,7 +103,7 @@ export function SaveFileAsArtifactDialog(props: SaveFileAsArtifactDialogProps) {
                         <RoundButton testID="save-as-artifact-retry-share" title={t('common.retry')}
                             disabled={!model.canSubmit} loading={model.busy} onPress={() => { void submit(); }} />
                     ) : savedId && props.onOpenArtifact ? null : (
-                        <RoundButton testID="save-as-artifact-save" title={t('files.pane.page.artifactSave')}
+                        <RoundButton testID="save-as-artifact-save" title={t(props.share ? 'common.continue' : 'files.pane.page.artifactSave')}
                             disabled={!model.canSubmit} loading={model.busy} onPress={() => { void submit(); }} />
                     )}
                 </View>

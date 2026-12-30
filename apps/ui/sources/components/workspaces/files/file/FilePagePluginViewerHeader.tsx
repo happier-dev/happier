@@ -171,6 +171,7 @@ function FilePagePluginHeaderChrome(props: Parameters<typeof FilePagePluginViewe
       copyLink: share.copyLink,
       mentionInComposer: share.mentionInComposer,
       saveAsArtifact: share.saveAsArtifact,
+      share: share.share,
       download: share.download,
       shareFile: share.shareFile,
       openInDefaultApp: share.openInDefaultApp,

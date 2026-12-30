@@ -46,6 +46,7 @@ export type FilesPaneTranslations = Readonly<{
         copyHappierLink: string;
         attachToMessage: string;
         saveAsArtifact: string;
+        share: string;
         openInDefaultApp: string;
         showInFinder: string;
         showInExplorer: string;
@@ -165,6 +166,8 @@ export type FilesPaneTranslations = Readonly<{
         artifactShareFailed: (params: Readonly<{ team: string }>) => string;
         artifactSourceChanged: string;
         artifactOpenLatest: string;
+        artifactShareTitle: string;
+        artifactShareDescription: string;
         connectedEditorOpenIn: (params: Readonly<{ editor: string }>) => string;
         connectedEditorOpenInYours: string;
         connectedEditorQuestion: string;
@@ -336,6 +339,7 @@ export const filesPaneTranslationsEnglish = { en: {
             copyHappierLink: "Copy Happier link",
             attachToMessage: "Attach to message",
             saveAsArtifact: "Save as Artifact…",
+            share: "Share…",
             openInDefaultApp: "Open in default app",
             showInFinder: "Show in Finder",
             showInExplorer: "Show in Explorer",
@@ -449,6 +453,8 @@ export const filesPaneTranslationsEnglish = { en: {
             artifactShareFailed: ({ team }) => "Saved for you, but it couldn’t be shared with " + team + ".",
             artifactSourceChanged: "This file changed after you opened it, so nothing was shared. Open the newest version, then share it.",
             artifactOpenLatest: "Open newest version",
+            artifactShareTitle: "Share this file",
+            artifactShareDescription: "As it is now. Later changes stay with you.",
             connectedEditorOpenIn: ({ editor }) => "Open in " + editor,
             connectedEditorOpenInYours: "Open in your document editor…",
             connectedEditorQuestion: "Open it in your document editor?",

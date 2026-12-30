@@ -1249,7 +1249,7 @@ describe('FilePageHeader', () => {
 });
 
 describe('hosted File header commands', () => {
-  it('places hosted file commands and notices after Download and all connected editors', async () => {
+  it('places hosted file commands and notices after Download and before the connected editors', async () => {
     const { buildFilePageMenuActions } = await import('./FilePageHeader');
     const press = vi.fn();
     const rows = buildFilePageMenuActions({
@@ -1267,14 +1267,14 @@ describe('hosted File header commands', () => {
       ] }, press },
     });
     expect(rows.map(({ id }) => id)).toEqual([
-      'download', 'connected-editor-one', 'connected-editor-two', 'hosted-file-copy', 'hosted-file-export', 'hosted-file-gone', 'discardEdits',
+      'download', 'hosted-file-copy', 'hosted-file-export', 'hosted-file-gone', 'connected-editor-one', 'connected-editor-two', 'discardEdits',
     ]);
-    expect(rows[3]).toMatchObject({ subtitle: 'Keep the original' });
-    expect(rows[4]).toMatchObject({ disabled: true, loading: true });
-    expect(rows[5]).toMatchObject({ disabled: true });
+    expect(rows[1]).toMatchObject({ subtitle: 'Keep the original' });
+    expect(rows[2]).toMatchObject({ disabled: true, loading: true });
+    expect(rows[3]).toMatchObject({ disabled: true });
+    rows[1]?.onSelect();
+    rows[2]?.onSelect();
     rows[3]?.onSelect();
-    rows[4]?.onSelect();
-    rows[5]?.onSelect();
     expect(press.mock.calls).toEqual([[{ press: 'menu', id: 'copy' }]]);
   });
 });

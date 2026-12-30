@@ -1185,6 +1185,7 @@ export type ActionExecutorContext = Readonly<{
   /** One local Action effect. Function-only custody stays outside RPC, durable approval, and Action input. */
   artifactBinaryTransfer?: Readonly<{
     expectedHomeServerId?: string;
+    readOpenedWorkspaceFile?: () => Uint8Array;
     opened?: (artifactId: string, bytes: Uint8Array) => void;
     retained?: Readonly<{ bodyVersion: number; opened: (artifactId: string, bytes: Uint8Array) => void }>;
     consume?: (destination: Readonly<{ artifactId: string; expectedRevision?: import('../../artifacts/artifactRevisionV1.js').ArtifactRevisionV1;

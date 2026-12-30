@@ -124,14 +124,16 @@ export function buildFilePageMenuActions(context: FileMenuContext, surface: 'pag
         id: `hosted-file-${row.id}`,
         title: row.label,
         subtitle: row.detail,
-        category: 'editor',
+        category: 'share',
         ...(row.busy || row.note ? { disabled: true } : {}),
         ...(row.busy ? { loading: true } : {}),
         onSelect: () => { if (!row.busy && !row.note) hosted.press({ press: 'menu', id: row.id }); },
     })) ?? [];
-    const editorActions = [...editorRows, ...hostedRows];
-    const changes = items.findIndex(({ category }) => category === 'change');
-    return changes < 0 ? [...items, ...editorActions] : [...items.slice(0, changes), ...editorActions, ...items.slice(changes)];
+    // What the viewer can make of the file stands with Download; another editor follows.
+    const download = items.findIndex(({ id }) => id === 'download') + 1;
+    const rows = download ? [...items.slice(0, download), ...hostedRows, ...items.slice(download)] : [...items, ...hostedRows];
+    const changes = rows.findIndex(({ category }) => category === 'change');
+    return changes < 0 ? [...rows, ...editorRows] : [...rows.slice(0, changes), ...editorRows, ...rows.slice(changes)];
 }
 
 /**

@@ -2,6 +2,7 @@ import * as React from 'react';
 import type { ArtifactActionInputV1, ArtifactActionResultV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { createArtifactActionsClient, createMountedArtifactActionExecute, type ArtifactActionFailure } from '@/components/artifacts/artifactActionsClient';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import type { OpenedWorkspaceFileEdition } from '@/components/plugins/surfaces/pluginSurfaceOpenableContent';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
 import { useWorkspaceFilePublicationTeam } from './useWorkspaceFilePublicationTeam';
@@ -22,6 +23,7 @@ export function useSaveWorkspaceFileAsArtifact(input: Readonly<{
     sourceWorkspace?: ArtifactActionInputV1<'artifact.publish_from_file'>['workspace'] | null;
     filePath: string;
     expectedSha256?: string;
+    openedEdition?: OpenedWorkspaceFileEdition;
     mime?: string;
     /** Present for an HTML folder: the page the bundle opens with; every file under the folder travels with it. */
     entrypoint?: string;
@@ -46,7 +48,7 @@ export function useSaveWorkspaceFileAsArtifact(input: Readonly<{
     }
     React.useEffect(() => () => { submission.current = null; }, []);
     const sourceAudience = useWorkspaceFilePublicationTeam({ scope, sourceSessionId: input.sourceSessionId,
-        sourceProject: input.sourceProject, enabled: dialog.isOpen && !input.team });
+        sourceProject: input.sourceProject, enabled: dialog.isOpen && !input.team && !input.openedEdition });
     const team = input.team ?? sourceAudience.team;
     // The audience choice names one Team. A source-context change must never retarget that choice.
     if (dialog.visibility === 'team' && dialog.selectedTeamId !== team?.teamId
@@ -54,8 +56,15 @@ export function useSaveWorkspaceFileAsArtifact(input: Readonly<{
         setDialog(previous => ({ ...previous, visibility: 'private', selectedTeamId: null }));
     }
     const mounted = useMountedActionExecution(dialog.isOpen && dialog.identity === identity ? scope : null);
+    const opened = input.openedEdition;
     const client = React.useMemo(() => scope ? createArtifactActionsClient(scope,
-        createMountedArtifactActionExecute(mounted.execute)) : null, [scope, mounted.execute]);
+        createMountedArtifactActionExecute((actionId, actionInput, operation) => {
+            if (!opened || actionId !== 'artifact.publish_from_file') return mounted.execute(actionId, actionInput, operation);
+            return mounted.executeForCaller(actionId, actionInput, {
+                surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+                artifactBinaryTransfer: { readOpenedWorkspaceFile: () => opened.bytes },
+            }, operation);
+        })) : null, [scope, opened, mounted.execute, mounted.executeForCaller]);
     const busy = dialog.status.kind === 'publishing' || dialog.status.kind === 'sharing';
     const receipt = 'receipt' in dialog.status ? dialog.status.receipt : undefined;
     const available = Boolean(scope && (input.sourceWorkspace || input.sourceSessionId));

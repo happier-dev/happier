@@ -248,7 +248,7 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
      * protocol's one bundle owner. A link, an unlisted entry or a truncated listing is refused, never skipped.
      */
     const readWorkspaceFile = async (context: ActionExecutorContext, path: string, signal?: AbortSignal,
-        workspace?: ArtifactActionInputV1<'artifact.publish_from_file'>['workspace'], entrypoint?: string) => {
+        workspace?: ArtifactActionInputV1<'artifact.publish_from_file'>['workspace'], entrypoint?: string, openedBytes?: Uint8Array) => {
         account.assertCurrent();
         const sessionId = workspace ? null : readArtifactWorkspaceSourceSessionId(context);
         if ((!workspace && !sessionId) || context.runtimeAccountId !== account.accountId
@@ -312,7 +312,10 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
         };
         try {
             const folder = entrypoint === undefined ? null : await readFolder();
-            const acquired = folder ?? await download(relativePath);
+            cancellation.signal.throwIfAborted();
+            const acquired = folder ?? (openedBytes
+                ? { bytes: openedBytes, name: relativePath.split('/').at(-1) ?? relativePath }
+                : await download(relativePath));
             const current = resolveTarget();
             if (!current || current.machineId !== target.machineId || current.basePath !== target.basePath)
                 throw Object.assign(new Error('artifact_source_unavailable'), { code: 'artifact_source_unavailable' });
@@ -688,7 +691,10 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                 }
                 case 'artifact.publish_from_file': {
                     const args = ArtifactActionInputSchemasV1[actionId].parse(input);
-                    const source = await readWorkspaceFile(context, args.path, signal, args.workspace, args.entrypoint);
+                    const openedBytes = args.expectedSha256 && args.entrypoint === undefined && context.surface === 'ui'
+                        && context.authority === 'present_user' && context.actionCaller?.kind === 'host'
+                        ? context.artifactBinaryTransfer?.readOpenedWorkspaceFile?.() : undefined;
+                    const source = await readWorkspaceFile(context, args.path, signal, args.workspace, args.entrypoint, openedBytes);
                     const content = prepareArtifactWorkspaceFileV1({ ...source, input: args });
                     return await createDocument({ header: content.header, body: content.binary ?? content.body, source: content.source, savedBy: artifactSavedByFromActionContextV1(attributionContext), signal });
                 }

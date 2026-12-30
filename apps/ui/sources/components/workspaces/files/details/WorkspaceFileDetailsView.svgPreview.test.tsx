@@ -934,7 +934,7 @@ describe('SVG File page preview dispatch', () => {
         } finally { await screen.unmount(); }
     });
 
-    it('shares nothing when the file was replaced after its viewer opened it, says why and opens the newest version', async () => {
+    it.each(['saveAsArtifact', 'share'])('shares nothing when the file was replaced after its viewer opened it, says why and opens the newest version (%s)', async rowId => {
         const bytes = new TextEncoder().encode('opened version');
         const onOpenLatest = vi.fn();
         const { FilePagePluginViewerHeader } = await import('../file/FilePagePluginViewerHeader');
@@ -944,7 +944,7 @@ describe('SVG File page preview dispatch', () => {
                 readOpenedEdition={() => ({ bytes, sha256: bytesToHex(sha256(bytes)), mimeType: 'image/svg+xml' })} />
         </ModalProvider>);
         try {
-            const share = () => screen.findByType(FilePageHeader).props.menuActions.find((item: { id: string }) => item.id === 'saveAsArtifact');
+            const share = () => screen.findByType(FilePageHeader).props.menuActions.find((item: { id: string }) => item.id === rowId);
             await vi.waitFor(() => expect(share()).toBeDefined());
             await act(async () => { await share().onSelect(); });
             await vi.waitFor(() => expect(screen.findByTestId('save-as-artifact-save')?.props.disabled).toBe(false));
