@@ -30,6 +30,8 @@ import {
   PERSONAL_HOME_UPDATER_FORWARD_RECOVERY_CAPABILITY_ENV,
 } from '../firstPartyRuntime/serverRuntimeContract.js';
 import { readLaunchdServiceEnabled } from '../service/discovery/readLaunchdDisabledServices.js';
+import { readLaunchdLoadedStatus } from '../service/discovery/readLaunchdLoadedStatus.js';
+import { resolveLaunchdServiceDomain } from '../service/launchd.js';
 import { writeOwnerOnlyTextFile } from '../service/ownerOnlyFile.js';
 
 let spawnBackgroundSync!: typeof SpawnBackgroundSync;
@@ -234,11 +236,11 @@ type RemoteInstaller = (params: Readonly<{
   signal?: AbortSignal;
 }>) => Promise<Readonly<{ binaryPath: string; versionId: string }>>;
 
-async function readOptionalMutationAuthorityText(path: string): Promise<string> {
+async function readOptionalMutationAuthorityText(path: string): Promise<string | null> {
   try {
     return await readFile(path, 'utf8');
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return '';
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw error;
   }
 }
@@ -246,7 +248,7 @@ async function readOptionalMutationAuthorityText(path: string): Promise<string> 
 async function readPersistedManagedRelayPurpose(defaults: RelayRuntimeDefaults): Promise<ManagedRelayPurpose | undefined> {
   const statePath = join(defaults.installRoot, 'self-host-state.json');
   const stateText = await readOptionalMutationAuthorityText(statePath);
-  if (!stateText.trim()) return undefined;
+  if (!stateText?.trim()) return undefined;
   return resolvePersistedManagedRelayPurpose(tryParseJsonObject(stateText));
 }
 
@@ -259,7 +261,7 @@ async function resolvePersistedLocalPersonalHomeLayout(params: Readonly<{
   const envText = await readOptionalMutationAuthorityText(envPath);
   return resolvePersonalHomeRuntimeLayout({
     env: {
-      ...parseEnvText(envText),
+      ...parseEnvText(envText ?? ''),
       HAPPIER_SELF_HOST_INSTALL_ROOT: params.defaults.installRoot,
       HAPPIER_SELF_HOST_CONFIG_DIR: params.defaults.configDir,
       HAPPIER_SELF_HOST_LOG_DIR: params.defaults.logDir,
@@ -2608,12 +2610,11 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
         const defaults = resolveRelayRuntimeIncumbentPaths(await resolveLocalRelayRuntimeDefaults(lane),
           await resolveRelayRuntimeInstallRootMigrationSource(lane));
         const persistedPurpose = await readPersistedManagedRelayPurpose(defaults);
-        const mutationLayout = await resolvePersistedLocalPersonalHomeLayout({
-          defaults,
-          homeDir: homedir(),
-          platform: process.platform,
-        });
-        const preservedHomeDataPresent = await hasMeaningfulPersonalHomeData(mutationLayout);
+        const isGenericHome = persistedPurpose?.kind === 'generic' && parsed.purpose?.kind !== 'personal-home';
+        const mutationLayout = isGenericHome
+          ? null
+          : await resolvePersistedLocalPersonalHomeLayout({ defaults, homeDir: homedir(), platform: process.platform });
+        const preservedHomeDataPresent = mutationLayout !== null && await hasMeaningfulPersonalHomeData(mutationLayout);
         if (parsed.action !== 'stop' && parsed.action !== 'quarantine') {
           await assertExplicitPersonalHomeMatchesPreservedConfiguration({
             defaults, requested: parsed.purpose, persisted: persistedPurpose, dataPresent: preservedHomeDataPresent,
@@ -2649,7 +2650,10 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
           const lifecycleEnvPath = personalHomeLayout
             ? join(personalHomeLayout.configDir, 'server.env')
             : join(defaults.configDir, 'server.env');
-          const existingEnvText = await readOptionalMutationAuthorityText(lifecycleEnvPath);
+          const settingsText = await readOptionalMutationAuthorityText(lifecycleEnvPath);
+          const refreshGenericDefinition = isGenericHome && settingsText !== null
+            && (parsed.action === 'start' || parsed.action === 'restart');
+          const existingEnvText = settingsText ?? '';
           const lifecycleEnvText = closeSignup ? applyAndVerifyPersonalHomeSignupClosure(existingEnvText) : existingEnvText;
           const lifecycleEnv = parseEnvText(lifecycleEnvText);
           const runCommands = !closeSignup || deps.localInstallPolicy?.runServiceCommands !== false;
@@ -2703,7 +2707,14 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
             }
           };
 
-          if (alreadyRunningPersonalHome) {
+          // A launchd start that bootstraps the plist would stop an already running job.
+          const launchdDomain = refreshGenericDefinition && parsed.action === 'start'
+            && (backend === 'launchd-user' || backend === 'launchd-system')
+            ? resolveLaunchdServiceDomain(backend === 'launchd-system' ? 'system' : 'user', process.getuid?.() ?? null)
+            : null;
+          const launchdStatus = launchdDomain ? runLocalText('launchctl', ['print', `${launchdDomain}/${serviceName}`]) : null;
+          if (alreadyRunningPersonalHome || (launchdStatus?.status === 0
+            && readLaunchdLoadedStatus({ output: launchdStatus.stdout }).state === 'loaded')) {
             parsed.signal?.throwIfAborted();
             await ensureLocalRelayHealthy(Date.now());
             return;
@@ -2728,6 +2739,9 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
                 } : {}),
                 HAPPIER_SERVER_STARTUP_RECEIPT_PATH: lifecycleReceiptPath,
                 HAPPIER_SERVER_STARTUP_RECEIPT_NONCE: lifecycleReceiptNonce,
+              } : refreshGenericDefinition ? {
+                ...lifecycleEnv,
+                [PERSONAL_HOME_UPDATER_FORWARD_RECOVERY_CAPABILITY_ENV]: PERSONAL_HOME_UPDATER_FORWARD_RECOVERY_CAPABILITY,
               } : {},
               stdoutPath: join(defaults.logDir, 'server.out.log'),
               stderrPath: join(defaults.logDir, 'server.err.log'),
@@ -2737,7 +2751,7 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
             backend,
             action: parsed.action,
             label: serviceName,
-            ...(requiresFreshPersonalHomeReceipt ? { definition } : { definitionPath: definition.path }),
+            ...(requiresFreshPersonalHomeReceipt || refreshGenericDefinition ? { definition } : { definitionPath: definition.path }),
             taskName: `Happier\\${serviceName}`,
             persistent: parsed.action === 'activate' || parsed.action === 'quarantine',
           });

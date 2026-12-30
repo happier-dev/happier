@@ -12779,6 +12779,12 @@ The [one-way upgrade basis](compatibility.md#machine-session-log-diagnostics-v03
 requires UI, daemon and server to move together; no Machine alias for
 `session.log.tail` is registered or routed.
 
+## Managed Home service settings
+
+On Linux, macOS, and Windows, `happier relay host restart` and starting a stopped Home with `happier relay host start` regenerate the local service definition from `server.env` for every generic Home with a settings file.
+A restart through the native service manager uses the most recently generated definition.
+Run the command on the Home's own computer to take over an edited `server.env`: a restart over SSH only calls the service manager and keeps the last generated settings.
+
 ## Runtime-backed Stack and daemon artifacts
 
 In current 0.3 development, `source_immutable_payload.mjs` shares identical sealed

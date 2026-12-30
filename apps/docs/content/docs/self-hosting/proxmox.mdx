@@ -82,7 +82,7 @@ If you use a reverse proxy, the Proxmox installer will ask you for your public H
   - `HAPPIER_WEBAPP_URL=https://<your-domain>` (when you serve the web UI from the container)
 - From-source installs (`HAPPIER_PVE_INSTALL_METHOD=from_source`): `/home/happier/.happier/stacks/main/env`
 
-If you need to change it later, edit the same file and restart the stack/service.
+If you need to change it later, edit the same file, then run the restart command below.
 
 #### Advanced: reverse proxy (Caddy / Nginx)
 
@@ -104,7 +104,7 @@ Also make sure the stack knows both its stable identity and public ingress:
 
 Then restart:
 
-- Default (recommended installers): `systemctl restart happier-server`
+- Default (recommended installers): `happier relay host restart --mode system` (add `--channel preview` for a preview install)
 - From-source installs:
   - `su - happier -c "/home/happier/.happier-stack/bin/hstack service restart --mode=system"` (if autostart enabled)
   - `su - happier -c "/home/happier/.happier-stack/bin/hstack start --restart"` (manual start)
