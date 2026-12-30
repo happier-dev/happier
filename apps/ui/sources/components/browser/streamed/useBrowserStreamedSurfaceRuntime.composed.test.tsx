@@ -2447,6 +2447,12 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
                     pageCommands.push(command.method);
                     if (command.method === 'Page.navigate') navigatedUrls.push(command.params?.url);
                     if (command.method === 'Page.navigateToHistoryEntry') historyEntries.push(command.params?.entryId);
+                    if (['Page.navigate', 'Page.reload', 'Page.navigateToHistoryEntry'].includes(command.method)) {
+                        cdpListener?.({ method: 'Page.frameNavigated', sessionId: 'page', params: { frame: {
+                            id: 'frame', loaderId: `document-${pageCommands.length}`, url: command.params?.url ?? history[1]!.url,
+                        } } });
+                        cdpListener?.({ method: 'Page.frameStoppedLoading', sessionId: 'page', params: { frameId: 'frame' } });
+                    }
                     if (command.method === 'Page.getFrameTree') return { frameTree: { frame: {
                         id: 'frame', loaderId: 'initial', url: history[1]!.url,
                     } } };
@@ -2462,12 +2468,14 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
             supportedCodecs: ['image.mjpeg'], inputMode: 'shared', sidebands: [], health: { status: 'available' } } };
         boundary.views = [discovered];
         const { DaemonBrowserDiagnosticsSnapshotResponseV1Schema } = await import('@happier-dev/protocol/browser/diagnostics/v1');
-        boundary.diagnosticsSnapshot = DaemonBrowserDiagnosticsSnapshotResponseV1Schema.parse({ protocolVersion: 1,
+        // An entry belongs to the page it was written on.
+        const daemonConsole = (navigationGeneration: number) => DaemonBrowserDiagnosticsSnapshotResponseV1Schema.parse({ protocolVersion: 1,
             snapshot: { v: 1, machineId: 'machine_1', generatedAt: 1, refreshState: 'idle', diagnostics: [], events: [{
                 v: 1, eventId: 'daemon-console', browserSessionId: view.browserSessionId, viewId: view.viewId,
-                navigationGeneration: 0, capturedAtMs: 1, family: 'console', kind: 'console.entry', fidelity: 'cdp',
+                navigationGeneration, capturedAtMs: 1, family: 'console', kind: 'console.entry', fidelity: 'cdp',
                 trusted: true, redaction: { level: 'metadataOnly' }, data: { level: 'info', text: 'Daemon console entry' },
             }] } });
+        boundary.diagnosticsSnapshot = daemonConsole(0);
         const { BrowserDaemonViewV1Schema } = await import('@happier-dev/protocol/browser/control/v1');
         const { resolveBrowserDaemonStreamTarget } = await import('@/sync/domains/browser/store');
         const { resolveBrowserViewTargetOpen } = await import('../surfaces/openBrowserTargetInWorkspace');
@@ -2586,6 +2594,7 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
             expect(row).toMatchObject({ adapterKind: 'chromiumSidecar', target: { kind: 'streamedBrowser' },
                 adapterCapabilities: { supportedTargetKinds: ['externalUrl'],
                     diagnosticsFidelityByFamily: { console: 'cdp', network: 'cdp' }, supportsPopups: true } });
+            boundary.diagnosticsSnapshot = daemonConsole(row.navigationGeneration);
             const { BrowserDiagnosticsDrawer } = await import('../diagnostics/BrowserDiagnosticsDrawer');
             await act(async () => { screen.findByType(BrowserDiagnosticsDrawer).props.handleRef.current.open(); });
             await flushHookEffects();

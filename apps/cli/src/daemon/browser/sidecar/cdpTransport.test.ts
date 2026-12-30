@@ -381,7 +381,8 @@ describe('browser sidecar CDP JSON-RPC transport', () => {
             await expect(transport.dispatchBrowserCommand({ method: 'Browser.getVersion' })).resolves.toEqual({ product: 'healthy' });
             fake.emit(responseFor(heldNavigation!, {}));
             await cancelled;
-            expect(cancelledResult).toMatchObject({ status: 'canceled', errorCode: 'user_canceled', interruptionCompletion: 'uncertain' });
+            // Chromium confirmed the stop and answered the navigation, so nothing is still under way.
+            expect(cancelledResult).toMatchObject({ status: 'canceled', errorCode: 'user_canceled', interruptionCompletion: 'stopped' });
             let navigationResult: unknown;
             const navigation = Promise.resolve(adapter.dispatchCommand({ kind: 'navigate', commandId: 'navigate', browserSessionId: 'browser_session_1', viewId: 'view_1', url: 'https://example.test/next' }, { deadlineMs: Date.now() + 20 }))
                 .then((result) => { navigationResult = result; });

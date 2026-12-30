@@ -19144,8 +19144,15 @@ describe('startDaemonSessionControlRuntime', () => {
         const browserView = { browserSessionId: 'browser_disabled', viewId: 'view_disabled' };
         const cdpListeners = new Set<import('../browser/sidecar/controlAdapter').BrowserSidecarCdpEventSubscriber>();
         // The real startup, broker and controller remain in place; only Chromium is replaced.
+        let documents = 0;
         const transport = { openPage: async () => ({ targetId: 'page', sessionId: 'cdp-page' }),
-            dispatchPageCommand: async () => ({}), dispatchBrowserCommand: async () => ({}),
+            dispatchPageCommand: async ({ method, params }: Readonly<{ method: string; params?: Record<string, unknown> }>) => {
+                if (method === 'Page.navigate' || method === 'Page.reload') for (const listener of cdpListeners) {
+                    listener({ method: 'Page.frameNavigated', sessionId: 'cdp-page', params: { frame: {
+                        id: 'main', loaderId: `document-${++documents}`, url: params?.url ?? 'https://example.test/' } } });
+                }
+                return {};
+            }, dispatchBrowserCommand: async () => ({}),
             subscribeCdpEvents: (listener: import('../browser/sidecar/controlAdapter').BrowserSidecarCdpEventSubscriber) => {
                 cdpListeners.add(listener); return () => { cdpListeners.delete(listener); };
             } };
@@ -19226,8 +19233,6 @@ describe('startDaemonSessionControlRuntime', () => {
             await browserDaemonFeatureGate.refresh();
             expect(await execute({ actionId: 'browser.navigate', input: { ...browserView, kind: 'navigate', commandId: 'first-agent', url: 'https://example.test/first' }, context: { authority: 'account_automation' } }))
                 .toMatchObject({ status: 'dispatched' });
-            for (const listener of cdpListeners) listener({ method: 'Page.frameNavigated', sessionId: 'cdp-page',
-                params: { frame: { id: 'main', loaderId: 'next-document', url: 'https://example.test/first' } } });
             expect(sidecar.getNavigationState(browserView)?.navigationGeneration).toBe(1);
             expect(await execute({ actionId: 'browser.reload', input: { ...browserView, kind: 'reload', commandId: 'next-generation-agent' }, context: { authority: 'account_automation' } }))
                 .toMatchObject({ status: 'dispatched' });

@@ -264,9 +264,7 @@ describe('capturing a Review test through the Action owner', () => {
           expect.objectContaining({ name: 'app_url' }),
           expect.objectContaining({ name: 'saved_secret', required: false, inputType: { hostType: 'savedSecretReference' } })]), blocks: [
           { kind: 'group', purpose: 'setup', body: [{ kind: 'action', actionId: 'browser.view.open' }] },
-          { kind: 'action', actionId: 'browser.automation.focus', input: {
-            navigationGeneration: { kind: 'result', producer: { blockId: 'open_app' }, path: ['open_page', 'events', 'last', 'navigationGeneration'] },
-          } },
+          { kind: 'action', actionId: 'browser.automation.focus', input: { payload: { kind: 'literal', value: { locator: '#email' } } } },
           { kind: 'action', actionId: 'browser.automation.check', input: { payload: { kind: 'literal', value: {
             locator: '#status', expect: { kind: 'text', match: 'equals', value: 'Confirmation' },
           } } } }] },
@@ -276,6 +274,8 @@ describe('capturing a Review test through the Action owner', () => {
       for (const draft of value.result.drafts) {
         expect(draft.definition?.inputs.map(input => input.name)).toEqual(['app_url', 'saved_secret']);
         expect(draft.definition?.alwaysAtEnd).toBeUndefined();
+        // A saved step looks for its element on the page that is open when it runs.
+        expect(JSON.stringify(draft.definition?.blocks)).not.toContain('navigationGeneration');
       }
       expect(JSON.stringify(value)).not.toMatch(/old-view|old-tester|old-browser-session|DO_NOT_COPY_PRIVATE_REVIEW_PROSE|Unselected attempt|Unselected row/);
       expect(records.readTransportCounts()).toEqual({ ...before, reads: before.reads + 1 });

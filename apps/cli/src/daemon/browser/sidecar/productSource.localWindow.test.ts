@@ -49,7 +49,15 @@ it('launches a per-view local window through the same profile, CDP control and s
             connectTransport: async () => {
                 connected++;
                 return { transport: { openPage: async () => ({ targetId: 'target', sessionId: 'cdp' }),
-                    dispatchPageCommand: async command => { commands.push(command.method); return {}; },
+                    dispatchPageCommand: async command => {
+                        commands.push(command.method);
+                        // The real engine reports the new page of a navigation on this target.
+                        if (command.method === 'Page.navigate') for (const listener of listeners) {
+                            listener({ method: 'Page.frameNavigated', sessionId: 'cdp', params: { frame: {
+                                id: 'main', loaderId: `document-${commands.length}`, url: command.params?.url } } });
+                        }
+                        return {};
+                    },
                     dispatchBrowserCommand: async command => {
                         if (command.method === 'Browser.close') closeProcess();
                         return { success: true };
@@ -104,9 +112,6 @@ it('launches a per-view local window through the same profile, CDP control and s
         // Relaunch the exact running view, keeping its profile and latest navigated URL.
         expect(await runtime.adapter.dispatchCommand({ kind: 'navigate', commandId: 'navigate-before-relaunch',
             browserSessionId: 'headless', viewId: 'view', url: 'https://example.test/current' })).toMatchObject({ status: 'dispatched' });
-        // The real engine reports navigation for both native clicks and CDP actions on this target.
-        for (const listener of listeners) listener({ method: 'Page.frameNavigated', sessionId: 'cdp',
-            params: { frame: { id: 'main', url: 'https://example.test/current' } } });
         expect(await runtime.localWindow?.showAsWindow(open('headless'))).toMatchObject({ ok: true });
         expect(launchedArgs[2]).not.toContain('--headless=new');
         expect(launchedArgs[2]?.find(arg => arg.startsWith('--user-data-dir=')))
