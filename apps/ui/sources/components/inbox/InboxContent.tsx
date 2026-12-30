@@ -64,6 +64,7 @@ import { actionOperationPresentationCoordinator, openActionOperation } from './a
 import { InboxSection } from './InboxSection';
 import { WorkStatusRowMark } from '@/components/work/status/WorkStatusRowMark';
 import { countInboxUpdates, hasInboxNeedsYouRows } from './inboxCounts';
+import { InboxAccountCauseRow } from './sharedCause/InboxAccountCauseRow';
 import { InboxMachineCauseRow } from './sharedCause/InboxMachineCauseRow';
 import { InboxSessionRowMenu } from './workGroups/InboxSessionRowMenu';
 import { InboxWorkItemRow, presentInboxSessionStatus } from './workGroups/InboxWorkItemRow';
@@ -724,11 +725,12 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
                     {/* One repair for several workers comes before what each of them asks. */}
                     {model.sharedCauses.length > 0 ? (
                         <InboxSection testID="inbox.causes" surface={sectionSurface}>
-                            {model.sharedCauses.map((cause, index) => (
-                                <InboxMachineCauseRow key={cause.key} cause={cause} wide={page && wide} navigate={navigate}
-                                    onOpenItem={openCaused}
-                                    showDivider={index < model.sharedCauses.length - 1} />
-                            ))}
+                            {model.sharedCauses.map((cause, index) => {
+                                const row = { wide: page && wide, navigate, onOpenItem: openCaused,
+                                    showDivider: index < model.sharedCauses.length - 1 };
+                                return cause.kind === 'machine' ? <InboxMachineCauseRow key={cause.key} cause={cause} {...row} />
+                                    : <InboxAccountCauseRow key={cause.key} cause={cause} {...row} />;
+                            })}
                         </InboxSection>
                     ) : null}
                     {workflowStale ? (

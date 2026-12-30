@@ -11880,6 +11880,9 @@ const pl: typeof en = {
         resumedOf: ({ resumed, count }: { resumed: number; count: number }) => `Wznowiono ${resumed} z ${count}`,
         notAffected: ({ count }: { count: number }) => `${count} bez wpływu`,
         openComputer: 'Otwórz komputer', waiting: 'Czeka', resumed: 'Wznowiona', stopped: 'Zatrzymana', needsYou: 'Potrzebuje ciebie', noUpdate: 'Jeszcze bez zmian',
+        signedOut: ({ name }: { name: string }) => `${name}: zaloguj się ponownie`,
+        signedIn: ({ name }: { name: string }) => `${name}: zalogowano`,
+        waitToGoOn: ({ count }: { count: number }) => count === 1 ? 'Na wznowienie czeka sesji: 1' : `Na wznowienie czeka sesji: ${count}`,
     },
     showFirst: { title: 'Pokaż najpierw', holdingUpWork: 'To, co wstrzymuje pracę', oldest: 'Najstarsze', oldestSection: 'Najpierw najstarsze' },
     question: {

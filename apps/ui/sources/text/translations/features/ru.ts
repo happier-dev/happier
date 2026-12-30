@@ -11889,6 +11889,9 @@ const ru: typeof en = {
         resumedOf: ({ resumed, count }: { resumed: number; count: number }) => `Возобновлено ${resumed} из ${count}`,
         notAffected: ({ count }: { count: number }) => `${count} не затронуто`,
         openComputer: 'Открыть компьютер', waiting: 'Ждёт', resumed: 'Возобновлена', stopped: 'Остановлена', needsYou: 'Ждёт вас', noUpdate: 'Пока без новостей',
+        signedOut: ({ name }: { name: string }) => `${name}: войдите снова`,
+        signedIn: ({ name }: { name: string }) => `${name}: вход выполнен`,
+        waitToGoOn: ({ count }: { count: number }) => count === 1 ? 'Ждут продолжения сессий: 1' : `Ждут продолжения сессий: ${count}`,
     },
     showFirst: { title: 'Показывать сначала', holdingUpWork: 'То, что держит работу', oldest: 'Самые старые', oldestSection: 'Сначала старые' },
     question: {

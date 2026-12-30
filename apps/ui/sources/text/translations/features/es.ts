@@ -11740,6 +11740,9 @@ const es: typeof en = {
         resumedOf: ({ resumed, count }: { resumed: number; count: number }) => `${resumed} de ${count} reanudadas`,
         notAffected: ({ count }: { count: number }) => `${count} sin afectar`,
         openComputer: 'Abrir ordenador', waiting: 'En espera', resumed: 'Reanudada', stopped: 'Detenida', needsYou: 'Te necesita', noUpdate: 'Aún sin novedades',
+        signedOut: ({ name }: { name: string }) => `${name} necesita que vuelvas a iniciar sesión`,
+        signedIn: ({ name }: { name: string }) => `${name} tiene la sesión iniciada`,
+        waitToGoOn: ({ count }: { count: number }) => count === 1 ? '1 sesión espera para continuar' : `${count} sesiones esperan para continuar`,
     },
     showFirst: { title: 'Mostrar primero', holdingUpWork: 'Lo que detiene el trabajo', oldest: 'Lo más antiguo', oldestSection: 'Lo más antiguo primero' },
     question: {

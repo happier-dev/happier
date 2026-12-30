@@ -1,5 +1,6 @@
 import * as React from 'react';
 
+import { EMPTY_INBOX_ACCOUNT_CAUSES, projectInboxAccountCauses } from '@/activity/presentation/inboxAccountCauses';
 import type { SessionActivityAttention } from '@/activity/attention/activityAttentionTypes';
 import {
     collectInboxMachineWorkers,
@@ -31,6 +32,7 @@ export function useInboxSharedCauses(
 ) {
     const presented = useLayoutPresentationActive();
     const previous = React.useRef(EMPTY_INBOX_SHARED_CAUSES);
+    const previousAccounts = React.useRef(EMPTY_INBOX_ACCOUNT_CAUSES);
     const collected = React.useMemo(() => presented && audience ? collectInboxMachineWorkers(candidates, audience) : NOTHING_COLLECTED,
         [candidates, audience, presented]);
     // An App opened on the Inbox knows that a worker was interrupted before it has read on which Machine.
@@ -64,9 +66,13 @@ export function useInboxSharedCauses(
     const next = React.useMemo(() => presented
         ? projectInboxSharedCauses(groups, presence, items, previous.current) : EMPTY_INBOX_SHARED_CAUSES,
     [groups, items, presence, presented]);
+    const accounts = React.useMemo(() => presented && audience
+        ? projectInboxAccountCauses(candidates, audience, previousAccounts.current) : EMPTY_INBOX_ACCOUNT_CAUSES,
+    [audience, candidates, presented]);
     React.useLayoutEffect(() => {
         heldTargets.current = targets;
         previous.current = next;
-    }, [next, targets]);
-    return next.rows;
+        previousAccounts.current = accounts;
+    }, [accounts, next, targets]);
+    return React.useMemo(() => accounts.length ? [...accounts, ...next.rows] : next.rows, [accounts, next.rows]);
 }

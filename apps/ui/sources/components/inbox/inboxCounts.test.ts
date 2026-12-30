@@ -31,6 +31,14 @@ describe('Inbox counts', () => {
         expect(countInboxUpdates(model)).toBe(1);
         expect(countInbox(model)).toBe(2);
     });
+    it('counts one signed-out account for all the Sessions it stopped', () => {
+        const affected = (['tax', 'emails'] as const).map(id => ({ itemKey: id, address: { kind: 'session' as const, serverId: 'home', id },
+            titleSource: { serverId: 'home', sessionId: id }, standing: 'waiting' as const, turnId: id, groupId: null, held: true }));
+        const model = { ...source(), items: [], sharedCauses: [{ kind: 'account' as const, key: 'work', serverId: 'home',
+            serviceId: 'happier.agent.claude/claude-subscription', profileId: 'work', sinceMs: 1, affected }] };
+        expect(countInboxNeedsYou(model)).toBe(1);
+        expect(countInboxNeedsYouByKind(model).blocked).toBe(1);
+    });
     it('counts a pending machine sign-in in Needs you before the Inbox is open', () => {
         const model = source({ machineSignInItems: [{}] });
         expect(countInboxNeedsYou(model)).toBe(1);

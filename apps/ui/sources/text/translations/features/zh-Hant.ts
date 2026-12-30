@@ -11761,6 +11761,9 @@ const zhHant: typeof en = {
         resumedOf: ({ resumed, count }: { resumed: number; count: number }) => `${count} 個中已恢復 ${resumed} 個`,
         notAffected: ({ count }: { count: number }) => `${count} 個不受影響`,
         openComputer: '開啟電腦', waiting: '等待中', resumed: '已恢復', stopped: '已停止', needsYou: '需要你', noUpdate: '尚無更新',
+        signedOut: ({ name }: { name: string }) => `${name} 需要你重新登入`,
+        signedIn: ({ name }: { name: string }) => `${name} 已登入`,
+        waitToGoOn: ({ count }: { count: number }) => count === 1 ? '1 個工作階段等待繼續' : `${count} 個工作階段等待繼續`,
     },
     showFirst: { title: '優先顯示', holdingUpWork: '卡住工作的事項', oldest: '最早的', oldestSection: '最早的在前' },
     question: {

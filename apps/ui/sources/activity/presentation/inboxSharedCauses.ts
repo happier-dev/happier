@@ -18,7 +18,8 @@ type AffectedSession = Readonly<{
     titleSource: SessionAddress;
     standing: AffectedStanding;
 }>;
-export type InboxSharedCause = Readonly<{
+/** One computer that went away under several workers. */
+export type InboxMachineCause = Readonly<{
     kind: 'machine';
     machineId: string;
     key: string;
@@ -29,6 +30,24 @@ export type InboxSharedCause = Readonly<{
     idleCount: number | null;
     affected: readonly AffectedSession[];
 }>;
+/** One signed-out connected account that ended the latest Turn of several Sessions. */
+export type InboxAccountCause = Readonly<{
+    kind: 'account';
+    key: string;
+    serverId: string;
+    /** Qualified service key. */
+    serviceId: string;
+    profileId: string;
+    sinceMs: number;
+    affected: readonly (AffectedSession & Readonly<{
+        /** The Turn the sign-in ended, and the pool this Session draws the account from. */
+        turnId: string;
+        groupId: string | null;
+        /** Whether that is still its latest Turn: it goes on only with the account, whatever else it asks for. */
+        held: boolean;
+    }>)[];
+}>;
+export type InboxSharedCause = InboxMachineCause | InboxAccountCause;
 
 type Worker = Readonly<{
     address: SessionAddress;
@@ -48,14 +67,22 @@ export type InboxMachinePresence = Readonly<{
     onlineAtMs: number | null;
 }>;
 type ShownOutage = Readonly<{
-    row: InboxSharedCause;
+    row: InboxMachineCause;
     interrupted: ReadonlyMap<string, string>;
 }>;
 export type InboxSharedCauseProjection = Readonly<{
-    rows: readonly InboxSharedCause[];
+    rows: readonly InboxMachineCause[];
     outages: ReadonlyMap<string, ShownOutage>;
 }>;
 export const EMPTY_INBOX_SHARED_CAUSES: InboxSharedCauseProjection = { rows: Object.freeze([]), outages: new Map() };
+
+/** The Home Account a candidate belongs to, while the viewer owns the Session and still has it open. */
+export function readOwnedSessionScope({ address, session }: SessionActivityAttention,
+    audience: ReadonlyMap<string, ServerAccountScope>): ServerAccountScope | null {
+    if (!address || session.archivedAt != null || !isSessionAccessOwner(session.access, session.accessLevel)) return null;
+    const scope = audience.get(address.serverId);
+    return scope && (!session.ownerAccountId || session.ownerAccountId === scope.accountId) ? scope : null;
+}
 
 /** The viewer's workers by Machine, and which ones were interrupted, their Machine readable yet or not. */
 export function collectInboxMachineWorkers(
@@ -66,10 +93,8 @@ export function collectInboxMachineWorkers(
     const interrupted: SessionAddress[] = [];
     for (const candidate of candidates) {
         const { address, presentationSource, session } = candidate;
-        if (!address || session.archivedAt != null || !isSessionAccessOwner(session.access, session.accessLevel)
-            || !readSessionManagerSessionIdV1(presentationSource?.relations ?? session)) continue;
-        const scope = audience.get(address.serverId);
-        if (!scope || (session.ownerAccountId && session.ownerAccountId !== scope.accountId)) continue;
+        const scope = readOwnedSessionScope(candidate, audience);
+        if (!address || !scope || !readSessionManagerSessionIdV1(presentationSource?.relations ?? session)) continue;
         if ((presentationSource?.baseSession?.runtimePlacement ?? session.runtimePlacement)?.kind === 'home') continue;
         const turn = presentationSource?.lifecycle ?? session;
         const stalled = turn.latestTurnStatus === 'in_progress' && sessionWorkStalledFromStatus(turn, { awareness: candidate.awareness });
@@ -89,7 +114,7 @@ export function collectInboxMachineWorkers(
     return { groups: [...groups.values()], interrupted };
 }
 
-function hasIndependentRequest(worker: Worker): boolean {
+export function hasIndependentRequest(worker: Pick<Worker, 'candidate'>): boolean {
     return worker.candidate.personalAttention.reasons.some(reason => reason === 'permission_required' || reason === 'user_action_required');
 }
 
@@ -127,7 +152,7 @@ export function projectInboxSharedCauses(
         }
     }
     const outages = new Map<string, ShownOutage>();
-    const rows: InboxSharedCause[] = [];
+    const rows: InboxMachineCause[] = [];
     groups.forEach(({ key, serverId, machineId, workers }, index) => {
         const machine = presence[index];
         if (!machine) return;
@@ -177,12 +202,19 @@ export function projectInboxSharedCauses(
     return { rows: retainKeyedRows(previous.rows, rows, row => row.key), outages };
 }
 
-/** A cause's row already says what each worker it holds up does, so none of them reads as stalled a second time. */
+/** A cause's row already says what each Session it holds up does, so none of them reads as stalled or failed a second time. */
 export function withoutCausedStalls(items: readonly InboxItem[], workGroups: readonly InboxWorkGroup[], causes: readonly InboxSharedCause[]): readonly InboxItem[] {
     if (causes.length === 0) return items;
     const affected = new Set(causes.flatMap(cause => cause.affected.map(({ address }) =>
         sessionAddressKey({ serverId: address.serverId, sessionId: address.id }))));
     const caused = new Set(workGroups.flatMap(group => group.items.flatMap(item => item.kind === 'stalled' && item.session.serverId
         && affected.has(sessionAddressKey({ serverId: item.session.serverId, sessionId: item.session.id })) ? [item.key] : [])));
+    const signedOut = new Set(causes.flatMap(cause => cause.kind === 'account' ? cause.affected.flatMap(session =>
+        session.held ? [session.itemKey] : []) : []));
+    for (const item of items) {
+        // A request of its own is a type of its own; only the failure itself is said by the account's row.
+        if (item.focus.kind === 'session' && item.type === 'update'
+            && signedOut.has(sessionAddressKey({ serverId: item.focus.serverId, sessionId: item.focus.id }))) caused.add(item.key);
+    }
     return caused.size === 0 ? items : items.filter(item => !caused.has(item.key));
 }

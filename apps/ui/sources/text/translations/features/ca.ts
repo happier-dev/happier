@@ -11845,6 +11845,9 @@ const ca: typeof en = {
         resumedOf: ({ resumed, count }: { resumed: number; count: number }) => `${resumed} de ${count} represes`,
         notAffected: ({ count }: { count: number }) => `${count} sense afectar`,
         openComputer: 'Obre l’ordinador', waiting: 'En espera', resumed: 'Represa', stopped: 'Aturada', needsYou: 'Et necessita', noUpdate: 'Encara sense novetats',
+        signedOut: ({ name }: { name: string }) => `${name} necessita que tornis a iniciar la sessió`,
+        signedIn: ({ name }: { name: string }) => `${name} té la sessió iniciada`,
+        waitToGoOn: ({ count }: { count: number }) => count === 1 ? '1 sessió espera per continuar' : `${count} sessions esperen per continuar`,
     },
     showFirst: { title: 'Mostra primer', holdingUpWork: 'El que atura la feina', oldest: 'El més antic', oldestSection: 'Primer el més antic' },
     question: {

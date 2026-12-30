@@ -15,6 +15,7 @@ import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/appr
 import { t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { createQuestionAttentionFixture } from './questionAttentionFixtures';
+import { useAccountCauseFixture } from './accountCauseFixtures';
 import { createMachineCauseFixture, useMachineCauseNames } from './machineCauseFixtures';
 
 /**
@@ -23,7 +24,7 @@ import { createMachineCauseFixture, useMachineCauseNames } from './machineCauseF
  * the same rows while a followed Run could not be read (`?scene=failed`: the stale line with its one Retry).
  * Fixture facts only; nothing is read, opened or retried.
  */
-export type InboxStatesSpecimenScene = 'mentions' | 'failed' | 'signIn' | 'signInBusy' | 'signInFailed' | 'managedComputer' | 'failedStep' | 'questions' | 'questionsOldest' | 'machineCause' | 'machineCauseRepaired';
+export type InboxStatesSpecimenScene = 'mentions' | 'failed' | 'signIn' | 'signInBusy' | 'signInFailed' | 'managedComputer' | 'failedStep' | 'questions' | 'questionsOldest' | 'machineCause' | 'machineCauseRepaired' | 'accountCause' | 'accountCauseSignedIn';
 const SIGN_IN_SCENES: readonly InboxStatesSpecimenScene[] = ['signIn', 'signInBusy', 'signInFailed'];
 
 const SERVER = 'specimen-home';
@@ -153,7 +154,8 @@ function buildModel(scene: InboxStatesSpecimenScene): InboxModel {
   const attention = createInboxAttentionFixture(SERVER);
   const signIn = SIGN_IN_SCENES.includes(scene);
   const machineCause = scene === 'machineCause' || scene === 'machineCauseRepaired';
-  const questions = scene === 'questions' || scene === 'questionsOldest' || machineCause;
+  const accountCause = scene === 'accountCause' || scene === 'accountCauseSignedIn';
+  const questions = scene === 'questions' || scene === 'questionsOldest' || machineCause || accountCause;
   const order = scene === 'questionsOldest' ? 'oldest' : undefined;
   const source = questions ? createQuestionAttentionFixture(now) : undefined;
   const overview = source ? buildActivityOverviewFromSource({ source, nowMs: now }) : undefined;
@@ -228,7 +230,7 @@ function buildModel(scene: InboxStatesSpecimenScene): InboxModel {
     ...attention,
     ...(source ? { source, sessionCandidates: overview?.candidates, order } : {}),
     ...(machineCause ? { sharedCauses: createMachineCauseFixture(now, scene === 'machineCauseRepaired') } : {}),
-    items: signIn ? signInItems(now) : machineCause ? items.filter(item => item.focus.id === 'builder-two') : items,
+    items: signIn ? signInItems(now) : machineCause || accountCause ? items.filter(item => item.focus.id === 'builder-two') : items,
     confirmMachineSignIn: confirmFor(scene),
     executionRunAttention: {
       loading: false,
@@ -261,12 +263,15 @@ function buildModel(scene: InboxStatesSpecimenScene): InboxModel {
 export function InboxStatesSpecimen(
   props: Readonly<{ scene: InboxStatesSpecimenScene }>,
 ) {
-  const model = React.useMemo(() => buildModel(props.scene), [props.scene]);
+  const accountCause = props.scene === 'accountCause' || props.scene === 'accountCauseSignedIn';
+  const accountCauses = useAccountCauseFixture(accountCause ? props.scene === 'accountCause' ? 'signedOut' : 'signedIn' : null);
+  const built = React.useMemo(() => buildModel(props.scene), [props.scene]);
+  const model = React.useMemo(() => accountCause ? { ...built, sharedCauses: accountCauses } : built, [accountCause, accountCauses, built]);
   const machineCause = props.scene === 'machineCause' || props.scene === 'machineCauseRepaired';
   useMachineCauseNames(machineCause);
   const needsYou = props.scene === 'questions' || props.scene === 'questionsOldest' || SIGN_IN_SCENES.includes(props.scene);
   // The question scenes are read as the Inbox page draws them: its rows in the page's own sheets.
-  if (machineCause || props.scene === 'questions' || props.scene === 'questionsOldest') {
+  if (machineCause || accountCause || props.scene === 'questions' || props.scene === 'questionsOldest') {
     return <InboxContentList testID="inbox-states.list" pageColumn="wide" model={model} presentation="screen" view="needs_you" header={null} />;
   }
   return <InboxContent model={model} view={props.scene === 'managedComputer' || props.scene === 'failedStep' ? 'updates' : needsYou ? 'needs_you' : 'mentions'} />;

@@ -121,6 +121,9 @@ export const en = {
         resumedOf: ({ resumed, count }: { resumed: number; count: number }) => `${resumed} of ${count} resumed`,
         notAffected: ({ count }: { count: number }) => `${count} not affected`,
         openComputer: 'Open computer', waiting: 'Waiting', resumed: 'Resumed', stopped: 'Stopped', needsYou: 'Needs you', noUpdate: 'No update yet',
+        signedOut: ({ name }: { name: string }) => `${name} needs you to sign in again`,
+        signedIn: ({ name }: { name: string }) => `${name} is signed in`,
+        waitToGoOn: ({ count }: { count: number }) => count === 1 ? '1 session waits to go on' : `${count} sessions wait to go on`,
     },
     showFirst: { title: 'Show first', holdingUpWork: 'What holds up work', oldest: 'Oldest', oldestSection: 'Oldest first' },
     question: {

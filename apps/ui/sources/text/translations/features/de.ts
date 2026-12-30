@@ -11854,6 +11854,9 @@ const de: typeof en = {
         resumedOf: ({ resumed, count }: { resumed: number; count: number }) => `${resumed} von ${count} fortgesetzt`,
         notAffected: ({ count }: { count: number }) => `${count} nicht betroffen`,
         openComputer: 'Computer öffnen', waiting: 'Wartet', resumed: 'Fortgesetzt', stopped: 'Gestoppt', needsYou: 'Braucht dich', noUpdate: 'Noch nichts Neues',
+        signedOut: ({ name }: { name: string }) => `${name}: Melde dich neu an`,
+        signedIn: ({ name }: { name: string }) => `${name} ist angemeldet`,
+        waitToGoOn: ({ count }: { count: number }) => count === 1 ? '1 Session wartet aufs Weitermachen' : `${count} Sessions warten aufs Weitermachen`,
     },
     showFirst: { title: 'Zuerst anzeigen', holdingUpWork: 'Was die Arbeit aufhält', oldest: 'Älteste', oldestSection: 'Älteste zuerst' },
     question: {

@@ -11800,6 +11800,9 @@ const ja: typeof en = {
         resumedOf: ({ resumed, count }: { resumed: number; count: number }) => `${count}件中${resumed}件が再開`,
         notAffected: ({ count }: { count: number }) => `影響なし ${count} 件`,
         openComputer: 'コンピューターを開く', waiting: '待機中', resumed: '再開済み', stopped: '停止', needsYou: '対応が必要', noUpdate: 'まだ更新なし',
+        signedOut: ({ name }: { name: string }) => `${name}に再度サインインしてください`,
+        signedIn: ({ name }: { name: string }) => `${name}にサインイン済みです`,
+        waitToGoOn: ({ count }: { count: number }) => count === 1 ? '1件のセッションが再開を待っています' : `${count}件のセッションが再開を待っています`,
     },
     showFirst: { title: '先に表示', holdingUpWork: '作業を止めているもの', oldest: '古いもの', oldestSection: '古い順' },
     question: {

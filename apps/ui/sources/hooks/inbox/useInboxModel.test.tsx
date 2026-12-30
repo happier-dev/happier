@@ -920,6 +920,66 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         } finally { await reopened.unmount(); }
     });
 
+    it('says once that an own account is signed out for every Session it stopped, and lets each go with its next turn', async () => {
+        listRuns.mockResolvedValue(page([]));
+        const serverId = appliedSnapshot().serverId;
+        const at = Date.now();
+        const serviceId = 'happier.agent.claude/claude-subscription';
+        const signedOut = (connectedService: Readonly<{ profileId: string | null; groupId: string | null }> | null) => ({
+            v: 1, scope: 'primary_session', status: 'failed', source: 'auth_error', code: 'provider_endpoint_auth_required', agentId: 'claude', occurredAt: at - 5,
+            failureCause: { phase: 'authentication', failureReason: 'authentication_required' },
+            usageLimit: connectedService ? { v: 1, resetAtMs: null, retryAfterMs: null, quotaScope: 'account', recoverability: 'manual',
+                connectedService: { serviceId, ...connectedService } } : undefined,
+        } as const);
+        const stopped = (id: string, connectedService: Parameters<typeof signedOut>[0], overrides: Partial<Session> = {}) => createSessionFixture({
+            id, serverId, ownerAccountId: 'account-a', encryptionMode: 'plain', createdAt: at - 100, updatedAt: at - 5, metadata: { path: '/project', host: 'host' },
+            latestTurnId: id + '-turn', latestTurnStatus: 'failed', latestTurnStatusObservedAt: at - 5, lastRuntimeIssue: signedOut(connectedService),
+            viewer: createSessionViewerFixture({ relevance: { relevant: true, reasons: ['owned_by_me'] },
+                attention: { needsAttention: true, reasons: ['failed'], primary: 'failed', presentation: 'full' } }), ...overrides,
+        });
+        const work = { profileId: 'work', groupId: null };
+        const sessions = [
+            stopped('signed-out-alone', work), stopped('signed-out-pool', { profileId: 'work', groupId: 'studio' }),
+            // One Session of another account, two whose account isn't named, the Agent's own sign-in, and another person's Session stay by themselves.
+            stopped('signed-out-other', { profileId: 'other', groupId: null }), stopped('signed-out-lent', { profileId: null, groupId: null }),
+            stopped('signed-out-lent-too', { profileId: null, groupId: null }),
+            stopped('signed-out-own', null), stopped('signed-out-guest', work, { ownerAccountId: 'other-account' }),
+        ];
+        storage.setState({
+            // The Sessions nobody opened: Home's list is all the Inbox has of them.
+            sessions: {},
+            sessionListRowsByServerId: { [serverId]: Object.fromEntries(sessions.map(session => [session.id, buildSessionListRenderableFromSession(session)])) },
+            ordinarySessionListMembershipByServerId: { [serverId]: sessions.map(({ id }) => id) },
+        });
+        const publish = async (id: string, turn: string, latestTurnStatus: 'in_progress' | 'completed' | 'failed', offset: number) => {
+            const state = storage.getState();
+            const renderable = state.sessionListRowsByServerId[serverId][id];
+            const patch = await buildUpdatedSessionListRenderablePatchFromSocketUpdate({ renderable, sessionEncryption: null, updateSeq: renderable.seq + 1,
+                updateCreatedAt: at + offset, updateBody: { latestTurnId: turn, latestTurnStatus, latestTurnStatusObservedAt: at + offset,
+                    lastRuntimeIssue: latestTurnStatus === 'failed' ? signedOut(work) : null } });
+            await act(async () => state.applyServerScopedSessionListRowPatches(serverId, [{ sessionId: id, patch }]));
+        };
+        const standings = () => model?.sharedCauses.map(cause => Object.fromEntries(cause.affected.map(row => [row.address.id, row.standing])));
+        const listed = () => model?.items.flatMap(item => item.focus.kind === 'session' ? [item.focus.id] : []) ?? [];
+        const screen = await renderModel();
+        try {
+            expect(model?.sharedCauses).toMatchObject([{ kind: 'account', serverId, serviceId, profileId: 'work', affected: [{ groupId: null }, { groupId: 'studio' }] }]);
+            expect(standings()).toEqual([{ 'signed-out-alone': 'waiting', 'signed-out-pool': 'waiting' }]);
+            await vi.waitFor(() => expect(listed()).toEqual(expect.arrayContaining(['signed-out-other', 'signed-out-lent', 'signed-out-lent-too', 'signed-out-own'])));
+            expect(listed()).not.toContain('signed-out-alone');
+            expect(listed()).not.toContain('signed-out-pool');
+
+            await publish('signed-out-alone', 'went-on', 'in_progress', 10);
+            expect(standings()).toEqual([{ 'signed-out-alone': 'resumed', 'signed-out-pool': 'waiting' }]);
+            // Signed out again is one more failed turn of the same account.
+            await publish('signed-out-alone', 'went-on', 'failed', 11);
+            expect(standings()).toEqual([{ 'signed-out-alone': 'waiting', 'signed-out-pool': 'waiting' }]);
+            await publish('signed-out-alone', 'again', 'completed', 12);
+            await publish('signed-out-pool', 'pool-again', 'in_progress', 13);
+            expect(model?.sharedCauses).toEqual([]);
+        } finally { await screen.unmount(); }
+    });
+
     it('keeps a list-only lead title current and private without reading transcript bodies on unrelated arrivals', async () => {
         listRuns.mockResolvedValue(page([]));
         const serverId = appliedSnapshot().serverId;

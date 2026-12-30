@@ -6,6 +6,6 @@ import { InboxStatesSpecimen } from '@/components/dev/inbox/InboxStatesSpecimen'
 /** Dev-only: Inbox states through the real Inbox content. */
 export default function InboxStatesDevScreen() {
     const params = useLocalSearchParams<{ scene?: string }>();
-    const scene = (['failed', 'signIn', 'signInBusy', 'signInFailed', 'managedComputer', 'questions', 'questionsOldest', 'machineCause', 'machineCauseRepaired'] as const).find(name => name === params.scene) ?? 'mentions';
+    const scene = (['failed', 'signIn', 'signInBusy', 'signInFailed', 'managedComputer', 'questions', 'questionsOldest', 'machineCause', 'machineCauseRepaired', 'accountCause', 'accountCauseSignedIn'] as const).find(name => name === params.scene) ?? 'mentions';
     return <InboxStatesSpecimen scene={scene} />;
 }
