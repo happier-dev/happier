@@ -5,11 +5,18 @@ import { createRoot } from 'react-dom/client';
 import { describe, expect, it, vi } from 'vitest';
 
 const viewport = vi.hoisted(() => ({ width: 390, height: 844, scale: 1, fontScale: 1 }));
+const resizeListeners = vi.hoisted(() => new Set<() => void>());
 const safeArea = vi.hoisted(() => ({ top: 0, right: 0, bottom: 0, left: 0 }));
 
 vi.mock('react-native', async () => ({
     ...await (await import('@/dev/testkit/render/measureWebLayout')).createReactNativeWebLayoutMock(),
-    useWindowDimensions: () => viewport,
+    useWindowDimensions: () => {
+        const width = React.useSyncExternalStore(
+            (listener) => { resizeListeners.add(listener); return () => { resizeListeners.delete(listener); }; },
+            () => viewport.width,
+        );
+        return { ...viewport, width };
+    },
 }));
 vi.mock('react-native-unistyles', async () =>
     (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock(),
@@ -65,11 +72,17 @@ vi.mock('./useSideChatSwitcherShortcut', () => ({
 
 import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
 import { HorizontalSafeAreaProvider } from '@/components/navigation/safeArea/HorizontalSafeArea';
+import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
 import { SideChatHost } from './SideChatHost';
 import { SideChatTitleRowLauncherSlot, SideChatTitleStripLauncherSlot, useSideChatLauncherReservePx } from './sideChatLauncherReserve';
 import { PhoneTabNavRowLine, PhoneTabNavRowProvider } from '@/components/navigation/shell/phoneTabNavRow';
 
 const LAUNCHER = '[data-testid="side-chat-launcher"]';
+
+const resize = (width: number) => act(async () => {
+    viewport.width = width;
+    for (const listener of [...resizeListeners]) listener();
+});
 
 async function withHost(width: number, page: React.ReactNode, check: (container: HTMLElement, render: (next: React.ReactNode) => Promise<void>) => Promise<void>) {
     viewport.width = width;
@@ -158,6 +171,28 @@ describe('SideChatHost phone launcher placement', () => {
         await withHost(640, strip, async (container) => {
             expect(container.querySelectorAll(LAUNCHER)).toHaveLength(1);
             expect(container.querySelector('[data-testid="side-chat-launcher-slot"]')!.querySelectorAll(LAUNCHER)).toHaveLength(1);
+        });
+    });
+
+    // The shell keeps its title strip mounted, hidden, when a window narrows to a phone's width: the launcher stayed in it.
+    it('leaves a title strip that is hidden and returns when it shows again', async () => {
+        const page = (shown: boolean) => <>
+            <RetainedPanelSurface isActive={shown}><SideChatTitleStripLauncherSlot /></RetainedPanelSurface>
+            {titleRow}
+        </>;
+        await withHost(1440, page(true), async (container, render) => {
+            const inStrip = () => container.querySelectorAll(`[data-testid="side-chat-launcher-slot"] ${LAUNCHER}`).length;
+            expect(inStrip()).toBe(1);
+
+            await resize(390);
+            await render(page(false));
+            expect(container.querySelectorAll(LAUNCHER)).toHaveLength(1);
+            expect(container.querySelector('[data-testid="title-row-slot"]')!.querySelectorAll(LAUNCHER)).toHaveLength(1);
+
+            await resize(1440);
+            await render(page(true));
+            expect(container.querySelectorAll(LAUNCHER)).toHaveLength(1);
+            expect(inStrip()).toBe(1);
         });
     });
 
