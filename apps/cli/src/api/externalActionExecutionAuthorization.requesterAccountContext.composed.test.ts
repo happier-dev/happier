@@ -5812,11 +5812,11 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       });
       onTestFinished(() => { projection.mockRestore(); });
     }
+    const serverId = configuration.activeServerId;
     const result = cliPreset ? await createCliActionExecutorFromCredentials({
-      credentials, readCredentials: async () => credentials, serverId: homeIdentityId, serverIdentityId: homeIdentityId, serverApiUrl: target.url,
-      actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }), getAccountSettings: () => accountSettingsParse({}) },
+      credentials, readCredentials: async () => credentials, serverId, serverIdentityId: homeIdentityId, serverApiUrl: target.url,
     }).execute(actionId, input, { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
-      serverId: homeIdentityId, serverIdentityId: homeIdentityId, actionRequestId: 'request-1',
+      serverId, serverIdentityId: homeIdentityId, actionRequestId: 'request-1',
       executionRunTargetMachineId: externalActionTarget.machineId, externalActionTarget })
     : await dispatchOriginalAccountAction({
       actionId, requestId: 'request-1', credentials, input, target: externalActionTarget,
