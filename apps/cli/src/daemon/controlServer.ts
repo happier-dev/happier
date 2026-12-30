@@ -970,7 +970,8 @@ export function createDaemonControlApp({
     requestedSwitch?: true;
     isCurrent?: () => boolean;
   }>) => Promise<unknown>;
-  completeModelSourceRuntimeAuthFailure?: (input: Readonly<{ sessionId: string; runtimeIssueFingerprint: string; turnId?: string }>) =>
+  completeModelSourceRuntimeAuthFailure?: (input: Readonly<{ sessionId: string; runtimeIssueFingerprint: string; turnId?: string;
+    classification?: ConnectedServiceRuntimeFailureClassification }>) =>
     ConnectedServiceRuntimeFailureClassification | null | Promise<ConnectedServiceRuntimeFailureClassification | null>;
   authorizeConnectedServiceRuntimeAuthFailure?: (input: Readonly<{
     sessionId: string;
@@ -2627,8 +2628,9 @@ export function createDaemonControlApp({
     const startedAtMs = Date.now();
     const sessionId = body.sessionId;
     const switchesThisTurn = body.switchesThisTurn ?? 0;
-    const reported = body.modelSourceFailure
-      ? await completeModelSourceRuntimeAuthFailure?.({ sessionId, ...body.modelSourceFailure }) ?? null : body.classification;
+    const reported = body.modelSourceFailure && completeModelSourceRuntimeAuthFailure
+      ? await completeModelSourceRuntimeAuthFailure({ sessionId, ...body.modelSourceFailure, classification: body.classification })
+      : body.classification ?? (body.modelSourceFailure ? null : undefined);
     let classification = sanitizeConnectedServiceRuntimeFailureClassification(reported);
     const rejectedInput = classification?.rejectedInput;
     const inputLocalId = rejectedInput?.localId ?? body.inputLocalId;
@@ -5401,7 +5403,8 @@ export function startDaemonControlServer({
     requestedSwitch?: true;
     isCurrent?: () => boolean;
   }>) => Promise<unknown>;
-  completeModelSourceRuntimeAuthFailure?: (input: Readonly<{ sessionId: string; runtimeIssueFingerprint: string; turnId?: string }>) =>
+  completeModelSourceRuntimeAuthFailure?: (input: Readonly<{ sessionId: string; runtimeIssueFingerprint: string; turnId?: string;
+    classification?: ConnectedServiceRuntimeFailureClassification }>) =>
     ConnectedServiceRuntimeFailureClassification | null | Promise<ConnectedServiceRuntimeFailureClassification | null>;
   authorizeConnectedServiceRuntimeAuthFailure?: (input: Readonly<{
     sessionId: string;

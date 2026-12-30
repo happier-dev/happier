@@ -18523,7 +18523,17 @@ export async function startDaemonSessionControlRuntime(
         runConnectedServiceRuntimeAuthFailureRecovery,
       handleConnectedServiceUsageLimitWaitResumeCancel: async (input) =>
         await runtimeAuthRecoveryScheduler.cancelExact(input),
-      completeModelSourceRuntimeAuthFailure: async ({ sessionId, runtimeIssueFingerprint, turnId }) => {
+      completeModelSourceRuntimeAuthFailure: async ({ sessionId, runtimeIssueFingerprint, turnId, classification }) => {
+        if (classification && turnId) {
+          // The accepted issue names the account. The request owner supplies its exact credential epoch.
+          const refusal = readModelSourceRefusal(sessionId);
+          if (!refusal || refusal.turnId !== turnId) return classification;
+          const request = refusal.classification;
+          if (refusal.reported || request.serviceId !== classification.serviceId
+            || request.groupId !== classification.groupId || request.profileId !== classification.profileId) return null;
+          refusal.reported = true;
+          return { ...request, resetsAtMs: refusal.resetsAtMs, runtimeIssueFingerprint };
+        }
         if (!turnId) {
           const refusal = readModelSourceRefusal(sessionId);
           if (!refusal || refusal.reported) return null;

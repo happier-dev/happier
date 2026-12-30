@@ -8257,6 +8257,58 @@ describe('createOpenCodeServerRuntime', () => {
     }
   });
 
+  it('retains the connected provider refusal when V1 idles before saving its assistant after 67 seconds of retries', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(1_000);
+    const { ctx, harness, runtimeEvents } = createContextFixture();
+    const client = createClientFixture();
+    let userId = '';
+    vi.mocked(client.sessionPromptImplementation).mockImplementationOnce(async ({ messageId }) => {
+      userId = messageId ?? '';
+    });
+    const runtime = await createStartedRuntime({ ctx, client, harness });
+    try {
+      beginTestHostTurn(runtime);
+      await runtime.sendTurnPrompt('Spend');
+      const sessionID = 'ses-1';
+      const providerError = { name: 'APIError', data: { statusCode: 429, isRetryable: true,
+        message: 'You exceeded your current quota, please check your plan and billing details.',
+        responseBody: '{"error":{"code":"insufficient_quota"}}',
+      } };
+      const user = { info: { id: userId, sessionID, role: 'user', time: { created: 1_000 } },
+        parts: [{ type: 'text', text: 'Spend' }] };
+      const assistant = { id: 'msg-refused', sessionID, role: 'assistant', parentID: userId,
+        providerID: 'openai', time: { created: 1_001 } };
+      client.setMessages([user, { info: assistant, parts: [] }]);
+      let elapsed = 0;
+      for (const [index, delay] of [2_000, 4_000, 8_000, 17_000, 36_000].entries()) {
+        await runtime.handleProviderEvent({ type: 'session.status', properties: { sessionID,
+          status: { type: 'busy' },
+        } });
+        await runtime.handleProviderEvent({ type: 'session.status', properties: { sessionID,
+          status: { type: 'retry', attempt: index + 1, next: Date.now() + delay, message: providerError.data.message },
+        } });
+        elapsed += delay;
+        vi.setSystemTime(1_000 + elapsed);
+      }
+      await runtime.handleProviderEvent({ type: 'session.error', properties: { sessionID, error: providerError } });
+      await runtime.handleProviderEvent({ type: 'session.idle', properties: { sessionID } });
+      const failures = () => runtimeEvents.filter(event => event.kind === 'turn-failed');
+      expect(failures()).toHaveLength(0);
+
+      const info = { ...assistant, error: providerError, time: { ...assistant.time, completed: Date.now() } };
+      client.setMessages([user, { info, parts: [] }]);
+      await runtime.handleProviderEvent({ type: 'message.updated', properties: { info } });
+      expect(failures()).toEqual([expect.objectContaining({ issue: expect.objectContaining({
+        source: 'usage_limit', nativeProviderFailure: { providerId: 'openai', httpStatus: 429 },
+        failureCause: expect.objectContaining({ providerErrorCode: 'insufficient_quota' }),
+      }) })]);
+    } finally {
+      await runtime.resetOrDisposeRuntime();
+      vi.useRealTimers();
+    }
+  });
+
   it('defers a live session.error until exact-parent terminal history follows idle', async () => {
     const { ctx, harness, runtimeEvents, transcriptAppends } = createContextFixture();
     const client = createClientFixture();

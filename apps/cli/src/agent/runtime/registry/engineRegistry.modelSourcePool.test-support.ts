@@ -20,6 +20,8 @@ import {
 } from '../../../../../../packages/plugins/claude/src/agent/runtime/engine.testkit';
 import { createClaudeNativeSessionRuntimeFromOperations } from '../../../../../../packages/plugins/claude/src/agent/runtime/nativeRuntime';
 import { createClaudeAgentSdkTurnOperations } from '../../../../../../packages/plugins/claude/src/agent/runtime/remote/sdk/session';
+import { PI_OPENAI_CODEX_REQUEST_AUTH_PURPOSE_ID } from '../../../../../../packages/plugins/pi/src/agent/auth/services/qualifiedPurposes';
+import { PI_REQUEST_AUTH_CAPABILITY_PATH_ENV } from '../../../../../../packages/plugins/pi/src/agent/auth/services/requestAuth/index';
 import { createPiAgentRuntime } from '../../../../../../packages/plugins/pi/src/agent/runtime/engine';
 import { hostBoundaries } from '../../../../../../packages/plugins/pi/src/agent/runtime/nativeProcess.test-support';
 import { PI_ASSISTANT_USAGE_RECORD_TYPE } from '../../../../../../packages/plugins/pi/src/agent/tools/extensionSource';
@@ -33,7 +35,13 @@ type PiOpeningInput = {
   onNativePrompt: (message: string) => Promise<void>;
 };
 
-async function openNativeSession(agent: 'claude' | 'pi', sessionId: string, cwd: string, piOpeningInput?: PiOpeningInput) {
+type PiChatGptBinding = Omit<NonNullable<Awaited<ReturnType<
+  AgentSessionRuntimeContext['services']['connectedAccounts']['getBinding']
+>>>, 'purpose'>;
+
+async function openNativeSession(
+  agent: 'claude' | 'pi', sessionId: string, cwd: string, piOpeningInput?: PiOpeningInput, piChatGptBinding?: PiChatGptBinding,
+) {
   const identity = { plugin: { id: `happier.agent.${agent}`, version: '0.0.0' }, agent: { id: agent } };
   const signal = new AbortController().signal;
   if (agent === 'claude') {
@@ -57,8 +65,14 @@ async function openNativeSession(agent: 'claude' | 'pi', sessionId: string, cwd:
       },
     };
   }
+  const provider = piChatGptBinding ? 'openai-codex' : 'openai';
   const process = hostBoundaries(signal, { sessionId: providerSessionId, sessionFile: join(cwd, 'native.jsonl'),
-    messageCount: 1, model: { id: modelId, provider: 'openai' } });
+    messageCount: 1, model: { id: modelId, provider } });
+  if (piChatGptBinding) {
+    process.getBinding.mockImplementation(async purpose => purpose === PI_OPENAI_CODEX_REQUEST_AUTH_PURPOSE_ID
+      ? { purpose, ...piChatGptBinding }
+      : null);
+  }
   if (piOpeningInput) {
     const spawn = process.spawn.getMockImplementation()!;
     process.spawn.mockImplementationOnce(async spec => {
@@ -78,16 +92,18 @@ async function openNativeSession(agent: 'claude' | 'pi', sessionId: string, cwd:
   const runtime = await createPiAgentRuntime({ ...identity, signal });
   if (!runtime.sessions) throw new Error('Pi does not provide Session operations');
   const session = await runtime.sessions.open({ kind: 'create', cwd, sessionId,
-    configuration: { model: { value: `openai/${modelId}`, updatedAtMs: 1 }, mode: { value: null, updatedAtMs: 0 },
+    configuration: { model: { value: `${provider}/${modelId}`, updatedAtMs: 1 }, mode: { value: null, updatedAtMs: 0 },
       permissionIntent: { value: 'read-only', updatedAtMs: 0 }, options: {} },
-    launchEnvironment: { values: { PI_CODING_AGENT_DIR: cwd }, unset: [] },
+    launchEnvironment: { values: { PI_CODING_AGENT_DIR: cwd,
+      ...(piChatGptBinding ? { [PI_REQUEST_AUTH_CAPABILITY_PATH_ENV]: join(cwd, 'request-auth.json') } : {}),
+    }, unset: [] },
   }, context);
   return {
     session, context,
     countPrompts: () => process.write.mock.calls.filter(([row]) => isJsonObject(row) && row.type === 'prompt').length,
     async answer() {
       await process.emit({ type: 'agent_start' });
-      const message = { role: 'assistant', provider: 'openai', model: modelId,
+      const message = { role: 'assistant', provider, model: modelId,
         stopReason: 'stop', content: [{ type: 'text', text: 'Done' }] };
       await process.emit({ type: 'message_update', message,
         assistantMessageEvent: { type: 'text_delta', delta: 'Done' } });
@@ -100,7 +116,7 @@ async function openNativeSession(agent: 'claude' | 'pi', sessionId: string, cwd:
     },
     async refuse(response: { status: number; body: string; errorMessage?: string }) {
       await process.emit({ type: 'agent_start' });
-      await process.emit({ type: 'message_end', message: { role: 'assistant', provider: 'openai', model: modelId,
+      await process.emit({ type: 'message_end', message: { role: 'assistant', provider, model: modelId, content: [],
         stopReason: 'error', errorMessage: response.errorMessage ?? `${response.status} ${response.body}` } });
       await process.emit({ type: 'agent_end', willRetry: false });
     },
@@ -114,6 +130,7 @@ export async function startModelSourcePoolAppSession(params: {
   model: SessionModelRef;
   catalogEntry: SessionLoopLifecycleParams['agentCatalogEntry'];
   piOpeningInput?: PiOpeningInput;
+  piChatGptBinding?: PiChatGptBinding;
   environment?: Record<string, string>;
   appliedTeamModel?: NonNullable<ReturnType<NonNullable<SessionLoopLifecycleParams['hookRuntime']['readAppliedTeamCredentialModel']>>>;
   readFailureEvidence: SessionBrokerApplicationEvidence['readFailureEvidence'];
@@ -129,7 +146,7 @@ export async function startModelSourcePoolAppSession(params: {
       { ...params.piOpeningInput.input, userMessageSeq: promptCount }, { permissionMode: 'default' },
     );
   }
-  const native = await openNativeSession(agent, sessionId, cwd, params.piOpeningInput);
+  const native = await openNativeSession(agent, sessionId, cwd, params.piOpeningInput, params.piChatGptBinding);
   if (agent === 'pi') {
     // The stand-in Home acknowledges each transcript row so the resumed turn can settle.
     let committedSequence = 0;

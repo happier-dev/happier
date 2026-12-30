@@ -9248,16 +9248,27 @@ describe('startDaemonSessionControlRuntime', () => {
                     invocationContext: { cwd: requestAuthDirectory, environment: {}, providerBindingActive: false },
                     isCurrent: async () => true,
                 };
+                const launchGroup = await readGroup();
                 runner = await startModelSourcePoolAppSession({
                     agent: 'pi', sessionId: 'pool-session', catalogEntry: AGENTS.pi, cwd: requestAuthDirectory,
                     model: { source: 'native', agentTargetKey: 'pi', modelId: 'gpt-4.1-nano' },
-                    ...(lentActive ? {
-                        environment: { HAPPIER_SESSION_CONNECTED_SERVICES_BINDINGS_JSON: JSON.stringify(poolBinding) },
+                    environment: lentActive
+                        ? { HAPPIER_SESSION_CONNECTED_SERVICES_BINDINGS_JSON: JSON.stringify(poolBinding) }
+                        : { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: serializeConnectedServiceChildSelectionValues([{
+                            kind: 'group', serviceId, groupId: launchGroup.ref.groupId, activeProfileId: active,
+                            fallbackProfileId: 'first', generation: launchGroup.generation, policy: launchGroup.policy, credentialRevision,
+                        }])! },
+                    ...(!lentActive ? { piChatGptBinding: {
+                        service, account: { service, accountId: active },
+                        group: { groupId: launchGroup.ref.groupId, generation: launchGroup.generation },
+                        target: { kind: 'group', displayName: launchGroup.displayName },
+                        credentialRevision,
+                    } } : {
                         appliedTeamModel: {
                             ...lender, kind: 'team_credential_provider_model', expectedResourceRevision: 1,
                             agentTargetKey: 'pi', modelId: 'gpt-4.1-nano', deliveryMode: 'brokered',
                         },
-                    } : {}),
+                    }),
                     ...(piSignIn === 'switch_during_open' ? { piOpeningInput: {
                         input: { text: 'Say the word clover', localId: 'first-input' },
                         onNativeSpawn: async () => {
@@ -9487,6 +9498,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     });
                     const actual = [refused.status, await refused.text()];
                     vendorRefusal = undefined;
+                    const refusedAccount = active;
                     if (savedChoice) {
                         // The Home saves the owner's choice while this runner is still reporting the loan's refusal.
                         active = savedChoice;
@@ -9498,8 +9510,11 @@ describe('startDaemonSessionControlRuntime', () => {
                         expect(runtimeIssue).toMatchObject({ source: 'team_credential', teamCredential: { reasonCode: 'team_credential_usage_limit' } });
                     } else if (piSignIn) {
                         expect(runtimeIssue).toMatchObject({ source: 'usage_limit',
-                            failureCause: { phase: 'turn', failureReason: 'usage_limit' } });
-                        expect(runtimeIssue.usageLimit?.resetAtMs ?? null).toBe(response.resetAtMs);
+                            failureCause: { phase: 'turn', failureReason: 'usage_limit' },
+                            usageLimit: { resetAtMs: response.resetAtMs, connectedService: {
+                                serviceId, groupId: 'two-keys', profileId: refusedAccount,
+                            } },
+                        });
                     } else {
                         expect(runtimeIssue.source).toBe('usage_limit');
                         expect(runtimeIssue.usageLimit?.resetAtMs ?? null).toBe(response.resetAtMs);
@@ -9515,6 +9530,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     await expect.poll(() => failedReports[turn - 1]).toMatchObject({
                         request: {
                             modelSourceFailure: { runtimeIssueFingerprint: buildUsageLimitIssueFingerprint(runtimeIssue) },
+                            ...(piSignIn && !lentActive ? { classification: { profileId: refusedAccount, serviceId, groupId: 'two-keys' } } : {}),
                             ...(input?.localId.startsWith('connected-service-continuation:') ? { usageLimitContinuation: true } : {}),
                         },
                         response: { ok: true, result: expect.any(Object) },

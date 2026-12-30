@@ -460,7 +460,8 @@ export async function notifyDaemonConnectedServiceRuntimeAuthFailure(
     ...(body.requestedSwitch ? { requestedSwitch: true } : {}),
     ...(body.usageLimitContinuation ? { usageLimitContinuation: true } : {}),
     ...(body.inputLocalId ? { inputLocalId: body.inputLocalId } : {}),
-    ...(body.modelSourceFailure ? { modelSourceFailure: body.modelSourceFailure } : { classification: body.classification }),
+    ...(body.modelSourceFailure ? { modelSourceFailure: body.modelSourceFailure } : {}),
+    ...(body.classification ? { classification: body.classification } : {}),
   };
   if (body.requestedSwitch) return await daemonPost(path, report, options);
   return await postRuntimeAuthFailureFromRetainedRunner(path, report, options, body.sessionId);

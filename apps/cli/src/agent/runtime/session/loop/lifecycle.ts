@@ -1,3 +1,4 @@
+import { buildUsageLimitDetailsFromRuntimeAuthClassification } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { randomUUID } from 'node:crypto';
 import { createHelperQuietDeadline, DEFAULT_TELL_LEAD_WHEN_QUIET_AFTER_MS, formatHelperQuietForLead } from '../activity/helperQuietDeadline';
 import { resolveSessionModeKind } from '@happier-dev/agents/sessionModes';
@@ -892,6 +893,14 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         declaredServiceIds,
         { allowScopedSignInRefusal: params.scopedRequester === true && !connectedModel && !brokeredModel },
       );
+      // Publish the admitted account on the failed turn that also supplies the daemon report.
+      const usageLimit = initialIssue.usageLimit;
+      const connectedService = usageLimit && parsed?.kind === 'usage_limit' && (parsed.profileId !== null || parsed.groupId !== null)
+        ? buildUsageLimitDetailsFromRuntimeAuthClassification(parsed, usageLimit, initialIssue.failureCause)?.connectedService
+        : null;
+      const issue = usageLimit && connectedService
+        ? { ...initialIssue, usageLimit: { ...usageLimit, connectedService } }
+        : initialIssue;
       // A lent sign-in may have been renewed on the person's device even
       // when the Agent has no in-place recovery for this refusal.
       const reportsScopedSignInRefusal = params.scopedRequester && parsed?.groupId === null
@@ -931,11 +940,12 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         const runtimeIssueFingerprint = buildUsageLimitIssueFingerprint(issue);
         const inputLocalId = runtimeForPromptLoop.readTurnStartingInputId?.(event.turnId);
         const usageLimitContinuation = isContinuationLocalId(inputLocalId);
-        // Request-auth evidence can identify an otherwise unclassified terminal failure.
         const requestAuthFailure = isRequestAuthFailure(issue);
         const brokerLimit = issue.teamCredential?.reasonCode === 'team_credential_usage_limit';
+        const usageLimit = issue.usageLimit;
+        const account = usageLimit?.connectedService;
         if (connectedModel && !requestAuthFailure && !brokerLimit && !reportsScopedSignInRefusal) return;
-        if (brokerLimit || (connectedModel && !reportsScopedSignInRefusal) || (!parsed && requestAuthFailure)) {
+        if (brokerLimit || (!account && ((connectedModel && !reportsScopedSignInRefusal) || (!parsed && requestAuthFailure)))) {
           try {
             await notifyDaemonConnectedServiceRuntimeAuthFailure({
               reportId: runtimeIssueFingerprint, sessionId: params.session.sessionId,
@@ -948,13 +958,33 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
           }
           return;
         }
-        if (!parsed || (parsed.connectedServiceRecovery === 'unavailable' && !reportsScopedSignInRefusal)) return;
-        const classification = { ...parsed, runtimeIssueFingerprint };
+        if (parsed?.connectedServiceRecovery === 'unavailable' && !reportsScopedSignInRefusal && !account) return;
+        const launchAccountMatches = parsed && account && parsed.serviceId === account.serviceId
+          && parsed.groupId === account.groupId && parsed.profileId === account.profileId;
+        const classification = usageLimit && account && issue.source === 'usage_limit' ? {
+          ...(launchAccountMatches ? parsed : {}),
+          kind: 'usage_limit' as const,
+          serviceId: account.serviceId,
+          groupId: account.groupId,
+          profileId: account.profileId,
+          resetsAtMs: usageLimit.resetAtMs,
+          retryAfterMs: usageLimit.retryAfterMs,
+          quotaScope: launchAccountMatches ? parsed.quotaScope : usageLimit.quotaScope,
+          limitCategory: usageLimit.limitCategory,
+          planType: usageLimit.planType ?? null,
+          rateLimits: launchAccountMatches ? parsed.rateLimits : null,
+          source: launchAccountMatches ? parsed.source : 'structured_provider_error' as const,
+          runtimeIssueFingerprint,
+        } : parsed && { ...parsed, runtimeIssueFingerprint };
+        if (!classification) return;
         try {
           const report = await reportConnectedServiceRuntimeAuthFailureToDaemon({
             sessionId: params.session.sessionId,
             classification,
             signal,
+            ...(classification.kind === 'usage_limit' && account ? {
+              modelSourceFailure: { runtimeIssueFingerprint, turnId: event.turnId },
+            } : {}),
             ...(readSessionRuntimeIssueNativeAuthAgentId(issue) ? {
               createReportId: () => buildRuntimeAuthSignInReportId(runtimeFailureDiagnosticLocalId(event.turnId)),
             } : {}),
@@ -984,6 +1014,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         && (cause?.failureReason === 'authentication_required' || cause?.failureReason === 'auth_expired'
           || cause?.failureReason === 'refresh_failed');
       return {
+        issue,
         ...(nativeSignInRefused ? { nativeSignInRefused: true as const } : {}),
         accepted: issue => {
           // A recovery reply can wait for a replacement runner to finish opening.

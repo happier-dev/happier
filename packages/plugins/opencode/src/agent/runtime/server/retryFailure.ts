@@ -1,4 +1,4 @@
-import { parseProviderResetAt } from '@happier-dev/plugin-sdk/connected-accounts';
+import { isLongProviderRateLimitWait, parseProviderResetAt } from '@happier-dev/plugin-sdk/connected-accounts';
 import { buildOpenCodeRuntimeIssue, projectOpenCodeLimitEvidence, publishOpenCodeTurnFailed, withOpenCodeReason } from './openCodeRuntimeEvents.js';
 import { buildOpenCodeRetryStatusError } from './openCodeRetryStatus.js';
 import {
@@ -20,7 +20,7 @@ export async function maybeFailOnOpenCodeRetryStatus(params: Readonly<{
 
   const endpointUnreachable = retryError.code === 'provider_endpoint_unreachable';
   const retryAfterMs = retryError.retryAfterMs ?? null;
-  const isLongRetry = (retryAfterMs ?? 0) >= 120_000;
+  const isLongRetry = isLongProviderRateLimitWait(retryAfterMs);
   // OpenCode 1.19.6 flattens provider refusals into retry.message. Its five
   // fallback delays are all shorter than the cutoff, even with retry jitter.
   const message = retryError.message;
@@ -48,6 +48,7 @@ export async function maybeFailOnOpenCodeRetryStatus(params: Readonly<{
   }
 
   const occurredAt = Date.now();
+  const providerUserMessageId = params.state.currentTurnProviderUserMessageId;
   const turnId = claimOpenCodeActiveTurnForTerminalEvent(params.state);
   if (!turnId) return false;
   const providerId = isUsageLimitRetry ? retryError.providerId || await params.readTurnProviderId() : null;
@@ -82,6 +83,7 @@ export async function maybeFailOnOpenCodeRetryStatus(params: Readonly<{
     publishRuntimeEvent: params.publishRuntimeEvent,
     scope: params.scope,
     turnId,
+    providerUserMessageId,
     issue,
     emittedAtMs: issue.occurredAt,
   });

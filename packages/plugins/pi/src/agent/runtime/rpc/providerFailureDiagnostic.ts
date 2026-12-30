@@ -3,7 +3,7 @@ import {
   redactBugReportSensitiveText,
   trimBugReportTextToMaxBytes,
 } from '@happier-dev/plugin-sdk';
-import { classifyProviderLimitEvidence, parseProviderResetAt, type ConnectedAccountServiceKey } from '@happier-dev/plugin-sdk/connected-accounts';
+import { addSafeEpochMilliseconds, classifyProviderLimitEvidence, isLongProviderRateLimitWait, parseProviderResetAt, type ConnectedAccountServiceKey } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/plugin-sdk/sessions';
 import { PI_PROVIDER_ID } from '../../providerBinding.js';
 import {
@@ -253,18 +253,27 @@ function projectPiUsageLimit(
   resetText?: string,
 ): Pick<PiProviderFailureDiagnostic, 'usageLimit' | 'usageLimitEvidence'> {
   if (category !== 'usage_limit' && category !== 'rate_limit') return {};
+  const nowMs = Date.now();
+  const timing = parseProviderResetAt({
+    body: fields.parsed ?? resetText ?? fields.message,
+    headers: fields.parsed?.headers,
+    nowMs,
+  });
+  const longerThanNativeRetry = category === 'rate_limit' && serviceId !== undefined
+    && isLongProviderRateLimitWait(timing.retryAfterMs);
   return {
     usageLimit: {
       v: 1,
-      ...parseProviderResetAt({
-        body: fields.parsed ?? resetText, headers: fields.parsed?.headers, nowMs: Date.now(),
-      }),
-      limitCategory: category,
-      quotaScope: quotaScope === 'project' ? 'workspace' : quotaScope,
+      ...timing,
+      resetAtMs: timing.resetAtMs ?? (longerThanNativeRetry && timing.retryAfterMs !== null
+        ? addSafeEpochMilliseconds(nowMs, timing.retryAfterMs) : null),
+      limitCategory: longerThanNativeRetry ? 'usage_limit' : category,
+      quotaScope: longerThanNativeRetry && quotaScope === 'unknown'
+        ? 'account' : quotaScope === 'project' ? 'workspace' : quotaScope,
       recoverability: 'wait',
       ...(serviceId ? { connectedService: { serviceId, profileId: null, groupId: null } } : {}),
     },
-    ...(provenance.kind === 'stableProviderMessage' ? { usageLimitEvidence: 'terminal_text' as const } : {}),
+    ...(!longerThanNativeRetry && provenance.kind === 'stableProviderMessage' ? { usageLimitEvidence: 'terminal_text' as const } : {}),
   };
 }
 

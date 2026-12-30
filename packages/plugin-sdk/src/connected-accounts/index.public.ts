@@ -181,6 +181,7 @@ export { QuotaFetchError } from '../connectedAccounts.js';
 export { readConnectedAccountQuotaHttp } from '../connectedAccounts.js';
 export {
     addSafeEpochMilliseconds,
+    isLongProviderRateLimitWait,
     normalizeNonNegativeSafeMilliseconds,
     parseCompactDurationMs,
     parseProviderResetAt,

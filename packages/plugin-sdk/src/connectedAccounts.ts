@@ -99,7 +99,7 @@ export {
 } from './cloud/quotaTiming.js';
 /** @realm daemon */
 export { readConnectedAccountQuotaHttp } from './cloud/quotaHttp.js';
-export { parseProviderResetAt, type ProviderResetTextEvidenceParser } from './cloud/quotaReset.js';
+export { isLongProviderRateLimitWait, parseProviderResetAt, type ProviderResetTextEvidenceParser } from './cloud/quotaReset.js';
 
 
 export type ClaudeSubscriptionMaterializationContractV1 =

@@ -51,6 +51,7 @@ export type SessionTurnLifecycleParams = Readonly<{
     }>) => void;
     onTurnProgressChanged?: (input: Readonly<{ progress: SessionTurnProgressV1 | null; observedAt: number }>) => void;
     prepareTurnFailure?: (event: Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>, issue: SessionRuntimeIssueV1) => Readonly<{
+        issue: SessionRuntimeIssueV1;
         nativeSignInRefused?: true;
         accepted: (issue: SessionRuntimeIssueV1) => void | Promise<void>;
         rejected: () => void;
@@ -223,6 +224,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
         if (failedEvent && mutation.action === 'fail') {
             try {
                 preparedFailure = params.prepareTurnFailure?.(failedEvent, mutation.issue);
+                if (preparedFailure) mutation = { ...mutation, issue: preparedFailure.issue };
             } catch {
                 // Optional recovery preparation cannot prevent publication of the failed turn.
             }

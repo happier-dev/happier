@@ -346,6 +346,7 @@ const EXPECTED_EXPORTS = [
     'defineAuthMaterialization',
     'findConflictingConnectedAccountAlternative',
     'isAuthenticateResult',
+    'isLongProviderRateLimitWait',
     'normalizeConnectedServiceLimitCategoryV1',
     'normalizeNonNegativeSafeMilliseconds',
     'parseCompactDurationMs',

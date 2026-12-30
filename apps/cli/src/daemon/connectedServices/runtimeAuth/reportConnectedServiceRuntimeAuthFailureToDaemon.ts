@@ -26,6 +26,7 @@ type RuntimeAuthFailureNotifyBody = Readonly<{
   switchesThisTurn?: number;
   resumePromptMode?: SessionUsageLimitRecoveryResumePromptModeV1;
   classification: unknown;
+  modelSourceFailure?: Readonly<{ runtimeIssueFingerprint: string; turnId: string }>;
   requestedSwitch?: true;
   usageLimitContinuation?: true;
   inputLocalId?: string;
@@ -143,6 +144,7 @@ export async function reportConnectedServiceRuntimeAuthFailureToDaemon(input: Re
   switchesThisTurn?: number;
   resumePromptMode?: unknown;
   classification: unknown;
+  modelSourceFailure?: Readonly<{ runtimeIssueFingerprint: string; turnId: string }>;
   requestedSwitch?: true;
   usageLimitContinuation?: true;
   inputLocalId?: string;
@@ -174,6 +176,7 @@ export async function reportConnectedServiceRuntimeAuthFailureToDaemon(input: Re
     switchesThisTurn: input.switchesThisTurn ?? 0,
     ...(resumePromptMode ? { resumePromptMode } : {}),
     classification: sanitizedClassification,
+    ...(input.modelSourceFailure ? { modelSourceFailure: input.modelSourceFailure } : {}),
     ...(input.requestedSwitch ? { requestedSwitch: true as const } : {}),
     ...(input.usageLimitContinuation ? { usageLimitContinuation: true as const } : {}),
     ...(input.inputLocalId ? { inputLocalId: input.inputLocalId } : {}),

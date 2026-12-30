@@ -7,6 +7,11 @@ import {
   type ProviderResetTiming,
 } from './quotaTiming.js';
 
+// Native Agents retry short throttles themselves. Longer vendor waits enter account recovery.
+export function isLongProviderRateLimitWait(retryAfterMs: number | null): boolean {
+  return (retryAfterMs ?? 0) >= 120_000;
+}
+
 export type ProviderResetTextEvidenceParser = (
   text: string,
   context: Readonly<{ nowMs: number }>,

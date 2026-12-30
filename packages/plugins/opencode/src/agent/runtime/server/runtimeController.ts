@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { createMcpCatalogPermissionChoiceV1 } from '@happier-dev/plugin-sdk/interactions';
 import { createOpenCodeChildTranscriptText } from './childTranscriptText.js';
 import { readOpenCodeNativeChildOutcome, type OpenCodeNativeChildStatus } from './nativeChildOutcome.js';
@@ -226,6 +227,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
   type ProviderStatusObservation = {
     type: 'busy' | 'idle' | 'unknown';
     failedExecution?: true;
+    idleAtMs?: number;
     settleAfterPromptAcceptance?: true;
   };
   let providerStatus: ProviderStatusObservation | null = null;
@@ -1206,7 +1208,15 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       currentTurnAssistantMessages, hostTurnId, terminalAssistant, 'anchored-inventory', isCurrent,
     );
     if (idle?.outcome === 'failed') {
-      return { ...projection, providerSessionError: idle.error ?? executionFailure?.error ?? new Error('OpenCode execution failed') };
+      const error = idle.error ?? executionFailure?.error;
+      const lastAssistant = classifyOpenCodeMessageForProjection(currentTurnAssistantMessages.at(-1)).info;
+      // V2 records the same terminal error on the failed assistant and the execution's idle row.
+      return {
+        ...projection,
+        providerSessionError: error ?? new Error('OpenCode execution failed'),
+        providerSessionErrorProviderId: error != null && isDeepStrictEqual(lastAssistant?.error, error)
+          ? readNonBlankOpaqueIdentifier(lastAssistant?.providerID) : null,
+      };
     }
     return executionSucceeded ? { ...projection, executionSucceeded: true } : projection;
   };
@@ -1466,9 +1476,11 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       const statusType = readStatusType(status);
       const providerIsIdle = statusType !== 'busy';
       const noLiveProviderWork = !turnHasLiveForegroundWork();
-      const acceptedAtMs = state.currentTurnPromptAcceptedAtMs;
-      const assistantGraceExpired = acceptedAtMs !== null
-        && Date.now() - acceptedAtMs >= 60_000;
+      // V1 can report the failure and idle before it saves the assistant's error.
+      const graceStartedAtMs = dialect === 'v1' && currentTurnSessionError
+        ? providerStatus?.idleAtMs : state.currentTurnPromptAcceptedAtMs;
+      const assistantGraceExpired = graceStartedAtMs != null
+        && Date.now() - graceStartedAtMs >= 60_000;
       const consumedByCompaction = historyProjection.v1PromptConsumedByCompaction === true;
       const terminalWithoutText = historyProjection.emptyTerminalAssistantMessageCount > 0
         || historyProjection.currentTurnAssistantWithPartsCount > 0;
@@ -2587,7 +2599,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         }
         const retryStatus = asRecord(properties.status);
         await maybeFailOnOpenCodeRetryStatus({
-          readTurnProviderId,
+          readTurnProviderId: () => readTurnProviderId(messageId),
           publishRuntimeEvent,
           status: retryStatus,
           state,
@@ -3001,17 +3013,21 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     }
   };
 
-  const readTurnProviderId = async (): Promise<string | null> => {
-    const { providerSessionId: sessionId, currentTurnProviderUserMessageId: messageId } = state;
+  const readTurnProviderId = async (retryAssistantMessageId?: string | null): Promise<string | null> => {
+    const { providerSessionId: sessionId, currentTurnProviderUserMessageId } = state;
+    // V2 records the model on the assistant named by the retry. V1's user row
+    // records the model and its retry status has no assistant message ID.
+    const messageId = dialect === 'v2' ? retryAssistantMessageId : currentTurnProviderUserMessageId;
     if (!sessionId || !messageId) return null;
-    // The flattened retry message omits the Provider. The committed input identifies it.
     const message = await client.sessionMessage({
       directory: params.directory, sessionId, messageId, signal: params.ctx.abort.signal,
     }).catch(() => null);
     const info = asRecord(asRecord(message)?.info);
-    return info?.role === 'user' && info.id === messageId && info.sessionID === sessionId
-      ? readNonBlankOpaqueIdentifier(asRecord(info.model)?.providerID)
-      : null;
+    if (info?.id !== messageId || info.sessionID !== sessionId) return null;
+    const providerId = dialect === 'v2' && info.role === 'assistant' ? info.providerID
+      : dialect === 'v1' && info.role === 'user' ? asRecord(info.model)?.providerID
+        : null;
+    return readNonBlankOpaqueIdentifier(providerId);
   };
 
   const stopNativeRetry = async (): Promise<void> => {
@@ -3109,7 +3125,11 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       providerStatus = { type: 'busy' };
     } else if (statusType === 'idle' && (providerStatus?.type !== 'idle'
       || (options.executionFailure && !providerStatus.failedExecution))) {
-      providerStatus = { type: 'idle', ...(options.executionFailure ? { failedExecution: true } : {}) };
+      providerStatus = {
+        type: 'idle',
+        idleAtMs: providerStatus?.idleAtMs ?? Date.now(),
+        ...(options.executionFailure ? { failedExecution: true } : {}),
+      };
     } else if (statusType === 'retry' || statusType === 'error') {
       providerStatus = { type: providerStatus?.type === 'busy' ? 'busy' : 'unknown' };
     }
