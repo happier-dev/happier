@@ -151,15 +151,17 @@ function useDiscussionInviteController(
      * the sheet opens on it at once instead of a second read, and follows each roster refresh.
      */
     roster?: DiscussionParticipantRoster | null;
+    management?: DiscussionParticipantManagement | null;
     onChanged?: () => void;
   }>,
 ) {
-  const { scope, discussionId } = input;
+  const { scope, discussionId, management } = input;
+  const roster = management ? management.roster : input.roster;
   const seed = React.useMemo<DiscussionAccessRoster | null>(() => {
-    if (!input.roster || input.roster.discussionId !== discussionId) return null;
-    const { participants: _participants, ...grants } = input.roster;
+    if (!roster || roster.discussionId !== discussionId) return null;
+    const { participants: _participants, ...grants } = roster;
     return grants;
-  }, [discussionId, input.roster]);
+  }, [discussionId, roster]);
   const viewerProfile = useShareViewerProfile(scope);
   const client = React.useMemo(
     () => createDiscussionClient({ scope, availability: 'available' }),
@@ -185,7 +187,7 @@ function useDiscussionInviteController(
   const onChangedRef = React.useRef(input.onChanged);
   onChangedRef.current = input.onChanged;
 
-  const load = React.useCallback(async () => {
+  const loadGrants = React.useCallback(async () => {
     const outcome = await client.listGrants(discussionId).catch(() => null);
     if (current.current !== identity) return;
     setState((previous) =>
@@ -206,15 +208,16 @@ function useDiscussionInviteController(
           },
     );
   }, [client, discussionId, identity]);
+  const refreshManagedRoster = management?.refresh;
   React.useEffect(() => {
-    // A seeded sheet follows roster refreshes instead of reading the grants again.
-    if (!seeded) void load();
-  }, [load, seeded]);
+    if (!refreshManagedRoster && !seeded) void loadGrants();
+  }, [loadGrants, refreshManagedRoster, seeded]);
+  const refresh = refreshManagedRoster ?? loadGrants;
 
   const { requestApproval, approvalPending, openApproval } = useActionApprovalContinuation({
     scopeKey: identity,
     serverId: scope.serverId,
-    onExecuted: () => { void load(); },
+    onExecuted: () => { void refresh(); },
   });
   const mutate = React.useCallback(
     async (mutation: Mutation) => {
@@ -377,10 +380,14 @@ function useDiscussionInviteController(
     [directory.loadMore, directory.retry, mutate],
   );
 
+  const readStatus = management?.status ?? state.phase;
+  const readIssue = management?.status === 'error'
+    ? presentDiscussionInviteFailure(management.errorCode ?? 'failed')
+    : undefined;
   const model: ShareSheetModel<DiscussionShareRow> = {
     revision,
     editable,
-    stale: state.phase === 'error' && response !== null,
+    stale: readStatus === 'error' && response !== null,
     owner,
     grants,
     directory: { query, sections: editable ? directory.sections : [] },
@@ -391,11 +398,11 @@ function useDiscussionInviteController(
     readiness,
     approvalPending,
     openApproval,
-    issue: state.issue,
+    issue: state.issue ?? readIssue,
     notice,
-    loading: state.phase === 'initial',
+    loading: response === null && (readStatus === 'initial' || readStatus === 'idle' || readStatus === 'loading'),
     retry: () => {
-      void load();
+      void refresh();
     },
   };
 }
@@ -506,6 +513,7 @@ function DiscussionInviteSheet(
     scope: props.scope,
     discussionId: props.discussionId,
     roster: props.roster ?? null,
+    management: props.management ?? null,
     onChanged: props.onChanged,
   });
   const shared = {

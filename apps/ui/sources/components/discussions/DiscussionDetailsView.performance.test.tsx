@@ -2395,6 +2395,59 @@ it('loads the participant roster only when Invite or mention suggestions are req
     expect({ openReads, closedReads, mentionReads, inviteReads }).toEqual({ openReads: 0, closedReads: 0, mentionReads: 1, inviteReads: 1 });
 });
 
+it.each(['cold', 'warm', 'failed', 'standalone'] as const)('uses one grant projection for a %s Discussion Invite', async (entry) => {
+    const { serverId, scope, client, roster } = await prepareDiscussionHome();
+    const discussionId = 'committed-thread';
+    const participantsPath = `/v1/discussions/${discussionId}/participants`;
+    const grantsPath = `/v1/discussions/${discussionId}/access/grants`;
+    let fail = entry === 'failed';
+    homes.answer(serverId, `GET ${participantsPath}`, { select: () => fail
+        ? { status: 503, body: { error: 'offline' } } : { body: roster } });
+    const { participants: _participants, ...grants } = roster;
+    homes.answer(serverId, `GET ${grantsPath}`, entry === 'standalone'
+        ? { body: grants } : { status: 503, body: { error: 'offline' } });
+    expect((await client.create({ creationLocalId: 'managed-invite', messageLocalId: 'root', title: 'Review',
+        content: { v: 1, parts: [{ t: 'text', text: 'Ready to invite' }] } })).kind).toBe('succeeded');
+
+    const { ShareSheet } = await import('@happier-dev/plugin-ui/components');
+    const { DiscussionInviteButton } = await import('./DiscussionInviteSheet');
+    const screen = await renderScreen(<AppPaneProvider><SurfaceStateSizeProvider size="pane">
+        {entry === 'standalone' ? <DiscussionInviteButton scope={scope} discussionId={discussionId} discussionTitle="Review" />
+            : <DiscussionDetailsView target={{ kind: 'discussion', address: { serverId }, discussionId }} active />}
+    </SurfaceStateSizeProvider></AppPaneProvider>);
+    const invite = 'session-discussion-invite';
+    const sheet = () => screen.root.findByType(ShareSheet).props as React.ComponentProps<typeof ShareSheet>;
+    const expectRoster = () => expect(sheet().model.grants.map(row => row.principal.displayName)).toContain('Person 0');
+    const rosterReads = () => homes.requestsFor(participantsPath).filter(request => request.method === 'GET').length;
+    const grantReads = () => homes.requestsFor(grantsPath).filter(request => request.method === 'GET').length;
+    await vi.waitFor(() => expect(screen.findByTestId(invite)).not.toBeNull());
+
+    if (entry === 'warm') {
+        await screen.pressByTestIdAsync(invite);
+        await vi.waitFor(expectRoster);
+        await screen.pressByTestIdAsync(invite);
+    }
+    const beforeOpen = rosterReads();
+    await screen.pressByTestIdAsync(invite);
+    if (entry === 'standalone') {
+        await vi.waitFor(expectRoster);
+        expect(rosterReads()).toBe(0);
+        expect(grantReads()).toBe(1);
+        return;
+    }
+    await vi.waitFor(() => expect(rosterReads()).toBe(beforeOpen + 1));
+    if (entry === 'failed') {
+        const retry = () => sheet().adapter.sections?.({ idPrefix: '', editable: false, onExpand: () => {} })?.trailing
+            ?.find(section => section.kind === 'static' && section.id === 'status')?.options.find(option => option.id === 'issue')?.onSelect;
+        await vi.waitFor(() => expect(retry()).toBeTypeOf('function'));
+        fail = false;
+        await act(async () => { retry()?.(); });
+    }
+    await vi.waitFor(expectRoster);
+    expect(rosterReads()).toBe(beforeOpen + (entry === 'failed' ? 2 : 1));
+    expect(grantReads()).toBe(0);
+});
+
 it('shares the mounted roster across queries, refreshes one invalidation, and still denies Send at the server', async () => {
     const { serverId, repository, fixture, roster, setRoster } = await prepareLongDiscussion();
     const screen = await renderScreen(<AppPaneProvider><SurfaceStateSizeProvider size="pane">
