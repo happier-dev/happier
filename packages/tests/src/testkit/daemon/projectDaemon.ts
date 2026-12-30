@@ -601,6 +601,8 @@ export async function startProjectDaemonFixture(params: Readonly<{
         return claimTestHomeOwner({ server, accountId,
           dbProvider: params.dbProvider ?? 'postgres', env: serverEnv });
       },
+      /** Stops every computer enrolled so far. The Home and its Accounts stay. */
+      stopDaemons: () => closeAll(takeDaemonClosers(), 'Project daemon cleanup failed'),
       stop,
     };
   } catch (error) {
@@ -608,19 +610,27 @@ export async function startProjectDaemonFixture(params: Readonly<{
     throw error;
   }
 
-  async function stop() {
+  function takeDaemonClosers() {
+    return daemons.splice(0).reverse().map(daemon => () => daemon.stop());
+  }
+
+  async function closeAll(closers: readonly (() => unknown)[], failure: string) {
     const errors: unknown[] = [];
-    for (const close of [...accountObservers].reverse().map(observer => () => observer.dispose())
-      .concat([...daemons].reverse().map(daemon => () => daemon.stop()))
+    for (const close of closers) {
+      try { await close(); } catch (error) { errors.push(error); }
+    }
+    if (errors.length) throw new AggregateError(errors, failure);
+  }
+
+  async function stop() {
+    await closeAll([...accountObservers].reverse().map(observer => () => observer.dispose())
+      .concat(takeDaemonClosers())
       .concat([...temporaryWorkspaceDirs].reverse().map(dir => () => rm(dir, { recursive: true, force: true })))
       .concat(async () => { await requestProxy?.stop(); }, () => server.stop(),
         async () => { await ingress?.stop(); }, async () => {
           if (previousCertificates) setDefaultCACertificates(previousCertificates);
           await tls?.cleanup();
-        })) {
-      try { await close(); } catch (error) { errors.push(error); }
-    }
-    if (errors.length) throw new AggregateError(errors, 'Project daemon fixture cleanup failed');
+        }), 'Project daemon fixture cleanup failed');
   }
 }
 
