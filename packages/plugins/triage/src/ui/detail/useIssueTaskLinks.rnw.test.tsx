@@ -33,6 +33,7 @@ it('links existing Tasks with their current version, opens them, refreshes from 
     ['todo.one', { value: { ...first, title: 'Other Account Task', links: [] }, version: 4 }],
   ]);
   let listReads = 0;
+  let listFails = false;
   const port: AccountJsonKvCollectionPort = {
     async read(key) { return structuredClone(rows.get(key) ?? { value: null, version: -1 }); },
     async list(prefix) {
@@ -129,6 +130,7 @@ it('links existing Tasks with their current version, opens them, refreshes from 
           executeAction: async ({ action, input }) => {
             const sharedAddress = typeof input === 'object' && input !== null && 'ownerAccountId' in input
               && input.ownerAccountId === shared.ownerAccountId;
+            if (action === 'tasks.internal.list' && listFails) throw new TypeError('Failed to fetch');
             if (action === 'tasks.internal.list' || action === 'tasks.internal.read') return runTask(action, input, accountId, sharedAddress);
             if (action === 'tasks.internal.edit') {
               writes.push(input);
@@ -165,6 +167,15 @@ it('links existing Tasks with their current version, opens them, refreshes from 
     await act(async () => { await controls.link(one); });
     expect(writes).toHaveLength(1);
     expect(listReads).toBe(2);
+
+    // A later read that fails keeps the known link and says so, until a retry answers.
+    listFails = true;
+    await act(async () => { emitTaskChange(first.id); });
+    expect(controls).toMatchObject({ readFailed: true, known: true, tasks: [{ address: one }] });
+    listFails = false;
+    await act(async () => { controls.retryRead(); });
+    expect(controls).toMatchObject({ readFailed: false, known: true, tasks: [{ address: one }] });
+    listReads = 2;
 
     // Another writer renamed a readable Task and linked it to this issue.
     sharedResource.content.v = { ...first, title: 'Shared Task renamed', links: [{ url: locator.webUrl }] };

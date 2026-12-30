@@ -1465,6 +1465,7 @@
   "plugins.triage.surface.actions.linkTask": "Collega a un’attività…",
   "plugins.triage.surface.detail.linkedTasks.many": "Attività",
   "plugins.triage.surface.detail.linkedTasks.choose": "Scegli un’attività",
+  "plugins.triage.surface.detail.linkedTasks.readFailed": "Non è stato possibile leggere le attività collegate.",
   "plugins.triage.surface.detail.linkedTasks.none": "Nessuna attività da collegare",
   "plugins.triage.surface.detail.linkedTasks.linking": "Collegamento di {task}…",
   "plugins.triage.surface.detail.linkedTasks.linkFailed": "Impossibile collegare {task}. Riprova.",

@@ -4146,6 +4146,7 @@ describe('opening a row into the source detail', () => {
             version: 1, value: { id, title, state: 'unstarted', done: false, createdAt: 1, updatedAt: 1, links: [] },
         };
         let attempts = 0;
+        let unreachable = true;
         const port: AccountJsonKvCollectionPort = {
             async read(key) { return key === taskKey ? structuredClone(row) : { value: null, version: -1 }; },
             async list() { return [{ key: taskKey, ...structuredClone(row) }]; },
@@ -4174,6 +4175,7 @@ describe('opening a row into the source detail', () => {
                 async executeAction({ action, input }) {
                     calls.push(typeof action === 'string' ? action : action.localId);
                     if (action !== 'tasks.internal.list' && action !== 'tasks.internal.read' && action !== 'tasks.internal.edit') return;
+                    if (unreachable) throw new TypeError('Failed to fetch');
                     // A concurrent version change at the storage boundary refuses the first real edit.
                     if (action === 'tasks.internal.edit' && ++attempts === 1) row = { ...row, version: row.version + 1 };
                     const result = await executeInternalTaskAction({
@@ -4204,6 +4206,16 @@ describe('opening a row into the source detail', () => {
             await press(shell, 'menuitem', linkLabel);
             await press(shell, 'menuitem', new RegExp(`^${title}`));
         };
+        // While the Tasks can't be read, the issue says so instead of "No Task to link".
+        await press(shell, 'button', /fix options/i);
+        await press(shell, 'menuitem', linkLabel);
+        await expect(shell.getByText('Linked Tasks could not be read.')).resolves.toBeDefined();
+        await expect(shell.queryByText('No Task to link')).resolves.toBeUndefined();
+        unreachable = false;
+        await press(shell, 'button', 'Retry: Task');
+        await press(shell, 'menuitem', new RegExp(`^${title}`));
+        await expect(shell.getByText(`${title} could not be linked. Try again.`)).resolves.toBeDefined();
+        attempts = 0;
         await press(shell, 'tab', 'Activity');
         await chooseTask();
         await expect(shell.getByText(`${title} could not be linked. Try again.`)).resolves.toBeDefined();

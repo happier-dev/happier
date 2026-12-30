@@ -1465,6 +1465,7 @@
   "plugins.triage.surface.actions.linkTask": "Enllaça amb una tasca…",
   "plugins.triage.surface.detail.linkedTasks.many": "Tasques",
   "plugins.triage.surface.detail.linkedTasks.choose": "Tria una tasca",
+  "plugins.triage.surface.detail.linkedTasks.readFailed": "No s’han pogut llegir les tasques enllaçades.",
   "plugins.triage.surface.detail.linkedTasks.none": "No hi ha cap tasca per enllaçar",
   "plugins.triage.surface.detail.linkedTasks.linking": "S’està enllaçant {task}…",
   "plugins.triage.surface.detail.linkedTasks.linkFailed": "No s’ha pogut enllaçar {task}. Torna-ho a provar.",

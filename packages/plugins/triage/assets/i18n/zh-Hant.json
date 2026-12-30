@@ -1465,6 +1465,7 @@
   "plugins.triage.surface.actions.linkTask": "連結到任務…",
   "plugins.triage.surface.detail.linkedTasks.many": "任務",
   "plugins.triage.surface.detail.linkedTasks.choose": "選擇任務",
+  "plugins.triage.surface.detail.linkedTasks.readFailed": "無法讀取連結的任務。",
   "plugins.triage.surface.detail.linkedTasks.none": "沒有可連結的任務",
   "plugins.triage.surface.detail.linkedTasks.linking": "正在連結 {task}…",
   "plugins.triage.surface.detail.linkedTasks.linkFailed": "無法連結 {task}。請再試一次。",

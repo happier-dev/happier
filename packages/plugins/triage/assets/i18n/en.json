@@ -1465,6 +1465,7 @@
   "plugins.triage.surface.actions.linkTask": "Link to a Task…",
   "plugins.triage.surface.detail.linkedTasks.many": "Tasks",
   "plugins.triage.surface.detail.linkedTasks.choose": "Choose a Task",
+  "plugins.triage.surface.detail.linkedTasks.readFailed": "Linked Tasks could not be read.",
   "plugins.triage.surface.detail.linkedTasks.none": "No Task to link",
   "plugins.triage.surface.detail.linkedTasks.linking": "Linking {task}…",
   "plugins.triage.surface.detail.linkedTasks.linkFailed": "{task} could not be linked. Try again.",

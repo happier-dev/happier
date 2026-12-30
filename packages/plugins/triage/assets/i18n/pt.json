@@ -1465,6 +1465,7 @@
   "plugins.triage.surface.actions.linkTask": "Associar a uma tarefa…",
   "plugins.triage.surface.detail.linkedTasks.many": "Tarefas",
   "plugins.triage.surface.detail.linkedTasks.choose": "Escolher uma tarefa",
+  "plugins.triage.surface.detail.linkedTasks.readFailed": "Não foi possível ler as tarefas associadas.",
   "plugins.triage.surface.detail.linkedTasks.none": "Nenhuma tarefa para associar",
   "plugins.triage.surface.detail.linkedTasks.linking": "A associar {task}…",
   "plugins.triage.surface.detail.linkedTasks.linkFailed": "Não foi possível associar {task}. Tente novamente.",

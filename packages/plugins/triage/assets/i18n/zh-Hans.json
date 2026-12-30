@@ -1465,6 +1465,7 @@
   "plugins.triage.surface.actions.linkTask": "关联到任务…",
   "plugins.triage.surface.detail.linkedTasks.many": "任务",
   "plugins.triage.surface.detail.linkedTasks.choose": "选择任务",
+  "plugins.triage.surface.detail.linkedTasks.readFailed": "无法读取关联的任务。",
   "plugins.triage.surface.detail.linkedTasks.none": "没有可关联的任务",
   "plugins.triage.surface.detail.linkedTasks.linking": "正在关联 {task}…",
   "plugins.triage.surface.detail.linkedTasks.linkFailed": "无法关联 {task}。请重试。",

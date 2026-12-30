@@ -1465,6 +1465,7 @@
   "plugins.triage.surface.actions.linkTask": "Vincular a una tarea…",
   "plugins.triage.surface.detail.linkedTasks.many": "Tareas",
   "plugins.triage.surface.detail.linkedTasks.choose": "Elegir una tarea",
+  "plugins.triage.surface.detail.linkedTasks.readFailed": "No se pudieron leer las tareas vinculadas.",
   "plugins.triage.surface.detail.linkedTasks.none": "No hay ninguna tarea para vincular",
   "plugins.triage.surface.detail.linkedTasks.linking": "Vinculando {task}…",
   "plugins.triage.surface.detail.linkedTasks.linkFailed": "No se pudo vincular {task}. Inténtalo de nuevo.",

@@ -1465,6 +1465,7 @@
   "plugins.triage.surface.actions.linkTask": "Mit einer Aufgabe verknüpfen…",
   "plugins.triage.surface.detail.linkedTasks.many": "Aufgaben",
   "plugins.triage.surface.detail.linkedTasks.choose": "Aufgabe auswählen",
+  "plugins.triage.surface.detail.linkedTasks.readFailed": "Die verknüpften Aufgaben konnten nicht gelesen werden.",
   "plugins.triage.surface.detail.linkedTasks.none": "Keine Aufgabe zum Verknüpfen",
   "plugins.triage.surface.detail.linkedTasks.linking": "{task} wird verknüpft…",
   "plugins.triage.surface.detail.linkedTasks.linkFailed": "{task} konnte nicht verknüpft werden. Versuche es noch einmal.",

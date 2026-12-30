@@ -1467,6 +1467,7 @@
   "plugins.triage.surface.actions.linkTask": "Связать с задачей…",
   "plugins.triage.surface.detail.linkedTasks.many": "Задачи",
   "plugins.triage.surface.detail.linkedTasks.choose": "Выберите задачу",
+  "plugins.triage.surface.detail.linkedTasks.readFailed": "Не удалось прочитать связанные задачи.",
   "plugins.triage.surface.detail.linkedTasks.none": "Нет задач для связывания",
   "plugins.triage.surface.detail.linkedTasks.linking": "Связывание: {task}…",
   "plugins.triage.surface.detail.linkedTasks.linkFailed": "Не удалось связать: {task}. Попробуйте ещё раз.",

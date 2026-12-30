@@ -35,7 +35,10 @@ export function useIssueTaskLinks({ entry }: Readonly<{ entry: IssueTaskLinkEntr
   const webUrl = issue?.locator.webUrl;
   const key = issue === null ? null : JSON.stringify([entryReferenceComponents(issue.entryRef), webUrl]);
   const readScope = React.useMemo(() => ({ host, data, key }), [host, data, key]);
-  const [inventory, setInventory] = React.useState<Readonly<{ scope: typeof readScope; pass: TaskList | null }> | null>(null);
+  const [inventory, setInventory] = React.useState<Readonly<{
+    scope: typeof readScope; pass: TaskList | null; readFailed: boolean;
+  }> | null>(null);
+  const reread = React.useRef<(() => void) | null>(null);
   React.useEffect(() => {
     if (webUrl === undefined) return;
     const lifetime = new AbortController();
@@ -51,9 +54,12 @@ export function useIssueTaskLinks({ entry }: Readonly<{ entry: IssueTaskLinkEntr
         signal,
         services: { actions: { execute: (action, input, options) => host.executeAction(action, input, options) } },
       }).catch(() => null).then(pass => {
-        if (!signal.aborted) setInventory({ scope: readScope, pass });
+        // A failed read says so and keeps the last list: an unread link is never shown as no link.
+        if (!signal.aborted) setInventory(last => ({ scope: readScope, readFailed: pass === null,
+          pass: pass ?? (last?.scope === readScope ? last.pass : null) }));
       });
     };
+    reread.current = refresh;
     if (data === null) refresh();
     else {
       // Establish the change observation before taking the opening snapshot.
@@ -65,12 +71,14 @@ export function useIssueTaskLinks({ entry }: Readonly<{ entry: IssueTaskLinkEntr
       });
     }
     return () => {
+      reread.current = null;
       lifetime.abort();
       pending?.abort();
       watch?.dispose();
     };
   }, [data, host, readScope, webUrl]);
-  const taskPass = inventory?.scope === readScope ? inventory.pass : null;
+  const read = inventory?.scope === readScope ? inventory : null;
+  const taskPass = read?.pass ?? null;
   const links = React.useMemo(
     () => webUrl === undefined || taskPass === null ? EMPTY_LINKS : projectIssueTaskLinks(taskPass, webUrl),
     [taskPass, webUrl],
@@ -119,6 +127,10 @@ export function useIssueTaskLinks({ entry }: Readonly<{ entry: IssueTaskLinkEntr
   };
   return {
     ...links,
+    /** The person's Tasks have answered at least once, so an empty list means there are none. */
+    known: taskPass !== null,
+    readFailed: read?.readFailed ?? false,
+    retryRead: () => { reread.current?.(); },
     link: (address: TriageEntryRefV1) => write(address, true),
     unlink: (address: TriageEntryRefV1) => write(address, false),
     openTask: (address: TriageEntryRefV1, signal?: AbortSignal) =>

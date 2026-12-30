@@ -9,7 +9,7 @@ import type { useIssueTaskLinks } from './useIssueTaskLinks.js';
 
 /**
  * The Happier Tasks this issue belongs to, each one press away. It stands only while a Task is linked or the person
- * is choosing one: an issue without a Task says nothing about Tasks. Linking writes to the Task, never to the tracker.
+ * is choosing one, or when the Tasks could not be read: an issue without a Task says nothing about Tasks. Linking writes to the Task, never to the tracker.
  */
 export function TriageLinkedTasks(props: Readonly<{
   links: ReturnType<typeof useIssueTaskLinks>;
@@ -21,7 +21,7 @@ export function TriageLinkedTasks(props: Readonly<{
   const [query, setQuery] = React.useState('');
   const [last, setLast] = React.useState<Readonly<{ title: string; linking: boolean }> | null>(null);
   const failed = links.failure !== null && last !== null;
-  if (links.tasks.length === 0 && !choosing && !failed && !links.busy) return null;
+  if (links.tasks.length === 0 && !choosing && !failed && !links.busy && !links.readFailed) return null;
   const heading = links.tasks.length > 1 ? text('plugins.triage.surface.detail.linkedTasks.many', 'Tasks')
     : text('plugins.triage.tasks.column.task', 'Task');
   const chooseLabel = text('plugins.triage.surface.detail.linkedTasks.choose', 'Choose a Task');
@@ -53,7 +53,17 @@ export function TriageLinkedTasks(props: Readonly<{
             ))}
           </ItemGroup>
         )}
-        {!choosing && !(failed && links.tasks.length === 0) ? null : (
+        {!links.readFailed ? null : (
+          <Status
+            tone="warning"
+            labelKey="plugins.triage.surface.detail.linkedTasks.readFailed"
+            label="Linked Tasks could not be read."
+            action={<Button titleKey="plugins.triage.surface.actions.retry" title="Retry"
+              accessibilityLabel={`${text('plugins.triage.surface.actions.retry', 'Retry')}: ${heading}`}
+              variant="plain" size="small" onPress={links.retryRead} />}
+          />
+        )}
+        {!links.known || (!choosing && !(failed && links.tasks.length === 0)) ? null : (
           <Stack align="flex-start">
             <Menu
               testID="triage-linked-tasks-choose"
