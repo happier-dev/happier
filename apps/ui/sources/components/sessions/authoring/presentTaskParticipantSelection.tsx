@@ -126,7 +126,8 @@ function TaskParticipantPickerBody({ accountLifetime, people, includeAccountPeop
         { id: 'task-agents', kind: 'static', title: t('agentInput.chipPicker.agentsTitle'), options: agentOptions },
         { id: 'task-people', kind: 'static',
             title: t('session.collaboration.discussion.controls.whoFilterPeople'), options: peopleOptions,
-            whileSearching: includeAccountPeople ? 'keep' : undefined },
+            // The directory has searched already: what it found counts as found.
+            filterOptions: includeAccountPeople ? () => peopleOptions : undefined },
         { id: 'task-none', kind: 'static', options: [
             { id: 'who:none', testID: 'task-participant-none', command: true, label: t('session.collaboration.discussion.controls.taskParticipantNone'),
                 onSelect: () => choose(null) },

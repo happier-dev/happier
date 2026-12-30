@@ -680,6 +680,7 @@ describe('New Task participant selection through the App Host API', () => {
 
     it('selects a whole Crew and distinguishes a connected person, None, and dismissal', async () => {
         const React = await import('react');
+        const { act } = await import('react-test-renderer');
         const { renderHook, renderScreen } = await import('@/dev/testkit');
         const { installRealActionExecutorModuleLoader, serveActionHomes } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
         const { createArtifactStoreBoundary } = await import('@/dev/testkit/harness/artifactStoreBoundary');
@@ -801,6 +802,20 @@ describe('New Task participant selection through the App Host API', () => {
             await expect(picker.pending).resolves.toEqual({ kind: 'cancelled' });
             await picker.screen.update(React.createElement(React.Fragment));
         }
+
+        // Whom the directory finds is a result of the search, never "No matches" with a person under it.
+        const search = await open(accountPicker);
+        const found = () => search.screen.findByTestId('task-participant-person:in-discussion');
+        await vi.waitFor(() => expect(found()).toBeTruthy());
+        const field = search.screen.tree.findAll(node => typeof node.type === 'string' && typeof node.props.onChangeText === 'function')[0];
+        await act(async () => { field!.props.onChangeText('Sam'); });
+        await vi.waitFor(() => expect(search.screen.findByTestId('task-participant-none')).toBeFalsy());
+        await vi.waitFor(() => expect(found()).toBeTruthy());
+        expect(search.screen.tree.findAll(node => Object.values(node.props as Record<string, unknown>)
+            .some(value => typeof value === 'string' && value.includes(t('selectionList.emptyMatch'))))).toEqual([]);
+        search.dismiss?.();
+        await expect(search.pending).resolves.toEqual({ kind: 'cancelled' });
+        await search.screen.update(React.createElement(React.Fragment));
     });
 
     it('opens the requester-scoped picker and cancels it when its mounted surface retires', async () => {

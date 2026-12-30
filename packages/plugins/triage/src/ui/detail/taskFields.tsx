@@ -7,7 +7,7 @@ import { isPluginError } from '@happier-dev/plugin-sdk';
 import { presentTriageMountedUiActionFailure } from '../mountedActions.js';
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import {
-  Action, Avatar, Banner, Button, DetailsPaneFooter, EmptyState, ErrorState, Form, Icon, IconButton, Item, ItemGroup, LoadingState, MarkdownEditor, MarkdownEditorModeToggle, Menu, Popover, PropertyList, RelationList, Row,
+  Action, Banner, Button, DetailsPaneFooter, EmptyState, ErrorState, Form, Icon, IconButton, Item, ItemGroup, LoadingState, MarkdownEditor, MarkdownEditorModeToggle, Menu, Popover, PropertyList, RelationList, Row,
   ReplyQuote, ScrollArea, Stack, TaskStatusGlyph, Text, Toggle,
   useMarkdownEditorModeControl, usePluginHostApi, usePluginHostReadiness, usePluginTranslation, usePluginUiFocusTarget, useSurfaceContext,
   type ActionFormFieldHint, type PropertyNameTones,
@@ -62,7 +62,9 @@ export const TRIAGE_TASK_DRAFT_TITLE_TEST_ID_V1 = 'triage-task-draft-title';
 export const TRIAGE_TASK_DRAFT_CREATE_TEST_ID_V1 = 'triage-task-draft-create';
 /** The draft fills its pane: its document scrolls and its Create stays pinned at the foot. */
 /** What was said stands off the title it is about. */
-const TASK_DRAFT_QUOTES_STYLE = { paddingTop: 12 } as const;
+const TASK_DRAFT_QUOTES_STYLE = { paddingTop: 12, paddingBottom: 8 } as const;
+/** In line with the faces of the quotes above it. */
+const TASK_DRAFT_LEFT_OUT_STYLE = { paddingLeft: 10 } as const;
 const TASK_DRAFT_FILL_STYLE = Object.freeze({ flex: 1, minHeight: 0 });
 /** Cancel and Create end the foot's line, on whichever line they stand. */
 const TASK_DRAFT_ACTIONS_STYLE = Object.freeze({ marginLeft: 'auto' as const, maxWidth: '100%' as const });
@@ -357,7 +359,7 @@ export function TriageCreateTaskFields(props: Readonly<{
       trailing={<IconButton icon={<Icon name="close" size="small" tone="secondary" />} disabled={write.busy}
         accessibilityLabel={text('plugins.triage.tasks.draft.leaveOutQuote', 'Leave out what {author} said', { author: quote.author })}
         onPress={() => setLeftOut(previous => new Set([...previous, quote.messageId]))} />} />)}
-    {leftOut.size === 0 ? null : <Row gap="small" align="center">
+    {leftOut.size === 0 ? null : <Row gap="none" align="center" style={TASK_DRAFT_LEFT_OUT_STYLE}>
       <Text variant="meta" tone="secondary" value={pluralCount('tasks.draft.leftOut', leftOut.size,
         { one: '{count} message left out', other: '{count} messages left out' })} />
       <Button variant="plain" size="small" title={text('plugins.triage.tasks.draft.putBack', 'Put back')} disabled={write.busy}
@@ -977,7 +979,7 @@ export function TriageCreateTaskFields(props: Readonly<{
       : assigneeNames?.get(assignedPerson) ?? assigneeDirectory?.choices.find(person => person.id === assignedPerson)?.label ?? assignedPerson);
   const participantPill = canPickParticipant ? <Button title={participantLabel ?? whoDoesIt}
     accessibilityLabel={participantLabel === null ? whoDoesIt : `${whoDoesIt}, ${participantLabel}`}
-    icon={participant?.kind === 'person' || (participant === null && participantLabel !== null) ? <Avatar name={participantLabel ?? whoDoesIt} size="small" /> : <Icon name="assigned" />}
+    icon={participant?.kind === 'person' || (participant === null && participantLabel !== null) ? renderTriageAssigneeFace(participantLabel ?? whoDoesIt, happier ? assignedPerson : undefined) : <Icon name="assigned" />}
     variant="secondary" size="small" opensChoice awaited={participantLabel === null} disabled={locked} busy={pickerPending && pickerDirectory?.status === 'loading'}
     onPress={openParticipant} /> : null;
   // The draft is the task's detail before it exists (lab `create-*`, polish-1130): the title, the notes written in

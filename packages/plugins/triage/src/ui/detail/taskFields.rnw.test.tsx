@@ -153,7 +153,7 @@ it.each([
     authorPlugin: { id: 'happier.triage', version: '0.0.0' },
     surface: defineUiSurface(() => {
       const [opened, setOpened] = React.useState(false);
-      return opened ? <TriageEditTaskScope row={createdRow} instance={configured} disabled={false} onApplied={async () => undefined}>
+      return <AccountFaces>{opened ? <TriageEditTaskScope row={createdRow} instance={configured} disabled={false} onApplied={async () => undefined}>
         {placement => <>{placement.controls}</>}
       </TriageEditTaskScope> : <TriageCreateTaskFields sources={[{
         configured, sourceInstanceId: configured.instance.sourceInstanceId, displayLabel: 'Happier tasks',
@@ -161,7 +161,7 @@ it.each([
         onApplied={async () => undefined} onClose={() => undefined} onCreated={value => {
           onCreated(value);
           if (share !== null) setOpened(true);
-        }} />;
+        }} />}</AccountFaces>;
     }),
     surfaceContext: createSurfaceContextFixture({ accountScope: scope,
       targetedContributions: targetedTaskSource(configured.instance.source, 'task', 'create', false, ['title', 'assigneeIds']),
@@ -222,6 +222,8 @@ it.each([
   const place = await fixture.queryByRole('button', { name: 'Issue' });
   if (place != null) await act(async () => { await fixture.press(place); });
   await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Who does it' })); });
+  // The person is drawn with the face their Account has everywhere else, not one made up from the name.
+  expect(document.body.textContent).toContain(`Face: ${person}`);
   await act(async () => { await fixture.press(await fixture.getByRole('button', { name: share === null ? 'Create task' : 'Create and ask' })); });
   if (retry) {
     expect(onCreated).not.toHaveBeenCalled();
@@ -898,6 +900,14 @@ it('keeps the last Happier task owner picked from the host people directory', as
 });
 
 // Present the nested Parent choices from PropertyList through the same menu callback used by the app host.
+/** Says whose face each mark is: the Account when the mark knows it, else only a name. */
+function AccountFaces({ children }: { children: React.ReactNode }) {
+  const host = useOptionalPluginUiPresentationHost()!;
+  return <PluginUiPresentationHostProviderInternal host={{ ...host,
+    renderAvatar: input => <Text value={`Face: ${input.accountId ?? input.name}`} />,
+  }}>{children}</PluginUiPresentationHostProviderInternal>;
+}
+
 function ParentMenuHost({ children }: React.PropsWithChildren) {
   const host = useOptionalPluginUiPresentationHost()!;
   return <PluginUiPresentationHostProviderInternal host={{ ...host, renderPopover: popover => {
@@ -1339,16 +1349,10 @@ it.each(['readable', 'ambiguous', 'denied'] as const)('shows saved quote faces u
   const launchInput = TriageDetailSurfaceInputV1Schema.parse({ ...exact, instance,
     observation: { ...exact.observation, entryRef }, detailData: { state: 'unstarted', notes } });
   const actions: string[] = [];
-  function Faces({ children }: { children: React.ReactNode }) {
-    const host = useOptionalPluginUiPresentationHost()!;
-    return <PluginUiPresentationHostProviderInternal host={{ ...host,
-      renderAvatar: input => <Text value={`Face: ${input.accountId ?? input.name}`} />,
-    }}>{children}</PluginUiPresentationHostProviderInternal>;
-  }
   const fixture = await createPluginUiTestkit({
     identity: { instanceId: 'saved-discussion-quotes', mountNonce: access },
     authorPlugin: { id: 'happier.triage', version: '0.0.0' },
-    surface: defineUiSurface(context => <Faces>
+    surface: defineUiSurface(context => <AccountFaces>
       <TriageEditTaskScope row={row} instance={instance} disabled={false}
         taskFields={{ discussion }} onApplied={async () => undefined}>
         {({ linkedDiscussion }) => <>
@@ -1357,7 +1361,7 @@ it.each(['readable', 'ambiguous', 'denied'] as const)('shows saved quote faces u
             launchInput={withInternalTaskDiscussionQuoteAuthors(launchInput, linkedDiscussion?.read?.quoteAuthorAccounts)} />
         </>}
       </TriageEditTaskScope>
-    </Faces>),
+    </AccountFaces>),
     surfaceContext: createSurfaceContextFixture({ accountScope: { serverId: discussion.serverId, accountId: 'alice-id' },
       targetedContributions: targetedTaskSource(INTERNAL_TASK_SOURCE_V1, 'task', 'edit', false, ['discussion']) }),
     adapter: controls => createPluginUiRnwSemanticSurfaceAdapter({ actionBindings: { commit: controls.commit },
