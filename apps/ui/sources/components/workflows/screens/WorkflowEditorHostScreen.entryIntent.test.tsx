@@ -251,6 +251,87 @@ it('expands a sentence with no verb into the editable empty draft', async () => 
     expectNoWorkflowWrites();
 });
 
+it('saves and reopens a Quick Code draft with two inputs made required in the editor', async () => {
+    const { View } = await import('react-native');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { createWorkflowAutomationHttpBoundary } = await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
+    const { WorkflowSentenceBuilder } = await import('../sentence/WorkflowSentenceBuilder');
+    const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
+    storage.setState({ authoringMemory: authoringMemoryDefaults, machines: {} });
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime) throw new Error('Expected the Quick automation Account');
+    const automation = createWorkflowAutomationHttpBoundary();
+    for (const route of ['POST /v3/automations', 'POST /v3/automations/query', 'GET /v3/automations']) {
+        home.answer(serverId, route, { select: async (_input, request) => {
+            const response = await automation.handle(new URL(request.url), request.init);
+            if (!response) throw new Error('Expected an Automation HTTP request');
+            return { status: response.status, body: await response.json() };
+        } });
+    }
+    const builder = await renderScreen(<WorkflowSentenceBuilder anchorRef={React.createRef<React.ComponentRef<typeof View>>()}
+        accountLifetime={lifetime} onRequestClose={() => {}} intent={{ name: 'New workflow' }} />, {
+        wrapper: EditorPaneWrapper,
+        createNodeMock: () => ({
+            addEventListener() {}, removeEventListener() {},
+            measureInWindow: (receive: (x: number, y: number, width: number, height: number) => void) => receive(40, 100, 160, 40),
+        }),
+    });
+    await builder.pressByTestIdAsync('workflow-builder-sentence-add-step');
+    const code = await vi.waitFor(() => {
+        const row = builder.findAll(node => typeof node.props.testID === 'string'
+            && node.props.testID.endsWith(':option:workflow-builder-sentence-add-step-menu-code')
+            && typeof node.props.onPress === 'function').at(-1);
+        if (!row) throw new Error('Expected the Code option');
+        return row;
+    });
+    await builder.pressByTestIdAsync(code.props.testID);
+    await builder.pressByTestIdAsync('workflow-builder-open-editor');
+    const route = pushSpy().mock.lastCall?.[0];
+    expect(route?.params).toMatchObject({ id: 'new', definitionDraftSeedId: expect.any(String) });
+    await builder.unmount();
+
+    const editor = await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'new',
+        definitionDraftSeedId: route.params.definitionDraftSeedId }} />, { wrapper: EditorPaneWrapper });
+    const menu = editor.findAll(node => node.props.testID === 'workflow-editor-menu' && Array.isArray(node.props.actions))[0]!;
+    const settings = (menu.props.actions as ReadonlyArray<{ id: string; onSelect: () => void }>)
+        .find(action => action.id === 'workflow-settings')!;
+    await act(async () => { settings.onSelect(); });
+    const prefix = 'workflow-editor-settings-drawer';
+    for (const [index, name] of ['topic', 'audience'].entries()) {
+        await editor.pressByTestIdAsync(`${prefix}-inputs-add`);
+        const input = editor.findAll(node => node.props.testID === `${prefix}-input-${index}-name`
+            && typeof node.props.onChangeText === 'function').at(-1)!;
+        await act(async () => { input.props.onChangeText(name); });
+        const required = editor.findAll(node => node.props.testID === `${prefix}-input-${index}-required`
+            && typeof node.props.onValueChange === 'function').at(-1)!;
+        await act(async () => { required.props.onValueChange(true); });
+    }
+    expectNoWorkflowWrites();
+    await editor.pressByTestIdAsync('workflow-editor-save');
+    await waitForHomeGovernance(() => {
+        const status = editor.findByType(WorkflowEditorBody).props.saveStatus;
+        expect(status.kind, JSON.stringify(status)).toBe('saved');
+    });
+    const creates = home.requests.filter(request => request.method === 'POST' && request.path === '/v1/artifacts');
+    expect(creates).toHaveLength(1);
+    const { id } = creates[0]!.input as { id: string };
+    expect(id).not.toBe(DEFINITION_ID);
+    await editor.unmount();
+
+    const reopened = await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: id }} />, {
+        wrapper: EditorPaneWrapper,
+    });
+    await waitForHomeGovernance(() => {
+        const saved = reopened.findByType(WorkflowEditorBody).props.draftStore.get();
+        expect(saved.inputs).toEqual([
+            { name: 'topic', valueType: 'string', required: true },
+            { name: 'audience', valueType: 'string', required: true },
+        ]);
+        expect(saved.blocks).toMatchObject([{ kind: 'code' }]);
+    });
+    await reopened.unmount();
+});
+
 it('saves an observed Folder draft with its exact disabled trigger after undoing staged activation', async () => {
     const { AUTHORING_MEMORY_ROUTE_V1, AuthoringMemoryMutationRequestV1Schema, buildWorkflowProjectMemoryKeyV1 } =
         await import('@happier-dev/protocol/account/authoringMemory');
