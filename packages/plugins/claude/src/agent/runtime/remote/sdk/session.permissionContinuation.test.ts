@@ -71,7 +71,10 @@ describe('Claude SDK tool permission continuation', () => {
     const services = createNativeAgentSessionServices({
       sessionId, permissionHandler, pluginId: 'happier.agent.claude', contributionId: 'claude',
       runtimeId: 'claude-test-runtime', occurrenceId: 'claude-test-occurrence', isCurrent: () => true,
-      signal: lifetime.signal, applyPermissionModeIntent: async nextMode => { permissionHandler.setPermissionMode(nextMode); },
+      signal: lifetime.signal,
+      preparePermissionModeIntent: () => async ({ mode: selectedMode }) => {
+        if (selectedMode !== undefined) permissionHandler.setPermissionMode(selectedMode);
+      },
     });
     const exec = createSdkExecFixture();
     const fixture = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, {
@@ -131,6 +134,7 @@ describe('Claude SDK tool permission continuation', () => {
       const permission = readReply()!.response.response;
       if (approvesPlan) {
         expect(permission).toMatchObject({ updatedPermissions: [{ type: 'setMode', mode: 'acceptEdits' }] });
+        expect(permissionHandler.getPermissionMode()).toBe('acceptEdits');
         const modeControls = () => exec.written.filter((record): record is { request_id: string; request: { mode: string } } =>
           typeof record === 'object' && record !== null && Reflect.get(record, 'type') === 'control_request'
           && Reflect.get(record, 'request')?.subtype === 'set_permission_mode');
