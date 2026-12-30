@@ -43,7 +43,7 @@ import type { ProjectedPluginToolCatalogEntry } from '@/plugins/runtime/toolCata
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createActionToolExecutorBridge } from './createActionToolExecutorBridge';
 import { createHappierToolInventory } from './listBuiltInHappierTools';
-import { prepareHappierMcpToolInventory } from '@/mcp/server/registerHappierMcpBuiltInTools';
+import { formatHappierMcpToolFailure, prepareHappierMcpToolInventory } from '@/mcp/server/registerHappierMcpBuiltInTools';
 import { zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { dispatchBuiltInHappierTool } from './dispatchBuiltInHappierTool';
@@ -310,7 +310,7 @@ describe('createActionToolExecutorBridge', () => {
     expect(approval).toMatchObject({ actionId: 'workspace.files.replace', actionArgs: { machineId: 'session-machine', rootPath: '/session/repo', operation } });
   });
 
-  it('binds an in-session capability change before creating its real approval request', async () => {
+  it('refuses an unknown Action before admitting an in-session capability change for approval', async () => {
     const approvals: unknown[] = [];
     const executor = createActionExecutor({
       ...createCliActionDeps({ token: 'test-token', sessionId: 'invoking-session', mode: 'plain', ctx: null }),
@@ -326,6 +326,21 @@ describe('createActionToolExecutorBridge', () => {
       execute: (actionId, input, context) => executor.execute(actionId, input, { ...context,
         serverId: 'fixture-home', actionCaller: { kind: 'host' } }),
     } });
+    const unknown = await bridge.executeActionByToolName('action_execute', {
+      actionId: 'browser.automation.evaluate', input: {},
+    }, 'invoking-session');
+    if (unknown.ok) throw new Error('Expected the unknown Action to be refused');
+    const failure = formatHappierMcpToolFailure(unknown);
+    expect(failure.isError).toBe(true);
+    const [content] = failure.content;
+    if (content?.type !== 'text') throw new Error('Expected the Action refusal in the MCP tool result');
+    expect(JSON.parse(content.text)).toMatchObject({
+      errorCode: 'action_disabled',
+      details: { reason: 'unknown_action', actionId: 'browser.automation.evaluate' },
+      error: expect.stringContaining('Look up a supported Action'),
+    });
+    expect(approvals).toEqual([]);
+
     const input = { kind: 'skill', id: 'library-skill', state: 'on', reason: 'Read the project instructions' };
     expect(await bridge.executeActionByToolName('action_execute', {
       actionId: 'session.capabilities.set', input,

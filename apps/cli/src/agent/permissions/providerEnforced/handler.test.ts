@@ -1098,13 +1098,69 @@ describe('ProviderEnforcedPermissionHandler always-auto-approve matching', () =>
     await vi.waitFor(() => expect(session.agentState.requests.distinct).toBeDefined(), { timeout: 5_000 });
   });
 
-  it('auto-approves the policy-gated meta tool without publishing a native prompt', async () => {
+  it.each([
+    { actionId: 'browser.automation.evaluate', reason: 'unknown_action' },
+    { actionId: 'session.export', reason: 'unsupported_surface' },
+  ])('refuses $reason Action invocations before publishing a native approval', async ({ actionId, reason }) => {
     const session = new FakeSession();
-    const handler = new ProviderEnforcedPermissionHandler(session as any, { logPrefix: '[Test]' });
-    await expect(handler.handleToolCall('unknown-action', 'happier_action_execute', {
-      actionId: 'not.a.happier.action',
-    })).resolves.toEqual({ decision: 'approved' });
-    expect(session.agentState.requests['unknown-action']).toBeUndefined();
+    const handler = new ProviderEnforcedPermissionHandler(
+      session as unknown as ConstructorParameters<typeof ProviderEnforcedPermissionHandler>[0],
+      { logPrefix: '[Test]' },
+    );
+    handler.setPermissionMode('read-only');
+    const acknowledge = vi.fn(async () => {});
+    const result = handler.handleToolCall('unavailable-action', 'mcp__happier__action_execute', { actionId }, {
+      source: NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE,
+      nativeChoices: { requirementId: 'muse-action', source: 'muse', choices: [
+        { id: 'allow_once', label: 'Allow once', scope: 'once', decision: 'approved', response: { approved: true } },
+        { id: 'reject', label: 'Reject', scope: 'once', decision: 'abort', allowsFeedback: true, response: { approved: false } },
+      ] },
+      acknowledgeDecisionApplication: acknowledge,
+    });
+    const outcome = Promise.allSettled([result]);
+    try {
+      expect(session.agentState.requests).toEqual({});
+      await expect(result).resolves.toMatchObject({ decision: 'abort', reasonCode: reason, nativeChoice: {
+        requirementId: 'muse-action', choiceId: 'reject',
+        feedback: expect.stringContaining('Look up a supported Action before making another call.'),
+      } });
+      expect(acknowledge).toHaveBeenCalledWith(await result);
+      expect(session.agentState.requests).toEqual({});
+    } finally {
+      await handler.reset();
+      await outcome;
+    }
+  });
+
+  it.each([
+    { actionId: 'session.list', description: 'known Action with Ask' },
+    { actionId: 'example.plugin/actions/loading', description: 'qualified Action before registry loading completes' },
+  ])('keeps the offered approval for $description', async ({ actionId }) => {
+    const session = new FakeSession();
+    const handler = new ProviderEnforcedPermissionHandler(
+      session as unknown as ConstructorParameters<typeof ProviderEnforcedPermissionHandler>[0],
+      { logPrefix: '[Test]', getAccountSettings: () => accountSettingsParse({
+        actionsSettingsV1: { v: 1, actions: {
+          'session.list': { disabledSurfaces: [], approvalRequiredSurfaces: ['agent'] },
+        } },
+      }) },
+    );
+    const requestId = 'ask-action';
+    const result = handler.handleToolCall(requestId, 'mcp__happier__action_execute', { actionId }, {
+      requireExplicitApproval: 'provider',
+      nativeChoices: { requirementId: requestId, source: 'native_mcp', choices: [
+        { id: 'allow', label: 'Allow once', scope: 'once', decision: 'approved', response: { approved: true } },
+        { id: 'deny', label: 'Deny', scope: 'once', decision: 'denied', response: { approved: false } },
+      ] },
+    });
+    const outcome = Promise.allSettled([result]);
+    try {
+      expect(Object.keys(session.agentState.requests)).toEqual([requestId]);
+      expect(await settledState(result)).toBe('pending');
+    } finally {
+      await handler.reset();
+      await outcome;
+    }
   });
 
   it('auto-approves ACP fs bridge tool names to avoid duplicate host-side permission prompts', async () => {

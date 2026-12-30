@@ -1,3 +1,4 @@
+import { projectActionFailureForAgentV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { SessionModeKind } from '@happier-dev/agents';
 import { executionRunPermissionIntentV1 } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
 import { resolveEffectivePermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
@@ -233,6 +234,12 @@ export function resolveImmediateToolPermission(input: Readonly<{
       ?? (context?.causalPermissionAuthority?.kind === 'admittedSessionInputV1'
         ? context.causalPermissionAuthority.reviewVerification : undefined),
   });
+  if ('unavailable' in action) {
+    const failure = projectActionFailureForAgentV1({
+      ok: false, errorCode: 'action_disabled', error: 'Action is disabled', details: action.unavailable,
+    });
+    return native({ decision: 'denied', reasonCode: action.unavailable.reason, rationale: failure.error });
+  }
   if (run?.permissionMode.trim().toLowerCase() === 'no_tools'
     && !(facts.effective.authority === 'admittedSessionInputV1' && action.decision === 'denied')) {
     return native({ decision: isSharedPermissionSafeToolName(toolName) ? 'approved' : 'denied' });

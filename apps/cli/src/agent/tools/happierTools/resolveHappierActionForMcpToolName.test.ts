@@ -201,12 +201,16 @@ describe('resolveProviderPermissionForHappierAction', () => {
     })).toMatchObject({ decision: 'denied', reasonCode: 'permission_exceeds_ceiling' });
   });
 
-  it('leaves unknown and non-Happier provider tools with the provider permission owner', () => {
+  it('distinguishes an unknown Action from a non-Happier provider tool', () => {
     expect(resolveProviderPermissionForHappierAction({
       toolName: 'happier_action_execute',
       input: { actionId: 'unknown.action' },
       permissionMode: 'default',
-    })).toEqual({ decision: null, actionId: null });
+    })).toMatchObject({
+      decision: null,
+      actionId: null,
+      unavailable: { reason: 'unknown_action', actionId: 'unknown.action', surface: 'agent' },
+    });
 
     expect(resolveProviderPermissionForHappierAction({
       toolName: 'mcp__custom__session_list',

@@ -58,9 +58,13 @@ export function projectActionFailureForAgentV1(
         return { ...failure, error: 'Ask the person to select a Home in Happier.' };
     }
   }
-  if (voice && failure.errorCode === 'action_disabled') {
+  if (failure.errorCode === 'action_disabled') {
     const { reason } = readRecord(failure.details);
-    if (typeof reason === 'string' && Object.hasOwn(voiceAvailabilityGuidance, reason)) {
+    if (reason === 'unknown_action') return { ...failure, error: voiceAvailabilityGuidance.unknown_action };
+    if (reason === 'unsupported_surface' && !voice) {
+      return { ...failure, error: 'This Action is unavailable here. Look up a supported Action before making another call.' };
+    }
+    if (voice && typeof reason === 'string' && Object.hasOwn(voiceAvailabilityGuidance, reason)) {
       return { ...failure, error: voiceAvailabilityGuidance[reason as keyof typeof voiceAvailabilityGuidance] };
     }
   }
