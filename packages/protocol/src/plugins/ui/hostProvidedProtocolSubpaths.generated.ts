@@ -3442,6 +3442,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary',
     '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc',
     '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1',
+    '@happier-dev/protocol/sessions/work/workCapacityV1',
     '@happier-dev/protocol/sessions/work/workflow/index',
     '@happier-dev/protocol/sessions/work/workflow/sessionWorkflowActivityHeadlineBuild',
     '@happier-dev/protocol/sessions/work/workflow/sessionWorkflowActivityHeadlineV1',

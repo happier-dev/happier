@@ -159,6 +159,10 @@ export type SessionControlActionInputById = {
         expectedMetadataRevision: number;
         ref: null | ActionDtoShape_9b9f60af09b99657;
     };
+    readonly "session.work_capacity.set": {
+        sessionId: string;
+        limit: null | number;
+    };
     readonly "session.view.toolCalls.set": {
         sessionId: string;
         toolCalls: 'grouped' | 'hidden' | 'shown' | null;
@@ -536,6 +540,12 @@ export type SessionControlActionResultById = {
     readonly "session.voice.preference.set": ActionDtoShape_018437f8f05070dd;
     readonly "session.context.update": ActionDtoShape_018437f8f05070dd;
     readonly "session.instructions.set": ActionDtoShape_018437f8f05070dd;
+    readonly "session.work_capacity.set": {
+        ok: true;
+        sessionId: string;
+        limit: null | number;
+        version: number;
+    };
     readonly "session.view.toolCalls.set": ActionDtoShape_018437f8f05070dd;
     readonly "session.permission_mode.set": ActionDtoShape_018437f8f05070dd;
     readonly "session.model.set": {
