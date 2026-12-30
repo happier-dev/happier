@@ -31,7 +31,7 @@ function dateValue(text: string, editable: Editable): number | undefined {
 
 function numericValue(text: string, decimal: string): number | undefined {
     const value = text.trim().replace(/\u2212/gu, '-').replace(/^([+-]?)\s*\p{Sc}\s*|\s*\p{Sc}$/gu, '$1');
-    const parts = /^([+-]?)([0-9.,'’\u0020\u00a0\u202f]+)([eE][+-]?\d+)?$/u.exec(value);
+    const parts = /^([+-]?)([0-9.,'\u2019\u0020\u00a0\u202f]+)([eE][+-]?\d+)?$/u.exec(value);
     if (!parts) return;
     const [, sign, digits, exponent = ''] = parts;
     const dot = digits.lastIndexOf('.');
