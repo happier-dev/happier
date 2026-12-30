@@ -130,7 +130,7 @@ async function openVersion(input: Readonly<{ v2: string | ReturnType<typeof refe
     const serverId = served.homes.owner!.id;
     // The app's own list already names the row; the version itself is still to be read.
     if (input.held) act(() => getStorage().getState().applyArtifacts([{ ...head, header: { kind: 'html', mime: 'text/html', title: 'Summer sale' },
-        title: 'Summer sale', body: undefined, isDecrypted: true, storageMode: 'plain' }]));
+        title: 'Summer sale', body: undefined, provenance: undefined, isDecrypted: true, storageMode: 'plain' }]));
     const href = artifactViewRoute('report', { serverId, bodyVersion: input.bodyVersion ?? 2 });
     navigation.params = { id: 'report', ...Object.fromEntries(new URL(href, 'https://app').searchParams) };
     const titles: (string | null | undefined)[] = [];

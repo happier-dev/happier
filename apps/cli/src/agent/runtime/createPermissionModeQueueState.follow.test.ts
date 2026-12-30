@@ -129,7 +129,7 @@ describe('a worker that reports and then finishes', () => {
       getPendingQueueState: () => ({ known: true, pendingCount: waiting ? 1 : 0, pendingBlockedCount: 0, pendingVersion: 1 }),
       materializeNextPendingMessageSafely: async options => {
         if (!waiting) return { type: 'no_pending' };
-        if (oldHome && options.retainedFollowWakeLocalIds?.includes('finished-input')) {
+        if (oldHome && options?.retainedFollowWakeLocalIds?.includes('finished-input')) {
           retainedClaimRejected = true;
           throw new Error('Pending queue materialize failed: invalid-params');
         }
