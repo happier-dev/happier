@@ -3583,14 +3583,15 @@ describe('own-server target at the Action host boundary', () => {
                                 const reviewPolicy = setScopedActionApprovalPreference({ settings: accountSettings.actionsSettingsV1!,
                                     actionId: createActionId, scope: { kind: 'environment', environmentId: template.environment.id },
                                     surface: 'agent', mode: 'required' });
-                                const prepareRequester = (root: typeof signedRoot) => prepareRequesterAccountActionContext({
-                                    authorization: root, purpose: { kind: 'external_action' }, machineId: 'machine-a',
-                                    installationId: 'installation-a', installationPrivateKey: privateKey,
-                                    serverId: 'home', serverIdentityId: host.serverId, serverHttpBaseUrl, ownCredentials: credentials,
-                                    isCustodyCurrent: async () => true,
-                                    isCurrent: () => verify({ authorization: root, effectActionId: createActionId, target: signedRoot.binding.target }),
-                                    createExecutor: () => reviewExecutor,
-                                });
+                                const prepareRequester = (root: typeof signedRoot) => runWithServerHttpBaseUrl(localHome,
+                                    () => prepareRequesterAccountActionContext({
+                                        authorization: root, purpose: { kind: 'external_action' }, machineId: 'machine-a',
+                                        installationId: 'installation-a', installationPrivateKey: privateKey,
+                                        serverId: localHome.serverId, serverIdentityId: host.serverId, serverHttpBaseUrl, ownCredentials: credentials,
+                                        isCustodyCurrent: async () => true,
+                                        isCurrent: () => verify({ authorization: root, effectActionId: createActionId, target: signedRoot.binding.target }),
+                                        createExecutor: () => reviewExecutor,
+                                    }));
                                 const reviewExecutor: ReturnType<typeof createCliActionExecutorFromCredentials> = createCliActionExecutorFromCredentials({
                                     ...previewExecutorHost, credentials: { ...credentials, credentialProvenance: 'stored_session' },
                                     pluginActionExecutionOwner: 'current_process', externalActionMachineRequestPrivateKey: privateKey,
