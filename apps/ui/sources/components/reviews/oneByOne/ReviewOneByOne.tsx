@@ -226,13 +226,13 @@ export function ReviewOneByOne(props: Props): React.ReactElement {
             </View> : undefined}
             above={props.notice || props.failure || arrivals.length > 0 ? <>
                 {props.notice}
-                {arrivals.length > 0 ? <OneByOneArrivals line={t('reviewOneByOne.arrived', { count: arrivals.length })} action={t('reviewOneByOne.addArrived')} onAdd={addArrivals} /> : null}
+                {arrivals.length > 0 ? <OneByOneArrivals line={t('reviewOneByOne.arrived', { count: arrivals.length })} hint={t('reviewOneByOne.arrivedHint')} action={t('reviewOneByOne.addArrived')} onAdd={addArrivals} /> : null}
                 {props.failure}
             </> : null}>
             <StoryDeckKeyboardShortcuts onAdvance={noAdvance} onDismiss={leave} keys={keys} />
             {shown ? props.renderFinding(shown.rowId, talking, parts => (
                 <ReviewWalkFindingCard testID={`review-one:card:${shown.rowId}`} title={shown.finding.title} facts={props.findingFacts(shown.rowId)}
-                    code={parts.code} why={parts.why} talking={talking} beside={parts.verified || parts.fix || parts.notice || parts.more ? <FindingBeside parts={parts} /> : null} />
+                    code={parts.code} why={parts.why} beside={parts.verified || parts.fix || parts.notice || parts.more ? <FindingBeside parts={parts} /> : null} />
             )) : step.kind === 'stop' ? <ReviewWalkStopCard blockers={groups.blockers.length} stillOpen={groups.blockers.filter(row => open(row)).length}
                 should={groups.should.filter(row => open(row))} small={groups.small.filter(row => open(row)).length} onGo={setStepKey} />
                 : step.kind === 'small' ? <ScrollView contentContainerStyle={styles.small}>

@@ -21,6 +21,7 @@ export type ReviewOneByOneCopy = Readonly<{
     /** What the stop still has ahead: findings that should be fixed, and small remarks. */
     left: (params: { should: number; small: number }) => string;
     arrived: Count;
+    arrivedHint: string;
     addArrived: string;
     sendTitle: Count;
     send: Count;

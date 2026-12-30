@@ -43,6 +43,7 @@ import { ReviewOneByOne } from '@/components/reviews/oneByOne/ReviewOneByOne';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { ReviewFindingPageBody } from '@/components/sessions/reviews/findings/ReviewFindingRow';
 import { t } from '@/text';
+import { useDeviceType } from '@/utils/platform/responsive';
 
 /**
  * Dev-only specimen of the Review page (Reviews lab `detail-findings`, `detail-rounds`, `detail-submit`,
@@ -722,8 +723,9 @@ function ReviewWalkScene({ scene }: Readonly<{ scene: string }>) {
   const decide = (ids: readonly string[], decision: ReviewFindingDecision | 'undecided') =>
     setDecisions(current => ({ ...current, ...Object.fromEntries(ids.map(id => [id, decision])) }));
   const folder = scene === 'one-nofolder' ? null : '/Users/nora/code/shop';
-  // The dev route's own bar names nothing, so the walk draws its head itself, as it does on a computer.
-  return <NavigationTitleChromeProvider showsTitle={false}><Stack.Screen options={{ headerShown: false }} /><ReviewOneByOne title="Fix settings modal remount" rows={rows} onShow={() => undefined} askable={() => true} talking={() => false}
+  // A phone's bar names the walk, as on the Review's own page; on a computer the walk draws its head itself.
+  const phone = useDeviceType() === 'phone';
+  return <NavigationTitleChromeProvider showsTitle={phone}><Stack.Screen options={{ headerShown: phone }} /><ReviewOneByOne title="Fix settings modal remount" rows={rows} onShow={() => undefined} askable={() => true} talking={() => false}
     offline={offline} notice={offline ? <SurfaceFreshnessLine glyph="cloud-slash" presentation="inline" reason={t('sidebarFooter.homeUnreachableLine', { home: 'Studio' })}
       action={{ label: t('common.retry'), onPress: () => undefined }} /> : null}
     findingFacts={id => id === 'f3' ? [t('reviewWalkthrough.detail.preExisting')] : []}

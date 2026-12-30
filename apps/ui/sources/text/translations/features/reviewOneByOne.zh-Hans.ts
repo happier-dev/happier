@@ -17,6 +17,7 @@ export const reviewOneByOne = createReviewOneByOneTranslations({
     blockersDecided: ({ decided, total }) => decided < total ? `${total} 个阻塞问题中已决定 ${decided} 个` : total === 1 ? '1 个阻塞问题已决定' : `${total} 个阻塞问题已决定`,
     left: ({ should, small }) => [should === 0 ? null : should === 1 ? '还有 1 条应当修复。' : `还有 ${should} 条应当修复。`, small === 0 ? null : small === 1 ? '最后有 1 条小意见。' : `最后有 ${small} 条小意见。`].filter(Boolean).join(''),
     arrived: ({ count }) => count === 1 ? '又来了 1 条发现' : `又来了 ${count} 条发现`,
+    arrivedHint: '你继续看现有的',
     addArrived: '加入这些',
     sendTitle: ({ count }) => count === 1 ? '修复这一条？' : `修复这 ${count} 条？`,
     send: ({ count }) => count === 1 ? '修复这一条' : `修复这 ${count} 条`,

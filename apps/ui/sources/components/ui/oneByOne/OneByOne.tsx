@@ -2,14 +2,26 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { resolveStepTransitionDirection, StepTransitionFrame } from '@/components/ui/motion/StepTransitionFrame';
 import { StoryDeckKeyboardShortcuts } from '@/components/ui/storyDeck/StoryDeckKeyboardShortcuts';
 import { Text } from '@/components/ui/text/Text';
 
-type Arrivals = Readonly<{ line: string; action: string; onAdd: () => void }>;
+type Arrivals = Readonly<{ line: string; action: string; onAdd: () => void;
+    /** What happens without it. The offer then stands as a card over a card walk; on its own it is one quiet line. */
+    hint?: string }>;
 
-export function OneByOneArrivals({ line, action, onAdd }: Arrivals) {
+export function OneByOneArrivals({ line, action, onAdd, hint }: Arrivals) {
+    if (hint) return (
+        <View testID="one-by-one.arrived" accessibilityLiveRegion="polite" style={styles.arrivedCard}>
+            <View style={styles.arrivedWords}>
+                <Text variant="body" emphasis="semiBold">{line}</Text>
+                <Text variant="body" style={styles.hint}>{hint}</Text>
+            </View>
+            <RoundButton testID="one-by-one.add-arrived" size="small" display="secondary" title={action} onPress={onAdd} />
+        </View>
+    );
     return (
         <View testID="one-by-one.arrived" accessibilityLiveRegion="polite" style={styles.arrived}>
             <Text variant="meta" style={styles.arrivedLine}>{line}</Text>
@@ -50,5 +62,9 @@ const styles = StyleSheet.create((theme) => ({
     walk: { gap: theme.space.s16 },
     arrived: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s12, paddingHorizontal: theme.space.s12, paddingVertical: theme.space.s8,
         borderRadius: theme.borderRadius.md, backgroundColor: theme.colors.surface.inset },
+    arrivedCard: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s10, paddingLeft: theme.space.s14, paddingRight: theme.space.s8, paddingVertical: theme.space.s8,
+        borderRadius: theme.borderRadius.lg, borderWidth: 1, borderColor: theme.colors.edge.default, backgroundColor: theme.colors.edge.cardFill },
+    arrivedWords: { flex: 1, minWidth: 0 },
+    hint: { color: theme.colors.text.secondary },
     arrivedLine: { flex: 1, minWidth: 0, color: theme.colors.text.secondary },
 }));

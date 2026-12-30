@@ -17,6 +17,7 @@ export const reviewOneByOne = createReviewOneByOneTranslations({
     blockersDecided: ({ decided, total }) => decided < total ? `${decided} bloccanti decisi su ${total}` : total === 1 ? '1 bloccante deciso' : `${total} bloccanti decisi`,
     left: ({ should, small }) => [should === 0 ? null : should === 1 ? 'Ne resta 1 da correggere.' : `Ne restano ${should} da correggere.`, small === 0 ? null : small === 1 ? 'Alla fine c’è 1 piccola nota.' : `Alla fine ci sono ${small} piccole note.`].filter(Boolean).join(' '),
     arrived: ({ count }) => count === 1 ? 'È arrivato 1 altro problema' : `Sono arrivati altri ${count} problemi`,
+    arrivedHint: 'Continui con quelli che hai',
     addArrived: 'Aggiungi a questi',
     sendTitle: ({ count }) => count === 1 ? 'Correggere questo?' : `Correggere questi ${count}?`,
     send: ({ count }) => count === 1 ? 'Correggi questo' : `Correggi questi ${count}`,

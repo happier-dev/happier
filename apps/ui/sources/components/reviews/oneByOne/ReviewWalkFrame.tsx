@@ -137,8 +137,6 @@ export function ReviewWalkFindingCard(props: Readonly<{
     code: React.ReactNode; why: React.ReactNode;
     /** Everything beside the finding itself; `null` leaves the card to the finding. */
     beside: React.ReactNode;
-    /** Its conversation stands open, so what is beside it starts at the top. */
-    talking: boolean;
 }>) {
     const narrow = React.useContext(ReviewWalkNarrowContext);
     const words = <View style={[styles.words, narrow ? styles.wordsNarrow : null]}>
@@ -157,7 +155,7 @@ export function ReviewWalkFindingCard(props: Readonly<{
     </ScrollView>;
     return <View testID={props.testID} style={styles.halves}>
         <View style={[styles.left, props.beside ? null : styles.leftAlone]}>{finding}</View>
-        {props.beside ? <ScrollView style={styles.right} contentContainerStyle={[styles.beside, props.talking ? null : styles.halfCentered]}>{props.beside}</ScrollView> : null}
+        {props.beside ? <ScrollView style={styles.right} contentContainerStyle={styles.beside}>{props.beside}</ScrollView> : null}
     </View>;
 }
 
@@ -182,7 +180,7 @@ const styles = StyleSheet.create((theme) => ({
     fillCurrent: { width: '50%', backgroundColor: theme.colors.text.primary, opacity: 0.55 },
     fillOpen: { width: 0 },
     above: { gap: theme.space.s8, paddingBottom: theme.space.s8 },
-    aboveNarrow: { paddingHorizontal: theme.space.s16 },
+    aboveNarrow: { paddingHorizontal: theme.space.s12 },
     // The next card's edge shows in the room under the pile.
     deck: { minHeight: 0, paddingBottom: theme.space.s14 },
     deckNarrow: { flex: 1, paddingHorizontal: theme.space.s12 },
