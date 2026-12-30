@@ -1,0 +1,312 @@
+import { createElement, useLayoutEffect, useSyncExternalStore, type ComponentProps } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import type { DocxEditorProps, DocxEditorRef, DocxPluginDefinition } from '@betteroffice/docx-react';
+import type { Document } from '@betteroffice/docx/types/document';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+
+import type { OfficePlace } from '../address.js';
+import { docxParagraphAt, docxParagraphIndex } from '../docxAddress.js';
+import { docxTyping } from '../typing/docx.js';
+import type { CreateOfficeAdapter, OfficeMark, OfficeRect, OfficeSelection, OfficeTextLook } from './adapter.js';
+
+type DocxPlace = Extract<OfficePlace, { format: 'docx' }>;
+type DocxMark = OfficeMark & { place: DocxPlace };
+type DocxOverlayProps = ComponentProps<NonNullable<DocxPluginDefinition<null>['overlay']>>;
+type MountedEditor = { element: HTMLDivElement; root: Root };
+type WordStyleResolver = ReturnType<typeof import('@betteroffice/docx/styles').createStyleResolver>;
+type WordUtils = typeof import('@betteroffice/docx/utils');
+type WordLook = Omit<OfficeTextLook, 'rect' | 'padding'> & {
+    margins?: Readonly<{ left: number; right: number }>;
+};
+
+const scrollSelector = '.docx-editor__scroll-container';
+const overlaySelector = '[data-plugin-overlays]';
+const defaultPageMarginTwips = 1440;
+
+function paragraphAnchor(place: DocxPlace, sessionId: string) {
+    const { story, paraId } = docxParagraphAt(place.paragraph);
+    return { kind: 'paragraph', paragraph: { kind: 'session', sessionId, story, paraId } } as const;
+}
+
+function paragraphLook(document: Document, styles: WordStyleResolver, utils: WordUtils, paragraph: number): WordLook | undefined {
+    const body = document.package.document;
+    const block = body.content.find(item => item.type === 'paragraph' && item.sourceOrdinal === paragraph)
+        ?? body.content[paragraph];
+    if (block?.type !== 'paragraph') return undefined;
+    const style = styles.resolveParagraphStyle(block.formatting?.styleId);
+    const format = { ...style.paragraphFormatting, ...block.formatting };
+    // The worker's current body and parsed section blocks have different object identities.
+    const section = body.sections?.find(item => item.content.some(
+        entry => entry.type === 'paragraph' && entry.sourceOrdinal === paragraph,
+    ))?.properties ?? body.finalSectionProperties;
+    const first = block.content.find(item => item.type === 'run' && !item.formatting?.hidden
+        && item.content.some(part => part.type === 'text' && part.text));
+    const run = first?.type === 'run' ? first.formatting : undefined;
+    const charStyle = styles.getRunStyleOwnProperties(run?.styleId);
+    const text = { ...style.runFormatting, ...charStyle, ...run };
+    const font = { ...style.runFormatting?.fontFamily, ...charStyle?.fontFamily, ...run?.fontFamily };
+    const cssColor = (value: Parameters<WordUtils['resolveColorToHex']>[0]) => {
+        const hex = utils.resolveColorToHex(value, document.package.theme);
+        return hex && `#${hex}`;
+    };
+    const alignment = format.alignment;
+    return {
+        align: alignment === 'both' ? 'justify' : alignment === 'left' || alignment === 'right' || alignment === 'center' ? alignment : undefined,
+        fontFamily: font.ascii ?? font.hAnsi,
+        fontSize: text.fontSize === undefined ? undefined : utils.halfPointsToPixels(text.fontSize),
+        fontWeight: text.bold === undefined ? undefined : text.bold ? 700 : 400,
+        italic: text.italic,
+        color: cssColor(text.color),
+        background: cssColor(format.shading?.fill ?? section?.background?.color),
+        direction: format.bidi === undefined ? undefined : format.bidi ? 'rtl' : 'ltr',
+        lineHeight: format.lineSpacingRule === 'exact' && format.lineSpacing !== undefined ? utils.twipsToPixels(format.lineSpacing) : undefined,
+        ...((section?.columnCount ?? 1) === 1 && {
+            margins: {
+                left: utils.twipsToPixels((section?.marginLeft ?? defaultPageMarginTwips) + (section?.gutter ?? 0) + (format.indentLeft ?? 0)),
+                right: utils.twipsToPixels((section?.marginRight ?? defaultPageMarginTwips) + (format.indentRight ?? 0)),
+            },
+        }),
+    };
+}
+
+export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, onMissingFonts }) => {
+    let active: MountedEditor | undefined;
+    let api: DocxEditorRef | undefined;
+    let edition: AbortController | undefined;
+    let disposed = false;
+    let selection: OfficeSelection | null = null;
+    let layers: { sessionId: string | null; place: DocxPlace | null; marks: readonly DocxMark[]; paragraphLook?: WordLook } = {
+        sessionId: null, place: null, marks: [],
+    };
+    const selectionListeners = new Set<(value: OfficeSelection | null) => void>();
+    const layerListeners = new Set<() => void>();
+    const readLayers = () => layers;
+    function subscribeLayers(listener: () => void) {
+        layerListeners.add(listener);
+        return () => { layerListeners.delete(listener); };
+    }
+    function updateLayers(value: typeof layers) {
+        layers = value;
+        for (const listener of layerListeners) listener();
+    }
+    function publish(next: OfficeSelection | null) {
+        if (JSON.stringify(selection) === JSON.stringify(next)) return;
+        selection = next;
+        for (const listener of selectionListeners) listener(selection);
+    }
+
+    function Overlay({ context, geometry, mount }: DocxOverlayProps & { mount: MountedEditor }) {
+        const { sessionId, place, marks, paragraphLook } = useSyncExternalStore(subscribeLayers, readLayers);
+        const current = active === mount && context.snapshot.layout?.id === geometry.layout.id;
+        const selected = current && place && sessionId ? geometry.getAnchorGeometry(paragraphAnchor(place, sessionId)) : null;
+        useLayoutEffect(() => {
+            if (active !== mount || !api) return;
+            if (!place) return publish(null);
+            if (!selected?.ok) return;
+            const layer = mount.element.querySelector(overlaySelector)?.getBoundingClientRect();
+            if (!layer) return;
+            const frame = container.getBoundingClientRect();
+            const dx = layer.left - frame.left;
+            const dy = layer.top - frame.top;
+            const rects = selected.rects.map(({ x, y, width, height }) => ({ x: x + dx, y: y + dy, width, height }));
+            const first = selected.rects[0] ?? selected.anchor;
+            const page = geometry.getPageRect(first.pageIndex);
+            const zoom = geometry.layout.zoom;
+            const mirror = geometry.dom.pagesContainer.querySelector<HTMLElement>(
+                `.layout-page-mirror[data-page-index="${first.pageIndex}"] .layout-paragraph[data-para-id="${docxParagraphAt(place.paragraph).paraId}"]`,
+            );
+            const run = mirror?.querySelector<HTMLElement>('.layout-run-text:not(.layout-list-marker)');
+            const { margins, ...format } = paragraphLook ?? {};
+            const fontSize = run?.style.fontSize ? Number.parseFloat(run.style.fontSize) : format.fontSize;
+            const fontWeight = run?.style.fontWeight;
+            let rect: OfficeRect | undefined;
+            if (page && margins) {
+                const left = margins.left * zoom;
+                const right = margins.right * zoom;
+                const last = selected.rects.filter(fragment => fragment.pageIndex === first.pageIndex).at(-1) ?? first;
+                rect = { x: page.x + left + dx, y: first.y + dy, width: page.width - left - right, height: last.y + last.height - first.y };
+            }
+            const look: OfficeTextLook = {
+                ...format,
+                fontFamily: run?.style.fontFamily || format.fontFamily,
+                color: run?.style.color || format.color,
+                fontSize: fontSize === undefined ? undefined : fontSize * zoom,
+                fontWeight: fontWeight === 'bold' ? 700 : fontWeight && fontWeight !== 'normal' ? Number(fontWeight) : format.fontWeight,
+                italic: run?.style.fontStyle ? run.style.fontStyle === 'italic' : format.italic,
+                direction: run?.dir === 'rtl' || run?.dir === 'ltr' ? run.dir : format.direction,
+                lineHeight: format.lineHeight === undefined ? undefined : format.lineHeight * zoom,
+                rect,
+            };
+            publish({ kind: 'paragraph', place, rects, look });
+        });
+        if (!current || !sessionId) return null;
+        return marks.flatMap(mark => {
+            const located = geometry.getAnchorGeometry(paragraphAnchor(mark.place, sessionId));
+            if (!located.ok) return [];
+            return located.rects.map(({ x, y, width, height }, index) => createElement('div', {
+                key: `${mark.place.paragraph}:${mark.kind}:${index}`, className: 'office-docx-mark', 'aria-hidden': true,
+                'data-kind': mark.kind, 'data-paragraph': mark.place.paragraph, 'data-current': mark.current,
+                style: { position: 'absolute', pointerEvents: 'none', left: x, top: y, width, height },
+            }));
+        });
+    }
+
+    function editor() {
+        if (!api) throw new PluginError({ code: 'office_viewer_unavailable' });
+        return api;
+    }
+
+    function unmount(mount: MountedEditor) {
+        mount.element.remove();
+        queueMicrotask(() => mount.root.unmount());
+    }
+
+    function dispose() {
+        if (disposed) return;
+        disposed = true;
+        signal.removeEventListener('abort', dispose);
+        edition?.abort();
+        if (active) unmount(active);
+        active = undefined;
+        api = undefined;
+        selectionListeners.clear();
+        layerListeners.clear();
+    }
+    signal.addEventListener('abort', dispose, { once: true });
+
+    return {
+        ...docxTyping(editor),
+        async open(bytes) {
+            if (disposed || signal.aborted) throw new DOMException('Office viewer closed', 'AbortError');
+            edition?.abort();
+            const staged = new AbortController();
+            edition = staged;
+            const opening = staged.signal;
+            const previousPlace = layers.place;
+            api = undefined;
+            publish(null);
+            const [{ DocxEditor, defineDocxPlugin }, fonts] = await Promise.all([
+                import('@betteroffice/docx-react'), import('@betteroffice/fonts'),
+                import('@betteroffice/docx-react/styles.css'),
+            ]);
+            opening.throwIfAborted();
+            fonts.configureFontCdn({ baseUrl: false, remote: 'off' });
+            // Both the file prop and the vendor's buffer reload replace the visible editor with a loader.
+            const element = container.ownerDocument.createElement('div');
+            Object.assign(element.style, { position: 'absolute', inset: '0' });
+            if (active) {
+                element.style.visibility = 'hidden';
+                element.inert = true;
+            }
+            const mount = { element, root: createRoot(container.appendChild(element)) };
+            let latestRead = 0;
+            let formatting: Promise<{ document: Document; styles: WordStyleResolver; utils: WordUtils } | undefined> | undefined;
+            async function select(paraId?: string | null) {
+                const instance = api;
+                if (!instance || opening.aborted) return;
+                const revision = ++latestRead;
+                const id = paraId === undefined ? (await instance.readSelectionInfo())?.paraId : paraId;
+                const paragraph = id ? docxParagraphIndex(id) : null;
+                const result = paragraph === null ? null : await instance.readParagraphs({
+                    story: 'body', view: 'accepted', paraIds: [docxParagraphAt(paragraph).paraId],
+                });
+                if (opening.aborted || revision !== latestRead) return;
+                const resolved = result?.ok ? result.paragraphs[0] : undefined;
+                const place: DocxPlace | null = paragraph !== null && resolved ? { format: 'docx', paragraph, text: resolved.text } : null;
+                const source = place ? await (formatting ??= Promise.all([
+                    instance.readDocument(), import('@betteroffice/docx/styles'), import('@betteroffice/docx/utils'),
+                ]).then(([{ document }, { createStyleResolver }, utils]) => ({
+                    document, styles: createStyleResolver(document.package.styles), utils,
+                })).catch(() => undefined)) : undefined;
+                if (opening.aborted || revision !== latestRead) return;
+                updateLayers({
+                    ...layers, place,
+                    paragraphLook: place && source ? paragraphLook(source.document, source.styles, source.utils, place.paragraph) : undefined,
+                });
+                if (!place) publish(null);
+            }
+            const plugins = [defineDocxPlugin({
+                id: 'happier-office', createState: () => null,
+                overlay: props => createElement(Overlay, { ...props, mount }),
+                async onEvent(_context, event) {
+                    if (event.type === 'document-change') formatting = undefined;
+                    if (event.type === 'selection-change' || event.type === 'document-change') await select();
+                },
+            })];
+            try {
+                await new Promise<void>((resolve, reject) => {
+                    function finish(error?: unknown) {
+                        opening.removeEventListener('abort', abort);
+                        if (error === undefined) resolve();
+                        else reject(error);
+                    }
+                    const abort = () => finish(opening.reason);
+                    opening.addEventListener('abort', abort, { once: true });
+                    mount.root.render(createElement<DocxEditorProps>(DocxEditor, {
+                        file: new Uint8Array(bytes), plugins, showToolbar: false, showFileOpen: false, showZoomControl: false,
+                        showOutlineButton: false, downloadOnSave: false, onSaveRequest: () => false,
+                        onReady(instance) {
+                            if (opening.aborted) return;
+                            void (async () => {
+                                const { sessionId } = await instance.getParagraphIdentities();
+                                opening.throwIfAborted();
+                                const old = active;
+                                const priorScroll = old?.element.querySelector(scrollSelector);
+                                const scroll = element.querySelector(scrollSelector);
+                                if (priorScroll && scroll) {
+                                    if (priorScroll.scrollTop > scroll.scrollHeight - scroll.clientHeight) {
+                                        await instance.whenLayoutComplete();
+                                        opening.throwIfAborted();
+                                    }
+                                    scroll.scrollTop = priorScroll.scrollTop;
+                                    scroll.scrollLeft = priorScroll.scrollLeft;
+                                }
+                                active = mount;
+                                api = instance;
+                                element.style.removeProperty('visibility');
+                                element.inert = false;
+                                if (old) unmount(old);
+                                updateLayers({ ...layers, sessionId, place: null, paragraphLook: undefined });
+                                finish();
+                                if (previousPlace) void select(docxParagraphAt(previousPlace.paragraph).paraId).catch(() => {
+                                    if (!opening.aborted) publish(null);
+                                });
+                                if (onMissingFonts) {
+                                    void import('./wordFonts.js').then(({ reportWordFonts }) =>
+                                        reportWordFonts(instance, fonts, opening, onMissingFonts)).catch(() => {
+                                        // Font inventory is supplementary to the opened document.
+                                    });
+                                }
+                            })().catch(finish);
+                        },
+                        onError(error, info) { if (!info?.recoverable && active !== mount) staged.abort(error); },
+                    }));
+                });
+            } finally {
+                if (active !== mount) unmount(mount);
+            }
+        },
+        onSelect(listener) {
+            selectionListeners.add(listener);
+            listener(selection);
+            return () => { selectionListeners.delete(listener); };
+        },
+        onParts: () => () => {},
+        async showPart() {},
+        async goTo(place) {
+            if (place.format !== 'docx') throw new PluginError({ code: 'office_place_unavailable' });
+            if (!await editor().scrollToParagraph(docxParagraphAt(place.paragraph).paraId)) {
+                throw new PluginError({ code: 'office_place_unavailable' });
+            }
+        },
+        mark(marks) {
+            updateLayers({ ...layers, marks: marks.filter((mark): mark is DocxMark => mark.place.format === 'docx') });
+        },
+        async save() {
+            const bytes = await editor().save();
+            if (!bytes) throw new PluginError({ code: 'office_save_unavailable' });
+            return new Uint8Array(bytes);
+        },
+        dispose,
+    };
+};

@@ -120,5 +120,8 @@
   "plugins.documentPreviews.typing.whyUnsupported": "Questa parte qui si può solo visualizzare.",
   "plugins.documentPreviews.office.inspect": "Leggi file Office",
   "plugins.documentPreviews.office.edit": "Modifica file Office",
-  "plugins.documentPreviews.office.confirmEdit": "Fare questa modifica nel file?"
+  "plugins.documentPreviews.office.confirmEdit": "Fare questa modifica nel file?",
+  "plugins.documentPreviews.officePage.newWords": "Nuovo testo in questo paragrafo",
+  "plugins.documentPreviews.officePage.restAsWas": "Tutto il resto è come prima.",
+  "plugins.documentPreviews.word.contents": "I numeri di pagina si aggiornano quando Word apre il file."
 }

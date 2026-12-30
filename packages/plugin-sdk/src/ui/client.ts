@@ -1,4 +1,5 @@
 /** @moduleRealm browser */
+import './configureZodLocale.js';
 import { PLUGIN_UI_MOUNTED_RENDER_TRANSPORT_KEY } from '@happier-dev/protocol/plugins/ui/mountedRenderBridgeKindV1';
 import { createPluginUiHostApiClientFromTransport, PluginUiHostApiClientError } from './clientTransport.js';
 import {

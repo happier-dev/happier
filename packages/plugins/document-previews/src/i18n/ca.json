@@ -120,5 +120,8 @@
   "plugins.documentPreviews.typing.whyUnsupported": "Aquesta part només es pot veure aquí.",
   "plugins.documentPreviews.office.inspect": "Llegeix un fitxer d’Office",
   "plugins.documentPreviews.office.edit": "Canvia un fitxer d’Office",
-  "plugins.documentPreviews.office.confirmEdit": "Vols fer aquest canvi al fitxer?"
+  "plugins.documentPreviews.office.confirmEdit": "Vols fer aquest canvi al fitxer?",
+  "plugins.documentPreviews.officePage.newWords": "Text nou en aquest paràgraf",
+  "plugins.documentPreviews.officePage.restAsWas": "Tota la resta és com abans.",
+  "plugins.documentPreviews.word.contents": "Els números de pàgina s’actualitzen quan el Word obre el fitxer."
 }

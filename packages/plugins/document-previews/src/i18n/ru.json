@@ -120,5 +120,8 @@
   "plugins.documentPreviews.typing.whyUnsupported": "Эту часть здесь можно только просматривать.",
   "plugins.documentPreviews.office.inspect": "Прочитать файл Office",
   "plugins.documentPreviews.office.edit": "Изменить файл Office",
-  "plugins.documentPreviews.office.confirmEdit": "Внести это изменение в файл?"
+  "plugins.documentPreviews.office.confirmEdit": "Внести это изменение в файл?",
+  "plugins.documentPreviews.officePage.newWords": "Новый текст в этом абзаце",
+  "plugins.documentPreviews.officePage.restAsWas": "Всё остальное как было.",
+  "plugins.documentPreviews.word.contents": "Номера страниц обновятся, когда файл откроет Word."
 }

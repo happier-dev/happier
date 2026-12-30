@@ -120,5 +120,8 @@
   "plugins.documentPreviews.typing.whyUnsupported": "这部分在这里只能查看。",
   "plugins.documentPreviews.office.inspect": "读取 Office 文件",
   "plugins.documentPreviews.office.edit": "更改 Office 文件",
-  "plugins.documentPreviews.office.confirmEdit": "要在文件中进行这项更改吗？"
+  "plugins.documentPreviews.office.confirmEdit": "要在文件中进行这项更改吗？",
+  "plugins.documentPreviews.officePage.newWords": "此段落的新文字",
+  "plugins.documentPreviews.officePage.restAsWas": "其他内容保持原样。",
+  "plugins.documentPreviews.word.contents": "用 Word 打开时会更新页码。"
 }

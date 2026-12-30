@@ -120,5 +120,8 @@
   "plugins.documentPreviews.typing.whyUnsupported": "Tę część można tu tylko przeglądać.",
   "plugins.documentPreviews.office.inspect": "Odczytaj plik Office",
   "plugins.documentPreviews.office.edit": "Zmień plik Office",
-  "plugins.documentPreviews.office.confirmEdit": "Wprowadzić tę zmianę w pliku?"
+  "plugins.documentPreviews.office.confirmEdit": "Wprowadzić tę zmianę w pliku?",
+  "plugins.documentPreviews.officePage.newWords": "Nowy tekst w tym akapicie",
+  "plugins.documentPreviews.officePage.restAsWas": "Cała reszta jest jak wcześniej.",
+  "plugins.documentPreviews.word.contents": "Numery stron zaktualizują się po otwarciu w Wordzie."
 }

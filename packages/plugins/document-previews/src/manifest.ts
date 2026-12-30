@@ -3,7 +3,7 @@ import type { PluginUiViewV2Input } from '@happier-dev/plugin-sdk/ui';
 import english from './i18n/en.json' with { type: 'json' };
 import { DOCUMENT_PREVIEWS_PLUGIN_ID } from './office/officeActionIds.js';
 import { officeActions, officeHostAccess } from './office/actions.js';
-import { betterOfficeDependencyId, betterOfficeVersion } from './office/betterOffice.js';
+import { betterOfficeAgentsVersion, betterOfficeDependencyId, betterOfficeVersion, betterOfficeWordReaderId } from './office/betterOffice.js';
 import { OFFICE_SELECTION_ATTACHMENT_LOCAL_ID, OFFICE_SELECTION_RENDERER_ID, officeSelectionAttachment } from './office/composer/officeSelectionAttachment.js';
 import { OFFICE_SELECTION_DRAG_SOURCE_ID, OfficeSelectionDragReferenceSchema } from './office/composer/officeSelectionDragSource.js';
 import { officeFileExtensions } from './office/page/readOfficeFile.js';
@@ -27,7 +27,7 @@ const officeHostMethods = ['context', 'watchContext', 'statOpenableContent', 're
 const viewFormats = Object.entries(formats).flatMap(([format, titleKey]) =>
     (['project', 'session', 'app'] as const).flatMap(kind => {
         if (kind === 'app' && !Object.hasOwn(officeMimeTypes, format)) return [];
-        const hostedRenderer = format === 'xlsx' && kind !== 'app' ? 'office-xlsx' : undefined;
+        const hostedRenderer = kind !== 'app' && (format === 'docx' || format === 'xlsx') ? `office-${format}` : undefined;
         const detailsTab = {
             id: `${format}-${kind}-file`,
             title: { key: titleKey, fallback: english[titleKey] },
@@ -58,7 +58,14 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
             title: 'BetterOffice CLI',
             executable: 'betteroffice',
             sources: [{ kind: 'managedJavaScriptPackage', installId: 'dep.betteroffice', packageName: '@betteroffice/cli',
-                version: betterOfficeVersion, dependencyPins: { '@betteroffice/agents': '0.6.0' } }],
+                version: betterOfficeVersion, dependencyPins: { '@betteroffice/agents': betterOfficeAgentsVersion } }],
+        },
+        [betterOfficeWordReaderId]: {
+            id: betterOfficeWordReaderId,
+            title: 'BetterOffice Word reader',
+            executable: 'betteroffice-mcp',
+            sources: [{ kind: 'managedJavaScriptPackage', installId: 'dep.betteroffice-word-reader',
+                packageName: '@betteroffice/agents', version: betterOfficeAgentsVersion }],
         },
     },
     actions: officeActions,
@@ -90,11 +97,11 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
             requiredHostMethods: ['context', 'statOpenableContent', 'readOpenableContent'],
         })), {
             id: OFFICE_SELECTION_RENDERER_ID, kind: 'reactNative', artifact: 'office-selection',
-        }, {
-            id: 'office-xlsx', kind: 'hostedWeb',
-            source: { kind: 'artifact', artifact: 'office-xlsx' }, mountedRender: true,
+        }, ...(['xlsx', 'docx'] as const).map(format => ({
+            id: `office-${format}`, kind: 'hostedWeb' as const,
+            source: { kind: 'artifact' as const, artifact: `office-${format}` }, mountedRender: true,
             requiredHostMethods: officeHostMethods,
-        }],
+        }))],
     },
 });
 

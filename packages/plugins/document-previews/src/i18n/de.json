@@ -120,5 +120,8 @@
   "plugins.documentPreviews.typing.whyUnsupported": "Dieser Teil kann hier nur angesehen werden.",
   "plugins.documentPreviews.office.inspect": "Office-Datei lesen",
   "plugins.documentPreviews.office.edit": "Office-Datei ändern",
-  "plugins.documentPreviews.office.confirmEdit": "Diese Änderung in der Datei vornehmen?"
+  "plugins.documentPreviews.office.confirmEdit": "Diese Änderung in der Datei vornehmen?",
+  "plugins.documentPreviews.officePage.newWords": "Neuer Text in diesem Absatz",
+  "plugins.documentPreviews.officePage.restAsWas": "Alles andere ist wie vorher.",
+  "plugins.documentPreviews.word.contents": "Die Seitenzahlen stimmen wieder, sobald Word die Datei öffnet."
 }

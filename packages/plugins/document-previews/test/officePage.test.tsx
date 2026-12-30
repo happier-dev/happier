@@ -1,4 +1,5 @@
 import { act, createElement } from 'react';
+import { readFile } from 'node:fs/promises';
 import { JSDOM } from 'jsdom';
 import { createRoot } from 'react-dom/client';
 import { zipSync, strToU8, strFromU8, unzipSync } from 'fflate';
@@ -92,7 +93,7 @@ it.each([
 const source = { kind: 'workspaceFile', workspaceId: 'ws', machineId: 'machine', path: 'prices.xlsx' } as const;
 const file = { source, ref: { kind: 'workspaceFile', handle: 'opaque' }, format: 'xlsx' } as const;
 
-it('routes only workbooks to the hosted viewer and keeps the existing Artifact and quick previews', () => {
+it('routes workbooks and Word to their hosted viewers and keeps the existing Artifact and quick previews', () => {
     const workspaceFile = { workspaceId: source.workspaceId, machineId: source.machineId, path: 'Prices.XLSM' };
     expect(readOfficeFile({ launchInput: { ref: file.ref, workspaceFile } })).toEqual({
         ...file, source: { ...workspaceFile, kind: 'workspaceFile' },
@@ -104,8 +105,8 @@ it('routes only workbooks to the hosted viewer and keeps the existing Artifact a
     for (const kind of ['project', 'session', 'app']) {
         for (const format of ['docx', 'pptx', 'xlsx']) {
             const view = PLUGIN_MANIFEST.contributes.ui?.views.find(candidate => candidate.id === `${format}-${kind}-file`);
-            const hosted = format === 'xlsx' && kind !== 'app';
-            expect(view).toMatchObject(hosted ? { renderer: 'office-xlsx', fallbackRenderers: ['xlsx'] } : { renderer: format });
+            const hosted = kind !== 'app' && (format === 'xlsx' || format === 'docx');
+            expect(view).toMatchObject(hosted ? { renderer: `office-${format}`, fallbackRenderers: [format] } : { renderer: format });
         }
     }
     expect(viewers?.find(viewer => viewer.id === 'xlsx-app-file-viewer')?.mimeTypes).toContain('application/vnd.ms-excel.sheet.macroEnabled.12');
@@ -440,4 +441,23 @@ it('closes the acknowledged Undo review while the restored edition is still load
     } finally {
         await act(async () => { finishRead(); await undo; });
     }
+});
+
+it('keeps the ready Word viewer visible until the newer edition is drawn', async () => {
+    const page = await setup();
+    page.options.file = { ...file, source: { ...source, path: 'report.docx' }, format: 'docx' };
+    page.setBytes(await readFile(new URL('./office/fixtures/word-section-marks.docx', import.meta.url)));
+    await page.mount();
+    await settle(() => expect(page.view().viewer.status).toBe('ready'));
+
+    const opened = Promise.withResolvers<void>();
+    page.open.mockImplementationOnce(() => opened.promise);
+    try {
+        await page.changeFile();
+        await settle(() => expect(page.open).toHaveBeenCalledTimes(2));
+        expect(page.view().viewer.status).toBe('ready');
+    } finally {
+        await act(async () => { opened.resolve(); });
+    }
+    expect(page.view().content).toMatchObject({ status: 'ready', revision: 'rev2' });
 });

@@ -7,8 +7,10 @@ import type { OfficeAddress, OfficePlace, OfficeSource } from './address.js';
 import { acquireBetterOffice } from './betterOffice.js';
 import {
     OfficeChangeSchema,
-    type OfficeChange, type OfficeEditInput, type OfficeEditResult, type OfficeInspectInput, type OfficeInspectResult,
+    type OfficeChange, type OfficeEditInput, type OfficeEditOperation, type OfficeEditResult, type OfficeInspectInput, type OfficeInspectResult,
 } from './contracts.js';
+import { editDocx, inspectDocx } from './docx.js';
+import { inspectDocxNotices } from './docxNotices.js';
 import { compareXlsx, editXlsx, inspectXlsx, rejectMacros, rejectPassword } from './xlsx.js';
 
 type WorkspaceSource = Extract<OfficeSource, { kind: 'workspaceFile' }>;
@@ -21,8 +23,8 @@ function workspace(source: OfficeSource): WorkspaceSource {
     return source;
 }
 
-function xlsxPlace(place: OfficePlace): Extract<OfficePlace, { format: 'xlsx' }> {
-    if (place.format !== 'xlsx') throw new PluginError({ code: 'office_format_unsupported' });
+function editablePlace(place: OfficePlace): Exclude<OfficePlace, { format: 'pptx' }> {
+    if (place.format === 'pptx') throw new PluginError({ code: 'office_format_unsupported' });
     return place;
 }
 
@@ -42,7 +44,9 @@ async function readFileVersion(checkout: Checkout, path: string): Promise<FileVe
 
 async function readOpened(checkout: Checkout, address: OfficeAddress, path: string): Promise<FileVersion> {
     const version = await readFileVersion(checkout, path);
-    if (version.sha256 !== address.sha256) throw new PluginError({ code: 'hash_mismatch' });
+    if (version.sha256 !== address.sha256) {
+        throw new PluginError({ code: address.place.format === 'docx' ? 'STALE_TARGET' : 'hash_mismatch' });
+    }
     return version;
 }
 
@@ -85,6 +89,18 @@ async function readChange(path: string): Promise<OfficeChange> {
         throw error;
     });
     return OfficeChangeSchema.parse(JSON.parse(metadata));
+}
+
+async function prepareWord(
+    context: PluginInvocationContext, bytesBefore: Uint8Array, beforePath: string, afterPath: string,
+    operations: readonly OfficeEditOperation[],
+) {
+    const word = operations.filter(operation => operation.kind === 'replaceText');
+    if (word.length !== operations.length) throw new PluginError({ code: 'office_format_unsupported' });
+    const comparison = await editDocx(context, await acquireBetterOffice(context), beforePath, afterPath, word);
+    const bytes = await readFile(afterPath);
+    const notices = await inspectDocxNotices(bytesBefore, context.signal);
+    return { bytes, comparison, notices };
 }
 
 function reviewState(change: OfficeChange, hash: string): 'prepared' | 'original' | 'changed' {
@@ -171,14 +187,17 @@ export async function inspectOffice(input: OfficeInspectInput, context: PluginIn
 
     const { address } = input;
     const source = workspace(address.source);
-    const place = xlsxPlace(address.place);
+    const place = editablePlace(address.place);
     const checkout = await admit(context, source, 'read');
     const opened = await readOpened(checkout, address, source.path);
     rejectPassword(opened.bytes);
     const directory = await stage(context, await requesterDirectory(context));
     try {
-        const path = join(directory, 'before.xlsx');
+        const path = join(directory, `before.${place.format}`);
         await writeFile(path, opened.bytes, { mode: 0o600 });
+        if (place.format === 'docx') {
+            return { kind: 'inspected', address, ...await inspectDocx(context, path, place) };
+        }
         const run = await acquireBetterOffice(context);
         const inspected = await inspectXlsx(run, path, place.sheet, place.range, opened.bytes, context.signal);
         return { kind: 'inspected', address, ...inspected };
@@ -200,7 +219,8 @@ export async function editOffice(input: OfficeEditInput, context: PluginInvocati
         const source = workspace(change.source);
         const checkout = await admit(context, source, 'write');
         const undo = kind === 'undo';
-        const bytes = await readFile(join(directory, undo ? 'before.xlsx' : 'after.xlsx'));
+        const format = change.changes[0]?.place.format ?? 'xlsx';
+        const bytes = await readFile(join(directory, `${undo ? 'before' : 'after'}.${format}`));
         await replace(checkout, source.path, bytes, undo ? change.after.sha256 : change.before.sha256);
         if (undo) await discardStage(context, directory);
         return { kind: undo ? 'undone' : 'edited', change };
@@ -208,7 +228,7 @@ export async function editOffice(input: OfficeEditInput, context: PluginInvocati
 
     const { address, operations } = input;
     const source = workspace(address.source);
-    xlsxPlace(address.place);
+    const { format } = editablePlace(address.place);
     const checkout = await admit(context, source, 'write');
     const opened = await readOpened(checkout, address, source.path);
     rejectPassword(opened.bytes);
@@ -219,16 +239,22 @@ export async function editOffice(input: OfficeEditInput, context: PluginInvocati
     const review = join(base, changeId);
     let retained = false;
     try {
-        const beforePath = join(directory, 'before.xlsx');
-        const afterPath = join(directory, 'after.xlsx');
+        const beforePath = join(directory, `before.${format}`);
+        const afterPath = join(directory, `after.${format}`);
         await writeFile(beforePath, opened.bytes, { mode: 0o600 });
-        const run = await acquireBetterOffice(context);
-        await editXlsx(run, beforePath, afterPath, operations);
-        const bytes = await readFile(afterPath);
-        const comparison = await compareXlsx(run, beforePath, afterPath, opened.bytes, bytes, operations, context.signal);
+        const prepared = await (async () => {
+            if (format === 'docx') return prepareWord(context, opened.bytes, beforePath, afterPath, operations);
+            const sheets = operations.filter(operation => operation.kind === 'setCells');
+            if (sheets.length !== operations.length) throw new PluginError({ code: 'office_format_unsupported' });
+            const run = await acquireBetterOffice(context);
+            await editXlsx(run, beforePath, afterPath, sheets);
+            const bytes = await readFile(afterPath);
+            const comparison = await compareXlsx(run, beforePath, afterPath, opened.bytes, bytes, sheets, context.signal);
+            return { bytes, comparison, notices: [] };
+        })();
         const change: OfficeChange = {
-            changeId, source, before: { sha256: opened.sha256 }, after: { sha256: sha256(bytes) },
-            ...comparison, notices: [],
+            changeId, source, before: { sha256: opened.sha256 }, after: { sha256: sha256(prepared.bytes) },
+            ...prepared.comparison, notices: prepared.notices,
         };
         await writeFile(join(directory, 'change.json'), JSON.stringify(change), { mode: 0o600 });
         // The review must already be readable if the replacement reply is lost on either side of publication.
@@ -240,7 +266,7 @@ export async function editOffice(input: OfficeEditInput, context: PluginInvocati
             throw error;
         }
         retained = true;
-        await replace(checkout, source.path, bytes, address.sha256, () => discardStage(context, review));
+        await replace(checkout, source.path, prepared.bytes, address.sha256, () => discardStage(context, review));
         return { kind: 'edited', change };
     } finally {
         if (!retained) await discardStage(context, directory);

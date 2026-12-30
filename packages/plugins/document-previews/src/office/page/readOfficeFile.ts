@@ -5,6 +5,7 @@ import type { OfficeDocumentOptions } from './useOfficeDocument.js';
 
 export const officeFileExtensions = {
     xlsx: ['.xlsx', '.xlsm'],
+    docx: ['.docx'],
 } as const;
 
 export type HostedOfficeFormat = keyof typeof officeFileExtensions;
@@ -19,8 +20,10 @@ export function readOfficeFile({ launchInput }: Pick<RenderContext, 'launchInput
     const source = OfficeSourceSchema.safeParse({ ...workspace, kind: 'workspaceFile' });
     if (!source.success || source.data.kind !== 'workspaceFile') return null;
     const path = source.data.path.toLowerCase();
-    if (!officeFileExtensions.xlsx.some(extension => path.endsWith(extension))) return null;
-    return { ref: ref.data, source: source.data, format: 'xlsx' };
+    const format = (Object.keys(officeFileExtensions) as HostedOfficeFormat[])
+        .find(candidate => officeFileExtensions[candidate].some(extension => path.endsWith(extension)));
+    if (!format) return null;
+    return { ref: ref.data, source: source.data, format };
 }
 
 export function watchOfficeFile(context: RenderContext, file: OfficeDocumentOptions['file']): OfficeDocumentOptions['watchFile'] {

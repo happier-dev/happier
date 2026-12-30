@@ -27,10 +27,11 @@
     "./happier-plugin-ui/pptx": "./src/ui/pptx.ts",
     "./happier-plugin-ui/zip": "./src/ui/zip.ts",
     "./happier-plugin-ui/epub": "./src/ui/epub.ts",
-    "./happier-plugin-ui/hosted-web/office-xlsx/index.html": "./src/ui/hosted-web/office-xlsx/index.html"
+    "./happier-plugin-ui/hosted-web/office-xlsx/index.html": "./src/ui/hosted-web/office-xlsx/index.html",
+    "./happier-plugin-ui/hosted-web/office-docx/index.html": "./src/ui/hosted-web/office-docx/index.html"
   },
   "happierPluginUi": {
-    "browserOnlyArtifacts": ["office-xlsx"]
+    "browserOnlyArtifacts": ["office-xlsx", "office-docx"]
   },
   "files": ["src", "dist", ".happier-plugin", ".happier-plugin-build", "package.json"],
   "scripts": {

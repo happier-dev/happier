@@ -9,6 +9,7 @@ import { DocumentPreviewContents } from '../DocumentPreview.js';
 import { OfficePlaceSchema } from '../../office/address.js';
 import { useDocumentPreviewCopy } from '../copy.js';
 import { OfficeChangeCard } from './OfficeChangeCard.js';
+import { OfficeParagraphBefore, OfficeParagraphFrame } from './OfficeWord.js';
 import { OfficeParts } from './OfficeParts.js';
 import { OfficeSelectionBar } from './OfficeSelectionBar.js';
 import { OfficeTypingActions, OfficeTypingInPlace, OfficeTypingSeat } from './OfficeTyping.js';
@@ -54,6 +55,8 @@ export function OfficePage({ context, file, loadAdapter, watchFile }: OfficePage
     const [dismissed, setDismissed] = useState<OfficeSelection | null>(null);
     const pointed = selection && selection !== dismissed ? selection : null;
     const current = message && message.of === selection ? message : null;
+    const delta = review?.state === 'prepared' ? review.change?.changes[review.index] : undefined;
+    const paragraph = file.format === 'docx' && delta?.place.format === 'docx' ? delta : null;
     const ready = viewer.status === 'ready';
     const initialPlace = useMemo(() => {
         const input = context.launchInput;
@@ -120,6 +123,7 @@ export function OfficePage({ context, file, loadAdapter, watchFile }: OfficePage
                 ? <LoadingState title={copy('reading')} testID="document-preview-loading" />
                 : <div className="office-quick"><DocumentPreviewContents preview={content.preview} format={file.format}
                     DocumentPage={HostedOfficeQuickDocument} signal={context.signal} /></div>)}
+            {ready && file.format === 'docx' && pointed && (!editing || narrow) ? <OfficeParagraphFrame rects={pointed.rects} /> : null}
             <div className="office-selection-place" style={seat} data-floating={seat ? true : undefined}>
                 <OfficeSelectionBar
                     place={ready && pointed && !editing ? officePlaceWords(copy, pointed.place) : null}
@@ -139,8 +143,14 @@ export function OfficePage({ context, file, loadAdapter, watchFile }: OfficePage
             : missingFonts.length > 0 ? <p className="office-note" data-testid="office-missing-fonts">{missingFonts.length === 1
                 ? copy('officePage.font', { font: missingFonts[0]! })
                 : copy('officePage.fonts', { fonts: new Intl.ListFormat(locale).format(missingFonts) })}</p> : null}
+        {paragraph ? <OfficeParagraphBefore text={String(paragraph.beforeText ?? paragraph.before ?? '')} /> : null}
         {typing && hasTypingSeat(typed) ? <OfficeTypingSeat typing={typing} state={typed} narrow={narrow} /> : null}
         {review ? <OfficeChangeCard key={review.change?.changeId} review={review}
+            head={paragraph ? copy('officePage.newWords') : undefined}
+            notes={paragraph ? [
+                ...review.change?.changes.length === 1 ? [copy('officePage.restAsWas')] : [],
+                ...review.change?.notices.includes('table_of_contents_present') ? [copy('word.contents')] : [],
+            ] : []}
             onPrevious={() => { void office.previousChange(); }} onNext={() => { void office.nextChange(); }}
             onShow={() => { const delta = review.change?.changes[review.index]; if (delta) void office.goTo(delta.place); }}
             onUndo={() => { void office.undo(); }} onKeep={() => { void office.keep(); }}

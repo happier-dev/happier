@@ -42,6 +42,11 @@ export const OfficeInspectResultSchema = union([
         cells: array(object({ ref: cellRef, value, formula: string().optional(), name: nonempty.optional(), text: string().optional() }, closed)),
     }, closed),
     object({
+        kind: literal('inspected'), address: OfficeAddressSchema,
+        outline: array(object({ paragraph: number({ integer: true, minimum: 0 }), text: string(), level: number() }, closed)),
+        paragraphs: array(object({ paragraph: number({ integer: true, minimum: 0 }), text: string() }, closed)),
+    }, closed),
+    object({
         kind: literal('review'), state: union([literal('prepared'), literal('original'), literal('changed')]),
         change: OfficeChangeSchema,
     }, closed),
@@ -53,8 +58,12 @@ const setCells = object({
     sheet: nonempty,
     cells: array(object({ ref: cellRef, value }, closed), { minItems: 1 }),
 }, closed);
+const replaceText = object({
+    kind: literal('replaceText'), place: OfficePlaceSchema, text: string(), match: nonempty.optional(),
+}, closed);
+const editOperation = union([setCells, replaceText]);
 export const OfficeEditInputSchema = union([
-    object({ address: OfficeAddressSchema, changeId: changeId.optional(), operations: array(setCells, { minItems: 1 }) }, closed),
+    object({ address: OfficeAddressSchema, changeId: changeId.optional(), operations: array(editOperation, { minItems: 1 }) }, closed),
     object({ changeId, operation: object({ kind: union([literal('undo'), literal('applyAgain'), literal('keep')]) }, closed) }, closed),
 ]);
 export const OfficeEditResultSchema = union([
@@ -68,5 +77,7 @@ export type OfficeInspectInput = ReturnType<typeof OfficeInspectInputSchema.pars
 export type OfficeInspectResult = ReturnType<typeof OfficeInspectResultSchema.parse>;
 export type OfficeEditInput = ReturnType<typeof OfficeEditInputSchema.parse>;
 export type OfficeEditResult = ReturnType<typeof OfficeEditResultSchema.parse>;
+export type OfficeEditOperation = ReturnType<typeof editOperation.parse>;
+export type ReplaceTextOperation = ReturnType<typeof replaceText.parse>;
 export type XlsxOperation = ReturnType<typeof setCells.parse>;
 export type XlsxValue = ReturnType<typeof value.parse>;

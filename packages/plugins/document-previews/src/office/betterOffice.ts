@@ -3,6 +3,8 @@ import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 
 export const betterOfficeDependencyId = 'betteroffice';
 export const betterOfficeVersion = '0.2.0';
+export const betterOfficeWordReaderId = 'betteroffice-word-reader';
+export const betterOfficeAgentsVersion = '0.6.0';
 
 const decoder = new TextDecoder();
 
@@ -19,13 +21,18 @@ function readEngineCode(output: string): string | undefined {
     }
 }
 
-export async function acquireBetterOffice(context: PluginInvocationContext) {
+export async function acquireBetterOfficeExecutable(context: PluginInvocationContext, id: string) {
     const { services, signal } = context;
-    const runtime = await services.managedServices.dependencies.ensure(betterOfficeDependencyId, { signal });
+    const runtime = await services.managedServices.dependencies.ensure(id, { signal });
     if (runtime.state !== 'ready' || !runtime.executable) {
         throw new PluginError({ code: 'office_engine_unavailable' });
     }
-    const executable = runtime.executable;
+    return runtime.executable;
+}
+
+export async function acquireBetterOffice(context: PluginInvocationContext) {
+    const { services, signal } = context;
+    const executable = await acquireBetterOfficeExecutable(context, betterOfficeDependencyId);
     return async (args: readonly string[], input?: unknown): Promise<string> => {
         signal.throwIfAborted();
         const result = await services.exec.run({

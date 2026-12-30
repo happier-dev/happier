@@ -16,8 +16,10 @@ export type OfficeReview = Readonly<{
 const shown = (text: string | undefined, value: Delta['before']) => text ?? (value === null ? '' : String(value));
 
 /** Stands under the file, never over it: what changed, what follows from it, and the person's answer. */
-export function OfficeChangeCard({ review, onPrevious, onNext, onShow, onUndo, onKeep, onApplyAgain, onCheckAgain }: Readonly<{
+export function OfficeChangeCard({ review, head, notes = [], onPrevious, onNext, onShow, onUndo, onKeep, onApplyAgain, onCheckAgain }: Readonly<{
     review: OfficeReview;
+    head?: string;
+    notes?: readonly string[];
     onPrevious(): void;
     onNext(): void;
     onShow(): void;
@@ -47,9 +49,11 @@ export function OfficeChangeCard({ review, onPrevious, onNext, onShow, onUndo, o
     const newText = shown(delta.afterText, delta.after);
     const follows = change.consequences[0];
     const line = <p className="office-card-line">
-        <span>{delta.name ?? officePlaceWords(copy, delta.place)}</span>{' '}
-        {oldText ? <s aria-label={copy('officePage.was', { value: oldText })}>{oldText}</s> : null}{' '}
-        <b>{newText || copy('officePage.empty')}</b>
+        <span>{head ?? delta.name ?? officePlaceWords(copy, delta.place)}</span>
+        {head ? null : <>
+            {' '}{oldText ? <s aria-label={copy('officePage.was', { value: oldText })}>{oldText}</s> : null}{' '}
+            <b>{newText || copy('officePage.empty')}</b>
+        </>}
     </p>;
     return <section className="office-card" data-testid="office-change-card" data-many={count > 1 || undefined} aria-label={copy('officePage.change')}>
         <div className="office-card-words">
@@ -63,6 +67,7 @@ export function OfficeChangeCard({ review, onPrevious, onNext, onShow, onUndo, o
                         name: follows.name ?? officePlaceWords(copy, follows.place),
                         after: shown(follows.afterText, follows.after), before: shown(follows.beforeText, follows.before),
                     })}</small> : null}
+                {notes.length > 0 ? <small data-testid="office-change-notes">{notes.join(' ')}</small> : null}
             </button>
             {count > 1 ? <IconButton accessibilityLabel={copy('officePage.next')} disabled={index === count - 1} onPress={onNext}
                 icon={<OfficeGlyph name="arrow-right" size={18} />} testID="office-change-next" /> : null}

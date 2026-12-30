@@ -1,5 +1,5 @@
 import { OFFICE_ACTION_IDS } from './officeActionIds.js';
-import { betterOfficeDependencyId } from './betterOffice.js';
+import { betterOfficeDependencyId, betterOfficeWordReaderId } from './betterOffice.js';
 import { OfficeEditInputSchema, OfficeEditResultSchema, OfficeInspectInputSchema, OfficeInspectResultSchema } from './contracts.js';
 import { editOffice, inspectOffice } from './engine.js';
 
@@ -21,7 +21,10 @@ export const officeHostAccess = [
     { id: stagedAccess, capability: 'filesystem', reason: 'Stage a private workbook copy and retain the two versions for review.',
         scope: { locations: [{ root: 'pluginData', pathPrefix: 'office' }], access: ['read', 'write'] } },
     { id: processAccess, capability: 'process', reason: 'Run the managed BetterOffice file engine.',
-        scope: { executables: [{ kind: 'managedDependency', id: betterOfficeDependencyId }] } },
+        scope: { executables: [
+            { kind: 'managedDependency', id: betterOfficeDependencyId },
+            { kind: 'managedDependency', id: betterOfficeWordReaderId },
+        ] } },
 ] as const;
 
 const defaults = {

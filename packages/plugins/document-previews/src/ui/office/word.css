@@ -1,0 +1,15 @@
+/* A letter. The page is paper in both themes, so what is drawn on it is too. */
+.office-paragraph-frame { position: absolute; z-index: 7; box-sizing: content-box; margin: -5px -9px; padding: 5px 9px; border-radius: 7px; background: rgb(10 108 255 / .07); box-shadow: 0 0 0 2px #0a6cff; pointer-events: none; animation: office-fade .16s; }
+.office-docx-mark { box-sizing: border-box; animation: office-fade .42s backwards; }
+.office-docx-mark::before { content: ''; position: absolute; top: 0; bottom: 0; left: -13px; width: 3px; background: #9a5b00; opacity: .45; }
+.office-docx-mark[data-current=true]::before { opacity: 1; }
+
+.office-paragraph-before { flex: none; box-sizing: border-box; align-self: center; width: min(640px, 100% - 40px); margin-top: 12px; padding-left: 13px; border-left: 3px solid var(--o-need); animation: office-in .32s var(--o-ease); }
+.office-paragraph-before small { display: block; margin-bottom: 3px; font-size: 12px; line-height: 17px; color: var(--o-quiet); }
+.office-paragraph-before p { max-height: 24dvh; overflow-y: auto; font: 14px/21px Georgia, 'Times New Roman', serif; color: var(--o-quiet); white-space: pre-line; }
+.office-paragraph-before p:focus-visible { outline: 2px solid var(--happier-plugin-color-focus); outline-offset: 2px; }
+
+@media (max-width: 600px) {
+    .office-paragraph-before { width: calc(100% - 28px); margin-top: 10px; }
+    .office-paragraph-before p { max-height: 18dvh; }
+}

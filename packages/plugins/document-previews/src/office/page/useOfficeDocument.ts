@@ -5,6 +5,7 @@ import type { OpenableContentRef, PluginUiHostApi } from '@happier-dev/plugin-sd
 import { previewOffice } from '../../formats/office.js';
 import { documentFailureCode, previewDocumentBytes, readDocumentBytes, type Preview } from '../../preview.js';
 import type { OfficePlace, OfficeSource } from '../address.js';
+import type { HostedOfficeFormat } from './readOfficeFile.js';
 import { OfficeEditResultSchema, OfficeInspectResultSchema, type OfficeChange } from '../contracts.js';
 import { OFFICE_ACTION_REFS } from '../officeActionIds.js';
 import { rejectPassword } from '../password.js';
@@ -18,7 +19,7 @@ export type OfficeDocumentOptions = {
     file: Readonly<{
         ref: OpenableContentRef;
         source: Extract<OfficeSource, { kind: 'workspaceFile' }>;
-        format: 'xlsx';
+        format: HostedOfficeFormat;
         changeId?: string;
     }>;
     container: HTMLElement | null;
@@ -181,11 +182,11 @@ export function useOfficeDocument({ host, file, container, loadAdapter, watchFil
             closeTyping();
             revision = result.revision;
             observedSha256 = sha256;
-            publish({
+            publish(previous => ({
                 content: { status: 'ready', revision: result.revision, sha256, preview },
-                viewer: { status: 'loading' },
+                viewer: file.format === 'docx' && previous.viewer.status === 'ready' ? previous.viewer : { status: 'loading' },
                 selection: null, missingFonts: [], fontSubstitutions: [], typing: null,
-            });
+            }));
             await Promise.all([startViewer(result), inspectReview(requested ?? undefined)]);
         }
 

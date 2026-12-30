@@ -120,5 +120,8 @@
   "plugins.documentPreviews.typing.whyUnsupported": "この部分はここでは表示のみできます。",
   "plugins.documentPreviews.office.inspect": "Officeファイルを読む",
   "plugins.documentPreviews.office.edit": "Officeファイルを変更",
-  "plugins.documentPreviews.office.confirmEdit": "この変更をファイルに加えますか？"
+  "plugins.documentPreviews.office.confirmEdit": "この変更をファイルに加えますか？",
+  "plugins.documentPreviews.officePage.newWords": "この段落の新しい文章",
+  "plugins.documentPreviews.officePage.restAsWas": "ほかはすべて元のままです。",
+  "plugins.documentPreviews.word.contents": "ページ番号は Word で開くと更新されます。"
 }
