@@ -285,8 +285,6 @@ export default defineConfig({
             ...createVitestExpoRouterAliases(resolve('./sources/dev'), true),
             // `react-native-gesture-handler` imports React Native internals (Flow syntax) in node.
             ...createVitestGestureHandlerAliases(resolve('./sources/dev')),
-            // The colour picker's build loads the gesture handler's native entry by itself, past the aliases above.
-            { find: /^reanimated-color-picker$/, replacement: resolve('./sources/dev/testkit/mocks/reanimatedColorPickerModule.ts') },
             // `react-native-webview` depends on RN native modules and internals.
             { find: /^react-native-webview$/, replacement: resolve('./sources/dev/reactNativeWebviewStub.ts') },
             // Some dependencies accidentally pull in `expo` (which expects bundler-only runtime modules).
