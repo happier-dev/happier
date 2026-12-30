@@ -71,7 +71,7 @@ import { ScmHostingPullRequestLifecycleV1Schema, type ScmHostingPullRequestLifec
 import { normalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity, type ScmHostingRepositoryIdentityV1 } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { GITHUB_EVENT_SETUP_ACTIONS_V1 } from '@happier-dev/protocol/automations/automationEventSetupResultV1';
 import { convertLegacyAutomationRecipeToInlineWorkflowV1 } from '@happier-dev/protocol/automations/automationLegacyWorkflowV1';
-import { isWorkflowRunStartedByOriginAgentV1, WorkflowAcceptedSnapshotV1Schema, WorkflowResolvedInputsV1Schema, type WorkflowAcceptedSnapshotV1, type WorkflowDefinitionMetadataV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import { isWorkflowRunStartedByOriginAgentV1, WorkflowAcceptedSnapshotV1Schema, WorkflowResolvedInputsV1Schema, type WorkflowAcceptedSnapshotV1, type WorkflowDefinitionMetadataV1, type WorkflowDefinitionSavedByV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { materializeWorkflowAcceptedSnapshotV1, workflowRequiresMachineStartCapacityV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { projectWorkflowActionTriggerEventOccurrenceV1, projectWorkflowSessionAttentionEventOccurrenceV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import type { WorkflowTargetUnavailableReasonV1 } from '@happier-dev/protocol/workflows/workflowTargetUnavailableReasonV1';
@@ -2530,6 +2530,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
   token: string;
   accountId: string;
   machineId: string;
+  machineOwnRuntime?: boolean;
   resolveAccountEncryption: (signal?: AbortSignal) => Promise<WorkflowRunAccountEncryptionV1>;
   isAcceptedAuthorizationCurrent: WorkflowAcceptedAuthorizationCurrentness;
   waitForNewWorkAdmission?: (signal?: AbortSignal) => Promise<void>;
@@ -2980,7 +2981,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       const readRepositoryWorkflow = params.readRepositoryWorkflow;
       const project = repositoryProject && { machineId: repositoryProject.machineId, directory: repositoryProject.directory,
         workspaceRefId: repositoryProject.workspaceRefId };
-      const repositorySources = new Map<string, Promise<WorkflowResolvedRepositoryDefinitionV1>>();
+      const ownerSchedule = params.machineOwnRuntime && cause.kind === 'trigger' && cause.triggerKind === 'schedule';
+      const repositorySources = new Map<string, Promise<WorkflowResolvedRepositoryDefinitionV1 & { savedBy?: WorkflowDefinitionSavedByV1 }>>();
       const readRepository = (workflow: string) => {
         let opened = repositorySources.get(workflow);
         if (!opened) {
@@ -2988,7 +2990,13 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             if (!readRepositoryWorkflow || !project) throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
             const file = await readRepositoryWorkflow({ workflow, commit: repositoryBaseCommit, project, signal: claim.signal });
             if (file.consent !== 'trusted') throw Object.assign(new Error('approval_required'), { code: 'approval_required' });
-            return projectWorkflowRepositoryDefinitionV1(repositoryBaseBranch === undefined ? file : { ...file, branch: repositoryBaseBranch });
+            const resolved = projectWorkflowRepositoryDefinitionV1(repositoryBaseBranch === undefined ? file : { ...file, branch: repositoryBaseBranch });
+            if (!ownerSchedule) return resolved;
+            return {
+              ...resolved,
+              acceptedSource: { ...resolved.acceptedSource, trustedByAccountId: params.accountId },
+              savedBy: { kind: 'person' as const, accountId: params.accountId },
+            };
           })();
           repositorySources.set(workflow, opened);
         }

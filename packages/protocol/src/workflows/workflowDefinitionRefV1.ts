@@ -2,6 +2,7 @@ import { ScmCommitOidSchema } from '../scm/commitPublication.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '../plugins/contributionIdentity.js';
+import { preservedBoundedNfcString } from '../strings/preservedBoundedNfcString.js';
 import { QualifiedProjectKeyV1Schema, WorkspaceAddressV2Schema } from '../workspaces/workspaceRefV1.js';
 
 export type WorkflowDefinitionRefV1 =
@@ -49,16 +50,18 @@ export const WorkflowAcceptedRepositorySourceV1Schema = lazyZodSchema(() => z.st
   kind: z.literal('repo'),
   workflow: WorkflowRepositoryRefV1Schema,
   digest: WorkflowRepositoryDigestV1Schema,
+  /** The Account whose standing approval admitted these exact bytes for its scheduled Run. */
+  trustedByAccountId: z.optional(preservedBoundedNfcString(191, 'Account ids')),
   ...WorkflowRepositorySourceLocationV1Schema.shape,
 }));
 export type WorkflowAcceptedRepositorySourceV1 = z.infer<typeof WorkflowAcceptedRepositorySourceV1Schema>;
 
 export const WorkflowListedRepositorySourceV1Schema = lazyZodSchema(() => z.strictObject({
-  ...z.omit(WorkflowAcceptedRepositorySourceV1Schema, { kind: true }).shape,
+  ...z.omit(WorkflowAcceptedRepositorySourceV1Schema, { kind: true, trustedByAccountId: true }).shape,
   path: WorkflowRepositoryPathV1Schema,
 }));
 
-export function projectWorkflowListedRepositorySourceV1({ kind: _kind, ...source }: WorkflowAcceptedRepositorySourceV1) {
+export function projectWorkflowListedRepositorySourceV1({ kind: _kind, trustedByAccountId: _trustedByAccountId, ...source }: WorkflowAcceptedRepositorySourceV1) {
   const ref = parseWorkflowDefinitionRefV1(source.workflow);
   if (ref?.kind === 'repo') return { ...source, path: ref.path };
 }

@@ -610,6 +610,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
         ...(requesterWorkAttributionV1 ? { requesterWorkAttributionV1 } : {}),
         accountId: params.accountId,
         machineId: input.machineId,
+        machineOwnRuntime: params.machineOwnRuntime,
         preparePullRequestPublication,
         onCommittedTransition: async transition => {
           if (!transition.publicationRecovery) {

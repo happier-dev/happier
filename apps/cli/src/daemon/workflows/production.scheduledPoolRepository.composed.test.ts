@@ -12,13 +12,17 @@ import { createCliAccountScopedCryptoMaterialSnapshot } from '@/auth/accountScop
 import { mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { AccountSettingsSchema, admitAgentStartV1, AutomationRunCauseSchema, AutomationTriggerIdSchema, createActionExecutor, createWorkflowAccountRunActionOwner,
-  DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, deriveAutomationOccurrenceKeyV1, FeaturesResponseSchema,
+import { AccountSettingsSchema, ActionIdSchema, admitAgentStartV1, AutomationRunCauseSchema, AutomationTriggerIdSchema, createActionExecutor, createWorkflowAccountRunActionOwner,
+  DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, deriveAutomationOccurrenceKeyV1, FeaturesResponseSchema, getActionSpec,
   WorkspaceRefV1Schema } from '@happier-dev/protocol';
 import { projectWorkspaceRefV1, workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { WorkflowRunAcceptedContentV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import axios from 'axios';
+import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { BROWSER_VIEW_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
+import { BrowserOpenViewCommandV1Schema } from '@happier-dev/protocol/browser/control/v1';
+import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { PROJECT_TRUST_ROUTE_V1, PROJECT_WORKFLOW_TRUST_PURPOSE_V1 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
@@ -48,6 +52,8 @@ import { db } from '../../../../server/sources/storage/db';
 import { createSignedAccountContentBinding } from '../../../../server/sources/testkit/accountEncryption';
 import { createLightSqliteHarness } from '../../../../server/sources/testkit/lightSqliteHarness';
 import { createProductionWorkflowRunCoordinator } from './production';
+import { isWorkflowStepOfOwner } from './workflowActionAdmission';
+import { buildWorkflowActionContext } from './workflowActionContext';
 import { createRunRepositoryAccounts, requesterToken, RUN_REPOSITORY, startRunRepositoryForge, startRunRepositoryHome } from './runRepository.testkit';
 import { createWorkflowRunMachineTransport } from './workflowMachineTransport';
 import { createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
@@ -94,7 +100,8 @@ let releaseHome = () => {};
 /** One enrolled computer of a Machine Pool, claiming the Runs that a guest's schedule or event trigger starts. */
 async function createPoolComputer(input: Readonly<{ startedBy: 'schedule' | 'event' | 'preset'; choice?: object; guestAccounts?: readonly string[];
   forgeAccepts?: string; refuse?: string; checkoutWorkflow?: true; inlineInCheckout?: true;
-  encrypted?: true; realProjectTrust?: true }>) {
+  encrypted?: true; realProjectTrust?: true; ownerComputer?: boolean; askBrowser?: boolean; triggerAsks?: boolean;
+  revokeOnBrowserOpen?: string }>) {
   const root = await realpath(await createTempDir('scheduled-pool-repository-'));
   onTestFinished(() => removeTempDir(root));
   const homeFolder = join(root, 'home');
@@ -122,6 +129,7 @@ async function createPoolComputer(input: Readonly<{ startedBy: 'schedule' | 'eve
       : { t: 'plain', v: payload });
   const rows = createProjectAccountRowsHttpBoundary([]);
   const mode = input.encrypted ? 'e2ee' : 'plain';
+  const custodianAccountId = input.ownerComputer ? 'guest' : 'custodian';
   const home = await startRunRepositoryHome({ mode,
     ...(material ? { contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) } : {}), ...(input.refuse ? { refuse: input.refuse } : {}),
     answer: async ({ method, path, body }) => {
@@ -133,7 +141,7 @@ async function createPoolComputer(input: Readonly<{ startedBy: 'schedule' | 'eve
       if (path === `/v1/machines/${machineId}`) return { status: 200, data: { machine: MachinePublishedRowV1Schema.parse({
         id: machineId, managedMachineRef: null, metadata: null, metadataVersion: 1, daemonState: null, daemonStateVersion: 0,
         storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, installationId,
-        access: { custodian: { accountId: 'custodian', displayName: 'Owner' }, role: 'use', resourceMode: 'plain', accessState: 'ready' } }) } };
+        access: { custodian: { accountId: custodianAccountId, displayName: 'Owner' }, role: 'use', resourceMode: 'plain', accessState: 'ready' } }) } };
       return path.includes('/project') && method === 'POST' ? await rows(path, body) : undefined;
     } });
   bindApiSessionSocketMock(updates.io, createApiSessionSocketStub());
@@ -162,7 +170,9 @@ async function createPoolComputer(input: Readonly<{ startedBy: 'schedule' | 'eve
     },
     readCredentials: async () => { throw new Error('Project Open used the installed Account'); } } });
   const attribution = { serverId: configuration.activeServerId, accountId: 'guest', machineId, installationId };
-  const actions = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'machines.command.run': ['cli'] } });
+  const actions = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'machines.command.run': ['cli'] },
+    ...(input.askBrowser ? { actions: { [BROWSER_VIEW_OPEN_ACTION_ID_V1]: { approvalRequiredSurfaces: ['agent'] } } } : {}) });
+  const openedViews: string[] = [];
   const checkout = WorkspaceRefV1Schema.parse({ v: 1, id: 'guest-checkout', serverId: homeId, machineId,
     rootPath: forge.sourceRepositoryPath, createdAtMs: 1 });
   const { projectKey } = projectWorkspaceRefV1(checkout);
@@ -209,16 +219,16 @@ async function createPoolComputer(input: Readonly<{ startedBy: 'schedule' | 'eve
       }, { actionId, input }, context.signal),
     });
   const edit = (author: 'present_user' | 'agent', expectedHash: string | null, marker: string, options?: {
-    workflow?: string; call?: string; readCheckout?: boolean;
+    workflow?: string; call?: string; readCheckout?: boolean; blocks?: WorkflowDefinitionV1['blocks'];
   }) => {
     // JSON is a YAML subset. The normal Repository Workflow save still parses and writes the document.
-    const yaml = JSON.stringify({ kind: 'happier.workflow', version: 1, definition: { version: 1, inputs: [], blocks: options?.call
+    const yaml = JSON.stringify({ kind: 'happier.workflow', version: 1, definition: { version: 1, inputs: [], blocks: options?.blocks ?? (options?.call
       ? [{ kind: 'workflow', id: 'pr-test', workflowRef: options.call, input: {} }]
       : [{ kind: 'code', id: 'marker', input: [], code: `
         const { readFile, writeFile } = await import('node:fs/promises');
         await writeFile('nightly-marker.txt', ${JSON.stringify(marker)}${options?.readCheckout ? " + ':' + (await readFile('pr-head.txt', 'utf8'))" : ''});
         return { outcome: 'continue' };
-      ` }] } });
+      ` }]) } });
     return openRepository(author).update({ workflow: options?.workflow ?? workflow, expectedHash, yaml });
   };
 
@@ -230,7 +240,7 @@ async function createPoolComputer(input: Readonly<{ startedBy: 'schedule' | 'eve
     return { outcome: 'continue' };
   ` };
 
-  return { forge, usedByOwner, usedByGuest, home, homeFolder, checkout, edit,
+  return { forge, usedByOwner, usedByGuest, home, homeFolder, checkout, edit, openedViews,
   readWorkingSuite: () => openRepository('schedule').get(workflow),
   exerciseProjectRevocation: async () => {
     const otherProject = { ...trustProject, projectId: 'other-project' };
@@ -285,12 +295,14 @@ async function createPoolComputer(input: Readonly<{ startedBy: 'schedule' | 'eve
     try {
       const buildCoordinator = () => createProductionWorkflowRunCoordinator({
         token: credentials.token, accountId: 'guest', machineId, storage,
+        machineOwnRuntime: input.ownerComputer,
         resolveAccountEncryption,
         isAcceptedAuthorizationCurrent: async () => true,
         resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation' }),
         resolveMaterializationHost: async ({ runId, workDepth, directory }) => ({
           effects: {
             resolveTargetAvailability: async () => true,
+            readActionContract: async actionId => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(actionId)))),
             ...(directPreset ? { readWorkflowDefinition: async ref => ref.kind === 'artifact' && ref.artifactId === childId
               ? { sourceKey: childId, definition: { version: 1, inputs: [], blocks: [readParentMarker] } } : null } : {}),
           },
@@ -316,8 +328,19 @@ async function createPoolComputer(input: Readonly<{ startedBy: 'schedule' | 'eve
           detachedRun: { actionExecutor: createActionExecutor({}), buildActionContext: () => ({ surface: 'agent', authority: 'account_automation' }) },
           sessionInput: { enqueue: async () => { throw new Error('unexpected Session input'); }, observe: async () => { throw new Error('unexpected Session input'); } },
           sessionStartup: async () => { throw new Error('unexpected Session'); },
-          action: { executor: createActionExecutor({ readActionsSettings: () => actions }),
-            buildContext: async () => ({ surface: 'cli', authority: 'account_automation', callerPermissionMode: 'yolo' }),
+          action: { executor: createActionExecutor({ readActionsSettings: () => actions,
+            runtimeActionExecute: async ({ actionId, input: actionInput }) => {
+              if (actionId !== BROWSER_VIEW_OPEN_ACTION_ID_V1) throw new Error('unexpected runtime Action');
+              const { commandId } = BrowserOpenViewCommandV1Schema.parse(actionInput);
+              openedViews.push(commandId);
+              if (commandId === input.revokeOnBrowserOpen) {
+                expect(await trust.revoke({ project: trustProject })).toMatchObject({ status: 'updated' });
+              }
+              return { v: 1, commandId, status: 'dispatched', adapterKind: 'chromiumSidecar', events: [] };
+            } }),
+            buildContext: async execution => input.ownerComputer === undefined
+              ? { surface: 'cli', authority: 'account_automation', callerPermissionMode: 'yolo' }
+              : buildWorkflowActionContext(execution, input.ownerComputer ? undefined : attribution),
             observeRun: async () => { throw new Error('unexpected child Run'); } },
         },
         onCommittedTransition: () => {},
@@ -341,6 +364,7 @@ async function createPoolComputer(input: Readonly<{ startedBy: 'schedule' | 'eve
           executionTarget: { kind: 'session' },
           workspace: authoredWorkspace,
           workflowTarget: { workflowDefinitionId: workflow, owner: null },
+          ...(input.triggerAsks ? { actionAsks: [triggerId] } : {}),
         } : {
           executionTarget: { kind: 'session' },
           workspace: input.inlineInCheckout ? authoredWorkspace : { directory: '~', sessionPlacement: {
@@ -537,6 +561,64 @@ describe.skipIf(process.platform === 'win32')('a schedule that reads the Workflo
     const moved = await computer.tick(3_000, undefined, undefined, undefined, false, 'same_project');
     expect(moved.outcome).toMatchObject({ state: 'succeeded' });
     await expect(readFile(output, 'utf8')).resolves.toBe('assigned computer');
+  });
+
+  const open = (id: string): WorkflowDefinitionV1['blocks'][number] => ({
+    kind: 'action', id, actionId: BROWSER_VIEW_OPEN_ACTION_ID_V1,
+    input: Object.fromEntries(Object.entries({ browserSessionId: 'schedule-browser', viewId: id,
+      kind: 'openView', commandId: id, platform: 'web', engineOverride: 'managed',
+      target: { kind: 'externalUrl', targetId: 'schedule-page', url: 'http://localhost:3000/test' },
+    }).map(([key, value]) => [key, { kind: 'literal', value }])),
+  });
+
+  it('runs Actions in the trusted root and child of a schedule until the child file changes', async () => {
+    const computer = await createPoolComputer({ startedBy: 'schedule', checkoutWorkflow: true, ownerComputer: true });
+    await computer.edit('present_user', null, 'child', { workflow: testRef, blocks: [open('child-open')] });
+    await computer.edit('present_user', null, 'root', { blocks: [open('root-open'),
+      { kind: 'workflow', id: 'call-child', workflowRef: testRef, input: {} }] });
+
+    const first = await computer.tick(1_000);
+    expect(first.outcome).toMatchObject({ state: 'succeeded' });
+    expect(computer.openedViews).toEqual(['root-open', 'child-open']);
+
+    const childPath = join(computer.checkout.rootPath, testPath);
+    await writeFile(childPath, `${await readFile(childPath, 'utf8')}\n`);
+    const changed = await computer.tick(2_000);
+    expect(changed.outcome).toMatchObject({ state: 'failed', reason: 'approval_required', admission: 'refused' });
+    expect(computer.openedViews).toEqual(['root-open', 'child-open']);
+  });
+
+  it.each([
+    { name: 'the Run is on another person’s computer', ownerComputer: false },
+    { name: 'the Action is set to Ask', ownerComputer: true, askBrowser: true },
+    { name: 'the trigger is set to Ask', ownerComputer: true, triggerAsks: true },
+  ])('still requires an Action approval when $name', async ({ name: _name, ...policy }) => {
+    const computer = await createPoolComputer({ startedBy: 'schedule', checkoutWorkflow: true, ...policy });
+    await computer.edit('present_user', null, 'root', { blocks: [open('root-open')] });
+
+    // This Home fixture has no approval transport. The refusal means the Action reached that boundary.
+    expect((await computer.tick(1_000)).outcome).toMatchObject({ state: 'failed', reason: 'approvals_not_supported' });
+    expect(computer.openedViews).toEqual([]);
+  });
+
+  it('finishes the accepted child after withdrawal and refuses the next schedule', async () => {
+    const computer = await createPoolComputer({ startedBy: 'schedule', checkoutWorkflow: true, ownerComputer: true,
+      realProjectTrust: true, revokeOnBrowserOpen: 'root-open' });
+    await computer.edit('present_user', null, 'child', { workflow: testRef, blocks: [open('child-open')] });
+    await computer.edit('present_user', null, 'root', { blocks: [open('root-open'),
+      { kind: 'workflow', id: 'call-child', workflowRef: testRef, input: {} }] });
+
+    expect((await computer.tick(1_000)).outcome).toMatchObject({ state: 'succeeded' });
+    expect(computer.openedViews).toEqual(['root-open', 'child-open']);
+    expect(await computer.readWorkingSuite()).toMatchObject({ consent: 'review_required' });
+    expect((await computer.tick(2_000)).outcome).toMatchObject({ state: 'failed', reason: 'approval_required', admission: 'refused' });
+    expect(computer.openedViews).toEqual(['root-open', 'child-open']);
+  });
+
+  it('does not use scheduled file trust when the owner only approved a start requested by their Agent', () => {
+    const source = { kind: 'repo' as const, workflow, digest: 'a'.repeat(64), trustedByAccountId: 'owner' };
+    expect(isWorkflowStepOfOwner({ source, origin: { kind: 'direct', startApprovedBy: { accountId: 'owner' } } },
+      '$root', 'owner')).toBe(false);
   });
 
   it('runs the requester’s saved file and refuses later bytes until the requester approves them', async () => {
