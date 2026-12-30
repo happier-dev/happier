@@ -385,7 +385,8 @@ function CrewStart(props: CrewBranchControls & Readonly<{
             : allDone ? t('stepIn.allDone', { count: pieceCount }) : readCrewRowLine(item, job), density: 'compact' as const,
         icon: <AgentMarkGlyph agentId={item.agentId ?? (run ? resolveSessionAgentActivityPresentation({ ...run.row, sessionAgentId: props.leadAgentId }).agentId : null)} size={MARK_SIZE} />,
         // "Builder › 2": what this row started, seen without opening it (lab agentsPanel:a), and the Automations on it.
-        titleMeta: joinHappierFacts(shownPause ? t('stayInCharge.newPaused') : item.place ? t('stepIn.onComputer', { name: item.place }) : undefined,
+        titleQualifierWhole: true,
+        titleQualifier: joinHappierFacts(shownPause ? t('stayInCharge.newPaused') : item.place ? t('stepIn.onComputer', { name: item.place }) : undefined,
             started.length > 0 ? t('crews.childCount', { count: started.length }) : undefined,
             item.open.kind === 'session' && item.status.state !== 'archived' ? automationFact(props.automationCount(item.open.sessionId)) : undefined) || undefined,
         ...treeRowProps(props.place),
@@ -529,6 +530,6 @@ const styles = StyleSheet.create(theme => ({
     // Beside facts a label steps back; here the label is the member, and the sentence about who has not started is not.
     name: { color: theme.colors.text.primary },
     end: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
-    below: { alignItems: 'flex-start', gap: theme.space.s8 },
+    below: { alignItems: 'flex-start', gap: theme.space.s8, paddingTop: theme.space.s4 },
     failure: { color: theme.colors.text.secondary },
 }));

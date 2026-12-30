@@ -88,6 +88,7 @@ import { SessionCrewRowSheet } from './SessionCrewRowSheet';
 import { SessionWorkBoard } from './SessionWorkBoard';
 import { SessionWorkFlow } from './SessionWorkFlow';
 import { SessionWorkOverview } from './SessionWorkOverview';
+import { SessionWorkProgress } from './SessionWorkProgress';
 import { WorkPieceSection } from './WorkPieceRow';
 import { filterWorkProjection, isOnWorkPiece, selectWorkPieces } from './workPieces';
 import { useWorkShow } from './WorkShowFilter';
@@ -613,7 +614,8 @@ export const SessionWorkView = React.memo((props: Readonly<{
     const showsBoard = view === 'board' && projection !== null;
     const showsFlow = view === 'flow' && projection !== null;
     const showsTimeline = view === 'timeline' && projection !== null;
-    const crewTree = showsBoard || showsFlow || showsTimeline || (view === 'map' && workMap) ? null : crewRoster;
+    const showsList = !(showsBoard || showsFlow || showsTimeline || (view === 'map' && workMap));
+    const crewTree = showsList ? crewRoster : null;
     const [missingAccount, setMissingAccount] = React.useState<(CrewRowAccountMissing & {
         serverId: string | null; sessionId: string; accountId: string | undefined;
     })>();
@@ -903,6 +905,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
                         <SessionWorkPlanRow sessionId={props.sessionId} serverId={sessionServerId} />
                         <SessionWorkStepsRow sessionId={props.sessionId} serverId={sessionServerId} />
                     </WorkFlatSheet>
+                    {showsList && projection ? <SessionWorkProgress projection={projection} crew={crewTree !== null} /> : null}
                     {fullStateGroups ? <WorkGoOnLine groups={crewTree?.groups ?? fullStateGroups} besideCrew={crewTree !== null} /> : null}
                     {crewTree && fullStateGroups && roles && session && sessionServerId ? (
                         <SessionCrewTree

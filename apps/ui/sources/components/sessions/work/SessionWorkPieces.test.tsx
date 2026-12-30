@@ -80,6 +80,19 @@ describe('pieces and agents in the views of a Session’s work', () => {
         await screen.unmount();
     }, 180_000);
 
+    it('says over the crew how far the job is and explains only the blocks somebody’s row shows', async () => {
+        const { SessionWorkProgress } = await import('./SessionWorkProgress');
+        const { projection } = await setup();
+        const screen = await renderScreen(<SessionWorkProgress crew projection={projection} />);
+        expect(screen.getTextContent()).toMatch(/^1 /);
+        // Two pieces stand as blocks on the writer's row, both begun. The finished one is nobody's block.
+        expect(screen.getTextContent()).toContain('stepIn.progress.begun');
+        expect(screen.getTextContent()).not.toContain('stepIn.progress.done');
+        await screen.update(<SessionWorkProgress crew projection={{ ...projection, pieces: [], piecesByWorkerKey: new Map() }} />);
+        expect(screen.getTextContent()).toBe('stepIn.progress.atWork');
+        await screen.unmount();
+    }, 180_000);
+
     it('lists what needs the person first and opens a piece where the Board does', async () => {
         const { WorkPieceSection } = await import('./WorkPieceRow');
         const { projection } = await setup();

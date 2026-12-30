@@ -27,7 +27,7 @@ afterEach(() => {
 });
 
 /** The left padding of the wrapper that holds the row's bottom element: where its content starts. */
-async function bottomStart(props: Readonly<{ withIcon: boolean; inset: 'row' | 'text' }>) {
+async function bottomStart(props: Readonly<{ withIcon: boolean; inset: 'row' | 'text'; level?: number }>) {
   const { Item } = await import('./Item');
   const { Text } = await import('@/components/ui/text/Text');
   const { StyleSheet } = await import('react-native');
@@ -38,6 +38,7 @@ async function bottomStart(props: Readonly<{ withIcon: boolean; inset: 'row' | '
       {...(props.withIcon ? { icon: <Text>mark</Text> } : {})}
       bottomElement={<Text testID="facts">2 tools</Text>}
       bottomElementInset={props.inset}
+      {...(props.level ? { treeGuide: { continues: Array.from({ length: props.level - 1 }, () => true), last: true } } : {})}
     />,
   );
   const holders = screen.findAll(
@@ -52,6 +53,13 @@ describe('Item bottomElementInset in a compact list row', () => {
   it('text starts the bottom element on the title edge, past the leading glyph', async () => {
     const row = await bottomStart({ withIcon: true, inset: 'row' });
     expect(await bottomStart({ withIcon: true, inset: 'text' })).toBeGreaterThan(row);
+  });
+
+  it('in a tree it follows the title further in with every level', async () => {
+    const first = await bottomStart({ withIcon: true, inset: 'text', level: 1 });
+    const step = first - await bottomStart({ withIcon: true, inset: 'text' });
+    expect(step).toBeGreaterThan(0);
+    expect(await bottomStart({ withIcon: true, inset: 'text', level: 2 })).toBeGreaterThan(first);
   });
 
   it('a row without a glyph has no title offset to follow', async () => {

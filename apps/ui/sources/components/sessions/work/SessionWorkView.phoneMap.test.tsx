@@ -570,12 +570,12 @@ describe('phone Work List → Map', () => {
             return shown.mock.lastCall![0].props;
         };
         try {
-            await vi.waitFor(() => expect(row('session-crew-open:session:builder')?.titleMeta).toBe(joinHappierFacts('crews.childCount', 'crews.automationCount')));
+            await vi.waitFor(() => expect(row('session-crew-open:session:builder')?.titleQualifier).toBe(joinHappierFacts('crews.childCount', 'crews.automationCount')));
             // The Account's one answer serves every row; no member asks for its own.
             expect(JSON.stringify(queries)).not.toContain('scopeSessionId');
             expect(row('session-crew-open:session:checker')).toBeUndefined();
             await screen.pressByTestIdAsync('session-crew-open:session:builder');
-            expect(row('session-crew-open:session:checker')).toMatchObject({ title: 'Checker', titleMeta: undefined });
+            expect(row('session-crew-open:session:checker')).toMatchObject({ title: 'Checker', titleQualifier: undefined });
             // Beneath a started member: its own Session takes the row.
             expect(await add('session-crew-add:session:builder', 'subagent')).toMatchObject({
                 sessionId: 'builder', as: 'subagent', under: { name: 'Builder' }, usedRoleIds: [], hasChildren: false });

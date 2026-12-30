@@ -1,11 +1,12 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import { HAPPIER_WORK_PANE_METRICS, PiecePictureMini, type PiecePictureMark } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_WORK_PANE_METRICS, PieceMark } from '@happier-dev/plugin-ui/presentation';
 
 import { useWorkTheme } from '@/components/work/workTheme';
 import { t } from '@/text';
 
+import { readBlockState } from './SessionWorkProgress';
 import { useSessionWorkSources } from './sessionWorkSources';
 import type { WorkPiece } from './workPieces';
 
@@ -18,21 +19,18 @@ export function WorkRowPieces(props: Readonly<{ itemKey: string; inset?: boolean
     still?: boolean }>) {
     const pieces = useSessionWorkSources()?.projection.piecesByWorkerKey.get(props.itemKey);
     const theme = useWorkTheme();
-    const mark = (piece: WorkPiece): PiecePictureMark => ({ key: piece.key, state: piece.group, step: 0 });
-    const shut = React.useMemo(() => (pieces ?? []).filter(piece => piece.pause === 'held').map(mark), [pieces]);
-    const open = React.useMemo(() => (pieces ?? []).filter(piece => piece.pause !== 'held').map(mark), [pieces]);
-    const marks = [...open, ...shut];
-    if (marks.length < 2) return null;
-    const done = marks.filter(mark => mark.state === 'done').length;
+    if (pieces === undefined || pieces.length < 2) return null;
+    const shut = pieces.filter(piece => piece.pause === 'held');
+    const open = pieces.filter(piece => piece.pause !== 'held');
+    const done = pieces.filter(piece => piece.group === 'done').length;
+    const blocks = (own: readonly WorkPiece[]) => own.map(piece => <PieceMark key={piece.key} state={readBlockState(piece.group)} size={17} theme={theme} />);
     return (
         <View testID={`session-work-pieces:${props.itemKey}`} accessible accessibilityRole="image"
-            accessibilityLabel={t('stepIn.ready', { done, total: marks.length })} style={[props.inset === false ? null : styles.inset, props.still ? styles.still : null]}>
-            {shut.length === 0 ? <PiecePictureMini marks={open} theme={theme} /> : <View style={styles.gated}>
-                {open.length > 0 ? <PiecePictureMini marks={open} theme={theme} /> : null}
-                {/* The one under way goes through; nothing behind the gate begins. */}
-                <View testID={`session-work-gate:${props.itemKey}`} style={styles.gate} />
-                <View style={styles.shut}><PiecePictureMini marks={shut} theme={theme} /></View>
-            </View>}
+            accessibilityLabel={t('stepIn.ready', { done, total: pieces.length })} style={[styles.blocks, props.inset === false ? null : styles.inset, props.still ? styles.still : null]}>
+            {blocks(open)}
+            {/* The one under way goes through; nothing behind the gate begins. */}
+            {shut.length === 0 ? null : <View testID={`session-work-gate:${props.itemKey}`} style={styles.gate} />}
+            {shut.length === 0 ? null : <View style={[styles.blocks, styles.shut]}>{blocks(shut)}</View>}
         </View>
     );
 }
@@ -43,7 +41,7 @@ const styles = StyleSheet.create((theme) => ({
         paddingBottom: theme.space.s10,
     },
     still: { opacity: 0.55 },
-    gated: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s6 },
-    gate: { width: 2.5, height: 23, borderRadius: 2, marginVertical: -3, backgroundColor: theme.colors.text.primary },
+    blocks: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s4 },
+    gate: { width: 2.5, height: 23, borderRadius: 2, marginVertical: -3, marginHorizontal: 2, backgroundColor: theme.colors.text.primary },
     shut: { opacity: 0.55 },
 }));
