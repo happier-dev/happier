@@ -19,6 +19,7 @@ import { useFailureRepeats } from '@/components/projects/overview/sinceYouWereHe
 import { useProjectSinceYouWereHere, type ProjectSinceYouWereHereRow } from '@/components/projects/overview/sinceYouWereHere/useProjectSinceYouWereHere';
 import { allResultsRoute } from '@/components/results/allResultsRoute';
 import { readReturnedArtifactReference } from '@/components/results/returnedResult';
+import { useReturnedRunsRead } from '@/components/results/returnedRunName';
 import { useReturnedResults, type ReturnedResultsScope } from '@/components/results/useReturnedResults';
 import { ResultSheet, ReturnedResults, type ReturnedResultsItem } from '@/components/results/ReturnedResults';
 import { KeptPagesSection } from '@/components/sessions/board/kept/KeptPagesGroup';
@@ -84,7 +85,9 @@ function Groups({ workspaceRef, scope, presented, testID }: Readonly<{
     const waitingWork = React.useMemo(() => [{ items: needsYou.filter(row => 'kind' in row) }], [needsYou]);
     const results = useReturnedResults(scope, { enabled: presented, reuseCurrent: true });
     const navigate = React.useCallback((route: string) => { router.push(route as never); }, [router]);
-    const items = React.useMemo(() => results.rows.slice(0, GROUP_ROWS).map((row): ReturnedResultsItem => ({
+    const shown = React.useMemo(() => results.rows.slice(0, GROUP_ROWS), [results.rows]);
+    useReturnedRunsRead(shown, presented);
+    const items = React.useMemo(() => shown.map((row): ReturnedResultsItem => ({
         key: row.key,
         testID: `${testID}.cameBack.${row.key}`,
         reference: readReturnedArtifactReference(row.artifact, row.returnedVersion),
@@ -93,7 +96,7 @@ function Groups({ workspaceRef, scope, presented, testID }: Readonly<{
             navigate(artifactViewRoute(row.key, { serverId: row.serverId, bodyVersion: row.returnedVersion }));
             return true;
         },
-    })), [navigate, results.rows, testID]);
+    })), [navigate, shown, testID]);
     const keptHere = React.useCallback((sessionId: string) => belongsToProject({ serverId, sessionId }), [belongsToProject, serverId]);
     const kept = useKeptPages({ serverId, belongs: keptHere, enabled: presented });
     const waiting = loading || !results.loaded || kept.loading;

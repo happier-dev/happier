@@ -74,9 +74,11 @@ const answers: { targetId: string; input: unknown }[] = [];
 let inventoryStatus = 200;
 let runListStatus = 200;
 let runListReads = 0;
+const exactRunReads: string[][] = [];
 let queuedRuns: WorkflowRunSummaryV1[] = [];
 let homeHelper: Session | null;
 let returned: Extract<DecryptedArtifact, { isDecrypted: true }> | null;
+let workflowReturns: readonly Extract<DecryptedArtifact, { isDecrypted: true }>[];
 let keptLayout: ReturnType<typeof createLayoutArtifactHttpBoundary<ReturnType<typeof WidgetAreaLayoutV1Schema.parse>>> | null;
 const runtime = installSessionPaneRuntimeTestHarness({
     sessionId: leadId,
@@ -91,6 +93,7 @@ const runtime = installSessionPaneRuntimeTestHarness({
             const body = JSON.parse(String(init.body));
             if (body.operation === 'list') {
                 runListReads++;
+                if (body.request?.runIds) exactRunReads.push(body.request.runIds);
                 return runListStatus === 200 ? Response.json({
                     projection: body.request?.projection,
                     runs: body.request?.origin === 'automation' && body.request.states?.includes('queued') ? queuedRuns : [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {},
@@ -106,7 +109,8 @@ const runtime = installSessionPaneRuntimeTestHarness({
         if (url.pathname !== '/v1/artifacts' || url.searchParams.get('browserListed') !== 'true') return null;
         inventoryReads.push(url);
         if (inventoryStatus !== 200) return Response.json({ error: 'Forbidden' }, { status: inventoryStatus });
-        return createArtifactListHttpResponse(url, returned ? [createPlainArtifactHttpFixture(returned, accountId)] : []);
+        const rows = returned ? [returned] : workflowReturns;
+        return createArtifactListHttpResponse(url, rows.map(row => createPlainArtifactHttpFixture(row, accountId)));
     },
     rpc: async (method, input, targetId) => {
         if (method === RPC_METHODS.SESSION_USER_ACTION_ANSWER) {
@@ -122,8 +126,10 @@ beforeEach(() => {
     inventoryStatus = 200;
     runListStatus = 200;
     runListReads = 0;
+    exactRunReads.length = 0;
     queuedRuns = [];
     returned = null;
+    workflowReturns = [];
     homeHelper = null;
     keptLayout = null;
     answers.length = 0;
@@ -408,6 +414,24 @@ describe('Session Overview groups', () => {
                 expect(answers).not.toBeNull();
                 expect(screen.getTextContent(answers!)).toContain(helperQuestion);
             }, { timeout: 5_000 });
+        } finally { await screen.unmount(); }
+    });
+
+    it.each([2, 20])('shows held Workflow results from %i returns without requesting their Run names', async count => {
+        storage.getState().applySessions([session(leadId)]);
+        workflowReturns = Array.from({ length: count }, (_, index) => {
+            const title = `Overview result ${index}`;
+            return { id: `11111111-1111-4111-8111-${String(index + 1).padStart(12, '0')}`,
+                title, isDecrypted: true, sourceServerId: runtime.serverId, headerVersion: 1, bodyVersion: 1, seq: index + 1,
+                createdAt: 1, updatedAt: count - index,
+                rawHeader: { kind: 'markdown', title, returned: { v: 1, at: count - index, forSessionId: leadId,
+                    by: { kind: 'workflow_run', id: `overview-result-${index}`, sessionId: leadId } } } };
+        });
+        const screen = await renderScreen(<runtime.Wrapper><Groups demanded /></runtime.Wrapper>);
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId(`overview-came-back:${workflowReturns[0]!.id}`)).not.toBeNull());
+            await flushHookEffects();
+            expect(exactRunReads.map(ids => ids.length)).toEqual([]);
         } finally { await screen.unmount(); }
     });
 

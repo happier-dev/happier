@@ -43,6 +43,7 @@ import { formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
 import { RESULT_PICTURE_SIZE, ResultPicture } from './ResultPicture';
 import { ResultRow, ResultSheet } from './ReturnedResults';
 import { presentReturnedResult, readReturnedArtifactReference } from './returnedResult';
+import { useReturnedRunsRead } from './returnedRunName';
 import { useReturnedResults, type ReturnedResultRow, type ReturnedResultsScope } from './useReturnedResults';
 
 const LIST_MIN_WIDTH_PX = 320;
@@ -127,6 +128,7 @@ export function AllResults(props: Readonly<{
     onRetry: () => void;
 }>): React.ReactElement {
     const { rows, pages = NO_PAGES, state } = props;
+    const focused = useIsFocused();
     const held = rows.length + pages.length;
     const router = useRouter();
     const phone = useDeviceType() === 'phone';
@@ -140,6 +142,9 @@ export function AllResults(props: Readonly<{
         return [...rows, ...pages].filter(row => !search || present(row).title.toLocaleLowerCase().includes(search))
             .sort((left, right) => changedAt(right) - changedAt(left));
     }, [pages, query, rows]);
+    const namedResults = React.useMemo(() => listed.filter((row): row is ReturnedResultRow =>
+        !isPage(row) && readArtifactProvenance(row.artifact) !== null), [listed]);
+    useReturnedRunsRead(namedResults, focused);
     const rowByKey = React.useMemo(() => new Map(rows.map(row => [row.key, row])), [rows]);
     const open = React.useCallback((key: string | null) => {
         const page = pages.find(row => row.key === key);

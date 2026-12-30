@@ -31,7 +31,7 @@ import { ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1, ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V
 import { MANAGED_MACHINE_SIGN_IN_OCCURRENCE_ENTITY_PREFIX_V1, MANAGED_MACHINE_SIGN_IN_OCCURRENCES_PATH_V1, type ManagedMachineSignInOccurrenceV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 
-import { createDeferred, createMachineFixture, createMachineMetadataFixture, createPlainAccountEncryptionCurrentnessFixture, createSessionFixture, createSessionViewerFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, createMachineFixture, createMachineMetadataFixture, createPlainAccountEncryptionCurrentnessFixture, createSessionFixture, createSessionViewerFixture, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization/keys';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
@@ -2152,6 +2152,47 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         } finally {
             await screen.unmount();
         }
+    });
+
+    it.each([2, 20])('names only the shown Project returns out of %i', async count => {
+        listRuns.mockResolvedValue(page([]));
+        const { applyProjectAccountRowsFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
+        const { allResultsRoute } = await import('@/components/results/allResultsRoute');
+        const { router } = await import('expo-router');
+        const serverId = appliedSnapshot().serverId;
+        const workspaceRef = { id: 'checkout', serverId, machineId: 'machine-1', rootPath: '/repo', projectKey: 'anchor', createdAtMs: 1 };
+        applyProjectAccountRowsFixture(storage, { workspaceRefs: [workspaceRef] });
+        const returns = Array.from({ length: count }, (_, index): DecryptedArtifact => {
+            const id = `11111111-1111-4111-8111-${String(index + 1).padStart(12, '0')}`;
+            const title = `Project result ${index}`;
+            return { id, title, sourceServerId: serverId, isDecrypted: true, headerVersion: 1, bodyVersion: 1,
+                seq: index + 1, createdAt: 1, updatedAt: count - index,
+                rawHeader: { kind: 'markdown', title, projectKey: 'anchor',
+                    returned: { v: 1, at: count - index, by: { kind: 'workflow_run', id: `project-result-${index}` } } } };
+        });
+        seedArtifacts(Object.fromEntries(returns.map(result => [result.id, result])));
+        const { ProjectSinceYouWereHereWidgetBody } = await import('@/components/projects/widgets/ProjectSinceYouWereHereWidgetBody');
+        const screen = await renderScreen(<ProjectSinceYouWereHereWidgetBody
+            target={{ kind: 'project', projectKey: 'anchor', checkout: workspaceRef }} serverId={serverId} testID="since" />);
+        const exactReads = () => listRuns.mock.calls.flatMap(([request]) => Array.isArray(request.filter?.runIds) ? [request.filter.runIds] : []);
+        try {
+            const shown = Math.min(count, 3);
+            expect(returns.filter(result => screen.findByTestId(`since.cameBack.${result.id}`))).toHaveLength(shown);
+            await vi.waitFor(() => expect(exactReads()).toHaveLength(1));
+            expect.soft(exactReads().map(ids => ids.length)).toEqual([shown]);
+            expect.soft(exactReads()).toEqual([Array.from({ length: shown }, (_, index) => `project-result-${index}`)]);
+            if (count > shown) {
+                const hidden = returns.at(-1)!;
+                await act(async () => storage.getState().updateArtifact({
+                    ...hidden, headerVersion: 2, rawHeader: { ...hidden.rawHeader,
+                        returned: { v: 1, at: 1, by: { kind: 'workflow_run', id: 'replaced-hidden-result' } } },
+                }));
+                await flushHookEffects();
+                expect(exactReads()).toHaveLength(1);
+            }
+            await screen.pressByTestIdAsync('since.allResults');
+            expect(router.push).toHaveBeenCalledWith(allResultsRoute({ serverId, workspaceRefId: workspaceRef.id }));
+        } finally { await screen.unmount(); }
     });
 
     it('reads all newly visible Inbox permission details in one Session batch and withdraws on hide', async () => {

@@ -4,6 +4,9 @@ import { act, type ReactTestInstance } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { projectWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { ArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
+import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createWorkflowDefinitionFixture, createWorkflowRunListStorageFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 
 import { createDeferred, invokeTestInstanceHandler, pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
@@ -190,6 +193,60 @@ describe('/projects/results', () => {
             metadata: { kind: 'available', value: { title: 'Weekly stock list' } } }], storage.getState().profileScope); });
         await vi.waitFor(() => expect(textOf(page.findHostByTestId(`${row(1)}:by`)!)).toContain('Weekly stock list'));
         expect(textOf(page.findHostByTestId(`${row(1)}:by`)!)).not.toContain('Step one');
+    });
+
+    it.each([2, 20])('names all %i listed Workflow results, including the end of the list', async count => {
+        const ids = Array.from({ length: count }, (_, index) => `returned-run-${index + 1}`);
+        const exactReads: string[][] = [];
+        const runs = await Promise.all(ids.map((id, index) => createWorkflowRunListStorageFixture({
+            runs: [createWorkflowRunSummaryFixture({ id, ownerAccountId: fixture.accountId, origin: { kind: 'direct' }, state: 'succeeded' })],
+            definition: createWorkflowDefinitionFixture({
+                blocks: [{ kind: 'wait', id: 'confirm', name: 'Confirm the result',
+                    document: { text: 'Ready to continue?', references: [], attachments: [] } }],
+            }),
+            metadata: { title: `Workflow name ${index + 1}` },
+        })));
+        answer = async (url, init) => {
+            if (url.pathname === '/v1/features' || url.pathname === '/v1/features/authenticated') {
+                return Response.json(createRootLayoutFeaturesResponse({ features: { workflows: { enabled: true } } }));
+            }
+            if (url.pathname !== WORKFLOW_RUN_STORAGE_HTTP_PATH) return null;
+            const request = JSON.parse(String(init?.body)) as { request?: { runIds?: string[] } };
+            const requested = request.request?.runIds;
+            if (requested) exactReads.push(requested);
+            const selected = runs.filter(run => requested?.includes(run.runs[0]!.id));
+            return Response.json({ runs: selected.flatMap(run => run.runs),
+                acceptedEnvelopesByRunId: Object.assign({}, ...selected.map(run => run.acceptedEnvelopesByRunId)),
+                keyCensusByRunId: Object.assign({}, ...selected.map(run => run.keyCensusByRunId)) });
+        };
+        fixture.inventory = await Promise.all(ids.map(async (runId, index) => {
+            const number = index + 1;
+            return { ...document(number, `Listed result ${number}`, { returned: { ...returned, bodyVersion: 3,
+                by: { kind: 'workflow_run', id: runId, sessionId } } }),
+                provenance: await sealArtifactPrivateRevisionMetadata({ mode: 'plain', artifactId: id(number), bodyVersion: 3,
+                    provenance: { savedBy: { kind: 'agent', accountId: fixture.accountId, sessionId },
+                        source: { sessionId, machineId: 'results-machine', path: 'report.md', sha: 'a'.repeat(64) } } }) };
+        }));
+        const page = await openPage({ serverId: serverId(), sessionId });
+        await vi.waitFor(() => expect(exactReads).toHaveLength(1));
+        expect(exactReads).toEqual([[...ids].sort()]);
+        await vi.waitFor(() => {
+            for (const index of [1, count]) {
+                const name = page.findHostByTestId(`${row(index)}:by`);
+                expect(name === null ? '' : textOf(name)).toContain(`Workflow name ${index}`);
+            }
+        });
+        await page.pressByTestIdAsync('results:search:toggle');
+        await act(async () => {
+            invokeTestInstanceHandler(page.findHostByTestId('results:search'), 'onChangeText', `result ${count}`);
+        });
+        await vi.waitFor(() => expect(exactReads).toHaveLength(2));
+        expect(exactReads[1]).toEqual([ids.at(-1)]);
+        expect(page.findHostByTestId(row(1))).toBeNull();
+        await act(async () => {
+            invokeTestInstanceHandler(page.findHostByTestId('results:search'), 'onChangeText', '');
+        });
+        await vi.waitFor(() => expect(page.findHostByTestId(`${row(1)}:by`)).not.toBeNull());
     });
 
     it.each([1440, 390])('keeps the title and the search in place while the rows scroll, at width %i', async width => {

@@ -2,7 +2,6 @@ import * as React from 'react';
 import { readArtifactReturnedV1, readReturnedBodyVersionV1, readReturnedSessionIdV1, type ArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { createProjectAnchorOfKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 
-import { useReturnedRunsRead } from '@/components/results/returnedRunName';
 import { useArtifactInventoryRead } from '@/components/artifacts/useArtifactInventoryRead';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
@@ -99,6 +98,5 @@ export function useReturnedResults(scope: ReturnedResultsScope, { enabled, reuse
         previousRows.current = retainKeyedRows(previousRows.current, matching, row => row.key);
         return previousRows.current;
     }, [artifacts, accountScope?.accountId, inventoryServerId, projectKey, serverId, sessionId, snapshots, workspaceRefs]);
-    useReturnedRunsRead(rows, admitted);
     return { rows, loaded: inventoryServerId !== null && inventoryLoaded, failed: inventoryServerId !== null && inventory.failed, retry: inventory.retry };
 }
