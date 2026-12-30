@@ -5,6 +5,7 @@ import { renderHook, standardCleanup } from '@/dev/testkit';
 import { storage } from '@/sync/domains/state/storageStore';
 import { sessionMessageReplyKey } from '@/sync/api/session/sessionMessageReplyApi';
 import { useSessionReturnedAnswers } from '@/sync/store/hooks';
+import { readReturnedAnswer } from '@/sync/domains/session/input/returnedAnswer';
 
 afterEach(standardCleanup);
 
@@ -43,6 +44,20 @@ describe('returned answers: transcript-owned request subscriptions', () => {
                 ['answer', 'Confirmed replay'], ['pass', ''], ['answer', ''],
             ]);
         } finally { await hook.unmount(); }
+    });
+
+    it('leaves the result of started work out, because it answers no request', async () => {
+        resetStore();
+        const result = message('w', undefined, 'The helper has finished');
+        result.meta = { happierInputAuthorityV1: { v: 1, producer: 'sessionAction',
+            permission: { admittedPermissionCeiling: 'read-only' }, caller: { kind: 'host' },
+            returnedAnswer: { outcome: 'answer', delivery: 'wake',
+                startedWork: { kind: 'execution_run', sessionId: 'source', runId: 'helper', localId: 'w' } } } };
+        storage.getState().applyMessages('source', [result, message('a', 'one', 'Asked and answered')]);
+        const row = Object.values(storage.getState().sessionMessages.source.messagesById).find(entry => entry.localId === 'w');
+        expect(row && readReturnedAnswer(row)?.startedWork).toMatchObject({ runId: 'helper' });
+        expect(Object.keys(storage.getState().sessionMessages.source.returnedAnswersByRequest ?? {}))
+            .toEqual([sessionMessageReplyKey({ sessionId: 'receiver', localId: 'one' })]);
     });
 
     it('does at most one transcript walk for an unrelated arrival with 20 Ask records and 1000 rows, with zero record renders', async () => {

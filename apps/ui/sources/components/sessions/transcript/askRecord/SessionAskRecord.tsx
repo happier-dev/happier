@@ -28,6 +28,7 @@ import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAcc
 import type { ReturnedAnswerEntry } from '@/sync/store/sessionReturnedAnswers';
 import { usePlainSessionWaitsForResume } from '@/components/sessions/pending/usePlainSessionWaitsForResume';
 import { readSessionMessageInvocation } from '@/components/sessions/transcript/references/readSessionMessageInvocation';
+import { readReturnedAnswerRequestKey } from '@/sync/domains/session/input/returnedAnswer';
 import { sessionMessageReplyKey } from '@/sync/api/session/sessionMessageReplyApi';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import {
@@ -569,13 +570,7 @@ export function SessionAskRecordContent(
       new Map(
         returned
           .filter((entry) => entry.answer.outcome === 'answer' && entry.snippet)
-          .map((entry) => [
-            sessionMessageReplyKey({
-              sessionId: entry.answer.requestSessionId,
-              localId: entry.answer.requestLocalId,
-            }),
-            entry.snippet,
-          ]),
+          .map((entry) => [readReturnedAnswerRequestKey(entry.answer), entry.snippet]),
       ),
     [returned],
   );

@@ -7,6 +7,7 @@ import type { SessionMessageReplyReadResultV1 } from '@happier-dev/protocol/sess
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { CoordinationMessageRefV1 } from '@happier-dev/protocol/discussions/references';
 import { readSessionMessageReplies, sessionMessageReplyKey } from '@/sync/api/session/sessionMessageReplyApi';
+import { readReturnedAnswerRequestKey } from '@/sync/domains/session/input/returnedAnswer';
 import { subscribeSessionMessageReplyInvalidation } from '@/sync/runtime/sessionMessageReplyInvalidation';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { readSessionMessageInvocation, type SessionMessageInvocationEntry } from './readSessionMessageInvocation';
@@ -127,7 +128,10 @@ export function projectSessionMessageInvocationRead(input: Readonly<{
     const homeServerId = input.homeServerId;
     if (!invocation || !homeServerId) return { status: 'unavailable' };
     const returned = new Map<string, SessionInputReturnedAnswerV1>();
-    for (const answer of input.returnedAnswers) returned.set(sessionMessageReplyKey({ sessionId: answer.requestSessionId, localId: answer.requestLocalId }), answer);
+    for (const answer of input.returnedAnswers) {
+        const requestKey = readReturnedAnswerRequestKey(answer);
+        if (requestKey) returned.set(requestKey, answer);
+    }
     const replies = input.replies;
     const targets = invocation.targets.map((row): SessionMessageInvocationTarget => {
         const sameHome = areServerProfileIdentifiersEquivalent(row.target.serverId, homeServerId);

@@ -1,8 +1,7 @@
 import type { Message } from '@happier-dev/session-core/messages';
 import type { SessionInputReturnedAnswerV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { sessionMessageReplyKey } from '@/sync/domains/session/input/sessionMessageReplyKey';
 import { isPendingMessageForRecipient } from '@/sync/domains/pending/pendingMessageRecipient';
-import { readPendingReturnedAnswer, readReturnedAnswer } from '@/sync/domains/session/input/returnedAnswer';
+import { readPendingReturnedAnswer, readReturnedAnswer, readReturnedAnswerRequestKey } from '@/sync/domains/session/input/returnedAnswer';
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { isPendingOutboxProjectionVisible } from '@/sync/engine/pending/pendingOutboxProjectionIdentity';
 import type { PendingMessage } from '@/sync/domains/state/storageTypes';
@@ -27,10 +26,6 @@ function projectReturnedAnswer(message: Message): ReturnedAnswerEntry | null {
     return { messageId: message.id, answer, snippet };
 }
 
-function entryKey(entry: ReturnedAnswerEntry): string {
-    return sessionMessageReplyKey({ sessionId: entry.answer.requestSessionId, localId: entry.answer.requestLocalId });
-}
-
 /**
  * Owned by the transcript commit: ordinary arrivals examine changed rows only. Missing projections
  * on retained transcripts are admitted once; replacement/reset/eviction use the transcript's lifetime.
@@ -48,8 +43,8 @@ export function applySessionReturnedAnswerChanges(input: Readonly<{
     for (const change of changes) {
         const next = projectReturnedAnswer(change.next);
         const beforeAnswer = change.previous ? readReturnedAnswer(change.previous) : null;
-        const beforeKey = beforeAnswer ? sessionMessageReplyKey({ sessionId: beforeAnswer.requestSessionId, localId: beforeAnswer.requestLocalId }) : null;
-        const nextKey = next ? entryKey(next) : null;
+        const beforeKey = beforeAnswer ? readReturnedAnswerRequestKey(beforeAnswer) : null;
+        const nextKey = next ? readReturnedAnswerRequestKey(next.answer) : null;
         if (beforeKey && beforeKey !== nextKey && projected[beforeKey]) {
             const remaining = projected[beforeKey].filter(entry => entry.messageId !== change.next.id);
             if (remaining.length !== projected[beforeKey].length) {
@@ -94,8 +89,8 @@ export function readQueuedSessionReturnedAnswers(
             || !isPendingOutboxProjectionVisible(message, accountScope)) continue;
         const answer = readPendingReturnedAnswer(message);
         if (answer?.outcome !== 'answer') continue;
-        const entry = { messageId: message.id, answer, snippet: '' };
-        (projected[entryKey(entry)] ??= []).push(entry);
+        const requestKey = readReturnedAnswerRequestKey(answer);
+        if (requestKey) (projected[requestKey] ??= []).push({ messageId: message.id, answer, snippet: '' });
     }
     cached.set(key, projected);
     return projected;
