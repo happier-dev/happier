@@ -5386,7 +5386,9 @@ describe('ExecutionRunManager (long-lived runs)', () => {
       dispose() { disposed = true; },
     }; } } };
     let native: ExecutionRunHostRuntime | undefined;
+    let startedRunId: string | undefined;
     runtimeFactoryRef.current = runtimeOptions => {
+      startedRunId = runtimeOptions.runId;
       native = createVoiceSessionRuntimeThroughNativeFactory({ runtime: externalRuntime, modelId: 'chat',
         runtimeOptions: { ...runtimeOptions,
           accountSettings: runtimeOptions.accountSettings ? accountSettingsParse(runtimeOptions.accountSettings) : null },
@@ -5420,10 +5422,10 @@ describe('ExecutionRunManager (long-lived runs)', () => {
         } } }).then(value => { result = value; });
       await vi.waitFor(() => expect(entered, JSON.stringify(result)).toBe(true));
       rpc.cancelTransportRequests();
-      // Start acknowledges the created Run; the closed carrier settles it as failed.
-      await vi.waitFor(() => expect(result).toMatchObject({ ok: true, runId: expect.any(String) }));
       await pending;
-      expect(captured.manager?.get((result as { runId: string }).runId))
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'VOICE_AGENT_START_FAILED' });
+      expect(startedRunId).toEqual(expect.any(String));
+      expect(captured.manager?.get(startedRunId!))
         .toMatchObject({ status: 'failed', error: { code: 'VOICE_AGENT_START_FAILED' } });
       expect(disposed).toBe(true);
       expect(rpc.getInFlightRequestCount()).toBe(0);

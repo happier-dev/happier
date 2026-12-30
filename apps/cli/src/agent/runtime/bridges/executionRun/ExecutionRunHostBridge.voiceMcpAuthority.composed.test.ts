@@ -530,9 +530,13 @@ describe('OpenCode Voice authority through shared MCP', () => {
       });
       registerExecutionRunActionRpcHandlers(rpc, { defaultSessionId: session.sessionId, serverId, runtimeAccountId: 'alice',
         executor: createExecutionRunRpcActionExecutor({ manager: bridge, context: { sessionId: session.sessionId, cwd: home, machineId: 'voice-machine', serverId, runtimeAccountId: 'alice',
+          readHomeServerIdentityId: () => serverIdentityId,
           getServerFeaturesSnapshot: () => ({ status: 'ready', features }) },
           policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
           isExecutionRunsEnabled: () => true }) });
+      const ownerSessionWrite = { kind: 'session.write', sessionId: session.sessionId, authority: 'sessionOwner' } as const;
+      const startMachineAdmission = { actorAccountId: 'alice', custodianAccountId: 'alice', machineId: 'voice-machine',
+        installationId: 'voice-installation', role: 'manage', encryptionMode: 'plain' } as const;
       let deliveredStarts = 0;
       const machineHandlers = new Map<string, RpcHandler<unknown, unknown>>();
       registerDaemonContributionRegistryProjectionHandler({ registerHandler(method, handler) {
@@ -565,12 +569,11 @@ describe('OpenCode Voice authority through shared MCP', () => {
               return;
             }
             const result = await rpc.handleRequest({ method: packet.method, params: packet.params, requestId: packet.requestId,
-              authorization: { kind: 'session.write', sessionId: session.sessionId, authority: 'sessionOwner' },
+              authorization: ownerSessionWrite,
               callerAuthority: execution ? resolveExternalActionRootInvocationAuthority(execution.authorization) : 'account_automation',
               // Home sends the Machine it admitted with every attached Run start.
-              ...(packet.method === `${session.sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_START}` ? { machineAdmission: {
-                actorAccountId: 'alice', custodianAccountId: 'alice', machineId: 'voice-machine',
-                installationId: 'voice-installation', role: 'manage' as const, encryptionMode: 'plain' as const } } : {}),
+              ...(packet.method === `${session.sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_START}`
+                ? { machineAdmission: startMachineAdmission } : {}),
               ...(execution ? { callerInputAuthorization: execution.authorization } : {}) });
             acknowledge({ ok: true, result });
           })().catch(error => acknowledge({ ok: false, error: String(error) }));
@@ -658,12 +661,15 @@ describe('OpenCode Voice authority through shared MCP', () => {
         expect(executed).toMatchObject({ anchor: actionInput.anchor, value: actionInput.value });
         if (canApprove) {
           if (!admittedStartInput) throw new Error('Missing signed Start input');
-          // Even an ordinary RPC caller naming the same host fields must not
-          // receive the signed Account invocation retained by the real Start.
-          const forged = await deps.executionRunStart!(session.sessionId, ExecutionRunStartRequestSchema.parse({
-            ...admittedStartInput, actionInvocation: started.actionInvocation,
-          }), { surface: 'voice', authority: 'present_user', actionCaller: { kind: 'host' } });
-          expect(forged).toMatchObject({ runId: expect.any(String) });
+          // The Session owner can start an ordinary Run, without the signed Voice invocation.
+          const forged = await rpc.handleRequest({
+            method: `${session.sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_START}`,
+            params: ExecutionRunStartRequestSchema.parse({ ...admittedStartInput, actionInvocation: started.actionInvocation }),
+            authorization: ownerSessionWrite,
+            callerAuthority: 'present_user',
+            machineAdmission: startMachineAdmission,
+          });
+          expect(forged, JSON.stringify(forged)).toMatchObject({ runId: expect.any(String) });
           expect(forged).not.toHaveProperty('actionInvocation');
         }
         // Retiring the host retains restart inputs, not its live Account

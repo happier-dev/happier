@@ -358,9 +358,7 @@ async function createPictureTurnDaemon(imageInput: 'supported' | 'unsupported') 
                     ...bridge,
                     params: {
                         ...request.start, backendTarget, sessionId: 'picture-session',
-                        readNativeOfferedModel: async () => {
-                            throw Object.assign(new Error('Fixture catalog unavailable'), { code: 'model_catalog_unavailable' });
-                        },
+                        readNativeOfferedModel: async ({ modelId }) => ({ id: modelId, name: modelId }),
                     },
                     parentProvider: 'claude', createRuntime, sendAcp: async () => {}, streamedTranscriptSession: null,
                     budgetRegistry: null, enqueueMarkerWrite: async () => {}, finishRun: async () => {},
@@ -811,7 +809,7 @@ describe('Voice streaming through retained initialization, execution transport a
             await expect(firstTurn).rejects.toMatchObject({ name: 'AbortError' });
             expect(machineResults).toEqual([expect.objectContaining({ status: 'interrupted', completion: 'known', inputResult: { status: 'dispatched' } })]);
             expect(machineResults[0]).not.toHaveProperty('code');
-            expect(appResult).toMatchObject({ ok: false, errorCode: 'tool_cancelled', details: { inputResult: { status: 'dispatched' } } });
+            expect(appResult).toMatchObject({ ok: false, errorCode: 'human_interrupted', details: { inputResult: { status: 'dispatched' } } });
             expect(computer.status().controller).toBe('human');
             expect(clicks).toBe(1);
             expect(daemon.bodies).toHaveLength(1);
