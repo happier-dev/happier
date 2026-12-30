@@ -9107,6 +9107,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `discussionId` (text, required): Discussion id
+- `includeAudience` (boolean): Include audience
 
 ## `discussion.pass`
 
@@ -9141,6 +9142,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `mentionedSessionIds` (text_list): Mentioned Session ids
 - `attachmentSources` (json): Attachment sources
 - `localId` (json): Local id
+- `reviewedAudience` (json): Reviewed audience
 - `replyTarget` (json): Reply target
 
 ## `discussion.read`
@@ -9212,6 +9214,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `replyTarget` (json, required): Reply target
 - `localId` (text): Durable message identity for retry
 - `attachmentSources` (json): Attachment sources
+- `reviewedAudience` (json): Reviewed audience
 - `mentionedAccountIds` (json): Mentioned account ids
 - `mentionedSessionIds` (json): Mentioned session ids
 
@@ -21253,6 +21256,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `sourceSessionIds` (text_list): Source session ids
 - `scope` (select): Scope
 - `reviewIds` (text_list): Review ids
+- `includeRoundEvidence` (json): Include round evidence
 - `spaceId` (text): Space id
 - `spaceMembershipMode` (select): Space membership mode
 
@@ -21828,7 +21832,9 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `cwd` (text, required): Repository directory
 - `sessionId` (select): Session id
 - `source.kind` (text): Comparison source
+- `workspace` (json): Workspace
 - `comparisonId` (text): Comparison id
+- `commitSelection` (json): Commit selection
 - `projection` (json): Projection
 - `backendPreference` (json): Backend preference
 - `source.sessionId` (json): Session id
@@ -26543,6 +26549,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `deliverables` (json): Deliverables
 - `deviations` (text): Deviations
 - `nextStep` (text): Next step
+- `reportsOccurrence` (json): Reports occurrence
 
 ## `session.usageLimit.checkNow`
 
@@ -27921,6 +27928,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `scope` (json): Scope
 - `taskId` (text, required): Task id
 - `ownerAccountId` (text): Owner account id
+- `expected` (json): Expected
 
 ## `tasks.internal.edit`
 
@@ -28035,6 +28043,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `taskId` (text, required): Task id
 - `ownerAccountId` (text): Owner account id
+- `preview` (json): Preview
 
 ## `tasks.internal.reorder`
 

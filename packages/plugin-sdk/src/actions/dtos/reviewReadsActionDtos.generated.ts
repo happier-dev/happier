@@ -4,7 +4,7 @@
 import type { ActionFailureCauseV1 } from '../../errors/index.js';
 import type { JsonValue } from '../../identity.js';
 import type { ScmComparisonSource } from '../../scm/comparisonSource.js';
-import type { ActionDtoShape_0a8aac78932a078d, ActionDtoShape_1130a70707132d3e, ActionDtoShape_2f9394d7bd8ade4f, ActionDtoShape_35743730220635d7, ActionDtoShape_4070eea8fcb34961, ActionDtoShape_6d50d75f9aa5c344, ActionDtoShape_75d60449a6358807, ActionDtoShape_7e70243f5c6f3470, ActionDtoShape_80cc5cd1e22c26ba, ActionDtoShape_891ebe6247f30588, ActionDtoShape_97bcbe20dfb506da, ActionDtoShape_9e6789bc090fd334, ActionDtoShape_a99382ec81d21442, ActionDtoShape_b1b0c6d1aad5db01, ActionDtoShape_b5be75b8cfad0859, ActionDtoShape_bc31415efdbb8fe2, ActionDtoShape_bd6bf58fc96728d3, ActionDtoShape_c9deafdeb0d6f7d9, ActionDtoShape_d95bf4eeed0c4027, ActionDtoShape_e6bfb1e0d8289160, ActionDtoShape_fe8dc90784b66ff3 } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_0a8aac78932a078d, ActionDtoShape_1130a70707132d3e, ActionDtoShape_2f9394d7bd8ade4f, ActionDtoShape_352404a0da56eeca, ActionDtoShape_35743730220635d7, ActionDtoShape_6d50d75f9aa5c344, ActionDtoShape_75d60449a6358807, ActionDtoShape_7e70243f5c6f3470, ActionDtoShape_80cc5cd1e22c26ba, ActionDtoShape_891ebe6247f30588, ActionDtoShape_97bcbe20dfb506da, ActionDtoShape_9e6789bc090fd334, ActionDtoShape_a99382ec81d21442, ActionDtoShape_b1b0c6d1aad5db01, ActionDtoShape_b5243c8c4dd0ce0a, ActionDtoShape_b5be75b8cfad0859, ActionDtoShape_bc31415efdbb8fe2, ActionDtoShape_bd6bf58fc96728d3, ActionDtoShape_be518673f215a9c9, ActionDtoShape_c9deafdeb0d6f7d9, ActionDtoShape_d95bf4eeed0c4027, ActionDtoShape_e6bfb1e0d8289160, ActionDtoShape_fe8dc90784b66ff3 } from './pluginActionDtoShapes.generated.js';
 import type { JSONType } from './pluginActionDtoSupport.generated.js';
 
 export type ReviewReadsActionInputById = {
@@ -12,6 +12,7 @@ export type ReviewReadsActionInputById = {
         sourceSessionIds?: string[] | undefined;
         scope?: 'myWork' | 'needsYou' | undefined;
         reviewIds?: string[] | undefined;
+        includeRoundEvidence?: true | undefined | ActionDtoShape_b5243c8c4dd0ce0a[];
         limit?: number | undefined;
         cursor?: string | undefined;
         spaceId?: string | undefined;
@@ -70,6 +71,15 @@ export type ReviewReadsActionResultById = {
             startedAt: number;
             finishedAt: null | number;
             currentRoundWorkflowRunId?: string | undefined;
+            roundEvidence?: undefined | {
+                rounds: {
+                    roundOrdinal: number;
+                    requiredRepliesSettled: boolean;
+                    changesRequested: boolean;
+                    hasOpenFinding: boolean | null;
+                }[];
+                contentArtifact?: ActionDtoShape_be518673f215a9c9;
+            };
             workflowRunId?: null | string | undefined;
             sourceSessionId?: null | string | undefined;
             sourceSessionSeq?: null | number | undefined;
@@ -108,7 +118,7 @@ export type ReviewReadsActionResultById = {
             }[];
             needsYou: ActionDtoShape_891ebe6247f30588;
         };
-        contentArtifact?: undefined | ActionDtoShape_4070eea8fcb34961;
+        contentArtifact?: ActionDtoShape_be518673f215a9c9;
         contentArtifactUnchanged?: true | undefined;
         reviewHeader?: null | undefined | {
             title: string;
@@ -135,18 +145,26 @@ export type ReviewReadsActionResultById = {
                 comparisonCapture?: undefined | {
                     target: ActionDtoShape_9e6789bc090fd334;
                     input: {
+                        workspace?: unknown;
                         cwd: string;
                         comparisonId: string;
                         source: ScmComparisonSource;
-                        sessionId?: string | undefined;
+                        commitSelection?: ActionDtoShape_352404a0da56eeca;
                         backendPreference?: ActionDtoShape_35743730220635d7;
                         turnId?: string | undefined;
                         checkpointReceiptId?: string | undefined;
                         turnEvidenceMode?: 'agent_reported' | 'checkpoint' | 'reconciled' | undefined;
+                        sessionId?: string | undefined;
                         projection?: undefined;
                     };
                 };
                 reviewedHead?: string | undefined;
+                subjectCoverage?: undefined | {
+                    filesRead: number;
+                    totalFiles: number;
+                    scope: 'partial' | 'whole';
+                    independent: boolean;
+                };
                 partialTranscriptReviewerIds?: string[] | undefined;
                 tryItReviewerIds?: string[] | undefined;
                 reviewerDisplayNames?: Record<string, string> | undefined;
