@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
 import { useShallow } from 'zustand/react/shallow';
 import type { ActionSessionAddressV1 } from '@happier-dev/protocol/actions/sessionAddressV1';
 
@@ -23,7 +24,7 @@ type Props = Readonly<{
     nowMs: number;
     /** Null when the provider gives no time. */
     resetAtMs: number | null;
-    /** Absent where Happier can't wait here. */
+    /** Absent where Happier can't wait here. A chat that already waits offers to keep waiting. */
     onWait?: () => void;
     /** Today's account chooser of this chat; absent where the person can't change its account. */
     onChooseOther?: () => void;
@@ -37,7 +38,11 @@ type Props = Readonly<{
  */
 export function UsageLimitAccountFlow(props: Props) {
     const projection = useSessionWorkSources()?.projection;
-    return projection && projection.sessions.length > 0 ? <CrewAccountFlow {...props} projection={projection} /> : <>{props.children(props.onChooseOther)}</>;
+    return projection && projection.sessions.length > 0 ? <CrewAccountFlow {...props} projection={projection} /> : inComposerColumn(props.children(props.onChooseOther));
+}
+
+function inComposerColumn(card: React.ReactNode) {
+    return card ? <ComposerAuxiliaryFrame>{card}</ComposerAuxiliaryFrame> : null;
 }
 
 function CrewAccountFlow({ lead, nowMs, resetAtMs, onWait, onChooseOther, children, projection }: Props & Readonly<{ projection: WorkProjection }>) {
@@ -60,17 +65,23 @@ function CrewAccountFlow({ lead, nowMs, resetAtMs, onWait, onChooseOther, childr
         return <ComposerAuxiliaryFrame><UsageLimitWentOn rows={observed} account={account} onTryAgain={again} onClose={close} /></ComposerAuxiliaryFrame>;
     }
     const hasHeldHelpers = readUsageLimitCrew(projection, lead.agentId).held.length > 0;
-    return <View ref={anchorRef} collapsable={false}>
-        {children(hasHeldHelpers && onChooseOther ? () => setOpen(true) : onChooseOther)}
+    const card = children(hasHeldHelpers && onChooseOther ? () => setOpen(true) : onChooseOther);
+    // The window takes the width of the card it belongs to.
+    return inComposerColumn(card && <View ref={anchorRef} collapsable={false}>
+        {card}
         <AgentInputContentPopover open={open} anchorRef={anchorRef} anchor="row" phonePresentation="sheet" onRequestClose={() => setOpen(false)}
             testID="session-usageLimit-window" header={{ title: t('stayInCharge.waysTitle') }}
-            content={<UsageLimitWays projection={projection} leadAgentId={lead.agentId} nowMs={nowMs} resetAtMs={resetAtMs} accounts={accounts}
+            content={<View style={styles.ways}><UsageLimitWays projection={projection} leadAgentId={lead.agentId} nowMs={nowMs} resetAtMs={resetAtMs} accounts={accounts}
                 onUseAccount={key => {
                     if (key === null) { setOpen(false); onChooseOther?.(); return; }
                     setBefore(readUsageLimitStandstill(projection, lead.interruptedAtMs, turns));
                     void change(key);
                     setOpen(false);
                 }}
-                onWait={onWait ? () => { setOpen(false); onWait(); } : undefined} />} />
-    </View>;
+                onWait={onWait ? () => { setOpen(false); onWait(); } : undefined} /></View>} />
+    </View>);
 }
+
+const styles = StyleSheet.create(theme => ({
+    ways: { paddingHorizontal: theme.space.s12, paddingTop: theme.space.s8, paddingBottom: theme.space.s12 },
+}));

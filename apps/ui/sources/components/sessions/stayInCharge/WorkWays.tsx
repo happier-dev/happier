@@ -53,7 +53,7 @@ const styles = StyleSheet.create(theme => ({
     title: { ...Typography.variant('label', 'semiBold'), color: theme.colors.text.primary },
     description: { ...Typography.variant('meta'), color: theme.colors.text.secondary, marginTop: theme.space.s2 },
     // Pictures and buttons of both ways end on one line, whatever their sentences need.
-    foot: { marginTop: 'auto', paddingTop: theme.space.s4 },
+    foot: { marginTop: 'auto', paddingTop: theme.space.s4, gap: theme.space.s12 },
     wide: { width: '100%' },
     hug: { alignSelf: 'flex-start' },
 }));

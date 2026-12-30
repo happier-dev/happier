@@ -26,7 +26,9 @@ export const UsageLimitWays = React.memo(function UsageLimitWays(props: Readonly
     /** Absent where Happier can't wait here. */
     onWait?: () => void;
 }>) {
-    const { projection, leadAgentId, nowMs, resetAtMs, accounts } = props;
+    const { projection, leadAgentId, nowMs, resetAtMs } = props;
+    // An account with nothing left can't go on now.
+    const accounts = React.useMemo(() => props.accounts?.filter(({ leftRatio }) => leftRatio !== 0) ?? null, [props.accounts]);
     const [chosen, setChosen] = React.useState<string | null>(null);
     // The one with the most left stands first in the person's choice; they can take any other.
     const suggested = React.useMemo(() => accounts?.reduce<UsageLimitOtherAccount | null>((best, account) =>

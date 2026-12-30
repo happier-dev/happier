@@ -25,13 +25,14 @@ export const UsageLimitWentOn = React.memo(function UsageLimitWentOn({ rows, acc
         ? [t('stayInCharge.refusedTitle', { names, count: again.length }), t('stayInCharge.refusedBody', { count: again.length })]
         : stuck.length > 0 ? [t('stayInCharge.stuckTitle', { names, count: again.length }), t('stayInCharge.stuckBody', { account })]
             : allOn ? [t('stayInCharge.allOnTitle'), t('stayInCharge.allOnBody')]
-                : [t('stayInCharge.setTitle', { account }), t('stayInCharge.setBody')];
+                : rows.some(row => row.changed === 'done') ? [t('stayInCharge.setTitle', { account }), t('stayInCharge.setBody')]
+                    : [t('stayInCharge.changingTitle', { account }), t('stayInCharge.changingBody')];
     return <WorkMoment testID="session-usageLimit-went-on" title={title} body={body} attention={again.length > 0}
         icon={again.length > 0 ? 'warning-circle' : allOn ? 'check-circle' : 'user-circle'}
         footer={again.length > 0
             ? <RoundButton testID="session-usageLimit-went-on-again" size="normal" title={refused.length > 0 ? t('stayInCharge.tryAgainFor', { names }) : t('stayInCharge.openHelper', { name: stuck[0]!.title })}
                 onPress={() => onTryAgain(refused.length > 0 ? refused.map(row => row.key) : [stuck[0]!.key])} />
-            : allOn ? <RoundButton testID="session-usageLimit-went-on-close" size="normal" display="secondary" title={t('common.done')} onPress={onClose} /> : null}>
+            : <RoundButton testID="session-usageLimit-went-on-close" size="normal" display="secondary" title={allOn ? t('common.done') : t('common.close')} onPress={onClose} />}>
         <WorkWentOn testID="session-usageLimit-went-on-rows" rows={rows} changedLabel={t('stayInCharge.newAccount')} wentOnLabel={t('stayInCharge.atWorkAgain')} />
     </WorkMoment>;
 });

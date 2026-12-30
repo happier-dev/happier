@@ -122,16 +122,18 @@ export function useUsageLimitAccountChange({ projection, lead }: Readonly<{
             if (!binding.isCurrent()) return;
             const currentChoice = refreshed ? refreshed.accounts.find(account => account.key === choice.key) : choice;
             if (!currentChoice) return;
-            const rowKeys = new Set(eligible.map(worker => worker.key));
             const starting = new Map(eligible.map(worker => [worker.key, pendingRow(worker)]));
             const rows = retry ? retry.rows.map(row => starting.get(row.key) ?? row) : [...starting.values()];
             setMoment({ binding, sessionId, choice, rows });
-            const results = await changeUsageLimitAccounts({ account: currentChoice, executeConfirmed: frontDoor.confirmed,
-                context: { surface: 'ui', serverId } });
-            if (!binding.isCurrent()) return;
-            const settled = new Map(results.map(result => [result.outcome.target.key, readAccountChangeRow(result)]));
-            setMoment(previous => previous?.binding === binding && previous.sessionId === sessionId && previous.choice === choice
-                ? { ...previous, rows: previous.rows.map(row => rowKeys.has(row.key) ? settled.get(row.key) ?? row : row) } : previous);
+            // Each on its own: a chat starts again with the new account, so one after the other the last one stands still for minutes.
+            await Promise.all(currentChoice.targets.map(async target => {
+                const results = await changeUsageLimitAccounts({ account: { ...currentChoice, targets: [target] }, executeConfirmed: frontDoor.confirmed,
+                    context: { surface: 'ui', serverId } });
+                if (!binding.isCurrent()) return;
+                const settled = new Map(results.map(result => [result.outcome.target.key, readAccountChangeRow(result)]));
+                setMoment(previous => previous?.binding === binding && previous.sessionId === sessionId && previous.choice === choice
+                    ? { ...previous, rows: previous.rows.map(row => settled.get(row.key) ?? row) } : previous);
+            }));
         } finally {
             if (inFlight.current === binding) inFlight.current = null;
         }

@@ -678,6 +678,9 @@ export type SessionComposerControllerOptions = Readonly<{
     openWorkStateRequestKey: number | null;
 }>;
 
+// The card already waits: choosing to wait changes nothing.
+const KEEP_WAITING = () => undefined;
+
 /** One mounted owner for the Session composer; hosts consume its existing subtree and handlers. */
 export function useSessionComposerController({
     authSurfaceState,
@@ -7973,11 +7976,10 @@ export function useSessionComposerController({
                 resetAtMs={visibleUsageLimitRecoveryPresentation?.banner.resetAtMs ?? null}
                 onChooseOther={connectedServicesAuthRecoveryChip && !usageLimitRecoveryGuest
                     ? () => { requestComposerActionChipOpen(connectedServicesAuthRecoveryChip.key); } : undefined}
-                onWait={visibleUsageLimitRecoveryPresentation && [visibleUsageLimitRecoveryPresentation.banner.mode,
+                onWait={visibleUsageLimitRecoveryPresentation?.waiting ? KEEP_WAITING : visibleUsageLimitRecoveryPresentation && [visibleUsageLimitRecoveryPresentation.banner.mode,
                     ...visibleUsageLimitRecoveryPresentation.banner.secondaryActions.map(action => action.kind)].includes('enable')
                     ? () => { void handleUsageLimitRecoveryAction('enable'); } : undefined}
             >{onUseAnotherAccount => visibleUsageLimitRecoveryPresentation ? (
-                <ComposerAuxiliaryFrame>
                     <SessionUsageLimitRecoveryCard
                         serverId={sessionRouteServerId}
                         viewerOwnsSession={ownsSession}
@@ -8026,7 +8028,6 @@ export function useSessionComposerController({
                             })),
                         ]}
                     />
-                </ComposerAuxiliaryFrame>
             ) : null}</UsageLimitAccountFlow>
             {activeAccountUsageResetWait ? (
                 <ComposerAuxiliaryFrame>
