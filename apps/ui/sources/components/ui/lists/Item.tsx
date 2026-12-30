@@ -2791,6 +2791,7 @@ function ItemRow(props: ItemProps & Readonly<{
                             stackAccessory ? [styles.rightSectionStacked, pageOperation ? styles.rightSectionStackedOperation : null, containerPadding, styles.splitRightSectionStacked] : null,
                             // The same rule as the row's own right section: measured inline, not halved again.
                             !stackAccessory && (adaptiveAccessory || accessoryMaxWidth === 'row') ? styles.rightSectionField : null,
+                            stackAccessory ? null : firstLineBleedTrailingStyle,
                             isMenuRow && !stackAccessory ? MENU_ROW_TRAILING : null,
                             stackedLabelEdgeStyle,
                         ]}
