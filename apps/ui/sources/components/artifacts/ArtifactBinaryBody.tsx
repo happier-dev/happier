@@ -11,6 +11,7 @@ import { useFilePreviewSource, type UseFilePreviewSourceInput } from '@/componen
 import { resolveFileViewerKind } from '@/scm/utils/filePresentation';
 import { createArtifactActionsClient, createMountedArtifactActionExecute, type ArtifactActionsClient } from './artifactActionsClient';
 import { useArtifactDownload } from './useArtifactDownload';
+import { artifactOpenFailedTitle } from './artifactKindPresentation';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -124,6 +125,7 @@ export function ArtifactBinaryBody(props: Readonly<{ artifactId: string; name: s
     const pdfPageCount = viewer.kind === 'pdf' && pdfPages?.key === key ? pdfPages.total : null;
     const facts = [t(viewer.labelKey as never), formatFilePageBytes(reference.sizeBytes),
         ...(pdfPageCount === null ? [] : [t('files.viewer.pdfPageCount', { count: pdfPageCount })])].join(' · ');
+    const openFailedTitle = artifactOpenFailedTitle(viewer.kind === 'image' || viewer.kind === 'pdf' ? viewer.kind : 'file');
     const card = <View style={{ gap: theme.space.s8 }} testID="artifact:fileCard">
         <Icon name={reference.mime.startsWith('image/') ? 'image' : 'file'} size={24} color={theme.colors.text.secondary} />
         <Text>{props.name}</Text>
@@ -141,9 +143,9 @@ export function ArtifactBinaryBody(props: Readonly<{ artifactId: string; name: s
             </View>
         )
             : previewable && preview.key === key && (preview.phase === 'failed' || filePreview.status === 'error') ? <SurfaceStateCard testID="artifact:previewFailed" kind="error"
-                title={readFailedForGood ? resolveActionExecutionErrorMessage(preview.failure, t('artifacts.error')) : t('artifacts.error')}
+                title={readFailedForGood ? resolveActionExecutionErrorMessage(preview.failure, openFailedTitle) : openFailedTitle}
                 reason={readFailedForGood ? undefined : preview.phase === 'failed'
-                    ? resolveActionExecutionErrorMessage(preview.failure, t('artifacts.browser.loadFailedBody'), { safeToRetry: true })
+                    ? resolveActionExecutionErrorMessage(preview.failure, t('artifacts.browser.loadFailedBody'), { safeToRetry: true, transportTarget: 'home' })
                     : filePreview.error === t('files.imagePreviewTooLarge') ? filePreview.error : t('artifacts.browser.loadFailedBody')}
                 detail={filePreview.error ?? undefined}
                 action={readFailedForGood ? undefined : { label: t('common.retry'), onPress: props.onRetry ?? (() => setAttempt(value => value + 1)) }} />

@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, isDesignArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ARTIFACT_HTML_BUNDLE_MIME_V1, isArtifactHtmlHeaderV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
+import { readArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { PANE_TEXT_INSET_PX } from '@/components/ui/layout/headerBand';
 import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
 import { View } from 'react-native';
@@ -41,7 +42,7 @@ import {
     opensInArtifactView,
     resolveArtifactOpenRoute,
 } from './artifactBrowserModel';
-import { artifactKindFact } from './artifactKindPresentation';
+import { artifactKindFact, artifactKindLabel } from './artifactKindPresentation';
 import { presentLockedArtifact } from './presentLockedArtifact';
 import { ArtifactFileProvenance, ArtifactProvenanceLabel, readArtifactProvenanceFallback, type ArtifactFileProvenanceAddress } from './ArtifactProvenance';
 import { useArtifactOperations } from './useArtifactOperations';
@@ -188,7 +189,7 @@ function ArtifactVersionView(props: React.ComponentProps<typeof ArtifactView> & 
         return props.presentation === 'page'
             ? <><NavigationChromeTitle title={props.artifact?.title || t('artifacts.kind')} />{card}</> : card;
     }
-    return <ArtifactDocumentView {...props} artifact={null} body={read}
+    return <ArtifactDocumentView {...props} artifact={null} pressed={props.artifact} body={read}
         earlier={read.latest?.bodyVersion !== undefined && read.latest.bodyVersion > props.bodyVersion
             ? { latest: read.latest, bodyVersion: props.bodyVersion, onViewLatest: viewLatest } : null} />;
 }
@@ -211,6 +212,8 @@ function EarlierVersionLine(props: Readonly<{ earlier: EarlierVersion; onCompare
 function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> & Readonly<{
     body: ReturnType<typeof useArtifactBody> | ArtifactVersionRead;
     earlier?: EarlierVersion | null;
+    /** The row the app holds for it, which names what was pressed while the read itself has nothing to show. */
+    pressed?: DecryptedArtifact | null;
 }>): React.ReactElement {
     const { body } = props;
     const earlier = props.earlier ?? null;
@@ -288,7 +291,9 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
     const docColumn = collaboration !== null;
 
     const onRelink = useAccountContentRelink(useRouter(), scope);
-    const failure = body.state === 'failed' ? <ArtifactBodyReadFailure failure={body.failure} onRetry={body.retry} onRelink={onRelink} /> : null;
+    const known = artifact ?? props.pressed ?? null;
+    const kind = known?.isDecrypted ? classifyArtifactViewKind(known) : null;
+    const failure = body.state === 'failed' ? <ArtifactBodyReadFailure kind={kind} failure={body.failure} onRetry={body.retry} onRelink={onRelink} /> : null;
     // A state standing in for the page names the phone header itself (its route title is only the parent's "Artifacts"):
     // leave the header title empty while the Artifact is unknown, then name the Artifact once it settles, so the header never
     // repeats the state the body says (G3b). A pane leaves its host's title.
@@ -298,7 +303,10 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
         ? <><NavigationChromeTitle title={title} pageTitle={pageTitle} />{node}</> : node;
     if (artifact === null || body.state === 'missing') {
         if (body.state === 'loading') return titled(null, <PaneLoadingFallback testID="artifact:bodyLoading" />);
-        if (failure) return titled(t('artifacts.kind'), failure, t('artifacts.kind'));
+        if (failure) {
+            const name = (known?.isDecrypted && known.title) || (kind ? artifactKindLabel(kind) : t('artifacts.kind'));
+            return titled(name, failure, name);
+        }
         return titled(t('artifacts.kind'),
             <ArtifactNotFound testID="artifact:notFound" ownPage={props.presentation === 'page'} />,
             t('artifacts.notFound'),
@@ -421,9 +429,11 @@ type ArtifactFactsProps = Readonly<{
 function ArtifactProvenanceChip(props: ArtifactFactsProps) {
     if (!showsProvenanceChip(props.artifact, props.collaboration)) return null;
     const provenance = readArtifactProvenance(props.artifact);
-    const mime = (props.artifact.rawHeader ?? props.artifact.header)?.mime;
+    const header = props.artifact.rawHeader ?? props.artifact.header;
+    // What an agent gave back says which agent, whatever kind of file it is.
+    const returnedBySession = provenance !== null && 'sessionId' in provenance && header != null && readArtifactReturnedV1(header) !== null;
     // Bundled HTML publications can name a directory in the same source envelope.
-    if (provenance && mime !== ARTIFACT_HTML_BUNDLE_MIME_V1) {
+    if (provenance && !returnedBySession && header?.mime !== ARTIFACT_HTML_BUNDLE_MIME_V1) {
         return <ArtifactFileProvenance provenance={provenance} createdAt={props.artifact.createdAt}
             address={props.provenanceAddress} testID="artifact:provenance" />;
     }
@@ -762,5 +772,6 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     headerDetails: {
         marginTop: theme.space.s10,
+        marginBottom: theme.space.s6,
     },
 }));

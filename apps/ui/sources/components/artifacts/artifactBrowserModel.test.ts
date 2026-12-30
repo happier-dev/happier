@@ -76,6 +76,10 @@ describe('artifactBrowserModel', () => {
         expect(['design_work.v1', 'design_system.v1'].map(kind => classifyArtifactViewKind(artifact(kind, { kind, title: 'Pricing page refresh' }))))
             .toEqual(['design', 'designSystem']);
     });
+    it('names a web page as a page, one file or a folder with its pictures', () => {
+        expect(['text/html', 'application/vnd.happier.html-bundle+json'].map(mime => classifyArtifactViewKind(
+            artifact(mime, { kind: 'html', mime, title: 'Summer sale' })))).toEqual(['page', 'page']);
+    });
     it('opens a shared approval profile in its settings owner and keeps it out of generic documents', () => {
         const row = artifact('profile/id', { kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1, name: 'Deploy', title: 'Deploy' }, { access: 'view' });
         expect(resolveArtifactOpenRoute(row)).toBe('/settings/actions/profiles/profile%2Fid');

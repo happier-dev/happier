@@ -21845,7 +21845,6 @@ const enArtifacts = {
   createError: 'Failed to create artifact. Please try again.',
   save: 'Save',
   saving: 'Saving...',
-  error: 'Failed to load artifact',
 };
 
 const enFriends = {

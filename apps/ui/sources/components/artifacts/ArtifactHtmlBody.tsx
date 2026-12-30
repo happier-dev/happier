@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useWindowDimensions } from 'react-native';
 
 import type { ArtifactBodyV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import type { ArtifactHtmlPreview } from '@/sync/domains/artifacts/artifactTypes';
@@ -6,6 +7,8 @@ import { HtmlDocumentFrame } from '@/components/ui/surfaces/framed/HtmlDocumentF
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+
+import { artifactOpenFailedTitle } from './artifactKindPresentation';
 
 type Preview = Readonly<{ key: string; body: ArtifactBodyV1 | null | undefined }> & (
     | Readonly<{ phase: 'loading' }>
@@ -25,6 +28,8 @@ export function ArtifactHtmlBody(props: Readonly<{
     preview?: ArtifactHtmlPreview;
     onRetry?: () => void;
 }>) {
+    // A page is read in most of the window: a fixed frame leaves a tall window half empty.
+    const height = Math.max(560, Math.round(useWindowDimensions().height * 0.75));
     const key = `${props.artifactId}:${props.headerVersion}:${props.bodyVersion ?? ''}`;
     const [preview, setPreview] = React.useState<Preview>({ key, body: props.body, phase: 'loading' });
     const [attempt, setAttempt] = React.useState(0);
@@ -43,15 +48,15 @@ export function ArtifactHtmlBody(props: Readonly<{
 
     const current = preview.key === key && preview.body === props.body ? preview : null;
     const fail = () => setPreview(value => value === current ? { key, body: props.body, phase: 'failed' } : value);
-    return <HtmlDocumentFrame testID="artifact:htmlBody" frameTestID="artifact:htmlPreview" frameKey={key} title={props.name}
+    return <HtmlDocumentFrame testID="artifact:htmlBody" frameTestID="artifact:htmlPreview" frameKey={key} title={props.name} height={height}
         state={current?.phase === 'ready' ? current : { phase: current?.phase ?? 'loading' }}
         onError={fail}
         failure={<SurfaceStateCard
             testID="artifact:htmlPreviewFailed"
             kind="error"
-            title={t('artifacts.error')}
+            title={artifactOpenFailedTitle('page')}
             reason={resolveActionExecutionErrorMessage(current?.phase === 'failed' ? current.failure : undefined,
-                t('artifacts.browser.loadFailedBody'), { safeToRetry: true })}
+                t('artifacts.browser.loadFailedBody'), { safeToRetry: true, transportTarget: 'home' })}
             action={{ label: t('common.retry'), testID: 'artifact:htmlPreviewRetry', onPress: props.onRetry ?? (() => setAttempt(value => value + 1)) }}
             accessibilitySemantics="alert"
         />}

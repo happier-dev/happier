@@ -19535,7 +19535,6 @@ settingsSession: {
         createError: 'Das Artefakt ließ sich nicht anlegen. Versuche es noch einmal.',
         save: 'Speichern',
         saving: 'Wird gespeichert…',
-        error: 'Das Artefakt ließ sich nicht laden',
         contentUnavailable: "Dieser Inhalt ist nicht verfügbar. Wurde er gerade erst mit dir geteilt, versuche es noch einmal, sobald die Freigabe fertig ist.",
         storageUnavailable: "Dieses Home kann gerade keine Dateien speichern, weil sein Dateispeicher nicht verfügbar ist. Versuche es später noch einmal.",
     },

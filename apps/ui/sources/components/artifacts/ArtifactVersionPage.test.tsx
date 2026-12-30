@@ -17,6 +17,8 @@ import { getStorage } from '@/sync/domains/state/storage';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { sync } from '@/sync/sync';
 
+import { NavigationTitleChromeProvider } from '@/components/ui/layout/navigationTitleChrome';
+
 import { artifactViewRoute } from './artifactViewRoute';
 
 const navigation = vi.hoisted(() => ({ push: vi.fn(), params: {} as Record<string, string> }));
@@ -57,7 +59,7 @@ const reference = (blobId: string, bytes: Uint8Array) => ({ blobId, mime: 'appli
 
 /** A Home holding version 3, with version 2 kept unless `keeps` says it was removed. */
 async function openVersion(input: Readonly<{ v2: string | ReturnType<typeof reference>; v3: string | ReturnType<typeof reference>;
-    blobs?: Readonly<Record<string, Uint8Array>>; keeps?: boolean; bodyVersion?: number }>) {
+    blobs?: Readonly<Record<string, Uint8Array>>; keeps?: boolean; bodyVersion?: number; lost?: boolean; held?: boolean }>) {
     const head: Artifact = { id: 'report', ownerAccountId: 'owner', access: 'owner', publicAudience: 'none', encryptionMode: 'plain',
         headerVersion: 3, bodyVersion: 3, seq: 3, createdAt: 1, updatedAt: 3_000,
         header: encodePlainArtifactStoredContent({ kind: typeof input.v3 === 'string' ? 'markdown' : 'artifact.legacy', title: 'Customer update' }),
@@ -65,7 +67,7 @@ async function openVersion(input: Readonly<{ v2: string | ReturnType<typeof refe
     const store = createArtifactStoreBoundary({ ownerAccountId: () => 'owner', encryptionMode: 'plain' });
     store.replaceStoredRow(head);
     const paths: string[] = [];
-    const connection = { lost: false };
+    const connection = { lost: input.lost === true };
     const served = await serveActionHomes({ homes: [{ key: 'owner', serverUrl: 'https://kept-version.test', accountId: 'owner', currentAccount: true }],
         route: request => {
             paths.push(`${request.method} ${request.path}`);
@@ -84,9 +86,15 @@ async function openVersion(input: Readonly<{ v2: string | ReturnType<typeof refe
     disposeHome = served.dispose;
     expect(await sync.awaitBootstrapForegroundAcquisition()).toBe(true);
     const serverId = served.homes.owner!.id;
+    // The app's own list already names the row; the version itself is still to be read.
+    if (input.held) act(() => getStorage().getState().applyArtifacts([{ ...head, header: { kind: 'html', mime: 'text/html', title: 'Summer sale' },
+        title: 'Summer sale', body: undefined, isDecrypted: true, storageMode: 'plain' }]));
     const href = artifactViewRoute('report', { serverId, bodyVersion: input.bodyVersion ?? 2 });
     navigation.params = { id: 'report', ...Object.fromEntries(new URL(href, 'https://app').searchParams) };
-    return { screen: await renderScreen(<ArtifactDetailScreen />), paths, serverId, connection };
+    const titles: (string | null | undefined)[] = [];
+    const publisher = { setTitle: (value: string | null | undefined) => { titles.push(value); }, setPageTitle: () => {} };
+    return { screen: await renderScreen(<NavigationTitleChromeProvider showsTitle publisher={publisher}><ArtifactDetailScreen /></NavigationTitleChromeProvider>),
+        paths, serverId, connection, titles };
 }
 
 describe('An Artifact opened at the version its link names', () => {
@@ -143,6 +151,17 @@ describe('An Artifact opened at the version its link names', () => {
             expect(saved.length).toBeGreaterThan(0);
         });
         expect(new TextDecoder().decode(saved[0]!.bytes)).toBe('Two customers replied.');
+        await screen.unmount();
+    });
+
+    it('names the page that was pressed and why it did not open, then opens it once the connection is back', async () => {
+        const { screen, connection, titles } = await openVersion({ v2: 'Two customers replied.', v3: 'Nine customers replied.', lost: true, held: true });
+        await vi.waitFor(() => expect(titles.at(-1)).toBe('Summer sale'), { timeout: 10_000 });
+        expect(screen.getTextContent()).toContain('sessionWork.cameBack.couldNotOpen.page');
+        expect(screen.getTextContent()).toContain('settingsPlugins.targetSelection.unreachableThisHome');
+        connection.lost = false;
+        await screen.pressByTestIdAsync('artifact:bodyFailed-action');
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Two customers replied.'));
         await screen.unmount();
     });
 

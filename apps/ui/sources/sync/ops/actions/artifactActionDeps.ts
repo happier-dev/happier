@@ -1,6 +1,7 @@
 import { ANALYTICS_VIEW_ARTIFACT_KIND_V1, readDesignPreviewFrozenV1, readDesignPreviewPhotoDeliveryV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { createActionExecuteFailureError, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readAccountResourceSealRecipient } from '@/sync/api/account/readAccountResourceSealRecipient';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { projectConfirmedActionHttpRefusal, readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { ArtifactActionInputSchemasV1, STORAGE_INVENTORY_READ_ACTION_ID_V1, ArtifactDocumentV1Schema, projectArtifactDocumentV1, projectArtifactHeaderV1, type ArtifactActionInputV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { isCloudDesignPreviewOwnerActionIdV1, type CloudDesignPreviewOwnerActionIdV1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
@@ -17,6 +18,7 @@ import { isArtifactHtmlHeaderV1 } from '@happier-dev/protocol/artifacts/artifact
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { ArtifactQuotaExceededError } from '@/sync/api/artifacts/apiArtifacts';
+import { readServerUnreachableFetchCode } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { HappyError } from '@/utils/errors/errors';
 import { artifactContentUnavailable, readLockedArtifact, type LazyActionAccountContext } from './actionAccountContext';
 import { projectArtifactOwnerFacts } from '@/sync/domains/artifacts/artifactOwnerAccess';
@@ -696,7 +698,9 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                 }, 413);
             }
             const code = error instanceof HappyError && error.status === 404 ? 'not_found'
-                : error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'action_failed';
+                : error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code
+                    // A read sent nothing that could have taken effect: a lost connection is told as such, as admission tells it.
+                    : (getActionSpec(actionId).sideEffectClass === 'read' ? readServerUnreachableFetchCode(error) : null) ?? 'action_failed';
             return readActionFailureEnvelope({ ...(error && typeof error === 'object' ? error : {}),
                 ok: false, errorCode: code, error: error instanceof Error && !readLockedArtifact(error) ? error.message : code,
                 ...(code === 'artifact_content_unavailable' && error instanceof HappyError && error.status !== undefined

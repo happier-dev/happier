@@ -1546,6 +1546,7 @@ describe('Artifact composed view reads', () => {
         try {
             // The API owner exhausts its existing transient-read backoff before this finite opening fails.
             await vi.waitFor(() => expect(screen.findByTestId(failedId) !== null).toBe(true), { timeout: 10_000 });
+            if (failure === 'network') expect(screen.getTextContent()).toContain((await import('@/text')).t('settingsPlugins.targetSelection.unreachableThisHome'));
             expect(screen.findByTestId(edit ? 'artifact-editor:unavailable' : 'artifact:notFound') === null).toBe(true);
             const failedReads = served.requests.filter(request => request.path === '/v1/artifacts/document').length;
             expect(failedReads).toBeGreaterThan(0);
@@ -1590,7 +1591,7 @@ describe('Artifact composed view reads', () => {
         }
     });
 
-    it.each([{ status: 404, state: 'artifacts.notFound', tab: 'artifacts.notFound' }, { status: 403, state: 'artifacts.error', tab: 'artifacts.kind' }] as const)('names the phone header by its kind once a cold Artifact fails to open, and its tab by what settled, never blank (G3b, HTTP $status)', async ({ status, state, tab }) => {
+    it.each([{ status: 404, state: 'artifacts.notFound', tab: 'artifacts.notFound' }, { status: 403, state: 'sessionWork.cameBack.couldNotOpen.other', tab: 'artifacts.kind' }] as const)('names the phone header by its kind once a cold Artifact fails to open, and its tab by what settled, never blank (G3b, HTTP $status)', async ({ status, state, tab }) => {
         await setup('document', undefined, false,
             request => request.path === '/v1/artifacts/document'
                 ? Response.json({ error: status === 404 ? 'not_found' : 'forbidden' }, { status }) : undefined, true);
@@ -1746,6 +1747,22 @@ describe('Artifact composed view reads', () => {
         } finally { await screen.unmount(); }
     });
 
+    it.each(['image/png', 'text/plain'])('says which Session gave a returned %s back, and opens it', async mime => {
+        const row = workspaceCopy('work-home');
+        const artifact = Object.assign(row, {
+            header: { ...row.header, mime, returned: { v: 1, at: 1, by: { kind: 'session', id: 'worker-session' } } },
+            provenance: { savedBy: { kind: 'person' as const, accountId: 'owner' }, source: {
+                machineId: 'machine', path: 'shop-window.png', sessionId: 'worker-session', sha: 'a'.repeat(64),
+            } },
+        });
+        const screen = await renderScreen(<ArtifactView artifactId={artifact.id} artifact={artifact} presentation="pane" />);
+        try {
+            reviewDestinationNavigation.push.mockClear();
+            await screen.pressByTestIdAsync('artifact:provenance:open');
+            expect(reviewDestinationNavigation.push).toHaveBeenCalledWith('/session/worker-session?serverId=work-home');
+        } finally { await screen.unmount(); }
+    });
+
     it('opens the source Session on the Home named by a published bundle', async () => {
         const { ARTIFACT_HTML_BUNDLE_MIME_V1 } = await import('@happier-dev/protocol/artifacts/artifactHtmlV1');
         const served = await serveActionHomes({
@@ -1887,7 +1904,7 @@ describe('Artifact composed view reads', () => {
         expect(screen.findByTestId('artifact:locked')).toBeTruthy();
         expect(screen.getTextContent()).toContain(t('artifacts.browser.locked.unreadableTitle'));
         expect(screen.getTextContent()).not.toContain(t('settingsAccount.restoreRequiredTitle'));
-        expect(screen.getTextContent()).not.toContain(t('artifacts.error'));
+        expect(screen.getTextContent()).not.toContain(t('sessionWork.cameBack.couldNotOpen.other'));
         await screen.unmount();
     });
 

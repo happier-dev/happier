@@ -19725,7 +19725,6 @@ settingsSession: {
     createError: "Impossibile creare l'artefatto. Riprova.",
     save: "Salva",
     saving: "Salvataggio...",
-    error: "Impossibile caricare l'artefatto",
     contentUnavailable: "Questo contenuto non è disponibile. Se è stato appena condiviso con te, riprova quando la condivisione è terminata.",
     storageUnavailable: "Questo Home non può salvare file in questo momento perché il suo archivio file non è disponibile. Riprova più tardi.",
   },

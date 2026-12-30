@@ -89,7 +89,7 @@ export function classifyArtifactBrowserKind(artifact: ArtifactBrowserArtifact): 
 }
 
 /** What the Artifact view names an artifact: its browser kind, or a more exact name the browser does not group by. */
-export type ArtifactViewKind = ArtifactBrowserKind | 'dashboard' | 'review' | 'design' | 'designSystem' | 'assetPack';
+export type ArtifactViewKind = ArtifactBrowserKind | 'page' | 'dashboard' | 'review' | 'design' | 'designSystem' | 'assetPack';
 
 /** Kinds with a name of their own the browser does not group by, by header kind. */
 const VIEW_ONLY_KINDS: ReadonlyMap<unknown, Exclude<ArtifactViewKind, ArtifactBrowserKind>> = new Map([
@@ -101,9 +101,9 @@ const VIEW_ONLY_KINDS: ReadonlyMap<unknown, Exclude<ArtifactViewKind, ArtifactBr
 ]);
 
 export function classifyArtifactViewKind(artifact: ArtifactBrowserArtifact): ArtifactViewKind {
-    return VIEW_ONLY_KINDS.get((artifact.rawHeader ?? artifact.header)?.kind)
-        ?? classifyArtifactBrowserKind(artifact)
-        ?? 'document';
+    const header = artifact.rawHeader ?? artifact.header;
+    const kind = VIEW_ONLY_KINDS.get(header?.kind) ?? classifyArtifactBrowserKind(artifact) ?? 'document';
+    return kind === 'document' && isArtifactHtmlHeaderV1(header) ? 'page' : kind;
 }
 
 /** Where opening an artifact goes: its kind's own page, else the Artifacts view. */

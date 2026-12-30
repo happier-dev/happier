@@ -6,6 +6,7 @@ import type { ArtifactBrowserKind, ArtifactBrowserKindFilter, ArtifactViewKind }
 /** Each kind's mark: the same glyph its own destination uses (Boards, Workflows, Prompts, Roles, Launch profiles, a Review's summary). */
 export const ARTIFACT_KIND_ICONS: Readonly<Record<ArtifactViewKind, IconName>> = {
     document: 'file-text',
+    page: 'browsers',
     pdf: 'file-text',
     image: 'image',
     file: 'file',
@@ -27,6 +28,7 @@ export const ARTIFACT_KIND_ICONS: Readonly<Record<ArtifactViewKind, IconName>> =
 export function artifactKindLabel(kind: ArtifactViewKind): string {
     switch (kind) {
         case 'document': return t('artifacts.browser.kindOne.document');
+        case 'page': return t('sessionWork.cameBack.kind.page');
         case 'pdf': return t('files.kind.pdf');
         case 'image': return t('files.kind.image');
         case 'file': return t('files.kind.binary');
@@ -42,6 +44,18 @@ export function artifactKindLabel(kind: ArtifactViewKind): string {
         case 'design': return t('artifacts.browser.kindOne.design');
         case 'designSystem': return t('artifacts.browser.kindOne.designSystem');
         case 'assetPack': return t('capabilities.store.kindWord.asset');
+    }
+}
+
+/** Why the page is empty after a press, in the words of what was pressed ("Couldn't open this page"). */
+export function artifactOpenFailedTitle(kind: ArtifactViewKind | null): string {
+    switch (kind) {
+        case 'page': return t('sessionWork.cameBack.couldNotOpen.page');
+        case 'image': return t('sessionWork.cameBack.couldNotOpen.picture');
+        case 'document':
+        case 'pdf': return t('sessionWork.cameBack.couldNotOpen.document');
+        case 'file': return t('sessionWork.cameBack.couldNotOpen.file');
+        default: return t('sessionWork.cameBack.couldNotOpen.other');
     }
 }
 

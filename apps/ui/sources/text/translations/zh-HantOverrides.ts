@@ -16267,7 +16267,6 @@ settingsSession: {
         bodyPlaceholder: '在此輸入內容...',
         save: '儲存',
         saving: '儲存中...',
-        error: '載入工件失敗',
         bodyLabel: '內容',
         emptyFieldsError: '请输入標題或內容',
         createError: '建立工件失敗。請重試。',

@@ -18308,7 +18308,6 @@ settingsSession: {
         bodyPlaceholder: 'Escriu aquí el contingut...',
         save: 'Desa',
         saving: 'Desant...',
-        error: 'Error en carregar els artefactes',
         bodyLabel: 'Contingut',
         emptyFieldsError: 'Si us plau, introdueix un títol o contingut',
         createError: 'No s\'ha pogut crear l\'artefacte. Si us plau, torna-ho a provar.',

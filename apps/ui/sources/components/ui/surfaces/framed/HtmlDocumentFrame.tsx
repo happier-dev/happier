@@ -27,6 +27,7 @@ export function HtmlDocumentFrame(
     onError: () => void;
     failure: React.ReactNode;
     loading: React.ReactNode;
+    height?: number;
   }>,
 ) {
   const { theme } = useUnistyles();
@@ -46,6 +47,7 @@ export function HtmlDocumentFrame(
       onError={props.onError}
       failure={props.failure}
       loading={props.loading}
+      height={props.height}
       host={{
         renderFrame: ({ title, onError, nativeStyle }) =>
           state.phase === 'ready' ? (

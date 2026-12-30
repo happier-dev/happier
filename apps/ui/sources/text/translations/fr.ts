@@ -19226,7 +19226,6 @@ settingsSession: {
     createError: "Échec de la création de l’artefact. Réessaie.",
     save: "Enregistrer",
     saving: "Enregistrement…",
-    error: "Échec du chargement de l’artefact",
     contentUnavailable: "Ce contenu n’est pas disponible. S’il vient d’être partagé avec toi, réessaie une fois le partage terminé.",
     storageUnavailable: "Ce Home ne peut pas enregistrer de fichiers pour le moment, car son stockage de fichiers n’est pas disponible. Réessaie plus tard.",
   },

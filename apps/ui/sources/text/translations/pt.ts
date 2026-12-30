@@ -19443,7 +19443,6 @@ settingsSession: {
     bodyPlaceholder: "Digite o conteúdo aqui...",
     save: "Salvar",
     saving: "Salvando...",
-    error: "Falha ao carregar artefatos",
     bodyLabel: "Conteúdo",
     emptyFieldsError: "Por favor, insira um título ou conteúdo",
     createError: "Falha ao criar artefato. Por favor, tente novamente.",

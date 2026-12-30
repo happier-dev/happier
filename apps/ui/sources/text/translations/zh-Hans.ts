@@ -18997,7 +18997,6 @@ settingsSession: {
     bodyPlaceholder: "在此输入内容...",
     save: "保存",
     saving: "保存中...",
-    error: "加载工件失败",
     bodyLabel: "内容",
     emptyFieldsError: "请输入标题或内容",
     createError: "创建工件失败。请重试。",
