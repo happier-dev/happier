@@ -2,7 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActionIdSchema} from '@happier-dev/protocol/actions/actionIds';
 import { createActionExecutor} from '@happier-dev/protocol/actions/actionExecutor';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
-import { SESSION_DRAFT_V2_ROUTE_READ } from '@happier-dev/protocol/drafts/sessionDraftsV2';
+import { SESSION_DRAFT_ROUTE_MUTATE } from '@happier-dev/protocol/drafts/sessionDrafts';
+import { SESSION_DRAFT_V2_ROUTE_MUTATE, SESSION_DRAFT_V2_ROUTE_READ,
+    SessionDraftMutateRequestV2Schema } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
@@ -38,7 +40,7 @@ const { storage } = await import('@/sync/domains/state/storage');
 const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
 const { createAppShellAction } = await import('./appShellAction');
 const { captureLazyActionAccountContext } = await import('./actionAccountContext');
-const { writeNewSessionDraft, resetSessionDraftRepositoryForTests, getSessionDraftSnapshot } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+const { writeNewSessionDraft, flushSessionDraft, resetSessionDraftRepositoryForTests, getSessionDraftSnapshot } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
 const originalState = storage.getState();
 let account: Awaited<ReturnType<typeof createSecretSettingsTestHarness>> | undefined;
 let serverId: string;
@@ -51,7 +53,13 @@ beforeEach(async () => {
     navigation.pushes.length = 0;
     const features = createRootLayoutFeaturesResponse();
     if (!tryWriteServerEnabledBitInPlace(features, 'sessions.drafts', true)) throw new Error('Draft feature fixture is unavailable');
-    account = await createSecretSettingsTestHarness({ features });
+    account = await createSecretSettingsTestHarness({ features, async handleRequest(path, init) {
+        if (path !== SESSION_DRAFT_ROUTE_MUTATE && path !== SESSION_DRAFT_V2_ROUTE_MUTATE) return null;
+        const request = SessionDraftMutateRequestV2Schema.parse(JSON.parse(String(init?.body)));
+        return Response.json({ status: 'updated', record: {
+            address: request.address, content: request.content, revision: 1, createdAt: 1, updatedAt: 1,
+        } });
+    } });
     ({ serverId, accountId } = account.scope);
     writeNewSessionDraft({ scope: account.scope, draftId, materializationIntent: 'userEdit', patch: { text: 'Keep the saved prompt' } });
 });
@@ -226,7 +234,11 @@ describe('saved New Session draft Action', () => {
     });
     it('opens the exact persisted draft and Home without replacing its prompt or creating another draft', async () => {
         const actionId = ActionIdSchema.parse('session.draft.open');
-        const before = getSessionDraftSnapshot({ serverId, accountId }, { kind: 'newSession', draftId });
+        const scope = { serverId, accountId };
+        const address = { kind: 'newSession' as const, draftId };
+        expect(await flushSessionDraft({ scope, address })).toEqual({ status: 'clean' });
+        const before = getSessionDraftSnapshot(scope, address);
+        expect(before).toMatchObject({ status: 'clean', document: { composer: { text: { value: 'Keep the saved prompt' } } } });
         const result = await createDefaultActionExecutor().execute(actionId, { draftId },
             { surface: 'ui', authority: 'present_user', serverId, runtimeAccountId: accountId });
         expect(result).toMatchObject({ ok: true, result: { status: 'opened', draftId } });
