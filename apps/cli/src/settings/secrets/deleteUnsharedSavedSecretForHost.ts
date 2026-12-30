@@ -1,7 +1,7 @@
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { parseSavedSecretRefV1, type SharedSavedSecretReferenceSelectionV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 
-import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
+import { createAccountServerActionDeps, type AccountServerActionFixedHome } from '@/api/accountServerActionDeps';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { StoredCredentials } from '@/persistence';
 
@@ -20,9 +20,10 @@ export async function deleteUnsharedSavedSecretForHost(input: Readonly<{
     const secret = parseSavedSecretRefV1(selection.ref);
     if (secret.kind !== 'shared_resource') return { errorCode: 'deployment_invalid', error: 'deployment_invalid' };
     const baseUrl = operation?.serverHttpBaseUrl ?? input.serverHttpBaseUrl;
+    const fixedHome: AccountServerActionFixedHome = input.serverId ? { serverId: input.serverId, serverHttpBaseUrl: baseUrl } : {};
     return runWithServerHttpBaseUrl(baseUrl, async () => {
         const home = createAccountServerActionDeps({ credentials, token: credentials.token,
-            ...(input.serverId ? { serverId: input.serverId, serverIdentityId: input.serverId, serverHttpBaseUrl: baseUrl } : {}),
+            ...fixedHome, serverIdentityId: input.serverId,
             ...(operation ? { isCredentialCurrent: () => operation.isCurrent(signal) } : {}),
         }).homeDomainAction;
         if (!home) return { errorCode: 'saved_secret_cleanup_unavailable', error: 'saved_secret_cleanup_unavailable' };
