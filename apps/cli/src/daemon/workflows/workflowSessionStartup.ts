@@ -33,6 +33,7 @@ import type { PermissionMode } from '@/api/types';
 import { resolveAgentExecutionTargetFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import type { resolveSessionCreationAgentTarget } from '@/session/creation/resolveSessionCreationAgentTarget';
 import { resolveWorkflowAuthorizedSession } from './authorizedSession';
+import { isSessionNamedByHeldWorkflowStart } from './heldWorkflowStepSession';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
 import type { MachineActionDirectTargetTransport } from '@/session/actions/createCliActionDeps';
@@ -884,7 +885,13 @@ export async function runObservedWorkflowSessionStartup(
               resolveServerFeaturesSnapshot: () => resolveScopedFeatures(operation.signal),
             });
             let spawnFailure: unknown;
-            const sessionId = context.defaultSessionId ?? 'cli';
+            // Keep the reporting address in the spawn context. Bind the executor only to a Session named at start.
+            const { credentials } = input.request;
+            const defaultSessionId = context.defaultSessionId ?? undefined;
+            const isHeldRun = context.actionCaller?.kind === 'workflowRun'
+              && credentials.heldWorkflowRun?.runId === context.actionCaller.runId;
+            const sessionId = isHeldRun && !isSessionNamedByHeldWorkflowStart(credentials, defaultSessionId)
+              ? 'cli' : defaultSessionId ?? 'cli';
             const [
               { createCliActionExecutorHarness },
               { createActionSettingsProvider, createSnapshotActionSettingsProvider },

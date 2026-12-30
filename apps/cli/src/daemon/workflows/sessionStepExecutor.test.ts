@@ -4337,17 +4337,23 @@ describe('workflow Session step executor', () => {
     expect(resolveExistingSessionConversation).not.toHaveBeenCalled();
   });
 
-  it.each(['inherited', 'memory-on', 'step-on', 'explicit', 'missing', 'profile', 'account', 'role'] as const)(
+  it.each(['inherited', 'memory-on', 'step-on', 'reporting', 'explicit', 'missing', 'profile', 'account', 'role'] as const)(
     'starts a held Workflow Step with the requester’s admitted choices (%s)', async scenario => {
       const launches = installSessionCreationTransport();
       const engine = { agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'origin-applied-model' };
       const originSessionId = 'c111111111111111111111111';
+      const originSessionPath = `/v2/sessions/${originSessionId}`;
+      if (scenario === 'reporting') {
+        const read = readiness.get.getMockImplementation()!;
+        readiness.get.mockImplementation(async (url: string) => url.endsWith(originSessionPath)
+          ? { status: 404, data: {} } : read(url));
+      }
       const credentials = persistence.bindHeldWorkflowRun({ token: 'token', encryption: null }, { runId: 'run-1', birth: {
         runDataKey: 'unused', dataEncryptionKey: 'unused',
         launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 },
         roles: { changes: { status: 'ready', overrides: {} }, own: { status: 'ready', entries: [] }, leftOut: [] },
         ...(scenario === 'explicit' || scenario === 'missing' ? {} : { originSelection: {
-          ...engine, memoryEnabled: scenario === 'memory-on', roleIds: scenario === 'role' ? ['private-role'] : [],
+          ...engine, memoryEnabled: scenario === 'memory-on' || scenario === 'reporting', roleIds: scenario === 'role' ? ['private-role'] : [],
           ...(scenario === 'profile' ? { profileId: 'private-preset' } : {}),
           ...(scenario === 'account' ? { connectedServices: { v: 2 as const, bindingsByServiceId: {
             'happier.agent.codex/openai-codex': { source: 'connected' as const, selection: 'profile' as const, profileId: 'private' },
@@ -4384,9 +4390,16 @@ describe('workflow Session step executor', () => {
       const create = createProductionFreshWorkflowSessionConversation({ credentials, serverId: 'server-1',
         machineId: workspace.machineId, workDepth: 0, originRunId: 'run-1', originSessionId, machineAdmissionTransport: vi.fn() });
       await expect(create({ selection: selected.selection, ...(selected.role ? { frozenRole: selected.role } : {}),
+        ...(scenario === 'reporting' ? { origin: { kind: 'direct', originSessionId,
+          actionPolicy: { surface: 'agent', authority: 'account_automation' } } } : {}),
         workspace, creationKey: 'workflow:run-1:held-leaf' })).resolves.toMatchObject({ sessionId: 'new-session' });
       expect(launches).toMatchObject([{ backendTarget: { backendId: 'codex' },
-        ...(scenario === 'inherited' ? { modelSelection: { ref: engine } } : {}) }]);
+        ...(scenario === 'inherited' || scenario === 'reporting' ? { modelSelection: { ref: engine } } : {}) }]);
+      if (scenario === 'reporting') {
+        expect(launches[0]).toMatchObject({
+          originKind: 'run_step', originRunId: 'run-1', originSessionId, manager: { sessionId: originSessionId },
+        });
+      }
       if (scenario === 'explicit') expect(launches[0]?.sessionCreationCorrespondence?.recipe.memoryEnabled).toBeUndefined();
       else {
         const memoryEnabled = scenario !== 'inherited';
