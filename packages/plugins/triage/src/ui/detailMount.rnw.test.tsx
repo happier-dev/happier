@@ -31,7 +31,7 @@ import { readTriageSavedViewsForSurface } from '../actions/savedViews.js';
 import { TriageReadActionsInputV1Schema } from '../actions/actionsCatalogProtocol.js';
 import { TriageReadSavedViewsInputV1Schema } from '../actions/savedViewsProtocol.js';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
-import type { TaskPersonTopProps } from '@happier-dev/plugin-ui/components';
+import type { MenuSubmenu, TaskPersonTopProps } from '@happier-dev/plugin-ui/components';
 import type { HostTaskOwnWork } from '@happier-dev/plugin-ui/hostApi';
 import { PluginUiPresentationHostProviderInternal, useOptionalPluginUiPresentationHost } from '../../../../plugin-ui/src/presentationHost/context.js';
 import { TriageDetailInstance, useTriagePostMutationCompletion, useTriageEvidenceDisclosure, type TriageDetailPrimaryWriteV1 } from '@happier-dev/triage-sources/ui';
@@ -997,11 +997,23 @@ let lastPageLocation: Readonly<{ subPath: string; backLocation: string | undefin
 let lastPageNavigation: PluginUiPageNavigationV1 | null = null;
 
 type OwnHost = Readonly<{ taskOwnWork?: HostTaskOwnWork; renderTaskPersonTop?: (props: TaskPersonTopProps) => React.ReactNode }>;
-function OwnPresentationHost({ children, ...own }: React.PropsWithChildren<OwnHost>) {
+function OwnPresentationHost({ children, parentMenu, ...own }: React.PropsWithChildren<OwnHost & Readonly<{ parentMenu?: boolean }>>) {
     const host = useOptionalPluginUiPresentationHost()!;
-    return <PluginUiPresentationHostProviderInternal host={{ ...host, ...own }}>
+    return <PluginUiPresentationHostProviderInternal host={{ ...host, ...own, ...(parentMenu !== true ? {} : { renderPopover: popover => {
+        const { menu } = popover;
+        const parent = popover.open ? menu?.items?.find(item => item.id === 'parent')?.submenu : undefined;
+        return parent === undefined ? host.renderPopover(popover)
+            : <ParentChoices submenu={parent} onSelect={id => menu?.onSelect?.(id, { anchorRef: popover.anchorRef })} />;
+    } }) }}>
         {children}
     </PluginUiPresentationHostProviderInternal>;
+}
+/** The app's menu draws submenus, the test host's does not: the Parent choices as the app opens and reads them. */
+function ParentChoices(props: Readonly<{ submenu: MenuSubmenu; onSelect: (id: string) => void }>) {
+    const { submenu } = props;
+    const open = React.useRef(submenu.onOpen);
+    React.useEffect(() => { open.current?.(); }, []);
+    return <>{submenu.readChoices?.().map(choice => <Button key={choice.id} testID="parent-choice" title={choice.label} onPress={() => props.onSelect(choice.id)} />)}</>;
 }
 
 async function mountShell(
@@ -1019,6 +1031,7 @@ async function mountShell(
         /** The host's private-work door, as the app binds it. */
         taskOwnWork?: HostTaskOwnWork;
         renderTaskPersonTop?: OwnHost['renderTaskPersonTop'];
+        parentMenu?: boolean;
         responsible?: boolean;
         exactReadFailure?: TriageSourceFailureV1;
         partialScan?: boolean;
@@ -1161,11 +1174,11 @@ async function mountShell(
                         activity: { active: options.activeSurface ?? true } });
                 const shown = dataClient === undefined ? entry
                     : React.cloneElement(entry as unknown as React.ReactElement<{ dataClient?: PluginUiDataClient }>, { dataClient });
-                const { taskOwnWork, renderTaskPersonTop } = options;
-                if (taskOwnWork === undefined && renderTaskPersonTop === undefined) return shown;
+                const { taskOwnWork, renderTaskPersonTop, parentMenu } = options;
+                if (taskOwnWork === undefined && renderTaskPersonTop === undefined && parentMenu === undefined) return shown;
                 // Inside the surface's own provider, which the test host's Action buttons need too.
                 const root = shown as unknown as React.ReactElement<React.PropsWithChildren>;
-                return React.cloneElement(root, undefined, <OwnPresentationHost {...(taskOwnWork === undefined ? {} : { taskOwnWork })}
+                return React.cloneElement(root, undefined, <OwnPresentationHost {...(taskOwnWork === undefined ? {} : { taskOwnWork })} {...(parentMenu === undefined ? {} : { parentMenu })}
                     {...(renderTaskPersonTop === undefined ? {} : { renderTaskPersonTop })}>{root.props.children}</OwnPresentationHost>);
             },
             surfaceContext: options.hostTarget?.ready === false
@@ -5153,8 +5166,9 @@ async function openGraphPage(taskGraph: TaskGraphFixture, id: string, options: {
     onOpenTaskGraphDestination?: (subPath: string) => void;
     onNotification?: (notification: Readonly<{ message: string; severity?: string }>) => void;
     renderTaskPersonTop?: OwnHost['renderTaskPersonTop'];
+    parentMenu?: boolean;
 } = {}) {
-    return await mountShell({ taskGraph, sharedTask: true, renderTaskPersonTop: options.renderTaskPersonTop, accountData: true, noScannedEntries: true,
+    return await mountShell({ taskGraph, sharedTask: true, renderTaskPersonTop: options.renderTaskPersonTop, parentMenu: options.parentMenu, accountData: true, noScannedEntries: true,
         automaticDemandOnly: options.query === undefined,
         watchAccountData: options.watchAccountData,
         readSession: options.readSession,
@@ -5538,6 +5552,7 @@ it('moves a task found by search to a job outside the window with one detail inv
         const executeAction = vi.spyOn(graph.host, 'executeAction');
         const page = await openGraphPage(graph, 'old', {
             query: 'apple',
+            parentMenu: true,
             onOpenTaskGraphDestination: subPath => destinations.push(subPath),
             onNotification: notice => notices.push(notice.message),
         });
@@ -5547,14 +5562,15 @@ it('moves a task found by search to a job outside the window with one detail inv
             expect(window.window?.rows.map(row => row.entryRef)).toEqual([graph.ref('old')]);
         });
         await pressGraphButton(page, 'Add Apple Pay');
-        await pressGraphButton(page, 'Parent, Existing job');
+        // The page's path names the job already, so the parent stands behind the properties' menu.
+        await pressGraphButton(page, 'More properties');
         expect(executeAction.mock.calls.filter(([action]) => action === 'tasks.internal.list')).toHaveLength(1);
-        const parentChoices = [...document.querySelectorAll('[role="menuitemradio"]')].map(choice => choice.textContent?.trim());
+        const parentChoices = [...document.querySelectorAll('[data-testid="parent-choice"]')].map(choice => choice.textContent?.trim());
         expect(parentChoices).toContain('Existing job');
         for (const ineligible of ['Add Apple Pay', 'Checkout child', 'Checkout grandchild', 'Finished task', 'Canceled task']) {
             expect(parentChoices).not.toContain(ineligible);
         }
-        await pressGraphChoice('Destination job');
+        await pressGraphButton(page, 'Destination job');
         await vi.waitFor(() => expect(graph.readStored('old').parentId).toBe('destination'));
         await vi.waitFor(() => expect(notices).toEqual(['Moved to Destination job\nIts 2 sub-tasks go along.']));
         expect(destinations).toEqual([buildTriageRouteSubPathV1({ ...TRIAGE_MY_TASKS_ROUTE_LENS_V1,
