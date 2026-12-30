@@ -538,8 +538,8 @@ it('names only the machine that can deliver the saved skill when the same Agent 
             for (const machineId of [capable, incapable]) {
                 const entry = await loadDaemonMergedProjectionCacheEntry({ sections: 'complete', machineId, serverId: scope.serverId,
                     accountLifetime: credentials.getCurrent().binding! });
-                expect(entry, JSON.stringify({ machineId, kind: entry.kind,
-                    reason: entry.kind === 'error' ? entry.reason : null,
+                expect(entry, JSON.stringify({ machineId, kind: entry?.kind,
+                    reason: entry?.kind === 'error' ? entry.reason : null,
                     methods: network.requests.map(request => request.method) })).toMatchObject({ kind: 'ready' });
             }
         });

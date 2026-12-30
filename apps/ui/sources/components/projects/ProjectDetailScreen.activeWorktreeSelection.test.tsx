@@ -683,7 +683,7 @@ describe('ProjectDetailScreen active worktree selection', () => {
                 ? { success: true, snapshot: payload?.cwd === checkout.rootPath ? addressedSnapshot : snapshot }
                 : { success: false, errorCode: 'FEATURE_UNSUPPORTED' });
         storage.getState().updateWorkspaceScmSnapshot({
-            serverId, machineId: checkout.machineId, rootPath: checkout.rootPath,
+            serverId, machineId: 'machine-1', rootPath: checkout.rootPath,
         }, addressedSnapshot);
         otherHome.answer(profileId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, {
             body: createPlainProjectAccountRowListFixture({ workspaceRefs: [checkout] }),
