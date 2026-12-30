@@ -158,10 +158,14 @@ describe('AgentInput engine chip model name', () => {
     });
 
     it.each([
-        [undefined, 'Model A'],
-        ['low', 'Model A · High'],
-    ])('names the running effort beside a running CLI-default model (chosen=%s)', async (chosenEffort, label) => {
+        ['session', undefined, 'Model A'],
+        ['session', 'low', 'Model A · High'],
+        ['model', undefined, 'Model A'],
+        ['model', 'low', 'Model A · High'],
+    ])('names the running %s effort beside a running CLI-default model (chosen=%s)', async (scope, chosenEffort, label) => {
         const runner = { pid: 42, processStartTimeMs: 10 };
+        const effort = { id: 'reasoning_effort', name: 'Reasoning effort', type: 'select', currentValue: 'high',
+            options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }] };
         expect(await chipName({
             sessionId: 'running-session', modelMode: 'default', sessionActive: true, currentRunnerProcessIdentity: runner,
             modelOptionsOverride: [...defaultOnly, { value: 'model-a', label: 'Model A', description: '' }],
@@ -175,13 +179,12 @@ describe('AgentInput engine chip model name', () => {
                         selection: { agentTargetKey, providerConnectionId: null, modelId: 'model-a' },
                         runner,
                     },
-                    availableModels: [{ id: 'model-a', name: 'Model A' }],
+                    availableModels: [{ id: 'model-a', name: 'Model A',
+                        ...(scope === 'model' ? { modelOptions: [effort] } : {}) }],
                 },
-                sessionConfigOptionsV1: {
-                    v: 1, agentId: 'codex', updatedAt: 11,
-                    configOptions: [{ id: 'reasoning_effort', name: 'Reasoning effort', type: 'select', currentValue: 'high',
-                        options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }] }],
-                },
+                ...(scope === 'session' ? {
+                    sessionConfigOptionsV1: { v: 1, agentId: 'codex', updatedAt: 11, configOptions: [effort] },
+                } : {}),
                 ...(chosenEffort === undefined ? {} : {
                     sessionConfigOptionOverridesV1: { v: 1, updatedAt: 12, overrides: { reasoning_effort: { value: chosenEffort, updatedAt: 12 } } },
                 }),
