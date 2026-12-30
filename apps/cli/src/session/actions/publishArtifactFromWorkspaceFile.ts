@@ -166,7 +166,14 @@ async function readArtifactFromSource(params: ReadArtifactWorkspaceFileInput, wo
       params.signal?.throwIfAborted();
       const resolved = await resolveWorkspaceFileDownloadSource({ workingDirectory: params.caller.directory,
         path, asZip: false, confinedToWorkingDirectory: true });
-      if (!resolved.success) throw forbidden();
+      if (!resolved.success) {
+        if (resolved.errorCode === 'not_found') throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+        if (resolved.errorCode === 'download_too_large') {
+          throw createActionExecuteFailureError({ ok: false, errorCode: resolved.errorCode, effectAttempted: false,
+            error: `The file is larger than the ${configuration.filesDownloadMaxFileBytes} bytes that can be kept.` });
+        }
+        throw forbidden();
+      }
       const session = await lifecycle.openDownloadTransferSession({ source: resolved.source });
       const chunks: Buffer[] = [];
       let index = 0;

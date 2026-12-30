@@ -8,6 +8,8 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions/action
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { readArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { createPlainAccountArtifactHttpBoundary } from '@/api/artifacts/accountArtifactStore.testkit';
+import { SESSION_UPDATE_POST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -21,13 +23,20 @@ describe('files a worker lists in its report', () => {
   let home: ReturnType<typeof createPlainAccountArtifactHttpBoundary>;
   let committed: { report: SessionUpdatePostInputV1; eventId?: string }[];
   const file = (path: string, title?: string) => ({ kind: 'workspace_file' as const, sessionId, path, ...(title ? { title } : {}) });
-  const post = async (deliverables: SessionUpdatePostInputV1['deliverables'], request: ActionExecutorContext = { actionRequestId: 'return-1' }) => {
+  const post = async (deliverables: SessionUpdatePostInputV1['deliverables'], request: ActionExecutorContext = { actionRequestId: 'return-1' }, throughExecutor = false) => {
     const metadata = JSON.stringify({ machineId: 'local-machine', path: folder });
-    const deps = createCliActionDeps({ token: home.credentials.token, credentials: home.credentials, sessionId, mode: 'plain', ctx: null,
+    const params = { token: home.credentials.token, credentials: home.credentials, sessionId, mode: 'plain' as const, ctx: null,
       rawSession: { machineId: 'local-machine', path: folder, metadata },
-      postSessionUpdate: async (report, eventId) => { committed.push({ report, eventId }); return { persisted: true, localId: 'report-1' }; } });
-    return await deps.sessionUpdatePost!({ summary: 'The sale page is ready.', deliverables, context: { surface: 'agent', defaultSessionId: sessionId,
-      actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 }, ...request } });
+      postSessionUpdate: async (report: SessionUpdatePostInputV1, eventId?: string) => {
+        committed.push({ report, eventId });
+        return { persisted: true, localId: 'report-1' };
+      } };
+    const input = { summary: 'The sale page is ready.', deliverables };
+    const context: ActionExecutorContext = { surface: 'agent', defaultSessionId: sessionId,
+      actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 }, ...request };
+    return throughExecutor
+      ? await createCliActionExecutor(params).execute(SESSION_UPDATE_POST_ACTION_ID_V1, input, context)
+      : await createCliActionDeps(params).sessionUpdatePost!({ ...input, context });
   };
   const entryOf = (index = 0) => {
     const item = committed.at(-1)?.report.deliverables?.[index];
@@ -65,6 +74,34 @@ describe('files a worker lists in its report', () => {
     const header = decodePlainArtifactStoredContent(String(home.rows.get(entryOf().artifactId)?.header)) as Record<string, unknown>;
     expect(header).toMatchObject({ title: 'Sale page', projectKey: 'shop' });
     expect(readArtifactReturnedV1(header)).toMatchObject({ by: { kind: 'session', id: sessionId }, forSessionId: 'lead-session' });
+  });
+
+  it('keeps a file at the copy limit and tells the posting worker why larger files and folders stayed behind', async () => {
+    const limit = 64;
+    vi.stubEnv('HAPPIER_FILES_DOWNLOAD_MAX_FILE_BYTES', String(limit));
+    reloadConfiguration();
+    await writeFile(join(folder, 'at-limit.txt'), 'a'.repeat(limit));
+    await writeFile(join(folder, 'too-large.txt'), 'b'.repeat(limit + 1));
+    await mkdir(join(folder, 'site'));
+    await writeFile(join(folder, 'site', 'index.html'), '<h1>Site</h1>');
+    await writeFile(join(folder, 'site', 'details.html'), 'c'.repeat(limit + 1));
+    const reply = await post([file('at-limit.txt'), file('too-large.txt'), file('site'), file('gone.txt')], undefined, true);
+    expect(reply).toMatchObject({ ok: true, result: { persisted: true } });
+    expect(textOf(entryOf().artifactId)).toEqual({ body: 'a'.repeat(limit) });
+    expect(committed[0]?.report.deliverables?.slice(1)).toEqual([
+      { ...file('too-large.txt'), notKept: { code: 'download_too_large' } },
+      { ...file('site'), notKept: { code: 'download_too_large' } },
+      { ...file('gone.txt'), notKept: { code: 'ENOENT' } },
+    ]);
+    expect(reply).toMatchObject({ result: { filesNotKept: [
+      { path: 'too-large.txt', code: 'download_too_large', message: expect.stringContaining(`${limit} bytes`) },
+      { path: 'site', code: 'download_too_large', message: expect.stringContaining(`${limit} bytes`) },
+      { path: 'gone.txt', code: 'ENOENT' },
+    ] } });
+
+    // A person's older App still expects the original strict receipt over Session RPC.
+    await expect(post([file('too-large.txt')], { surface: 'rpc', actionRequestId: 'return-from-app' }))
+      .resolves.toEqual({ sessionId, localId: 'report-1', persisted: true });
   });
 
   it.each(['changed', 'deleted', 'renamed'] as const)('stay one entry with the first bytes when the same return is repeated after the file was %s', async after => {

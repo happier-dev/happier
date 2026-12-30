@@ -116,7 +116,14 @@ export const SessionUpdatePostOutputV1Schema = lazyZodSchema(() => z.strictObjec
   sessionId: WorkerUpdateSessionIdV1Schema,
   localId: z.string().check(z.minLength(1)),
   persisted: z.literal(true),
+  /** Immediate agent feedback. The transcript's kept-file reference still carries only the code. */
+  filesNotKept: z.optional(z.array(z.strictObject({
+    path: z.string().check(z.minLength(1)),
+    code: z.string().check(z.minLength(1)),
+    message: z.optional(z.string()),
+  }))),
 }));
+export type SessionUpdatePostOutputV1 = z.infer<typeof SessionUpdatePostOutputV1Schema>;
 
 /** Epoch 1: the envelope and every nested identity/engine object are closed. */
 export const WorkerUpdateTranscriptPointerV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [

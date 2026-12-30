@@ -53,6 +53,7 @@ function describeNotKept(code: string): string {
         case 'requester_account_context_unavailable': return t('sessionWork.cameBack.notKept.somebodyElse');
         case 'artifact_encryption_material_unavailable':
         case 'account_encryption_mode_unavailable': return t('sessionWork.cameBack.notKept.locked');
+        case 'download_too_large': return t('sessionWork.cameBack.notKept.tooLarge');
         default: return t('sessionWork.cameBack.notKept.other');
     }
 }

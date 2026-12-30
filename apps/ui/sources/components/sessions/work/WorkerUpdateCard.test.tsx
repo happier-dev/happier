@@ -151,6 +151,7 @@ describe('WorkerUpdateCard deliverable readers', () => {
                 { kind: 'artifact', artifactId: 'page', bodyVersion: 1, title: 'Sale page', mime: 'text/html', sourcePath: 'sale/index.html' },
                 { kind: 'artifact', artifactId: 'prices', bodyVersion: 3, mime: 'text/plain', sourcePath: 'out/prices.csv' },
                 { kind: 'workspace_file', sessionId: 'worker', path: '../private.txt', notKept: { code: 'permission_denied' } },
+                { kind: 'workspace_file', sessionId: 'worker', path: 'film.mp4', notKept: { code: 'download_too_large' } },
             ],
         };
         const screen = await renderScreen(
@@ -164,6 +165,7 @@ describe('WorkerUpdateCard deliverable readers', () => {
         expect(screen.getTextContent()).toContain('Sale page');
         expect(screen.getTextContent()).toContain('prices.csv');
         expect(screen.getTextContent()).toContain(t('sessionWork.cameBack.notKept.somebodyElse'));
+        expect(screen.getTextContent()).toContain(t('sessionWork.cameBack.notKept.tooLarge'));
 
         await pressTestInstanceAsync(screen.findHostByTestId('worker-deliverable:0'));
         await pressTestInstanceAsync(screen.findHostByTestId('worker-deliverable:1'));

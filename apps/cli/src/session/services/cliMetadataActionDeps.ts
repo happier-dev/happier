@@ -133,7 +133,7 @@ export function createCliMetadataActionDeps(
       const requestEventId = context.actionRequestId ? createHash('sha256').update(context.actionRequestId).digest('hex') : undefined;
       const leadSessionId = readSessionManagerSessionIdV1(current);
       const { reportsOccurrence, ...reportContent } = input;
-      const { report, eventId } = await keepReportFiles({ report: reportContent, eventId: requestEventId,
+      const { report, eventId, filesNotKept } = await keepReportFiles({ report: reportContent, eventId: requestEventId,
         by: { kind: 'session', id: params.sessionId }, ...(context.signal ? { signal: context.signal } : {}),
         forSessionId: leadSessionId,
         projectKey: normalizeStringValue(params.getCurrentSessionProjectKey?.() ?? current.projectKey),
@@ -144,7 +144,10 @@ export function createCliMetadataActionDeps(
         ...(leadSessionId && reportsOccurrence ? { directionReport: { leadSessionId, occurrence: reportsOccurrence } } : {}),
       }, eventId);
       if (!committed.persisted || !committed.localId) return { ok: false, errorCode: 'session_update_not_committed', error: 'session_update_not_committed' };
-      return { sessionId: params.sessionId, localId: committed.localId, persisted: true };
+      // App clients parse the older strict receipt over Session RPC.
+      const workerReply = context.surface === 'agent' || context.surface === 'mcp' || context.surface === 'voice';
+      return { sessionId: params.sessionId, localId: committed.localId, persisted: true,
+        ...(workerReply && filesNotKept ? { filesNotKept } : {}) };
     },
 
     sessionManagerSet: async ({ context, sessionId, managerSessionId, expectedManagerSessionId, serverId, signal }) => {

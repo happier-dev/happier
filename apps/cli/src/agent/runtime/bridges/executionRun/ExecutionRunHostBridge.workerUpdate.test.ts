@@ -3,6 +3,8 @@ import { mkdir, rename, rmdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { basename, join } from 'node:path';
+import { readArtifactWorkspaceFile } from '@/session/actions/publishArtifactFromWorkspaceFile';
+import { renderWorkerUpdatePromptBlockV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ExecutionRunState } from './executionRunTypes';
 import { configuration, reloadConfiguration } from '@/configuration';
@@ -180,6 +182,32 @@ describe('Session-owned Run completion and transcript custody', () => {
       returned: expect.objectContaining({ by: { kind: 'execution_run', id: fixture.runId, sessionId }, forSessionId: sessionId }),
     }));
     expect(await readPendingExecutionRunWorkerUpdates()).toMatchObject([{ update: { deliverables: [artifact] } }]);
+  });
+
+  it('delivers the copy limit refusal for a returned file to the attached Run lead', async () => {
+    const sessionId = 'returned-file-session';
+    const file = { kind: 'workspace_file', sessionId, path: 'return.md' };
+    vi.stubEnv('HAPPIER_FILES_DOWNLOAD_MAX_FILE_BYTES', '64');
+    reloadConfiguration();
+    writeFileSync(join(directory, file.path), 'a'.repeat(65));
+    const fixture = createFinishingRun(sessionId, {
+      notifyParentOnCompletion: true, launch: { launchOrigin: { kind: 'session', sessionId } },
+    });
+    const answer = DelegateProfile.onBoundedComplete({ start: fixture.runs.get(fixture.runId)!, finishedAtMs: 2,
+      rawText: JSON.stringify({ summary: 'Returned a file.', deliverables: [], evidence: [file] }) });
+    await finishExecutionRun({ ...fixture, next: { ...fixture.next, summary: answer.summary },
+      sendAcp: async () => {}, structuredMeta: answer.structuredMeta, toolResult: { output: answer.toolResultOutput },
+      reportArtifacts: () => ({
+        publish: async ({ path }) => {
+          await readArtifactWorkspaceFile({ caller: { sessionId, machineId: 'machine', directory }, path });
+          return { artifactId: 'artifact-from-home', revision: { bodyVersion: 1 } };
+        },
+        recordReturn: async () => { throw new Error('Unexpected existing Artifact'); },
+      }),
+    });
+    const [delivery] = await readPendingExecutionRunWorkerUpdates();
+    expect(delivery?.update.deliverables).toEqual([{ ...file, notKept: { code: 'download_too_large' } }]);
+    expect(renderWorkerUpdatePromptBlockV1(delivery!.update)).toContain('"notKept":{"code":"download_too_large"}');
   });
 
   it('ends a pending file publication on lifecycle cancellation and still retains the Run outcome', async () => {
