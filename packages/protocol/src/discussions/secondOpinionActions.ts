@@ -139,13 +139,15 @@ export function readDiscussionSecondOpinionModelChildV1(rootInput: unknown, mach
   const authored: Partial<DiscussionModelParticipantLaunchV1> = selection.kind === 'model' ? readDiscussionSecondOpinionReviewerLaunchV1(selection.launch) : { ...selection.placement,
     ...(child.data.title === undefined ? {} : { title: child.data.title }),
     permissionMode: 'read-only', ...(selection.choice.kind === 'preset' ? { profileId: selection.choice.presetId } : { roleId: selection.choice.roleId }) };
-  const { connectedServices, sessionPlacement } = child.data;
+  const { connectedServices, sessionPlacement, teamCredentialBindings } = child.data;
   if (!keepsAuthoredStartV1(authored, child.data)
     || sessionPlacement && !(sessionPlacement.kind === 'machine' && sameStrictJsonValue(sessionPlacement.target, child.data.executionTarget))) continue;
   // A Preset or a saved choice fills the start it owns. For a named model the asker's computer settles only the accounts and the place.
+  // A Team's default account signs an Agent in; a Team's model would be another choice than the approved one.
   const launch = selection.kind === 'agent' || selection.launch.profileId !== undefined
     ? applyDiscussionProfileSelectionV1(authored, projectDiscussionProfileSelectionV1(child.data))
-    : { ...(connectedServices === undefined ? {} : { connectedServices }), ...(sessionPlacement ? { sessionPlacement } : {}), ...authored };
+    : { ...(connectedServices === undefined ? {} : { connectedServices }),
+      ...(teamCredentialBindings?.every(({ slot }) => slot.kind === 'connected_service_purpose') ? { teamCredentialBindings } : {}), ...(sessionPlacement ? { sessionPlacement } : {}), ...authored };
   const expected = SessionSpawnNewInputV2Schema.safeParse({ ...launch,
     // Connection labels are local routing, not Home identity. The receiver
     // proves both labels against its captured Home before spending the child.

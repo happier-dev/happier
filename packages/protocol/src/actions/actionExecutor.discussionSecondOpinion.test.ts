@@ -839,6 +839,16 @@ describe('Second opinion canonical Action composition', () => {
     const read = readDiscussionSecondOpinionModelChildV1(root, 'machine', child);
     expect(read?.spawn).toMatchObject({ creationKey: 'opinion-reviewer-slot' });
     expect(read?.matchesLaunch(DiscussionModelParticipantLaunchV1Schema.parse({ ...launch, permissionMode: 'read-only' }))).toBe(true);
+    // The person's default account can be one a Team shares with them. A Team's model is another choice than the approved one.
+    const purpose = { kind: 'connected_service_purpose' as const, purpose: { consumer: { pluginId: 'acme.agents', localId: 'reviewer' }, purpose: 'authentication' } };
+    const teamAccount = { v: 1 as const, slot: purpose, resourceId: 'team-account', expectedResourceRevision: 1, deliveryMode: 'brokered' as const, teamId: 'team' };
+    const teamModel = { ...teamAccount, slot: { kind: 'provider_model' as const } };
+    for (const teamCredentialBindings of [[teamAccount], [teamModel], [teamAccount, teamModel]]) {
+      const settled = { ...child, teamCredentialBindings };
+      expect(SessionSpawnNewInputV2Schema.safeParse(settled).success, JSON.stringify(teamCredentialBindings)).toBe(true);
+      expect(readDiscussionSecondOpinionModelChildV1(root, 'machine', settled)?.spawn?.teamCredentialBindings)
+        .toEqual(teamCredentialBindings.includes(teamModel) ? undefined : [teamAccount]);
+    }
     for (const change of [{ permissionMode: 'yolo' }, { profileId: 'other' }, { directory: { kind: 'path', path: '/elsewhere' } },
       { modelSelection: { ...launch.modelSelection, ref: { ...launch.modelSelection.ref, modelId: 'other' } } },
       { capabilitySelection: { skills: { forceIncludeSkillIds: ['other'] } } }, { transcriptStorage: 'direct' },
