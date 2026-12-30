@@ -54,7 +54,7 @@ import { createCredentialedWorkflowActionAdmissionReader, createCredentialedWork
 import { resolveWorkflowInvocationStructureV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import { resolveWorkflowAcceptedStepSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import { projectRoleInstructionStackV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
-import { hasBrowserPreparation, readBrowserPreparationTarget, readExecutedBrowserPreparation } from '../workflows/workflowBrowserPreparation';
+import { hasBrowserPreparation, readBrowserPreparationTarget, readExecutedBrowserPreparation, requiresBrowserPreparation } from '../workflows/workflowBrowserPreparation';
 import { readWorkflowStepSecretsFact } from '../workflows/workflowStepSecrets';
 import { readAutomaticDeploymentOwnersForWorkflowAction } from '../workflows/workflowAutomaticDeploymentOwner';
 import { readWorkflowActionInvocationEffect } from '@happier-dev/protocol/workflows/workflowPaidWorkActionV1';
@@ -257,8 +257,9 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
       const { accepted, browserPreparationRows } = approved.admission;
       if (browserSessionId && hasBrowserPreparation(accepted)) {
         if (!browserPreparationRows) return false;
-        const preparation = await readExecutedBrowserPreparation(browserPreparationRows, accepted, approved.path, browserSessionId);
-        if (preparation?.rules) onVerifiedPreparedBrowserReplay?.(preparation.rules);
+        const preparation = await readExecutedBrowserPreparation(browserPreparationRows, accepted,
+          approved.invocation.index.parentRecordId ?? undefined, browserSessionId);
+        if (requiresBrowserPreparation(preparation)) onVerifiedPreparedBrowserReplay?.(preparation.rules);
       }
       let workflowRoleReferences: ActionExecutorContext['workflowRoleReferences'];
       const needsDeploymentOwners = onVerifiedWorkflowDeploymentOwners && accepted.materializedLeaves.some(leaf =>

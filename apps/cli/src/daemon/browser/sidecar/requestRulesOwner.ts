@@ -2,6 +2,7 @@ import { logger } from '@/ui/logger';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { parseActionExecuteFailure, projectActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecuteFailure, ActionExecutorContext, BrowserRequestRulesV1 } from '@happier-dev/protocol';
+import { BrowserRequestRulesV1Schema, hasBrowserRequestRulesV1, mergeBrowserRequestRulesV1 } from '@happier-dev/protocol/browser/requestRules/v1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { createPreparedBrowserRequests, materializeBrowserRequestRules, type PreparedBrowserRequests } from './preparedRequests';
 
@@ -11,21 +12,75 @@ export function createBrowserRequestRulesOwner(input: {
     isOpen: (browserSessionId: string) => boolean;
     stop: (browserSessionId: string) => Promise<void>;
 }) {
-    type ActivePolicy = PreparedBrowserRequests & { matchesRules(expected: BrowserRequestRulesV1): boolean };
+    type ActivePolicy = PreparedBrowserRequests & {
+        materialized: BrowserRequestRulesV1;
+        inheritedBy?: object;
+        matchesRules(expected: BrowserRequestRulesV1): boolean;
+    };
+    type Run = NonNullable<ActionExecutorContext['browserRequestRulesRun']>;
     const policies = new Map<string, ActivePolicy | ReturnType<PreparedBrowserRequests['read']>>();
     function active(browserSessionId: string): ActivePolicy | undefined {
         const entry = policies.get(browserSessionId);
         return entry && 'read' in entry ? entry : undefined;
     }
     const fail = (code: string): ActionExecuteFailure => ({ ok: false, errorCode: code, error: code });
+    const unsupported = () => fail('browser_request_rules_unsupported');
+    function readSuite(inheritance: NonNullable<Run['suiteRules']>) {
+        const suite = active(inheritance.browserSessionId);
+        return suite?.matchesRules(inheritance.rules) ? suite : undefined;
+    }
+    function install(browserSessionId: string, rules: BrowserRequestRulesV1, materialized: BrowserRequestRulesV1, retain?: Run['retain'], inheritedBy?: object) {
+        const policy = {
+            ...createPreparedBrowserRequests(materialized),
+            materialized, inheritedBy,
+            // Compare the Set's input before expanding recording files.
+            matchesRules: (expected: BrowserRequestRulesV1) => sameStrictJsonValue(rules, expected),
+        };
+        policies.set(browserSessionId, policy);
+        const readMiss = () => {
+            const missed = policy.read().unanswered[0];
+            const service = missed && materialized.services.find(entry => entry.id === missed.serviceId);
+            return service && { ...missed, serviceName: service.name };
+        };
+        retain?.(async () => {
+            if (active(browserSessionId) === policy) {
+                try {
+                    await input.stop(browserSessionId);
+                } finally {
+                    if (active(browserSessionId) === policy) policies.set(browserSessionId, policy.read());
+                }
+            }
+            return readMiss();
+        }, readMiss, browserSessionId, (childBrowserId, expected, retainChild, owner) => {
+            if (active(browserSessionId) !== policy || !policy.matchesRules(expected)) return false;
+            if (childBrowserId === browserSessionId) return true;
+            const child = active(childBrowserId);
+            if (child) return child.inheritedBy === owner && child.matchesRules(expected);
+            if (input.isOpen(childBrowserId)) return false;
+            install(childBrowserId, rules, materialized, retainChild, owner);
+            return true;
+        });
+    }
     return {
         async set(browserSessionId: string, rules: BrowserRequestRulesV1 | null, options: {
             readRecording: (path: string) => Promise<Uint8Array>;
-            retainForRun?: NonNullable<ActionExecutorContext['browserRequestRulesRun']>['retain'];
+            retainForRun?: Run['retain'];
+            suiteRules?: Run['suiteRules'];
             signal?: AbortSignal;
         }) {
             if (input.isOpen(browserSessionId)) return fail('browser_request_rules_browser_open');
+            const inherited = options.suiteRules;
+            const suiteRules = inherited?.rules;
+            const preparedSuite = inherited && hasBrowserRequestRulesV1(inherited.rules) ? inherited : undefined;
+            const suite = preparedSuite && readSuite(preparedSuite);
+            if (preparedSuite && !suite) return unsupported();
+            // Pass-through services have no recordings or live answers to restore.
+            const materializedSuite = suite?.materialized ?? suiteRules;
             if (!rules) {
+                if (suiteRules && materializedSuite) {
+                    install(browserSessionId, suiteRules, materializedSuite, options.retainForRun);
+                    return { ok: true as const };
+                }
                 policies.delete(browserSessionId);
                 return { ok: true as const };
             }
@@ -41,27 +96,11 @@ export function createBrowserRequestRulesOwner(input: {
             }
             options.signal?.throwIfAborted();
             if (input.isOpen(browserSessionId)) return fail('browser_request_rules_browser_open');
-            const policy = {
-                ...createPreparedBrowserRequests(materialized),
-                // Compare the Set's input before expanding recording files.
-                matchesRules: (expected: BrowserRequestRulesV1) => sameStrictJsonValue(rules, expected),
-            };
-            policies.set(browserSessionId, policy);
-            const readMiss = () => {
-                const missed = policy.read().unanswered[0];
-                const service = missed && materialized.services.find(entry => entry.id === missed.serviceId);
-                return service && { ...missed, serviceName: service.name };
-            };
-            options.retainForRun?.(async () => {
-                if (active(browserSessionId) === policy) {
-                    try {
-                        await input.stop(browserSessionId);
-                    } finally {
-                        if (active(browserSessionId) === policy) policies.set(browserSessionId, policy.read());
-                    }
-                }
-                return readMiss();
-            }, readMiss, browserSessionId);
+            if (preparedSuite && suite !== readSuite(preparedSuite)) return unsupported();
+            const effective = suiteRules ? mergeBrowserRequestRulesV1(suiteRules, rules) : rules;
+            if (suiteRules && !BrowserRequestRulesV1Schema.safeParse(effective).success) return unsupported();
+            install(browserSessionId, effective, materializedSuite ? mergeBrowserRequestRulesV1(materializedSuite, materialized) : materialized,
+                options.retainForRun);
             return { ok: true as const };
         },
         read(browserSessionId: string) {

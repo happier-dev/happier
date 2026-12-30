@@ -714,6 +714,13 @@ export type AdmittedClientActionContext = ActionExecutorContext & Readonly<{
 
 type WorkflowPreparedBrowserMiss = BrowserUnansweredRequestV1 & { serviceName: string };
 
+export type RetainWorkflowBrowserRules = (
+  finish: () => Promise<WorkflowPreparedBrowserMiss | undefined>,
+  read: () => WorkflowPreparedBrowserMiss | undefined,
+  browserSessionId: string,
+  inherit: (childBrowserSessionId: string, expected: BrowserRequestRulesV1, retain: RetainWorkflowBrowserRules, owner: object) => boolean,
+) => void;
+
 export type ActionExecutorContext = Readonly<{
   /** The executed preparation an approved Browser effect must still find alive. */
   preparedBrowserRules?: BrowserRequestRulesV1;
@@ -721,16 +728,13 @@ export type ActionExecutorContext = Readonly<{
   liveQuestionAnswer?: true;
   /** Host-local Browser ownership ends at the owning Workflow invocation settlement boundary. */
   browserRequestRulesRun?: Readonly<{
+    suiteRules?: Readonly<{ browserSessionId: string; rules: BrowserRequestRulesV1 }>;
     automaticBrowser?: {
       pendingOpens: Set<Promise<unknown>>;
       finish?: () => Promise<void>;
     };
     workspace: Readonly<{ directory: string; machineId: string }>;
-    retain: (
-      finish: () => Promise<WorkflowPreparedBrowserMiss | undefined>,
-      read: () => WorkflowPreparedBrowserMiss | undefined,
-      browserSessionId: string,
-    ) => void;
+    retain: RetainWorkflowBrowserRules;
   }>;
   /** Passive Review reads shared by sibling leaves within one live parallel admission. */
   reviewEngineAdmissionReads?: import('./review/engineAdmission.js').ReviewEngineAdmissionReadsV1;

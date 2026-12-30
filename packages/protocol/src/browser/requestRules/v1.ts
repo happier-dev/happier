@@ -79,6 +79,15 @@ export const BrowserRequestRulesV1Schema = lazyZodSchema(() => z.strictObject({
 })));
 export type BrowserRequestRulesV1 = z.infer<typeof BrowserRequestRulesV1Schema>;
 
+/** A test's services replace the suite's services with the same id. */
+export function mergeBrowserRequestRulesV1(
+    suite: BrowserRequestRulesV1, own: BrowserRequestRulesV1 | null,
+): BrowserRequestRulesV1 {
+    if (!own) return suite;
+    const overridden = new Set(own.services.map(service => service.id));
+    return { v: 1, services: [...suite.services.filter(service => !overridden.has(service.id)), ...own.services] };
+}
+
 export function hasBrowserRequestRulesV1(rules: BrowserRequestRulesV1): boolean {
     return rules.services.some(service => service.mode !== 'passThrough');
 }

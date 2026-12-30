@@ -201,6 +201,11 @@ function isUserBrowserControlRequest(
   return false;
 }
 
+function preparedBrowserUnsupported() {
+  const errorCode = 'browser_request_rules_unsupported';
+  return { ok: false as const, errorCode, error: readWorkflowOperationProblemCopyV1(errorCode).text, effectAttempted: false };
+}
+
 const inactiveBrowserRoleFailure = { ok: false, errorCode: MACHINE_ROLE_INACTIVE_ERROR_CODE,
   error: MACHINE_ROLE_INACTIVE_ERROR_CODE, details: { roleId: 'devices' } } as const;
 
@@ -223,7 +228,13 @@ async function executeBrowserControlAction(
     if (args.context.actionCaller?.kind === 'workflowRun' && !run) return unsupported;
     return await owner.set(browserSessionId, request.rules, {
       signal: args.context.signal,
-      retainForRun: run?.retain,
+      retainForRun: run && ((finish, read, source, inherit) => run.retain(finish, read, source, (target, rules, retain, frame) => {
+        if (target !== source && control.getCommandAccessFailure?.({
+          commandId: BROWSER_REQUEST_RULES_ACTION_IDS_V1.set, browserSessionId: target,
+        }, args.context)) return false;
+        return inherit(target, rules, retain, frame);
+      })),
+      suiteRules: run?.suiteRules,
       readRecording: async path => {
         if (run) {
           const { directory, machineId } = run.workspace;
@@ -455,8 +466,7 @@ export function createBrowserDaemonRuntimeActionExecutor(
 
     const preparedRules = args.context.preparedBrowserRules;
     if (preparedRules && (typeof browserSessionId !== 'string' || !control?.requestRules?.forBrowser(browserSessionId, preparedRules))) {
-      const errorCode = 'browser_request_rules_unsupported';
-      return { ok: false, errorCode, error: readWorkflowOperationProblemCopyV1(errorCode).text, effectAttempted: false };
+      return preparedBrowserUnsupported();
     }
 
     if (BROWSER_AUTOMATION_ACTION_IDS.has(args.actionId)) {
