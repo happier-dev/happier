@@ -5,7 +5,7 @@ import { buildRealmQualifiedSessionLocalPreferenceKey } from '@/sync/domains/set
 import { createPersistentUiState, usePersistentUiStateValue } from '@/sync/domains/state/persistentUiState';
 
 /** How the one body of work can be drawn; every view reads the same projection. */
-const WORK_VIEWS = ['list', 'board', 'map'] as const;
+const WORK_VIEWS = ['list', 'board', 'map', 'timeline'] as const;
 export type WorkViewKind = (typeof WORK_VIEWS)[number];
 
 const workViewPreference = createPersistentUiState<WorkViewKind | null>('session-work-view-v1',

@@ -6,6 +6,8 @@ import { OperationUpdateRequiredV1Schema, type OperationUpdateRequiredV1 } from 
 import { V2SessionByIdResponseSchema, type V2SessionByIdResponse } from '../control/contract.js';
 import { SessionMessagesPageV1Schema, type SessionMessagesPageV1 } from '../messages/sessionMessagesPageV1.js';
 import { SessionTurnsProjectionV1Schema, type SessionTurnsProjectionV1 } from '../turns/sessionTurnV1.js';
+import { SessionTurnInitiatorV1Schema } from '../turns/sessionTurnMutationV1.js';
+import { SessionTurnLifecycleStatusV1Schema } from '../turns/sessionTurnLifecycleStatusV1.js';
 
 /** Old Homes ignore the query preference and send ordinary admitted Session detail. */
 export const SESSION_READ_BATCH_OWNER_METADATA_PROJECTION = 'owner-metadata';
@@ -123,3 +125,46 @@ export const SessionReadBatchResponseV1Schema: z.ZodMiniObject<{
   results: z.array(SessionReadBatchResultV1Schema),
 })) satisfies z.ZodMiniType<SessionReadBatchResponseV1>;
 
+export function sessionWorkTimelinePathV1(sessionId: string): string {
+  return `/v2/sessions/${encodeURIComponent(sessionId)}/work-timeline`;
+}
+
+export const SessionWorkTimelinePageV1Schema = lazyZodSchema(() => {
+  const timestamp = z.number().check(z.int(), z.nonnegative());
+  const locator = z.strictObject({
+    sessionId: z.string(),
+    messageId: z.string(),
+    seq: z.number().check(z.int(), z.nonnegative()),
+  });
+  return z.strictObject({
+    nextCursor: z.nullable(z.string()),
+    members: z.array(z.strictObject({
+      sessionId: z.string(),
+      starterSessionId: z.nullable(z.string()),
+      startedAt: timestamp,
+      endedAt: z.nullable(timestamp),
+      turns: z.array(z.strictObject({
+        turnId: z.string(),
+        agentId: z.nullable(z.string()),
+        initiator: z.nullable(SessionTurnInitiatorV1Schema),
+        status: SessionTurnLifecycleStatusV1Schema,
+        startedAt: timestamp,
+        endedAt: z.nullable(timestamp),
+      })),
+      models: z.array(z.strictObject({ modelId: z.string(), agentId: z.string(), observedAt: timestamp })),
+    })),
+    exchanges: z.array(z.discriminatedUnion('kind', [
+      z.strictObject({ kind: z.literal('withheld'), sessionId: z.string() }),
+      z.strictObject({
+        kind: z.literal('delivered'),
+        senderSessionId: z.string(),
+        recipient: locator,
+        observedAt: timestamp,
+        returned: z.boolean(),
+      }),
+    ])),
+    personInputs: z.array(z.strictObject({ locator, at: timestamp })),
+  });
+});
+export type SessionWorkTimelinePageV1 = z.infer<typeof SessionWorkTimelinePageV1Schema>;
+export type SessionWorkTimelineLocatorV1 = Extract<SessionWorkTimelinePageV1['exchanges'][number], { kind: 'delivered' }>['recipient'];

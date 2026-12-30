@@ -155,7 +155,7 @@ export function isAgentStartedSession(row: Pick<SessionListRenderableSession, 'o
 }
 
 /** Only an admitted Agent start makes the origin Session the Run's list parent. */
-export function resolveWorkflowRunParentSessionId(summary: WorkflowRunSummaryV1 | null | undefined): string | null {
+export function resolveWorkflowRunParentSessionId(summary: Pick<WorkflowRunSummaryV1, 'origin' | 'startedBy'> | null | undefined): string | null {
     return summary?.startedBy === 'agent' ? summary.origin.originSessionId ?? null : null;
 }
 

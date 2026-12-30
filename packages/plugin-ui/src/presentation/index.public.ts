@@ -1572,6 +1572,24 @@ export {
   type HappierWorkMapRelationships,
 } from './work/workMap.js';
 export {
+  buildHappierWorkTimeline,
+  type HappierWorkTimeline,
+  type HappierWorkTimelineActor,
+  type HappierWorkTimelineBranch,
+  type HappierWorkTimelineEnd,
+  type HappierWorkTimelineEvent,
+  type HappierWorkTimelineInput,
+  type HappierWorkTimelineLine,
+  type HappierWorkTimelineRow,
+} from './work/workTimeline.js';
+export {
+  HappierWorkTimelineView,
+  type HappierWorkTimelineItem,
+  type HappierWorkTimelineSize,
+  type HappierWorkTimelineViewProps,
+  type HappierWorkTimelineWords,
+} from './work/WorkTimelineView.js';
+export {
   HAPPIER_WORK_MAP_LANE_MIN_WIDTH,
   HappierWorkMapView,
   type HappierWorkMapDensity,

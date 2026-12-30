@@ -1,0 +1,136 @@
+import { describe, expect, it, vi } from 'vitest';
+import { readSessionWorkStatusFacts } from '@/components/work/status/sessionWorkStatusFacts';
+import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+
+import { projectWork, type WorkProjectionInput } from './workProjection';
+import { projectSessionWorkTimeline } from './workTimelineProducer';
+
+vi.mock('@/text', async () => {
+    const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
+    return createTextModuleMock();
+});
+import * as presentation from '@happier-dev/plugin-ui/presentation';
+
+const lead = { key: 'session:lead', title: 'Lead', agentId: 'claude', startedAtMs: 0 };
+const openEnd = { kind: 'ongoing' } as const;
+
+describe('Work Timeline layout', () => {
+    it('replays the observed participants, opens no content without a locator, and separates silence from a return', () => {
+        const input = {
+            lead,
+            branches: [
+                { key: 'silent', title: null, agentId: 'codex', starterKey: lead.key, startedAtMs: 1,
+                    end: { kind: 'ended', atMs: 5 } },
+                { key: 'helper', title: 'Helper', agentId: 'claude', starterKey: lead.key, startedAtMs: 2,
+                    end: { kind: 'returned', atMs: 8, recipientKey: 'replacement' } },
+                { key: 'replacement', title: 'Replacement', agentId: 'codex', starterKey: lead.key, startedAtMs: 3,
+                    end: openEnd },
+                { key: 'child', title: 'Child', agentId: 'codex', starterKey: 'helper', startedAtMs: 6,
+                    end: { kind: 'ended', atMs: null } },
+            ],
+            events: [
+                { kind: 'agent_changed', key: 'model', atMs: 4, branchKey: 'helper', agentId: 'claude', modelId: 'changed-model' },
+                { kind: 'exchange', key: 'sent', atMs: 8, senderKey: 'helper', recipientKey: 'replacement', open: null },
+            ],
+        } satisfies presentation.HappierWorkTimelineInput<never>;
+        expect(presentation.buildHappierWorkTimeline).toBeTypeOf('function');
+        const result = presentation.buildHappierWorkTimeline(input);
+        expect(result).toEqual(presentation.buildHappierWorkTimeline(structuredClone(input)));
+        const line = (key: string) => result.lines.find((candidate) => candidate.key === key);
+        expect(line('silent')).toMatchObject({ column: 1, returnToKey: null, endRow: expect.any(Number) });
+        expect(line('helper')).toMatchObject({ column: 2, startFromKey: lead.key, depth: 1, returnToKey: 'replacement' });
+        expect(line('child')).toMatchObject({ column: 1, startFromKey: 'helper', depth: 2, returnToKey: null });
+        expect(result.rows[line('child')!.endRow!]?.atMs).toBeNull();
+        expect(result.rows.flatMap((row) => row.events)).toEqual(input.events);
+    });
+
+    it('folds eight starts from one actor at one time and releases the column only after the last finish', () => {
+        const result = presentation.buildHappierWorkTimeline({
+            lead,
+            branches: [
+                ...Array.from({ length: 8 }, (_, index) => ({
+                    key: `worker-${index}`, title: null, agentId: 'codex', starterKey: lead.key, startedAtMs: 10,
+                    end: { kind: 'ended' as const, atMs: 11 + index },
+                })),
+                { key: 'overlapping', title: null, agentId: 'codex', starterKey: lead.key, startedAtMs: 15,
+                    end: { kind: 'ended', atMs: 16 } },
+                { key: 'next', title: null, agentId: 'codex', starterKey: lead.key, startedAtMs: 19, end: openEnd },
+            ],
+            events: [],
+        });
+        expect(result.lines.map((line) => [line.members.length, line.column])).toEqual([[8, 1], [1, 2], [1, 1]]);
+    });
+});
+
+function workFixture(): WorkProjectionInput {
+    const session = createSessionListRenderableSessionFixture({ active: true });
+    const report = (sessionId: string, managerSessionId: string, createdAt: number) => ({
+        sessionId, managerSessionId, title: sessionId, createdAt, agentId: 'claude', facts: [],
+        atMs: 99,
+        statusFacts: readSessionWorkStatusFacts(session, 100),
+        stalled: false,
+        archived: false,
+    });
+    return {
+        sessionId: 'lead',
+        reportSessions: [report('replacement', 'lead', 3), report('helper', 'replacement', 2)],
+        agentEntries: [{
+            id: 'silent', kind: 'subagent', status: 'failed', startedAtMs: 5, endedAtMs: 6,
+            title: 'Silent', metaDetail: null, provenance: 'local', detailState: 'loaded',
+            parentId: null, runId: null, sidechainId: null, subagentId: null, attentionKinds: [],
+        }],
+        workflowHeadlineRuns: [],
+        managedRuns: [{
+            run: createWorkflowRunSummaryFixture({
+                id: 'workflow', state: 'failed', finishedAt: new Date(7).toISOString(),
+                startedBy: 'agent', origin: { kind: 'direct', originSessionId: 'helper' },
+            }),
+            title: 'Workflow', word: 'failed',
+        }],
+        ownTriggerRunIds: new Set(),
+        describeAgentStatus: (entry) => entry.status,
+        describeProgress: () => '',
+    };
+}
+
+it('keeps observed start and end facts inside Work without promoting the current manager or latest activity', () => {
+    const work = projectWork(workFixture());
+    expect(work.sessions.find(({ key }) => key === 'session:helper')).toMatchObject({
+        parentKey: 'session:replacement', atMs: 99, timelineStartedAtMs: 2,
+    });
+    expect(work.agents[0]).toMatchObject({
+        timelineStartedAtMs: 5, timelineEndedAtMs: 6,
+    });
+    expect(work.workflows[0]).toMatchObject({
+        timelineStarterKey: 'session:helper', timelineEndedAtMs: 7,
+    });
+});
+
+it('opens Work Timeline on existing facts and reads nothing from the projection while closed', () => {
+    const work = projectWork(workFixture());
+    let reads = 0;
+    const input = {
+        active: false, lead, history: { kind: 'older_home' as const },
+        get projection() {
+            reads += 1;
+            return work;
+        },
+    };
+    expect(projectSessionWorkTimeline(input)).toBeNull();
+    expect(reads).toBe(0);
+    input.active = true;
+    const timeline = projectSessionWorkTimeline(input)!;
+    expect(timeline.events).toEqual([]);
+    const lines = presentation.buildHappierWorkTimeline(timeline).lines;
+    expect(lines.find(({ key }) => key === 'session:helper')).toMatchObject({
+        startFromKey: null, returnToKey: null,
+    });
+    expect(lines.find(({ key }) => key === 'agent:silent')).toMatchObject({
+        endRow: expect.any(Number), returnToKey: null,
+    });
+    expect(lines.find(({ key }) => key === 'run:workflow')).toMatchObject({
+        startFromKey: 'session:helper', returnToKey: null,
+    });
+    expect(projectSessionWorkTimeline(input)).toEqual(timeline);
+});

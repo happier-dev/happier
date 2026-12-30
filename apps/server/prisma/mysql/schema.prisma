@@ -2117,6 +2117,7 @@ model Session {
 
     @@unique([accountId, tag])
     @@unique([accountId, externalIdentityTag])
+    @@index([originSessionId], map: "Session_originSessionId_idx")
     @@index([accountId, recordAssociationKey, createdAt, id], map: "Session_account_record_association_idx")
     @@index([accountId, managedCreationId], map: "Session_account_managed_creation_idx")
     @@index([createdByApiTokenId])

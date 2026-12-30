@@ -1730,6 +1730,7 @@ async function connectManagedServer(
                     if (impact === 'message') {
                         const update = UpdateContainerSchema.safeParse(raw);
                         if (update.success && (update.data.body.t === 'new-message' || update.data.body.t === 'message-updated')) {
+                            if (ingressAccountId) publishSessionRecordHistorySocketUpdate(entry.id, ingressAccountId, update.data.body);
                             fireAndForget(captureSessionRealtimeScope().then(scope => getSyncSingleton().consumeSessionRealtimeUpdateForHome({
                                 ...scope, update: update.data,
                             })), { tag: 'concurrentSessionCache.sessionRealtime' });

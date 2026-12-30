@@ -8,6 +8,7 @@ import { readPluginDomainAccountChangeIdentity } from '@happier-dev/protocol/cha
 import { decodeArtifactKindV1, deriveArtifactTeamResourceKindV1, type ArtifactTeamResourceKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import type { EphemeralUpdate } from '@happier-dev/protocol/updates';
 import type { SessionSystemRecordInvalidationV1 } from '@happier-dev/protocol/sessions/board/changeHint';
+import { TurnTerminalStatusV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { UpdateBody, UpdateContainer } from '@happier-dev/protocol/updates';
 import { readDeploymentAccountChangeV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { readDeploymentReceiptCompletionWakeV1, type DeploymentReceiptCompletionV1 } from '@happier-dev/protocol/plugins/events/hostReferencesV1';
@@ -105,6 +106,7 @@ export type HomeAccountChangeEvent = Readonly<{
             | { kind: 'deleted'; sessionId: string }
         >;
     }>;
+    sessionWorkTimeline?: Readonly<{ accountId: string; sessionId: string }>;
     /** Transport/early wake, or a real snapshot repair whose changed keys are unknown. */
     source?: 'connected' | 'catch-up-pending' | 'socket' | 'snapshot';
     /**
@@ -388,6 +390,7 @@ const homeAccountChangeObservers = new Map<HomeAccountChangeObserver, Readonly<{
     artifactKinds?: readonly string[];
     projectAccountRows?: true;
     sessionRecordHistory?: true;
+    sessionWorkTimeline?: true;
 }>>();
 const homeAccountChangeDemandListeners = new Set<() => void>();
 
@@ -723,6 +726,8 @@ export function subscribeHomeAccountChange(
         projectAccountRows?: true;
         /** The mounted reader consumes bodyless Session birth and deletion facts. */
         sessionRecordHistory?: true;
+        /** The mounted reader consumes changes to retained Work Timeline history. */
+        sessionWorkTimeline?: true;
         /** This observer's primary-reconnect class; omitted means its data is covered by the changes catch-up. */
         reconnect?: HomeAccountReconnectClass;
     }>,
@@ -738,6 +743,7 @@ export function subscribeHomeAccountChange(
         ...(options?.reconnect !== undefined ? { reconnect: options.reconnect } : {}),
         ...(options?.projectAccountRows ? { projectAccountRows: true as const } : {}),
         ...(options?.sessionRecordHistory ? { sessionRecordHistory: true as const } : {}),
+        ...(options?.sessionWorkTimeline ? { sessionWorkTimeline: true as const } : {}),
     };
     homeAccountChangeObservers.set(observer, subscription);
     if (subscription.serverIds.length > 0) {
@@ -766,6 +772,35 @@ export function publishSessionRecordHistorySocketUpdate(serverId: string, accoun
         ? { kind: 'created' as const, associationKey: body.recordAssociationKey, sessionId: body.id, createdAt: body.createdAt }
         : body.t === 'delete-session' ? { kind: 'deleted' as const, sessionId: body.sid } : null;
     if (change) publishSessionRecordHistoryChange(serverId, accountId, change, 'socket');
+
+    const sessionId = readSessionWorkTimelineChangedSession(body);
+    if (!sessionId) return;
+    for (const [observer, { serverIds, sessionWorkTimeline }] of homeAccountChangeObservers) {
+        if (!sessionWorkTimeline || !serverIds.some(id => areServerProfileIdentifiersEquivalent(id, serverId))) continue;
+        try {
+            observer({ serverId, source: 'socket', sessionWorkTimeline: { accountId, sessionId } });
+        } catch (error) {
+            log.log(`[home-account-change] Work Timeline observer failed reason=${error instanceof Error ? error.name : typeof error}`);
+        }
+    }
+}
+
+function readSessionWorkTimelineChangedSession(body: UpdateBody): string | null {
+    switch (body.t) {
+        case 'update-session':
+            return body.archivedAt !== undefined || (body.latestTurnStatus != null
+                && TurnTerminalStatusV1Schema.safeParse(body.latestTurnStatus).success) ? body.id : null;
+        case 'new-message':
+            return body.message.messageRole === 'user' && body.message.sidechainId == null ? body.sid : null;
+        case 'session-shared':
+        case 'session-share-updated':
+        case 'session-share-revoked':
+            return body.sessionId;
+        case 'delete-session':
+            return body.sid;
+        default:
+            return null;
+    }
 }
 
 /** Deliver a Session history fact already admitted by the socket or Account changes applier. */

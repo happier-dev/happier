@@ -1,9 +1,11 @@
+import { isTerminalAgentActivityStatus } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityStatusV1';
 import { readSessionWorkStateGroupV1 } from '@happier-dev/protocol/sessions/awareness/presentationV1';
 import type { SessionWorkflowRunHeadlineV1 } from '@happier-dev/protocol/sessions/work/workflow/sessionWorkflowActivityHeadlineV1';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { shallow } from 'zustand/shallow';
 
 import {
+    isTerminalWorkflowRunState,
     isWorkStatusNeedsYou,
     resolveWorkStatusTone,
     type WorkStatusBucket,
@@ -11,6 +13,7 @@ import {
 } from '@/components/work/status/resolveWorkStatusTone';
 import { withOutstandingReports, type SessionWorkStatusFacts } from '@/components/work/status/sessionWorkStatusFacts';
 import { readWorkflowRunWorkStatusFacts, type WorkflowRunWorkStatusSummary } from '@/components/work/status/workflowWorkStatusFacts';
+import { resolveWorkflowRunParentSessionId } from '@/sync/domains/session/listing/nestSessionListReports';
 import type { AgentActivityEntry } from '@/sync/domains/session/agentActivity';
 import { readActionOperationStartedSessionId, type ActionOperationProjection } from '@/sync/domains/actionOperations/actionOperationSelectors';
 import { actionOperationAddressKey } from '@/sync/domains/actionOperations/qualifiedActionOperation';
@@ -155,6 +158,11 @@ export type WorkItem = Readonly<{
     agentId: string | null;
     /** Quiet secondary facts in reading order (what it is doing, "reports to …", "7 of 12"; a machine only when it differs from the lead's). */
     facts: readonly string[];
+    /** Observations for Timeline, independent of present-day reporting and last activity. */
+    timelineStarterKey?: string;
+    timelineStartedAtMs?: number | null;
+    /** Absent before an observed end. Null means the end has no known time. */
+    timelineEndedAtMs?: number | null;
     /** When the work last moved, for the quiet time a settled Recent row ends with; absent when no source dates it. */
     atMs?: number | null;
     /** The time this work settled, when the owner supplied it. */
@@ -250,6 +258,8 @@ export type WorkReportSessionSource = Readonly<{
     facts: readonly string[];
     /** What it is doing now, in the row's own words (the request it waits on, or its latest update headline). */
     activity?: string | null;
+    /** The recorded birth of this Session, where available. */
+    createdAt?: number;
     /** Its last meaningful activity. */
     atMs?: number | null;
     /** Awareness, state word and "settled", from the one Session facts owner (`readSessionWorkStatusFacts`). */
@@ -260,7 +270,8 @@ export type WorkReportSessionSource = Readonly<{
 }>;
 
 export type WorkManagedRunSource = Readonly<{
-    run: WorkflowRunWorkStatusSummary & Pick<WorkflowRunSummaryV1, 'id'> & Partial<Pick<WorkflowRunSummaryV1, 'revision' | 'availability'>>;
+    run: WorkflowRunWorkStatusSummary & Pick<WorkflowRunSummaryV1, 'id'>
+        & Partial<Pick<WorkflowRunSummaryV1, 'revision' | 'availability' | 'origin' | 'startedBy' | 'finishedAt'>>;
     canEdit?: boolean;
     title: string;
     /** The run's state word (`describeWorkflowRunState`). */
@@ -398,6 +409,7 @@ function projectReportSessions(input: WorkProjectionInput, recordWorking: (runId
                 agentId: source.agentId,
                 facts: readFacts(source, parentKey ? parentKey.slice('session:'.length) : null),
                 ...(source.activity && (status.attentionType === 'decision' || status.attentionType === 'approval') ? { asks: source.activity } : {}),
+                timelineStartedAtMs: source.createdAt,
                 atMs: source.atMs ?? null,
                 ...(status.failedOutcome ? { outcomeAtMs: source.statusFacts.latestWorkerUpdate?.createdAt } : {}),
                 ...(usageLimit ? { usageLimit } : {}),
@@ -423,6 +435,7 @@ function archivedWorkItem(source: WorkReportSessionSource): WorkItem {
         title: source.title,
         agentId: source.agentId,
         facts: source.facts,
+        timelineStartedAtMs: source.createdAt,
         atMs: source.atMs ?? null,
         parentKey: null,
         level: 0,
@@ -471,12 +484,18 @@ export function projectWork(input: WorkProjectionInput, previous?: WorkProjectio
             if (action) workflowPauseByIndex.set(workflows.length, { action, runId, expectedRevision: revision });
         }
         const progress = progressFor(runId);
+        const starterSessionId = source.run.origin
+            ? source.run.origin && source.run.startedBy === 'agent' ? resolveWorkflowRunParentSessionId({ origin: source.run.origin, startedBy: source.run.startedBy }) : null
+            : null;
         workflows.push({
             key: `run:${runId}`,
             kind: 'workflow_run',
             title: source.title,
             agentId: null,
             facts: [...(source.time ? [source.time] : []), ...progressFacts(progress, input.describeProgress)],
+            ...(starterSessionId ? { timelineStarterKey: `session:${starterSessionId}` } : {}),
+            ...(isTerminalWorkflowRunState(source.run.state)
+                ? { timelineEndedAtMs: source.run.finishedAt ? Date.parse(source.run.finishedAt) : null } : {}),
             outcomeAtMs: source.run.finishedAt ? Date.parse(source.run.finishedAt) : null,
             parentKey: null,
             level: 0,
@@ -497,6 +516,10 @@ export function projectWork(input: WorkProjectionInput, previous?: WorkProjectio
             continue;
         }
         const status = classifyAgentActivity(entry, input.describeAgentStatus(entry));
+        const timeline = {
+            timelineStartedAtMs: entry.startedAtMs,
+            ...(isTerminalAgentActivityStatus(entry.status) ? { timelineEndedAtMs: entry.endedAtMs } : {}),
+        };
         if (entry.kind === 'workflow_run') {
             const workflowRunId = runId ?? entry.id;
             if (seenRunIds.has(workflowRunId)) continue;
@@ -506,6 +529,7 @@ export function projectWork(input: WorkProjectionInput, previous?: WorkProjectio
                 key: `run:${workflowRunId}`,
                 kind: 'workflow_run',
                 title: entry.title,
+                ...timeline,
                 agentId: null,
                 facts: progressFacts(progress, input.describeProgress),
                 outcomeAtMs: entry.endedAtMs,
@@ -526,6 +550,7 @@ export function projectWork(input: WorkProjectionInput, previous?: WorkProjectio
             key: `agent:${entry.id}`,
             kind: entry.kind === 'execution_run' ? 'background_run' : 'agent',
             title: entry.title,
+            ...timeline,
             agentId: null,
             facts: entry.metaDetail ? [entry.metaDetail] : [],
             outcomeAtMs: entry.endedAtMs,
@@ -647,6 +672,8 @@ function retainWorkItems(next: readonly WorkItem[], previous: readonly WorkItem[
             ? retainWorkItems(item.projectCommands, old.projectCommands) : item.projectCommands;
         if (item.kind === old.kind && item.title === old.title && item.agentId === old.agentId
             && item.parentKey === old.parentKey && item.level === old.level && item.operation === old.operation
+            && item.timelineStarterKey === old.timelineStarterKey
+            && item.timelineStartedAtMs === old.timelineStartedAtMs && item.timelineEndedAtMs === old.timelineEndedAtMs
             && (item.atMs ?? null) === (old.atMs ?? null)
             && item.outcomeAtMs === old.outcomeAtMs
             && shallow(item.usageLimit, old.usageLimit)

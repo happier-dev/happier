@@ -176,6 +176,7 @@ export function toWorkReportSessionSource(
     const update = context.workerUpdate;
     return {
         sessionId: session.id,
+        createdAt: session.createdAt,
         workflowRunId: readSessionWorkflowStepRunId(session),
         managerSessionId: normalizeId(readSessionManagerSessionIdV1(presentationSource?.relations ?? session)),
         // The one display-title owner: a row whose content is still undecided names itself like the sidebar does

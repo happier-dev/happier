@@ -1,0 +1,109 @@
+import type {
+    HappierWorkTimelineActor,
+    HappierWorkTimelineBranch,
+    HappierWorkTimelineEvent,
+    HappierWorkTimelineInput,
+} from '@happier-dev/plugin-ui/presentation';
+import { areSameAgentRoutingIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
+import type { SessionWorkTimelineLocatorV1, SessionWorkTimelinePageV1 } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
+
+import type { SessionWorkTimelineHistory } from '@/sync/domains/session/listing/workTimelineHistory';
+import type { WorkItem, WorkProjection } from './workProjection';
+
+function toBranch(item: WorkItem): HappierWorkTimelineBranch {
+    return {
+        key: item.key,
+        title: item.title,
+        agentId: null,
+        starterKey: item.timelineStarterKey ?? null,
+        startedAtMs: item.timelineStartedAtMs ?? null,
+        end: item.timelineEndedAtMs === undefined
+            ? { kind: 'ongoing' }
+            : { kind: 'ended', atMs: item.timelineEndedAtMs },
+    };
+}
+
+const sessionKey = (id: string) => `session:${id}`;
+
+export function projectSessionWorkTimeline(input: Readonly<{
+    active: boolean;
+    lead: HappierWorkTimelineActor;
+    projection: WorkProjection;
+    history: SessionWorkTimelineHistory | null;
+}>): HappierWorkTimelineInput<SessionWorkTimelineLocatorV1> | null {
+    if (!input.active) return null;
+    const { lead, projection, history } = input;
+    if (history === null || history.kind === 'unavailable') return null;
+    const nonSessions = [...projection.workflows, ...projection.backgroundRuns, ...projection.agents].map(toBranch);
+    if (history.kind === 'older_home') {
+        return { lead, branches: [...projection.sessions.map(toBranch), ...projection.archivedSessions.map(toBranch), ...nonSessions], events: [] };
+    }
+
+    const sessionWork = new Map([...projection.sessions, ...projection.archivedSessions].map(item => [item.key, item]));
+    const returned = new Map<string, Extract<SessionWorkTimelinePageV1['exchanges'][number], { kind: 'delivered' }>>();
+    const events: HappierWorkTimelineEvent<SessionWorkTimelineLocatorV1>[] = [];
+    const firstTurnAtBySession = new Map<string, number>();
+    for (const member of history.pages.flatMap(page => page.members)) {
+        for (const turn of member.turns) {
+            firstTurnAtBySession.set(member.sessionId, Math.min(turn.startedAt, firstTurnAtBySession.get(member.sessionId) ?? Infinity));
+        }
+    }
+    for (const [pageIndex, page] of history.pages.entries()) {
+        for (const [index, exchange] of page.exchanges.entries()) {
+            if (exchange.kind === 'withheld') {
+                events.push({ kind: 'exchange', key: `withheld:${pageIndex}:${index}`, atMs: null,
+                    senderKey: '', recipientKey: sessionKey(exchange.sessionId), open: null });
+                continue;
+            }
+            if (exchange.returned && (returned.get(exchange.senderSessionId)?.observedAt ?? -Infinity) < exchange.observedAt) {
+                returned.set(exchange.senderSessionId, exchange);
+            }
+            events.push({ kind: 'exchange', key: `exchange:${exchange.recipient.messageId}`, atMs: exchange.observedAt,
+                senderKey: sessionKey(exchange.senderSessionId), recipientKey: sessionKey(exchange.recipient.sessionId), open: exchange.recipient });
+        }
+        for (const personInput of page.personInputs) {
+            // The words a Session began with are its start, already told; later ones are a person stepping in.
+            const firstTurnAt = firstTurnAtBySession.get(personInput.locator.sessionId);
+            if (firstTurnAt !== undefined && personInput.at <= firstTurnAt) continue;
+            events.push({ kind: 'person_step', key: `person:${personInput.locator.messageId}`, atMs: personInput.at,
+                branchKey: sessionKey(personInput.locator.sessionId), step: 'input' });
+        }
+    }
+    const branches: HappierWorkTimelineBranch[] = [];
+    let historicalLead = lead;
+    for (const member of history.pages.flatMap(page => page.members)) {
+        const key = sessionKey(member.sessionId);
+        const turns = [...member.turns].sort((a, b) => a.startedAt - b.startedAt);
+        const firstAgent = turns.find(turn => turn.agentId !== null)?.agentId ?? null;
+        let lastAgent = firstAgent;
+        for (const turn of turns) {
+            if (!turn.agentId || (lastAgent && areSameAgentRoutingIdentityV1(lastAgent, turn.agentId))) continue;
+            lastAgent = turn.agentId;
+            events.push({ kind: 'agent_changed', key: `agent:${key}:${turn.turnId}`, atMs: turn.startedAt,
+                branchKey: key, agentId: turn.agentId, modelId: null });
+        }
+        let previousModel: typeof member.models[number] | undefined;
+        for (const model of member.models) {
+            if (previousModel && areSameAgentRoutingIdentityV1(previousModel.agentId, model.agentId)
+                && previousModel.modelId !== model.modelId) {
+                events.push({ kind: 'agent_changed', key: `model:${key}:${model.observedAt}`, atMs: model.observedAt,
+                    branchKey: key, agentId: model.agentId, modelId: model.modelId });
+            }
+            previousModel = model;
+        }
+        if (key === lead.key) {
+            historicalLead = { ...lead, agentId: firstAgent, startedAtMs: member.startedAt };
+            continue;
+        }
+        const reply = returned.get(member.sessionId);
+        branches.push({
+            key, title: sessionWork.get(key)?.title ?? null, agentId: firstAgent, startedAtMs: member.startedAt,
+            starterKey: member.starterSessionId === null ? null : sessionKey(member.starterSessionId),
+            end: reply ? { kind: 'returned', atMs: reply.observedAt, recipientKey: sessionKey(reply.recipient.sessionId) }
+                : member.endedAt !== null ? { kind: 'ended', atMs: member.endedAt } : { kind: 'ongoing' },
+        });
+    }
+    // The line that comes back already tells its last reply.
+    const replies = new Set([...returned.values()].map(reply => `exchange:${reply.recipient.messageId}`));
+    return { lead: historicalLead, branches: [...branches, ...nonSessions], events: events.filter(({ key }) => !replies.has(key)) };
+}

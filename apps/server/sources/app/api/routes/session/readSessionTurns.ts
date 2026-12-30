@@ -28,13 +28,14 @@ export async function readSessionTurnsForRowsInTx(tx: Tx, input: TurnsInput & Re
     sessionIds: readonly string[];
     rows: ReadonlyMap<string, TranscriptRow>;
     decisions?: ReadonlyMap<string, SessionAccessOperationDecision>;
+    exactTurns?: readonly { sessionId: string; turnId: string }[];
 }>): Promise<ReadonlyMap<string, PromiseSettledResult<SessionTurnsReadResponse>>> {
     const rows = input.sessionIds.flatMap(id => { const row = input.rows.get(id); return row ? [row] : []; });
     const decisions = input.decisions ?? await resolveSessionAccessForRowsInTx(tx, {
         accountId: input.userId, authentication: input.authentication, capability: 'readTranscript',
     }, rows);
     return projectTurns(input.sessionIds, { rows: new Map(rows.map(row => [row.id, row])), decisions },
-        await readTurnRowsInTx(tx, { access: { decisions }, sessionIds: input.sessionIds }));
+        await readTurnRowsInTx(tx, { access: { decisions }, sessionIds: input.sessionIds, exactTurns: input.exactTurns }));
 }
 
 const SESSION_TURN_READ_SELECT = {
@@ -66,6 +67,7 @@ async function readTurnRowsInTx(tx: Tx, input: Readonly<{
     sessionIds: readonly string[];
     recentCommittedTurns?: number;
     turnIds?: readonly string[];
+    exactTurns?: readonly { sessionId: string; turnId: string }[];
     includeUsageWaits?: boolean;
 }>) {
     const allowedIds = input.sessionIds.filter(id => input.access.decisions.get(id)?.status === 'allowed');
@@ -81,7 +83,13 @@ async function readTurnRowsInTx(tx: Tx, input: Readonly<{
     });
     const turns: (Awaited<ReturnType<typeof readTurns>>[number] & { usageWaitsJson?: string | null })[] = [];
     if (allowedIds.length) {
-        if (input.turnIds !== undefined) {
+        if (input.exactTurns !== undefined) {
+            const exact = input.exactTurns.filter(({ sessionId }) => input.access.decisions.get(sessionId)?.status === 'allowed');
+            for (const chunk of portableQueryChunks({ values: exact, bindingsPerValue: 2, fixedBindings: 0 })) {
+                turns.push(...await tx.sessionTurn.findMany({ where: { OR: [...chunk] }, select }));
+            }
+        }
+        else if (input.turnIds !== undefined) {
             for (const chunk of portableQueryChunks({ values: [...new Set(input.turnIds)], bindingsPerValue: 1, fixedBindings: allowedIds.length })) {
                 turns.push(...await tx.sessionTurn.findMany({
                     where: { sessionId: { in: allowedIds }, turnId: { in: [...chunk] } },

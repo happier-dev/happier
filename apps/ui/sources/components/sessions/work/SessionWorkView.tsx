@@ -87,6 +87,7 @@ import { SessionCrewRowSheet } from './SessionCrewRowSheet';
 import { SessionWorkBoard } from './SessionWorkBoard';
 import { SessionWorkOverview, WORK_OVERVIEW_MIN } from './SessionWorkOverview';
 import { SessionWorkMapView } from './SessionWorkMapView';
+import { SessionWorkTimeline } from './SessionWorkTimeline';
 import { useWorkViewPreference, type WorkViewKind } from './workViewPreference';
 import { useSessionWorkMenuActions } from './sessionWorkMenuActions';
 import { useSessionLineage } from './sessionLineage';
@@ -296,7 +297,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
     }, [lifetime?.scope, openLauncherDetails, resolvePluginTranslation, session]);
     const onLaunchTeammate = hasSessionTeammateLauncher(session, lifetime?.scope ?? null) ? launchTeammate : null;
 
-    // List | Board | Map are views of the same work; the choice stays for this Session on this device. Before
+    // List | Board | Map | Timeline are views of the same work; the choice stays for this Session on this device. Before
     // one is made a larger job starts with its Board, where a long list no longer says at a glance where things stand.
     const [preferredView, setView] = useWorkViewPreference(lifetime?.scope ?? null, props.sessionId,
         projection && countWork(projection) >= WORK_OVERVIEW_MIN ? 'board' : 'list');
@@ -386,7 +387,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
     // Keep known archived rows in List while their read restarts. Preserve the view preference.
     const view = expandedMapTab || nothingYet || (holdWorkingPlace && archivedCount > 0) ? 'list' : preferredView;
     const {
-        map: workMap, openItem, canOpenItem, readParentRunPress, showItemInTranscript,
+        map: workMap, leadTitle, leadAgentId, openItem, canOpenItem, readParentRunPress, showItemInTranscript,
         openSubagentPreview, readSubagentFullPress,
     } = useSessionWorkMap({
         sessionId: props.sessionId,
@@ -398,6 +399,10 @@ export const SessionWorkView = React.memo((props: Readonly<{
         projection,
         active: view === 'map',
     });
+
+    const leadStartedAtMs = session?.createdAt ?? null;
+    const timelineLead = React.useMemo(() => ({ key: `session:${props.sessionId}`, title: leadTitle, agentId: leadAgentId, startedAtMs: leadStartedAtMs }),
+        [leadAgentId, leadStartedAtMs, leadTitle, props.sessionId]);
 
     // A row that waits leads to its question above the message field; everything else opens as before.
     const { show: showWorkerQuestion } = useWorkerQuestionChoice();
@@ -458,6 +463,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
                 { id: 'list' as const, label: t('sessionWork.view.list') },
                 { id: 'board' as const, label: t('sessionWork.view.board') },
                 { id: 'map' as const, label: t('sessionWork.view.map') },
+                { id: 'timeline' as const, label: t('sessionWork.view.timeline') },
             ]}
             activeTabId={view}
             onSelectTab={selectWorkView}
@@ -577,7 +583,8 @@ export const SessionWorkView = React.memo((props: Readonly<{
         : projectSessionCrewTree({ rows: roles.crew.rows, branchRowId: roles.crew.branchRowId, groups: fullStateGroups, rowIdByItemKey, rosterByItemKey }),
     [fullStateGroups, hasCrew, roles, rosterByItemKey, rowIdByItemKey]);
     const showsBoard = view === 'board' && projection !== null;
-    const crewTree = showsBoard || (view === 'map' && workMap) ? null : crewRoster;
+    const showsTimeline = view === 'timeline' && projection !== null;
+    const crewTree = showsBoard || showsTimeline || (view === 'map' && workMap) ? null : crewRoster;
     const [missingAccount, setMissingAccount] = React.useState<(CrewRowAccountMissing & {
         serverId: string | null; sessionId: string; accountId: string | undefined;
     })>();
@@ -659,7 +666,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
     // row the list above already shows is not drawn twice (the Map shows no rows, so there it is).
     const listedQuietSessionIds = React.useMemo(() => {
         const ids = new Set<string>();
-        if (!stateGroups || showsBoard || (view === 'map' && workMap)) return ids;
+        if (!stateGroups || showsBoard || showsTimeline || (view === 'map' && workMap)) return ids;
         const bareRecentKeys = fullStateGroups && stateGroups !== fullStateGroups
             ? new Set(stateGroups.recent.map(item => item.key)) : null;
         const crewRecent = bareRecentKeys && fullStateGroups
@@ -672,7 +679,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
             if (item.open.kind === 'session') ids.add(item.open.sessionId);
         }
         return ids;
-    }, [fullStateGroups, recentExpanded, showsBoard, stateGroups, view, workMap]);
+    }, [fullStateGroups, recentExpanded, showsBoard, showsTimeline, stateGroups, view, workMap]);
     const showAllRecent = React.useCallback((): CurrentSessionPresentationIntentResultV1 => {
         if (!presented || view !== 'list' || recentCount === 0) return { status: 'unavailable' };
         if (recentExpanded || recentCount <= RECENT_COLLAPSED_ROWS) return { status: 'unchanged' };
@@ -927,7 +934,11 @@ export const SessionWorkView = React.memo((props: Readonly<{
                     ) : showsBoard && projection ? (<>
                         <SessionWorkOverview projection={projection} size="pane" onOpenItem={pressItem} />
                         <SessionWorkBoard projection={projection} layout={phone ? 'tabs' : 'stacked'} onOpenItem={pressItem} />
-                    </>) : view === 'map' && workMap && projection ? (
+                    </>) : showsTimeline && projection ? (
+                        <SessionWorkTimeline lead={timelineLead} live={projection.summary.outstanding > 0} projection={projection}
+                            sessionId={props.sessionId} serverId={sessionServerId} lifetime={presented ? lifetime ?? null : null}
+                            size={phone ? 'phone' : 'pane'} onOpenItem={pressItem} canOpenItem={canOpenItem} />
+                    ) : view === 'map' && workMap && projection ? (
                         <SessionWorkMapView map={workMap} projection={projection} showFacts={false} testIDPrefix="session-work-map" onOpenItem={openItem} canOpenItem={canOpenItem} />
                     ) : stateGroups ? (
                         WORK_STATE_SECTIONS.map((section) => (

@@ -30,6 +30,7 @@ import { loadSessionRuleReadBoundariesInTx, projectSessionRuleReadStates } from 
 import { readAccountDefaultFollowPreferences, readAccountFollowRuleProjectionRowsInTx, projectAccountFollowRuleReceiverCounts } from '@/app/session/follow/accountFollowRuleService';
 import { projectDefaultFollowRelevance } from '@/app/session/personal/projection';
 import { parseProjectedSessionBatchDetail } from './sessionRecordResponse';
+import { registerSessionWorkTimelineRoute } from './registerSessionWorkTimelineRoute';
 
 // The page producer already decodes and admits stored content. Keep canonical
 // admission for every other batch field, including the retained row identity.
@@ -56,6 +57,7 @@ const admittedTurnsProjection = z.readonly(z.safeExtend(SessionTurnsProjectionV1
 
 /** Each demanded kind reads one admitted set; projection preserves per-id outcomes. */
 export function registerSessionReadBatchRoute(app: Fastify) {
+    registerSessionWorkTimelineRoute(app);
     app.post<{ Body: SessionReadBatchRequestV1; Reply: SessionReadBatchResponseV1 | Buffer;
         Querystring: { initialTranscript?: unknown; projection?: unknown } }>('/v2/sessions/read-batch', {
         preHandler: app.authenticate,
