@@ -879,6 +879,87 @@ describe('exact Workflow recovery observation', () => {
     })).resolves.toEqual({ kind: 'cancelled', code: 'session_input_cancelled', usage: { inputTokens: 2, outputTokens: 3 } });
     expect(cancelSession).not.toHaveBeenCalled();
   });
+  it.each(['failed', 'completed'] as const)(
+    'reopens an admitted start-and-wait receipt as %s', async kind => {
+      const actionId = 'execution.run.start';
+      const runId = 'admitted-workflow';
+      const requestId = `${runId}/helper/0`;
+      const input = { waitForCompletion: true };
+      const start = { runId: 'native', callId: 'call', sidechainId: 'sidechain' };
+      const run = { ...start, intent: 'task', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+        permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+        startedAtMs: 1, finishedAtMs: 2 };
+      const error = { code: 'provider_connection_not_found', message: 'The provider connection was not found.' };
+      const status = kind === 'completed' ? 'succeeded' : kind;
+      const wait = { ok: true, status, result: { run: { ...run, status, ...(status === 'failed' ? { error } : {}) } } };
+      const result = { ...start, wait };
+      const request = { v: 2, status: 'executed', createdAtMs: 1, updatedAtMs: 3,
+        createdBy: { surface: 'agent' }, requestedSurface: 'agent', actionId, actionArgs: input,
+        summary: 'Start and wait', approval: { flow: 'deferred', result: 'optional' },
+        decision: { kind: 'approve', authority: 'present_user', decidedAtMs: 2 },
+        executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', serverId: 'home',
+          accountId: 'owner', machineId: 'machine', actionId, requestId, caller: { kind: 'workflowRun', runId,
+            authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } } },
+        execution: { executedAtMs: 3, ok: true, result },
+      };
+      const observe = createWorkflowInvocationRecoveryObserver({
+        credentials: { token: 'token', encryption: null }, machineId: 'machine',
+        actionExecutor: { execute: async action => {
+          if (action !== 'approval.request.get') throw new Error('Already dispatched');
+          return { ok: true, result: { artifactId: 'admitted-receipt', request } };
+        } },
+      });
+      const settled = await observe({ run: { id: runId }, terminalParent: false, cancellationRequested: false,
+        progress: { ...progress, blockKind: 'action', execution: {
+          kind: 'action', actionId, actionRequestId: requestId, localInputId: 'input', input,
+          output: { kind: 'approval_request_created', artifactId: 'admitted-receipt', actionId },
+        } },
+      });
+      expect(settled).toEqual(kind === 'failed' ? { kind, result, code: error.code, message: error.message }
+        : { kind, result });
+    });
+
+  it.each(['plan', 'delegate'] as const)('settles an admitted %s after reopening with only the approval receipt', async intent => {
+    const actionId = intent === 'plan' ? 'subagents.plan.start' : 'subagents.delegate.start';
+    const completion = freezeActionCompletionContractV1(getActionSpec(actionId).completion!);
+    const runId = 'workflow-run';
+    const requestId = `${runId}/helper/0`;
+    const input = {};
+    const result = { intent, sessionId: null, results: [{ key: 'first', ok: true, result: { runId: 'child-ok' } }] };
+    const request = { v: 2, status: 'executed', createdAtMs: 1, updatedAtMs: 3,
+      createdBy: { surface: 'agent' }, requestedSurface: 'agent', actionId, actionArgs: input,
+      summary: 'Delegate', approval: { flow: 'deferred', result: 'optional' },
+      decision: { kind: 'approve', authority: 'present_user', decidedAtMs: 2 },
+      executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', serverId: 'home',
+        accountId: 'owner', machineId: 'machine', actionId, requestId, caller: { kind: 'workflowRun', runId,
+          authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } } },
+      execution: { executedAtMs: 3, ok: true, result },
+    };
+    const get = vi.fn(async (nativeRunId: string) => {
+      return { run: { runId: nativeRunId, callId: 'call', sidechainId: 'side', intent,
+        backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'default', retentionPolicy: 'resumable',
+        runClass: 'bounded', ioMode: 'request_response', status: 'succeeded', startedAtMs: 1, finishedAtMs: 2 },
+      latestToolResult: { summary: 'Recorded result' } };
+    });
+    const observe = createWorkflowInvocationRecoveryObserver({ credentials: { token: 'token', encryption: null }, machineId: 'machine',
+      actionExecutor: { execute: async action => {
+        if (action !== 'approval.request.get') throw new Error('Already dispatched');
+        return { ok: true, result: { artifactId: 'admitted-receipt', request } };
+      } },
+      nativeActionRuns: { get, stop: async () => { throw new Error('Do not stop'); }, wait: async () => { throw new Error('Observation only'); } },
+    });
+    const observed = await observe({ run: { id: runId }, terminalParent: false, cancellationRequested: false, observationOnly: true,
+      frozenActionContract: { inputSchema: {}, outputSchema: completion.terminalOutputSchema, completion },
+      progress: { ...progress, blockKind: 'action', execution: { kind: 'action', actionId, actionRequestId: requestId,
+        localInputId: 'input', input, output: { kind: 'approval_request_created', artifactId: 'admitted-receipt', actionId } } },
+    });
+    const outputKey = intent === 'plan' ? 'plans' : 'delegates';
+    expect(observed).toMatchObject({ kind: 'completed', result: {
+      [outputKey]: [{ runId: 'child-ok', value: { summary: 'Recorded result' } }],
+    } });
+    expect(get.mock.calls.map(([id]) => id)).toEqual(['child-ok']);
+  });
+
   it.each(['running', 'succeeded'] as const)('reattaches a %s Action through exact native runs without effects or a retained wait', async (status) => {
     const contract = freezeActionCompletionContractV1(getActionSpec('review.start').completion!);
     let reads = 0;

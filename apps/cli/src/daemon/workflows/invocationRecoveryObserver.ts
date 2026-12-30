@@ -22,9 +22,9 @@ import type { SessionAgentTransitionSelectionV1 } from '@happier-dev/protocol/se
 import { SESSION_AGENT_TRANSITION_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/sessionAgentTransitionActionFamily';
 import { SESSION_CONTINUATION_INSPECT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionAgentTransitionActionIdsV1';
 import type { WorkflowAccountRunActionDeps, WorkflowProgressEnvelopeV1, WorkflowMaterializedLeafV1, WorkflowRunSummaryV1 } from '@happier-dev/protocol';
-import { ActionIdSchema, REVIEW_SETTLE_ROUND_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema, isIntentRunStartActionIdV1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionErrorClassV1';
-import { ActionOperationCompletionOutputV1Schema, resumeActionCompletionV1, readActionCompletionRunObservationV1, isActionCompletionRunObservationPendingV1 } from '@happier-dev/protocol/actions/actionCompletion';
+import { ActionOperationCompletionOutputV1Schema, prepareActionCompletionV1, resumeActionCompletionV1, readActionCompletionRunObservationV1, isActionCompletionRunObservationPendingV1 } from '@happier-dev/protocol/actions/actionCompletion';
 import { ProjectCommandActionOutputV1Schema } from '@happier-dev/protocol/actions/actionCompletion';
 import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readProjectSetupConsentHoldV1 } from '@happier-dev/protocol/actions/projectActionFamily';
@@ -725,6 +725,7 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
     }
     if (execution.kind === 'session_ready') return { kind: 'completed', result: '' };
     if (execution.kind === 'action') {
+      const id = ActionIdSchema.safeParse(execution.actionId);
       const approval = input.run ? await readWorkflowActionApprovalSettlement({ runId: input.run.id, execution, read: async artifactId => {
         const observed = await params.actionExecutor.execute('approval.request.get', { artifactId }, {
           surface: 'agent', authority: 'account_automation', executionRunTargetMachineId: params.machineId,
@@ -753,9 +754,38 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
           return input.terminalParent || input.cancellationRequested ? { kind: 'stopped', code: 'cancelled' }
             : { kind: 'unresolved', code: 'workflow_native_startup_ready' };
         }
+        if (approval.kind === 'completed' && !approval.resultHeld) {
+          if (isWorkflowExecutionRunStartAndWaitV1(execution.actionId, execution.input)) {
+            const refusal = readWorkflowActionOutputRefusalV1(execution.actionId, approval.result, execution.input);
+            if (refusal) {
+              const { code, lifecycle, message, failureCause } = refusal;
+              const reason = { code, ...(failureCause === undefined ? {} : { failureCause }) };
+              if (lifecycle === 'outcome_uncertain') return { kind: lifecycle, ...reason };
+              return { kind: 'failed', ...reason, result: approval.result, ...(message === undefined ? {} : { message }) };
+            }
+          }
+          if (id.success && isIntentRunStartActionIdV1(id.data) && input.frozenActionContract?.completion) {
+            const declaration = getActionSpec(id.data).completion;
+            if (declaration?.awaits === 'execution_runs') {
+              // An executed approval already dispatched these helpers. Observe the accepted Run IDs.
+              const prepared = prepareActionCompletionV1(declaration, { ok: true, result: approval.result }, { input: execution.input });
+              if (prepared.kind === 'awaiting') {
+                const learned = { ...execution, ...prepared.state };
+                const observed = await observe({ ...input, progress: { ...input.progress, execution: learned } });
+                return { ...observed, execution: observed.execution ?? learned };
+              }
+              if (prepared.kind === 'failed' && 'noRunsLaunched' in prepared) {
+                return { kind: 'failed', code: prepared.errorCode,
+                  ...(prepared.value === undefined ? {} : { result: prepared.value }),
+                  ...(prepared.error === undefined ? {} : { message: prepared.error }),
+                  ...(prepared.failureCause === undefined ? {} : { failureCause: prepared.failureCause }) };
+              }
+              return { kind: 'outcome_uncertain', code: 'outcome_uncertain' };
+            }
+          }
+        }
         return approval;
       }
-      const id = ActionIdSchema.safeParse(execution.actionId);
       // Native work can start before returning an acceptance/output envelope.
       // The durable Action request identity still names that original owner;
       // losing its observer never authorizes replay or unsolicited cancellation.
