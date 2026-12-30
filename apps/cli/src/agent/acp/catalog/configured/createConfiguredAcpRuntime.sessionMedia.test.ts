@@ -1,13 +1,17 @@
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 
+import { SessionMediaMessageMetaEnvelopeV1Schema } from '@happier-dev/protocol';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import type { CatalogDefinedAcpBackendOptions } from '@/agent/acp/catalog/createCatalogDefinedAcpBackend';
+import { createCatalogProviderAcpRuntime } from '@/agent/acp/runtime/createCatalogProviderAcpRuntime';
 import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
 import { createMessageBufferFixture, createSessionProviderInputConsumerFixture } from '@/testkit/backends/catalogAcpRuntime';
 import { createApprovedPermissionHandler } from '@/testkit/backends/permissionHandler';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { withTempDir } from '@/testkit/fs/tempDir';
+import { DEFAULT_SESSION_MEDIA_TRANSFER_CONFIG } from '@/transfers/sessionMedia/sessionMediaConfig';
 
 import { createConfiguredAcpRuntime } from './createConfiguredAcpRuntime';
 import { resolveConfiguredAcpBackendFromAccountSettings } from './resolveConfiguredAcpBackendFromAccountSettings';
@@ -50,28 +54,11 @@ function writeImageAgent(dir: string): string {
 type CommittedRow = Readonly<{ body: Record<string, unknown>; meta?: Record<string, unknown> }>;
 
 /** Runs one turn against the image agent and returns the assistant row it committed last. */
-async function runImageTurn(dir: string): Promise<CommittedRow | undefined> {
-  const backend = resolveConfiguredAcpBackendFromAccountSettings({
-    acpCatalogSettingsV1: {
-      v: 2,
-      backends: [{
-        id: 'review-bot',
-        name: 'review-bot',
-        title: 'Review Bot',
-        command: process.execPath,
-        args: [writeImageAgent(dir)],
-        capabilities: {},
-        createdAt: 1,
-        updatedAt: 1,
-      }],
-    },
-  }, 'review-bot');
-  if (!backend) throw new Error('configured backend did not resolve');
-
+async function runImageTurn(dir: string, kind: 'configured' | 'catalog'): Promise<CommittedRow | undefined> {
+  const launch = { command: process.execPath, args: [writeImageAgent(dir)] };
   const rows: CommittedRow[] = [];
-  const runtime = createConfiguredAcpRuntime({
-    backend,
-    loggerLabel: 'ConfiguredAcpTest',
+  const common = {
+    loggerLabel: 'AcpMediaTest',
     directory: dir,
     session: createMutableApiSessionClientFixture<Record<string, unknown>>({
       metadata: {},
@@ -84,10 +71,17 @@ async function runImageTurn(dir: string): Promise<CommittedRow | undefined> {
     messageBuffer: createMessageBufferFixture(),
     mcpServers: {},
     permissionHandler: createApprovedPermissionHandler(),
-    launchEnv: {},
     onThinkingChange: () => {},
     providerInputConsumer: createSessionProviderInputConsumerFixture(),
-  });
+  };
+  const runtime = kind === 'catalog'
+    ? createCatalogProviderAcpRuntime<CatalogDefinedAcpBackendOptions>({
+        ...common,
+        provider: 'codebuddy',
+        sessionIdentity: { kind: 'manifest-metadata' },
+        backendOptions: { launch },
+      })
+    : createConfiguredAcpRuntime({ ...common, backend: resolveConfiguredImageBackend(launch), launchEnv: {} });
   try {
     runtime.beginTurn();
     await runtime.startOrLoad({});
@@ -99,15 +93,34 @@ async function runImageTurn(dir: string): Promise<CommittedRow | undefined> {
   return rows.filter((row) => row.body.type === 'message').at(-1);
 }
 
-describe('createConfiguredAcpRuntime session media', () => {
+function resolveConfiguredImageBackend(launch: { command: string; args: string[] }) {
+  const backend = resolveConfiguredAcpBackendFromAccountSettings({
+    acpCatalogSettingsV1: {
+      v: 2,
+      backends: [{
+        id: 'review-bot',
+        name: 'review-bot',
+        title: 'Review Bot',
+        ...launch,
+        capabilities: {},
+        createdAt: 1,
+        updatedAt: 1,
+      }],
+    },
+  }, 'review-bot');
+  if (!backend) throw new Error('configured backend did not resolve');
+  return backend;
+}
+
+describe('ACP runtime session media', () => {
   afterEach(() => {
     vi.unstubAllEnvs();
   });
 
-  it('saves an image the agent sends and attaches it to the assistant row', async () => {
+  it.each(['configured', 'catalog'] as const)('saves a %s agent image and attaches it to the assistant row', async (kind) => {
     vi.stubEnv('HAPPIER_TRANSCRIPT_STORAGE', 'persisted');
     await withTempDir('happier-configured-acp-media-', async (dir) => {
-      const row = await runImageTurn(dir);
+      const row = await runImageTurn(dir, kind);
 
       expect(row).toMatchObject({
         body: { type: 'message', message: 'Here is the chart.' },
@@ -118,18 +131,24 @@ describe('createConfiguredAcpRuntime session media', () => {
           },
         },
       });
-      const { happier } = row?.meta as { happier: { payload: { media: { path: string }[] } } };
-      const saved = await readFile(resolve(dir, happier.payload.media[0]!.path));
+      const { payload } = SessionMediaMessageMetaEnvelopeV1Schema.parse(row?.meta?.happier);
+      const saved = await readFile(resolve(dir, payload.media[0]!.path));
       expect(saved.toString('base64')).toBe(PNG_BASE64);
     });
   }, 20_000);
 
-  it.each(['direct', ' DIRECT '])('saves no image when the session uses direct transcript storage (%j)', async (storage) => {
+  it.each([
+    ['configured', 'direct'],
+    ['configured', ' DIRECT '],
+    ['catalog', ' DIRECT '],
+  ] as const)('saves no %s agent image in direct transcript storage (%j)', async (kind, storage) => {
     vi.stubEnv('HAPPIER_TRANSCRIPT_STORAGE', storage);
     await withTempDir('happier-configured-acp-media-', async (dir) => {
-      const row = await runImageTurn(dir);
+      const row = await runImageTurn(dir, kind);
 
       expect(row?.body).toMatchObject({ type: 'message', message: 'Here is the chart.' });
+      await expect(stat(resolve(dir, DEFAULT_SESSION_MEDIA_TRANSFER_CONFIG.workspaceRelativeDir)))
+        .rejects.toMatchObject({ code: 'ENOENT' });
       expect(JSON.stringify(row?.meta ?? {})).not.toContain('session_media.v1');
     });
   }, 20_000);
