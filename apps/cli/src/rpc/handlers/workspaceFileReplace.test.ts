@@ -3,6 +3,7 @@ import * as ripgrep from '@/integrations/ripgrep/index';
 import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
 import { runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { createHash } from 'node:crypto';
+import * as filesystemSync from 'node:fs';
 import * as filesystem from 'node:fs/promises';
 import { access, chmod, mkdir, mkdtemp, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -451,9 +452,9 @@ describe('registered workspace replace transport', () => {
     await writeFile(join(root, 'a.txt'), original);
     await writeFile(join(root, 'b.txt'), original);
     const controller = new AbortController();
-    const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
-    const renameBoundary = vi.spyOn(filesystem, 'rename').mockImplementation(async (source, destination) => {
-      await actual.rename(source, destination);
+    const { renameSync } = filesystemSync;
+    const renameBoundary = vi.spyOn(filesystemSync, 'renameSync').mockImplementation((source, destination) => {
+      renameSync(source, destination);
       if (destination === join(root, 'renamed.txt')) controller.abort();
     });
     const edits = [{ range: { start: { line: 0, character: 0 }, end: { line: 0, character: 3 } }, text: 'new' }];
@@ -489,14 +490,18 @@ describe('registered workspace replace transport', () => {
       receivingCustody: testAccountActionCustody,
       currentServerId: f.serverId, executor, resolveTarget: async () => ({ kind: 'machine', machineId: 'machine' }),
     } });
-    const { rename: renameFile } = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
-    let cancellation: unknown;
-    // Cancel after the first actual publication, not during temporary staging:
-    // a cancellation before publication must now leave that file unchanged.
-    const renameBoundary = vi.spyOn(filesystem, 'rename').mockImplementation(async (source, path) => {
-      await renameFile(source, path);
-      if (!cancellation && typeof path === 'string' && path === join(root, 'a.txt'))
-        cancellation = await runtime.handlers.cancel({ operationId: 'replace-operation' });
+    const { renameSync } = filesystemSync;
+    let cancellation: ReturnType<typeof runtime.handlers.cancel> | undefined;
+    // Stop after publication of the first file. Hold a later file read until Stop reaches the operation.
+    const renameBoundary = vi.spyOn(filesystemSync, 'renameSync').mockImplementation((source, path) => {
+      renameSync(source, path);
+      if (!cancellation && path === join(root, 'a.txt'))
+        cancellation = runtime.handlers.cancel({ operationId: 'replace-operation' });
+    });
+    const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    const readBoundary = vi.spyOn(filesystem, 'readFile').mockImplementation(async (...args: Parameters<typeof filesystem.readFile>) => {
+      await cancellation;
+      return actual.readFile(...args);
     });
     try {
       expect(await executor.execute('workspace.files.replace.preview', { machineId: 'machine', rootPath: root, ...matcher },
@@ -515,7 +520,7 @@ describe('registered workspace replace transport', () => {
         actionRequestId: 'replace-request', externalActionTarget: { kind: 'machine', machineId: 'machine' } });
       expect(accepted).toEqual({ ok: true, result: { operation: { operationId: 'replace-operation' } } });
       const terminal = await runtime.handlers.getV2({ operationId: 'replace-operation', waitForTerminal: true });
-      expect(cancellation).toEqual({ kind: 'requested' });
+      expect(await cancellation).toEqual({ kind: 'requested' });
       expect(terminal).toMatchObject({ kind: 'found', operation: { state: 'succeeded', result: {
         ok: true, results: [{ path: 'a.txt', status: 'replaced' }], cancelled: ['b.txt'],
       } } });
@@ -525,6 +530,7 @@ describe('registered workspace replace transport', () => {
       expect(await readFile(join(root, 'a.txt'))).toEqual(Buffer.from('\uFEFFnew\r\n'));
       expect(await readFile(join(root, 'b.txt'))).toEqual(bytes);
       renameBoundary.mockRestore();
+      readBoundary.mockRestore();
       expect(await apply({ kind: 'restore', files: result.results.map(file => ({ path: file.path,
         expectedHash: file.hash, edits: file.edits })) })).toMatchObject({ results: [{ status: 'restored' }] });
       expect(await readFile(join(root, 'a.txt'))).toEqual(bytes);

@@ -2,9 +2,11 @@ import { afterEach, describe, expect, it } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { ExternalActionExecutionAuthorizationV1Schema } from "@happier-dev/protocol/actions/externalActionApi";
 
 import { ExecutionRunHostBridge } from "@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge";
 import { configuration } from "@/configuration";
+import { readRetainedExecutionRunRecord } from "@/daemon/executionRunRegistry";
 
 describe("W55-A H3.2 ExecutionRunHostBridge Settled Handle Eviction", () => {
   const tempDirs: string[] = [];
@@ -43,11 +45,29 @@ describe("W55-A H3.2 ExecutionRunHostBridge Settled Handle Eviction", () => {
 
       const runId = "run_w55a_settle_1";
       const scope = { accountId: "account_w55a", machineId: "machine_w55a" };
+      const sessionId = "sess_w55a_1";
+      const serverIdentityId = "home_w55a";
+      const executionAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({
+        v: 1,
+        token: "secret-auth-token",
+        binding: {
+          ...scope,
+          custodianAccountId: scope.accountId,
+          accountEncryptionMode: "plain",
+          authentication: { kind: "account", tokenEpoch: 0 },
+          installationId: "installation_w55a",
+          serverIdentityId,
+          actionId: "execution.run.start",
+          target: { kind: "session", sessionId },
+          requestId: "request_w55a",
+          requestEnvelopeDigest: "a".repeat(43),
+        },
+      });
       internals.runs.set(runId, {
         runId,
         callId: "call_w55a_1",
         sidechainId: "side_w55a_1",
-        sessionId: "sess_w55a_1",
+        sessionId,
         depth: 1,
         intent: "delegate",
         backendTarget: { kind: "builtInAgent", agentId: "claude" },
@@ -62,7 +82,7 @@ describe("W55-A H3.2 ExecutionRunHostBridge Settled Handle Eviction", () => {
         resumeHandle: null,
         runtimeSettings: { accountSettings: { huge: "X".repeat(65_536) } },
         scmComparisonOperations: { readDiff: () => "live-closure" },
-        executionAuthorization: { token: "secret-auth-token", expiresAtMs: 999_999 },
+        executionAuthorization,
         projectSetup: { scope, context: { signal: new AbortController().signal }, refresh: async () => {}, decide: async () => {},
           snapshot: () => ({ operationId: runId, state: "succeeded" }) },
         actionInvocation: { caller: { kind: "host" }, surface: "rpc", authority: "present_user" },
@@ -90,6 +110,10 @@ describe("W55-A H3.2 ExecutionRunHostBridge Settled Handle Eviction", () => {
       expect((settled?.launch as Record<string, unknown> | undefined)?.connectedServicesRegistration).toBeUndefined();
       expect((settled?.launch as Record<string, unknown> | undefined)?.connectedServicesSelectionAgent).toBeUndefined();
       expect((settled?.launch as Record<string, unknown> | undefined)?.cwd).toBe(dir);
+      expect(await readRetainedExecutionRunRecord(runId)).toMatchObject({
+        sessionHomeId: serverIdentityId,
+        state: { sessionId, status: "succeeded", finishedAtMs: 2_000 },
+      });
     } finally {
       await bridge.dispose();
     }

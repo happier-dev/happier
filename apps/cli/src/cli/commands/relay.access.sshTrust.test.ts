@@ -118,24 +118,22 @@ it('merges overlapping relay access approvals with the latest real known_hosts c
   const path = join(root, 'known_hosts');
   const retained = 'retained.test ssh-ed25519 AAAARETAINED';
   await writeFile(path, `${retained}\r\n`, 'utf8');
-  const answers: Array<() => void> = [];
-  promptInput.mockImplementation(() => new Promise(resolve => answers.push(() => resolve('yes'))));
+  const { promise: answer, resolve: approve } = Promise.withResolvers<string>();
+  promptInput.mockReturnValue(answer);
   const attempts = ['a.test', 'b.test'].map(host => runRelayAccessSubcommand([
     'status', '--ssh', `dev@${host}`, '--ssh-auth', 'agent', '--known-hosts-path', path,
   ]).then(() => null, (error: unknown) => error));
   try {
-    await vi.waitFor(() => expect(answers).toHaveLength(2));
-    answers[0]!();
-    expect(await attempts[0]).toBeInstanceOf(Error);
-    answers[1]!();
-    expect(await attempts[1]).toBeInstanceOf(Error);
+    await vi.waitFor(() => expect(promptInput).toHaveBeenCalledTimes(2));
+    approve('yes');
+    for (const outcome of await Promise.all(attempts)) expect(outcome).toBeInstanceOf(Error);
     const persisted = await readFile(path, 'utf8');
     expect(persisted).toContain(retained);
     expect(persisted).toContain('a.test ssh-ed25519 AAAATEST');
     expect(persisted).toContain('b.test ssh-ed25519 AAAATEST');
     expect(remoteCommand).toHaveBeenCalledTimes(2);
   } finally {
-    for (const answer of answers) answer();
+    approve('no');
     await Promise.all(attempts);
     await rm(root, { recursive: true, force: true });
   }
