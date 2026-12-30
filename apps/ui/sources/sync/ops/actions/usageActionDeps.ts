@@ -32,7 +32,7 @@ async function consumePublicProfile(response: Response): Promise<PublicProfileRe
 
 /** Captured Home/Account reads use the same query adapter as mounted Resources. */
 export function createUiUsageActionPorts(account: UsageQueryAccountContext & Pick<LazyActionAccountContext, 'assertCurrent'>,
-  renderRecap?: UsageActionPorts['renderRecap']): UsageActionPorts {
+  renderRecap?: UsageActionPorts['renderRecap']): UsageActionPorts & Readonly<{ queryFresh: UsageActionPorts['query'] }> {
   const prices = async (refresh: boolean, context: Parameters<NonNullable<UsageActionPorts['prices']>['refresh']>[0]) => {
     throwIfAborted(context.signal);
     account.assertCurrent();
@@ -50,7 +50,82 @@ export function createUiUsageActionPorts(account: UsageQueryAccountContext & Pic
       throw error;
     }
   };
-  return {
+  const query = async (input: Parameters<UsageActionPorts['query']>[0],
+    context: Parameters<UsageActionPorts['query']>[1], freshness?: 'fresh') => {
+    throwIfAborted(context.signal);
+    account.assertCurrent();
+    let release: (() => void) | undefined;
+    try {
+      const entry = getUsageQueryResourceStore(account).getEntry({ hostRead: USAGE_QUERY_ACTION_ID_V1, input: projectNativeJsonValueForTransport(input) });
+      const joined = entry.acquire(context, freshness);
+      const needsEvidence = joined.workAwaitingOwnRead || joined.needsCoachEvidence
+        || context.usageQueryReadiness === 'public_profile';
+      const result = await new Promise<UsageQueryBatchResult>((resolve, reject) => {
+        let accounting: UsageQueryBatchResult | undefined;
+        const requireJoinedRead = () => {
+          account.assertCurrent();
+          throwIfAborted(context.signal);
+          if (joined.signal?.aborted) throw new HappyError('Usage Resource read was cancelled', false, { code: 'plugin_resource_aborted' });
+        };
+        const inspect = () => {
+          try {
+            requireJoinedRead();
+            if (!accounting) return;
+            if (!needsEvidence) {
+              resolve(accounting);
+              return;
+            }
+            const content = joined.getEvidenceContent();
+            if (!content) return;
+            const batch = decodeUsageQueryResource(content);
+            if (context.usageQueryReadiness === 'public_profile' && batch.results.some(slice => slice.sources.some(source =>
+              (source.source === 'how_you_work' && slice.requestedQuery.includeSessionEvidence
+                || source.source === 'work' && slice.requestedQuery.includeWorkEvidence)
+              && ['pending', 'not_loaded'].includes(source.status)))) return;
+            resolve(batch);
+          } catch (error) { reject(error); }
+        };
+        const cancellation = mergeAbortSignals([context.signal, joined.signal]);
+        release = entry.subscribe(inspect, false);
+        cancellation.signal?.addEventListener('abort', inspect, { once: true });
+        const unsubscribe = release;
+        release = () => {
+          cancellation.signal?.removeEventListener('abort', inspect);
+          cancellation.dispose();
+          unsubscribe();
+        };
+        void joined.accounting.then(outcome => {
+          if (!outcome.ok) { reject(outcome.error); return; }
+          accounting = decodeUsageQueryResource(outcome.value);
+          inspect();
+        }, reject);
+        if (needsEvidence) {
+          void joined.evidenceCompletion?.then(content => {
+            try {
+              requireJoinedRead();
+              resolve(decodeUsageQueryResource(content));
+            } catch (error) { reject(error); }
+          }, reject);
+        }
+        inspect();
+      });
+      account.assertCurrent();
+      throwIfAborted(context.signal);
+      return projectUsageResultForAction(result, context);
+    } catch (error) {
+      account.assertCurrent();
+      throwIfAborted(context.signal);
+      if (error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' && error.code) {
+        const details = error instanceof HappyError || isPluginError(error) ? error.details : undefined;
+        return { ok: false, errorCode: error.code, error: error.code,
+          ...(error.code === 'usage_query_result_invalid' && details !== undefined ? { details } : {}) };
+      }
+      throw error;
+    } finally {
+      release?.();
+    }
+  };
+  const ports = {
     coachSuppressions: context => createUiCoachSuppressionPort(account, context.signal),
     history: async (input, context) => {
       throwIfAborted(context.signal);
@@ -132,80 +207,7 @@ export function createUiUsageActionPorts(account: UsageQueryAccountContext & Pic
         throw error;
       }
     },
-    query: async (input, context) => {
-      throwIfAborted(context.signal);
-      account.assertCurrent();
-      let release: (() => void) | undefined;
-      try {
-        const entry = getUsageQueryResourceStore(account).getEntry({ hostRead: USAGE_QUERY_ACTION_ID_V1, input: projectNativeJsonValueForTransport(input) });
-        const joined = entry.acquire(context);
-        const needsEvidence = joined.workAwaitingOwnRead || joined.needsCoachEvidence
-          || context.usageQueryReadiness === 'public_profile';
-        const result = await new Promise<UsageQueryBatchResult>((resolve, reject) => {
-          let accounting: UsageQueryBatchResult | undefined;
-          const requireJoinedRead = () => {
-            account.assertCurrent();
-            throwIfAborted(context.signal);
-            if (joined.signal?.aborted) throw new HappyError('Usage Resource read was cancelled', false, { code: 'plugin_resource_aborted' });
-          };
-          const inspect = () => {
-            try {
-              requireJoinedRead();
-              if (!accounting) return;
-              if (!needsEvidence) {
-                resolve(accounting);
-                return;
-              }
-              const content = joined.getEvidenceContent();
-              if (!content) return;
-              const batch = decodeUsageQueryResource(content);
-              if (context.usageQueryReadiness === 'public_profile' && batch.results.some(slice => slice.sources.some(source =>
-                (source.source === 'how_you_work' && slice.requestedQuery.includeSessionEvidence
-                  || source.source === 'work' && slice.requestedQuery.includeWorkEvidence)
-                && ['pending', 'not_loaded'].includes(source.status)))) return;
-              resolve(batch);
-            } catch (error) { reject(error); }
-          };
-          const cancellation = mergeAbortSignals([context.signal, joined.signal]);
-          release = entry.subscribe(inspect, false);
-          cancellation.signal?.addEventListener('abort', inspect, { once: true });
-          const unsubscribe = release;
-          release = () => {
-            cancellation.signal?.removeEventListener('abort', inspect);
-            cancellation.dispose();
-            unsubscribe();
-          };
-          void joined.accounting.then(outcome => {
-            if (!outcome.ok) { reject(outcome.error); return; }
-            accounting = decodeUsageQueryResource(outcome.value);
-            inspect();
-          }, reject);
-          if (needsEvidence) {
-            void joined.evidenceCompletion?.then(content => {
-              try {
-                requireJoinedRead();
-                resolve(decodeUsageQueryResource(content));
-              } catch (error) { reject(error); }
-            }, reject);
-          }
-          inspect();
-        });
-        account.assertCurrent();
-        throwIfAborted(context.signal);
-        return projectUsageResultForAction(result, context);
-      } catch (error) {
-        account.assertCurrent();
-        throwIfAborted(context.signal);
-        if (error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' && error.code) {
-          const details = error instanceof HappyError || isPluginError(error) ? error.details : undefined;
-          return { ok: false, errorCode: error.code, error: error.code,
-            ...(error.code === 'usage_query_result_invalid' && details !== undefined ? { details } : {}) };
-        }
-        throw error;
-      } finally {
-        release?.();
-      }
-    },
+    query: (input, context) => query(input, context),
     renderRecap: async (compose, context) => {
       throwIfAborted(context.signal);
       account.assertCurrent();
@@ -248,5 +250,6 @@ export function createUiUsageActionPorts(account: UsageQueryAccountContext & Pic
         context.signal?.removeEventListener('abort', abort);
       }
     },
-  };
+  } satisfies UsageActionPorts;
+  return { ...ports, queryFresh: (input, context) => query(input, context, 'fresh') };
 }

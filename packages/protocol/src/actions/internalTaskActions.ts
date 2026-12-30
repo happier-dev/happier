@@ -11,7 +11,7 @@ import type { PreNormalizedActionSpec } from './actionSpecs.js';
 import { ResourceAccessLevelV1Schema, ResourceCallerAccessV1Schema } from '../teams/resourceGrantAccessV1.js';
 import { PrincipalRefV1Schema } from '../teams/principal.js';
 import { TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1, TaskResourceUnavailableV1Schema, TaskResourceV1Schema, TaskAccessGrantRowV1Schema, TaskResourceAddressV1Schema, TaskResourceSelectionV1Schema } from '../todos/taskResourceV1.js';
-import { TriageEntryRefV1Schema } from '../tasks/entryRefV1.js';
+import { TriageEntryRefV1Schema, type TriageEntryRefV1 } from '../tasks/entryRefV1.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { TodoLabelColorV1Schema, TodoLabelColorTokenV1Schema } from '../todos/todoLabelColoursV1.js';
 import { PlanOutputMilestonesV1Schema, PlanOutputTasksV1Schema, validPlanMilestoneReferences } from '../messages/structured/planOutputV1.js';
@@ -21,7 +21,7 @@ export * from '../todos/taskResourceV1.js';
 export const InternalTaskActionIdSchema = lazyZodSchema(() => z.enum(INTERNAL_TASK_ACTION_IDS));
 export type InternalTaskActionId = z.infer<typeof InternalTaskActionIdSchema>;
 export const InternalTaskScopeSchema = lazyZodSchema(() => z.strictObject({ serverId: z.string().check(z.minLength(1)), accountId: z.string().check(z.minLength(1)) }));
-export const InternalTaskSnapshotSchema = lazyZodSchema(() => z.extend(z.omit(TodoItemV1Schema, { settledClaim: true, planOrigin: true }), { state: TodoStateV1Schema,
+export const InternalTaskSnapshotSchema = lazyZodSchema(() => z.extend(z.omit(TodoItemV1Schema, { settledClaim: true, planOrigin: true, previousWorkerSessionIds: true }), { state: TodoStateV1Schema,
   version: z.optional(TaskResourceV1Schema.shape.version),
   savedLeadSessionId: z.optional(asProtocolZod(SessionIdSchema)),
   lastReturned: z.optional(z.strictObject({ by: asProtocolZod(TodoClaimAttemptBindingV1ProtocolSchema),
@@ -40,6 +40,7 @@ export const InternalTaskListInputSchema = lazyZodSchema(() => z.strictObject({
   owner: z.optional(z.string().check(z.minLength(1))),
   label: z.optional(z.string().check(z.minLength(1))),
   ready: z.optional(z.boolean()),
+  admitStarts: z.optional(z.array(z.union([z.strictObject(taskAddress), asProtocolZod(TriageEntryRefV1Schema)]))),
 }));
 export const InternalTaskLabelClearColorInputSchema = lazyZodSchema(() => z.strictObject({
   scope: InternalTaskScopeSchema, name: z.string().check(z.minLength(1)),
@@ -118,6 +119,7 @@ export const InternalTaskListOutputSchema = lazyZodSchema(() => z.discriminatedU
   z.strictObject({ status: z.literal('ok'), scope: InternalTaskScopeSchema, todos: z.array(InternalTaskSnapshotSchema), undoneOrder: z.array(z.string()), completedOrder: z.array(z.string()),
     descendantsOf: z.optional(z.extend(TaskResourceAddressV1Schema, { complete: z.boolean() })),
     unavailableTasks: z.optional(z.array(TaskResourceUnavailableV1Schema)), labelCatalog: z.optional(z.array(TodoLabelColorV1Schema)),
+    unknownSpendingLimits: z.optional(z.array(TaskResourceAddressV1Schema)),
     notReadyTasks: z.optional(z.array(z.extend(TaskResourceAddressV1Schema, { reason: asProtocolZod(TodoReadinessReasonV1ProtocolSchema) }))) }),
   unavailable, failed, refused,
 ]));
@@ -139,6 +141,7 @@ const internalTaskTakeMutationOutputSchema = lazyZodSchema(() => z.discriminated
 export const InternalTaskTransitionOutputSchema = lazyZodSchema(() => z.discriminatedUnion('status', [
   z.extend(taskMutationApplied, {
     claimOwnedByCall,
+    unknownSpendingLimits: z.optional(z.array(TaskResourceAddressV1Schema)),
     discussionDraftFailure: z.optional(z.strictObject({ errorCode: z.string(), error: z.string() })),
   }), ...taskMutationFailures,
 ]));
@@ -172,6 +175,14 @@ export const InternalTaskCreateOutputSchema = lazyZodSchema(() => z.union([
     taskId: taskAddress.taskId, referencedTaskId: taskAddress.taskId }),
   asProtocolZod(TodoOutsideTakeSelectionV1ProtocolSchema), asProtocolZod(TodoOutsideTakeRefusalV1ProtocolSchema),
 ]));
+/** Reuses the Task list owner to admit a present person's complete selection before any Start. */
+export async function admitSelectedTaskStartsV1(
+  execute: (actionId: 'tasks.internal.list', input: { admitStarts: readonly (Readonly<{ taskId: string; ownerAccountId?: string }> | TriageEntryRefV1)[] }) => Promise<unknown>,
+  targets: readonly (Readonly<{ taskId: string; ownerAccountId?: string }> | TriageEntryRefV1)[],
+) {
+  return InternalTaskListOutputSchema.parse(await execute('tasks.internal.list', { admitStarts: targets }));
+}
+
 export type InternalTaskListOutput = z.infer<typeof InternalTaskListOutputSchema>;
 export type InternalTaskMutationOutput = z.infer<typeof InternalTaskMutationOutputSchema>;
 export type InternalTaskScope = z.infer<typeof InternalTaskScopeSchema>;
@@ -256,7 +267,10 @@ function createInternalTaskActionSpecs() {
     bindings: { mcpToolName: 'tasks_internal_create' }, cli: { acceptsServerId: true, commands: [{ path: ['tasks', 'internal', 'create'], visibility: 'canonical' }] } },
   { ...shared, id: 'tasks.internal.edit', title: 'Edit Happier task', description: 'Apply supported fields to the addressed task, preserving concurrent fields and Session links.',
     sideEffectClass: 'write', changesAccount: true, approval: { result: 'required' }, inputSchema: InternalTaskEditInputSchema, outputSchema: internalTaskEditOutputSchema,
-    approvalPolicy: { agentDefaultForInput: input => readRecord(readRecord(input).fields).hold === null },
+    approvalPolicy: { agentDefaultForInput: input => {
+      const fields = readRecord(readRecord(input).fields);
+      return fields.hold === null || fields.workSpendingLimit !== undefined;
+    } },
     approvalPresentation: { technicalInputPaths: ['expectedVersion', 'expectedLeadSessionId'] },
     inputHints: { description: 'Change the task details while keeping its existing Session links.', fields: [
       { path: 'scope', title: 'Task Home and Account', widget: 'json' },

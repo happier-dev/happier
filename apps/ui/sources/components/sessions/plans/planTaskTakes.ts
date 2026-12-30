@@ -1,5 +1,6 @@
 import { isActionOutcomeUnknownErrorCodeV1, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
+    admitSelectedTaskStartsV1,
     InternalTaskReadOutputSchema,
     InternalTaskTransitionOutputSchema,
     type InternalTaskPlanCreateInputSchema,
@@ -9,7 +10,7 @@ import { log } from '@/log';
 import { t } from '@/text';
 
 type BoundTaskVersion = Readonly<{ taskId: string; scope: InternalTaskScope; expectedVersion: number }>;
-type ExecuteTask = (action: 'tasks.internal.read' | 'tasks.internal.transition', input: unknown) => Promise<unknown>;
+type ExecuteTask = (action: 'tasks.internal.read' | 'tasks.internal.list' | 'tasks.internal.transition', input: unknown) => Promise<unknown>;
 
 /** Why the plan's Tasks weren't taken, in the words the card shows. Nothing was started. */
 export function taskFailure(code: string) {
@@ -51,7 +52,16 @@ export async function takePlanTasks(
     const takes: BoundTaskVersion[] = [];
     const acquired: BoundTaskVersion[] = [];
     try {
-        const rows = await Promise.all(taskIds.map(taskId => readTask(execute, taskId)));
+        const admission = await admitSelectedTaskStartsV1(execute, taskIds.map(taskId => ({ taskId })));
+        if (admission.status !== 'ok') throw taskFailure('reason' in admission ? admission.reason : 'task_read_unavailable');
+        const byId = new Map(admission.todos.filter(todo => (todo.ownerAccountId ?? admission.scope.accountId) === admission.scope.accountId)
+            .map(todo => [todo.id, todo]));
+        const rows = taskIds.map(taskId => {
+            const todo = byId.get(taskId);
+            if (!todo) throw taskFailure('task_read_unavailable');
+            if (todo.readiness?.ready === false && todo.readiness.reason === 'on_hold') throw taskFailure('on_hold');
+            return { todo, scope: admission.scope };
+        });
         // Rejoin or refuse an existing claim before writing any new claims on this press.
         const claimed = rows.filter(({ todo }) => todo.readiness?.ready === false && todo.readiness.reason === 'task_claimed');
         const ready = rows.filter(({ todo }) => todo.readiness?.ready === true);

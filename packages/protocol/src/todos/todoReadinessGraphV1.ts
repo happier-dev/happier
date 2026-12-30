@@ -185,6 +185,11 @@ export async function readTodoReadinessGraphV1(
   };
 
   return {
+    ancestors: readAncestors,
+    replace: (row: TaskGraphRow) => {
+      add({ rows: [row], unavailable: [] });
+      holds.clear();
+    },
     descendantsOf: (root: TaskResourceAddressV1) => {
       if (!rows.get(buildTaskAddressKeyV1(root))?.todo.group) return undefined;
       const ownerRows = [...rows.values()].filter(row => row.ownerAccountId === root.ownerAccountId);

@@ -2,7 +2,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { TaskResourceAddressV1Schema } from '../../todos/taskResourceAddressV1.js';
 import { TaskResourceVersionV1Schema } from '../../todos/taskResourceV1.js';
-import { TodoClaimAttemptBindingV1ProtocolSchema, TodoReadinessV1ProtocolSchema, TodoStateV1Schema } from '../../todos/todoSessionLinkV1.js';
+import { TodoClaimAttemptBindingV1ProtocolSchema, TodoItemV1Schema, TodoReadinessV1ProtocolSchema, TodoStateV1Schema } from '../../todos/todoSessionLinkV1.js';
 import { PluginNoticePageV1Schema } from '../../activity/accountNoticePageV1.js';
 import { PluginClientExecutionPlatformsV1Schema, PluginClientExecutionReferenceV1Schema } from './clientExecution.js';
 import { PluginContributionLocalIdSchema } from '../contributionIdentity.js';
@@ -45,6 +45,10 @@ export const PluginWorkItemV1Schema = lazyZodSchema(() => z.strictObject({
     savedTaskHandover: z.optional(z.readonly(z.strictObject({
       leadSessionId: ItemId, expectedVersion: TaskResourceVersionV1Schema,
     }))),
+    /** Spending terms, the crossing mark and the current hold belong to the Task's Account. */
+    workSpendingLimit: TodoItemV1Schema.shape.workSpendingLimit,
+    workSpendingLimitReachedAt: TodoItemV1Schema.shape.workSpendingLimitReachedAt,
+    hold: TodoItemV1Schema.shape.hold,
   }))),
   transitions: z.optional(z.readonly(z.array(z.readonly(z.strictObject({ id: ItemId, label: ItemId, category: PluginWorkItemCategoryV1Schema }))))),
 }));

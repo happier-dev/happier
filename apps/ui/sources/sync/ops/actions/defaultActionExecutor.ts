@@ -1,3 +1,5 @@
+import { checkWorkSpendingLimitV1 } from '@happier-dev/protocol/usage/workSpendingLimitV1';
+import { todoWorkSpendingNoticeV1 } from '@happier-dev/protocol/todos/todoWorkSpendingV1';
 import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { DISCUSSION_SECOND_OPINION_START_ACTION_ID_V1 } from '@happier-dev/protocol/discussions/idsV1';
 import { readSessionWorkCapacityV1 } from '@happier-dev/protocol/sessions/work/workCapacityV1';
@@ -627,7 +629,7 @@ import { resolveRuntimeFeatureDecisionFromSnapshot } from '@/sync/domains/featur
 import { sync } from '@/sync/sync';
 import { executeListReorderAction } from './listReorderAction';
 import { executeTodoSessionLinkAction } from './todoSessionLinkAction';
-import { executeInternalTaskHostAction } from './internalTaskAction';
+import { executeInternalTaskHostAction, readTaskSpendingSessionMembers } from './internalTaskAction';
 import type { createTaskAcceptanceSelectionV1 } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import { createHomeDomainActionExecutorForScope } from '@/sync/api/home/homeDomainActions';
 import { createUiPersonalSavedSecretActionExecute } from '@/sync/ops/settings/personalSavedSecretActionHost';
@@ -4197,9 +4199,22 @@ function deferActionPort<T>(create: () => T): () => T {
     },
     listReorder: executeListReorderAction,
     todoSessionLink: executeTodoSessionLinkAction,
-    internalTaskAction: args => executeInternalTaskHostAction({
-      ...args, readAcceptanceBasis: opts?.readTaskAcceptanceBasis,
-    }, accountContext),
+    internalTaskAction: args => {
+      const context = args.context;
+      const usage = accountContext && args.actionId === 'tasks.internal.list' && 'admitStarts' in Object(args.input)
+        && context && !context.externalActionExecutionAuthorization
+        && !context.externalActionCredential ? readUsageActions() : undefined;
+      return executeInternalTaskHostAction({ ...args, readAcceptanceBasis: opts?.readTaskAcceptanceBasis, ...(usage && context && accountContext ? { spending: {
+        check: async request => checkWorkSpendingLimitV1(await readTaskSpendingSessionMembers(accountContext, request, args.signal),
+          query => usage.queryFresh(query, context), args.signal),
+        notice: async notice => {
+          await createUiNotificationActionDeps({ account: accountContext }).notificationsNotifyMe?.(todoWorkSpendingNoticeV1(notice), {
+            surface: 'ui', actionCaller: { kind: 'host' }, authority: 'present_user', serverId: context.serverId,
+            runtimeAccountId: notice.scope.accountId,
+          });
+        },
+      } } : {}) }, accountContext);
+    },
     sessionTerminalAction: invokeSessionTerminalAction,
     actionOperationAction: async ({ actionId, input, context, signal }) => {
       try {

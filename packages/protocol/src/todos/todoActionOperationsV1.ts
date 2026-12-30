@@ -10,7 +10,7 @@ import { InternalTaskCreateInputSchema, InternalTaskEditInputSchema, InternalTas
   InternalTaskLabelSetColorInputSchema, InternalTaskLabelClearColorInputSchema,
   type InternalTaskActionId, type InternalTaskActionOutput, type InternalTaskScope } from '../actions/internalTaskActions.js';
 import { createTaskResourceClientV1, projectTaskResourceAskEventV1, TaskResourceClientErrorV1, type TaskResourceClientOptionsV1, type OpenedTaskResourceV1, type TaskResourceClientV1 } from './taskResourceClientV1.js';
-import { internalTaskLocalRefV1, internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1, sameTriageEntryReference, type TriageEntryRefV1 } from '../tasks/entryRefV1.js';
+import { internalTaskAddressFromRefV1, internalTaskLocalRefV1, internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1, sameTriageEntryReference, type TriageEntryRefV1 } from '../tasks/entryRefV1.js';
 import { TODO_LABEL_CATALOG_KEY_V1, TodoLabelCatalogV1StoredSchema, projectTodoLabelColorsV1 } from './todoLabelColoursV1.js';
 import { buildTaskAddressKeyV1, readTaskBlockerAddressV1, TaskResourceAddressV1Schema, type TaskResourceAddressV1 } from './taskResourceV1.js';
 import { readTodoParentVisibilityV1, readTodoReadinessGraphV1, type TaskGraphRow, type TaskGraphInventory } from './todoReadinessGraphV1.js';
@@ -21,6 +21,8 @@ import { admitItemRecipientsV1, type ItemSharesV1 } from '../teams/itemShareReco
 import { executeTodoPlanSaveV1 } from './todoPlanSaveV1.js';
 import { isTodoLinkedMutationV1, matchesTodoLinkedFactReplayV1, projectTodoLastReturnV1, readTodoCompletionAcceptanceV1, settleTodoLinkedWorkV1, writeTodoPullRequestHandoffV1, type TodoLinkedEvidenceReaderV1 } from './todoLinkedTaskV1.js';
 import { SessionIdSchema } from '../sessions/idsV1.js';
+import { applyTodoWorkSpendingLimitV1, isTodoWorkSpendingTakerV1, type TodoWorkSpendingPortV1 } from './todoWorkSpendingV1.js';
+export type { TodoWorkSpendingPortV1 } from './todoWorkSpendingV1.js';
 export * from './taskResourceClientV1.js';
 export type { TodoLinkedEvidenceReaderV1 } from './todoLinkedTaskV1.js';
 
@@ -45,7 +47,8 @@ function readOwnedTodoSavedLeadSessionId(todo: TodoItemV1, requesterAccountId: s
 }
 const project = (item: TodoItemV1, version: number, requesterAccountId: string, ownerAccountId = requesterAccountId) => {
   const savedLeadSessionId = readOwnedTodoSavedLeadSessionId(item, requesterAccountId, ownerAccountId);
-  const { settledClaim, takeReceipt: _takeReceipt, planOrigin: _planOrigin, runLink, owner, assignee, ...todo } = item;
+  const { settledClaim, takeReceipt: _takeReceipt, planOrigin: _planOrigin, previousWorkerSessionIds: _previousWorkers,
+    runLink, owner, assignee, ...todo } = item;
   const lastReturned = projectTodoLastReturnV1(settledClaim);
   const returnedBy = lastReturned?.by;
   // Older Takes wrote the new worker's Run here even when the report came from the prior worker.
@@ -64,6 +67,7 @@ const includeVisibleParent = <T extends TodoItemV1>(todo: T, visible: boolean) =
   const { parentId: _parent, ...visibleTodo } = todo;
   return visibleTodo;
 };
+const toVersionedJob = ({ todo, resource }: OpenedTaskResourceV1): VersionedTodoV1 => ({ todo, version: resource.version });
 const toGraphRow = ({ resource, todo }: OpenedTaskResourceV1): TaskGraphRow => ({ ownerAccountId: resource.ownerAccountId, todo });
 /** Retain the latest membership change in the same Task envelope and CAS. */
 function retainTaskLabelChange(todo: TodoItemV1, previous: TodoItemV1 | null, nextVersion: number): TodoItemV1 {
@@ -251,6 +255,7 @@ type InternalTaskActionArgs = Readonly<{
   claimant?: TodoClaimAttemptBindingV1; linkedEvidence?: TodoLinkedEvidenceReaderV1;
   acceptanceAuthor?: TodoAcceptanceActorV1;
   readAcceptanceBasis?: ReturnType<typeof createTaskAcceptanceSelectionV1>;
+  spending?: TodoWorkSpendingPortV1;
   /** Whom this person chose for their Tasks, as the press step hands it over. Without it a share delivers no key. */
   shares?: ItemSharesV1;
 }>;
@@ -328,6 +333,51 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
         } catch { args.requireCurrent(); return undefined; }
       },
     });
+    const spendingJobs = (row: TaskGraphRow, graph: Awaited<ReturnType<typeof readTodoReadinessGraphV1>>) => {
+      if (!args.spending || row.ownerAccountId !== args.scope.accountId) return [];
+      return graph.ancestors(row)?.filter(todo => todo.group && todo.workSpendingLimit !== undefined
+        && todo.workSpendingLimitReachedAt === undefined && todo.hold === undefined) ?? [];
+    };
+    const admitSpending = async (job: TodoItemV1, useResources: boolean,
+      membership: () => Promise<TaskGraphInventory | undefined>) => {
+      const address = { ownerAccountId: args.scope.accountId, taskId: job.id };
+      const port = args.spending!;
+      if (useResources && resources) {
+        const opened = await resources.read(address);
+        args.requireCurrent();
+        const current = toVersionedJob(opened);
+        if (current.todo.hold || current.todo.workSpendingLimitReachedAt !== undefined) {
+          return { status: 'changed' as const, job: current };
+        }
+        return applyTodoWorkSpendingLimitV1({ scope: args.scope, job: current, port, membership, requireCurrent: args.requireCurrent,
+          save: async next => {
+            try {
+              return { saved: true, job: toVersionedJob(await resources.save(opened, next, current.version)) };
+            } catch (error) {
+              if (!(error instanceof TaskResourceClientErrorV1) || error.code !== 'task_version_conflict') throw error;
+              return { saved: false, job: toVersionedJob(await resources.read(address)) };
+            }
+          } });
+      }
+      const key = `todo.${job.id}`;
+      const row = await args.port.read(key);
+      args.requireCurrent();
+      if (row.value === null) return { status: 'conflict' as const };
+      const current = { todo: parseTodo(job.id, row.value), version: row.version };
+      if (current.todo.hold || current.todo.workSpendingLimitReachedAt !== undefined) {
+        return { status: 'changed' as const, job: current };
+      }
+      return applyTodoWorkSpendingLimitV1({ scope: args.scope, job: current, port, membership, requireCurrent: args.requireCurrent,
+        save: async next => {
+          const result = await args.port.mutate([{ key, value: retainStoredFields(row.value, current.todo, next), version: row.version }]);
+          if (result.success) {
+            const committed = result.results.find(entry => entry.key === key);
+            return { saved: true, ...(committed && { job: { todo: next, version: committed.version } }) };
+          }
+          const conflict = result.errors.find(entry => entry.key === key && entry.value !== null);
+          return { saved: false, ...(conflict && { job: { todo: parseTodo(job.id, conflict.value), version: conflict.version } }) };
+        } });
+    };
     const graphRefusal = async (previous: TodoItemV1 | null, todo: TodoItemV1, ownerAccountId: string) => {
       if (!addsGraphEdges(previous, todo, ownerAccountId)) return undefined;
       // Nothing waits for a new Task yet: only its group can, and only when it waits for another Task itself.
@@ -360,10 +410,18 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
       return { status: 'applied', scope: args.scope, labelCatalog: projectTodoLabelColorsV1(Object.keys(colors), { v: 1, colors }) };
     }
     if (args.actionId === 'tasks.internal.list') {
-      const { selection, parent, descendantsOf, state, owner, label, ready } = InternalTaskListInputSchema.parse(args.input);
-      if (descendantsOf !== undefined && (selection !== undefined || parent !== undefined)) {
+      const { selection: listed, parent, descendantsOf, state, owner, label, ready, admitStarts } = InternalTaskListInputSchema.parse(args.input);
+      if (descendantsOf !== undefined && (listed !== undefined || parent !== undefined)) {
         return { status: 'refused', reason: 'invalid_input' };
       }
+      if (admitStarts && (listed || parent || descendantsOf || ready !== undefined)) {
+        return { status: 'refused', reason: 'invalid_input' };
+      }
+      const selectedTasks = admitStarts?.map(target => 'taskId' in target
+        ? { ownerAccountId: target.ownerAccountId ?? args.scope.accountId, taskId: target.taskId }
+        : internalTaskAddressFromRefV1(target, args.scope.accountId));
+      if (selectedTasks?.some(task => task === null)) return { status: 'refused', reason: 'invalid_input' };
+      const selection = selectedTasks ? { kind: 'ids' as const, tasks: selectedTasks.filter(task => task !== null) } : listed;
       const isInParentScope = (todo: TodoItemV1) => parent === undefined || todo.parentId === parent.taskId;
       const needsIndexRow = resources !== null && selection === undefined && parent === undefined && descendantsOf === undefined;
       let prefetchedIndexRow: Readonly<{ value: unknown; version: number }> | undefined;
@@ -380,7 +438,7 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
       const labelCatalog = projectTodoLabelColorsV1(Object.keys(catalog.colors), catalog);
       const withColors = <T extends TodoItemV1>(todo: T) => ({ ...todo, labelColors: projectTodoLabelColorsV1(todo.labels ?? [], catalog) });
       const finishList = async <T extends ReturnType<typeof project> & { ownerAccountId?: string }>(
-        todos: readonly T[], index: TodoIndexV1, inventory: TaskGraphInventory, partial: boolean,
+        todos: readonly T[], index: TodoIndexV1, inventory: TaskGraphInventory, partial: boolean, useResources: boolean,
       ) => {
         const matching = todos.filter(todo =>
           (state === undefined || state === todo.state) && (owner === undefined || owner === readTodoResponsibleAccountIdV1(todo))
@@ -389,11 +447,35 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
         const graph = await readTodoReadinessGraphV1(graphRows, inventory, args.scope.accountId, partial ? graphLoader(true) : undefined);
         const descendants = descendantsOf && graph.descendantsOf(descendantsOf);
         if (descendantsOf && !descendants) return { status: 'unavailable' as const };
-        const projected = graphRows.flatMap(row => {
-          if (descendants && !descendants.includes(row)) return [];
-          const visible = graph.canReadParent(row);
-          if (parent !== undefined && !visible) return [];
-          return [withColors({ ...includeVisibleParent(row.todo, visible), readiness: graph.readiness(row) })];
+        const visibleRows = graphRows.filter(row => (!descendants || descendants.includes(row))
+          && (parent === undefined || graph.canReadParent(row)));
+        const unknownSpendingLimits: TaskResourceAddressV1[] = [];
+        const changedJobs = new Map<string, VersionedTodoV1>();
+        if (args.spending && (ready === true || admitStarts !== undefined)) {
+          const jobs = new Map<string, TodoItemV1>();
+          for (const row of visibleRows) {
+            const ancestors = spendingJobs(row, graph);
+            if (ancestors.length > 0 && graph.readiness(row).ready) {
+              for (const job of ancestors) jobs.set(job.id, job);
+            }
+          }
+          let loaded: Promise<TaskGraphInventory | undefined> | undefined;
+          const membership = () => partial ? loaded ??= graphLoader(useResources).membership() : Promise.resolve(inventory);
+          for (const job of jobs.values()) {
+            const result = await admitSpending(job, useResources, membership);
+            if (result.status === 'conflict') return { status: 'refused' as const, reason: 'task_version_conflict' };
+            if (result.status === 'limit_not_known_here') unknownSpendingLimits.push(result.job);
+            if (result.status === 'changed') {
+              changedJobs.set(job.id, result.job);
+              graph.replace({ ownerAccountId: args.scope.accountId, todo: result.job.todo });
+            }
+          }
+        }
+        const projected = visibleRows.map(row => {
+          const changed = row.ownerAccountId === args.scope.accountId ? changedJobs.get(row.todo.id) : undefined;
+          const todo = changed ? { ...row.todo, ...projectOwned(changed.todo, changed.version) } : row.todo;
+          return withColors({ ...includeVisibleParent(todo, graph.canReadParent(row)),
+            readiness: graph.readiness(changed ? { ...row, todo: changed.todo } : row) });
         });
         const displayed = ready === undefined ? projected : projected.filter(todo => todo.readiness.ready === ready);
         const notReadyTasks = ready !== true ? [] : projected.flatMap(todo => todo.readiness.ready ? [] : [{
@@ -404,6 +486,7 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
         );
         return { status: 'ok' as const, scope: args.scope, todos: displayed, undoneOrder, completedOrder, labelCatalog,
           ...(descendantsOf && descendants ? { descendantsOf: { ...descendantsOf, complete: descendants.complete } } : {}),
+          ...(unknownSpendingLimits.length ? { unknownSpendingLimits } : {}),
           ...(notReadyTasks.length ? { notReadyTasks } : {}) };
       };
       if (resources) {
@@ -416,14 +499,15 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
             : { value: null };
           const index = indexRow.value === null ? { undoneOrder: [], completedOrder: [] } : indexSchema.parse(indexRow.value);
           const projected = await finishList(tasks.map(projectResource), index,
-            { rows: result.tasks.map(toGraphRow), unavailable: result.unavailableTasks }, selection !== undefined || parent !== undefined);
+            { rows: result.tasks.map(toGraphRow), unavailable: result.unavailableTasks }, selection !== undefined || parent !== undefined, true);
           args.requireCurrent();
           return { ...projected,
             ...(descendantsOf === undefined && result.unavailableTasks.length ? { unavailableTasks: result.unavailableTasks } : {}) };
         } catch (error) { if (!(error instanceof TaskResourceClientErrorV1) || error.code !== 'task_resource_unsupported') throw error; }
       }
       const scopeOwner = (parent ?? descendantsOf)?.ownerAccountId;
-      if (selection !== undefined || (scopeOwner !== undefined && scopeOwner !== args.scope.accountId)) {
+      if (listed !== undefined || selectedTasks?.some(task => task?.ownerAccountId !== args.scope.accountId)
+        || (scopeOwner !== undefined && scopeOwner !== args.scope.accountId)) {
         throw new TaskResourceClientErrorV1('task_selection_unsupported', 'failed');
       }
       const rows = await args.port.list('todo.');
@@ -434,16 +518,18 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
         if (row.key === 'todo.index') continue;
         const taskId = row.key.slice(5);
         try {
-          todos.push(projectOwned(parseTodo(taskId, row.value), row.version));
+          todos.push({ todo: parseTodo(taskId, row.value), version: row.version });
         } catch {
           unavailable.push({ ownerAccountId: args.scope.accountId, taskId });
         }
       }
       const indexRow = parent === undefined && descendantsOf === undefined ? rows.find(row => row.key === 'todo.index') : undefined;
       const index = indexRow ? indexSchema.parse(indexRow.value) : { undoneOrder: [], completedOrder: [] };
-      return { ...await finishList(todos.filter(isInParentScope), index, {
-        rows: todos.map(todo => ({ ownerAccountId: args.scope.accountId, todo })), unavailable,
-      }, false), ...(descendantsOf === undefined && unavailable.length ? { unavailableTasks: unavailable.map(address => ({ ...address, error: 'task_content_unavailable' as const, reason: 'task_content_invalid' as const })) } : {}) };
+      const legacySelectedIds = selectedTasks && new Set(selectedTasks.map(task => task?.taskId));
+      const visible = todos.filter(({ todo }) => isInParentScope(todo) && (!legacySelectedIds || legacySelectedIds.has(todo.id)));
+      return { ...await finishList(visible.map(({ todo, version }) => projectOwned(todo, version)), index, {
+        rows: todos.map(({ todo }) => ({ ownerAccountId: args.scope.accountId, todo })), unavailable,
+      }, false, false), ...(descendantsOf === undefined && unavailable.length ? { unavailableTasks: unavailable.map(address => ({ ...address, error: 'task_content_unavailable' as const, reason: 'task_content_invalid' as const })) } : {}) };
     }
     const executePlan = (plan: Parameters<typeof executeTodoPlanSaveV1>[0]['plan'], lookUpOnly: boolean) => executeTodoPlanSaveV1({
       plan, lookUpOnly, scope: args.scope, port: args.port, resources, requireCurrent: args.requireCurrent,
@@ -590,8 +676,14 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
       const previous = committedResult(resource.todo, resource.resource.version);
       return previous ? { ...resource, todo: previous.todo, resource: { ...resource.resource, version: previous.version } } : null;
     };
-    if ((remove || read?.preview?.kind === 'delete' || handover) && ownerAccountId !== args.scope.accountId) {
+    const ordinaryEdit = edit && !('expectedLeadSessionId' in edit) ? edit : null;
+    const limitEdit = ordinaryEdit?.fields?.workSpendingLimit;
+    if ((remove || read?.preview?.kind === 'delete' || handover || limitEdit !== undefined)
+      && ownerAccountId !== args.scope.accountId) {
       return { status: 'refused', reason: 'task_not_found' };
+    }
+    if ((create?.fields.workSpendingLimit ?? limitEdit)?.period.kind === 'month') {
+      return { status: 'refused', reason: 'invalid_input' };
     }
     const graphSnapshot = (result: Awaited<ReturnType<NonNullable<typeof resources>['list']>>) => {
       const owned = new Map<string, OpenedTaskResourceV1>();
@@ -646,7 +738,6 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
     const createFields = create && !selected ? { ...create.fields, createdBy: create.fields.createdBy ?? args.scope.accountId,
       parentId: taskParentId(create.fields.parentId, args.scope.accountId, args.scope.accountId),
       blockedBy: taskBlockers(create.fields.blockedBy, args.scope.accountId, args.scope.accountId) } : null;
-    const ordinaryEdit = edit && !('expectedLeadSessionId' in edit) ? edit : null;
     const { hold: holdEdit, ...fields } = ordinaryEdit?.fields ?? {};
     const editFields = ordinaryEdit ? { ...fields, parentId: taskParentId(fields.parentId, ownerAccountId, args.scope.accountId),
       blockedBy: taskBlockers(fields.blockedBy, ownerAccountId, args.scope.accountId) } : null;
@@ -700,6 +791,7 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
       const claim = transition?.claim ?? initialTake ?? completionAcceptance(existing);
       const state = initialTake ? 'started' : transition?.state;
       let readiness;
+      let unknownSpendingLimits: TaskResourceAddressV1[] | undefined;
       let parentVisible = true;
       if (claim?.kind === 'take') {
         const currentClaim = existing.attemptBinding;
@@ -710,6 +802,17 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
         const graph = await graphFor(existing, useResources, !replacesOwnClaim);
         const row = { todo: existing, ownerAccountId };
         readiness = graph.readiness(row);
+        if (state === 'started' && isTodoWorkSpendingTakerV1(args.acceptanceAuthor) && !replacesOwnClaim && readiness.ready) {
+          let loaded: Promise<TaskGraphInventory | undefined> | undefined;
+          const membership = () => loaded ??= graphLoader(useResources).membership();
+          for (const job of spendingJobs(row, graph)) {
+            const settled = await admitSpending(job, useResources, membership);
+            if (settled.status === 'conflict') return { ok: false as const, reason: 'task_version_conflict' };
+            if (settled.status === 'limit_not_known_here') (unknownSpendingLimits ??= []).push(settled.job);
+            if (settled.status === 'changed') graph.replace({ ownerAccountId, todo: settled.job.todo });
+          }
+          readiness = graph.readiness(row);
+        }
         parentVisible = graph.canReadParent(row);
       }
       const result = claim && isTodoLinkedMutationV1(claim)
@@ -726,7 +829,7 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
         ? changeTodoAskV1(todo, 'take', args.scope.accountId, now) : result;
       if (!accepted.ok) return accepted;
       if (claim?.kind === 'take') {
-        return { ok: true as const, parentVisible, todo: claim.takeKey !== undefined
+        return { ok: true as const, parentVisible, ...(unknownSpendingLimits === undefined ? {} : { unknownSpendingLimits }), todo: claim.takeKey !== undefined
           ? { ...accepted.todo, takeReceipt: { key: claim.takeKey, requester: args.scope.accountId } } : accepted.todo };
       }
       if (claim?.kind !== 'result' || !args.claimant || !state) return accepted;
@@ -802,7 +905,8 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
           writing = false;
           return { status: 'applied', scope: args.scope, todo: includeVisibleParent(projectResource(result), parentVisible),
             ...claimOwnership(result.todo),
-            ...('clearedHold' in next ? { clearedHold: next.clearedHold } : {}) };
+            ...('clearedHold' in next ? { clearedHold: next.clearedHold } : {}),
+            ...('unknownSpendingLimits' in next ? { unknownSpendingLimits: next.unknownSpendingLimits } : {}) };
         }
         preparedMutation = { version: current.resource.version, next };
       } catch (error) {
@@ -917,7 +1021,8 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
     }
     return { status: 'applied', scope: args.scope, todo: projectOwned(todo, written.version),
       ...claimOwnership(todo),
-      ...('clearedHold' in next ? { clearedHold: next.clearedHold } : {}) };
+      ...('clearedHold' in next ? { clearedHold: next.clearedHold } : {}),
+      ...('unknownSpendingLimits' in next ? { unknownSpendingLimits: next.unknownSpendingLimits } : {}) };
   } catch (error) {
     if (error instanceof TaskResourceClientErrorV1) return { status: error.outcome === 'uncertain' && (args.actionId === 'tasks.internal.list' || args.actionId === 'tasks.internal.read') ? 'failed' : error.outcome, reason: error.code };
     if (error instanceof TodoSessionLinkErrorV1 && error.code === 'invalid_input') return { status: 'refused', reason: error.code };

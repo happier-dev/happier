@@ -2803,7 +2803,7 @@ type UsageEntryAcquisition = Readonly<{
 export type UsageQueryResourceEntry = Omit<PluginUiResourceEntry, 'refresh'> & Readonly<{
     refresh(options?: Readonly<{ supersede?: boolean; callerContext?: ActionExecutorContext; failedOnly?: boolean }>): ReturnType<PluginUiResourceEntry['refresh']>;
     /** Only the canonical Usage Action port calls this after admission. */
-    acquire(callerContext: ActionExecutorContext): UsageEntryAcquisition;
+    acquire(callerContext: ActionExecutorContext, freshness?: 'fresh'): UsageEntryAcquisition;
     isAllowanceReadPending(): boolean;
     /** Cold presentations wait for admission; revisits immediately retain their last-known facts. */
     isPresentationReady(): boolean;
@@ -2881,12 +2881,29 @@ function withExplicitAllowanceRefresh(store: ReturnType<typeof createPluginUiRes
                     return entry.refresh({ supersede: true });
                 });
             };
+            const acquireCompletion = (completion: ReturnType<UsageQueryResourceEntry['refresh']>): UsageEntryAcquisition => {
+                let settled: ResourceContent | undefined;
+                const evidence = completion.then(({ value, error }) => {
+                    if (error || !value) throw new HappyError(error?.message ?? 'Usage Resource unavailable', false,
+                        { code: error?.code ?? 'plugin_surface_retired', details: error?.details });
+                    return settled = value;
+                });
+                return { accounting: evidence.then(value => ({ ok: true as const, value }),
+                    (error: unknown) => ({ ok: false as const, error })),
+                    evidenceCompletion: evidence, getEvidenceContent: () => settled };
+            };
             return Object.freeze<UsageQueryResourceEntry>({
                 ...entry,
                 subscribe,
                 refresh,
-                acquire(context) {
+                acquire(context, freshness) {
                     initialCaller = undefined;
+                    if (freshness === 'fresh') {
+                        return acquireCompletion(withCaller(context, 'refresh', () => {
+                            requestFresh(reference, false);
+                            return entry.refresh({ supersede: false });
+                        }));
+                    }
                     const admitted = readAdmission(reference);
                     const snapshot = admitted.currentSnapshot;
                     let read = getRead(reference);
@@ -2901,15 +2918,7 @@ function withExplicitAllowanceRefresh(store: ReturnType<typeof createPluginUiRes
                         if (!read) {
                             // The store runs this read after one that is just ending. Its settled
                             // answer is the caller's answer; only a retired Resource has none.
-                            let settled: ResourceContent | undefined;
-                            const evidence = completion.then(({ value, error }) => {
-                                if (error || !value) throw new HappyError(error?.message ?? 'Usage Resource unavailable', false,
-                                    { code: error?.code ?? 'plugin_surface_retired', details: error?.details });
-                                return settled = value;
-                            });
-                            return { accounting: evidence.then(value => ({ ok: true as const, value }),
-                                (error: unknown) => ({ ok: false as const, error })),
-                                evidenceCompletion: evidence, getEvidenceContent: () => settled };
+                            return acquireCompletion(completion);
                         }
                     }
                     const joined = read;

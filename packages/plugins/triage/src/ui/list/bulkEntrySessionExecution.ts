@@ -1,3 +1,5 @@
+import { admitSelectedTaskStartsV1 } from '@happier-dev/plugin-sdk/protocol';
+import { internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1 } from '@happier-dev/triage-protocol/v1';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginUiActionExecutionOptions, PluginUiHostApi, PluginUiSessionPlacementCandidateV1 } from '@happier-dev/plugin-sdk/ui';
 
@@ -172,11 +174,41 @@ export async function runTriageBulkEntrySessionStartsV1(input: Readonly<{
     if (promptText === null || promptText.trim().length === 0) {
         throw new Error('triage:bulk:instructionRequired');
     }
+    const previousByKey = new Map(input.previousResults?.map(result => [result.unit.creationKey, result]));
+    const unitsToAdmit = input.units.filter(unit => {
+        const previous = previousByKey.get(unit.creationKey);
+        if (!previous || previous.status === 'notStarted') return true;
+        if (previous.status !== 'settled' || readTriageBulkStartResumeV1(previous)) return false;
+        const type = previous.outcome.start.type;
+        return type === 'creationFailed' || type === 'rejected' || type === 'workspacePreparationFailed';
+    });
+    const targets = unitsToAdmit.flatMap(unit => unit.entries.map(entry => entry.entryRef).filter(isInternalTaskReferenceV1));
+    const admission = targets.length ? await admitSelectedTaskStartsV1(
+        (action, request) => input.host.executeAction(action, request as unknown as JsonValue, { signal: input.signal }),
+        targets,
+    ) : undefined;
+    if (admission && admission.status !== 'ok') {
+        throw Object.assign(new Error('Task start admission failed'), { code: 'reason' in admission ? admission.reason : 'unavailable' });
+    }
+    const keyOf = (ownerAccountId: string, taskId: string) => JSON.stringify([ownerAccountId, taskId]);
+    const held = new Set(admission?.todos.flatMap(todo => todo.readiness?.ready === false && todo.readiness.reason === 'on_hold'
+        ? [keyOf(todo.ownerAccountId ?? admission.scope.accountId, todo.id)] : []));
+    const heldUnits = new Set(admission ? unitsToAdmit.filter(unit => unit.entries.some(entry => {
+        if (!isInternalTaskReferenceV1(entry.entryRef)) return false;
+        const owner = internalTaskOwnerAccountIdV1(entry.entryRef, admission.scope.accountId);
+        return owner !== null && held.has(keyOf(owner, entry.entryRef.entryId));
+    })).map(unit => unit.creationKey) : []);
     return await runTriageBulkEntrySessions<TriageBulkStartedSessionOutcomeV1, TriageBulkSelectedEntryV1>({
         units: input.units,
         signal: input.signal,
         isStopped: input.isStopped,
         start: async (unit) => {
+            if (heldUnits.has(unit.creationKey)) {
+                const start = { v: 1, type: 'creationFailed', failureCode: 'on_hold' } as const;
+                return { start, entries: projectTriageBulkEntryOutcomesV1({
+                    entries: unit.entries, start, secondaryLinks: [], compose: 'notRequested',
+                }) };
+            }
             const first = unit.entries[0];
             if (first === undefined) throw new Error('triage:bulk:emptyUnit');
             const settlement = input.settlementForUnit === undefined
@@ -195,9 +227,7 @@ export async function runTriageBulkEntrySessionStartsV1(input: Readonly<{
             const original = retained ?? projectTriageBulkEntrySessionStartInputV1({ action: input.action, unit,
                 destination: input.destination as Exclude<TriageBulkSessionDestinationV1, 'attachAllToNewSession'>,
                 sessionDestination: destination.destination, promptText });
-            const previous = input.previousResults?.find(
-                (candidate) => candidate.unit.creationKey === unit.creationKey,
-            );
+            const previous = previousByKey.get(unit.creationKey);
             const previousStart = previous?.status === 'settled' ? previous.outcome.start : undefined;
             let start = original;
             if (previousStart?.type === 'openPending' && previousStart.restartRequired === true

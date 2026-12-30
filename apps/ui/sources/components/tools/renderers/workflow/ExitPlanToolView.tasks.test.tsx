@@ -596,6 +596,29 @@ it('keeps the winning approval’s Task when the device that first took it loses
     expect(taskWrites()).toHaveLength(2);
 });
 
+it('leaves the plan waiting while the job is held and starts after Allow new work', async () => {
+    const { screen, readTasks, respondToPermission, serverId } = await renderPlan({ graph: tasks });
+    await screen.pressByTestIdAsync('plan-card-save');
+    const job = readTasks().find(row => row.group)!;
+    const execute = createFrontDoorActionExecute();
+    const held = await execute.confirmed('tasks.internal.edit', {
+        taskId: job.id, expectedVersion: job.version, fields: { hold: { reason: 'Existing hold' } },
+    }, { surface: 'ui', serverId });
+    expect(held).toMatchObject({ ok: true, result: { status: 'applied' } });
+
+    await screen.pressByTestIdAsync('plan-card-start');
+    expect(respondToPermission).not.toHaveBeenCalled();
+    expect(readTasks().filter(row => !row.group).every(row => row.attemptBinding === undefined)).toBe(true);
+
+    const pausedJob = readTasks().find(row => row.id === job.id)!;
+    const allowed = await execute.confirmed('tasks.internal.edit', {
+        taskId: job.id, expectedVersion: pausedJob.version, fields: { hold: null },
+    }, { surface: 'ui', serverId });
+    expect(allowed).toMatchObject({ ok: true, result: { status: 'applied' } });
+    await screen.pressByTestIdAsync('plan-card-start');
+    expect(respondToPermission).toHaveBeenCalledTimes(1);
+});
+
 it('leaves the plan waiting when another Session already took its ready Task', async () => {
     const { screen, readTasks, respondToPermission, serverId } = await renderPlan({ graph: tasks });
     await screen.pressByTestIdAsync('plan-card-save');

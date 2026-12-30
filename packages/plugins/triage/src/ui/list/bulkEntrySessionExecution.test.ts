@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { PLUGIN_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol';
+import { executeInternalTaskAction } from '@happier-dev/protocol/todos/todoActionOperationsV1';
+import { createTodoItemV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+import { internalTaskRef } from '../../internalTasks/source.js';
 import { createTestkitCorpusCollections } from '../../corpus/testkit/corpusCollections.test-support.js';
 import {
     createTestkitEntrySessionLinkWriter,
@@ -196,6 +199,57 @@ function executionHarness(input: Readonly<{
 }
 
 describe('bulk Session execution lifecycle', () => {
+    it('checks one job before any selected piece can start a Session', async () => {
+        const scope = { accountId: 'owner', serverId: 'server-a' };
+        const job = createTodoItemV1({ id: 'job', title: 'Job', group: true, workSpendingLimit: {
+            amount: '10', unit: 'total_tokens', basis: 'tokens', period: { kind: 'job' }, response: 'pause',
+        } }, 1);
+        const pieces = ['first', 'second'].map(id => ({
+            ...createTodoItemV1({ id, title: id, parentId: job.id }, 1),
+            linkedSessions: { helper: { title: 'Helper', linkedAt: 1 } },
+        }));
+        const rows = new Map([job, ...pieces].map(value =>
+            ['todo.' + value.id, { key: 'todo.' + value.id, value, version: 1 }]));
+        const execute = async (input: unknown) => executeInternalTaskAction({
+            actionId: 'tasks.internal.list', input, scope, createId: () => 'unused', requireCurrent() {},
+            port: {
+                list: async () => [...rows.values()],
+                read: async key => rows.get(key) ?? { value: null, version: -1 },
+                mutate: async writes => ({ success: true, results: writes.map(({ key, version }) => ({ key, version: version + 1 })) }),
+            },
+            spending: {
+                check: async ({ members }) => {
+                    expect(members).toEqual([{ kind: 'session', sessionId: 'helper' }]);
+                    lifecycle.push('check');
+                    return { status: 'reached', response: 'pause', amount: 10, bound: 'exact' };
+                },
+                notice: async () => { throw new Error('Pause should not send a notice'); },
+            },
+        });
+        const lifecycle: string[] = [];
+        const harness = executionHarness({ spawnSessionIds: ['unexpected-1', 'unexpected-2'] });
+        const result = await runTriageBulkEntrySessionStartsV1({
+            host: { ...harness.host, executeAction: async (id, input, options) => {
+                if (id === 'tasks.internal.list') return await execute(input);
+                lifecycle.push('start');
+                return await harness.host.executeAction(id, input, options);
+            } },
+            units: pieces.map(piece => unit(piece.id, [{
+                ...selectedEntry(piece.id), entryRef: internalTaskRef(piece.id, scope.accountId, scope.accountId),
+            }])),
+            action: action('send'),
+            destination: 'oneSessionPerEntry',
+            promptText: 'Start each piece',
+            settlement: SETTLEMENT,
+            signal: new AbortController().signal,
+        });
+        expect(lifecycle).toEqual(['check']);
+        expect(result).toHaveLength(2);
+        for (const answer of result) expect(answer).toMatchObject({
+            status: 'settled', outcome: { start: { type: 'creationFailed', failureCode: 'on_hold' } },
+        });
+    });
+
     it('refuses an attachment-only direct start before creating a Session', async () => {
         const harness = executionHarness({ spawnSessionIds: ['must-not-start'] });
 

@@ -1,3 +1,4 @@
+import { INTERNAL_TASK_EDIT_ACTION_ID_V1 } from '../actions/internalTaskActionIdsV1.js';
 import { NotificationsNotifyMeOpenV1Schema } from '../account/notifications/notifyMeV1.js';
 import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -198,6 +199,7 @@ const accountNoticeContent = {
   homeCheck: z.optional(HomeCheckNoticeV1Schema),
   automaticRestartNowAsks: z.optional(z.literal(true)),
 };
+
 function validNoticeContent(value: z.infer<ReturnType<typeof noticeContentSchema>>) {
   if (value.noticeActivity && value.source.kind !== 'plugin') return false;
   if (value.automaticRestartNowAsks && (value.source.kind !== 'host' || value.source.topic !== 'managed_computer'
@@ -222,9 +224,12 @@ function validNoticeContent(value: z.infer<ReturnType<typeof noticeContentSchema
     && (value.healthPhase === undefined || (value.type === 'blocked' || value.type === 'update')
       && (value.healthPhase !== 'recovered' || value.type === 'update')
       && (!value.resolved || value.healthPhase === 'recovered'));
-  if (value.source.topic === 'notify_me' || value.source.topic === 'account_sign_in' || value.source.topic === 'backup_vault' || value.source.topic === 'community_index_report'
-    || value.source.topic === 'team_usage_budget' || value.source.topic === 'managed_computer') return (value.type === 'update'
-      || value.source.topic === 'notify_me' && value.type === 'blocked') && !value.page && !value.notice
+  if (value.source.topic === 'notify_me') return (value.type === 'update' || value.type === 'blocked') && !value.page && !value.notice
+    && !value.healthPhase && !value.investigation && !value.reviewAttention
+    && (!value.recoveryChoices || value.recoveryChoices.length === 1
+      && value.recoveryChoices[0]?.actionId === INTERNAL_TASK_EDIT_ACTION_ID_V1);
+  if (value.source.topic === 'account_sign_in' || value.source.topic === 'backup_vault' || value.source.topic === 'community_index_report'
+    || value.source.topic === 'team_usage_budget' || value.source.topic === 'managed_computer') return value.type === 'update' && !value.page && !value.notice
     && !value.healthPhase && !value.investigation && !value.recoveryChoices && !value.reviewAttention;
   if (value.source.topic === 'task_ask') return (value.source.event === 'asked' ? value.type === 'decision' : value.type === 'update')
     && !value.page && !value.body && !value.notice && !value.healthPhase && !value.investigation && !value.recoveryChoices && !value.reviewAttention;

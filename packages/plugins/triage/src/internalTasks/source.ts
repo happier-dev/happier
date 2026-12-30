@@ -1,4 +1,4 @@
-import { isPluginError } from '@happier-dev/plugin-sdk';
+import { isPluginError, type PluginWorkItemV1 } from '@happier-dev/plugin-sdk';
 import { readTodoReturnAcceptanceV1 } from '@happier-dev/plugin-sdk/protocol';
 import type { TriageDataActionContext } from '../actions/dataContext.js';
 import { triageTaskWriteInvocationFailureV1 } from '../actions/taskWriteFailure.js';
@@ -398,10 +398,13 @@ function taskGetResult(task: Task, list: Pick<TaskList, 'scope'>, localRef: Tria
   } satisfies InternalTaskDetailDataV1 };
 }
 
+type OwnTaskFacts = Pick<NonNullable<PluginWorkItemV1['task']>, 'workSpendingLimit' | 'workSpendingLimitReachedAt' | 'hold'>;
+
 export type InternalTaskBatchResultV1 = Readonly<{
   observation: Exclude<TriageGetResultV1, { kind: 'present_content_withheld' }>;
   sessionLinks: TriageSourceReadSessionLinksResultV1;
   savedLeadSessionId?: string;
+  ownTaskFacts?: OwnTaskFacts;
   parent?: Readonly<{ ref: TriageEntryRefV1; title: string }>;
   group?: true;
 }>;
@@ -434,6 +437,11 @@ export async function getInternalTasks(inputs: readonly TriageGetInputV1[], cont
     const key = taskKey(input.localRef.entryId, internalTaskOwnerAccountIdV1(input.localRef, list.scope.accountId)!);
     const missing = unavailable.get(key);
     const savedLeadSessionId = task && readSavedLeadSessionId(task);
+    const ownTask: (Task & OwnTaskFacts) | undefined = includeNativeTaskFacts && task && ownerOf(task, list) === list.scope.accountId
+      ? task : undefined;
+    const workSpendingLimit = ownTask?.workSpendingLimit;
+    const workSpendingLimitReachedAt = ownTask?.workSpendingLimitReachedAt;
+    const hold = ownTask?.hold;
     const parent = includeNativeTaskFacts && task?.parentId !== undefined
       ? byId.get(taskKey(task.parentId, ownerOf(task, list))) : undefined;
     const holder = task?.readiness?.ready === false && task.readiness.reason === 'on_hold' && task.readiness.taskId !== task.id
@@ -446,6 +454,11 @@ export async function getInternalTasks(inputs: readonly TriageGetInputV1[], cont
       sessionLinks: projectInternalTaskSessionLinks(input, { scope: list.scope, todos: task === undefined ? [] : [task],
         ...(missing === undefined ? {} : { unavailableTasks: [missing] }) }),
       ...(savedLeadSessionId === undefined ? {} : { savedLeadSessionId }),
+      ...(workSpendingLimit === undefined && workSpendingLimitReachedAt === undefined && hold === undefined ? {} : { ownTaskFacts: {
+        ...(workSpendingLimit === undefined ? {} : { workSpendingLimit }),
+        ...(workSpendingLimitReachedAt === undefined ? {} : { workSpendingLimitReachedAt }),
+        ...(hold === undefined ? {} : { hold }),
+      } }),
       ...(parent === undefined ? {} : { parent: {
         ref: taskRef(parent.id, ownerOf(parent, list), list.scope.accountId),
         title: projectInternalTaskSessionDisplayV1(parent.id, projectTriageDisplayTextV1(parent.title).value).snapshot.title,

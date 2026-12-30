@@ -2,6 +2,7 @@ import { TEAM_CREDENTIAL_ENTITLED_LIST_ACTION_ID_V1 } from '@happier-dev/protoco
 import { MACHINE_OWNER_SHARE_WRITE_INCOMPLETE } from '@happier-dev/protocol/machines/machineAccessV1';
 import { createRecoverySelectedResealHistoryReader } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { REVIEW_GET_ACTION_ID_V1, isCommunityIndexPublisherActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { isFromAnotherPersonV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { splitCommunityIndexPublisherRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { CliPrivateLabelError, createCliPrivateLabelActionOpener, openCliMachinePoolPrivateView, prepareCliPrivateLabels } from '@/api/privateLabels';
@@ -23,7 +24,7 @@ import { type AxiosResponse } from 'axios';
 import { createHash, randomUUID } from 'node:crypto';
 import { decidesSessionSectionProjectV1, executeSessionSectionActionV1, isSessionSectionActionIdV1 } from '@happier-dev/protocol/actions/sessionFolders';
 import { readSessionFolderProjectFactsV1 } from '@happier-dev/protocol/sessions/organization/folders';
-import { fetchSessionSnapshotsBatch } from '@/session/transport/http/sessionsHttp';
+import { fetchSessionListQueryPage, fetchSessionSnapshotsBatch } from '@/session/transport/http/sessionsHttp';
 import { readSessionPresentationContent } from '@/session/transport/encryption/sessionEncryptionContext';
 import { SessionOrganizationSnapshotRequestSchema, SessionOrganizationSnapshotResponseSchema } from '@happier-dev/protocol/sessions/organization/snapshot';
 import { CreateOrUpdateSessionOrganizationFolderResponseSchema, DeleteSessionOrganizationFolderResponseSchema, SetWorkflowFolderAssignmentResponseV1Schema } from '@happier-dev/protocol/sessions/organization/mutations';
@@ -58,6 +59,9 @@ import { ReviewHumanStateV1Schema } from '@happier-dev/protocol/reviews/reviewHu
 import { executeCliReviewHumanAction } from '@/api/reviewHumanAction';
 import { bindHomeDomainActionHttpRequestV1, bindPublicProfilePreparedHttpRequestV1, homeDomainActionOutputSchemaV1, leveledSessionSettingsHttpProjectionForOutputSchemaV1, readHomeDomainActionErrorV1, describeHomeDomainRefusalV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { USAGE_COACH_DISMISS_ACTION_ID, USAGE_PRICE_ACTION_IDS, USAGE_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
+import {
+  checkWorkSpendingLimitV1, type WorkSpendingLimitCheckInputV1, type WorkSpendingLimitCheckResultV1,
+} from '@happier-dev/protocol/usage/workSpendingLimitV1';
 import { bindPublicProfileActionPorts } from '@happier-dev/protocol/actions/executor/publicProfileActions';
 import { buildPublicProfileSnapshot } from '@happier-dev/protocol/account/publicProfileSnapshot';
 import { bindHomeDomainHttpRequestV1, classifyHomeDomainHttpMutationFailureV1, readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
@@ -172,6 +176,12 @@ export type AccountServerActionDeps = Pick<
   | 'usageActions'
   | 'publicProfileActions'
 >;
+
+type AccountServerActionDepsWithWorkSpendingLimitV1 = AccountServerActionDeps & Readonly<{
+  usageActions: NonNullable<ActionExecutorDeps['usageActions']> & Readonly<{
+    checkWorkSpendingLimitV1(input: WorkSpendingLimitCheckInputV1, context: ActionExecutorContext): Promise<WorkSpendingLimitCheckResultV1>;
+  }>;
+}>;
 
 export type AccountServerActionFixedHome =
   | Readonly<{ serverId?: undefined; serverHttpBaseUrl?: undefined }>
@@ -308,7 +318,7 @@ export function createAccountServerActionDeps(input: Readonly<{
   openTeamCredentialQuotaTunnel?: import('@/providers/broker/teamCredentialQuotaClient').TeamCredentialQuotaTunnelOpen;
   readTeamCredentialQuotaOnMachine?: import('@/providers/broker/teamCredentialQuotaClient').TeamCredentialQuotaReader;
   /** Optional process-lifetime endpoint binding for long-lived executors such as MCP. */
-}> & AccountServerActionFixedHome): AccountServerActionDeps {
+}> & AccountServerActionFixedHome): AccountServerActionDepsWithWorkSpendingLimitV1 {
   if (
     (input.serverId === undefined) !== (input.serverHttpBaseUrl === undefined)
     || (input.serverId !== undefined && input.serverId.trim().length === 0)
@@ -738,6 +748,37 @@ export function createAccountServerActionDeps(input: Readonly<{
     }
     return null;
   };
+  const readWorkSpendingReports = async (leadSessionId: string, context: ActionExecutorContext) =>
+    runWithServerHttpBaseUrl(serverHttpBaseUrl, () => Promise.all((['active', 'archived'] as const).map(async storage => {
+      const members: WorkSpendingLimitCheckInputV1['members'][number][] = [];
+      let incomplete = false;
+      let cursor: string | undefined;
+      try {
+        do {
+          const page = await fetchSessionListQueryPage({
+            token: credentials.token,
+            query: { v: 1, storage, includeInactive: true, scope: 'all_accessible', attention: 'any',
+              audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] },
+              underSessionId: leadSessionId, ...(cursor ? { cursor } : {}) },
+            ...(context.signal ? { signal: context.signal } : {}),
+          });
+          incomplete ||= (page.metadataUpgradeRequiredCount ?? 0) > 0;
+          for (const session of page.sessions) {
+            if (session.effectiveAccess.level === 'owner') members.push({ kind: 'session', sessionId: session.id });
+            else incomplete = true;
+          }
+          if (page.hasNext && (!page.nextCursor || page.nextCursor === cursor)) {
+            incomplete = true;
+            break;
+          }
+          cursor = page.hasNext ? page.nextCursor ?? undefined : undefined;
+        } while (cursor);
+      } catch {
+        context.signal?.throwIfAborted();
+        incomplete = true;
+      }
+      return { members, incomplete };
+    })));
   const createQuotaReader = (requirePublishedQuotaSource?: true, quotaAccountRead?: ReturnType<
     typeof import('@/session/actions/connectedServiceActionDeps')['createCliConnectedServiceQuotaAccountRead']>,
     readCredentials = credentials,
@@ -875,7 +916,7 @@ export function createAccountServerActionDeps(input: Readonly<{
     const record = await openShareRecordForPress({ credentials, serverBaseUrl: serverHttpBaseUrl, signal: context.signal, resolveAuthorizationHeaders }, key);
     return record.mode === 'e2ee' ? { ...record, accountId } : record;
   };
-  const deps: AccountServerActionDeps = {
+  const deps: AccountServerActionDepsWithWorkSpendingLimitV1 = {
     teamCredentialShareRecord: async ({ actionId }, context) => {
       const { createTeamCredentialShareStoreV1, TEAM_CREDENTIAL_SHARES_KV_KEY_V1 } =
         await import('@happier-dev/protocol/teams/credentials/shareRecordV1');
@@ -938,6 +979,28 @@ export function createAccountServerActionDeps(input: Readonly<{
       return await openPrivateLabel(request, context);
     },
     usageActions: {
+      checkWorkSpendingLimitV1: async ({ limit, members, leadSessionId, requester, omitsOtherAccounts }, context) => {
+        context.signal?.throwIfAborted();
+        // Usage opens Account Settings with this host's sign-in. An invocation-scoped
+        // credential has its own effect authorization and cannot borrow that custody.
+        if (context.externalActionExecutionAuthorization || context.externalActionCredential
+          || credentials.requesterSessionCredentialScope
+          || readAccountIdFromToken(credentials.token) !== requester.accountId
+          || (context.runtimeAccountId !== undefined && context.runtimeAccountId !== requester.accountId)
+          || isFromAnotherPersonV1(context.actionRequestAttributionV1, requester.accountId)
+          || !await accountOperandMatchesHome(requester.serverId, context)) {
+          return { status: 'limit_not_known_here' };
+        }
+        if (leadSessionId && await admitUsageAccountRead(context)) {
+          context.signal?.throwIfAborted();
+          return { status: 'limit_not_known_here' };
+        }
+        const reports = leadSessionId ? await readWorkSpendingReports(leadSessionId, context) : [];
+        return checkWorkSpendingLimitV1({
+          limit, requester, members: [...members, ...reports.flatMap(page => page.members)],
+          omitsOtherAccounts: omitsOtherAccounts || reports.some(page => page.incomplete),
+        }, request => deps.usageActions.query(request, context), context.signal);
+      },
       coachSuppressions,
       history: async (request, context) => {
         const refusal = await admitUsageAccountRead(context);

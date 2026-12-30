@@ -359,7 +359,7 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
             const taken = await takePlanTasks(async (action, input) => {
                 if (!account.isCurrent()) throw taskFailure('task_scope_mismatch');
                 // Reads belong to the pressed Start, which already retains its save across navigation.
-                const result = action === 'tasks.internal.read'
+                const result = action === 'tasks.internal.read' || action === 'tasks.internal.list'
                     ? await read(action, input, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
                         serverId: account.scope.serverId, expectedAccountId: account.scope.accountId, signal: signal.signal })
                     : await executeCaptured(account, action, input, { confirmed: true, retainEffectResult: true });

@@ -2976,6 +2976,41 @@ describe('usage query captured Resource adapter', () => {
     ]) }] } });
   });
 
+  it('settles both fresh spending checks when starts of one job overlap', async () => {
+    const firstStarted = createDeferred<void>();
+    const releaseFirst = createDeferred<void>();
+    let reads = 0;
+    const captured = await context(async request => {
+      if (request.path !== '/v2/usage/query-batch') return undefined;
+      const readNumber = ++reads;
+      if (readNumber === 1) {
+        firstStarted.resolve();
+        await releaseFirst.promise;
+      }
+      const { queries } = UsageAnalyticsQueryBatchRequestSchema.parse(request.body);
+      const measured = { ...value, totals: { ...value.totals,
+        tokens: { ...value.totals.tokens, input: 10, total: 15 } } };
+      return Response.json({ v: 1, results: queries.map(query => ({ query, value: measured })) });
+    });
+    const query = normalizeUsageQuery({ session: ['job-worker'], period: { startMs: 0, endMs: 1000 },
+      includeQuota: false, includeComparison: false, includeWorkEvidence: false, includeSessionEvidence: false });
+    const entry = getUsageQueryResourceStore(captured).getEntry({ hostRead: 'usage.query',
+      input: projectNativeJsonValueForTransport({ queries: [query] }) });
+    const caller = { surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const } };
+    const first = entry.acquire(caller, 'fresh');
+    const firstCompletion = Promise.allSettled([first.evidenceCompletion, first.accounting]);
+    await firstStarted.promise;
+    const second = entry.acquire(caller, 'fresh');
+    const secondCompletion = Promise.allSettled([second.evidenceCompletion, second.accounting]);
+    releaseFirst.resolve();
+    const [a, b] = await Promise.all([firstCompletion, secondCompletion]);
+    expect(a[0]).toMatchObject({ status: 'fulfilled' });
+    expect(b[0]).toMatchObject({ status: 'fulfilled' });
+    if (a[0]?.status !== 'fulfilled' || b[0]?.status !== 'fulfilled') throw new Error('Expected both Usage answers');
+    expect([a[0].value, b[0].value].map(content =>
+      decodeUsageQueryResource(content).results[0]?.accounting?.totals.tokens.total)).toEqual([15, 15]);
+  });
+
   it('issues allowance and Coach reads while the initial Account cursor holds Accounting', async () => {
     const release = createDeferred<void>();
     const ref = { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'work' };

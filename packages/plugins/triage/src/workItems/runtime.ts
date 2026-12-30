@@ -223,6 +223,7 @@ async function readWorkItems(
                 ...(savedLeadSessionId === undefined || expectedVersion === undefined ? {} : {
                     savedTaskHandover: { leadSessionId: savedLeadSessionId, expectedVersion },
                 }),
+                ...nativeFacts?.ownTaskFacts,
                 ...(nativeFacts?.parent === undefined ? {} : { parent: {
                     itemId: buildTriageEntryRouteSegmentV1(nativeFacts.parent.ref), title: nativeFacts.parent.title,
                 } }),

@@ -126,6 +126,7 @@ export {
     TodoReadinessV1ProtocolSchema,
     WorkerKeptArtifactAddressV1ProtocolSchema,
     InternalTaskGraphPreviewV1ProtocolSchema,
+    admitSelectedTaskStartsV1,
     deriveTodoClaimReleaseV1,
     readTodoReturnAcceptanceV1,
     type TodoClaimObservationV1,

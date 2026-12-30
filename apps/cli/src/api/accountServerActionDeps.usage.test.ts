@@ -45,11 +45,18 @@ import { mintExternalActionExecutionAuthorization } from './externalActionAuthor
 import { buildProviderAccountUsageRecordId, ProviderAccountUsageSnapshotV1Schema } from '@happier-dev/protocol/connect/account-usage-primitives';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
-import { createAccountEncryptionCurrentnessFixture, createAccountEncryptionCurrentnessRequestFixture, createCompactSessionListRowFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createAccountEncryptionCurrentnessRequestFixture, createCompactSessionListQueryResponseFixture, createCompactSessionListRowFixture, createSessionNotificationContextFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createApiSessionSocketStub, createAvailableSessionSpawnMachineSnapshot } from '@/testkit/backends/apiSessionSocketHarness';
 import { decodeExternalActionHttpBodyV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ScmPullRequestWorkEvidenceSchema, ScmWorkEvidenceReadResponseSchema } from '@happier-dev/protocol/scm';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import { TaskResourceMutateRequestV1Schema, TaskResourceV1Schema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { TaskResourceSelectionV1Schema } from '@happier-dev/protocol/todos/taskResourceV1';
+import { TODO_LABEL_CATALOG_KEY_V1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
+import { SessionListQueryV1Schema } from '@happier-dev/protocol/sessions/listing/query';
+import { encodeV2SessionListCursorV1 } from '@happier-dev/protocol/sessions/listing/cursor';
+import { registerAccountHomeHttp } from '@/session/actions/widgetApproval.testkit';
 import { createAccountServerActionDeps } from './accountServerActionDeps';
 import { handleActionsCommand } from '@/cli/commands/actions';
 import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
@@ -127,6 +134,208 @@ function registerAccountingRoutes(app: FastifyInstance,
       : batch;
   });
 }
+
+describe('Work spending admission Usage read', () => {
+  it.each(['session', 'workflowRun'] as const)('checks Task spending under the captured Account of a %s Run', async callerKind => {
+    const app = fastify();
+    const origin = 'http://run-work-spending.test';
+    const scope = { serverId: 'task-home', accountId: 'requester' };
+    const leadSessionId = 'c111111111111111111111111';
+    const report = { ...createSessionNotificationContextFixture('c222222222222222222222222'), manager: { sessionId: leadSessionId } };
+    const workerSessionId = 'c333333333333333333333333';
+    const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: scope.accountId })).toString('base64url')}.signature`, encryption: null };
+    const features = registerAccountHomeHttp(app, scope);
+    const limit = { amount: '12', unit: 'total_tokens', basis: 'tokens', period: { kind: 'job' }, response: 'pause' };
+    const job = TaskResourceV1Schema.parse({
+      ownerAccountId: scope.accountId, taskId: 'job', version: 1, access: 'owner', encryptionMode: 'plain', encryptedDataKey: null,
+      content: { t: 'plain', v: { id: 'job', title: 'Saved job', done: false, group: true, workSpendingLimit: limit, createdAt: 1, updatedAt: 1,
+        planOrigin: { sessionId: leadSessionId, source: { kind: 'message', id: 'job-offer' }, digest: 'saved-offer' } } },
+    });
+    const piece = TaskResourceV1Schema.parse({
+      ...job, taskId: 'piece',
+      content: { t: 'plain', v: { id: 'piece', title: 'Piece', done: false, parentId: 'job', createdAt: 1, updatedAt: 1,
+        linkedSessions: { [workerSessionId]: { linkedAt: 1, title: 'Worker' } } } },
+    });
+    const queries: string[][] = [];
+    const reportReads: string[] = [];
+    let installedJob = job;
+    let installedPiece = piece;
+    let usageCredentialIsCurrent = false;
+    app.get<{ Querystring: { selection?: string } }>('/v1/tasks', async request => {
+      const tasks = [installedJob, installedPiece];
+      if (request.query.selection === undefined) return { tasks };
+      const selection = TaskResourceSelectionV1Schema.parse(JSON.parse(request.query.selection));
+      if (selection.kind !== 'ids') throw new Error('Expected Task graph selection by address');
+      return { tasks: tasks.filter(task => selection.tasks.some(address =>
+        task.taskId === address.taskId && task.ownerAccountId === address.ownerAccountId)), selectionApplied: true };
+    });
+    app.get(`/v1/tasks/${scope.accountId}/job`, async () => installedJob);
+    app.get(`/v1/tasks/${scope.accountId}/piece`, async () => installedPiece);
+    app.put(`/v1/tasks/${scope.accountId}/piece`, async request => {
+      installedPiece = TaskResourceV1Schema.parse({ ...piece, version: 2, content: TaskResourceMutateRequestV1Schema.parse(request.body).content });
+      return installedPiece;
+    });
+    app.put(`/v1/tasks/${scope.accountId}/job`, async request => {
+      installedJob = TaskResourceV1Schema.parse({ ...job, version: 2, content: TaskResourceMutateRequestV1Schema.parse(request.body).content });
+      return installedJob;
+    });
+    app.get(`/v1/kv/${TODO_LABEL_CATALOG_KEY_V1}`, async (_request, reply) => reply.code(404).send({ error: 'not_found' }));
+    app.post('/v2/sessions/query', async request => {
+      expect(request.headers.authorization).toBe(`Bearer ${credentials.token}`);
+      const query = SessionListQueryV1Schema.parse(request.body);
+      expect(query.underSessionId).toBe(leadSessionId);
+      reportReads.push(query.storage);
+      return createCompactSessionListQueryResponseFixture({ sessions: query.storage === 'active' ? [report] : [],
+        nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false });
+    });
+    registerAccountingRoutes(app, async request => {
+      expect(request.headers.authorization).toBe(`Bearer ${credentials.token}`);
+      queries.push(UsageAnalyticsQueryRequestSchema.parse(request.body).filters?.sessionIds ?? []);
+      return response;
+    });
+    cleanup = installAxiosFastifyAdapter({ app, origin });
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json(features));
+    const account = createAccountServerActionDeps({ credentials, token: credentials.token,
+      serverId: scope.serverId, serverHttpBaseUrl: origin, isCredentialCurrent: () => usageCredentialIsCurrent });
+    const executor = createActionExecutor({
+      ...createCliActionDeps({ token: credentials.token, credentials, sessionId: 'run-session', mode: 'plain', ctx: null,
+        serverId: scope.serverId, serverHttpBaseUrl: origin }, () => ({ ...createUnavailableActionTransportDeps(), ...account })),
+      ...account,
+    });
+    try {
+      const context: ActionExecutorContext = {
+        surface: 'agent', authority: 'account_automation', bypassApprovals: true, defaultSessionId: 'run-session',
+        serverId: scope.serverId, runtimeAccountId: scope.accountId, runtimeRunId: 'background-run', approvalProfileId: null,
+        actionCaller: callerKind === 'workflowRun' ? { kind: 'workflowRun', runId: 'background-run',
+          authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } }
+          : { kind: 'session', sessionId: 'run-session', starterDepth: 0, turnDepth: 0 },
+      };
+      const attribution = { requestRef: 'request', requester: scope, persona: { serverId: scope.serverId, sessionId: 'run-session' }, origin: null };
+      const guest = await executor.execute('tasks.internal.list', { ready: true }, {
+        ...context, actionRequestAttributionV1: { ...attribution, requester: { ...scope, accountId: 'guest' } },
+      });
+      expect(guest, JSON.stringify(guest)).toMatchObject({ ok: false, errorCode: 'permission_denied' });
+      expect(reportReads).toEqual([]);
+      expect(queries).toEqual([]);
+      expect(installedJob.version).toBe(1);
+
+      const admittedContext = { ...context, actionRequestAttributionV1: attribution };
+      const unavailable = await executor.execute('tasks.internal.list', { ready: true }, admittedContext);
+      expect.soft(unavailable, JSON.stringify(unavailable)).toMatchObject({ ok: true, result: { status: 'ok', unknownSpendingLimits: [
+        { ownerAccountId: scope.accountId, taskId: 'job' },
+      ] } });
+      expect(reportReads).toEqual([]);
+      expect(queries).toEqual([]);
+      expect(installedJob.version).toBe(1);
+
+      usageCredentialIsCurrent = true;
+      if (callerKind === 'workflowRun') {
+        const take = await executor.execute('tasks.internal.transition', {
+          taskId: 'piece', expectedVersion: 1, state: 'started', claim: { kind: 'take' },
+        }, admittedContext);
+        expect(take, JSON.stringify(take)).toMatchObject({ ok: false, errorCode: 'task_not_ready' });
+        expect(installedPiece.version).toBe(1);
+      } else {
+        const result = await executor.execute('tasks.internal.list', { ready: true }, admittedContext);
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'ok', todos: [], notReadyTasks: expect.arrayContaining([
+          { ownerAccountId: scope.accountId, taskId: 'piece', reason: 'on_hold' },
+        ]) } });
+      }
+      expect(reportReads.sort()).toEqual(['active', 'archived']);
+      expect(queries).toEqual([[leadSessionId, report.id, workerSessionId]]);
+      expect(installedJob).toMatchObject({ version: 2, content: { v: { hold: { by: { accountId: scope.accountId } } } } });
+    } finally { cleanup?.(); cleanup = undefined; await app.close(); }
+  });
+
+  it('adds owned active and archived reports through the requester’s compact Session pages', async () => {
+    const app = fastify();
+    const origin = resolveActiveHomeHttpBaseUrl();
+    const serverId = configuration.activeServerId;
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: 'installed' })).toString('base64url')}.signature`;
+    const leadSessionId = 'c111111111111111111111111';
+    const child = { ...createSessionNotificationContextFixture('c222222222222222222222222'), manager: { sessionId: leadSessionId } };
+    const grandchild = { ...createSessionNotificationContextFixture('c333333333333333333333333'), manager: { sessionId: child.id } };
+    const archived = { ...createSessionNotificationContextFixture('c444444444444444444444444'), manager: { sessionId: leadSessionId }, archivedAt: 5 };
+    const cursor = encodeV2SessionListCursorV1(child.id);
+    const share = { accessLevel: 'view' as const, canApprovePermissions: false };
+    const foreign = { ...createSessionNotificationContextFixture('c555555555555555555555555'), manager: { sessionId: leadSessionId }, share,
+      viewer: { ...child.viewer!, relevance: { relevant: true, reasons: ['shared_directly_with_me' as const] },
+        notification: { level: 'none' as const, source: 'none' as const } },
+      effectiveAccess: { v: 1 as const, level: 'view' as const, sources: [{ kind: 'direct' as const, shareId: 'foreign-share' }],
+        capabilities: projectSessionAccessCapabilitiesV1({ owner: false, grants: [share] }) },
+    };
+    const reads: string[] = [];
+    const accountingFilters: string[][] = [];
+    app.post('/v2/sessions/query', async request => {
+      expect(request.headers.authorization).toBe(`Bearer ${token}`);
+      const query = SessionListQueryV1Schema.parse(request.body);
+      expect(query).toMatchObject({ underSessionId: leadSessionId, includeInactive: true, scope: 'all_accessible' });
+      reads.push(`${query.storage}:${query.cursor ?? ''}`);
+      const nextCursor = query.storage === 'active' && !query.cursor ? cursor : null;
+      const sessions = query.storage === 'archived' ? [archived] : query.cursor ? [grandchild] : [child, foreign];
+      return createCompactSessionListQueryResponseFixture({ sessions, nextCursor, hasNext: nextCursor !== null,
+        attentionNextCursor: null, attentionHasNext: false });
+    });
+    app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture());
+    app.get('/v2/account/settings', async () => ({ version: 1, content: { t: 'plain', v: {} } }));
+    registerAccountingRoutes(app, async request => {
+      expect(request.headers.authorization).toBe(`Bearer ${token}`);
+      accountingFilters.push(UsageAnalyticsQueryRequestSchema.parse(request.body).filters?.sessionIds ?? []);
+      return response;
+    });
+    cleanup = installAxiosFastifyAdapter({ app, origin });
+    const input = {
+      limit: { amount: '12', unit: 'total_tokens', basis: 'tokens', period: { kind: 'job' }, response: 'pause' },
+      members: [{ kind: 'session', sessionId: leadSessionId }, { kind: 'session', sessionId: child.id }],
+      leadSessionId, omitsOtherAccounts: false, requester: { serverId, accountId: 'installed' },
+    } as const;
+    const usage = createAccountServerActionDeps({ token, serverId, serverHttpBaseUrl: origin }).usageActions;
+    try {
+      expect(await usage.checkWorkSpendingLimitV1(input, { surface: 'agent', runtimeAccountId: 'installed' }))
+        .toEqual({ status: 'reached', response: 'pause', amount: 12, bound: 'at_least' });
+      expect(reads.sort()).toEqual(['active:', `active:${cursor}`, 'archived:']);
+      expect(accountingFilters).toEqual([[leadSessionId, child.id, grandchild.id, archived.id]]);
+    } finally { cleanup?.(); cleanup = undefined; await app.close(); }
+  });
+
+  it('uses one scoped Usage query and reads neither Usage nor Settings for another requester', async () => {
+    const app = fastify();
+    const origin = resolveActiveHomeHttpBaseUrl();
+    const serverId = configuration.activeServerId;
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: 'installed' })).toString('base64url')}.signature`;
+    const reads: string[] = [];
+    app.addHook('onRequest', async request => {
+      reads.push(request.url.split('?')[0]);
+      expect(request.headers.authorization).toBe(`Bearer ${token}`);
+    });
+    app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture());
+    app.get('/v2/account/settings', async () => ({ version: 1, content: { t: 'plain', v: {} } }));
+    registerAccountingRoutes(app, async request => {
+      const query = UsageAnalyticsQueryRequestSchema.parse(request.body);
+      expect(query.filters?.sessionIds).toEqual(['lead', 'worker']);
+      return response;
+    });
+    cleanup = installAxiosFastifyAdapter({ app, origin });
+    const usage = createAccountServerActionDeps({ token, serverId, serverHttpBaseUrl: origin }).usageActions;
+    const input = {
+      limit: { amount: '12', unit: 'total_tokens', basis: 'tokens', period: { kind: 'job' }, response: 'pause' },
+      members: [{ kind: 'session', sessionId: 'lead' }, { kind: 'session', sessionId: 'worker' }],
+      omitsOtherAccounts: false,
+      requester: { serverId, accountId: 'installed' },
+    } as const;
+    try {
+      expect(await usage.checkWorkSpendingLimitV1(input, { surface: 'cli', runtimeAccountId: 'installed' }))
+        .toEqual({ status: 'reached', response: 'pause', amount: 12, bound: 'exact' });
+      expect(reads.filter(path => path.startsWith('/v2/usage/'))).toEqual(['/v2/usage/query-batch']);
+      reads.length = 0;
+      expect(await usage.checkWorkSpendingLimitV1({ ...input, requester: { serverId, accountId: 'guest' } },
+        { surface: 'cli', runtimeAccountId: 'guest' })).toEqual({ status: 'limit_not_known_here' });
+      expect(await usage.checkWorkSpendingLimitV1(input,
+        { surface: 'cli', runtimeAccountId: 'guest' })).toEqual({ status: 'limit_not_known_here' });
+      expect(reads).toEqual([]);
+    } finally { cleanup?.(); cleanup = undefined; await app.close(); }
+  });
+});
 
 describe('CLI and MCP personal usage Account transport', () => {
   it('uses the connected Account Settings revision and reads only when it changes', async () => {

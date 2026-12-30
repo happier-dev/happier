@@ -7011,6 +7011,18 @@ assignee, last Run link, report and branch fields. Existing records without
 these fields still open. The Ready filter uses admitted blocker state and
 reports an unreadable blocker without exposing its content.
 
+In unreleased 0.3, a saved job can carry `workSpendingLimit` in its Task
+content. `tasks.internal.read` returns the optional terms and
+`tasks.internal.edit` updates them at the Task's revision. An omitted field
+preserves the terms and an explicit `null` clears them. The owning Account
+alone can edit the terms. Task edits accept a job period. Existing Tasks open
+without terms. A predecessor reader can omit the field from its projection
+while the retained Task writer preserves it on unrelated edits. The Task's
+existing plaintext or encrypted content envelope carries the field.
+The same envelope retains optional outgoing worker Session IDs for spending
+admission. Task Action snapshots omit this history. Existing Tasks without
+it still open.
+
 Task resource reads project legacy raw Account ciphertext and wrapped Account
 ciphertext through the same wire envelope. Revisioned PUTs preserve each row's
 stored representation in the existing KV transaction.

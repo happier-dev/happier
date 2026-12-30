@@ -24,3 +24,5 @@ export {
     type TodoReadinessV1,
 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 export { readTodoReturnAcceptanceV1 } from '@happier-dev/protocol/todos/todoLinkedTaskV1';
+
+export { admitSelectedTaskStartsV1 } from '@happier-dev/protocol/actions/internalTaskActions';

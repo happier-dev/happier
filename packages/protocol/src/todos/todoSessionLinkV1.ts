@@ -10,6 +10,7 @@ import { TaskResourceAddressV1Schema, TaskResourceErrorV1Schema, TaskResourceVer
 import { ScmCommitOidSchema } from '../scm/commitPublication.js';
 import { WorkerKeptArtifactAddressV1ProtocolSchema } from '../sessions/relations/workerUpdateV1.js';
 import { DiscussionAddressV1Schema } from '../discussions/references.js';
+import { WorkSpendingLimitV1Schema } from '../usage/workSpendingLimitV1.js';
 export * from './todoLabelColoursV1.js';
 export { WorkerKeptArtifactAddressV1ProtocolSchema } from '../sessions/relations/workerUpdateV1.js';
 const scopeIdentity = z.strictObject({ serverId: z.string().check(z.minLength(1)), accountId: z.string().check(z.minLength(1)) });
@@ -151,6 +152,7 @@ const taskFields = {
   // complete canonical identity, never a provider id stripped of its scope.
   blockedBy: z.optional(z.array(z.union([z.string().check(z.minLength(1)), asProtocolZod(TriageEntryRefV1Schema)]))),
   labels: z.optional(z.array(z.string())), links: z.optional(z.array(z.strictObject({ url: z.string(), title: z.optional(z.string()) }))),
+  workSpendingLimit: z.optional(WorkSpendingLimitV1Schema),
 };
 /** The existing todo.<id> record, including released bare Session-key links. */
 const TodoItemBodyV1Schema = lazyZodSchema(() => z.strictObject({
@@ -159,6 +161,8 @@ const TodoItemBodyV1Schema = lazyZodSchema(() => z.strictObject({
   id: z.string().check(z.minLength(1)), title: z.string(), done: z.boolean(), createdAt: z.number(), updatedAt: z.number(),
   completedAt: z.optional(z.number()), linkedSessions: z.optional(z.record(z.string(), linkedSession)),
   attemptBinding: z.optional(todoClaimAttempt), claimedAt: z.optional(z.number()),
+  // Outgoing workers still count toward Usage after the active claim or last return is replaced.
+  previousWorkerSessionIds: z.optional(z.array(z.string().check(z.minLength(1)))),
   takeReceipt: z.optional(z.strictObject({ key: z.string().check(z.minLength(1)), requester: z.string().check(z.minLength(1)) })),
   runLink: z.optional(z.strictObject({ sessionId: z.string().check(z.minLength(1)), runId: z.string().check(z.minLength(1)) })),
   report: z.optional(z.string()), branch: z.optional(z.string().check(z.minLength(1))), results: z.optional(asProtocolZod(taskResults)),
@@ -176,6 +180,7 @@ const TodoItemBodyV1Schema = lazyZodSchema(() => z.strictObject({
   /** Every accepted return, with or without a PR. A replaced return keeps its own. */
   returnAcceptances: z.optional(asProtocolZod(defineProtocolArray(taskReturnAcceptance))),
   hold: z.optional(asProtocolZod(todoHold)),
+  workSpendingLimitReachedAt: z.optional(z.number().check(z.int(), z.minimum(0))),
   ...taskFields, ...taskCreateFacts, state: z.optional(TodoStateV1Schema), createdBy: z.optional(z.string().check(z.minLength(1))),
   labelChange: z.optional(z.strictObject({
     version: z.number().check(z.int(), z.nonnegative()), occurredAt: z.number().check(z.int(), z.nonnegative()),
@@ -342,6 +347,11 @@ export function bindTodoClaimV1(todo: TodoItemV1, attemptBinding: TodoClaimAttem
     assignee: { kind: 'session', sessionId: attemptBinding.sessionId } };
 }
 
+function rememberTodoWorker(todo: TodoItemV1, attempt: TodoClaimAttemptBindingV1 | undefined): void {
+  if (!attempt || todo.previousWorkerSessionIds?.includes(attempt.sessionId)) return;
+  todo.previousWorkerSessionIds = [...(todo.previousWorkerSessionIds ?? []), attempt.sessionId];
+}
+
 /** Take and release keep the last published result. A new result replaces it whole, so two attempts' facts never mix. */
 export function transitionTodoClaimV1(todo: TodoItemV1, state: TodoStateV1,
   claim: Extract<TodoClaimMutationV1, { kind: 'take' | 'release' | 'result' }>,
@@ -362,6 +372,7 @@ export function transitionTodoClaimV1(todo: TodoItemV1, state: TodoStateV1,
       return { ok: false, reason: 'task_not_ready' };
     }
     const updated = bindTodoClaimV1(todo, attemptBinding, now);
+    if (todo.attemptBinding?.sessionId !== attemptBinding.sessionId) rememberTodoWorker(updated, todo.attemptBinding);
     delete updated.takeReceipt;
     return { ok: true, todo: updated };
   }
@@ -382,13 +393,17 @@ export function transitionTodoClaimV1(todo: TodoItemV1, state: TodoStateV1,
     delete updated.branch;
     delete updated.runLink;
     delete updated.results;
+    rememberTodoWorker(updated, todo.settledClaim?.attempt);
     delete updated.settledClaim;
     if (claim.results !== undefined) updated.results = claim.results;
     const { sessionId, runId } = todo.attemptBinding!;
     Object.assign(updated, claim.report === undefined ? {} : { report: claim.report },
       claim.branch === undefined ? {} : { branch: claim.branch }, runId === undefined ? {} : { runLink: { sessionId, runId } });
-  } else if (updated.assignee?.kind === 'session' && updated.assignee.sessionId === todo.attemptBinding?.sessionId) {
-    delete updated.assignee;
+  } else {
+    rememberTodoWorker(updated, todo.attemptBinding);
+    if (updated.assignee?.kind === 'session' && updated.assignee.sessionId === todo.attemptBinding?.sessionId) {
+      delete updated.assignee;
+    }
   }
   return { ok: true, todo: updated };
 }
@@ -515,12 +530,20 @@ export function updateTodoItemV1(todo: TodoItemV1, patch: TodoItemPatchV1, now: 
     if (value === null) delete updated[key as keyof TodoItemV1];
     else Object.assign(updated, { [key]: value });
   }
+  if (fields.workSpendingLimit !== undefined
+    && !sameStrictJsonValue(todo.workSpendingLimit ?? null, updated.workSpendingLimit ?? null)) {
+    delete updated.workSpendingLimitReachedAt;
+    if (todo.workSpendingLimitReachedAt !== undefined && updated.hold?.at === todo.workSpendingLimitReachedAt) {
+      delete updated.hold;
+    }
+  }
   return TodoItemV1Schema.parse(updateAskForResponsibleChange(updated, readTodoResponsibleAccountIdV1(todo), accountId, now));
 }
 export function transitionTodoItemV1(todo: TodoItemV1, state: TodoStateV1, now: number): TodoItemV1 {
   const updated = { ...normalizeTodoResponsiblePerson(TodoItemV1StoredSchema.parse(todo)), state: TodoStateV1Schema.parse(state), updatedAt: now };
   updated.done = state === 'completed' || state === 'canceled';
   if (updated.done || state === 'ready_for_review') {
+    rememberTodoWorker(updated, updated.attemptBinding);
     delete updated.attemptBinding;
     delete updated.takeReceipt;
     delete updated.claimedAt;

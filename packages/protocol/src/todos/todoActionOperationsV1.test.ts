@@ -10,6 +10,10 @@ import { createTaskAcceptanceSelectionV1, executeInternalTaskAction, type Accoun
 import { TODO_LABEL_CATALOG_KEY_V1 } from './todoLabelColoursV1.js';
 import { TaskResourceMutateRequestV1Schema, TaskResourceSelectionV1Schema, type TaskResourceV1 } from './taskResourceV1.js';
 import { createTodoBlockerStateReaderV1, createTodoItemV1, TodoItemV1Schema } from './todoSessionLinkV1.js';
+import { getUsageQueryKey } from '../inputs/usageQuery.js';
+import { aggregateUsageContributionCosts, createEmptyUsageTokens } from '../usage/usageAggregation.js';
+import { serializeUsageCostBasis } from '../usage/usageCostFacts.js';
+import { checkWorkSpendingLimitV1, type WorkSpendingLimitCheckV1 } from '../usage/workSpendingLimitV1.js';
 import { getWorkflowStarterExamplesV1 } from '../workflows/builtins/catalog.js';
 import { collectWorkflowLeavesV1 } from '../workflows/workflowDestinationsV1.js';
 import { renderWorkflowActionTextV1 } from '../workflows/workflowActionTextV1.js';
@@ -98,6 +102,361 @@ describe('Internal Task Action revisions', () => {
     expect(rows.get(`todo.${taskId}`)?.value).toMatchObject({ createdBy: scope.accountId, planOrigin: { sessionId: 'lead' } });
   });
 
+  it.each([
+    { response: 'pause', at: 12, bound: 'exact', status: 'reached', held: true, notices: 0 },
+    { response: 'ask', at: 12, bound: 'at_least', status: 'reached', held: true, notices: 1 },
+    { response: 'tell', at: 12, bound: 'exact', status: 'reached', held: false, notices: 1 },
+    { response: 'pause', at: 11, bound: 'exact', status: 'below_limit', held: false, notices: 0 },
+    { response: 'pause', at: null, bound: 'partial', status: 'unresolved', held: false, notices: 0 },
+    { response: 'pause', at: null, bound: 'unknown', status: 'limit_not_known_here', held: false, notices: 0 },
+  ] as const)('uses the saved job once per Ready selection ($response, $status)', async scenario => {
+    const { port, rows, writes } = planGraphFixture();
+    const scope = { serverId: 'home', accountId: 'account' };
+    const basis = scenario.bound === 'at_least'
+      ? { unit: 'cost_usd', basis: 'money_billed' } as const
+      : { unit: 'total_tokens', basis: 'tokens' } as const;
+    const limit = { ...basis, amount: '12', period: { kind: 'job' }, response: scenario.response } as const;
+    const job = createTodoItemV1({ id: 'job', title: 'Saved job', group: true, workSpendingLimit: limit }, 1);
+    rows.set('todo.job', { key: 'todo.job', version: 1, value: job });
+    const children = Array.from({ length: 12 }, (_, i) => {
+      const task = { ...createTodoItemV1({ id: 'piece-' + i, title: 'Piece ' + i, parentId: job.id }, 1),
+        linkedSessions: { ['worker-' + i]: { title: 'Helper', linkedAt: 1 } } };
+      rows.set('todo.' + task.id, { key: 'todo.' + task.id, version: 1, value: task });
+      return task.id;
+    });
+    let count = 0;
+    let notices = 0;
+    let amount = scenario.at as number | null;
+    const run = (actionId: Parameters<typeof executeInternalTaskAction>[0]['actionId'], input: unknown) =>
+      executeInternalTaskAction({ actionId, input, scope, port, requireCurrent() {}, createId: () => 'unused',
+        spending: {
+          check: (async request => {
+            const { members, limit: terms } = request;
+            count++;
+            expect(members.map(member => member.sessionId).sort())
+              .toEqual(Array.from({ length: 12 }, (_, i) => 'worker-' + i).sort());
+            if (scenario.bound === 'at_least') {
+              return checkWorkSpendingLimitV1(request, async ({ queries: [query] }) => {
+                expect(query?.session).toHaveLength(12);
+                const cost = aggregateUsageContributionCosts([
+                  { id: 'priced', cost: { reportedUsd: amount, estimatedUsd: null, currency: 'USD', costSource: 'provider_reported' } },
+                  { id: 'unpriced', cost: { reportedUsd: null, estimatedUsd: null, currency: 'USD', costSource: 'none' } },
+                ], 'reported');
+                return {
+                  v: 1,
+                  results: [{
+                    key: getUsageQueryKey(query!), requestedQuery: query!, shownQuery: query!, sources: [], pending: false,
+                    accounting: {
+                      v: 1,
+                      totals: { eventCount: 2, tokens: createEmptyUsageTokens(), cost: serializeUsageCostBasis(cost, 'reported') },
+                      coverage: { status: 'partial', reasons: ['unpriced_tokens'], range: { complete: true },
+                        missingDimensions: [], ranked: [], sources: [] },
+                    },
+                  }],
+                };
+              });
+            }
+            if (scenario.status === 'limit_not_known_here') return { status: scenario.status } as const;
+            if (scenario.status === 'unresolved') return { status: scenario.status, amount, bound: scenario.bound };
+            return amount !== null && amount >= Number(terms.amount)
+              ? { status: 'reached', response: terms.response, amount, bound: scenario.bound }
+              : { status: 'below_limit', amount, bound: scenario.bound };
+          }) satisfies WorkSpendingLimitCheckV1,
+          notice: async () => { notices++; },
+        },
+      });
+    const ready = () => run('tasks.internal.list', { ready: true });
+    const selected = () => run('tasks.internal.list', { admitStarts: children.map(taskId => ({ taskId })) });
+    const first = scenario.status === 'reached' ? await Promise.all([ready(), selected()]) : [await ready()];
+    expect(count).toBe(first.length);
+    for (const result of first) {
+      expect(result).toMatchObject({ status: 'ok' });
+      if (scenario.held) {
+        if (result === first[0]) expect(result).toMatchObject({ todos: [], notReadyTasks: expect.arrayContaining([
+          { ownerAccountId: scope.accountId, taskId: children[0], reason: 'on_hold' },
+        ]) });
+        else expect(result).toMatchObject({ todos: expect.arrayContaining([
+          expect.objectContaining({ id: children[0], readiness: expect.objectContaining({ reason: 'on_hold' }) }),
+        ]) });
+      } else {
+        expect(result).toMatchObject({ todos: expect.arrayContaining([expect.objectContaining({ id: children[0] })]) });
+      }
+    }
+    expect(notices).toBe(scenario.notices);
+    if (scenario.status === 'limit_not_known_here') {
+      expect(first[0]).toMatchObject({ unknownSpendingLimits: [{ ownerAccountId: scope.accountId, taskId: job.id }] });
+    }
+    if (scenario.status !== 'reached') {
+      expect(writes).toEqual([]);
+      return;
+    }
+    expect(writes.filter(batch => Array.isArray(batch) && batch.some(row => row.key === 'todo.job' && row.version === 1)))
+      .toHaveLength(2);
+    const read = () => run('tasks.internal.read', { taskId: job.id });
+    expect(await read()).toMatchObject({ status: 'applied', todo: { version: 2, workSpendingLimitReachedAt: expect.any(Number) } });
+    if (scenario.held) {
+      expect(await run('tasks.internal.edit', { taskId: job.id, expectedVersion: 2, fields: { hold: null } }))
+        .toMatchObject({ status: 'applied', todo: { version: 3 } });
+    }
+    expect(await ready()).toMatchObject({ todos: expect.arrayContaining([expect.objectContaining({ id: children[0] })]) });
+    expect(count).toBe(2);
+    expect(notices).toBe(scenario.notices);
+    const edit = await run('tasks.internal.edit', { taskId: job.id, fields: { workSpendingLimit: { ...limit, amount: '13' } } });
+    expect(edit).not.toHaveProperty('todo.workSpendingLimitReachedAt');
+    await ready();
+    expect(count).toBe(3);
+    expect(notices).toBe(scenario.notices);
+    expect(await read()).not.toHaveProperty('todo.workSpendingLimitReachedAt');
+    amount = 13;
+    await ready();
+    expect(count).toBe(4);
+    expect(await read()).toHaveProperty('todo.workSpendingLimitReachedAt');
+    expect(notices).toBe(scenario.notices * 2);
+  });
+
+  it('counts plan origin and Sessions from released, replaced and returned claims once', async () => {
+    const { adopt, port, rows } = planGraphFixture();
+    const saved = await adopt({ tasks: [{ id: 'one', title: 'One' }, { id: 'two', title: 'Two' }] });
+    if (saved.status !== 'plan_applied' || !saved.jobTaskId) throw new Error('Expected the saved plan root');
+    const jobId = saved.jobTaskId;
+    const piece = [...rows.values()].map(({ value }) => TodoItemV1Schema.safeParse(value))
+      .find(result => result.success && !result.data.group && result.data.title === 'One');
+    if (!piece?.success) throw new Error('Expected a saved piece');
+    const taskId = piece.data.id;
+    const scope = { serverId: 'home', accountId: 'account' };
+    const base = { scope, port, requireCurrent() {}, createId: () => 'unused' };
+    const change = async (sessionId: string, state: string, claim: object) => {
+      const current = rows.get('todo.' + taskId);
+      const result = await executeInternalTaskAction({ ...base, actionId: 'tasks.internal.transition',
+        input: { taskId, expectedVersion: current?.version, state, claim }, claimant: { sessionId } });
+      expect(result, JSON.stringify(result)).toMatchObject({ status: 'applied' });
+    };
+    await change('released', 'started', { kind: 'take' });
+    await change('released', 'unstarted', { kind: 'release' });
+    await change('replaced', 'started', { kind: 'take' });
+    await change('returned', 'started', { kind: 'take', replaceAttempt: { sessionId: 'replaced' } });
+    await change('returned', 'ready_for_review', { kind: 'result' });
+    await change('lead', 'started', { kind: 'take', replaceAttempt: { sessionId: 'returned' } });
+    await change('lead', 'ready_for_review', { kind: 'result' });
+    expect(await executeInternalTaskAction({ ...base, actionId: 'tasks.internal.edit', input: { taskId: jobId,
+      expectedVersion: rows.get('todo.' + jobId)?.version, expectedLeadSessionId: 'lead',
+      fields: { assignee: { kind: 'session', sessionId: 'other-lead' } },
+    } })).toMatchObject({ status: 'applied', todo: { assignee: { sessionId: 'other-lead' } } });
+    expect(await executeInternalTaskAction({ ...base, actionId: 'tasks.internal.edit', input: { taskId: jobId,
+      fields: { workSpendingLimit: {
+        amount: '12', unit: 'total_tokens', basis: 'tokens', period: { kind: 'job' }, response: 'pause',
+      } },
+    } })).toMatchObject({ status: 'applied' });
+    const check = vi.fn<WorkSpendingLimitCheckV1>().mockResolvedValue({ status: 'unresolved', amount: null, bound: 'unknown' });
+    expect(await executeInternalTaskAction({ ...base, actionId: 'tasks.internal.list', input: { ready: true },
+      spending: { check, notice: async () => {} } })).toMatchObject({ status: 'ok' });
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(check.mock.calls[0]?.[0].members.map(({ sessionId }) => sessionId).sort())
+      .toEqual(['lead', 'other-lead', 'released', 'replaced', 'returned']);
+    expect(check.mock.calls[0]?.[0]).toMatchObject({ leadSessionId: 'other-lead' });
+  });
+
+  it.each([false, true])('admits both nested limits once, even when the phase is marked (%s)', async (marked) => {
+    const { port, rows } = planGraphFixture();
+    const scope = { serverId: 'home', accountId: 'account' };
+    const limit = { amount: '12', unit: 'total_tokens', basis: 'tokens', period: { kind: 'job' }, response: 'pause' } as const;
+    const todos = [
+      createTodoItemV1({ id: 'job', title: 'Job', workSpendingLimit: limit, group: true }, 1),
+      { ...createTodoItemV1({ id: 'phase', title: 'Phase', group: true, parentId: 'job',
+        workSpendingLimit: { ...limit, amount: '9' } }, 1), ...(marked ? { workSpendingLimitReachedAt: 2 } : {}) },
+      createTodoItemV1({ id: 'group', title: 'No terms', group: true, parentId: 'phase' }, 1),
+      ...['first', 'second'].map(id => createTodoItemV1({ id, title: id, parentId: 'group' }, 1)),
+    ];
+    for (const todo of todos) rows.set('todo.' + todo.id, { key: 'todo.' + todo.id, version: 1, value: todo });
+    const check = vi.fn<WorkSpendingLimitCheckV1>().mockResolvedValue({ status: 'reached', response: 'pause', amount: 12, bound: 'exact' });
+    const result = await executeInternalTaskAction({ actionId: 'tasks.internal.list',
+      input: { admitStarts: [{ taskId: 'first' }, { taskId: 'second' }] },
+      scope, port, createId: () => 'unused', requireCurrent() {},
+      spending: { check, notice: async () => {} },
+    });
+    expect(check.mock.calls.map(([request]) => request.limit.amount).sort()).toEqual(marked ? ['12'] : ['12', '9']);
+    expect(result).toMatchObject({ status: 'ok', todos: [
+      expect.objectContaining({ readiness: expect.objectContaining({ reason: 'on_hold' }) }),
+      expect.objectContaining({ readiness: expect.objectContaining({ reason: 'on_hold' }) }),
+    ] });
+  });
+
+  it('continues a start when its Usage read throws, while retaining the current Account guard', async () => {
+    const { port, rows } = planGraphFixture();
+    const scope = { serverId: 'home', accountId: 'account' };
+    const limit = { amount: '12', unit: 'total_tokens', basis: 'tokens', period: { kind: 'job' }, response: 'pause' } as const;
+    const job = createTodoItemV1({ id: 'job', title: 'Job', workSpendingLimit: limit, group: true }, 1);
+    const piece = createTodoItemV1({ id: 'piece', title: 'Piece', parentId: 'job' }, 1);
+    for (const todo of [job, piece]) rows.set('todo.' + todo.id, { key: 'todo.' + todo.id, version: 1, value: todo });
+    const check = vi.fn<WorkSpendingLimitCheckV1>().mockRejectedValue(new Error('Usage unavailable'));
+    let currentAfterCheck = false;
+    const result = await executeInternalTaskAction({ actionId: 'tasks.internal.list', input: { admitStarts: [{ taskId: 'piece' }] },
+      scope, port, createId: () => 'unused',
+      requireCurrent() { if (check.mock.calls.length > 0) currentAfterCheck = true; },
+      spending: { check, notice: async () => {} } });
+    expect(result).toMatchObject({ status: 'ok', todos: [{ id: 'piece', readiness: { ready: true } }] });
+    expect(currentAfterCheck).toBe(true);
+  });
+
+  it('clears only a hold made by changed or cleared terms', async () => {
+    const { port, rows } = planGraphFixture();
+    const scope = { serverId: 'home', accountId: 'account' };
+    const limit = { amount: '12', unit: 'total_tokens', basis: 'tokens', period: { kind: 'job' }, response: 'pause' } as const;
+    for (const [id, at] of [['threshold', 2], ['personal', 3]] as const) {
+      rows.set('todo.' + id, { key: 'todo.' + id, version: 1,
+        value: { ...createTodoItemV1({ id, title: id, group: true, workSpendingLimit: limit }, 1),
+          workSpendingLimitReachedAt: 2, hold: { at, by: { kind: 'person', accountId: scope.accountId } } } });
+    }
+    const edit = (taskId: string, workSpendingLimit: object | null) => executeInternalTaskAction({
+      actionId: 'tasks.internal.edit', scope, port, createId: () => 'unused', requireCurrent() {},
+      input: { taskId, fields: { workSpendingLimit } },
+    });
+    const threshold = await edit('threshold', { ...limit, amount: '13' });
+    expect(threshold).toMatchObject({ status: 'applied', todo: { workSpendingLimit: { amount: '13' } } });
+    expect(threshold).not.toHaveProperty('todo.workSpendingLimitReachedAt');
+    expect(threshold).not.toHaveProperty('todo.hold');
+    const personal = await edit('personal', null);
+    expect(personal).toMatchObject({ status: 'applied', todo: { hold: { at: 3 } } });
+    expect(personal).not.toHaveProperty('todo.workSpendingLimitReachedAt');
+  });
+
+  it.each(['create', 'edit'] as const)('refuses a monthly Task limit at the %s boundary', async operation => {
+    const { port, rows } = planGraphFixture();
+    const scope = { serverId: 'home', accountId: 'account' };
+    const job = createTodoItemV1({ id: 'job', title: 'Job', group: true }, 1);
+    rows.set('todo.job', { key: 'todo.job', value: job, version: 1 });
+    const workSpendingLimit = {
+      amount: '12', unit: 'total_tokens', basis: 'tokens', period: { kind: 'month', timeZoneOffsetMinutes: 0 }, response: 'pause',
+    };
+    const result = await executeInternalTaskAction({ actionId: `tasks.internal.${operation}`, scope, port, createId: () => 'new-job',
+      requireCurrent() {}, input: operation === 'create'
+        ? { fields: { title: 'New job', group: true, workSpendingLimit } }
+        : { taskId: job.id, fields: { workSpendingLimit } } });
+    expect(result).toEqual({ status: 'refused', reason: 'invalid_input' });
+    expect(rows.get('todo.job')?.version).toBe(1);
+    expect(rows.has('todo.new-job')).toBe(false);
+  });
+
+  it('allows shared Task edits while refusing a limit edit from a recipient', async () => {
+    const { port } = planGraphFixture();
+    const scope = { serverId: 'home', accountId: 'recipient' };
+    const job = createTodoItemV1({ id: 'job', title: 'Shared job', group: true }, 1);
+    let resource: TaskResourceV1 = { ownerAccountId: 'owner', taskId: job.id, version: 1, access: 'edit',
+      encryptionMode: 'plain', content: { t: 'plain', v: job }, encryptedDataKey: null };
+    const edit = (fields: object) => executeInternalTaskAction({ actionId: 'tasks.internal.edit', scope, port, createId: () => 'unused',
+      requireCurrent() {}, input: { ownerAccountId: 'owner', taskId: 'job', expectedVersion: resource.version, fields },
+      resources: { accountId: scope.accountId, requireCurrent() {},
+        request: async ({ method, body }) => {
+          if (method === 'PUT') {
+            const write = TaskResourceMutateRequestV1Schema.parse(body);
+            resource = { ...resource, version: resource.version + 1, content: write.content };
+          }
+          return { status: 200, body: resource };
+        },
+        crypto: { randomBytes: () => new Uint8Array(32), openKey: async () => null, open: async () => null,
+          openAccount: async () => ({ value: null }), seal: async () => '', sealAccount: async () => '' },
+      },
+    });
+    expect(await edit({ title: 'Edited by a recipient' })).toMatchObject({ status: 'applied', todo: { title: 'Edited by a recipient' } });
+    expect(await edit({ workSpendingLimit: {
+      amount: '12', unit: 'total_tokens', basis: 'tokens', period: { kind: 'job' }, response: 'pause',
+    } })).toEqual({ status: 'refused', reason: 'task_not_found' });
+    expect(resource.version).toBe(2);
+  });
+
+  it.each([
+    { kind: 'session' as const, sessionId: 'worker' },
+    { kind: 'session' as const, sessionId: 'worker', runId: 'work-run' },
+    { kind: 'workflowRun' as const, runId: 'workflow-run' },
+  ])('pauses a $kind Take ($runId) and keeps the existing exact human Start', async (author) => {
+    const { port, rows } = planGraphFixture();
+    const scope = { serverId: 'home', accountId: 'account' };
+    const limit = { amount: '12', unit: 'total_tokens', basis: 'tokens', period: { kind: 'job' }, response: 'pause' } as const;
+    const job = createTodoItemV1({ id: 'job', title: 'Saved job', group: true, workSpendingLimit: limit }, 1);
+    const piece = { ...createTodoItemV1({ id: 'piece', title: 'Piece', parentId: job.id }, 1),
+      linkedSessions: { helper: { title: 'Helper', linkedAt: 1 } } };
+    for (const value of [job, piece]) rows.set('todo.' + value.id, { key: 'todo.' + value.id, version: 1, value });
+    const check = vi.fn<WorkSpendingLimitCheckV1>().mockResolvedValue({ status: 'reached', response: 'pause', amount: 12, bound: 'exact' });
+    const base = { scope, port, requireCurrent() {}, createId: () => 'unused', actionId: 'tasks.internal.transition' as const };
+    const take = await executeInternalTaskAction({ ...base,
+      input: { taskId: piece.id, expectedVersion: 1, state: 'started', claim: { kind: 'take' } },
+      acceptanceAuthor: author.kind === 'workflowRun' ? author : { kind: author.kind, sessionId: author.sessionId },
+      claimant: { sessionId: 'worker', ...('runId' in author ? { runId: author.runId } : {}) },
+      spending: { check, notice: async () => {} },
+    });
+    expect(take).toEqual({ status: 'refused', reason: 'task_not_ready' });
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(rows.get('todo.piece')).toMatchObject({ version: 1 });
+    expect(rows.get('todo.job')).toMatchObject({ version: 2, value: { hold: { at: expect.any(Number) } } });
+    await expect(executeInternalTaskAction({ ...base,
+      input: { taskId: piece.id, expectedVersion: 1, state: 'started' },
+      acceptanceAuthor: { kind: 'person', accountId: scope.accountId },
+    })).resolves.toMatchObject({ status: 'applied', todo: { state: 'started' } });
+  });
+
+  it.each(['plain', 'encrypted'] as const)('reopens spending terms and the reached mark after versioned writes on a %s Account', async (mode) => {
+    const { port } = planGraphFixture();
+    const scope = { serverId: 'home', accountId: 'owner' };
+    const job = createTodoItemV1({ id: 'job', title: 'Saved job', group: true }, 1);
+    // Stand in for the Account crypto boundary. The HTTP boundary receives ciphertext in encrypted mode.
+    const sealed = new Map<string, unknown>();
+    const sealAccount = async (value: unknown) => {
+      const ciphertext = `sealed-${sealed.size}`;
+      sealed.set(ciphertext, value);
+      return ciphertext;
+    };
+    let resource: TaskResourceV1 = { ownerAccountId: scope.accountId, taskId: job.id, version: 1, access: 'owner',
+      encryptionMode: mode === 'plain' ? 'plain' : 'e2ee',
+      content: mode === 'plain' ? { t: 'plain', v: job } : { t: 'encrypted', c: await sealAccount(job) },
+      encryptedDataKey: null };
+    const piece = { ...createTodoItemV1({ id: 'piece', title: 'Piece', parentId: job.id }, 1),
+      linkedSessions: { helper: { title: 'Helper', linkedAt: 1 } } };
+    const pieceResource: TaskResourceV1 = { ...resource, taskId: piece.id,
+      content: mode === 'plain' ? { t: 'plain', v: piece } : { t: 'encrypted', c: await sealAccount(piece) } };
+    const run = (actionId: 'tasks.internal.read' | 'tasks.internal.edit' | 'tasks.internal.list', fields?: { expectedVersion: number; fields: object }) =>
+      executeInternalTaskAction({ actionId, input: actionId === 'tasks.internal.list' ? { ready: true } : { taskId: job.id, ...fields },
+        scope, port, requireCurrent() {}, createId: () => 'unused',
+        spending: { check: async () => ({ status: 'reached', response: 'pause', amount: 12000000, bound: 'exact' }), notice: async () => {} },
+        resources: {
+          accountId: scope.accountId, requireCurrent() {},
+          request: async ({ method, path, body }) => {
+            if (method === 'GET' && /\/tasks(?:\?|$)/.test(path)) {
+              return { status: 200, body: { tasks: [resource, pieceResource] } };
+            }
+            if (method === 'PUT') {
+              const write = TaskResourceMutateRequestV1Schema.parse(body);
+              expect(write.content.t).toBe(mode);
+              if (write.expectedVersion !== resource.version) return { status: 409, body: { error: 'task_version_conflict' } };
+              resource = { ...resource, version: resource.version + 1, content: write.content };
+            }
+            return { status: 200, body: resource };
+          },
+          crypto: { randomBytes: () => new Uint8Array(32), openKey: async () => null, open: async () => null,
+            openAccount: async ciphertext => ({ value: sealed.get(ciphertext) }), seal: async () => '', sealAccount },
+        },
+      });
+    const limit = { amount: '12000000', unit: 'total_tokens', basis: 'tokens', period: { kind: 'job' }, response: 'pause' };
+    expect(await run('tasks.internal.read')).toMatchObject({ status: 'applied', todo: { id: job.id, version: 1 } });
+    expect(await run('tasks.internal.edit', { expectedVersion: 1, fields: { workSpendingLimit: limit } }))
+      .toMatchObject({ status: 'applied', todo: { version: 2, workSpendingLimit: limit } });
+    expect(await run('tasks.internal.edit', { expectedVersion: 2, fields: { title: 'Reopened job' } }))
+      .toMatchObject({ status: 'applied', todo: { version: 3 } });
+    expect(await run('tasks.internal.read'))
+      .toMatchObject({ status: 'applied', todo: { title: 'Reopened job', version: 3, workSpendingLimit: limit } });
+    await expect(run('tasks.internal.list')).resolves.toMatchObject({ status: 'ok', todos: [],
+      notReadyTasks: expect.arrayContaining([expect.objectContaining({ taskId: piece.id, reason: 'on_hold' })]) });
+    const marked = await run('tasks.internal.read');
+    expect(marked).toMatchObject({ status: 'applied', todo: { version: 4, workSpendingLimitReachedAt: expect.any(Number) } });
+    if (marked.status !== 'applied') throw new Error('Task could not be reopened');
+    expect(marked.todo.hold?.at).toBe(marked.todo.workSpendingLimitReachedAt);
+    expect(await run('tasks.internal.edit', { expectedVersion: 4, fields: { workSpendingLimit: null } }))
+      .toMatchObject({ status: 'applied', todo: { version: 5 } });
+    const reopened = await run('tasks.internal.read');
+    expect(reopened).toMatchObject({ status: 'applied', todo: { version: 5 } });
+    expect(reopened).not.toHaveProperty('todo.workSpendingLimit');
+    expect(reopened).not.toHaveProperty('todo.workSpendingLimitReachedAt');
+  });
+
   it('creates, replaces and clears a Discussion link and keeps it across title-only edits', async () => {
     const { port } = planGraphFixture();
     const base = { scope: { serverId: 'task-home', accountId: 'account' }, port, requireCurrent() {}, createId: () => 'task' };
@@ -159,6 +518,17 @@ describe('Internal Task Action revisions', () => {
     })).resolves.toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
     expect(f.rows.get('todo.phase')).toMatchObject({ version: 3 });
     expect(f.rows.get('todo.phase')?.value).not.toHaveProperty('hold');
+    const limit = { amount: '12', unit: 'total_tokens', basis: 'tokens', period: { kind: 'job' }, response: 'pause' } as const;
+    for (const [index, workSpendingLimit] of [limit, { ...limit, amount: '13' }, null].entries()) {
+      const expectedVersion = 3 + index;
+      const terms = { taskId: task.id, expectedVersion, fields: { workSpendingLimit } };
+      await expect(executor.execute('tasks.internal.edit', terms, { ...session, actionRequestId: 'terms-' + index }))
+        .resolves.toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+      expect(f.rows.get('todo.phase')?.version).toBe(expectedVersion);
+      await expect(executor.execute('tasks.internal.edit', terms, {
+        ...context, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+      })).resolves.toMatchObject({ ok: true, result: { status: 'applied', todo: { version: expectedVersion + 1 } } });
+    }
   });
 
   it('takes the reason afterwards from whoever paused, and from nobody else', async () => {

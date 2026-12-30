@@ -11,6 +11,7 @@ import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttp
 import type { KvItem } from '@/sync/api/account/apiKv';
 import { installSessionMessageCardCommonModuleMocks } from '@/components/sessions/sessionMessageCardTestHelpers';
 import type { PlanOutputV1 } from '@happier-dev/protocol/messages/structured/planOutputV1';
+import { TODO_LABEL_CATALOG_KEY_V1 } from '@happier-dev/protocol/todos/todoLabelColoursV1';
 import type { WorkflowGoalConditionV1 } from '@happier-dev/protocol/workflows/workflowGoalConditionsV1';
 import { buildSessionApprovalConsentsHeaderV1, serializeSessionApprovalConsentsBodyV1 } from '@happier-dev/protocol/actions/sessionApprovalConsentsV1';
 
@@ -261,8 +262,11 @@ describe('PlanOutputMessageCard (selection)', () => {
       return answerKv(input, request);
     } });
     homes.answer(serverId, 'GET /v1/kv', { select: answerKv });
+    homes.answer(serverId, `GET /v1/kv/${TODO_LABEL_CATALOG_KEY_V1}`, { select: answerKv });
     homes.answer(serverId, 'POST /v1/kv', { select: answerKv });
-    homes.answer(serverId, 'GET /v1/tasks', { body: { tasks: [] } });
+    // This Home stores Tasks in KV and has no Task Resource routes.
+    homes.answer(serverId, 'GET /v1/tasks', { status: 404,
+      body: { statusCode: 404, error: 'Not Found', message: 'Route GET:/v1/tasks not found' } });
     const submitMessageSpy = await captureLeadMessage();
     const tasks = [
       { id: 'implement', title: 'Implement' },

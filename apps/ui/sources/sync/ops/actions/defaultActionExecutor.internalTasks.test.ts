@@ -2,16 +2,36 @@ import { renderHook } from '@/dev/testkit';
 import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { encodeBase64 } from '@/encryption/base64';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import nacl from 'tweetnacl';
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { NotificationsNotifyMeInputV1Schema } from '@happier-dev/protocol/account/notifications/notifyMeV1';
+import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
+import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { createPlainSessionByIdResponseFixture, createSessionAccessFixture, createSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { TaskResourceMutateRequestV1Schema, TaskResourceV1Schema, TaskResourcesListResponseV1Schema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { TaskResourceMutateRequestV1Schema, TaskResourceSelectionV1Schema, TaskResourceV1Schema, TaskResourcesListResponseV1Schema } from '@happier-dev/protocol/actions/internalTaskActions';
+
+import { UsageAnalyticsQueryBatchRequestSchema, UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { projectLegacySessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
+import { encodeV2SessionListCursorV1 } from '@happier-dev/protocol/sessions/listing/cursor';
+import { SessionListQueryV1Schema } from '@happier-dev/protocol/sessions/listing/query';
+import { SessionListQueryResponseV1Schema } from '@happier-dev/protocol/sessions/listing/response';
+import { V2SessionListRowSchema } from '@happier-dev/protocol/sessions/control/contract';
 
 const homes = createHomeGovernanceHarness();
 // HTTP, credentials, disconnected sockets and native dialogs are host boundaries.
 // Executor construction, Action admission and Task storage adapters remain real.
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module);
-installHomeGovernanceBoundaries(homes);
+installHomeGovernanceBoundaries({ ...homes, request: createSessionReadBatchFetchBoundary(homes.request) });
 installDisconnectedServerSocketBoundary();
 const { useMountedActionExecution } = await import('@/components/approvals/useMountedActionExecution');
 const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
@@ -152,4 +172,219 @@ describe('selected Task return acceptance', () => {
             await hook.unmount();
         }
     });
+});
+
+async function spendingHome(withLead = false, response: 'pause' | 'tell' | 'ask' = 'pause') {
+    const serverUrl = 'https://task-spending.test';
+    const serverId = await homes.addHome({ name: 'Task Spending Home', serverUrl, accountId: 'owner', serverIdentityId: 'srv_task_spending', currentAccount: true });
+    const credentials = await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId });
+    if (!credentials) throw new Error('Expected test Account credentials');
+    await restoreConnectionToActiveServer(credentials);
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const scope = captureActiveServerAccountScopeLifetime()?.scope;
+    if (!scope) throw new Error('Expected the mounted Task Account');
+    function task(id: string, fields: Record<string, unknown>) {
+        return TaskResourceV1Schema.parse({ ownerAccountId: 'owner', taskId: id, access: 'owner', encryptionMode: 'plain',
+            encryptedDataKey: null, version: 1,
+            content: { t: 'plain', v: { id, title: id, done: false, createdAt: 1, updatedAt: 1, ...fields } } });
+    }
+    let job = task('job', { group: true, ...(withLead ? {
+        createdBy: 'owner',
+        planOrigin: { sessionId: 'original-lead', source: { kind: 'message', id: 'plan' }, digest: 'saved-plan' },
+    } : {}), workSpendingLimit: {
+        amount: '10', unit: 'total_tokens', basis: 'tokens', period: { kind: 'job' }, response,
+    } });
+    const piece = task('piece', { parentId: 'job', linkedSessions: { report: { title: 'Report', linkedAt: 1,
+        session: { ...scope, sessionId: 'report' } } } });
+    homes.answer(serverId, 'GET /v1/tasks', { select: (_input, { url }) => {
+        const rawSelection = new URL(url).searchParams.get('selection');
+        if (rawSelection === null) return { body: TaskResourcesListResponseV1Schema.parse({ tasks: [job, piece] }) };
+        const selection = TaskResourceSelectionV1Schema.parse(JSON.parse(rawSelection));
+        const tasks = [job, piece].filter(task => selection.tasks.some(address =>
+            address.ownerAccountId === task.ownerAccountId && address.taskId === task.taskId));
+        return { body: TaskResourcesListResponseV1Schema.parse({ tasks, selectionApplied: true }) };
+    } });
+    homes.answer(serverId, 'GET /v1/tasks/owner/job', { select: () => ({ body: job }) });
+    homes.answer(serverId, 'GET /v1/tasks/owner/piece', { body: piece });
+    homes.answer(serverId, 'PUT /v1/tasks/owner/job', { select: input => {
+        const mutation = TaskResourceMutateRequestV1Schema.parse(input);
+        if (mutation.expectedVersion !== job.version) return { status: 409, body: { error: 'version_conflict' } };
+        job = TaskResourceV1Schema.parse({ ...job, content: mutation.content, version: job.version + 1 });
+        return { body: job };
+    } });
+    homes.answer(serverId, 'POST /v1/kv/bulk', { body: { values: [] } });
+    let tokensFor = (_ids: readonly string[]) => 5;
+    homes.answer(serverId, 'POST /v2/usage/query', { select: input => {
+        const query = UsageAnalyticsQueryRequestSchema.parse(input);
+        const tokens = tokensFor(query.filters?.sessionIds ?? []);
+        return { body: UsageAnalyticsQueryResponseSchema.parse({ v: 1, totals: { eventCount: 1,
+            tokens: { input: tokens, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: tokens },
+            cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' } },
+            coverage: { status: 'complete', reasons: [], missingDimensions: [], ranked: [],
+                range: { ...query.dateRange, complete: true }, sources: [] },
+        }) };
+    } });
+    return { serverId, setTokens: (next: number) => { tokensFor = () => next; },
+        setSessionTokens: (usage: Record<string, number>) => { tokensFor = ids => ids.reduce((total, id) => total + (usage[id] ?? 0), 0); } };
+}
+
+const usageBatches = () => homes.requests.filter(({ path }) => path.split('?')[0] === '/v2/usage/query-batch');
+const readySelection = { admitStarts: [{ taskId: 'piece' }] };
+const readyPiece = { id: 'piece', readiness: { ready: true } };
+const heldPiece = { id: 'piece', readiness: { ready: false, reason: 'on_hold' } };
+
+async function dispatchFromTriage(executor: ReturnType<typeof createDefaultActionExecutor>, serverId: string) {
+    const { dispatchPluginSurfaceAction } = await import('@/components/plugins/surfaces/pluginSurfaceActionDispatch');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const actionAccountLifetime = captureActiveServerAccountScopeLifetime();
+    if (!actionAccountLifetime) throw new Error('Expected a current mounted Account');
+    const pluginId = 'happier.triage';
+    const contributionLocalId = 'triage';
+    return dispatchPluginSurfaceAction({ action: 'tasks.internal.list', input: readySelection,
+        callerPluginId: pluginId, callerContributionLocalId: contributionLocalId,
+        callerBinding: { pluginId, contributionLocalId, occurrenceId: 'mounted-triage' },
+        activeMountedUi: true, actionAccountLifetime, callerPageOrigin: { kind: 'account' },
+        hostAction: { execute: executor.execute, context: { serverId, surface: 'ui', actionCaller: { kind: 'host' } } },
+    });
+}
+
+it('holds over-limit work when Ready dispatches from a mounted Triage page', async () => {
+    const { serverId, setTokens } = await spendingHome();
+    setTokens(15);
+    const executor = createDefaultActionExecutor();
+    const listed = await dispatchFromTriage(executor, serverId);
+    expect(listed, JSON.stringify(listed)).toMatchObject({ ok: true,
+        result: { status: 'ok', todos: expect.arrayContaining([expect.objectContaining({ ...heldPiece, readiness: expect.objectContaining(heldPiece.readiness) })]) } });
+    await expect(executor.execute('tasks.internal.read', { taskId: 'job' }, { serverId, surface: 'ui', actionCaller: { kind: 'host' } }))
+        .resolves.toMatchObject({ ok: true, result: { status: 'applied', todo: { hold: { at: expect.any(Number) } } } });
+});
+
+it.each([
+    { response: 'tell', entry: 'App' },
+    { response: 'ask', entry: 'App' },
+    { response: 'tell', entry: 'Triage' },
+    { response: 'ask', entry: 'Triage' },
+] as const)('delivers the spending $response notice from $entry', async ({ response, entry }) => {
+    const { serverId, setTokens } = await spendingHome(false, response);
+    const serverIdentityId = 'srv_task_spending';
+    const accountId = 'owner';
+    const machine = createMachineFixture({ id: 'notice-machine', activeAt: Date.now(), storageMode: 'plain',
+        dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+        access: { custodian: { accountId, displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } });
+    await publishMachineInventoryForTest({ serverId, accountId }, [machine]);
+    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(5));
+    const installationId = 'notice-installation';
+    const machineRow = { ...createPlainMachineRowFixture({ id: machine.id, accountId, machine }), installationId,
+        installationPublicKey: encodeBase64(installation.publicKey), revokedAt: null, replacedByMachineId: null,
+        dataEncryptionKey: null, runnerContentKeyBinding: null };
+    homes.answer(serverId, '/v1/machines', { body: [machineRow] });
+    homes.answer(serverId, `/v1/machines/${machine.id}`, { body: { machine: machineRow } });
+    const actionId = 'notifications.notify_me';
+    homes.answer(serverId, `/v1/actions/${actionId}/execution-authorization`, { select: raw => {
+        const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(raw);
+        return { body: { v: 1, token: 'notification-root',
+            installationRecipient: installationRecipientAnswerFixture(installation, installationId),
+            binding: { accountId, authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId, machineId: machine.id,
+                installationId, custodianAccountId: accountId, accountEncryptionMode: 'plain', actionId,
+                requestId: envelope.requestId, target: envelope.target,
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } } };
+    } });
+    const delivered: Array<ReturnType<typeof NotificationsNotifyMeInputV1Schema.parse>> = [];
+    const daemon = createActionExecutor(createActionExecutorBoundaryFixture({
+        notificationsNotifyMe: async input => {
+            delivered.push(NotificationsNotifyMeInputV1Schema.parse(input));
+            return { attemptedChannels: 1, deliveredChannels: 1 };
+        },
+    }));
+    homes.answer(serverId, `/v1/actions/${actionId}`, { select: async raw => {
+        const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(raw);
+        const opened = openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization,
+            purpose: { kind: 'external_action' }, machineId: machine.id, installationId, serverIdentityId,
+            installationXWing: installationXWingFixture(installation.secretKey), includeInvocation: true });
+        expect(opened?.invocation).toMatchObject({ caller: { kind: 'host' }, authority: 'present_user', surface: 'ui' });
+        if (!opened?.invocation || opened.invocation.caller.kind !== 'host') throw new Error('Expected an authenticated host notice');
+        const execution = await daemon.execute(actionId, request.envelope.input, {
+            surface: opened.invocation.surface, authority: opened.invocation.authority,
+            actionCaller: opened.invocation.caller, serverId, runtimeAccountId: accountId,
+        });
+        return { body: { v: 1, actionId, requestId: request.envelope.requestId, execution } };
+    } });
+    setTokens(15);
+    const executor = createDefaultActionExecutor();
+    const context = { serverId, surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const } };
+    const ready = entry === 'Triage' ? await dispatchFromTriage(executor, serverId)
+        : await executor.execute('tasks.internal.list', readySelection, context);
+    expect(ready).toMatchObject({ ok: true, result: { status: 'ok', todos: [
+        expect.objectContaining(response === 'ask' ? { ...heldPiece, readiness: expect.objectContaining(heldPiece.readiness) } : readyPiece),
+    ] } });
+    expect(delivered, JSON.stringify(homes.requestsFor(`/v1/actions/${actionId}`))).toHaveLength(1);
+    expect(delivered[0]).toMatchObject({ message: expect.stringContaining('job') });
+    if (response === 'ask') {
+        expect(delivered[0]?.allowTaskWork).toEqual({ taskId: 'job', expectedVersion: 2 });
+    } else {
+        expect(delivered[0]).not.toHaveProperty('allowTaskWork');
+    }
+});
+
+it('refreshes Usage for a second Ready admission without a Usage invalidation', async () => {
+    const { serverId, setTokens } = await spendingHome();
+    const executor = createDefaultActionExecutor();
+    const context = { serverId, surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const } };
+    const before = usageBatches().length;
+    await expect(executor.execute('tasks.internal.list', {}, context)).resolves.toMatchObject({ ok: true,
+        result: { status: 'ok', todos: expect.arrayContaining([expect.objectContaining(readyPiece)]) } });
+    expect(usageBatches()).toHaveLength(before);
+    const first = await executor.execute('tasks.internal.list', readySelection, context);
+    expect(first, JSON.stringify(first)).toMatchObject({ ok: true,
+        result: { status: 'ok', todos: expect.arrayContaining([expect.objectContaining(readyPiece)]) } });
+    expect(usageBatches(), homes.requests.map(({ method, path }) => method + " " + path).join("\n")).toHaveLength(before + 1);
+    setTokens(15);
+    const second = await executor.execute('tasks.internal.list', readySelection, context);
+    expect(second, JSON.stringify(second)).toMatchObject({ ok: true,
+        result: { status: 'ok', todos: expect.arrayContaining([expect.objectContaining({ ...heldPiece, readiness: expect.objectContaining(heldPiece.readiness) })]) } });
+    expect(usageBatches()).toHaveLength(before + 2);
+});
+
+function reportRow(id: string, level: 'owner' | 'view', archived = false) {
+    return V2SessionListRowSchema.parse({
+        id, seq: 1, createdAt: 1, updatedAt: 1, active: false, activeAt: 1,
+        ...(archived ? { archivedAt: 1 } : {}),
+        encryptionMode: 'plain', metadataVersion: 1, metadataLayoutVersion: 1, agentStateVersion: 1, dataEncryptionKey: null,
+        documents: 'omitted', metadataAudience: level === 'owner' ? 'owner' : 'shared',
+        agentStateDocument: level === 'owner' ? 'omitted' : 'redacted',
+        effectiveAccess: { v: 1, level, sources: level === 'owner' ? [{ kind: 'owner' }] : [{ kind: 'direct', shareId: 'report-share' }],
+            capabilities: projectLegacySessionAccessCapabilitiesV1({ level }) },
+        responsibleAccountId: null, responsibleAccount: null, viewer: createSessionViewerFixture(),
+    });
+}
+
+it('counts the plan origin, the new lead and its owned paged reports after a handover', async () => {
+    const { serverId, setSessionTokens } = await spendingHome(true);
+    setSessionTokens({ lead: 2, 'original-lead': 1, report: 1, archived: 2, 'second-page': 4, 'different-account': 100 });
+    const cursor = encodeV2SessionListCursorV1('report');
+    homes.answer(serverId, 'POST /v2/sessions/query', { select: input => {
+        const query = SessionListQueryV1Schema.parse(input);
+        expect(query.underSessionId).toBe('lead');
+        const nextCursor = query.storage === 'active' && !query.cursor ? cursor : null;
+        const sessions = query.storage === 'archived' ? [reportRow('archived', 'owner', true)]
+            : query.cursor ? [reportRow('second-page', 'owner')]
+                : [reportRow('lead', 'owner'), reportRow('report', 'owner'), reportRow('different-account', 'view')];
+        return { body: SessionListQueryResponseV1Schema.parse({ sessions, hasNext: nextCursor !== null, nextCursor,
+            attentionNextCursor: null, attentionHasNext: false }) };
+    } });
+    const executor = createDefaultActionExecutor();
+    const context = { serverId, surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const } };
+    const replacement = createSessionFixture({ id: 'lead', encryptionMode: 'plain', access: createSessionAccessFixture('owner') });
+    homes.answer(serverId, '/v2/sessions/lead', { body: createPlainSessionByIdResponseFixture(replacement) });
+    const handover = await executor.execute('tasks.internal.edit', {
+        taskId: 'job', expectedVersion: 1, expectedLeadSessionId: 'original-lead',
+        fields: { assignee: { kind: 'session', sessionId: 'lead' } },
+    }, context);
+    expect(handover, JSON.stringify(handover)).toMatchObject({ ok: true, result: { status: 'applied', todo: { savedLeadSessionId: 'lead' } } });
+    const result = await executor.execute('tasks.internal.list', readySelection, context);
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true,
+        result: { status: 'ok', todos: expect.arrayContaining([expect.objectContaining({ ...heldPiece,
+            readiness: expect.objectContaining(heldPiece.readiness) })]) } });
+    const batch = UsageAnalyticsQueryBatchRequestSchema.parse(usageBatches().at(-1)?.input);
+    expect(batch.queries[0]?.filters?.sessionIds?.slice().sort()).toEqual(['archived', 'lead', 'original-lead', 'report', 'second-page']);
 });
