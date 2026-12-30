@@ -23,20 +23,20 @@ import { createVisitorEvents } from '@/dev/testkit/fixtures/visitorEventsFixture
 import { createManyVisitorFlags, createManyVisitorTests, createVisitorChange, createVisitorChanges, createVisitorDrafts, createVisitorFlags, createVisitorReading, createVisitorStartNumbers, createVisitorTest, createVisitorTestDates, createVisitorTestPart, createVisitorTestWay, createVisitorVersion, createVisitorVersionActions, VISITOR_VERSIONS_NOW } from '@/dev/testkit/fixtures/visitorVersionsFixtures';
 
 const VISITOR_ANSWERS = ['one-winner', 'several-winners', 'too-close', 'too-few', 'limit-uncertain', 'limit-exceeded', 'uneven', 'display-gap', 'missing-evidence', 'in-order'] as const;
-export const VISITOR_VERSIONS_STATES = ['test', 'running', 'stopped', 'stopped-numbers', 'ended-keep', 'refused', 'uncounted', 'choose', 'last-visitors', 'four', 'numbers', 'numbers-begun', 'numbers-round', 'between', 'numbers-two', 'start', 'start-slow', 'start-rule', 'start-filter', 'close-pending', 'close-away', 'close-off', 'close-nobody', ...VISITOR_ANSWERS, 'kept', 'kept-page', 'tests', 'tests-empty', 'flags', 'flags-empty', 'flags-drafts', 'draft', 'draft-page', 'draft-open', 'draft-merged', 'draft-closed', 'draft-refused', 'flag-made', 'flag-made-merged', 'flag', 'flag-half', 'flag-number', 'flag-tested', 'flag-off-tested', 'flag-refused', 'flag-full', 'flag-closed', 'flag-away', 'closed', 'flag-page', 'flag-page-off', 'flag-page-some', 'flag-page-all', 'flag-try', 'why', 'removal', 'flags-many', 'tests-many', 'events', 'events-empty'] as const;
+export const VISITOR_VERSIONS_STATES = ['test', 'running', 'stopped', 'stopped-numbers', 'ended-keep', 'refused', 'uncounted', 'choose', 'last-visitors', 'four', 'numbers', 'numbers-begun', 'numbers-round', 'numbers-way-refused', 'between', 'numbers-two', 'start', 'start-slow', 'start-rule', 'start-filter', 'close-pending', 'close-away', 'close-off', 'close-nobody', ...VISITOR_ANSWERS, 'kept', 'kept-page', 'tests', 'tests-empty', 'flags', 'flags-empty', 'flags-drafts', 'draft', 'draft-page', 'draft-open', 'draft-merged', 'draft-closed', 'draft-refused', 'flag-made', 'flag-made-merged', 'flag', 'flag-half', 'flag-number', 'flag-tested', 'flag-off-tested', 'flag-refused', 'flag-full', 'flag-closed', 'flag-away', 'closed', 'flag-page', 'flag-page-off', 'flag-page-some', 'flag-page-all', 'flag-try', 'why', 'removal', 'flags-many', 'tests-many', 'events', 'events-empty'] as const;
 export type VisitorVersionsSpecimenState = (typeof VISITOR_VERSIONS_STATES)[number];
 
 const NOOP = () => {};
 
-function useSpecimenParts(reading: ReturnType<typeof createVisitorReading> | null): TestNumberParts | undefined {
+function useSpecimenParts(reading: ReturnType<typeof createVisitorReading> | null, wayRefused = false): TestNumberParts | undefined {
     const [group, setGroup] = React.useState<TestNumberParts['group']>('all');
     const [kinds, setKinds] = React.useState<TestNumberParts['kinds']>({ devices: 'device', sources: 'referrer', pages: 'entry' });
     return React.useMemo(() => {
         if (!reading) return undefined;
         const ids = reading.comparison.versions.map(({ version }) => version);
         return { group, onGroup: setGroup, grouped: reading, kinds, onKind: (card, kind) => setKinds((current) => ({ ...current, [card]: kind })),
-            parts: { devices: createVisitorTestPart(kinds.devices, ids), sources: createVisitorTestPart(kinds.sources, ids), pages: createVisitorTestPart(kinds.pages, ids) }, way: createVisitorTestWay(ids), onOpenProduct: NOOP };
-    }, [group, kinds, reading]);
+            parts: { devices: createVisitorTestPart(kinds.devices, ids), sources: createVisitorTestPart(kinds.sources, ids), pages: createVisitorTestPart(kinds.pages, ids) }, way: wayRefused ? null : createVisitorTestWay(ids), ...(wayRefused ? { wayRefused: { code: 'deployment_content_unavailable', retry: NOOP } } : {}), onOpenProduct: NOOP };
+    }, [group, kinds, reading, wayRefused]);
 }
 const REFUSED = { status: 'refused', reason: 'noRight', code: 'forbidden', failure: { ok: false, errorCode: 'forbidden', error: 'forbidden' } } as unknown as DeploymentVersionEffectResult;
 
@@ -141,21 +141,21 @@ const readingFirstDay = () => { const reading = createVisitorReading('collecting
 const readingEndedEarly = () => { const reading = createVisitorReading('collecting'); return { ...reading, comparison: { ...reading.comparison, case: 'stopped' as const } }; };
 
 function Body({ state }: Readonly<{ state: VisitorVersionsSpecimenState }>) {
-    const four = state === 'four' || state === 'start' || state === 'start-slow' || state === 'start-filter' || state.startsWith('close') || state === 'numbers' || state === 'numbers-begun' || state === 'numbers-round' || state === 'between' || isEndedEarly(state) || state.startsWith('kept') || isAnswer(state);
+    const four = state === 'four' || state === 'start' || state === 'start-slow' || state === 'start-filter' || state.startsWith('close') || state === 'numbers' || state === 'numbers-begun' || state === 'numbers-round' || state === 'numbers-way-refused' || state === 'between' || isEndedEarly(state) || state.startsWith('kept') || isAnswer(state);
     const [version, setVersion] = React.useState<DeploymentVersionView>(() => createVisitorVersion({
         test: createVisitorTest(state === 'running' || state === 'uncounted' || state === 'numbers-two' ? 'running' : state === 'choose' ? 'decide' : state === 'last-visitors' ? 'lastVisitors' : state === 'stopped' ? 'stopped' : 'draft'),
         ...(four ? (({ choices, test }) => ({ choices, test: state.startsWith('close') ? { ...test!, ...createVisitorTestDates(true), state: 'decide' as const, ...CLOSES[state] }
             : isAnswer(state) ? { ...test!, ...createVisitorTestDates(true), state: 'decide' as const }
             : state.startsWith('kept') ? { ...test!, ...createVisitorTestDates(true), state: 'kept' as const, keptVersionId: 'b', endedAtMs: VISITOR_VERSIONS_NOW - 3_600_000 }
                 : isEndedEarly(state) ? { ...test!, ...createVisitorTestDates(false), endedAtMs: VISITOR_VERSIONS_NOW, ...(state === 'ended-keep' ? { state: 'kept' as const, keptVersionId: 'b' } : { state: 'stopped' as const }) }
-                : state === 'numbers' ? { ...test!, ...createVisitorTestDates(false) } : state === 'numbers-round' ? { ...test!, ...createVisitorTestDates(false), endsAtMs: VISITOR_VERSIONS_NOW + 60 * 86_400_000 } : state === 'numbers-begun' ? { ...test!, ...createVisitorTestDates(false), startedAtMs: VISITOR_VERSIONS_NOW - 3_600_000 }
+                : state === 'numbers' || state === 'numbers-way-refused' ? { ...test!, ...createVisitorTestDates(false) } : state === 'numbers-round' ? { ...test!, ...createVisitorTestDates(false), endsAtMs: VISITOR_VERSIONS_NOW + 60 * 86_400_000 } : state === 'numbers-begun' ? { ...test!, ...createVisitorTestDates(false), startedAtMs: VISITOR_VERSIONS_NOW - 3_600_000 }
                 : state === 'between' ? { ...test!, ...createVisitorTestDates(true), state: 'decide' as const, endsAtMs: VISITOR_VERSIONS_NOW + 30 * 86_400_000, shares: test!.shares.map((share, index) => ({ ...share, percent: index === 0 ? 70 : 10 })) } : state.startsWith('start') ? createVisitorTest('draft', choices) : test }))(createVisitorChanges()[1]!.environments[0]!) : {}),
         ...(state.startsWith('kept') || state === 'ended-keep' ? { audience: { us: false, people: [], groups: [], share: 100 } } : {}),
         ...(state === 'start-rule' ? { audience: { us: false, people: [], groups: [{ id: 'trade', name: 'Trade customers' }], share: 10 } } : {}),
     }));
     const reading = React.useMemo(() => isAnswer(state) ? createVisitorReading(state) : state.startsWith('kept') ? createVisitorReading('one-winner')
-        : isEndedEarly(state) ? readingEndedEarly() : state === 'between' ? createVisitorReading('too-close') : state === 'numbers' || state === 'numbers-round' ? createVisitorReading('collecting') : state === 'numbers-begun' ? readingFirstDay() : state === 'numbers-two' ? createVisitorReading('collecting', ['original', 'a']) : null, [state]);
-    const behind = useSpecimenParts(reading);
+        : isEndedEarly(state) ? readingEndedEarly() : state === 'between' ? createVisitorReading('too-close') : state === 'numbers' || state === 'numbers-round' || state === 'numbers-way-refused' ? createVisitorReading('collecting') : state === 'numbers-begun' ? readingFirstDay() : state === 'numbers-two' ? createVisitorReading('collecting', ['original', 'a']) : null, [state]);
+    const behind = useSpecimenParts(reading, state === 'numbers-way-refused');
     if (state === 'tests' || state === 'tests-empty') {
         return <DeploymentTestsView entries={state === 'tests' ? deploymentTestEntries(createVisitorChanges(), 'env-production') : []}
             nowMs={VISITOR_VERSIONS_NOW} visible onOpen={NOOP} onNew={NOOP} onChangePage={NOOP} />;

@@ -16,6 +16,7 @@ const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { t } = await import('@/text');
+const { readDeploymentReadRefusalRecovery } = await import('../deploymentPresentation');
 const { DeploymentTestPage } = await import('./DeploymentTestPage');
 
 afterEach(async () => { standardCleanup(); await homes.reset(); });
@@ -38,10 +39,12 @@ it('shows who stands behind the numbers and the way to the goal, reads another k
     const version = { ...four, test: { ...four.test!, startedAtMs: started, reading: { state: 'live' as const, comparison, measures: { signup: { title: 'Sign-ups', kind: 'rate' as const } } } },
         pageEvents: [{ ruleId: 'field', name: 'field_pressed', meaning: 'Pressed the field', address: 'https://shop.test/' }] } as unknown as typeof four;
     const kinds: string[] = [];
+    let wayRefused = true;
     homes.answer(serverId, `POST ${HOSTED_ANALYTICS_QUERY_PATH_V1}`, { select: (raw) => {
         const query = HostedAnalyticsQueryInputV1Schema.parse(raw);
         if (query.operation !== 'versionComparison') throw new Error('Expected the version comparison operation');
         const { detail }: VersionComparisonInputV1 = query.input;
+        if (detail?.kind === 'way' && wayRefused) return { status: 404, body: { ok: false, code: 'deployment_content_unavailable' } };
         if (detail?.kind === 'way') return { body: { ok: true, result: { kind: 'way', status: 'ready', steps: [['$pageview', 900], ['field_pressed', 300], ['signed_up', 90]].map(([event, reached]) =>
             ({ step: { event }, versions: ids.map((id) => ({ version: id, reached })) })) } } };
         if (detail?.kind !== 'breakdown') throw new Error('Expected a detail');
@@ -54,7 +57,15 @@ it('shows who stands behind the numbers and the way to the goal, reads another k
     const shown = (check: () => void) => waitForHomeGovernance(async () => { await act(async () => {}); check(); });
     try {
         await shown(() => expect(screen.getTextContent()).toContain(t('visitorVersions.phones')));
-        await shown(() => expect(screen.findByTestId('visitor-test.way')).not.toBeNull());
+        // Refused steps say why in their own card; every number stays, and trying again reads only the steps.
+        await shown(() => expect(screen.findByTestId('visitor-test.way.retry')).not.toBeNull());
+        expect(screen.getTextContent()).toContain(readDeploymentReadRefusalRecovery('deployment_content_unavailable')!.remedy);
+        expect(screen.findByTestId('visitor-test.goals')).not.toBeNull();
+        expect(screen.findByTestId('visitor-test.part.devices.row.mobile')).not.toBeNull();
+        wayRefused = false;
+        await screen.pressByTestIdAsync('visitor-test.way.retry');
+        await shown(() => expect(screen.getTextContent()).toContain(t('visitorVersions.sawPage')));
+        expect(screen.findByTestId('visitor-test.way.retry')).toBeNull();
         // The page is said once, a step in the words somebody gave it, the goal as the test calls it.
         expect(screen.getTextContent()).toContain(t('visitorVersions.sawPage'));
         expect(screen.getTextContent()).toContain('Pressed the field');

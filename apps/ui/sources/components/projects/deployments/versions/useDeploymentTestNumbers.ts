@@ -62,12 +62,13 @@ export function useDeploymentTestNumbers(lifetime: ServerAccountScopeLifetime, p
     const devices = testPart(useDeploymentTestBreakdown(lifetime, address, version, kinds.devices, parts));
     const sources = testPart(useDeploymentTestBreakdown(lifetime, address, version, kinds.sources, parts));
     const pages = testPart(useDeploymentTestBreakdown(lifetime, address, version, kinds.pages, parts));
-    const way = useDeploymentTestWay(lifetime, address, version, parts).reading;
+    const way = useDeploymentTestWay(lifetime, address, version, parts);
     if (!explorable) return undefined;
     const { testId } = source.comparison;
     return {
         group, onGroup: setGroup, grouped: grouped.reading, kinds, onKind: (card, kind) => setKinds((current) => ({ ...current, [card]: kind })),
-        parts: { devices, sources, pages }, way: testWay(way, reading, version),
+        parts: { devices, sources, pages }, way: testWay(way.reading, reading, version),
+        ...(way.status === 'unavailable' && !way.reading ? { wayRefused: { code: way.failure?.code ?? null, ...(way.failure?.retryable === false ? {} : { retry: () => void way.retry() }) } } : {}),
         onOpenProduct: (row, versionId) => router.push(buildDeploymentTestProductHref({ serverId: lifetime.scope.serverId, projectSourceId, environmentId }, testId, versionId,
             row && row.key !== null ? { dimension: PRODUCT_DIMENSIONS[row.kind], operator: 'is', value: row.key } : undefined)),
     };

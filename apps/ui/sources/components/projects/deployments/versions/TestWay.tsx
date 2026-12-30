@@ -3,17 +3,22 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { useDeviceType } from '@/utils/platform/responsive';
 
+import { readDeploymentReadRefusalRecovery } from '../deploymentPresentation';
 import type { DeploymentVersionChoiceView } from './deploymentVersionViews';
 import { TestCard } from './TestCard';
 import { measureFigure } from './testReading';
 import { VersionBadge } from './VersionBadge';
 
 export type TestWayStep = Readonly<{ id: string; title: string; versions: readonly Readonly<{ version: string; visitors: number }>[] }>;
+
+/** Why the steps couldn’t be read: the code as answered, null while Insights itself is away. */
+export type TestWayRefusal = Readonly<{ code: string | null; retry?: () => void }>;
 
 const HIGHEST_BAR_PX = 44;
 
@@ -53,6 +58,16 @@ export const TestWay = React.memo(function TestWay({ steps, choices, replaced, o
                 ))}
             </View>
             <Text variant="body" style={styles.note}>{t('visitorVersions.wayNote')}</Text>
+        </TestCard>
+    );
+});
+
+/** The same card without its steps. The numbers above it were read apart and stay. */
+export const TestWayRefused = React.memo(function TestWayRefused({ code, retry }: TestWayRefusal) {
+    return (
+        <TestCard testID="visitor-test.way" title={t('visitorVersions.onTheWay')}>
+            <SurfaceStateCard kind="unavailable" size="line" title={t('visitorVersions.partsUnavailable')} reason={code === null ? undefined : readDeploymentReadRefusalRecovery(code)?.remedy}
+                diagnosticCode={code} action={retry ? { label: t('common.retry'), onPress: retry, testID: 'visitor-test.way.retry' } : undefined} />
         </TestCard>
     );
 });

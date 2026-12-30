@@ -10,7 +10,7 @@ import { TestGoals, type TestGroup } from './TestGoals';
 import { TestLimits } from './TestLimits';
 import { TEST_PART_CARDS, TestParts, type TestPart, type TestPartKind } from './TestParts';
 import { measureOf, versionBeside, type DeploymentTestReading } from './testReading';
-import { TestWay, type TestWayStep } from './TestWay';
+import { TestWay, TestWayRefused, type TestWayRefusal, type TestWayStep } from './TestWay';
 import { VersionNotes } from './VersionNotes';
 
 type CardId = typeof TEST_PART_CARDS[number]['id'];
@@ -25,6 +25,7 @@ export type TestNumberParts = Readonly<{
     parts: Readonly<Record<CardId, TestPart>>;
     /** Null without steps that lead to this goal. */
     way: readonly TestWayStep[] | null;
+    wayRefused?: TestWayRefusal;
     /** Product with this test, and one row or one version of it. */
     onOpenProduct: (row?: Readonly<{ kind: TestPartKind; key: string | null }>, versionId?: string) => void;
 }>;
@@ -54,7 +55,8 @@ export const TestNumbers = React.memo(function TestNumbers({ reading, choices, o
     if (!main) return null;
     const measure = { kind: measureOf(reading, main.id).kind, unit: main.unit };
     const wide = width >= TWO_CARDS_PX;
-    const way = behind?.way && behind.way.length > 1 ? <TestWay steps={behind.way} choices={choices} replaced={replaced} onOpenProduct={() => behind.onOpenProduct()} /> : null;
+    const way = behind?.way && behind.way.length > 1 ? <TestWay steps={behind.way} choices={choices} replaced={replaced} onOpenProduct={() => behind.onOpenProduct()} />
+        : behind?.wayRefused ? <TestWayRefused {...behind.wayRefused} /> : null;
     const limits = reading.comparison.limits.length > 0 ? <TestLimits reading={reading} choices={choices} over={over} besideId={winnerId ?? versionBeside(reading.comparison, choices)} replaced={replaced} /> : null;
     const parts = behind ? TEST_PART_CARDS.map((card) => (
         <TestParts key={card.id} card={card} kind={behind.kinds[card.id]} onKind={(kind) => behind.onKind(card.id, kind)} part={behind.parts[card.id]} measure={measure} choices={choices} replaced={replaced} onOpenProduct={behind.onOpenProduct} />
