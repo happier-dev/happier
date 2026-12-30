@@ -8,7 +8,7 @@ import { resolvePluginTriggerGlyph, TRIGGER_LIFECYCLE_GLYPHS } from '@/component
 import { readBundledPluginName } from '@/sync/domains/plugins/ui/installedPluginText';
 import { SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { formatWorkflowTriggerEventLabel } from '@/components/workflows/presentation/workflowValuePresentation';
-import { formatWorkflowRunStateLabel } from '@/components/workflows/run/workflowRunDetailPresentation';
+import { formatWorkflowRunStateLabel, readQuietWorkflowRunRowSubtitle } from '@/components/workflows/run/workflowRunDetailPresentation';
 import {
   formatWorkflowRunDisplayName,
   resolveWorkflowRunDisplayName,
@@ -193,6 +193,8 @@ export function useWorkflowEventPresentation(
   const runState = fact?.kind === 'run' && fact.coverage !== 'retained_cause' ? fact.state : run?.summary?.state;
   const workflowName = run === null && !sourceTitle ? null
     : formatWorkflowRunDisplayName(resolveWorkflowRunDisplayName(run?.metadata, undefined, sourceTitle), runState);
+  const skippedReason = fact?.kind === 'run' && fact.coverage !== 'retained_cause' && fact.state === 'skipped'
+    ? readQuietWorkflowRunRowSubtitle(run?.summary) : null;
   return React.useMemo((): WorkflowEventPresentation | null => {
     if (fact === undefined) return null;
     const runsStarted = retainedRuns === undefined ? NO_RUNS : readWorkflowEventStartedRuns(fact, retainedRuns);
@@ -310,7 +312,7 @@ export function useWorkflowEventPresentation(
       }
       case 'run': {
         const workflow = executionSource === null ? workflowName ?? t('workflows.events.someWorkflow') : executionTitle!;
-        const result = fact.coverage === 'retained_cause' ? null : formatWorkflowRunStateLabel(fact);
+        const result = fact.coverage === 'retained_cause' ? null : skippedReason ?? formatWorkflowRunStateLabel(fact);
         // The row is named by its workflow (lab events-A, "Nightly dependency check"); the line under it says how it
         // ended, or that it needs you, and where a retained native cause ran. A long name truncates; the outcome never does (F3).
         const outcome = result ?? t(fact.event === 'needs_attention' ? 'workflows.events.needsYouLine' : 'workflows.events.finishedLine');
@@ -343,7 +345,7 @@ export function useWorkflowEventPresentation(
         };
       }
     }
-  }, [fact, executionSource, machineLabel, machineName, sessionName, sessionMachineId, sessionPath, sessionAgentId, workflowName, executionTitle, serverId, retainedRuns, pluginSource, showDetails, eventName, arrival]);
+  }, [fact, executionSource, machineLabel, machineName, sessionName, sessionMachineId, sessionPath, sessionAgentId, workflowName, executionTitle, serverId, retainedRuns, pluginSource, showDetails, eventName, arrival, skippedReason]);
 }
 
 type SessionEvent = Extract<WorkflowActivityFact, { kind: 'session' }>['event'];
