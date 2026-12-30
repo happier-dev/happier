@@ -17,7 +17,8 @@ import axios from '@/api/client/credentialAxios';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
-import { fetchHomeConnectionObservation, fetchWithConfiguredHomeTransport, fetchWithRecheckedHomeTransport, prepareConfiguredManagedCertificateForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
+import { fetchHomeConnectionObservation, fetchWithConfiguredHomeTransport, fetchWithRecheckedHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
+import { retainManagedHomeHttpsRoute } from '@/utils/proxy/resolveManagedHomeHttpsTransport';
 import { createEphemeralTlsServerFixture } from '../../../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
 import { getDirectHttpAgents } from '@/utils/proxy/agents';
 import { readHomeCarrierAdmissionHeaders } from '@/utils/proxy/homeCarrierAdmission';
@@ -144,7 +145,7 @@ describe('Home carrier client lifetime', () => {
     } finally {
       Object.defineProperty(configuration, 'organizationPolicy', { value: originalPolicy });
       env.restore();
-      await prepareConfiguredManagedCertificateForUrl('https://unrelated.invalid', 'home');
+      retainManagedHomeHttpsRoute('home', () => false);
       await Promise.all([
         carrier.release(),
         new Promise<void>(resolve => websocket.close(() => resolve())),

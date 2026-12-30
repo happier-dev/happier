@@ -19,7 +19,7 @@ import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { setStdioTtyForTest } from '@/testkit/process/stdio';
 import { resolveCliHomeTarget } from '@/server/homeTarget';
-import { prepareConfiguredManagedCertificateForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
+import { retainManagedHomeHttpsRoute } from '@/utils/proxy/resolveManagedHomeHttpsTransport';
 import { authAndSetupMachineIfNeeded, doAuth } from './auth';
 
 const terminal = vi.hoisted(() => ({
@@ -175,7 +175,7 @@ it.each([
     Object.defineProperty(configuration, 'organizationPolicy', { value: previousPolicy });
     env.restore();
     reloadConfiguration();
-    prepareConfiguredManagedCertificateForUrl('https://unrelated.example.test', 'home');
+    retainManagedHomeHttpsRoute('home', () => false);
     await new Promise<void>(resolve => listener.close(() => resolve()));
     await removeTempDir(root);
   }
