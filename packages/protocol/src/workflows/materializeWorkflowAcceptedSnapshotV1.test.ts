@@ -716,7 +716,7 @@ describe('materializeWorkflowAcceptedSnapshotV1', () => {
         },
       };
       const origin = { kind: 'direct' as const, originSessionId: 'origin' };
-      const child = buildReviewStepsWorkflowV1({ sessionId: 'origin', reviewers, steps, cwd: '/project',
+      const child = buildReviewStepsWorkflowV1({ sessionId: 'origin', reviewers, steps, engines: {}, cwd: '/project',
         scope: 'changes', instructions: focus, then }, { reviewId: '7d20a27c-8adb-49e6-a7a8-3d44bebee2d8', roundOrdinal: 1 });
       await expect(materialize({ definition: child.definition, effects,
         context: { ...context, origin, inputs: child.inputs },
