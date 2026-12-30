@@ -1085,12 +1085,12 @@ describe('realtime_codex normal web composed gate', () => {
     if (!globalCreationAccount) throw new Error('Expected the restored Account');
     const { settings, settingsScope, settingsVersion, applySettingsForScope } = storage.getState();
     if (!settingsScope) throw new Error('Expected the settings scope');
-    const mountedSettings = {
+    const mountedSettings = settingsParse({
       ...settings, experiments: true,
       ...normalizeVoiceSettingsLocalDelta({
         voice: { ...settings.voice, executionMachine: { mode: 'fixed', machineId: 'offline-voice' } },
       }, settings),
-    };
+    });
     globalCreationSettings = mountedSettings;
     applySettingsForScope(settingsScope, mountedSettings, (settingsVersion ?? 0) + 1);
     const address = { serverId: activeServerId, sessionId: 'codex-direct-session' };

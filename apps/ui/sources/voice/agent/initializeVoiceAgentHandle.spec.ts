@@ -1005,8 +1005,8 @@ describe('initializeVoiceAgentHandle', () => {
                     { machineName: 'Studio', replaySourceConversationSessionId: 'conversation-on-the-old-computer' });
                 start.mockResolvedValueOnce({ ok: true, runId: 'moved-voice-agent', created: true });
                 await open(true);
-                expect(admittedStart().replay?.previousSessionId)
-                    .toBe(preference === 'unset' ? 'conversation-on-the-old-computer' : undefined);
+                expect(admittedStart().replay).toEqual(preference === 'unset'
+                    ? expect.objectContaining({ previousSessionId: 'conversation-on-the-old-computer' }) : undefined);
             } finally {
                 clearVoiceAgentMachineSwitch(VOICE_AGENT_GLOBAL_SESSION_ID);
                 voiceSessionBindingStore.getState().unbind(carrierId);

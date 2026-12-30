@@ -174,7 +174,7 @@ installSessionActionRpcBoundary(async request => {
     return response.supported ? response.response : { error: 'Method not found', errorCode: 'RPC_METHOD_NOT_FOUND' };
   }
   return providerTransport.machineRpc({ machineId, serverId: account?.serverId ?? null,
-    accountId: 'voice-account', method, payload: request.params });
+    accountId: 'voice-account', method, payload: request.params, notifyContinuation: async () => {} });
 });
 
 type LocalConversationAgentOverrides = Partial<VoiceLocalConversationSettings['agent']> & {
