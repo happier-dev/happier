@@ -140,14 +140,15 @@ describe('Artifact coarse-kind transport', () => {
     it('sends coarse kind for queries, writes and binary uploads', async () => {
         const paths: string[] = [];
         const writes: Record<string, unknown>[] = [];
-        const uploads: unknown[] = [];
+        const uploads: ReturnType<typeof decodeArtifactUploadMetadataV1>[] = [];
         const request = async (path: string, init?: RequestInit) => {
             paths.push(path);
             if ((init?.method ?? 'GET') === 'GET') return Response.json({ items: [{ ...row, kind: 'skill' }], hasUnclassified: true });
             if (path === '/v1/artifacts/content/upload') {
                 const wire = new Uint8Array(await new Response(init?.body).arrayBuffer());
-                uploads.push(decodeArtifactUploadMetadataV1(wire.subarray(0, wire.indexOf(10))));
-                return Response.json(uploads.length === 1 ? row : { success: true });
+                const metadata = decodeArtifactUploadMetadataV1(wire.subarray(0, wire.indexOf(10)));
+                uploads.push(metadata);
+                return Response.json(metadata.kind === 'create' ? { ...row, id: metadata.artifactId } : { success: true });
             }
             writes.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
             return Response.json(path === '/v1/artifacts' ? row : { success: true, headerVersion: 3, bodyVersion: 4 });
@@ -167,7 +168,7 @@ describe('Artifact coarse-kind transport', () => {
             header: 'header', body: 'body', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, blob }, options);
         await updateArtifact({ token: 't' }, '00000000-0000-4000-8000-000000000001', { kind: 'plugin_ui',
             header: 'header', expectedHeaderVersion: 2, body: 'body', expectedBodyVersion: 3, blob }, options);
-        expect(uploads.map(input => input && typeof input === 'object' ? Reflect.get(input, 'artifactKind') : undefined))
+        expect(uploads.map(input => 'artifactKind' in input ? input.artifactKind : undefined))
             .toEqual(['plugin_ui', 'plugin_ui']);
     });
 
