@@ -6904,6 +6904,7 @@ const embedSettingsTranslations = { ca: translated({
                 allow: "Permet que aquesta clau creï sessions",
                 offConsequence: "Aquesta clau no pot crear sessions. La teva aplicació només pot mostrar xats existents.",
                 encryptedOwnComputer: "Els xats nous de les integracions xifrades necessiten un dels teus ordinadors.",
+                sharedComputerAnyMode: "Els xats nous en un ordinador d’una altra persona necessiten «Qualsevol mode» a Modes de permís.",
                 computer: "Màquina",
                 agent: "Agent",
                 newChat: "Començar xats nous a la incrustació",

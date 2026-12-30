@@ -6939,6 +6939,7 @@ const embedSettingsTranslations = { fr: translated({
                 allow: "Autoriser cette clé à créer des sessions",
                 offConsequence: "Cette clé ne peut pas créer de sessions. Ton app ne peut afficher que des discussions existantes.",
                 encryptedOwnComputer: "Les nouvelles discussions des intégrations chiffrées nécessitent un de tes propres ordinateurs.",
+                sharedComputerAnyMode: "Les nouvelles discussions sur l’ordinateur d’une autre personne nécessitent « Tous les modes » dans Modes d’autorisation.",
                 computer: "Machine",
                 agent: "Agent",
                 newChat: "Démarrer de nouvelles discussions dans l’intégration",

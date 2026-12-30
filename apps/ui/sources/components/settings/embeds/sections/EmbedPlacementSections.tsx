@@ -230,12 +230,16 @@ function useEmbedAgentOptions(input: Readonly<{ serverId: string | null; machine
     );
 }
 
-export function useEmbedCreationMachines(encrypted: boolean, selectedMachineId: string | undefined) {
+export function useEmbedCreationMachines(encrypted: boolean, access: EmbedDraft['access']) {
+    const selectedMachineId = access.create?.machineId;
     const machines = useActiveMachineFacts();
     const resolveUnavailableReason = React.useCallback((machine: Machine) =>
         encrypted && machine.isShared === true ? t('settingsEmbeds.sessions.encryptedOwnComputer') : undefined, [encrypted]);
     const selected = machines.find((machine) => machine.id === selectedMachineId) ?? null;
-    return { machines, selected, resolveUnavailableReason, selectedReason: selected ? resolveUnavailableReason(selected) : undefined };
+    // Somebody else's computer refuses every start of a key that limits the permission modes.
+    const selectedReason = selected === null ? undefined : resolveUnavailableReason(selected)
+        ?? (selected.isShared === true && access.permissionModes !== null ? t('settingsEmbeds.sessions.sharedComputerAnyMode') : undefined);
+    return { machines, selected, resolveUnavailableReason, selectedReason };
 }
 
 /**

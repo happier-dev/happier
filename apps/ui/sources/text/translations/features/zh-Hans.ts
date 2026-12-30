@@ -6801,6 +6801,7 @@ const embedSettingsTranslations = { 'zh-Hans': translated({
                 allow: "允许此密钥创建会话",
                 offConsequence: "此密钥不能创建会话。你的应用只能显示已有的对话。",
                 encryptedOwnComputer: "加密嵌入中的新对话需要使用你自己的电脑。",
+                sharedComputerAnyMode: "在他人的电脑上开始新对话，需要在“权限模式”中选择“任意模式”。",
                 computer: "机器",
                 agent: "智能体",
                 newChat: "在嵌入中开始新对话",

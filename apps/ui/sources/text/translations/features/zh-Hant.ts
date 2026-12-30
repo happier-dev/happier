@@ -6822,6 +6822,7 @@ const embedSettingsTranslations = { 'zh-Hant': translated({
                 allow: "允許此金鑰建立工作階段",
                 offConsequence: "此金鑰無法建立工作階段。你的應用程式只能顯示既有的對話。",
                 encryptedOwnComputer: "加密嵌入中的新對話需要使用你自己的電腦。",
+                sharedComputerAnyMode: "在他人的電腦上開始新對話，需要在「權限模式」中選擇「任何模式」。",
                 computer: "機器",
                 agent: "代理程式",
                 newChat: "在嵌入中開始新對話",

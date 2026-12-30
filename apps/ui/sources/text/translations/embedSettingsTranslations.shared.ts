@@ -81,6 +81,7 @@ export const english = {
             allow: "Allow this key to create sessions",
             offConsequence: "This key can’t create sessions. Your app can only show chats that already exist.",
             encryptedOwnComputer: "New chats in encrypted embeds need one of your own computers.",
+            sharedComputerAnyMode: "New chats on somebody else’s computer need “Any mode” under Permission modes.",
             computer: "Machine",
             agent: "Agent",
             newChat: "Start new chats in the embed",

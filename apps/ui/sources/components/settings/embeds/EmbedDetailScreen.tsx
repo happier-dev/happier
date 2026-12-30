@@ -296,7 +296,7 @@ const EmbedDetail = React.memo(function EmbedDetail(props: Readonly<{ token: Api
     const encryptionReady = state.encryptionAvailability === 'ready' || state.encryptionAvailability === 'plain';
     const creationMachines = useEmbedCreationMachines(
         isEncryptedAccountAvailability(state.encryptionAvailability) || props.token?.embedSessionRecipient !== undefined,
-        draft.access.create?.machineId,
+        draft.access,
     );
     const creationMachineUnavailable = creationMachines.selectedReason !== undefined;
     const canCreate = labelReady && draftIssue === null && encryptionReady && !creationMachineUnavailable

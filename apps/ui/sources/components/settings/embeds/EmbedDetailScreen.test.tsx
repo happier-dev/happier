@@ -403,6 +403,20 @@ describe('Settings → Embeds detail (create, real token controller)', () => {
             ...(mode === 'e2ee' ? { subtitle: expect.stringContaining('own computer') } : {}) }));
         await act(async () => { picker().props.onSelect(shared.id); });
         expect(picker().props.selectedId).toBe(mode === 'e2ee' ? own.id : shared.id);
+        // That computer refuses every start of a key with a mode limit, so the form says so before it is created.
+        const reason = t('settingsEmbeds.sessions.sharedComputerAnyMode');
+        act(() => { screen.changeTextByTestId('settings-embed-name', 'Customer chats'); });
+        expect(screen.getTextContent().includes(reason)).toBe(mode === 'plain');
+        expect(screen.findByTestId('settings-embed-create')!.props.disabled).toBe(mode === 'plain');
+        if (mode === 'e2ee') return;
+        await screen.pressByTestIdAsync('settings-embed-permission-modes');
+        await act(async () => {
+            screen.findByTestId('settings-embed-permission-modes-picker')!
+                .findAll(node => node.props.accessibilityLabel === 'Any mode' && node.props.onValueChange)[0]!.props.onValueChange(true);
+        });
+        await screen.pressByTestIdAsync('settings-embed-picker-done');
+        expect(screen.getTextContent()).not.toContain(reason);
+        expect(screen.findByTestId('settings-embed-create')!.props.disabled).toBe(false);
     }, 180_000);
 
     it.each([

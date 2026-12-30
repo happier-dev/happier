@@ -6928,6 +6928,7 @@ const embedSettingsTranslations = { pl: translated({
                 allow: "Pozwól temu kluczowi tworzyć sesje",
                 offConsequence: "Ten klucz nie może tworzyć sesji. Twoja aplikacja może pokazywać tylko istniejące czaty.",
                 encryptedOwnComputer: "Nowe czaty w szyfrowanych osadzeniach wymagają jednego z Twoich komputerów.",
+                sharedComputerAnyMode: "Nowe czaty na komputerze innej osoby wymagają opcji „Dowolny tryb” w sekcji Tryby uprawnień.",
                 computer: "Maszyna",
                 agent: "Agent",
                 newChat: "Rozpoczynanie nowych czatów w osadzeniu",
