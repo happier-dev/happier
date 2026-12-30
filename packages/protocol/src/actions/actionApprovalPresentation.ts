@@ -1,3 +1,4 @@
+import { DiscussionAddressV1Schema } from '../discussions/references.js';
 import { ManagedSessionPlacementV1Schema } from '../teams/managedSessionDefaultsV1.js';
 import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, APPROVAL_REQUEST_GET_ACTION_ID_V1, EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1 } from './actionIds.js';
 import { MachineReachabilityConfigureResultV1Schema, readMachineReachabilityResultWarnings } from '../machines/reachability/actionsV1.js';
@@ -491,7 +492,8 @@ function describeApprovalOperandReference(path: string, value: unknown, inputTyp
   if (leaf === 'modelSelection') return readApprovalModelReference(value);
   // A declared target binding or model selection reads as what it names wherever an Action carries it.
   const declared = readApprovalDeclaredModelSelection(value) ?? readApprovalConnectedAccountTarget(value)?.reference
-    ?? readApprovalConnectedAccountReference(value) ?? readApprovalPrincipalReference(value) ?? readApprovalEngineReference(value) ?? readApprovalArtifactReference(value);
+    ?? readApprovalConnectedAccountReference(value) ?? readApprovalPrincipalReference(value) ?? readApprovalEngineReference(value) ?? readApprovalArtifactReference(value)
+    ?? readApprovalDiscussionReference(value);
   if (declared) return declared;
   if (typeof value !== 'string' || !value.trim()) return undefined;
   const savedSecret = readApprovalSavedSecretReference(actionId, leaf, value, inputType);
@@ -503,6 +505,12 @@ function describeApprovalOperandReference(path: string, value: unknown, inputTyp
   return inputType && 'hostType' in inputType && inputType.hostType === 'session'
     ? { kind: 'session' as const, id: value.trim() }
     : describeApprovalKeyReference(leaf, value);
+}
+
+/** A Discussion's whole address reads by its title, like a `discussionId` key. */
+function readApprovalDiscussionReference(value: unknown): ApprovalActionReference | undefined {
+  const address = DiscussionAddressV1Schema.safeParse(value);
+  return address.success ? { kind: 'discussion', id: address.data.discussionId } : undefined;
 }
 
 /** An identifier assigned by this request cannot be used to read an existing record. */
@@ -2194,7 +2202,9 @@ export function projectTargetActionApprovalOperandRows(
     return literal === null ? [] : [{
       kind: 'value', path: `input.${field.path}`, title: resolveText(field.title), value: literal,
       ...(reference ? { reference } : {}), ...(entries ? { entries } : {}), ...(segments.at(-1) !== 'v' && isTechnicalApprovalKey(segments.at(-1)) ? { technical: true as const } : {}),
-      ...(choice == null && isApprovalTimestamp(field.path.split('.').at(-1), value) ? { valueFormat: 'timestamp' as const } : {}),
+      // A declared operand set to nothing takes that value away.
+      ...(choice == null && label === undefined && value === null ? { valueFormat: 'clear' as const }
+        : choice == null && isApprovalTimestamp(field.path.split('.').at(-1), value) ? { valueFormat: 'timestamp' as const } : {}),
     }];
   });
 }

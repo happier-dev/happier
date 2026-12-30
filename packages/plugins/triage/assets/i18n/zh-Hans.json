@@ -64,6 +64,7 @@
   "plugins.triage.tasks.draft.putBack": "恢复",
   "plugins.triage.tasks.draft.fromDiscussion": "来自{discussion}",
   "plugins.triage.tasks.fromADiscussion": "来自一个讨论",
+  "plugins.triage.tasks.fields.discussion": "讨论",
   "plugins.triage.tasks.draft.linkSession": "关联此会话",
   "plugins.triage.tasks.draft.repository": "会话仓库：{repository}",
   "plugins.triage.tasks.draft.suggestedPlace": "{kind} · 根据此会话推荐",

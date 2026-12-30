@@ -66,6 +66,7 @@
   "plugins.triage.tasks.draft.putBack": "Вернуть",
   "plugins.triage.tasks.draft.fromDiscussion": "Из: {discussion}",
   "plugins.triage.tasks.fromADiscussion": "Из обсуждения",
+  "plugins.triage.tasks.fields.discussion": "Обсуждение",
   "plugins.triage.tasks.draft.linkSession": "Связать с этой сессией",
   "plugins.triage.tasks.draft.repository": "Репозиторий сессии: {repository}",
   "plugins.triage.tasks.draft.suggestedPlace": "{kind} · Предложено на основе этой сессии",

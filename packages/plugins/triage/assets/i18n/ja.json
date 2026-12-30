@@ -64,6 +64,7 @@
   "plugins.triage.tasks.draft.putBack": "元に戻す",
   "plugins.triage.tasks.draft.fromDiscussion": "{discussion}から",
   "plugins.triage.tasks.fromADiscussion": "ディスカッションから",
+  "plugins.triage.tasks.fields.discussion": "ディスカッション",
   "plugins.triage.tasks.draft.linkSession": "このセッションをリンク",
   "plugins.triage.tasks.draft.repository": "セッションのリポジトリ: {repository}",
   "plugins.triage.tasks.draft.suggestedPlace": "{kind} · このセッションからの提案",

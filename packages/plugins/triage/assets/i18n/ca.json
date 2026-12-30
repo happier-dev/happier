@@ -64,6 +64,7 @@
   "plugins.triage.tasks.draft.putBack": "Torna’l a posar",
   "plugins.triage.tasks.draft.fromDiscussion": "De {discussion}",
   "plugins.triage.tasks.fromADiscussion": "D’una discussió",
+  "plugins.triage.tasks.fields.discussion": "Discussió",
   "plugins.triage.tasks.draft.linkSession": "Enllaça aquesta sessió",
   "plugins.triage.tasks.draft.repository": "Repositori de la sessió: {repository}",
   "plugins.triage.tasks.draft.suggestedPlace": "{kind} · Suggerit des d’aquesta sessió",

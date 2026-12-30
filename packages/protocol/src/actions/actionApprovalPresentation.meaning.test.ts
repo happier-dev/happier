@@ -257,6 +257,16 @@ describe('Action arguments read by meaning', () => {
     expect(paths.filter(path => path === 'input.frames')).toHaveLength(2);
   });
 
+  it('names a declared Discussion by its title, and says when an edit takes it away', () => {
+    const read = (discussion: unknown) => describeApprovalRequestFields({ kind: 'plugin_target_action', secretInputPaths: [],
+      input: { fields: { discussion } }, inputFields: [{ path: 'fields.discussion', title: 'Discussion' }] })
+      .rows.find(row => row.path === 'input.fields.discussion');
+    const linked = read({ serverId: 'home', discussionId: 'falling-sales' });
+    expect(linked).toMatchObject({ title: 'Discussion', reference: { kind: 'discussion', id: 'falling-sales' } });
+    expect(linked).not.toHaveProperty('entries');
+    expect(read(null)).toMatchObject({ title: 'Discussion', valueFormat: 'clear' });
+  });
+
   it('reads a contributed Action\'s declared engines and design by name, never as JSON', () => {
     const engine = (modelId: string) => ({ agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
       modelSelection: { v: 2, updatedAt: 1, ref: { source: 'account_provider_connection', agentTargetKey: 'agent:happier.agent.claude/claude',

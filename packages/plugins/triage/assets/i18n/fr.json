@@ -64,6 +64,7 @@
   "plugins.triage.tasks.draft.putBack": "Remettre",
   "plugins.triage.tasks.draft.fromDiscussion": "De {discussion}",
   "plugins.triage.tasks.fromADiscussion": "D’une discussion",
+  "plugins.triage.tasks.fields.discussion": "Discussion",
   "plugins.triage.tasks.draft.linkSession": "Lier cette session",
   "plugins.triage.tasks.draft.repository": "Dépôt de la session : {repository}",
   "plugins.triage.tasks.draft.suggestedPlace": "{kind} · Suggéré depuis cette session",

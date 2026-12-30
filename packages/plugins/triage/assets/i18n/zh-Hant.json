@@ -64,6 +64,7 @@
   "plugins.triage.tasks.draft.putBack": "復原",
   "plugins.triage.tasks.draft.fromDiscussion": "來自{discussion}",
   "plugins.triage.tasks.fromADiscussion": "來自一則討論",
+  "plugins.triage.tasks.fields.discussion": "討論",
   "plugins.triage.tasks.draft.linkSession": "連結此工作階段",
   "plugins.triage.tasks.draft.repository": "工作階段存放庫：{repository}",
   "plugins.triage.tasks.draft.suggestedPlace": "{kind} · 根據此工作階段建議",

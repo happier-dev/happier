@@ -64,6 +64,7 @@
   "plugins.triage.tasks.draft.putBack": "Recuperar",
   "plugins.triage.tasks.draft.fromDiscussion": "De {discussion}",
   "plugins.triage.tasks.fromADiscussion": "De una discusión",
+  "plugins.triage.tasks.fields.discussion": "Discusión",
   "plugins.triage.tasks.draft.linkSession": "Vincular esta sesión",
   "plugins.triage.tasks.draft.repository": "Repositorio de la sesión: {repository}",
   "plugins.triage.tasks.draft.suggestedPlace": "{kind} · Sugerido desde esta sesión",
