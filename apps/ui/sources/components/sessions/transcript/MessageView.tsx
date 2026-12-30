@@ -57,6 +57,8 @@ import {
 } from '@/components/sessions/transcript/messageSelection/resolveSelectableMessageText';
 import { prepareTranscriptMessageBody, readableMessageText, readTranscriptAttachmentsMeta, resolveTranscriptMessageDisplayText } from '@/components/sessions/transcript/messageDisplayText';
 import { renderStructuredMessage } from '@/components/sessions/transcript/structured/StructuredMessageBlock';
+import { WorkflowStepAnswer, type WorkflowStepAnswerReport } from '@/components/sessions/transcript/workflowStep/WorkflowStepAnswer';
+import { mayBeWorkflowStepReport } from '@/components/sessions/transcript/workflowStep/workflowStepReport';
 import { parseHappierMetaEnvelope } from './structured/happierMetaEnvelope';
 import { useVoiceTurnInterrupted } from '@/voice/transcript/voiceTurnInterruption';
 import { VoiceAgentTurnV1Schema } from '@happier-dev/protocol/messages/structured/voiceAgentTurnV1';
@@ -909,9 +911,10 @@ function RenderBlock(props: {
       if (!props.message.isThinking && isRuntimeIssueMessageMeta(props.message.meta)) {
         return <TranscriptTextNoticeRow message={props.message} sessionId={props.sessionId} serverId={props.serverId} tone="failure" />;
       }
-      return (
+      const agentText = (message: AgentTextMessage, report?: WorkflowStepAnswerReport) => (
         <AgentTextBlock
-          message={props.message}
+          message={message}
+          report={report}
           metadata={props.metadata}
           sessionId={props.sessionId}
           serverId={props.toolChromeCommon.serverId}
@@ -935,6 +938,9 @@ function RenderBlock(props: {
           toolDisplaySettings={props.toolChromeCommon.toolDisplaySettings}
         />
       );
+      return mayBeWorkflowStepReport(props.message)
+        ? <WorkflowStepAnswer message={props.message} serverId={props.toolChromeCommon.serverId}>{agentText}</WorkflowStepAnswer>
+        : agentText(props.message);
 
     case 'tool-call':
       return <ToolCallBlock
@@ -1572,6 +1578,8 @@ function AgentStreamedText(props: Readonly<{
 
 function AgentTextBlock(props: {
   message: AgentTextMessage;
+  /** The message is the summary of a Workflow step's report. */
+  report?: WorkflowStepAnswerReport;
   metadata: Metadata | null;
   sessionId: string;
   serverId?: string | null;
@@ -1675,7 +1683,8 @@ function AgentTextBlock(props: {
       isStructuredOnly,
       hasAttachmentBlockToStrip: false,
     });
-    return base && agentUnsupportedContentText != null ? { ...base, text: agentUnsupportedContentText } : base;
+    const shownText = agentUnsupportedContentText ?? props.report?.words;
+    return base && shownText != null ? { ...base, text: shownText } : base;
   };
   const selectableMessage = resolveSelectableText(props.message);
   const selectionEnabled = props.messageDisplayCommon.transcriptMessageSelectionEnabled === true && selectableMessage != null;
@@ -2107,6 +2116,7 @@ function AgentTextBlock(props: {
           </AgentStreamedText>
         )}
         </MarkdownInteractiveOptionsFrameContext.Provider>
+        {props.report?.details}
         {structuredReferencesDeferred.length > 0 ? (
           <StructuredReferencesRow
             sessionId={props.sessionId}

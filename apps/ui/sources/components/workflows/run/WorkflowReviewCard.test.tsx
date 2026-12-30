@@ -131,6 +131,23 @@ describe('WorkflowReviewCard', () => {
         await screen.pressByTestIdAsync('review-copy');
         expect(Clipboard.setStringAsync).toHaveBeenCalledWith(JSON.stringify(values, null, 2));
     });
+    it('names the files of a step without their ids and keeps the ids for later steps and for Edit', async () => {
+        const words = 'The stock list is ready.\nStock list, version 2 (Artifact 3031dd55-f18f-50de-a9ba-23c9adc4ffdf)\nprices.md: Not kept. The file wasn’t there.';
+        const { screen, onComplete } = await mount({ contract: undefined, progress: progress({ result: words }) });
+        expect(screen.getTextContent()).toContain('Stock list, version 2');
+        expect(screen.getTextContent()).not.toContain('3031dd55');
+        expect(screen.getTextContent()).toContain('workflows.review.useFilesBody');
+        // This reader doesn't hold the entry: its name, and no way in.
+        expect(screen.findAllHostsByTestId('review-files:3031dd55-f18f-50de-a9ba-23c9adc4ffdf')).not.toHaveLength(0);
+        await screen.pressByTestIdAsync('review-copy');
+        expect(Clipboard.setStringAsync).toHaveBeenLastCalledWith('The stock list is ready.\nStock list, version 2\nprices.md: Not kept. The file wasn’t there.');
+        await screen.pressByTestIdAsync('review-use');
+        expect(onComplete).toHaveBeenCalledWith({ mode: 'use_result', expectedContentRevision: '7' });
+        await screen.pressByTestIdAsync('review-edit');
+        expect(screen.findByTestId('review-editor')?.props.value).toBe(words);
+        const plain = await mount({ contract: undefined, progress: progress({ result: 'No files.' }) });
+        expect(plain.screen.getTextContent()).toContain('workflows.review.useBody');
+    });
     it('retains intermediate decimal text in the invocation draft across a remount', async () => {
         const numeric: WorkflowResultContract = { kind: 'json', schema: { type: 'object', properties: { amount: { type: 'number' } }, required: ['amount'] } };
         const { screen, readDraft, onComplete } = await mount({ contract: numeric, progress: progress({ result: { amount: 0 } }), waitForYou: true });

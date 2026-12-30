@@ -3,6 +3,7 @@ import { z } from '../../zodRuntimePolicy.js';
 
 import { BrowserHttpUrlV1Schema } from '../../browser/url.js';
 import { EXECUTION_RUN_COMPLETION_SUMMARY_MAX_LENGTH, ExecutionRunCompletionV1Schema } from '../../execution/runs/completionInputV1.js';
+import { decodeExecutionRunJsonText } from '../../execution/runs/resultContract.js';
 import { ExecutionRunResumeHandleSchema } from '../../execution/runs/startRequest.js';
 import { ExecutionRunTerminalStatusSchema } from '../../execution/runs/waitForTerminal.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
@@ -118,6 +119,17 @@ export const SessionWorkerReportV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 export type SessionWorkerReportV1 = z.infer<typeof SessionWorkerReportV1Schema>;
 export type SessionUpdatePostInputV1 = z.infer<typeof SessionUpdatePostInputV1Schema>;
+/**
+ * A worker's answer that is only text can be its report, written as one JSON object. `rejected` is an object that does
+ * not hold up as a report. Every other answer is ordinary text, also JSON without the report's list: null.
+ */
+export function readWorkerReportTextV1(text: string): Readonly<{ report: SessionUpdatePostInputV1 } | { rejected: unknown }> | null {
+  const decoded = decodeExecutionRunJsonText(text);
+  if (!decoded.ok) return null;
+  const parsed = SessionUpdatePostInputV1Schema.safeParse(decoded.value);
+  if (!parsed.success) return { rejected: decoded.value };
+  return parsed.data.deliverables ? { report: parsed.data } : null;
+}
 export const SessionUpdatePostOutputV1Schema = lazyZodSchema(() => z.strictObject({
   sessionId: WorkerUpdateSessionIdV1Schema,
   localId: z.string().check(z.minLength(1)),

@@ -14,6 +14,8 @@ import { Typography } from '@/constants/Typography';
 import { usePaneHeaderScrollSink } from '@/components/appShell/panes/paneHeaderScroll';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { namesReturnedFile, readReturnedLines } from '@/components/results/returnedLines';
+import { ReturnedTextFiles } from '@/components/results/ReturnedTextFiles';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
@@ -384,7 +386,10 @@ export function WorkflowReviewCard(props: WorkflowReviewCardProps): React.ReactE
         ? props.contract.schema.properties ?? {} : null;
     // A hold that asks for one value speaks of one (DESIGN-17 R10); a decision or plain value is one too.
     const singleField = fields === null || Object.keys(fields).length === 1;
+    // A step's files stand in its text with the ids later steps read them by. A person reads names; Edit keeps the text.
+    const readable = (value: JsonValue): JsonValue => typeof value === 'string' ? readReturnedLines(value) : value;
     const editing = !emptyClosedAnswer && (supplied || (props.waitForYou && !noValueNeeded && held && !props.readOnly));
+    const namedFiles = !editing && !props.waitForYou && typeof shown === 'string' && namesReturnedFile(shown) ? shown : null;
     const changed = props.contentRevision !== revision;
     // Opening Edit is not an edit: provenance speaks only once the draft differs from what it was seeded with.
     const draftEdited = props.draft !== undefined && (shown === undefined || !sameStrictJsonValue(shown, reading.value));
@@ -507,7 +512,7 @@ export function WorkflowReviewCard(props: WorkflowReviewCardProps): React.ReactE
                 accessibilityRole={hasFieldError ? 'alert' : undefined}>{validationReadout}</Text> : null}
             {props.waitForYou && props.waitIdentity?.consequence ? <Text style={[styles.secondary, styles.footnote]}>{props.waitIdentity.consequence}</Text>
                 : !noValueNeeded ? <Text style={[styles.secondary, styles.footnote]}>{generatePrimary ? props.parentPaused ? t('workflows.review.startsResume')
-                : t('workflows.review.generateBody') : plan ? t('workflows.review.usePlanBody') : t('workflows.review.useBody')}</Text> : null}
+                : t('workflows.review.generateBody') : plan ? t('workflows.review.usePlanBody') : t(namedFiles === null ? 'workflows.review.useBody' : 'workflows.review.useFilesBody')}</Text> : null}
             {props.waitForYou && props.waitIdentity?.allowWithdraw !== false ? <View style={styles.quietActions}>
                 <RoundButton testID={`${prefix}-wait-withdraw`} size="small" display="inverted" title={t('workflows.review.withdrawWait')}
                     disabled={blocked} onPress={withdraw} />
@@ -521,12 +526,12 @@ export function WorkflowReviewCard(props: WorkflowReviewCardProps): React.ReactE
     // (lab round 1105 R1). Copy and the full reading sit on the value's own line.
     const headerActions = shown === undefined || editing ? null : <View style={styles.headerActions}>
         <IconButton testID={`${prefix}-copy`} variant="plain" iconName="copy" accessibilityLabel={t('common.copy')} tooltip={t('common.copy')}
-            onPress={() => { void writeClipboard(serializeWorkflowReviewValue(shown, props.contract)); }} />
+            onPress={() => { void writeClipboard(serializeWorkflowReviewValue(readable(shown), props.contract)); }} />
         {/* A sheet reads the whole value already (its header offers the step itself): no second expand glyph there. */}
         {props.fillHeight === true ? null : <IconButton testID={`${prefix}-show-full`} variant="plain" iconName="arrows-out"
             accessibilityLabel={t(plan ? 'workflows.review.showFullPlan' : 'workflows.review.showFullResult')}
             tooltip={t(plan ? 'workflows.review.showFullPlan' : 'workflows.review.showFullResult')}
-            onPress={() => setFullValue({ value: shown, blockKind: props.progress.blockKind, contract: props.contract, testIDPrefix: `${prefix}-full` })} />}
+            onPress={() => setFullValue({ value: readable(shown), blockKind: props.progress.blockKind, contract: props.contract, testIDPrefix: `${prefix}-full` })} />}
     </View>;
     const heldReading = held && !props.waitForYou && !editing;
     const stateLine = heldReading ? <View testID={`${prefix}-state`} style={styles.stateLine}>
@@ -656,7 +661,7 @@ export function WorkflowReviewCard(props: WorkflowReviewCardProps): React.ReactE
                     error={valueError} editable={!blocked} multiline growWithText monospace={props.contract !== undefined && props.contract.kind !== 'text'} />} />)
                 : shown !== undefined ? <>
                     <View testID={`${prefix}-preview`} style={styles.preview}>
-                        <WorkflowReviewValue value={shown} blockKind={props.progress.blockKind} contract={props.contract} testIDPrefix={prefix}
+                        <WorkflowReviewValue value={readable(shown)} blockKind={props.progress.blockKind} contract={props.contract} testIDPrefix={prefix}
                             scrollProps={{ testID: `${prefix}-preview-scroll`, style: props.primaryActionPlacement === 'footer' ? undefined : styles.previewScroll,
                                 onLayout: previewFades.onViewportLayout, onContentSizeChange: previewFades.onContentSizeChange,
                                 onScroll: previewFades.onScroll, scrollEventThrottle: 16 }} />
@@ -664,13 +669,16 @@ export function WorkflowReviewCard(props: WorkflowReviewCardProps): React.ReactE
                         <ScrollEdgeFades color={theme.colors.edge.cardFill}
                             edges={previewFades.visibility} />
                     </View>
+                    {namedFiles === null ? null : <SectionContentRow showDivider={false} continuesRow>
+                        <ReturnedTextFiles words={namedFiles} serverId={props.serverId} testID={`${prefix}-files`} />
+                    </SectionContentRow>}
                 </> : null}
             {!hasChoices && draftEdited && props.draft ? <SectionContentRow testID={`${prefix}-draft-provenance`}>
                 <Text variant="meta" style={styles.secondary}>{[t('workflows.review.editedNotUsed'),
                     props.draft.editedAt === undefined ? null : formatAsOfTime(props.draft.editedAt)].filter(Boolean).join(' · ')}</Text>
                 {props.progress.result !== undefined ? <RoundButton testID={`${prefix}-show-agent-version`} size="small" display="inverted"
                     title={t('workflows.review.showAgentVersion')}
-                    onPress={() => { if (props.progress.result !== undefined) setFullValue({ value: props.progress.result, contract: props.contract, testIDPrefix: `${prefix}-full` }); }} /> : null}
+                    onPress={() => { if (props.progress.result !== undefined) setFullValue({ value: readable(props.progress.result), contract: props.contract, testIDPrefix: `${prefix}-full` }); }} /> : null}
             </SectionContentRow> : null}
             {shown !== undefined && !editing && !heldReading && !wait?.settlement && props.resultSourceLabel ? <SectionContentRow testID={`${prefix}-source`}>
                 <Text style={styles.secondary}>{props.resultSourceLabel}</Text>

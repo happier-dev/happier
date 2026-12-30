@@ -26553,6 +26553,7 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
         editedByPerson: 'Editado por outra pessoa',
         previousAttempt: 'Tentativa anterior',
         useBody: "As próximas etapas recebem exatamente o que você vê. Sem turno do agente.",
+        useFilesBody: "As próximas etapas recebem este texto e podem abrir seus arquivos. Sem turno do agente.",
         usePlanBody: "Aceita exatamente este plano. Sem turno do agente.",
         reportBackTitle: ({ session }) => "Reportar para " + session,
         reportBackBody: ({ session }) => session + " recebe o resultado desta execução ao terminar.",

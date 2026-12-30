@@ -17,6 +17,7 @@ import { resolveTranscriptMessageDisplayText } from '../messageDisplayText';
 import { useOptionalSessionTranscriptSource } from '../source/SessionTranscriptSourceContext';
 import { useTranscriptRowLayoutMutation } from '../measurement/TranscriptRowLayoutMutationContext';
 import { readWorkflowTurnProvenance } from '../turnGrouping/workflowTranscriptTurns';
+import { readWorkflowStepReport } from '../workflowStep/workflowStepReport';
 
 /** Presentation of a producer-observed quiet turn, not a notification classifier. */
 export const QuietWorkflowTurn = React.memo(function QuietWorkflowTurn(props: Readonly<{
@@ -35,7 +36,7 @@ export const QuietWorkflowTurn = React.memo(function QuietWorkflowTurn(props: Re
     const sessionRestart = useOptionalSessionTranscriptSource()?.useSessionRestart?.();
     const reply = props.messages.find((message) => message.kind === 'agent-text' && !message.isThinking);
     const firstLine = reply?.kind === 'agent-text'
-        ? (resolveTranscriptMessageDisplayText(reply, { sessionRestart }).text ?? '').split(/\r?\n/, 1)[0] : '';
+        ? (readWorkflowStepReport(reply)?.summary ?? resolveTranscriptMessageDisplayText(reply, { sessionRestart }).text ?? '').split(/\r?\n/, 1)[0] : '';
     const createdAt = reply?.createdAt ?? props.userMessage.createdAt;
     const timestamp = formatTranscriptMessageTimestamp(createdAt);
     const time = timestamp ? formatWithCachedDateTimeFormatter(new Date(createdAt), undefined, { timeStyle: 'short' }) : null;

@@ -57,7 +57,7 @@ export function WorkflowRunReportCard(
   const { value, contract } = props.report;
   const prefix = props.testIDPrefix;
   const namesFiles = typeof value === 'string' && namesReturnedFile(value);
-  const results = useWorkflowRunResults(namesFiles && props.results ? props.results : NO_RESULTS);
+  const { rows: results } = useWorkflowRunResults(namesFiles && props.results ? props.results : NO_RESULTS);
   const shownValue = React.useMemo(
     () => typeof value === 'string' && namesFiles ? readReturnedLines(value, new Set(results.map(({ key }) => key))) : value,
     [namesFiles, results, value],

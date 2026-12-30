@@ -361,6 +361,7 @@ export const en = {
         editedByPerson: 'Edited by another person',
         previousAttempt: 'Previous attempt',
         useBody: "Later steps get exactly what you see. No agent turn.",
+        useFilesBody: "Later steps get this text and can open its files. No agent turn.",
         usePlanBody: "Uses exactly this plan. No agent turn.",
         reportBackTitle: ({ session }: { session: string }) => "Report back to " + session,
         reportBackBody: ({ session }: { session: string }) => session + " gets this run’s result when it finishes.",

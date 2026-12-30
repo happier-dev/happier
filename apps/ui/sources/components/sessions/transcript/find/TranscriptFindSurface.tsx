@@ -19,6 +19,7 @@ import { useActiveServerAccountScopeLifetime, useWorkflowRunRows } from '@/sync/
 import { workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
 import { useSessionDebugInformationEnabled } from '@/sync/runtime/useSessionDebugInformationEnabled';
 import { useReviewRunsComments } from '@/components/sessions/reviews/findings/useReviewRunComments';
+import { readWorkflowStepReportAt } from '../workflowStep/workflowStepReport';
 import { collectStructuredMessageReviewRunTargets, structuredMessageFindUsesSessionMessages } from '../structured/StructuredMessageBlock';
 import { normalizeToolNameForView } from '@/components/tools/normalization/policy/normalizeToolNameForView';
 import { useWorkflowRunForToolUseId, useWorkflowRunHeadlineLookup } from '@/components/sessions/workState/useSessionWorkflowActivity';
@@ -263,7 +264,8 @@ function TranscriptFindActive(props: Props & Readonly<{
     const loadedOutputSnapshot = useLoadedToolOutputSnapshot(outputScope, props.sessionId, props.visible);
     const displayContexts = React.useMemo(() => {
         const next = new Map<string, TranscriptFindTextContext>();
-        for (const message of messages) {
+        for (const [index, message] of messages.entries()) {
+            const workflowStepReport = readWorkflowStepReportAt(messages, index);
             const usesSessionMessages = structuredMessageFindUsesSessionMessages(message, debugInformationEnabled);
             const detail = workflowDetails.get(message.id);
             const context: TranscriptFindTextContext = {
@@ -273,6 +275,7 @@ function TranscriptFindActive(props: Props & Readonly<{
                 canNavigate: props.source.navigate !== null, canSendMessages, canOpenFiles: canOpenFiles === true,
                 canJumpToAnchor: canOpenFiles === true && props.source.navigate !== null,
                 hasWorkspacePath: Boolean(workspacePath),
+                ...(workflowStepReport ? { workflowStepReport } : {}),
                 ...(usesSessionMessages ? { sessionMessages: messages } : {}),
                 ...(usesSessionMessages && props.source.navigate === null ? { readReviewComments } : {}),
                 ...(message.kind === 'tool-call' ? { metadata, accountScope, permissionDisabledReason,

@@ -22,6 +22,7 @@ import { useTranscriptWorkflowRunAnswer } from '@/components/sessions/transcript
 import { buildSessionExecutionRunRouteHref } from '@/components/sessions/agents/navigation/buildSessionExecutionRunRouteHref';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { useArtifactOpener } from '@/components/artifacts/useArtifactOpener';
+import type { UnkeptStepFile } from '@/components/results/returnedResult';
 import { ReturnedResults, type ReturnedResultsItem } from '@/components/results/ReturnedResults';
 import { Icon } from '@/components/ui/icons/Icon';
 import { describeWorkKind, WORKER_KIND_GLYPHS } from './workerKindGlyphs';
@@ -123,6 +124,11 @@ function buildWorkerUpdateDisplayText(update: WorkerUpdateV1, options: Readonly<
 /** What the worker wrote, in its own Markdown; every other field is a plain sentence of ours. */
 const MARKDOWN_FIELDS: ReadonlySet<string> = new Set(['result', 'deviations', 'nextStep']);
 
+/** What the worker wrote beside its result, as `WorkerReportNotes` draws it. */
+export function projectWorkerReportNotesFindText(notes: Pick<WorkerUpdateV1, 'deviations' | 'nextStep'>): readonly StructuredFindTextBlock[] {
+    return (['deviations', 'nextStep'] as const).flatMap(field => notes[field] ? [{ id: `structured-worker-${field}`, text: notes[field], format: 'markdown' as const }] : []);
+}
+
 /** Historical completion rows consume the same human fields as the actual shared worker card. */
 export function projectWorkerUpdateFindText(update: WorkerUpdateV1, options: Readonly<{ title?: string; at?: number; canInspect?: boolean }> = {}): readonly StructuredFindTextBlock[] {
     const content = buildWorkerUpdateDisplayText(update, options);
@@ -163,15 +169,26 @@ async function openDeliverable(reference: WorkerDeliverableReferenceV1, serverId
     }
 }
 
-function WorkerDeliverables(props: Readonly<{ deliverables: readonly WorkerDeliverableReferenceV1[]; serverId: string | null | undefined; enabled: boolean }>) {
+/** What the worker wrote beside its result, in its own Markdown. */
+export function WorkerReportNotes({ deviations, nextStep }: Pick<WorkerUpdateV1, 'deviations' | 'nextStep'>) {
+    const find = useStructuredFindState();
+    const written = (field: string, text: string) => <MarkdownView testID={`worker-update-${field}`} markdown={text} profile="document" textStyle={styles.result}
+        findSourceRanges={find.ranges(`structured-worker-${field}`)} findActive={find.findActive} />;
+    return <>
+        {deviations ? written('deviations', deviations) : null}
+        {nextStep ? written('nextStep', nextStep) : null}
+    </>;
+}
+
+export function WorkerDeliverables(props: Readonly<{ deliverables: readonly WorkerDeliverableReferenceV1[]; serverId: string | null | undefined; enabled: boolean; stepFile?: UnkeptStepFile }>) {
     const { navigate, sessionId } = useSessionTranscriptSource();
-    const { deliverables, serverId, enabled } = props;
+    const { deliverables, serverId, enabled, stepFile } = props;
     const openArtifact = useArtifactOpener({ sessionId, serverId: serverId ?? null, navigate });
     const items = React.useMemo(() => deliverables.map((reference, index): ReturnedResultsItem => {
         const opens = enabled && Boolean(serverId) && ('url' in reference || navigate !== null);
-        return { key: `${serverId}:${index}`, testID: `worker-deliverable:${index}`, reference,
+        return { key: `${serverId}:${index}`, testID: `worker-deliverable:${index}`, reference, stepFile,
             ...(opens && serverId ? { onOpen: () => openDeliverable(reference, serverId, navigate, openArtifact) } : {}) };
-    }), [deliverables, enabled, navigate, openArtifact, serverId]);
+    }), [deliverables, enabled, navigate, openArtifact, serverId, stepFile]);
     return <ReturnedResults testID="worker-deliverables" items={items} serverId={serverId} />;
 }
 
@@ -360,8 +377,6 @@ const WorkerUpdateCardBody = React.memo(function WorkerUpdateCardBody(props: Wor
         const ranges = find.ranges(`structured-worker-${field}`);
         return ranges?.length ? <FindHighlightedText text={text} ranges={ranges} /> : text;
     };
-    const written = (field: string, text: string) => <MarkdownView testID={`worker-update-${field}`} markdown={text} profile="document" textStyle={styles.result}
-        findSourceRanges={find.ranges(`structured-worker-${field}`)} findActive={find.findActive} />;
     const engine = update.engine;
     const pointer = update.transcriptPointer;
     const serverId = props.serverId ?? transcriptSource.serverId;
@@ -431,8 +446,7 @@ const WorkerUpdateCardBody = React.memo(function WorkerUpdateCardBody(props: Wor
         : props.children;
     const body = resultBody || content.issue || content.deviations || content.nextStep || update.deliverables?.length || answersAddress ? <>
         {resultBody}
-        {content.deviations ? written('deviations', content.deviations) : null}
-        {content.nextStep ? written('nextStep', content.nextStep) : null}
+        <WorkerReportNotes deviations={content.deviations} nextStep={content.nextStep} />
         {content.issue ? <StructuredFindText blockId="structured-worker-issue" testID="worker-update-issue"
             selectable style={styles.issue} text={content.issue} /> : null}
         {content.issue && content.technicalLines.length ? <TechnicalDetailsDisclosure testID="worker-update-details-toggle"

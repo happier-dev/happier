@@ -26504,6 +26504,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         editedByPerson: '他のユーザーが編集',
         previousAttempt: '前の試行',
         useBody: "後続のステップは表示された内容をそのまま受け取ります。エージェントのターンはありません。",
+        useFilesBody: "後続のステップはこのテキストを受け取り、そのファイルを開けます。エージェントのターンはありません。",
         usePlanBody: "この計画をそのまま承認します。エージェントのターンはありません。",
         reportBackTitle: ({ session }) => "結果を報告: " + session,
         reportBackBody: ({ session }) => session + " に実行完了時の結果を送ります。",

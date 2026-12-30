@@ -2,10 +2,10 @@ import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
-import { decodeExecutionRunJsonText } from '@happier-dev/protocol/execution/runs/resultContract';
 import {
   SessionUpdatePostInputV1Schema,
   WorkerDeliverableReferenceV1Schema,
+  readWorkerReportTextV1,
   workerDeliverablesBelongToSessionV1,
   type SessionUpdatePostInputV1,
 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
@@ -217,18 +217,15 @@ export function createWorkflowStepReportPreparation(openPublication: OpenPublica
     if (!sessionId || step.decisionMode !== undefined || step.result.kind !== 'text') return { result };
     const { value, consumedImageCount } = readWorkflowStepResult(step, result);
     if (typeof value !== 'string') return { result };
-    const decoded = decodeExecutionRunJsonText(value);
-    if (!decoded.ok) return { result };
+    const answer = readWorkerReportTextV1(value);
+    if (answer === null) return { result };
 
     const storeText = (text: string) => storeWorkflowStepResult(step, text, consumedImageCount);
-    const parsed = SessionUpdatePostInputV1Schema.safeParse(decoded.value);
-    if (!parsed.success) {
-      const text = renderIncompleteReport(decoded.value);
+    if ('rejected' in answer) {
+      const text = renderIncompleteReport(answer.rejected);
       return { result: text === undefined ? result : storeText(text) };
     }
-    const report = parsed.data;
-    // In a text step, a JSON object without the report's list is ordinary JSON.
-    if (!report.deliverables) return { result };
+    const { report } = answer;
     if (!reportHasFilesToKeep(report.deliverables)) return { result: storeText(renderReport(report)) };
     if (!workerDeliverablesBelongToSessionV1(report.deliverables, sessionId)) {
       return { result: storeText(renderReport(report, { failureCode: 'permission_denied' })) };

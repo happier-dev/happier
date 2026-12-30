@@ -26585,6 +26585,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         editedByPerson: 'Editat per una altra persona',
         previousAttempt: 'Intent anterior',
         useBody: "Els passos següents reben exactament el que veus. Sense un torn de l’agent.",
+        useFilesBody: "Els passos següents reben aquest text i poden obrir-ne els fitxers. Sense un torn de l’agent.",
         usePlanBody: "Accepta exactament aquest pla. Sense un torn de l’agent.",
         reportBackTitle: ({ session }) => "Informa a " + session,
         reportBackBody: ({ session }) => session + " rep el resultat d’aquesta execució quan acaba.",

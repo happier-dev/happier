@@ -1,4 +1,6 @@
 import type { Message } from '@happier-dev/session-core/messages';
+import type { SessionUpdatePostInputV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
+import { projectWorkerReportNotesFindText } from '@/components/sessions/work/WorkerUpdateCard';
 import { projectToolFindText, type ToolFindTextContext } from '@/components/tools/renderers/core/toolDisplayText';
 import { resolveTranscriptMessageDisplayText, type TranscriptMessageDisplayOptions } from '../messageDisplayText';
 import type { StructuredFindTextBlock, StructuredFindTextContext } from '../structured/structuredFindText';
@@ -24,6 +26,8 @@ export type TranscriptFindTextBlock = FindDisplayText & Readonly<{
 
 export type TranscriptFindTextContext = ToolFindTextContext & TranscriptMessageDisplayOptions & StructuredFindTextContext & Readonly<{
     workflowRunCardTitle?: string;
+    /** The report a Workflow step's row shows in place of its text. */
+    workflowStepReport?: SessionUpdatePostInputV1;
 }>;
 
 function projectStructuredBlocks(blocks: readonly StructuredFindTextBlock[]): TranscriptFindTextBlock[] {
@@ -39,11 +43,13 @@ function projectStructuredBlocks(blocks: readonly StructuredFindTextBlock[]): Tr
 export function projectTranscriptFindText(message: Message, context?: TranscriptFindTextContext): readonly TranscriptFindTextBlock[] {
     if (message.kind === 'user-text' || message.kind === 'agent-text') {
         // Find keeps renderer-source offsets; its Markdown projection removes destinations.
-        const { text } = resolveTranscriptMessageDisplayText(message, { ...context, preserveInlineReferences: true });
+        const report = context?.workflowStepReport;
+        const { text } = resolveTranscriptMessageDisplayText(report ? { ...message, text: report.summary } : message, { ...context, preserveInlineReferences: true });
         if (text === null) return [];
         const structured = projectStructuredMessageFindText(message, context);
         if (structured !== null) return projectStructuredBlocks(structured);
-        return [{ id: 'text', kind: 'markdown', sourceText: text, ...projectMarkdownFindText(text) }];
+        return [{ id: 'text', kind: 'markdown', sourceText: text, ...projectMarkdownFindText(text) },
+            ...(report ? projectStructuredBlocks(projectWorkerReportNotesFindText(report)) : [])];
     }
     if (message.kind === 'tool-call') {
         message = projectReviewToolMessage(message);

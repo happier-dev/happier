@@ -19,7 +19,7 @@ export type WorkflowRunResultsAddress = Readonly<{ serverId: string; runId: stri
 /** The results the steps of this Run gave back, newest first. */
 export function useWorkflowRunResults({ serverId, runId, enabled }: WorkflowRunResultsAddress) {
     const scope = React.useMemo((): ReturnedResultsScope => ({ kind: 'run', serverId, runId }), [runId, serverId]);
-    return useReturnedResults(scope, { enabled, reuseCurrent: true }).rows;
+    return useReturnedResults(scope, { enabled, reuseCurrent: true });
 }
 
 /** What came back from this Run, under its outcome. A Run without a result has no such group. */
@@ -29,7 +29,7 @@ export function WorkflowRunCameBack({ serverId, runId, enabled, phone, testID, s
     style?: StyleProp<ViewStyle>;
 }>) {
     const router = useRouter();
-    const rows = useWorkflowRunResults({ serverId, runId, enabled });
+    const { rows } = useWorkflowRunResults({ serverId, runId, enabled });
     const [showsAll, setShowsAll] = React.useState(false);
     const items = React.useMemo(() => (showsAll ? rows : rows.slice(0, RESULT_ROWS)).map((row): ReturnedResultsItem => ({
         key: row.key,

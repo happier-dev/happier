@@ -76,8 +76,14 @@ function readAddress(url: string): Readonly<{ host: string; pullRequest: Readonl
     }
 }
 
+/**
+ * A Workflow step's file without a kept entry. Its report can't say where the file is: the Run decides that after the
+ * answer. `settling`: not decided, or not known here. `not_kept`: the Run is done with the step and kept no entry.
+ */
+export type UnkeptStepFile = 'settling' | 'not_kept';
+
 /** What one returned thing says in the small What came back. Everything comes from the report itself: no read. */
-export function presentReturnedResult(reference: ReturnedResultReference): ReturnedResultPresentation {
+export function presentReturnedResult(reference: ReturnedResultReference, stepFile?: UnkeptStepFile): ReturnedResultPresentation {
     switch (reference.kind) {
         case 'artifact':
         case 'screenshot': {
@@ -94,8 +100,9 @@ export function presentReturnedResult(reference: ReturnedResultReference): Retur
             // Neither a missing file nor one outside the worker's folder can be read there now.
             const unreadable = reference.notKept?.code === 'ENOENT' || reference.notKept?.code === 'artifact_source_forbidden';
             return { icon: KIND_ICONS[kind], title: reference.title ?? readPathTitle(reference.path) ?? reference.path,
-                fact: t('sessionWork.cameBack.onWorkersComputer'), open: unreadable ? null : t(`sessionWork.cameBack.open.${kind}`),
-                problem: reference.notKept ? describeNotKept(reference.notKept.code) : null };
+                fact: stepFile ? null : t('sessionWork.cameBack.onWorkersComputer'), open: unreadable ? null : t(`sessionWork.cameBack.open.${kind}`),
+                problem: stepFile === 'not_kept' ? t('sessionWork.cameBack.notKept.step')
+                    : reference.notKept ? describeNotKept(reference.notKept.code) : null };
         }
         case 'pull_request': {
             const { host, pullRequest } = readAddress(reference.url);

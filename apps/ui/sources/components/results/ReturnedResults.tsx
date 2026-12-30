@@ -15,12 +15,14 @@ import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { ResultPicture, type ResultPictureEntry, type ResultPictureSize } from './ResultPicture';
 import { describeResultChecks, ResultCheckLine } from './ResultChecks';
-import { presentReturnedResult, type ReturnedResultReference } from './returnedResult';
+import { presentReturnedResult, type ReturnedResultReference, type UnkeptStepFile } from './returnedResult';
 
 export type ReturnedResultsItem = Readonly<{
     key: string;
     testID: string;
     reference: WorkerDeliverableReferenceV1;
+    /** Files a Workflow step returned: what is known of one without a kept entry. */
+    stepFile?: UnkeptStepFile;
     /** When it came back, and to which conversation where several can be meant: they tell results of one name apart. */
     cameBack?: Readonly<{ at: number; by?: ArtifactReturnedV1['by']; to?: Readonly<{ serverId: string; sessionId: string | null }> }>;
     /** Opens it where it lives. False or a failure: it could not be opened. Absent: this place can't open anything. */
@@ -88,7 +90,7 @@ function useReturnedResultAudience(entry: ResultPictureEntry | null): string | n
 function ReturnedResultRow({ item, serverId, divided, layout, pictures, origin }: ReturnedRowProps & Readonly<{ origin?: string | null }>) {
     const [unavailable, setUnavailable] = React.useState(false);
     const { reference, onOpen } = item;
-    const { icon, title, fact, open, problem, kept } = presentReturnedResult(reference);
+    const { icon, title, fact, open, problem, kept } = presentReturnedResult(reference, item.stepFile);
     const press = onOpen && open ? async () => {
         setUnavailable(false);
         const opened = await Promise.resolve().then(onOpen).catch(() => false);

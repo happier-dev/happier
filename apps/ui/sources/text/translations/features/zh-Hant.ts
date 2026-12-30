@@ -26465,6 +26465,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         editedByPerson: '由其他人編輯',
         previousAttempt: '上一次嘗試',
         useBody: "後續步驟會收到你看到的確切內容。不啟動代理回合。",
+        useFilesBody: "後續步驟會收到這段文字，並可以開啟其中的檔案。不啟動代理回合。",
         usePlanBody: "接受此計畫的確切內容。不啟動代理回合。",
         reportBackTitle: ({ session }) => "回報給 " + session,
         reportBackBody: ({ session }) => session + " 會在此執行結束後收到結果。",

@@ -740,7 +740,7 @@ it.each(['undefined', 'unresolved'] as const)('holds an ordinary wait key during
   expect(waits).toBe(1);
 });
 
-it.each(['finished', 'ended', 'session-wait', 'project', 'review', 'retained', 'refused', 'unavailable', 'prose', 'requester', 'other-sign-in', 'other-session', 'revision', 'stop', 'independent-run', 'abort'] as const)(
+it.each(['finished', 'ended', 'session-wait', 'project', 'review', 'retained', 'refused', 'unavailable', 'prose', 'invalid-json', 'prose-before-json', 'requester', 'other-sign-in', 'other-session', 'revision', 'stop', 'independent-run', 'abort'] as const)(
   'settles a recovered Session file report (%s)',
   async scenario => {
     const rootId = '33333333-3333-4333-8333-333333333333';
@@ -781,9 +781,14 @@ it.each(['finished', 'ended', 'session-wait', 'project', 'review', 'retained', '
     if (scenario === 'ended') kit.requestControl('cancelled');
 
     const prose = '  Finished writing.\n';
-    const answer = scenario === 'prose' ? prose : JSON.stringify({
+    const report = JSON.stringify({
       summary: 'Ready', deliverables: [{ kind: 'workspace_file', sessionId: scenario === 'other-session' ? 'foreign-session' : sessionId, path: 'report.md', title: 'Report' }],
     });
+    const textFallback = scenario === 'prose' ? prose
+      : scenario === 'invalid-json' ? report.slice(0, -1)
+      : scenario === 'prose-before-json' ? prose + report
+      : undefined;
+    const answer = textFallback ?? report;
     // Model the Artifact service's idempotent edition lookup at its transport boundary.
     const editions = new Map<string, string>(scenario === 'retained' ? [[eventId, 'kept-before-restart']] : []);
     const gated = scenario === 'revision' || scenario === 'stop' || scenario === 'independent-run' || scenario === 'abort';
@@ -891,10 +896,10 @@ it.each(['finished', 'ended', 'session-wait', 'project', 'review', 'retained', '
     const reopened = openWorkflowProgressStoredEnvelopeV1({ mode: 'plain', binding: binding(false),
       envelope: parseWorkflowStoredContentEnvelopeV1(row?.contentEnvelope) });
     const unavailable = ['ended', 'unavailable', 'refused', 'other-sign-in', 'other-session'].some(value => value === scenario);
-    const result = scenario === 'prose' ? prose : scenario === 'requester'
+    const result = textFallback ?? (scenario === 'requester'
       ? 'Ready\nReport: Not kept. Somebody else asked for this.'
       : unavailable ? 'Ready\nReport: Not kept. It is still on that computer.'
-      : `Ready\nReport, version 1 (Artifact ${scenario === 'retained' ? 'kept-before-restart' : 'entry-1'})`;
+      : `Ready\nReport, version 1 (Artifact ${scenario === 'retained' ? 'kept-before-restart' : 'entry-1'})`);
     expect(reopened).toMatchObject({ kind: 'available', content: { result } });
     if (scenario === 'requester') {
       expect(open).toHaveBeenCalledWith(expect.objectContaining({
@@ -902,7 +907,7 @@ it.each(['finished', 'ended', 'session-wait', 'project', 'review', 'retained', '
       }), expect.any(AbortSignal));
     }
     if (scenario === 'review') expect(reopened).toHaveProperty('content.review.resultSource.kind', 'execution_input');
-    expect(publish).toHaveBeenCalledTimes(scenario === 'revision' ? 2 : scenario === 'prose' || scenario === 'ended' || scenario === 'unavailable' || scenario === 'requester'
+    expect(publish).toHaveBeenCalledTimes(scenario === 'revision' ? 2 : textFallback !== undefined || scenario === 'ended' || scenario === 'unavailable' || scenario === 'requester'
       || scenario === 'other-sign-in' || scenario === 'other-session' ? 0 : 1);
     for (const [file, returned] of publish.mock.calls) {
       expect(file).toEqual({ path: 'report.md', title: 'Report' });
@@ -911,7 +916,7 @@ it.each(['finished', 'ended', 'session-wait', 'project', 'review', 'retained', '
       if (scenario === 'project') expect(returned.returned).not.toHaveProperty('forSessionId');
       else expect(returned.returned.forSessionId).toBe('session-origin');
     }
-    expect(editions.size).toBe(scenario === 'prose' || unavailable || scenario === 'requester' ? 0 : 1);
+    expect(editions.size).toBe(textFallback !== undefined || unavailable || scenario === 'requester' ? 0 : 1);
   },
 );
 

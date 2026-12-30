@@ -26607,6 +26607,7 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
         editedByPerson: 'Изменено другим человеком',
         previousAttempt: 'Предыдущая попытка',
         useBody: "Следующие шаги получат именно то, что вы видите. Без хода агента.",
+        useFilesBody: "Следующие шаги получат этот текст и смогут открыть его файлы. Без хода агента.",
         usePlanBody: "Принимает именно этот план. Без хода агента.",
         reportBackTitle: ({ session }) => "Сообщить результат: " + session,
         reportBackBody: ({ session }) => session + " получит результат этого запуска после завершения.",
