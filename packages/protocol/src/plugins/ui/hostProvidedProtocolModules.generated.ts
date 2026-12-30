@@ -1003,8 +1003,8 @@ import * as m998 from '../../broker/brokerRentalManualCompletionV1.js';
 import * as m999 from '../../broker/brokerRentalReceiptV1.js';
 import * as m1000 from '../../broker/brokerRentalScheduledDeliveryV1.js';
 import * as m1001 from '../../broker/brokerRentalStartV1.js';
-import * as m1002 from '../../broker/brokerSavedSecretWithdrawalV1.js';
-import * as m1003 from '../../broker/brokerScheduledJobOperationIdV1.js';
+import * as m1002 from '../../broker/brokerScheduledJobOperationIdV1.js';
+import * as m1003 from '../../broker/hostedBrokerPluginDeclarations.generated.js';
 import * as m1004 from '../../browser/adapters/index.js';
 import * as m1005 from '../../browser/adapters/kinds.js';
 import * as m1006 from '../../browser/adapters/v1.js';
@@ -4978,8 +4978,8 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/broker/brokerRentalReceiptV1': async () => m999,
     '@happier-dev/protocol/broker/brokerRentalScheduledDeliveryV1': async () => m1000,
     '@happier-dev/protocol/broker/brokerRentalStartV1': async () => m1001,
-    '@happier-dev/protocol/broker/brokerSavedSecretWithdrawalV1': async () => m1002,
-    '@happier-dev/protocol/broker/brokerScheduledJobOperationIdV1': async () => m1003,
+    '@happier-dev/protocol/broker/brokerScheduledJobOperationIdV1': async () => m1002,
+    '@happier-dev/protocol/broker/hostedBrokerPluginDeclarations.generated': async () => m1003,
     '@happier-dev/protocol/browser/adapters/index': async () => m1004,
     '@happier-dev/protocol/browser/adapters/kinds': async () => m1005,
     '@happier-dev/protocol/browser/adapters/v1': async () => m1006,

@@ -280,9 +280,9 @@ export type WorkflowsActionInputById = {
         sourceArtifactId?: string | undefined;
         starterOrigin?: 'builtin:improve-through-experiments' | undefined;
         starter?: 'current_account' | undefined;
-        states?: ('cancelled' | 'claimed' | 'dispatch_failed' | 'expired' | 'failed' | 'interrupted' | 'missed' | 'outcome_uncertain' | 'pause_requested' | 'paused' | 'queued' | 'running' | 'skipped' | 'succeeded' | 'waiting_for_review')[] | undefined;
         runIds?: string[] | undefined;
         sourceArtifactIds?: string[] | undefined;
+        states?: ('cancelled' | 'claimed' | 'dispatch_failed' | 'expired' | 'failed' | 'interrupted' | 'missed' | 'outcome_uncertain' | 'pause_requested' | 'paused' | 'queued' | 'running' | 'skipped' | 'succeeded' | 'waiting_for_review')[] | undefined;
         includeTriggerDispositions?: true | undefined;
         includeRunDisplay?: boolean | undefined;
     };
