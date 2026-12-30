@@ -198,7 +198,7 @@ const HOST_MESSAGE_ENVELOPE_KEYS = new Set(['version', 'direction', 'identity', 
 const RESPONSE_ENVELOPE_KEYS = new Set(['version', 'identity', 'sequence', 'requestSequence', 'kind', 'payload']);
 const BOOTSTRAP_CAPABILITY_KEYS = new Set(['accountData', 'mountedRender', 'questionPage']);
 
-function parseWireIdentity(raw: unknown): PluginUiHostApiWireIdentityV1 | null {
+export function parseWireIdentity(raw: unknown): PluginUiHostApiWireIdentityV1 | null {
     if (!isPlainObject(raw) || !hasOnlyKeys(raw, IDENTITY_KEYS)) return null;
     const instanceId = readNonEmptyTrimmedString(raw.instanceId);
     const mountNonce = readNonEmptyTrimmedString(raw.mountNonce);
@@ -228,7 +228,7 @@ function parseBootstrapConfig(raw: unknown): HostedWebBootstrapConfig | null {
     return { identity, frameOrigin: raw.frameOrigin, hostOrigin: raw.hostOrigin };
 }
 
-function parseWireEnvelope(raw: unknown): PluginUiHostApiWireEnvelopeV1 | null {
+export function parseWireEnvelope(raw: unknown): PluginUiHostApiWireEnvelopeV1 | null {
     if (!isPlainObject(raw) || raw.wireVersion !== PLUGIN_UI_HOST_API_WIRE_VERSION_V1) return null;
     const identity = parseWireIdentity(raw.identity);
     if (!identity || typeof raw.kind !== 'string') return null;

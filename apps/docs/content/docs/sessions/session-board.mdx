@@ -240,6 +240,19 @@ read the work for them until they allow it under **Settings → Actions**. If th
 access ends, the page goes away. Outside the session, such as in a public link, the page only says where it
 belongs. A posted snapshot keeps the rows as they were at that moment.
 
+### Pages that read or do something (in development)
+
+In 0.3 development source, a page an agent made can also show something a plugin
+provides, or run an action when you press a button. The agent says in advance what
+the page needs. The page gets only that, and nothing beyond what you may do yourself:
+an action that asks you first still asks you, and anything the agent didn't name is
+refused. If something a plugin provides is set to **Ask**, the page can't read it.
+
+The page needs no library for this. It calls `await window.happier.connect()` and
+then uses `readResource`, `watchResource` or `executeAction`, the same calls
+[plugin pages](/plugins/ui) use. A page that asks for nothing doesn't get
+`connect()`. It isn't part of a posted snapshot or a public link either.
+
 ## Plugin widgets and authored HTML
 
 Installed first-party and external plugins are trusted installed code and use

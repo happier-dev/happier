@@ -1,7 +1,8 @@
 import { build } from 'esbuild';
-import { chromium, type Frame } from 'playwright';
+import { chromium, webkit, type Frame } from 'playwright';
 import { buildCooperativeNavigationRuntimeScript } from '@happier-dev/peer-mediation/browser/collector/build';
 import type { BrowserFrameNavigationCommand, BrowserFrameNavigationState } from '../types';
+import { existsSync } from 'node:fs';
 import { createSocket } from 'node:dgram';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -33,6 +34,7 @@ type HarnessWindow = Window & { previewFrameHarness: {
     mountQuestionPage: (body: string) => void;
     mountCaller: (body: string) => void;
     mountCallerWork: (body: string) => void;
+    mountConnectCaller: (body: string) => void;
     updateCallerWork: (title: string) => void;
     openedWorkRows: unknown[];
     mountWidget: (source: ArtifactHtmlBundleV1, viewportHeight: number) => void;
@@ -885,6 +887,75 @@ describe('caller-authored hosted frame requests in Chromium', () => {
         } finally { await browser.close(); }
     });
 
+    for (const { name, launch } of [
+        { name: 'Chromium', launch: () => chromium.launch({ executablePath: resolveChromiumExecutable() }) },
+        { name: 'WebKit', launch: () => webkit.launch() },
+    ]) {
+        it(`connects an unbundled page with Work and declaration refusals in ${name}`, async (context) => {
+            if (name === 'WebKit' && !existsSync(webkit.executablePath())) return context.skip();
+            const browser = await launch().catch(error => {
+                if (name === 'WebKit' && /missing dependencies|error while loading shared libraries/iu.test(String(error))) return null;
+                throw error;
+            });
+            if (!browser) return context.skip();
+            try {
+                const page = await browser.newPage();
+                await page.goto(origin);
+                await page.addScriptTag({ url: `${origin}/bundle.js` });
+                const script = `<script type="module">
+const api = await window.happier.connect(), out = document.querySelector('output');
+const work = { hostRead: 'session.work.get', input: {} };
+const read = async ref => JSON.parse(new TextDecoder().decode((await api.readResource(ref)).bytes));
+const render = async () => { out.textContent = (await read(work)).rows[0].title; };
+if (out.hasAttribute('data-work')) { await api.watchResource(work, e => { if (e.kind === 'invalidated') void render(); }); await render(); }
+else { out.textContent = (await read({ pluginId: 'acme.preview', localId: 'status' })).resource + ' / ' + (await api.executeAction('session.messages.recent.get', {})).action; }
+                </script>`;
+                await page.evaluate(html => (window as unknown as HarnessWindow).hostedFrameHarness.mountCallerWork(html),
+                    `<output data-work></output><script>const happier = 'Author owned'; document.body.dataset.own = happier;</script>${script}`);
+                const guest = page.frameLocator('[data-testid="work-caller"]').frameLocator('iframe');
+                await guest.locator('output').waitFor({ state: 'attached' });
+                expect(await guest.locator('output').evaluate(() => Reflect.has(window, 'happier'))).toBe(true);
+                const connectionMarker = 'happier.pluginUi.hostApiCorrelationSequence.v1';
+                expect(await guest.locator('output').evaluate((_element, marker) =>
+                    Array.from(document.scripts).some(script => script.textContent?.includes(marker)), connectionMarker)).toBe(true);
+                expect(await guest.locator('body').getAttribute('data-own')).toBe('Author owned');
+                expect(await guest.locator('output').evaluate(() => {
+                    const descriptor = Object.getOwnPropertyDescriptor(window, 'happier')!;
+                    const api = descriptor.value;
+                    return { keys: Object.keys(api), same: api.connect() === api.connect(),
+                        writable: descriptor.writable, configurable: descriptor.configurable };
+                })).toEqual({ keys: ['connect'], same: true, writable: true, configurable: true });
+                await expect.poll(() => guest.locator('output').textContent()).toBe('Preparing report');
+                await page.evaluate(() => (window as unknown as HarnessWindow).hostedFrameHarness.updateCallerWork('Report ready'));
+                await expect.poll(() => guest.locator('output').textContent()).toBe('Report ready');
+
+                await page.evaluate(html => (window as unknown as HarnessWindow).hostedFrameHarness.mountConnectCaller(html), `<output></output>${script}`);
+                const ordinary = page.frameLocator('[data-testid="connect-caller"]').frameLocator('iframe');
+                await expect.poll(() => ordinary.locator('output').textContent()).toBe('Read declared Resource / Ran declared Action');
+                const refusals = await ordinary.locator('output').evaluate(async () => {
+                    const api = await Reflect.get(window, 'happier').connect();
+                    const outcomes = await Promise.allSettled([
+                        api.readResource({ pluginId: 'acme.preview', localId: 'undeclared' }),
+                        api.executeAction('session.retention.summary.get', {}),
+                    ]);
+                    return outcomes.map(result => result.status === 'rejected'
+                        ? { code: result.reason.code, diagnostics: result.reason.diagnostics?.map((diagnostic: { code: string }) => diagnostic.code) } : result.status);
+                });
+                expect(refusals).toEqual([
+                    { code: 'denied', diagnostics: ['caller_capability_not_admitted'] },
+                    { code: 'denied', diagnostics: ['caller_capability_not_admitted'] },
+                ]);
+
+                await page.evaluate(() => (window as unknown as HarnessWindow).hostedFrameHarness.mountCaller('<p>Empty declaration</p>'));
+                const empty = page.frameLocator('[data-testid="caller"]').frameLocator('iframe').getByText('Empty declaration');
+                expect(await empty.evaluate((_element, marker) => ({
+                    hasName: Reflect.has(window, 'happier'),
+                    hasClient: Array.from(document.scripts).some(script => script.textContent?.includes(marker)),
+                }), connectionMarker)).toEqual({ hasName: false, hasClient: false });
+            } finally { await browser.close(); }
+        });
+    }
+
     it('keeps the Work guest focused and scrolled on live updates and opens a row only after a real press', async () => {
         const browser = await chromium.launch({ executablePath: resolveChromiumExecutable() });
         try {
@@ -905,6 +976,12 @@ describe('caller-authored hosted frame requests in Chromium', () => {
             await expect.poll(() => guest.locator('#open-result').textContent()).toBe('denied');
             expect(await openedRows()).toEqual([]);
             expect(await guest.locator('#work-title').textContent()).toBe('Preparing report');
+            // The independently bundled SDK and the App-supplied client use the same live document.
+            expect(await guest.evaluate(async () => {
+                const api = await Reflect.get(window, 'happier').connect();
+                const work = await api.readResource({ hostRead: 'session.work.get', input: {} });
+                return JSON.parse(new TextDecoder().decode(work.bytes)).rows[0].title;
+            })).toBe('Preparing report');
 
             const draft = guest.getByRole('textbox', { name: 'Draft' });
             await draft.fill('unfinished draft');

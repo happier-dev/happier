@@ -23,6 +23,7 @@ export type PreparedCallerHostedHtmlSurface =
         }>;
         advertisedHostMethods: readonly PluginUiHostMethodV1[];
         sessionWork?: true;
+        callerConnect: boolean;
         /** The exact immutable mount input; outer Session authority binds refs. */
         capabilityManifest: Readonly<{
             version: 1;
@@ -81,6 +82,7 @@ export function prepareCallerHostedHtmlSurface(input: Readonly<{
             networkOrigins: admission.capabilities.networkOrigins,
             network: admission.capabilities.network === 'origins' ? undefined : admission.capabilities.network,
         }),
+        callerConnect: admission.capabilities.actions.length > 0 || admission.capabilities.resources.length > 0,
         advertisedHostMethods: admission.advertisedHostMethods,
         capabilityManifest: Object.freeze({
             version: 1 as const,

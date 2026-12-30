@@ -459,9 +459,13 @@ export function cloneCanonicalStrictPluginJsonValue(value: unknown, path: string
   return walkStrictPluginJsonValue(value, path, true, undefined, options?.omitUndefinedObjectMembers, true);
 }
 
-/** @internal Native optional members omit undefined exactly at the JSON transport boundary. */
-export function cloneNativeJsonValueForTransport(value: unknown, path: string): unknown {
-  return walkStrictPluginJsonValue(value, path, true, undefined, true);
+/** @internal Clone native JSON for transport, omitting undefined optional members by default. */
+export function cloneNativeJsonValueForTransport(
+  value: unknown,
+  path: string,
+  options?: Readonly<{ omitUndefinedObjectMembers: false }>,
+): unknown {
+  return walkStrictPluginJsonValue(value, path, true, undefined, options?.omitUndefinedObjectMembers ?? true);
 }
 
 /** @internal Feature-owned bounded cloning through the one strict JSON walker. */

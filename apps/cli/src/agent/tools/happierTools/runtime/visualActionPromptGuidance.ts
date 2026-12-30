@@ -10,7 +10,23 @@ Call \`action_execute\` with \`session.board.item.upsert\` and structured input.
 
 HTML controls follow the viewer theme without imports. Wrap native inputs in \`happier-tabs role="radiogroup" aria-label="…"\` (label and radio per tab), \`happier-slider label="…" unit="…"\` (range), \`happier-select\` (select), or \`happier-toggle\` (label and checkbox with role="switch"). Use \`happier-button\` for buttons (variant="primary" for the main one), \`happier-stats\` with \`happier-stat\` (label, <b> value, <small> context), \`happier-legend\` (child per series), and \`happier-table\` (table). Read values and events from native elements. Use \`--happier-series-1\`, \`-2\`, \`-3\` and \`--happier-plugin-color-*\` for colors. A page with fixed colors shows as a light page on white, in dark mode too. To fit dark as well, use these values, or declare \`color-scheme: light dark\` and give both sets of colors.
 
-For live Work in a Session HTML visual, declare only the Session Work Resource with empty input and watch it for the current viewer's facts. Use \`{hostRead:'session.work.get',input:{}}\` in \`resources\`, request \`readResource\` and \`watchResource\`, and declare \`network:'none'\`. Read after the watch acknowledges and on invalidation. Keep the page usable when Work is unavailable and use its opaque row key only to ask the App to open a displayed row after a press.
+A page that shows a plugin Resource, runs an Action or follows this Session's Work declares each one in \`item.source.requestedCapabilities\` and reaches it through \`window.happier\`, which is there without an import. Only what is declared answers; everything else is refused, and every call has the current viewer's rights. Declare:
+- a Resource: \`{ hostMethods: ['readResource', 'watchResource'], resources: [{ pluginId, localId }] }\`
+- an Action: \`{ hostMethods: ['executeAction'], actions: ['<action-id>'] }\`; run it after a press, not on load
+- Work: \`{ hostMethods: ['readResource', 'watchResource'], resources: [{ hostRead: 'session.work.get', input: {} }], network: 'none' }\`, alone on its page
+
+\`\`\`html
+<script type="module">
+const api = await window.happier.connect();
+const work = { hostRead: 'session.work.get', input: {} };
+const read = async ref => JSON.parse(new TextDecoder().decode((await api.readResource(ref)).bytes));
+const show = async () => { const { status, summary, rows } = await read(work); /* draw rows: row.title, row.status.word */ };
+await api.watchResource(work, event => { if (event.kind === 'invalidated') void show(); });
+await show();
+</script>
+\`\`\`
+
+Watch first, then read, and read again on \`invalidated\`. A refused or failed call rejects with a \`code\`: catch it and keep the page useful, also when the Work \`status\` isn't \`ready\`. After a press on a Work row with \`openable\`, \`api.openResource({ kind: 'sessionWorkRow', key: row.key })\` opens it in Happier. For an Action, call \`await api.executeAction('<action-id>', input)\`. If it asks the viewer first, it resolves with \`kind: 'approval_request_created'\`: say that it waits for a yes, not that it is done.
 
 After a successful visual, do not restate its contents in prose. A short conclusion or necessary caveat is enough. If admission fails or needs approval, report that outcome; do not claim the visual was shown.
 

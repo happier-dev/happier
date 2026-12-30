@@ -20,6 +20,8 @@ import { projectWork, type WorkItem, type WorkOpenTarget } from '@/components/se
 import { readSessionWorkStatusFacts } from '@/components/work/status/sessionWorkStatusFacts';
 import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { registerMountedWorkReadOwner } from '@/sync/ops/actions/mountedWorkReadAction';
+import { SESSION_RECENT_MESSAGES_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { EMPTY_PLUGIN_UI_PROJECTION } from '@/sync/domains/plugins/ui/projection';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { projectSelectedHostedWebBrowserArtifactAvailability } from '@/sync/domains/plugins/availability/hostedWebArtifactLease';
 import type { PluginSelectedArtifactLease } from '@/sync/domains/plugins/availability/artifactLease';
@@ -95,6 +97,54 @@ function mountQuestionPage(body: string) {
 function mountCaller(body: string) {
     heights.length = 0;
     root.render(<CallerPresentation body={body} />);
+}
+
+const connectResource = { pluginId: 'acme.preview', localId: 'status' };
+const connectDigest = `sha256:${'a'.repeat(64)}` as const;
+const connectDeclaration = {
+    hostMethods: ['executeAction', 'readResource'],
+    actions: [SESSION_RECENT_MESSAGES_GET_ACTION_ID_V1],
+    resources: [connectResource],
+};
+const connectRuntime: CallerHostedHtmlRuntime = {
+    ...callerRuntime,
+    admittedHostMethods: [...callerRuntime.admittedHostMethods, 'executeAction', 'readResource'],
+    createRequestController: publishResourceEvent => createSessionCallerHostedHtmlRequestController({
+        sessionId: 'connect-session', serverId: 'browser-home', serverIdentityId: 'browser-home', accountId: 'browser-account',
+        isAccountCurrent: () => true, isSessionCurrent: () => true, isSessionOwned: () => true,
+        publishResourceEvent, notify: () => undefined,
+        readActionsSettings: async () => normalizeActionsSettingsV1({ v: 1, actions: {} }),
+        // These are the host Action and daemon Resource boundaries. Admission, wire and response decoding are real.
+        executeHostAction: async () => ({ ok: true, result: { action: 'Ran declared Action' } }),
+        pluginTarget: { machineId: 'browser-machine', serverId: 'browser-home', isCurrent: () => true, projection: {
+            ...EMPTY_PLUGIN_UI_PROJECTION,
+            installedPackagesById: {
+                [connectResource.pluginId]: {
+                    id: connectResource.pluginId, displayName: 'Preview', enabled: true,
+                    source: { kind: 'localPath', locator: connectResource.pluginId }, occurrenceId: 'browser-preview',
+                },
+            },
+            resourcesById: {
+                [`${connectResource.pluginId}/${connectResource.localId}`]: {
+                    id: connectResource.localId, pluginId: connectResource.pluginId, resourceKind: 'config',
+                    path: 'status.json', digest: connectDigest, contentType: 'application/json', scope: 'session',
+                },
+            },
+        } },
+        readResource: async (_machine, request) => ({ supported: true, result: {
+            ok: true, resource: request.resource, kind: 'config', contentType: 'application/json',
+            digest: connectDigest, bytesBase64: btoa(JSON.stringify({ resource: 'Read declared Resource' })),
+        } }),
+    }),
+};
+
+function mountConnectCaller(body: string) {
+    root.render(<div style={{ height: 280, display: 'flex', flexDirection: 'column' }}>
+        <HostedHtmlSurfaceAdapter title="Connect caller" recordRevision="1" approvalSubject="browser-connect"
+            sessionId="connect-session" target={{ kind: 'session', sessionId: 'connect-session' }}
+            source={artifactHtmlBundleFromBodyV1(body)} requestedCapabilities={connectDeclaration}
+            runtime={connectRuntime} testID="connect-caller" />
+    </div>);
 }
 
 const workScope = { serverId: 'browser-home', accountId: 'browser-work-viewer' };
@@ -378,7 +428,7 @@ function mountPreview(url: string) {
 
 Object.assign(globalThis, { hostedFrameHarness: { mountRuntimeResources, runtimeResourceReadPaths, runtimeResourceCounts,
     expireRuntimeResourceLease: () => expireRuntimeResourceLease(), disconnectRuntimeResourceHost,
-    mountPreview, mount, mountBundle, mountCaller, mountQuestionPage, mountCallerWork, openedWorkRows, mountWidget, mountMcpApp, appToolCalls,
+    mountPreview, mount, mountBundle, mountCaller, mountQuestionPage, mountCallerWork, mountConnectCaller, openedWorkRows, mountWidget, mountMcpApp, appToolCalls,
     updateCallerWork: (title: string) => updateCallerWork(title),
     showMcpApp: (visible: boolean) => setAppVisible(visible), heights, events, activations, rejections,
     setCallerTheme: (theme: 'light' | 'dark') => UnistylesRuntime.setTheme(theme),

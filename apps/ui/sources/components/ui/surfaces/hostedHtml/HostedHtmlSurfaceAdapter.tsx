@@ -432,13 +432,15 @@ function CallerHostedHtmlSurface(props: CallerHostedHtmlSurfaceProps): React.Rea
             ...(captureExchange ? { onVisualSnapshotResponse: captureExchange.receive } : {}),
         } : null
     ), [attachHostMessages, bridge, captureExchange, frameIdentity]);
+    const callerConnect = prepared?.kind === 'admitted' && prepared.callerConnect;
     const bootstrapConfig = React.useMemo(() => (
         frameIdentity ? {
             identity: frameIdentity,
             frameOrigin: 'null' as const,
             hostOrigin: props.runtime.hostOrigin,
+            ...(callerConnect ? { callerConnect: true as const } : {}),
         } : null
-    ), [frameIdentity, props.runtime.hostOrigin]);
+    ), [callerConnect, frameIdentity, props.runtime.hostOrigin]);
     const securityPolicy = React.useMemo<PluginHostedWebSecurityPolicyV1 | null>(() => (
         prepared?.kind === 'admitted' ? {
             allowedNavigationOrigins: [],

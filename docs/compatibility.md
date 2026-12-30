@@ -14920,6 +14920,14 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, the App supplies `window.happier.connect()` to live
+caller-authored HTML with an admitted Action or Resource, including Work. It
+returns the same promise for that Document and negotiates the existing Plugin UI
+Host API. Older Apps omit the name. Saved HTML, published snapshots, public
+pages and installed-plugin pages do not receive it. The name is writable and
+configurable, and independently bundled SDK clients continue to negotiate their
+own connection.
+
 In unreleased 0.3, a quiet helper's stored worker update and Session Follow
 original can carry optional `quietV1` durations and a command label in the
 transcript content. The new App localizes those facts. It uses the original

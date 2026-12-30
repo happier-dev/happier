@@ -1,3 +1,4 @@
+import { installHostedHtmlPageClient } from './hostedHtmlPageClient.js';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import type {
@@ -128,6 +129,48 @@ function createStylesheetDocument() {
 }
 
 describe('hosted-web UI client bootstrap', () => {
+    it.each([
+        ['an undefined input member', 'example.run', { limit: undefined }],
+        ['a Date', 'example.run', new Date(0)],
+        ['NaN', 'example.run', Number.NaN],
+        ['a missing Action', undefined, {}],
+    ])('settles an inline client request with %s as invalid_payload', async (_label, action, input) => {
+        const harness = createRealm();
+        Object.defineProperty(harness.realm, '__HAPPIER_UI_FRAME_BOOTSTRAP_V1__', {
+            value: { identity, frameOrigin: 'null', hostOrigin: 'https://host.test' },
+        });
+        const { hostPort } = installDocumentChannel(harness.realm);
+        hostPort.onmessage = ({ data }) => queueMicrotask(() => {
+            const envelope = PluginHostedWebBridgeEnvelopeV1Schema.safeParse(data);
+            if (!envelope.success || envelope.data.kind !== 'hostApi') return;
+            const wire = PluginUiHostApiWireEnvelopeV1Schema.safeParse(envelope.data.payload);
+            // The browser host drops malformed envelopes before request dispatch.
+            if (!wire.success) return;
+            if (wire.data.kind === 'negotiate') hostPort.postMessage({
+                version: 1, sequence: envelope.data.sequence, requestSequence: envelope.data.sequence,
+                identity, kind: 'result', payload: {
+                    wireVersion: 1, identity, kind: 'negotiated', apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
+                    methods: ['executeAction'],
+                },
+            });
+            if (wire.data.kind === 'request') hostPort.postMessage({
+                version: 1, direction: 'hostToFrame', sequence: envelope.data.sequence, identity, kind: 'hostApi',
+                payload: { wireVersion: 1, identity, kind: 'result', requestId: wire.data.requestId,
+                    method: wire.data.method, result: 'ran' },
+            });
+        });
+        expect(installHostedWebPluginUiHostApiClientBootstrap(harness.realm, { callerPresentation: true })).toBe(true);
+        installHostedHtmlPageClient(harness.realm);
+        hostPort.postMessage(readyAcknowledgementMessage());
+        hostPort.postMessage(bootstrapMessage({ origin: 'null' }));
+        const realm = harness.realm as HostedWebPluginUiClientRealm & {
+            happier: { connect(): Promise<{ executeAction(action: unknown, input: unknown): Promise<unknown> }> };
+        };
+        const api = await realm.happier.connect();
+        await expect(api.executeAction('example.run', { limit: 1 })).resolves.toBe('ran');
+        await expect(api.executeAction(action, input)).rejects.toMatchObject({ code: 'invalid_payload' });
+    });
+
     it('hands the host a port from a sandboxed page that was loaded from a web address', async () => {
         const harness = createRealm();
         Object.defineProperty(harness.realm, 'origin', { value: 'null' });

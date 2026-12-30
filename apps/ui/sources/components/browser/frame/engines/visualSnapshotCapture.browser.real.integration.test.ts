@@ -136,13 +136,14 @@ it('replays a dated copy of the displayed page with readable pictures and two si
                     document.querySelector('#display').textContent = '47 workers';
                 });
             </script>`);
-        const liveHtml = await buildHostedHtmlDocument(bundle, { identity, frameOrigin: 'null', hostOrigin: 'null' }, {
+        const liveHtml = await buildHostedHtmlDocument(bundle, { identity, frameOrigin: 'null', hostOrigin: 'null', callerConnect: true }, {
             networkOrigins: [assets],
             visualSnapshotCapture: true,
         });
         const live = await mountHostedHtml(page, liveHtml, 'live', 'allow-scripts');
         await live.locator('#display').filter({ hasText: '47 workers' }).waitFor();
         expect(await live.locator('#name').inputValue()).toBe('Latest');
+        expect(await live.locator('#name').evaluate(() => Reflect.has(window, 'happier'))).toBe(true);
         expect(await live.locator('#remote-image').evaluate((image: HTMLImageElement) => image.currentSrc)).toBe(assets + '/picture.svg');
         expect(await live.locator('#unreadable').evaluate((canvas: HTMLCanvasElement) => {
             try { canvas.toDataURL(); return 'readable'; } catch (error) { return (error as Error).name; }
@@ -202,6 +203,7 @@ it('replays a dated copy of the displayed page with readable pictures and two si
         expect(await replay.getByRole('img', { name: 'External chart' }).boundingBox()).toMatchObject({ width: 64, height: 24 });
         expect(await replay.getByRole('img', { name: 'External picture' }).boundingBox()).toMatchObject({ width: 45, height: 28 });
         expect(await replay.locator('script').count()).toBe(0);
+        expect(await replay.locator('#display').evaluate(() => Reflect.has(window, 'happier'))).toBe(false);
         expect(await replay.locator('#link').getAttribute('href')).toBeNull();
         expect(await replay.locator('#unsafe-link').getAttribute('href')).toBeNull();
         expect(await replay.locator('#unsafe-link').getAttribute('onclick')).toBeNull();

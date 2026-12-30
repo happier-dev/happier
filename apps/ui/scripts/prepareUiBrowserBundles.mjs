@@ -14,7 +14,7 @@ export async function prepareHostedHtmlGuest(uiPackageDir, {
   const { buildHostedHtmlGuestBootstrap } = await import('../../../packages/plugin-sdk/scripts/buildHostedHtmlGuestBootstrap.mjs');
   return await buildHostedHtmlGuestBootstrap({
     packageRoot: resolve(repoRoot, 'packages/plugin-sdk'),
-    outputFile, metafile,
+    outputFile, metafile, includePageClient: true,
     // Hosted HTML draws plugin-ui's controls from plugin-ui's own metrics.
     presentationKit: resolve(repoRoot, 'packages/plugin-ui/src/hostedHtml/hostedHtmlKit.ts'),
   });
@@ -32,7 +32,7 @@ export async function readSourceBrowserSpecs(uiPackageDir) {
     generate: async ({ outputPath }) => {
       const result = await build(outputPath);
       return { outputPath, assetPaths: [], inputPaths: [tool(compiler), tool('../tools/sourceAsset.mjs'),
-        ...readBuildInputPaths({ ...result, absWorkingDir })] };
+        ...readBuildInputPaths({ ...result, absWorkingDir }, { metafile: result.callerMetafile, absWorkingDir })] };
     },
   });
   return [

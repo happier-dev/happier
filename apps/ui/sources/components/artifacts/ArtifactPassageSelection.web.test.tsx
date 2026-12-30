@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import * as React from 'react';
 import { act } from 'react-test-renderer';
+import { artifactHtmlBundleFromBodyV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { PublicShareReviewCommentInputV1Schema } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseMarkdown } from 'react-native-enriched-markdown/src/web/parseMarkdown';
@@ -579,4 +580,16 @@ it('finds the second mixed Markdown selection after a guest posts and the owner 
   expect(screen.findAllHostsByTestId(`artifact:passage-mark:${commentId}`)).toHaveLength(1);
   await act(async () => body.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: 108, clientY: 60 })));
   expect(onOpen).toHaveBeenCalledWith(commentId);
+});
+
+it('renders public caller HTML without the App-only page client', () => {
+  const guest = document.createElement('main');
+  renderPublicShareViewer(guest, { status: 'ready', title: 'Public widget', text: '',
+    html: artifactHtmlBundleFromBodyV1('<p>Published widget</p>'),
+    nextBeforeSeq: null, messagesAccessToken: null,
+  });
+  const html = guest.querySelector('iframe')?.srcdoc;
+  expect(html).toContain('Published widget');
+  expect(html).not.toContain('happier.pluginUi.hostApiCorrelationSequence.v1');
+  disposePublicShareViewerContent(guest);
 });
