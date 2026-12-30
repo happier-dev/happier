@@ -1,9 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useReducer, useState } from 'react';
 import { connectedEditorChoices, OFFICE_EDITOR_WORKSPACE_SERVICE, type OfficeEditorOpenInput } from '@happier-dev/plugins-office-editor';
 
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { resolveUiConnectedAccountAppRuntime } from '@/sync/ops/connectedAccounts/connectedAccountAppRuntime';
 import { readScopedConnectedAccountActionFormOptions } from '@/sync/ops/connectedAccounts/connectedAccountFormOptions';
+import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 
 import type { ConnectedOfficeEditorInput } from './useConnectedOfficeEditor';
@@ -21,7 +23,7 @@ async function readConnections(lifetime: ServerAccountScopeLifetime, signal: Abo
     // normal settings values of its credential owner.
     const runtime = await resolveUiConnectedAccountAppRuntime(lifetime, service, signal);
     if (!runtime) return EMPTY;
-    const established = runtime.acquire();
+    const established = await runtime.acquire();
     const accounts = await Promise.all(own.map(async ({ account, label }) => {
         const endpoints = await established.readConfiguredEndpoints({ account, signal }).catch(() => []);
         return {
@@ -41,11 +43,19 @@ async function readConnections(lifetime: ServerAccountScopeLifetime, signal: Abo
 export function useConnectedOfficeEditorConnections(
     input: Pick<ConnectedOfficeEditorInput, 'serverId' | 'accountId'> | null,
 ): readonly Connection[] {
+    const presented = useLayoutPresentationActive();
     const active = useActiveServerAccountScopeLifetime(input !== null);
     const lifetime = input && active && areServerAccountScopesEqual(active.scope, input) ? active : null;
     const [result, setResult] = useState<Readonly<{ lifetime: ServerAccountScopeLifetime; options: readonly Connection[] }>>();
+    const [revision, refresh] = useReducer(value => value + 1, 0);
     useEffect(() => {
-        if (!lifetime) return;
+        if (!lifetime || !presented) return;
+        return subscribeHomeAccountChange(event => {
+            if (event.connectedAccountProfileAffects) refresh();
+        }, { serverIds: [lifetime.scope.serverId] });
+    }, [lifetime, presented]);
+    useEffect(() => {
+        if (!lifetime || !presented) return;
         const controller = new AbortController();
         const retire = lifetime.onRetire(() => controller.abort());
         void readConnections(lifetime, controller.signal).then(options => {
@@ -57,6 +67,6 @@ export function useConnectedOfficeEditorConnections(
             controller.abort();
             retire.dispose();
         };
-    }, [lifetime]);
+    }, [lifetime, presented, revision]);
     return result?.lifetime === lifetime ? result.options : EMPTY;
 }
