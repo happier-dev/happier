@@ -73,6 +73,15 @@ describe('pieces in Session Work', () => {
         expect(reopened.pieces[1]?.workerKeys).toEqual([]);
     });
 
+    it('lists a worker’s pieces from done over begun to not begun, whatever order the job keeps', () => {
+        const piece = (title: string, state: 'completed' | 'started' | 'unstarted'): WorkPieceSource => ({
+            ref: { kind: 'task', ownerAccountId: 'owner', taskId: title }, title, classification: { state }, workerKeys: ['session:active'],
+        });
+        const projection = projectWork(workInput('lead', [piece('later', 'unstarted'), piece('now', 'started'), piece('first', 'completed')]));
+        expect(projection.pieces.map(({ title }) => title)).toEqual(['later', 'now', 'first']);
+        expect(projection.piecesByWorkerKey.get('session:active')?.map(({ title }) => title)).toEqual(['first', 'now', 'later']);
+    });
+
     it('changes only the affected card, its worker index, and the group counts among 240 pieces', () => {
         const sources: WorkPieceSource[] = Array.from({ length: 240 }, (_, index) => ({
             ref: { kind: 'task', ownerAccountId: 'owner', taskId: `task-${index}` },
@@ -84,7 +93,7 @@ describe('pieces in Session Work', () => {
         const next = projectWork(workInput('lead', changed), first);
         expect(next.pieces.filter((piece, index) => first.pieces[index] !== piece)).toEqual([next.pieces[120]]);
         expect(next.piecesByWorkerKey.get('session:earlier')).toBe(first.piecesByWorkerKey.get('session:earlier'));
-        expect(next.piecesByWorkerKey.get('session:active')?.[60]).toBe(next.pieces[120]);
+        expect(next.piecesByWorkerKey.get('session:active')?.[0]).toBe(next.pieces[120]);
         expect(next.sessions).toBe(first.sessions);
         expect(next.pieceCounts).toEqual({ working: 239, done: 1 });
         expect(selectWorkPieces(next, 'everything').defaultView).toBe('board');

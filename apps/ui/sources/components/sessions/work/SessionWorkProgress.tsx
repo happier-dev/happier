@@ -11,13 +11,13 @@ import { groupWorkForBoard } from './workBoardEntries';
 import type { WorkProjection } from './workProjection';
 
 /** What a block on a helper's row can say, in the order the legend names it. A piece that can start hasn't begun. */
-const LEGEND: ReadonlyArray<readonly [state: PieceGroup, word: 'done' | 'begun' | 'notBegun' | 'needsYou' | 'toReview' | 'failed' | 'stopped' | 'canceled']> = [
+const LEGEND: ReadonlyArray<readonly [state: PieceGroup, word: 'done' | 'begun' | 'notBegun' | 'needsYou' | 'toReview' | 'failed' | 'canceled']> = [
     ['done', 'done'], ['working', 'begun'], ['waiting', 'notBegun'], ['needs_you', 'needsYou'],
-    ['ready_for_review', 'toReview'], ['failed', 'failed'], ['stopped', 'stopped'], ['canceled', 'canceled'],
+    ['ready_for_review', 'toReview'], ['failed', 'failed'], ['canceled', 'canceled'],
 ];
 
-/** One look for every piece that hasn't begun. */
-export const readBlockState = (group: PieceGroup): PieceGroup => group === 'can_start' ? 'waiting' : group;
+/** One look for every piece that hasn't begun, and one for every begun piece: that its helper was stopped, the row says. */
+export const readBlockState = (group: PieceGroup): PieceGroup => group === 'can_start' ? 'waiting' : group === 'stopped' ? 'working' : group;
 
 /**
  * Over the crew: how far the job is, what a block on a helper's row means, and what the job used so far. Without saved

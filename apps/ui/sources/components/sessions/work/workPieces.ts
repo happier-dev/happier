@@ -87,6 +87,9 @@ export const EMPTY_WORK_PIECE_PROJECTION: WorkPieceProjection = Object.freeze({
     pieceDependencyEdges: Object.freeze([]),
 });
 
+/** A worker's pieces read like its way through them: done, begun, not begun. */
+const readPieceStep = (group: PieceGroup): number => group === 'done' ? 0 : group === 'waiting' || group === 'can_start' ? 2 : 1;
+
 export function readWorkPieceKey(ref: WorkPieceRef): string {
     switch (ref.kind) {
         case 'task': return `task:${buildTaskAddressKeyV1(ref)}`;
@@ -204,7 +207,7 @@ export function projectWorkPieces(
         if ((piece.heldCount ?? 0) > 0) dependencies.push(piece);
     }
     const byWorker = new Map<string, readonly WorkPiece[]>();
-    for (const [key, entries] of piecesByWorkerKey) byWorker.set(key, retainShallow(previous?.piecesByWorkerKey.get(key), entries));
+    for (const [key, entries] of piecesByWorkerKey) byWorker.set(key, retainShallow(previous?.piecesByWorkerKey.get(key), entries.sort((a, b) => readPieceStep(a.group) - readPieceStep(b.group))));
     dependencies.sort((a, b) => (b.heldCount ?? 0) - (a.heldCount ?? 0));
     return {
         pieces,
