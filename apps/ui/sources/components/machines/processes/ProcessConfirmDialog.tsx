@@ -95,7 +95,7 @@ function ProcessConfirmDialog(props: DialogProps) {
     [onClose, onResolve],
   );
   const blocked =
-    (recheck === 'checking' && !content.proven) || (recheck !== null && recheck.kind === 'blocked');
+    recheck === 'checking' ? !content.proven : recheck?.kind === 'blocked';
   const evidence = content.evidence ?? (recheck !== null && recheck !== 'checking' ? recheck.evidence ?? null : null);
   const note =
     recheck === 'checking'
