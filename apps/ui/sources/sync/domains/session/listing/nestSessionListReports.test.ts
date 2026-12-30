@@ -110,6 +110,22 @@ describe('nestSessionListReports', () => {
         expect(nested[2]).toMatchObject({ reportsParent: true });
     });
 
+    it('keeps the steps of a Run in the order of their numbers, whichever worked last', () => {
+        const run = { type: 'workflow_run' as const, runId: 'run', groupKey: 'g1', serverId: 'home' };
+        const steps = (titles: Record<string, readonly [title: string | null, createdAt: number]>) => (_serverId: string | null, sessionId: string) => ({
+            id: sessionId, createdAt: titles[sessionId]![1], origin: { kind: 'run_step', runId: 'run' },
+            metadata: { summaryText: titles[sessionId]![0] },
+        } as unknown as SessionListRenderableSession);
+        const items = [header('g1'), run, session('a'), session('b'), session('c'), session('d')] as SessionListIndexItem[];
+        const order = (resolve: ReturnType<typeof steps>) => shape(nestSessionListReports(items, resolve)).slice(2);
+        // Two parts of one step share its number: the one that started first leads.
+        expect(order(steps({ a: ['10 \u00b7 Send', 1], b: ['2 \u00b7 Write \u00b7 fr', 4], c: ['2 \u00b7 Write \u00b7 en', 3], d: ['1 \u00b7 Read', 9] })))
+            .toEqual(['d:1', 'c:1', 'b:1', 'a:1']);
+        // A step without a number (renamed, or its title isn't open yet) says nothing about its place.
+        expect(order(steps({ a: ['1 \u00b7 Read', 4], b: ['The letter', 2], c: [null, 3], d: ['3 \u00b7 Send', 1] })))
+            .toEqual(['d:1', 'b:1', 'c:1', 'a:1']);
+    });
+
     it('returns the same array and rows when nothing reports to anything', () => {
         const items = [header('g1'), session('a'), session('b')];
         expect(nestSessionListReports(items, rows({ a: null, b: null }))).toBe(items);

@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import type { WorkflowStep } from './workflowV1.js';
-import { formatWorkflowStepSessionTitle, listWorkflowBlockOrdinalsV1, readWorkflowSetupInstallPackagesV1, workflowBlockOrdinalV1,
+import { formatWorkflowStepSessionTitle, listWorkflowBlockOrdinalsV1, readWorkflowSetupInstallPackagesV1,
+  readWorkflowStepSessionTitleOrdinalV1, workflowBlockOrdinalV1,
   workflowDefinitionDisplayTitleV1, workflowStepPromptLabel } from './workflowStepLabel.js';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '../machines/managed/actionIdsV1.js';
 import type { WorkflowBlock } from './workflowV1.js';
@@ -99,6 +100,8 @@ describe('workflow step label', () => {
     expect(formatWorkflowStepSessionTitle({ step: unnamed, stepOrdinal: '1', item: { value: 'alpha', position: 1 } }))
       .toBe('1 · Inspect the parser · alpha');
     expect(formatWorkflowStepSessionTitle({ step, stepOrdinal: '1' })).toBeNull();
+    expect(readWorkflowStepSessionTitleOrdinalV1(formatWorkflowStepSessionTitle({ step: unnamed, stepOrdinal: '12', item: { value: 'alpha', position: 1 } }))).toBe(12);
+    expect(readWorkflowStepSessionTitleOrdinalV1('Inspect the parser')).toBeNull();
   });
 
   it('titles a reviewer Session after what it reviews, not after the step that started it', () => {

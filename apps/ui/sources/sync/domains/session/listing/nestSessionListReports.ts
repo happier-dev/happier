@@ -1,6 +1,8 @@
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
+import { readWorkflowStepSessionTitleOrdinalV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import { buildSessionListIndexNodeId, isSessionListShortcutOccurrence, type SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
+import { readSessionDisplayTitleField } from '@/sync/state/selectors';
 import type { SessionListRenderableSession } from './sessionListRenderable';
 import { areSessionListRowParentContextsEqual, type SessionListRowParentContextFacts } from './sessionListRowContext';
 
@@ -162,7 +164,7 @@ export function resolveWorkflowRunParentSessionId(summary: Pick<WorkflowRunSumma
 /** One parent-work tree: a report displays under its lead's group; workflow steps belong only to their Run. */
 export function nestSessionListReports(
     items: SessionListIndexItem[],
-    resolveSessionRow: (serverId: string | null, sessionId: string) => Readonly<Pick<SessionListRenderableSession, 'manager' | 'origin'> & {
+    resolveSessionRow: (serverId: string | null, sessionId: string) => Readonly<Pick<SessionListRenderableSession, 'manager' | 'origin'> & Partial<Pick<SessionListRenderableSession, 'createdAt' | 'lockedDisplayTitle'>> & {
         metadata?: Pick<NonNullable<SessionListRenderableSession['metadata']>, 'bot' | 'machineId' | 'workspaceId'> | null;
     }> | null,
     resolveRunOriginSession?: (serverId: string, runId: string) => string | null,
@@ -240,6 +242,19 @@ export function nestSessionListReports(
             current = parentByItem.get(current);
         }
         for (const member of path) checkedParents.add(member);
+    }
+    // A Run's steps read in the order of the workflow, not of who worked last.
+    for (const [parent, steps] of children) {
+        if (parent.type !== 'workflow_run' || steps.length < 2) continue;
+        const places = new Map(steps.map(step => {
+            const row = step.type === 'session' ? resolveSessionRow(step.serverId ?? null, step.sessionId) : null;
+            return [step, { ordinal: readWorkflowStepSessionTitleOrdinalV1(readSessionDisplayTitleField(row).value), createdAt: row?.createdAt ?? 0 }] as const;
+        }));
+        const numbered = [...places.values()].every(place => place.ordinal !== null);
+        steps.sort((left, right) => {
+            const a = places.get(left)!, b = places.get(right)!;
+            return (numbered ? a.ordinal! - b.ordinal! : 0) || a.createdAt - b.createdAt;
+        });
     }
     const output: SessionListIndexItem[] = [];
     const visited = new Set<WorkItem>();

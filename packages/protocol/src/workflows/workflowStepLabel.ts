@@ -261,6 +261,12 @@ export function isReviewSessionStepV1(step: Pick<WorkflowStep, 'input'>): boolea
     && 'kind' in input.value && input.value.kind === 'review_session.v1');
 }
 
+/** The step number a title from {@link formatWorkflowStepSessionTitle} starts with; `null` for any other title. */
+export function readWorkflowStepSessionTitleOrdinalV1(title: string | null): number | null {
+  const [ordinal, name] = title?.split(' · ', 2) ?? [];
+  return name !== undefined && /^[1-9][0-9]*$/u.test(ordinal!) ? Number(ordinal) : null;
+}
+
 /** Fresh step Sessions keep the step's name or prompt and its visible ordinal. */
 export function formatWorkflowStepSessionTitle(params: Readonly<{
   step: WorkflowStep;
