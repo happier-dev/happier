@@ -101,10 +101,13 @@ export type PageEditorCommand =
     | Readonly<{ kind: 'remove'; id: string }>
     | Readonly<{ kind: 'undoLast' }>
     | Readonly<{ kind: 'redo' }>
-    | Readonly<{ kind: 'hideScripts' }>
+    | Readonly<{ kind: 'hideCode'; what: PageEditorBlockedCode }>
     | Readonly<{ kind: 'setDevice'; partTarget: PageEditorPartTarget; device: PageEditorDevice }>
     | Readonly<{ kind: 'setAllMatches'; partTarget: PageEditorPartTarget; all: boolean; allTarget?: PageEditorPartTarget }>
     | Readonly<{ kind: 'undoAgentTurn'; turnId: string }>;
+
+/** The code of a version that the website keeps out; `versionCode` is its scripts and its styles. */
+export type PageEditorBlockedCode = 'versionScript' | 'versionStyle' | 'versionCode';
 
 export type PageEditorPolicyBlock = Readonly<{
     kind: 'sitePolicy';
@@ -114,7 +117,7 @@ export type PageEditorPolicyBlock = Readonly<{
     rule: string | null;
 }> | Readonly<{
     kind: 'exactDeliveryUnavailable';
-    what: 'versionScript' | 'versionStyle';
+    what: PageEditorBlockedCode;
 }>;
 
 export type PageEditorPreviewResult =
@@ -191,7 +194,8 @@ export type PageEditor = Readonly<{
     addVersion: () => void;
     draft: PageEditorDraft;
     change: (command: PageEditorCommand) => void;
-    takeScriptsOut: () => void;
+    /** Hides the code the website keeps out; it stays in the version. */
+    takeOutBlocked: () => void;
     canUndo: boolean;
     canRedo: boolean;
     showToday: (held: boolean) => void;

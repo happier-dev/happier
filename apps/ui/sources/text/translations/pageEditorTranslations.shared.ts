@@ -153,6 +153,12 @@ export type PageEditorCopy = Readonly<{
     inApp: string;
     inAppWish: string;
     takeScriptsOut: string;
+    stylesNotShown: string;
+    bothNotShown: string;
+    takeStylesOut: string;
+    takeBothOut: string;
+    stylesInAppWish: string;
+    bothInAppWish: string;
     countTitle: string;
     countBody: string;
     lookingFor: string;

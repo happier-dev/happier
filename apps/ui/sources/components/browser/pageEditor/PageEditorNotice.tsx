@@ -7,7 +7,7 @@ import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { shadowLevelStyle } from '@/shadowElevation';
-import type { PageEditor, PageEditorPolicyBlock } from '@/sync/domains/browser/pageEdits/types';
+import type { PageEditor, PageEditorBlockedCode, PageEditorPolicyBlock } from '@/sync/domains/browser/pageEdits/types';
 import { t } from '@/text';
 
 import { operationWords } from './PageEventPanel';
@@ -54,20 +54,27 @@ export const PageEditorNotReady = React.memo(function PageEditorNotReady({ kind,
     );
 });
 
+const NOT_SHOWN = {
+    versionScript: { title: 'pageEditor.notShownTitle', wish: 'pageEditor.inAppWish', takeOut: 'pageEditor.takeScriptsOut' },
+    versionStyle: { title: 'pageEditor.stylesNotShown', wish: 'pageEditor.stylesInAppWish', takeOut: 'pageEditor.takeStylesOut' },
+    versionCode: { title: 'pageEditor.bothNotShown', wish: 'pageEditor.bothInAppWish', takeOut: 'pageEditor.takeBothOut' },
+} as const satisfies Record<PageEditorBlockedCode, unknown>;
+
 /** The website's own rule keeps our script out. The change is an agent's work in the app's code. */
-export const PageEditorPolicy = React.memo(function PageEditorPolicy({ block, onAsk, onTakeScriptsOut, onClose }: Readonly<{
+export const PageEditorPolicy = React.memo(function PageEditorPolicy({ block, onAsk, onTakeOut, onClose }: Readonly<{
     block: PageEditorPolicyBlock;
     /** Without these the person only looks at the page: nothing is changed from here. */
     onAsk?: (wish: string) => void;
-    onTakeScriptsOut?: () => void;
+    onTakeOut?: () => void;
     onClose: () => void;
 }>) {
-    if (block.kind === 'exactDeliveryUnavailable' || block.what === 'versionScript') {
+    if (block.what !== 'loader') {
+        const words = NOT_SHOWN[block.what];
         return (
-            <Over testID="page-editor.scripts-refused" title={t('pageEditor.notShownTitle')} body={t('pageEditor.notShownBody')} actions={<>
-                {onAsk ? <RoundButton testID="page-editor.policy.in-app" size="normal" display="secondary" title={t('pageEditor.inApp')} onPress={() => onAsk(t('pageEditor.inAppWish'))} />
+            <Over testID="page-editor.scripts-refused" title={t(words.title)} body={t('pageEditor.notShownBody')} actions={<>
+                {onAsk ? <RoundButton testID="page-editor.policy.in-app" size="normal" display="secondary" title={t('pageEditor.inApp')} onPress={() => onAsk(t(words.wish))} />
                     : <RoundButton testID="page-editor.policy.close" size="normal" display="ghost" title={t('common.close')} onPress={onClose} />}
-                {onTakeScriptsOut ? <RoundButton testID="page-editor.policy.take-out" size="normal" title={t('pageEditor.takeScriptsOut')} onPress={onTakeScriptsOut} /> : null}
+                {onTakeOut ? <RoundButton testID="page-editor.policy.take-out" size="normal" title={t(words.takeOut)} onPress={onTakeOut} /> : null}
             </>} />
         );
     }

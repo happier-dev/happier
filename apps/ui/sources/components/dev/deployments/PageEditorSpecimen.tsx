@@ -16,7 +16,7 @@ import { Text } from '@/components/ui/text/Text';
 import type { PageEditor, PageEditorAuthor, PageEditorEntry, PageEditorPart, PageEditorPreviewResult, PageEditorRect, PageEditorSelection } from '@/sync/domains/browser/pageEdits/types';
 import { createPageEditorVersions } from '@/sync/domains/browser/pageEdits/versions';
 
-export const PAGE_EDITOR_STATES = ['empty', 'part', 'part-text', 'changes', 'code', 'code-css', 'working', 'answer', 'needs-code', 'live', 'chrome', 'strange', 'opening', 'unclear', 'policy', 'scripts', 'publish', 'publish-flag', 'publish-lost', 'publish-again', 'publish-named', 'count', 'count-new', 'count-tried', 'count-form', 'count-already', 'count-find', 'count-found', 'count-none', 'look', 'look-some'] as const;
+export const PAGE_EDITOR_STATES = ['empty', 'part', 'part-text', 'changes', 'code', 'code-css', 'working', 'answer', 'needs-code', 'live', 'chrome', 'strange', 'opening', 'unclear', 'policy', 'scripts', 'styles', 'scripts-styles', 'publish', 'publish-flag', 'publish-lost', 'publish-again', 'publish-named', 'count', 'count-new', 'count-tried', 'count-form', 'count-already', 'count-find', 'count-found', 'count-none', 'look', 'look-some'] as const;
 export type PageEditorSpecimenState = (typeof PAGE_EDITOR_STATES)[number];
 
 const PERSON: PageEditorAuthor = { kind: 'person', accountId: 'account-jule' };
@@ -85,7 +85,7 @@ export function PageEditorSpecimen({ state }: Readonly<{ state: PageEditorSpecim
         availability: { kind: 'ready', environmentId: 'env-production' }, openManaged: async () => ({ kind: 'ok' }), pick: async (point) => { if (!('listed' in point)) return { kind: 'noElement' }; select('link'); return { kind: 'picked', part: { ...parts.link, rect: { x: 0, y: 0, width: 0, height: 0 } } }; }, writing: false, writeOnPage: async () => ({ kind: 'unavailable' }),
         selectedPart: selected, selectedRect: stores.selected, hoveredPart: stores.hover, clearSelection: () => select(null), deviceShown: phone ? 'phones' : 'computers',
         ...(counting ? { versions: [{ id: 'b', entries: [] }], activeVersionId: shown, selectVersion: (id: PageEditorSelection) => { select(null); setShown(id); } } : { versions: snapshot.versions, activeVersionId: snapshot.activeVersionId, selectVersion: source.selectVersion }), draft: snapshot.draft, addVersion: source.addVersion,
-        change: (command) => source.change(command, PERSON), takeScriptsOut: () => {}, canUndo: snapshot.canUndo, canRedo: snapshot.canRedo, showToday: source.showToday,
+        change: (command) => source.change(command, PERSON), takeOutBlocked: () => {}, canUndo: snapshot.canUndo, canRedo: snapshot.canRedo, showToday: source.showToday,
         preview: { ...PREVIEW, ...(state === 'publish-lost' ? { button: { kind: 'partNotFound' as const } } : {}), ...(eventId ? { [eventId]: { kind: 'eventCount' as const, count: tries } } : {}) }, blocked: null,
         where: 'thisPage', setWhere: () => {}, whereChoices: [{ where: 'thisPage', visitorsPerWeek: 1300 }, { where: { pattern: '/shop/*' }, visitorsPerWeek: 9240 }],
         publishState: state === 'live' || state === 'publish-again' || state === 'publish-named' ? { audience: state === 'live' ? 'everybody' : state === 'publish-again' ? 'share' : null, share: state === 'publish-again' ? 50 : null, named: state === 'publish-named' ? ['Jo Park', 'Testers'] : [], revision: 3, key: 'warm-teapot', changedSince: false } : 'never',
@@ -140,7 +140,8 @@ export function PageEditorSpecimen({ state }: Readonly<{ state: PageEditorSpecim
                     </View>
                     {looking ? null : <PageEditorStage screen={screen} say={phone ? null : say} counted={counting ? counted : undefined} />}
                     {state === 'chrome' || state === 'strange' || state === 'opening' || state === 'unclear' ? <PageEditorNotReady kind={state === 'chrome' ? 'connectedChrome' : state === 'strange' ? 'noEnvironment' : state === 'opening' ? 'opening' : 'unavailable'} openManaged={editor.openManaged} onClose={() => {}} /> : null}
-                    {state === 'policy' || state === 'scripts' ? <PageEditorPolicy block={{ kind: 'sitePolicy', what: state === 'policy' ? 'loader' : 'versionScript', url: 'https://home.example.com/v1/page.js', directive: 'script-src', rule: "script-src 'self'" }} onAsk={screen.setWish} onTakeScriptsOut={() => {}} onClose={() => {}} /> : null}
+                    {state === 'styles' || state === 'scripts-styles' ? <PageEditorPolicy block={{ kind: 'exactDeliveryUnavailable', what: state === 'styles' ? 'versionStyle' : 'versionCode' }} onAsk={screen.setWish} onTakeOut={() => {}} onClose={() => {}} />
+                        : state === 'policy' || state === 'scripts' ? <PageEditorPolicy block={{ kind: 'sitePolicy', what: state === 'policy' ? 'loader' : 'versionScript', url: 'https://home.example.com/v1/page.js', directive: 'script-src', rule: "script-src 'self'" }} onAsk={screen.setWish} onTakeOut={() => {}} onClose={() => {}} /> : null}
                 </View>
                 {phone || looking ? null : panel}
             </View>

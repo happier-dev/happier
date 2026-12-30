@@ -3,7 +3,7 @@ import { expect, it } from 'vitest';
 
 import { renderHook } from '@/dev/testkit';
 import { createPageEditorRecord, type PageEditorRecordDraft } from '@/sync/domains/browser/pageEdits/record';
-import type { PageEditorPart, PageEditorPick } from '@/sync/domains/browser/pageEdits/types';
+import type { PageEditor, PageEditorPart, PageEditorPick } from '@/sync/domains/browser/pageEdits/types';
 import { createPageEditorVersions } from '@/sync/domains/browser/pageEdits/versions';
 
 import { usePageEditor, type PageEditorBinding } from './usePageEditor';
@@ -193,12 +193,15 @@ it('takes every script in the active version out with one undo', async () => {
     const pageAddress = 'https://example.test/checkout';
     const draftSource = createPageEditorVersions();
     draftSource.addVersion();
+    let keptOut: Pick<PageEditor, 'preview' | 'blocked'> = { preview: {}, blocked: { kind: 'exactDeliveryUnavailable', what: 'versionScript' } };
     const editor = await renderHook(() => usePageEditor({
         browser: {
             adapterKind: 'chromiumSidecar', engineKind: 'streamedSurface', platform: 'web', currentUrl: pageAddress,
             pendingUrl: null, target: { kind: 'externalUrl', url: pageAddress },
         },
         accountId: 'account', navigationKey: 'checkout:1', environmentId: 'environment', openTarget: async () => {}, draftSource,
+        preview: { getSnapshot: () => keptOut, subscribe: () => () => {}, apply: async () => ({ kind: 'ok' }),
+            tryEvent: async () => ({ kind: 'unavailable' }), picture: async () => null },
     }));
     try {
         await act(async () => {
@@ -211,13 +214,21 @@ it('takes every script in the active version out with one undo', async () => {
                 payload: { kind: 'style', target: { kind: 'id', id: 'heading', matchCount: 1 }, property: 'color', value: 'blue' } } });
             editor.getCurrent().addVersion();
         });
-        await act(async () => { editor.getCurrent().takeScriptsOut(); });
+        await act(async () => { editor.getCurrent().takeOutBlocked(); });
         expect(editor.getCurrent().draft.entries.map(({ hidden }) => hidden)).toEqual([true, true, false]);
         expect(editor.getCurrent().versions[0]?.entries.map(({ hidden }) => hidden)).toEqual([false, false, false]);
         await act(async () => { editor.getCurrent().change({ kind: 'undoLast' }); });
         expect(editor.getCurrent().draft.entries.map(({ hidden }) => hidden)).toEqual([false, false, false]);
         await act(async () => { editor.getCurrent().change({ kind: 'redo' }); });
         expect(editor.getCurrent().draft.entries.map(({ hidden }) => hidden)).toEqual([true, true, false]);
+
+        await act(async () => { editor.getCurrent().change({ kind: 'put', entry: { id: 'css', hidden: false, device: 'both', partKind: null, partName: null,
+            payload: { kind: 'css', text: 'h1 { color: blue }' } } }); });
+        keptOut = { preview: {}, blocked: { kind: 'exactDeliveryUnavailable', what: 'versionStyle' } };
+        await editor.rerender();
+        await act(async () => { editor.getCurrent().takeOutBlocked(); });
+        // The styles are out of sight, not gone.
+        expect(editor.getCurrent().draft.entries.map(({ id, hidden }) => [id, hidden])).toEqual([['one', true], ['two', true], ['style', false], ['css', true]]);
     } finally { await editor.unmount(); }
 });
 

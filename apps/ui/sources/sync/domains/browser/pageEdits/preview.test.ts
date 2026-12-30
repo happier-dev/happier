@@ -108,6 +108,17 @@ describe('managed page preview', () => {
         expect(expression).not.toMatch(/Private draft label|private draft script|private-session-id|private-agent-id|private-turn-id|private=value/);
     });
 
+    it('names styles as styles, and both when the page keeps both out', async () => {
+        const execute = async (_id: string, raw: unknown) => completed(raw as BrowserDiagnosticsEvalRequestV1, '{"kind":"applied"}');
+        const preview = createPageEditorPreview({ view, execute, loaderSource: 'const createPreview = () => ({})' });
+        const css = { ...text, id: 'css', payload: { kind: 'css', text: 'h1 { color: blue }' } } as const satisfies PageEditorEntry;
+
+        await preview.apply([text, css], 'computers');
+        expect(preview.getSnapshot().blocked?.what).toBe('versionStyle');
+        await preview.apply([css, script, css], 'computers');
+        expect(preview.getSnapshot().blocked?.what).toBe('versionCode');
+    });
+
     it('does not take a version picture when installed rules have no confirmed render in this document', async () => {
         const execute = async (_id: string, raw: unknown) => completed(raw as BrowserDiagnosticsEvalRequestV1, JSON.stringify([
             ['https://home.test/v1/deployments/environments/production/versions/answer', 'https://home.test/visitors.js'],

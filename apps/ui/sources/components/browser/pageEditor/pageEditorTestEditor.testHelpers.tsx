@@ -30,7 +30,7 @@ export function createTestPage(entries: readonly PageEditorEntry[] = [], listed:
             writing: false, writeOnPage: async () => ({ kind: 'unavailable' }),
             selectedPart, selectedRect: still, hoveredPart: still, clearSelection: () => { part = null; tell(); }, deviceShown: 'computers',
             versions: snapshot.versions, activeVersionId: snapshot.activeVersionId, draft: snapshot.draft, selectVersion: source.selectVersion, addVersion: source.addVersion,
-            change: (command) => source.change(command, { kind: 'person' }), takeScriptsOut: () => {}, canUndo: snapshot.canUndo, canRedo: snapshot.canRedo, showToday: source.showToday,
+            change: (command) => source.change(command, { kind: 'person' }), takeOutBlocked: () => {}, canUndo: snapshot.canUndo, canRedo: snapshot.canRedo, showToday: source.showToday,
             preview: {}, blocked: null, where: 'thisPage', setWhere: () => {}, whereChoices: [], publishState: 'never',
             save: async () => ({ kind: 'ok' }), reopen: async () => ({ kind: 'ok' }), publish: async (input) => { published.push(input); return { kind: 'ok' }; }, turnOff: async () => ({ kind: 'ok' }), tryEvent: async () => ({ kind: 'ok' }),
             say: async () => ({ sessionId: 'session-1' }), agentTurn: null, picture: async () => null,

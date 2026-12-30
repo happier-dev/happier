@@ -78,8 +78,9 @@ export function changePageEditEntries(
         }
         case 'setHidden':
             return setHidden(entries, entry => entry.id === command.entryId, command.hidden);
-        case 'hideScripts':
-            return setHidden(entries, entry => entry.payload.kind === 'script', true);
+        case 'hideCode':
+            return setHidden(entries, ({ payload }) => payload.kind === 'script' ? command.what !== 'versionStyle'
+                : payload.kind === 'css' && command.what !== 'versionScript', true);
         case 'setDevice':
             return updatePart(entries, command.partTarget, entry => entry.device === command.device
                 ? entry

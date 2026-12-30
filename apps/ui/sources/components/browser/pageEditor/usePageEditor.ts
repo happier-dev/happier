@@ -222,7 +222,10 @@ export function usePageEditor(view: PageEditorBinding | null): PageEditor {
             finishStarting();
         }
     });
-    const takeScriptsOut = useEventCallback(() => change({ kind: 'hideScripts' }));
+    const takeOutBlocked = useEventCallback(() => {
+        const { blocked } = previewSnapshot;
+        if (blocked && blocked.what !== 'loader') change({ kind: 'hideCode', what: blocked.what });
+    });
     const addVersion = useEventCallback(() => { if (!countVersions) source?.addVersion(); });
     const selectVersion = useEventCallback((id: PageEditorSelection) => {
         if (!countVersions) { source?.selectVersion(id); return; }
@@ -267,7 +270,7 @@ export function usePageEditor(view: PageEditorBinding | null): PageEditor {
         selectedRect: selectedPart ? picker?.selectedRect ?? selection.rect : emptyRect,
         hoveredPart: picker?.hoveredPart ?? emptyRect,
         versions: countVersions ?? snapshot.versions, activeVersionId, draft: snapshot.draft,
-        change, takeScriptsOut, addVersion, selectVersion, showToday, canUndo: snapshot.canUndo, canRedo: snapshot.canRedo,
+        change, takeOutBlocked, addVersion, selectVersion, showToday, canUndo: snapshot.canUndo, canRedo: snapshot.canRedo,
         ...previewSnapshot, ...record, whereChoices,
         tryEvent, picture, say, agentTurn,
     };

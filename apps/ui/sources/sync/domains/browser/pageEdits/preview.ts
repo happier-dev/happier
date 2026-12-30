@@ -381,7 +381,8 @@ export function createPageEditorPreview({
             if (payload.kind === 'event') {
                 events.set(id, { ...payload.rule, id });
             } else if (payload.kind === 'css' || payload.kind === 'script') {
-                blocked ??= { kind: 'exactDeliveryUnavailable', what: payload.kind === 'css' ? 'versionStyle' : 'versionScript' };
+                const what = payload.kind === 'css' ? 'versionStyle' : 'versionScript';
+                blocked = { kind: 'exactDeliveryUnavailable', what: blocked && blocked.what !== what ? 'versionCode' : what };
             } else {
                 edits.push({ ...payload, id, target: pageEditorEffectTarget({ ...entry, payload }) });
             }

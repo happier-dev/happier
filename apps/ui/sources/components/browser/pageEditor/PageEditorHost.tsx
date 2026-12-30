@@ -151,7 +151,7 @@ function OverPage({ active, screen, lifetime, compact }: Editing) {
         {availability.kind !== 'ready' ? <PageEditorNotReady kind={availability.kind} openManaged={editor.openManaged} onClose={close} />
             : active.mode === 'look' ? null : compact || active.mode === 'count' ? <PageEditorStage screen={screen} say={null} counted={active.mode === 'count' ? active.counted : undefined} /> : <StageWithWords active={active} screen={screen} lifetime={lifetime} />}
         {blocked && blocked !== answered ? (
-            active.mode === 'look' ? <PageEditorPolicy block={blocked} onClose={() => setAnswered(blocked)} /> : <PageEditorPolicy block={blocked} onClose={close} onTakeScriptsOut={() => { editor.takeScriptsOut(); setAnswered(blocked); }}
+            active.mode === 'look' ? <PageEditorPolicy block={blocked} onClose={() => setAnswered(blocked)} /> : <PageEditorPolicy block={blocked} onClose={close} onTakeOut={() => { editor.takeOutBlocked(); setAnswered(blocked); }}
                 onAsk={(wish) => { screen.setWish(wish); setAnswered(blocked); }} />
         ) : null}
         <OpeningFailed result={opened} serverId={lifetime.scope.serverId} />

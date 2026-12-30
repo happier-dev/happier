@@ -107,7 +107,7 @@ function PageEditorIdeas({ screen, say, phone }: Readonly<{ screen: PageEditorSc
 function PageEditorWorking({ screen, say, phone }: Readonly<{ screen: PageEditorScreen; say: PageEditorSayControl; phone: boolean }>) {
     const { theme } = useUnistyles();
     return (
-        <View testID="page-editor.working" accessibilityLiveRegion="polite" style={[phone ? null : styles.card, styles.answer]}>
+        <View testID="page-editor.working" accessibilityLiveRegion="polite" style={[phone ? styles.framed : styles.card, styles.answer]}>
             <ActivitySpinner size="small" color={theme.colors.text.secondary} />
             <Text variant="body" emphasis="medium" style={styles.answerWords} numberOfLines={2}>{screen.editor.agentTurn?.currentStep ?? t('pageEditor.working', { agent: say.agentName })}</Text>
             {say.stop ? <View style={styles.link}><TextLinkButton testID="page-editor.composer.stop" label={t('pageEditor.stop')} size="meta" onPress={say.stop} /></View> : null}
@@ -152,7 +152,7 @@ function PageEditorAnswer({ screen, say, phone }: Readonly<{ screen: PageEditorS
     if (!turn || turn.state === 'working' || closed === turn.turnId || !(turn.answer || turn.state === 'needsCode')) return null;
     const changed = screen.editor.draft.entries.some((entry) => entry.by.kind === 'agent' && entry.by.turnId === turn.turnId);
     return (
-        <View testID="page-editor.answer" style={[phone ? null : styles.card, styles.answer]}>
+        <View testID="page-editor.answer" style={[phone ? styles.framed : styles.card, styles.answer]}>
             <AgentMarkGlyph agentId={turn.agentId} size={16} />
             <Text variant="body" style={styles.answerWords}>{turn.answer ?? t('pageEditor.needsCode')}</Text>
             {changed ? <View style={styles.link}><TextLinkButton testID="page-editor.undo-turn" label={t('pageEditor.undoAll')} size="meta" onPress={() => screen.editor.change({ kind: 'undoAgentTurn', turnId: turn.turnId })} /></View>
@@ -248,11 +248,12 @@ const styles = StyleSheet.create((theme) => ({
     ideas: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: theme.space.s6, marginBottom: theme.space.s2 },
     ideasPhone: { flexWrap: 'nowrap' },
     idea: { height: 32, justifyContent: 'center', paddingHorizontal: theme.space.s14, borderRadius: 16, borderWidth: 1, borderColor: theme.colors.border.default, backgroundColor: theme.colors.edge.cardFill, ...shadowLevelStyle(theme.colors.shadowLevels[2]) },
-    ideaPhone: { flex: 1, alignItems: 'center', paddingHorizontal: theme.space.s8, shadowOpacity: 0, boxShadow: 'none' },
+    ideaPhone: { flex: 1, paddingHorizontal: theme.space.s8, shadowOpacity: 0, boxShadow: 'none' },
     ideaHover: { backgroundColor: theme.colors.surface.selected },
     ideaWords: { color: theme.colors.text.primary },
-    card: { width: '100%', maxWidth: 620, ...shadowLevelStyle(theme.colors.shadowLevels[4]) },
-    answer: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s10, paddingLeft: theme.space.s16, paddingRight: theme.space.s8, paddingVertical: theme.space.s8, minHeight: 48, borderRadius: 14, borderWidth: 1, borderColor: theme.colors.border.default, backgroundColor: theme.colors.edge.cardFill },
+    // Over a website of any colour, so it stands out by itself.
+    card: { width: '100%', maxWidth: 620, borderWidth: 1, borderColor: theme.colors.border.strong, ...shadowLevelStyle(theme.colors.shadowLevels[5]) },
+    answer: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s10, paddingLeft: theme.space.s16, paddingRight: theme.space.s8, paddingVertical: theme.space.s8, minHeight: 48, borderRadius: 14, backgroundColor: theme.colors.edge.cardFill },
     answerWords: { flex: 1, color: theme.colors.text.primary },
     link: { justifyContent: 'center' },
     framed: { borderWidth: 1, borderColor: theme.colors.border.default },
