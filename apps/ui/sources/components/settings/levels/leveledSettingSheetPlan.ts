@@ -1,7 +1,10 @@
-/** Where one sheet lies. `top` is the height it slides out from; a crowded one keeps only its mark and its number. */
+/**
+ * Where one sheet lies. `top` is the height it slides out from; `covered` is how much of its left side lies under the
+ * sheet before it; a crowded one keeps only its mark and its number.
+ */
 export type LeveledSettingSheetPlacement = Readonly<{
     kind: 'front' | 'behind' | 'apart';
-    x: number; y: number; top: number; width: number; height: number; rotate: number;
+    x: number; y: number; top: number; width: number; height: number; rotate: number; covered: number;
     crowded: 'short' | 'number' | null;
 }>;
 
@@ -35,7 +38,7 @@ export function planLeveledSettingSheets(input: Readonly<{ width: number; behind
         sheets: Array.from({ length: others + 1 }, (_, index): LeveledSettingSheetPlacement => ({
             kind: index === 0 ? 'front' : index <= behind ? 'behind' : 'apart',
             x: 0, y: index === 0 ? 0 : NARROW.top + (index - 1) * NARROW.step, top: 0,
-            width, height: index === 0 ? NARROW.height : NARROW.row, rotate: 0, crowded: null,
+            width, height: index === 0 ? NARROW.height : NARROW.row, rotate: 0, covered: 0, crowded: null,
         })),
     };
     const size = compact ? COMPACT : WIDE;
@@ -53,14 +56,15 @@ export function planLeveledSettingSheets(input: Readonly<{ width: number; behind
     return {
         size: compact ? 'compact' : 'wide', height: size.height,
         sheets: Array.from({ length: others + 1 }, (_, index): LeveledSettingSheetPlacement => {
-            if (index === 0) return { kind: 'front', x: 0, y: 0, top: 0, width: size.front, height: size.height, rotate: 0, crowded: null };
+            if (index === 0) return { kind: 'front', x: 0, y: 0, top: 0, width: size.front, height: size.height, rotate: 0, covered: 0, crowded: null };
             const aside = index - 1 - behind;
             if (aside >= 0) return {
                 kind: 'apart', x: end + gap + aside * (apartWidth + gap), y: size.top, top: size.top,
-                width: apartWidth, height: size.apartHeight, rotate: aside === 0 ? 2.5 : -2, crowded: null,
+                width: apartWidth, height: size.apartHeight, rotate: aside === 0 ? 2.5 : -2, covered: 0, crowded: null,
             };
             return {
                 kind: 'behind', x: first + (index - 1) * step, y: size.top, top: size.top, width: behindWidth, height: size.behindHeight, rotate: 0,
+                covered: index === 1 ? TUCK : behindWidth - step,
                 crowded: index > 1 && step < 84 ? step < 64 ? 'number' : 'short' : null,
             };
         }),

@@ -37,6 +37,8 @@ const PLACE_ICONS = {
 const MARK = { person: 17, icon: 15 };
 /** Nothing stands in front while the value can't be read. */
 const NO_SHADOW = Platform.OS === 'web' ? { boxShadow: 'none' } : { shadowOpacity: 0, elevation: 0 };
+/** From the edge of the sheet that covers a part of this one to its words. */
+const BESIDE = 9;
 const HAPPIER_MARK = { width: MARK.icon, height: MARK.icon, opacity: 0.75 };
 /** Longer words than these stand smaller, so they still fit the sheet. */
 const SHORT_WORD_LETTERS = 12;
@@ -149,7 +151,7 @@ function Sheet(props: Readonly<{
             accessibilityLabel={[sheet.place, sheet.value, sheet.value === null && !front ? t('leveledSettings.source.unreadable') : null, note].filter(Boolean).join(', ')}
             style={[styles.sheet, front ? styles.front : kind === 'apart' ? styles.apart : styles.behind,
                 front && size !== 'wide' ? size === 'narrow' ? styles.frontNarrow : styles.frontCompact : null,
-                row ? styles.row : null, row && kind === 'apart' ? styles.rowApart : null, crowded ? styles.crowded : null, front && sheet.value === null ? [styles.frontUnreadable, NO_SHADOW] : null,
+                row ? styles.row : null, row && kind === 'apart' ? styles.rowApart : null, kind !== 'behind' || row ? null : crowded ? styles.crowded : { paddingLeft: placement.covered + BESIDE }, front && sheet.value === null ? [styles.frontUnreadable, NO_SHADOW] : null,
                 { zIndex: props.layer }, moved]}>
             <View style={[styles.place, row ? styles.placeInRow : crowded ? styles.placeCrowded : null]}>
                 <PlaceMark source={sheet.source} color={color} botMark={props.botMark} />
@@ -199,9 +201,9 @@ const styles = StyleSheet.create((theme) => ({
     frontCompact: { paddingHorizontal: 15, paddingVertical: 11 },
     frontNarrow: { paddingHorizontal: 15, paddingVertical: theme.space.s12 },
     frontUnreadable: { backgroundColor: theme.colors.surface.inset },
-    // The left edge lies under the sheet before it. On dark the page's own step keeps it below the front sheet.
+    // The left side lies under the sheet before it, so the words begin beside that one (`covered`). On dark the page's own step keeps it below the front sheet.
     behind: {
-        paddingTop: theme.space.s10, paddingBottom: theme.space.s10, paddingLeft: 29, paddingRight: theme.space.s8,
+        paddingTop: theme.space.s10, paddingBottom: theme.space.s10, paddingRight: theme.space.s8,
         backgroundColor: theme.dark ? theme.colors.surface.base : theme.colors.surface.inset,
     },
     apart: { paddingVertical: theme.space.s10, paddingHorizontal: theme.space.s12, borderStyle: 'dashed', borderWidth: 1.5, borderColor: theme.colors.border.strong },
