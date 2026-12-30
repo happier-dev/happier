@@ -3425,7 +3425,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.1Reply'
     | 'plugins.design.ui.1Row'
     | 'plugins.design.ui.1Screen'
-    | 'plugins.design.ui.1Section'
     | 'plugins.design.ui.1Step'
     | 'plugins.design.ui.1Token'
     | 'plugins.design.ui.1UnsupportedFeatureWillBe'
@@ -3457,12 +3456,14 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.actions2'
     | 'plugins.design.ui.actionsFor'
     | 'plugins.design.ui.add'
+    | 'plugins.design.ui.addAColourToken'
     | 'plugins.design.ui.addAComment'
     | 'plugins.design.ui.addAFormat'
     | 'plugins.design.ui.addASize'
     | 'plugins.design.ui.addAWidth'
     | 'plugins.design.ui.addAnotherTheyStack'
     | 'plugins.design.ui.addDarkMode'
+    | 'plugins.design.ui.addDarkModeDetail'
     | 'plugins.design.ui.addEffect'
     | 'plugins.design.ui.addExpression'
     | 'plugins.design.ui.addFrame'
@@ -3477,6 +3478,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.addSource'
     | 'plugins.design.ui.addStop'
     | 'plugins.design.ui.addThisPrivateRegistryIn'
+    | 'plugins.design.ui.addToken'
     | 'plugins.design.ui.addUrl'
     | 'plugins.design.ui.addViewport'
     | 'plugins.design.ui.added'
@@ -3515,6 +3517,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.always'
     | 'plugins.design.ui.alwaysIncludeMyPersonalBreakpoints'
     | 'plugins.design.ui.amount'
+    | 'plugins.design.ui.anAgentDraftsTheRows'
     | 'plugins.design.ui.anAlphaMask'
     | 'plugins.design.ui.anEditToTheDesign'
     | 'plugins.design.ui.anIndependentSceneOnThis'
@@ -3662,7 +3665,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.canvasTools'
     | 'plugins.design.ui.canvasesAndScreensYouMake'
     | 'plugins.design.ui.caps'
-    | 'plugins.design.ui.captureAppWindow'
     | 'plugins.design.ui.cards'
     | 'plugins.design.ui.case'
     | 'plugins.design.ui.cases'
@@ -3672,6 +3674,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.changeParts'
     | 'plugins.design.ui.changePlacement'
     | 'plugins.design.ui.changed'
+    | 'plugins.design.ui.changedWhileRestoring'
     | 'plugins.design.ui.changes'
     | 'plugins.design.ui.changesAccepted'
     | 'plugins.design.ui.changesProposed'
@@ -3708,7 +3711,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.chooseFile'
     | 'plugins.design.ui.chooseFiles'
     | 'plugins.design.ui.chooseHowToApplyThe'
-    | 'plugins.design.ui.chooseImage'
     | 'plugins.design.ui.chooseMachine'
     | 'plugins.design.ui.chooseOneOfTheOptions'
     | 'plugins.design.ui.chooseProjectCheckout'
@@ -3791,6 +3793,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.copy2'
     | 'plugins.design.ui.copySavedToHappierHome'
     | 'plugins.design.ui.copyTo'
+    | 'plugins.design.ui.copyToDetail'
     | 'plugins.design.ui.copyToHappierHome'
     | 'plugins.design.ui.copyWasBlockedSelectThe'
     | 'plugins.design.ui.cornerRadius'
@@ -3845,9 +3848,11 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.curatedSystemsToPreviewAnd'
     | 'plugins.design.ui.currentImage'
     | 'plugins.design.ui.currentRevision'
+    | 'plugins.design.ui.currentVersion'
     | 'plugins.design.ui.custom'
     | 'plugins.design.ui.customSizes'
     | 'plugins.design.ui.dark'
+    | 'plugins.design.ui.darkOnly'
     | 'plugins.design.ui.darken'
     | 'plugins.design.ui.dash'
     | 'plugins.design.ui.dashed'
@@ -3871,6 +3876,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.designDiscussionsCouldNotBe'
     | 'plugins.design.ui.designIsUnavailable'
     | 'plugins.design.ui.designNotesAndTokens'
+    | 'plugins.design.ui.designPanelDetail'
+    | 'plugins.design.ui.designPanelDetailIn'
     | 'plugins.design.ui.designPanelStarted'
     | 'plugins.design.ui.designReview'
     | 'plugins.design.ui.designRightNextToYour'
@@ -3938,6 +3945,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.duplicate'
     | 'plugins.design.ui.duplicatedAsCopy'
     | 'plugins.design.ui.eachDesignKeepsItsOwn'
+    | 'plugins.design.ui.eachDesignShowsLibraryUpdates'
     | 'plugins.design.ui.eachFileIsReadAt'
     | 'plugins.design.ui.eachIsReadOnIts'
     | 'plugins.design.ui.eachListingIsReadAt'
@@ -3972,7 +3980,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.everyAspectRead'
     | 'plugins.design.ui.everyColumnNeedsAName'
     | 'plugins.design.ui.everyFrameComesInThese'
-    | 'plugins.design.ui.everyNewSessionInThis'
     | 'plugins.design.ui.everyoneWhoCanOpenThis'
     | 'plugins.design.ui.everyoneWithThePreviewLink'
     | 'plugins.design.ui.exclusion'
@@ -4001,7 +4008,9 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.extractedFrom2'
     | 'plugins.design.ui.extractingYourDesignSystem'
     | 'plugins.design.ui.fadeAngle'
+    | 'plugins.design.ui.fadeClearAt'
     | 'plugins.design.ui.fadeDirection'
+    | 'plugins.design.ui.fadeFullAt'
     | 'plugins.design.ui.fadesInAcrossTheLayer'
     | 'plugins.design.ui.fadesToward'
     | 'plugins.design.ui.fails'
@@ -4121,6 +4130,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.home'
     | 'plugins.design.ui.horizontal'
     | 'plugins.design.ui.horizontalAutoLayout'
+    | 'plugins.design.ui.howProjectLooks'
     | 'plugins.design.ui.howTheNextDesignsShould'
     | 'plugins.design.ui.hue'
     | 'plugins.design.ui.hug'
@@ -4165,7 +4175,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.inEveryFormat'
     | 'plugins.design.ui.inRepo'
     | 'plugins.design.ui.inRepository'
-    | 'plugins.design.ui.inRepository2'
+    | 'plugins.design.ui.inRepositoryGroup'
     | 'plugins.design.ui.inThisDesign'
     | 'plugins.design.ui.inThisProject'
     | 'plugins.design.ui.inThisSession'
@@ -4235,6 +4245,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.layerMaskMode'
     | 'plugins.design.ui.layerOrder'
     | 'plugins.design.ui.layerParameter'
+    | 'plugins.design.ui.layerParameterHeading'
     | 'plugins.design.ui.layers'
     | 'plugins.design.ui.layers2'
     | 'plugins.design.ui.layersChanged'
@@ -4248,6 +4259,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.levelsOrDuotone'
     | 'plugins.design.ui.library'
     | 'plugins.design.ui.libraryBlock'
+    | 'plugins.design.ui.libraryComponentVersion'
     | 'plugins.design.ui.libraryContent'
     | 'plugins.design.ui.libraryName'
     | 'plugins.design.ui.libraryToFork'
@@ -4256,6 +4268,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.licence'
     | 'plugins.design.ui.licence2'
     | 'plugins.design.ui.light'
+    | 'plugins.design.ui.lightAndDark'
+    | 'plugins.design.ui.lightOnly'
     | 'plugins.design.ui.lighten'
     | 'plugins.design.ui.lightness'
     | 'plugins.design.ui.line'
@@ -4263,6 +4277,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.lines'
     | 'plugins.design.ui.linkADesignSystemTo'
     | 'plugins.design.ui.linkCards'
+    | 'plugins.design.ui.linkedDesignWorks'
     | 'plugins.design.ui.linkedFromTheImageStays'
     | 'plugins.design.ui.linkedTo'
     | 'plugins.design.ui.linkedToAProject'
@@ -4325,7 +4340,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.mode'
     | 'plugins.design.ui.models'
     | 'plugins.design.ui.modelsOn'
-    | 'plugins.design.ui.modes'
     | 'plugins.design.ui.mono'
     | 'plugins.design.ui.more'
     | 'plugins.design.ui.more2'
@@ -4336,6 +4350,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.moreVariants'
     | 'plugins.design.ui.moreWorkIsAvailable'
     | 'plugins.design.ui.moveDown'
+    | 'plugins.design.ui.moveToAnotherProject'
     | 'plugins.design.ui.moveUp'
     | 'plugins.design.ui.moved'
     | 'plugins.design.ui.movedTo'
@@ -4426,7 +4441,9 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.nothingIsSavedUntilYouChoose'
     | 'plugins.design.ui.nothingIsSavedUntilYouSave'
     | 'plugins.design.ui.nothingOnThisPageYet'
+    | 'plugins.design.ui.nothingSelectedThemeTokens'
     | 'plugins.design.ui.nothingWasDrawnUseFewer'
+    | 'plugins.design.ui.nothingWasOverwritten'
     | 'plugins.design.ui.nothingWasSavedGoBack'
     | 'plugins.design.ui.of'
     | 'plugins.design.ui.of2'
@@ -4463,7 +4480,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.openAProjectCheckoutTo'
     | 'plugins.design.ui.openASessionToRead'
     | 'plugins.design.ui.openAgain'
-    | 'plugins.design.ui.openComponentLibraryInStudio'
     | 'plugins.design.ui.openDesignFromAProject'
     | 'plugins.design.ui.openDiscussions'
     | 'plugins.design.ui.openFile'
@@ -4534,7 +4550,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.phone'
     | 'plugins.design.ui.photos'
     | 'plugins.design.ui.photos2'
-    | 'plugins.design.ui.pickAColourToSee'
     | 'plugins.design.ui.pickOneDesignSystemTo'
     | 'plugins.design.ui.pickOneWindowToRead'
     | 'plugins.design.ui.pickPartsFromAtLeast'
@@ -4555,6 +4570,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.pngOrJpegImages'
     | 'plugins.design.ui.pngsAndAltTextInto'
     | 'plugins.design.ui.pngsKeepTheWorksFrame'
+    | 'plugins.design.ui.position'
     | 'plugins.design.ui.positionStyleLocked'
     | 'plugins.design.ui.postComment'
     | 'plugins.design.ui.preflightResultsAreUnavailable'
@@ -4594,6 +4610,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.projectCheckouts'
     | 'plugins.design.ui.projectFiles'
     | 'plugins.design.ui.projectLibrary'
+    | 'plugins.design.ui.projectNamed'
     | 'plugins.design.ui.projectsCouldNotBeListed'
     | 'plugins.design.ui.proposal'
     | 'plugins.design.ui.proposal2'
@@ -4626,7 +4643,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.rectangle'
     | 'plugins.design.ui.red'
     | 'plugins.design.ui.redesignALivePage'
-    | 'plugins.design.ui.redesignSource'
+    | 'plugins.design.ui.redesignFrom'
+    | 'plugins.design.ui.redesignSentToSession'
     | 'plugins.design.ui.redo'
     | 'plugins.design.ui.redoZ'
     | 'plugins.design.ui.references'
@@ -4660,6 +4678,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.removedParameters'
     | 'plugins.design.ui.removingBackground'
     | 'plugins.design.ui.removingBackground2'
+    | 'plugins.design.ui.rename'
     | 'plugins.design.ui.renameOrLinkToA'
     | 'plugins.design.ui.reopen'
     | 'plugins.design.ui.reopenDiscussion'
@@ -4685,6 +4704,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.repositoryFolderName'
     | 'plugins.design.ui.requestTweak'
     | 'plugins.design.ui.required'
+    | 'plugins.design.ui.requiredMeans'
     | 'plugins.design.ui.reset'
     | 'plugins.design.ui.reset2'
     | 'plugins.design.ui.resetOverrides'
@@ -4693,8 +4713,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.resolved'
     | 'plugins.design.ui.responsiveScreen'
     | 'plugins.design.ui.restoreBackground'
+    | 'plugins.design.ui.restoreThisVersion'
     | 'plugins.design.ui.restoreTurn'
-    | 'plugins.design.ui.restoreVersion'
     | 'plugins.design.ui.resultsLandOnTheSessions'
     | 'plugins.design.ui.retry'
     | 'plugins.design.ui.retry1FailedRow'
@@ -4702,6 +4722,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.retryFailedRows'
     | 'plugins.design.ui.retryReplacesTheOtherVersion'
     | 'plugins.design.ui.retryRestore'
+    | 'plugins.design.ui.reusableCardsAndElements'
     | 'plugins.design.ui.review'
     | 'plugins.design.ui.reviewTheFlaggedRowsBefore'
     | 'plugins.design.ui.reviewedBy'
@@ -4739,6 +4760,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.sans'
     | 'plugins.design.ui.saturation'
     | 'plugins.design.ui.save'
+    | 'plugins.design.ui.saveACopyDetail'
     | 'plugins.design.ui.saveACopyToA'
     | 'plugins.design.ui.saveACopyToARepository'
     | 'plugins.design.ui.saveAsAssetPack'
@@ -4763,6 +4785,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.savedTo'
     | 'plugins.design.ui.savedToTheCheckout'
     | 'plugins.design.ui.savedToYourLibrary'
+    | 'plugins.design.ui.savedVersionsOfThisDesign'
     | 'plugins.design.ui.saving'
     | 'plugins.design.ui.savingCopy'
     | 'plugins.design.ui.savingImage'
@@ -4785,7 +4808,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.searchLibraryImages'
     | 'plugins.design.ui.searchTemplates'
     | 'plugins.design.ui.searchYourUploads'
-    | 'plugins.design.ui.sections'
     | 'plugins.design.ui.seesEachRoundRenderedAnd'
     | 'plugins.design.ui.select'
     | 'plugins.design.ui.selectALayer'
@@ -4813,7 +4835,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.serif'
     | 'plugins.design.ui.serifDisplay'
     | 'plugins.design.ui.sessions'
-    | 'plugins.design.ui.sessionsInThisProjectDesign'
     | 'plugins.design.ui.sessionsList'
     | 'plugins.design.ui.setForThisProjectEveryone'
     | 'plugins.design.ui.setOnThisWork'
@@ -4831,6 +4852,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.sharedFolders'
     | 'plugins.design.ui.sharedFoldersCouldNotBe'
     | 'plugins.design.ui.sharedFoldersCouldNotBeListed'
+    | 'plugins.design.ui.sharedWithNames'
     | 'plugins.design.ui.sharedWithTeam'
     | 'plugins.design.ui.sharingCouldNotBeOpened'
     | 'plugins.design.ui.show'
@@ -4929,6 +4951,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.styles'
     | 'plugins.design.ui.stylesheet'
     | 'plugins.design.ui.svgFiles'
+    | 'plugins.design.ui.swap'
     | 'plugins.design.ui.swapBlock'
     | 'plugins.design.ui.swappedLibraryBlock'
     | 'plugins.design.ui.swatchesOnePerLine'
@@ -5086,6 +5109,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.theWorkRevisionIsUnavailable'
     | 'plugins.design.ui.theWorkflowObservationDoesNot'
     | 'plugins.design.ui.theWorkflowResultCouldNot'
+    | 'plugins.design.ui.theme'
     | 'plugins.design.ui.thereAreNoRowsTo'
     | 'plugins.design.ui.thereAreNoRowsUnder'
     | 'plugins.design.ui.theseBreakpointsCouldNotBe'
@@ -5169,6 +5193,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.today'
     | 'plugins.design.ui.token'
     | 'plugins.design.ui.token2'
+    | 'plugins.design.ui.tokenName'
     | 'plugins.design.ui.tokenValue'
     | 'plugins.design.ui.tokens'
     | 'plugins.design.ui.tokens2'
@@ -5240,16 +5265,17 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.vector'
     | 'plugins.design.ui.vectorImage'
     | 'plugins.design.ui.version'
+    | 'plugins.design.ui.versionAvailable'
     | 'plugins.design.ui.versionHistory'
     | 'plugins.design.ui.vertical'
     | 'plugins.design.ui.verticalAutoLayout'
     | 'plugins.design.ui.verticalStack'
     | 'plugins.design.ui.videoCover'
     | 'plugins.design.ui.viewOptions'
-    | 'plugins.design.ui.viewingVersion'
     | 'plugins.design.ui.viewportName'
     | 'plugins.design.ui.viewports'
     | 'plugins.design.ui.viewports2'
+    | 'plugins.design.ui.viewportsDetail'
     | 'plugins.design.ui.voice'
     | 'plugins.design.ui.voiceAndRules'
     | 'plugins.design.ui.waitingForApproval'
@@ -5275,6 +5301,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.wide'
     | 'plugins.design.ui.width'
     | 'plugins.design.ui.widthInPixels'
+    | 'plugins.design.ui.widthsEveryNewDesign'
     | 'plugins.design.ui.window'
     | 'plugins.design.ui.windowSeen'
     | 'plugins.design.ui.with'
@@ -5299,6 +5326,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.yourFolders'
     | 'plugins.design.ui.yourFoldersChangedReviewThe'
     | 'plugins.design.ui.yourFoldersCouldNotBe'
+    | 'plugins.design.ui.yourFoldersSharedHere'
     | 'plugins.design.ui.yourLibrariesCouldNotBe'
     | 'plugins.design.ui.yourMessageAlreadyHasText'
     | 'plugins.design.ui.yourNoteIsKept'
@@ -5310,7 +5338,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.yourUploads'
     | 'plugins.design.ui.yours'
     | 'plugins.design.ui.yours2'
-    | 'plugins.design.ui.yours3'
+    | 'plugins.design.ui.yoursChangeInSettings'
     | 'plugins.design.ui.zoom'
     | 'plugins.design.ui.zoomIn'
     | 'plugins.design.ui.zoomLevel'
@@ -15749,7 +15777,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.1Reply",
   "plugins.design.ui.1Row",
   "plugins.design.ui.1Screen",
-  "plugins.design.ui.1Section",
   "plugins.design.ui.1Step",
   "plugins.design.ui.1Token",
   "plugins.design.ui.1UnsupportedFeatureWillBe",
@@ -15781,12 +15808,14 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.actions2",
   "plugins.design.ui.actionsFor",
   "plugins.design.ui.add",
+  "plugins.design.ui.addAColourToken",
   "plugins.design.ui.addAComment",
   "plugins.design.ui.addAFormat",
   "plugins.design.ui.addASize",
   "plugins.design.ui.addAWidth",
   "plugins.design.ui.addAnotherTheyStack",
   "plugins.design.ui.addDarkMode",
+  "plugins.design.ui.addDarkModeDetail",
   "plugins.design.ui.addEffect",
   "plugins.design.ui.addExpression",
   "plugins.design.ui.addFrame",
@@ -15801,6 +15830,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.addSource",
   "plugins.design.ui.addStop",
   "plugins.design.ui.addThisPrivateRegistryIn",
+  "plugins.design.ui.addToken",
   "plugins.design.ui.addUrl",
   "plugins.design.ui.addViewport",
   "plugins.design.ui.added",
@@ -15839,6 +15869,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.always",
   "plugins.design.ui.alwaysIncludeMyPersonalBreakpoints",
   "plugins.design.ui.amount",
+  "plugins.design.ui.anAgentDraftsTheRows",
   "plugins.design.ui.anAlphaMask",
   "plugins.design.ui.anEditToTheDesign",
   "plugins.design.ui.anIndependentSceneOnThis",
@@ -15986,7 +16017,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.canvasTools",
   "plugins.design.ui.canvasesAndScreensYouMake",
   "plugins.design.ui.caps",
-  "plugins.design.ui.captureAppWindow",
   "plugins.design.ui.cards",
   "plugins.design.ui.case",
   "plugins.design.ui.cases",
@@ -15996,6 +16026,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.changeParts",
   "plugins.design.ui.changePlacement",
   "plugins.design.ui.changed",
+  "plugins.design.ui.changedWhileRestoring",
   "plugins.design.ui.changes",
   "plugins.design.ui.changesAccepted",
   "plugins.design.ui.changesProposed",
@@ -16032,7 +16063,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.chooseFile",
   "plugins.design.ui.chooseFiles",
   "plugins.design.ui.chooseHowToApplyThe",
-  "plugins.design.ui.chooseImage",
   "plugins.design.ui.chooseMachine",
   "plugins.design.ui.chooseOneOfTheOptions",
   "plugins.design.ui.chooseProjectCheckout",
@@ -16115,6 +16145,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.copy2",
   "plugins.design.ui.copySavedToHappierHome",
   "plugins.design.ui.copyTo",
+  "plugins.design.ui.copyToDetail",
   "plugins.design.ui.copyToHappierHome",
   "plugins.design.ui.copyWasBlockedSelectThe",
   "plugins.design.ui.cornerRadius",
@@ -16169,9 +16200,11 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.curatedSystemsToPreviewAnd",
   "plugins.design.ui.currentImage",
   "plugins.design.ui.currentRevision",
+  "plugins.design.ui.currentVersion",
   "plugins.design.ui.custom",
   "plugins.design.ui.customSizes",
   "plugins.design.ui.dark",
+  "plugins.design.ui.darkOnly",
   "plugins.design.ui.darken",
   "plugins.design.ui.dash",
   "plugins.design.ui.dashed",
@@ -16195,6 +16228,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.designDiscussionsCouldNotBe",
   "plugins.design.ui.designIsUnavailable",
   "plugins.design.ui.designNotesAndTokens",
+  "plugins.design.ui.designPanelDetail",
+  "plugins.design.ui.designPanelDetailIn",
   "plugins.design.ui.designPanelStarted",
   "plugins.design.ui.designReview",
   "plugins.design.ui.designRightNextToYour",
@@ -16262,6 +16297,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.duplicate",
   "plugins.design.ui.duplicatedAsCopy",
   "plugins.design.ui.eachDesignKeepsItsOwn",
+  "plugins.design.ui.eachDesignShowsLibraryUpdates",
   "plugins.design.ui.eachFileIsReadAt",
   "plugins.design.ui.eachIsReadOnIts",
   "plugins.design.ui.eachListingIsReadAt",
@@ -16296,7 +16332,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.everyAspectRead",
   "plugins.design.ui.everyColumnNeedsAName",
   "plugins.design.ui.everyFrameComesInThese",
-  "plugins.design.ui.everyNewSessionInThis",
   "plugins.design.ui.everyoneWhoCanOpenThis",
   "plugins.design.ui.everyoneWithThePreviewLink",
   "plugins.design.ui.exclusion",
@@ -16325,7 +16360,9 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.extractedFrom2",
   "plugins.design.ui.extractingYourDesignSystem",
   "plugins.design.ui.fadeAngle",
+  "plugins.design.ui.fadeClearAt",
   "plugins.design.ui.fadeDirection",
+  "plugins.design.ui.fadeFullAt",
   "plugins.design.ui.fadesInAcrossTheLayer",
   "plugins.design.ui.fadesToward",
   "plugins.design.ui.fails",
@@ -16445,6 +16482,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.home",
   "plugins.design.ui.horizontal",
   "plugins.design.ui.horizontalAutoLayout",
+  "plugins.design.ui.howProjectLooks",
   "plugins.design.ui.howTheNextDesignsShould",
   "plugins.design.ui.hue",
   "plugins.design.ui.hug",
@@ -16489,7 +16527,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.inEveryFormat",
   "plugins.design.ui.inRepo",
   "plugins.design.ui.inRepository",
-  "plugins.design.ui.inRepository2",
+  "plugins.design.ui.inRepositoryGroup",
   "plugins.design.ui.inThisDesign",
   "plugins.design.ui.inThisProject",
   "plugins.design.ui.inThisSession",
@@ -16559,6 +16597,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.layerMaskMode",
   "plugins.design.ui.layerOrder",
   "plugins.design.ui.layerParameter",
+  "plugins.design.ui.layerParameterHeading",
   "plugins.design.ui.layers",
   "plugins.design.ui.layers2",
   "plugins.design.ui.layersChanged",
@@ -16572,6 +16611,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.levelsOrDuotone",
   "plugins.design.ui.library",
   "plugins.design.ui.libraryBlock",
+  "plugins.design.ui.libraryComponentVersion",
   "plugins.design.ui.libraryContent",
   "plugins.design.ui.libraryName",
   "plugins.design.ui.libraryToFork",
@@ -16580,6 +16620,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.licence",
   "plugins.design.ui.licence2",
   "plugins.design.ui.light",
+  "plugins.design.ui.lightAndDark",
+  "plugins.design.ui.lightOnly",
   "plugins.design.ui.lighten",
   "plugins.design.ui.lightness",
   "plugins.design.ui.line",
@@ -16587,6 +16629,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.lines",
   "plugins.design.ui.linkADesignSystemTo",
   "plugins.design.ui.linkCards",
+  "plugins.design.ui.linkedDesignWorks",
   "plugins.design.ui.linkedFromTheImageStays",
   "plugins.design.ui.linkedTo",
   "plugins.design.ui.linkedToAProject",
@@ -16649,7 +16692,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.mode",
   "plugins.design.ui.models",
   "plugins.design.ui.modelsOn",
-  "plugins.design.ui.modes",
   "plugins.design.ui.mono",
   "plugins.design.ui.more",
   "plugins.design.ui.more2",
@@ -16660,6 +16702,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.moreVariants",
   "plugins.design.ui.moreWorkIsAvailable",
   "plugins.design.ui.moveDown",
+  "plugins.design.ui.moveToAnotherProject",
   "plugins.design.ui.moveUp",
   "plugins.design.ui.moved",
   "plugins.design.ui.movedTo",
@@ -16750,7 +16793,9 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.nothingIsSavedUntilYouChoose",
   "plugins.design.ui.nothingIsSavedUntilYouSave",
   "plugins.design.ui.nothingOnThisPageYet",
+  "plugins.design.ui.nothingSelectedThemeTokens",
   "plugins.design.ui.nothingWasDrawnUseFewer",
+  "plugins.design.ui.nothingWasOverwritten",
   "plugins.design.ui.nothingWasSavedGoBack",
   "plugins.design.ui.of",
   "plugins.design.ui.of2",
@@ -16787,7 +16832,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.openAProjectCheckoutTo",
   "plugins.design.ui.openASessionToRead",
   "plugins.design.ui.openAgain",
-  "plugins.design.ui.openComponentLibraryInStudio",
   "plugins.design.ui.openDesignFromAProject",
   "plugins.design.ui.openDiscussions",
   "plugins.design.ui.openFile",
@@ -16858,7 +16902,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.phone",
   "plugins.design.ui.photos",
   "plugins.design.ui.photos2",
-  "plugins.design.ui.pickAColourToSee",
   "plugins.design.ui.pickOneDesignSystemTo",
   "plugins.design.ui.pickOneWindowToRead",
   "plugins.design.ui.pickPartsFromAtLeast",
@@ -16879,6 +16922,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.pngOrJpegImages",
   "plugins.design.ui.pngsAndAltTextInto",
   "plugins.design.ui.pngsKeepTheWorksFrame",
+  "plugins.design.ui.position",
   "plugins.design.ui.positionStyleLocked",
   "plugins.design.ui.postComment",
   "plugins.design.ui.preflightResultsAreUnavailable",
@@ -16918,6 +16962,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.projectCheckouts",
   "plugins.design.ui.projectFiles",
   "plugins.design.ui.projectLibrary",
+  "plugins.design.ui.projectNamed",
   "plugins.design.ui.projectsCouldNotBeListed",
   "plugins.design.ui.proposal",
   "plugins.design.ui.proposal2",
@@ -16950,7 +16995,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.rectangle",
   "plugins.design.ui.red",
   "plugins.design.ui.redesignALivePage",
-  "plugins.design.ui.redesignSource",
+  "plugins.design.ui.redesignFrom",
+  "plugins.design.ui.redesignSentToSession",
   "plugins.design.ui.redo",
   "plugins.design.ui.redoZ",
   "plugins.design.ui.references",
@@ -16984,6 +17030,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.removedParameters",
   "plugins.design.ui.removingBackground",
   "plugins.design.ui.removingBackground2",
+  "plugins.design.ui.rename",
   "plugins.design.ui.renameOrLinkToA",
   "plugins.design.ui.reopen",
   "plugins.design.ui.reopenDiscussion",
@@ -17009,6 +17056,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.repositoryFolderName",
   "plugins.design.ui.requestTweak",
   "plugins.design.ui.required",
+  "plugins.design.ui.requiredMeans",
   "plugins.design.ui.reset",
   "plugins.design.ui.reset2",
   "plugins.design.ui.resetOverrides",
@@ -17017,8 +17065,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.resolved",
   "plugins.design.ui.responsiveScreen",
   "plugins.design.ui.restoreBackground",
+  "plugins.design.ui.restoreThisVersion",
   "plugins.design.ui.restoreTurn",
-  "plugins.design.ui.restoreVersion",
   "plugins.design.ui.resultsLandOnTheSessions",
   "plugins.design.ui.retry",
   "plugins.design.ui.retry1FailedRow",
@@ -17026,6 +17074,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.retryFailedRows",
   "plugins.design.ui.retryReplacesTheOtherVersion",
   "plugins.design.ui.retryRestore",
+  "plugins.design.ui.reusableCardsAndElements",
   "plugins.design.ui.review",
   "plugins.design.ui.reviewTheFlaggedRowsBefore",
   "plugins.design.ui.reviewedBy",
@@ -17063,6 +17112,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.sans",
   "plugins.design.ui.saturation",
   "plugins.design.ui.save",
+  "plugins.design.ui.saveACopyDetail",
   "plugins.design.ui.saveACopyToA",
   "plugins.design.ui.saveACopyToARepository",
   "plugins.design.ui.saveAsAssetPack",
@@ -17087,6 +17137,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.savedTo",
   "plugins.design.ui.savedToTheCheckout",
   "plugins.design.ui.savedToYourLibrary",
+  "plugins.design.ui.savedVersionsOfThisDesign",
   "plugins.design.ui.saving",
   "plugins.design.ui.savingCopy",
   "plugins.design.ui.savingImage",
@@ -17109,7 +17160,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.searchLibraryImages",
   "plugins.design.ui.searchTemplates",
   "plugins.design.ui.searchYourUploads",
-  "plugins.design.ui.sections",
   "plugins.design.ui.seesEachRoundRenderedAnd",
   "plugins.design.ui.select",
   "plugins.design.ui.selectALayer",
@@ -17137,7 +17187,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.serif",
   "plugins.design.ui.serifDisplay",
   "plugins.design.ui.sessions",
-  "plugins.design.ui.sessionsInThisProjectDesign",
   "plugins.design.ui.sessionsList",
   "plugins.design.ui.setForThisProjectEveryone",
   "plugins.design.ui.setOnThisWork",
@@ -17155,6 +17204,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.sharedFolders",
   "plugins.design.ui.sharedFoldersCouldNotBe",
   "plugins.design.ui.sharedFoldersCouldNotBeListed",
+  "plugins.design.ui.sharedWithNames",
   "plugins.design.ui.sharedWithTeam",
   "plugins.design.ui.sharingCouldNotBeOpened",
   "plugins.design.ui.show",
@@ -17253,6 +17303,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.styles",
   "plugins.design.ui.stylesheet",
   "plugins.design.ui.svgFiles",
+  "plugins.design.ui.swap",
   "plugins.design.ui.swapBlock",
   "plugins.design.ui.swappedLibraryBlock",
   "plugins.design.ui.swatchesOnePerLine",
@@ -17410,6 +17461,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.theWorkRevisionIsUnavailable",
   "plugins.design.ui.theWorkflowObservationDoesNot",
   "plugins.design.ui.theWorkflowResultCouldNot",
+  "plugins.design.ui.theme",
   "plugins.design.ui.thereAreNoRowsTo",
   "plugins.design.ui.thereAreNoRowsUnder",
   "plugins.design.ui.theseBreakpointsCouldNotBe",
@@ -17493,6 +17545,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.today",
   "plugins.design.ui.token",
   "plugins.design.ui.token2",
+  "plugins.design.ui.tokenName",
   "plugins.design.ui.tokenValue",
   "plugins.design.ui.tokens",
   "plugins.design.ui.tokens2",
@@ -17564,16 +17617,17 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.vector",
   "plugins.design.ui.vectorImage",
   "plugins.design.ui.version",
+  "plugins.design.ui.versionAvailable",
   "plugins.design.ui.versionHistory",
   "plugins.design.ui.vertical",
   "plugins.design.ui.verticalAutoLayout",
   "plugins.design.ui.verticalStack",
   "plugins.design.ui.videoCover",
   "plugins.design.ui.viewOptions",
-  "plugins.design.ui.viewingVersion",
   "plugins.design.ui.viewportName",
   "plugins.design.ui.viewports",
   "plugins.design.ui.viewports2",
+  "plugins.design.ui.viewportsDetail",
   "plugins.design.ui.voice",
   "plugins.design.ui.voiceAndRules",
   "plugins.design.ui.waitingForApproval",
@@ -17599,6 +17653,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.wide",
   "plugins.design.ui.width",
   "plugins.design.ui.widthInPixels",
+  "plugins.design.ui.widthsEveryNewDesign",
   "plugins.design.ui.window",
   "plugins.design.ui.windowSeen",
   "plugins.design.ui.with",
@@ -17623,6 +17678,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.yourFolders",
   "plugins.design.ui.yourFoldersChangedReviewThe",
   "plugins.design.ui.yourFoldersCouldNotBe",
+  "plugins.design.ui.yourFoldersSharedHere",
   "plugins.design.ui.yourLibrariesCouldNotBe",
   "plugins.design.ui.yourMessageAlreadyHasText",
   "plugins.design.ui.yourNoteIsKept",
@@ -17634,7 +17690,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.yourUploads",
   "plugins.design.ui.yours",
   "plugins.design.ui.yours2",
-  "plugins.design.ui.yours3",
+  "plugins.design.ui.yoursChangeInSettings",
   "plugins.design.ui.zoom",
   "plugins.design.ui.zoomIn",
   "plugins.design.ui.zoomLevel",

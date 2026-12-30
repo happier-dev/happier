@@ -3456,6 +3456,7 @@
 | `./protocol` | `readSessionStartCheckoutChoiceV1` | value | any |
 | `./protocol` | `resolveAccountDisplayLabelV1` | value | any |
 | `./protocol` | `resolveLaunchProfilePlacementDirectoryIntentV1` | value | any |
+| `./protocol` | `revisionFromWorkspaceStat` | value | any |
 | `./protocol` | `sameTriageEntryReference` | value | any |
 | `./protocol` | `selectCurrentPreviewEnvironmentsV1` | value | any |
 | `./protocol` | `selectPublicTelemetryCollectorDomainV1` | value | any |
