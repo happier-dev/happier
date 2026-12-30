@@ -8,10 +8,11 @@ import {
     type InternalTaskPlanCreateInputSchema,
 } from '@happier-dev/protocol/actions/internalTaskActions';
 import { INTERNAL_TASK_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
-import { buildTriageEntryPageV1, INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/triage-protocol/v1';
+import { buildTriageEntryPageV1, INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1, TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from '@happier-dev/triage-protocol/v1';
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { buildPluginAppPageRoutePath } from '@/components/plugins/pages/pluginPageRoute';
+import { registerActivePluginAccountDataChangeWatch } from '@/sync/api/plugins/data/pluginCollectionChangeWatch';
 import { areServerAccountScopesEqual, readServerAccountScopeOwnerLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { selectSessionDisplayNameSource, storage, useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { resolveSessionOwnedByViewer } from '@/components/sessions/shell/sessionViewStableSession';
@@ -108,6 +109,7 @@ function projectReview(
 type Offer = {
     presented: Presentation;
     lookedUp?: 'open' | 'answered';
+    lookup?: Promise<void>;
     lastWrite?: PlanInput;
     checkUnconfirmedTake?: () => Promise<boolean>;
     pending?: Promise<SavedPlanTasks | null>;
@@ -178,16 +180,46 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
         }
     }, [executeValue]);
 
+    const readOfferedPlan = React.useEffectEvent(() => ask(makePlan(), true));
+    const hasTasks = tasks.length > 0;
     React.useEffect(() => {
+        if (!visible || !binding || !ready || !hasPlan || state.kind !== 'unsaved') return;
         const moment = answered ? 'answered' : 'open';
-        if (!visible || !ready || !hasPlan || offer.lookedUp === moment || offer.presented !== UNSAVED) return;
-        offer.lookedUp = moment;
-        void ask(makePlan(), true).then(reply => {
-            if (active.current !== offer || !isCurrent() || offer.presented !== UNSAVED) return;
-            const result = presentReply(reply, 'lookup');
-            if (result) publish(result);
-        });
-    }, [visible, answered, ready, hasPlan, offer, ask, makePlan, isCurrent, publish]);
+        let disposed = false;
+        let queued = false;
+        const lookup = (): void => {
+            if (disposed || active.current !== offer || !isCurrent() || offer.presented !== UNSAVED) return;
+            if (offer.lookup) {
+                if (!queued) {
+                    queued = true;
+                    void offer.lookup.then(() => {
+                        queued = false;
+                        lookup();
+                    });
+                }
+                return;
+            }
+            offer.lookedUp = moment;
+            offer.lookup = readOfferedPlan().then(reply => {
+                if (active.current !== offer || !isCurrent() || offer.presented !== UNSAVED) return;
+                const result = presentReply(reply, 'lookup');
+                if (result) publish(result);
+            }).finally(() => { offer.lookup = undefined; });
+        };
+        const watch = !answered && hasTasks && kind !== 'session_work'
+            ? registerActivePluginAccountDataChangeWatch({
+                pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1,
+                selection: { kind: 'internalTasks' },
+                lifetime: binding,
+                onInvalidated: lookup,
+            })
+            : null;
+        if (offer.lookedUp !== moment) lookup();
+        return () => {
+            disposed = true;
+            watch?.dispose();
+        };
+    }, [visible, answered, binding, ready, hasPlan, hasTasks, kind, offer, state.kind, isCurrent, publish]);
 
     const run = React.useCallback((
         operation: Exclude<Operation, 'lookup'>, shownChange?: PlanVersionChange,

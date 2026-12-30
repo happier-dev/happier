@@ -10,6 +10,8 @@ import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttp
 import { installRealActionExecutorModuleLoader, serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import type { KvItem } from '@/sync/api/account/apiKv';
+import { publishActivePluginCollectionChanges } from '@/sync/api/plugins/data/pluginCollectionChangeWatch';
+import { planSyncActionsFromChanges } from '@/sync/runtime/orchestration/changesPlanner';
 
 import { usePlanTaskSave } from './usePlanTaskSave';
 
@@ -31,6 +33,7 @@ async function mountHome({ versioned = false } = {}) {
     const rows = new Map<string, KvItem>();
     const kv = createAccountKvHttpFixture({ rows });
     let nextWrite: ((response: Response) => Response | Promise<Response>) | undefined;
+    let nextLookup: ((response: Response) => Promise<Response>) | undefined;
     let lookups = 0;
     let writes = 0;
     let titleReads = 0;
@@ -82,7 +85,13 @@ async function mountHome({ versioned = false } = {}) {
                         return [{ ownerAccountId: 'owner', taskId, access: 'owner', encryptionMode: 'plain',
                             encryptedDataKey: null, version: row.version, content: readPlain(row) }];
                     });
-                    return Response.json({ tasks, ...(ids && { selectionApplied: true }) });
+                    const response = Response.json({ tasks, ...(ids && { selectionApplied: true }) });
+                    if (selection !== null && nextLookup) {
+                        const deliver = nextLookup;
+                        nextLookup = undefined;
+                        return deliver(response);
+                    }
+                    return response;
                 }
                 if (url.searchParams.size > 0) lookups++;
                 if (url.searchParams.has('selection') && unavailableTaskId) {
@@ -130,8 +139,72 @@ async function mountHome({ versioned = false } = {}) {
         deleteTask: (id: string) => rows.delete(`todo.${id}`),
         hideTaskContent: (taskId: string) => { unavailableTaskId = taskId; },
         onNextWrite: (deliver: NonNullable<typeof nextWrite>) => { nextWrite = deliver; },
+        onNextLookup: (deliver: NonNullable<typeof nextLookup>) => { nextLookup = deliver; },
+        pushTaskChange: (cursor: number, taskId = 'elsewhere') => {
+            const changes = [{ kind: 'kv' as const, cursor, entityId: 'self', changedAt: cursor,
+                hint: { keys: [`todo.${taskId}`, 'todo.index'] } }];
+            publishActivePluginCollectionChanges(changes, planSyncActionsFromChanges(changes).kv,
+                { serverId: served.homes.home!.id, accountId: 'owner' });
+        },
     };
 }
+
+it('shows Tasks saved on another open device with one lookup for its change', async () => {
+    const home = await mountHome({ versioned: true });
+    const reader = await home.mount();
+    const writer = await home.mount({ ...home.offer, visible: false });
+    await vi.waitFor(() => expect(home.lookups).toBe(1));
+    expect(reader.getCurrent().state.kind).toBe('unsaved');
+    await act(async () => { expect(await writer.getCurrent().save()).not.toBeNull(); });
+
+    const before = home.lookups;
+    await act(async () => home.pushTaskChange(1, home.taskIds()[0]));
+    await vi.waitFor(() => expect(reader.getCurrent().saved).toMatchObject({
+        jobTaskId: writer.getCurrent().saved?.jobTaskId, tasks: writer.getCurrent().saved?.tasks,
+    }));
+    expect(home.lookups - before).toBe(1);
+
+    await act(async () => home.pushTaskChange(2));
+    expect(home.lookups - before).toBe(1);
+});
+
+it('folds changes during a lookup into one follow-up read', async () => {
+    const home = await mountHome({ versioned: true });
+    const release = createDeferred<void>();
+    onTestFinished(() => release.resolve());
+    home.onNextLookup(async response => {
+        await release.promise;
+        return response;
+    });
+    const reader = await home.mount();
+    await vi.waitFor(() => expect(home.lookups).toBe(1));
+    await act(async () => {
+        home.pushTaskChange(1);
+        home.pushTaskChange(2);
+    });
+    expect(home.lookups).toBe(1);
+
+    await act(async () => release.resolve());
+    await vi.waitFor(() => expect(home.lookups).toBe(2));
+    await act(async () => home.pushTaskChange(2));
+    expect(home.lookups).toBe(2);
+    expect(reader.getCurrent().state.kind).toBe('unsaved');
+    await reader.unmount();
+    await act(async () => home.pushTaskChange(3));
+    expect(home.lookups).toBe(2);
+});
+
+it('does not re-read answered plans or session work on pushed Task changes', async () => {
+    const home = await mountHome({ versioned: true });
+    const answered = await home.mount({ ...home.offer, answered: true });
+    const work = await home.mount({ ...home.offer, source: { kind: 'session_work', id: 'work' }, visible: false });
+    await vi.waitFor(() => expect(home.lookups).toBe(1));
+
+    await act(async () => home.pushTaskChange(1));
+    expect(home.lookups).toBe(1);
+    expect(answered.getCurrent().state.kind).toBe('unsaved');
+    expect(work.getCurrent().state.kind).toBe('unsaved');
+});
 
 it('returns the committed job and Task ids to Start', async () => {
     const home = await mountHome();
@@ -290,6 +363,9 @@ it('shares the pending save between two presses and writes once', async () => {
         first = card.getCurrent().save();
         await Promise.race([committed.promise, first.then(() => { throw new Error('Save settled before the KV commit'); })]);
     });
+    const before = home.lookups;
+    await act(async () => home.pushTaskChange(1));
+    expect(home.lookups).toBe(before);
     await act(async () => {
         const second = card.getCurrent().save();
         reply.resolve();
