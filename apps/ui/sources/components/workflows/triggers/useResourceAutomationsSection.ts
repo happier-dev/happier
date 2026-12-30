@@ -4,7 +4,7 @@ import type { DeploymentEnvironmentRefV1 } from '@happier-dev/protocol/deploymen
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
 import type { AutomationSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import type { AutomationsSectionProps } from '@happier-dev/plugin-ui/components';
-import type { WorkflowTriggerListRequestV1, WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { readWorkflowTriggerSubjectProjectV1, type WorkflowTriggerListRequestV1, type WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 
@@ -396,9 +396,12 @@ function useWorkflowLinkController(input: Readonly<{
     }, [subject]);
 
     const workflow = linkDraft ? parseWorkflowDefinitionRefV1(linkDraft.workflow) : null;
-    // Only the plugin Event link needs to discover the Workflow's place. The catalog Machine configures its watcher.
-    const pluginEventPlaceLifetime = demanded && project === undefined && subject?.kind === 'plugin'
-        && (input.catalogDemanded || linkDraft?.trigger.kind === 'pluginEvent') ? binding ?? null : null;
+    // The catalog Machine configures the watcher. Executable Events may need a separate Workflow project.
+    const needsEventProject = project === undefined && linkDraft?.trigger.kind === 'pluginEvent'
+        && linkDraft.lifetimeSession === undefined && readWorkflowTriggerSubjectProjectV1(linkDraft.trigger) === undefined;
+    const pluginEventPlaceLifetime = demanded && project === undefined
+        && (needsEventProject || (input.catalogDemanded && whenOptions.some(option => option.relation === 'event')))
+        ? binding ?? null : null;
     const placementMachines = useMachineListForServer(pluginEventPlaceLifetime?.scope.serverId ?? '');
     const { recentMachinePaths, workflowProjectTargetsByDefinitionId } = useWorkflowEditorAccountMemory(pluginEventPlaceLifetime, { workspaceRefs: false });
     const needsAudience = workflow?.kind === 'artifact' && subject !== null;
@@ -491,8 +494,7 @@ function useWorkflowLinkController(input: Readonly<{
         try {
             if (!linkDraft) throw new WorkflowActionError({ message: 'source_unavailable', rawCode: 'source_unavailable' });
             let executionProject: ReturnType<typeof resolveWorkflowTriggerAddProject> = project;
-            if (executionProject === undefined && linkDraft.lifetimeSession === undefined && linkDraft.trigger.kind === 'pluginEvent'
-                && linkDraft.trigger.subject?.kind === 'plugin') {
+            if (needsEventProject) {
                 const sets = await listWorkflowTriggerSets({ workflow: linkDraft.workflow }, { accountLifetime: binding });
                 if (!isCurrent()) return { ...scopeChanged(), shared: sharing.shared };
                 const set = accountWorkflowTriggerSets(sets)[0] ?? null;
@@ -514,7 +516,7 @@ function useWorkflowLinkController(input: Readonly<{
             return { ok: false, phase: 'link', shared: sharing.shared, error };
         }
     }, [linkDraft, needsAudience, audience, reviewIssue, review.shareMissingAudience, editor.add, project, catalogMachineId, binding,
-        placementMachines, pluginEventPlaceLifetime, recentMachinePaths, workflowProjectTargetsByDefinitionId]);
+        needsEventProject, placementMachines, pluginEventPlaceLifetime, recentMachinePaths, workflowProjectTargetsByDefinitionId]);
     const missingAudience = workflow && (!needsAudience || audience?.length === 0) ? NO_SHARED_AUDIENCE : review.missingAudience;
     const audienceNames = machineSubject ? machineSharing.audienceNames : undefined;
     const link = React.useMemo<ResourceAutomationsSectionRead['link']>(() => ({ setOpen: input.setOpen, whenOptions, whenStatus, draft: linkDraft, setDraft,

@@ -12,6 +12,7 @@ import {
 import { projectInputOptionsDependencies } from '@happier-dev/protocol/inputs';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { ingestPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest/ingest';
+import { PluginUiJsonValueV1Schema } from '@happier-dev/protocol/plugins/ui';
 import { buildSep3415EventSourceInstanceIdV1, SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 
 import type {
@@ -724,6 +725,59 @@ describe('Plugin Event Automation setup orchestration', () => {
         }
         expect(result).toMatchObject({ kind: 'configured' });
         expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ input: { v: 1, machineId: MACHINE_ID, directoryPath: chosen } }));
+    });
+
+    it.each(['guard-stopped', 'project-script-failed'])('configures %s using the chosen Machine and Home', async (eventId) => {
+        const { manifest, plugin } = await import('../../../../../../packages/plugins/machine-services/src/manifest');
+        const { createPluginTestkit } = await import('@happier-dev/plugin-sdk/testing');
+        const admitted = ingestPluginManifestV2(manifest);
+        if (!admitted.ok) throw new Error('Invalid machine services plugin manifest');
+        const declared = admitted.manifest.contributes.events.find(candidate => candidate.id === eventId);
+        if (declared?.kind !== 'event' || !declared.automation) throw new Error('Expected the Machine outcome Event source');
+        const eventRef = { pluginId: manifest.id, localId: eventId };
+        const setupRef = declared.automation.source.setupActionRef;
+        const declaration = admitted.manifest.contributes.actions.find(action => action.id === setupRef.localId);
+        if (!declaration) throw new Error('Expected the Machine outcome setup Action');
+        const base = eligibleEvent();
+        const event = DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema.parse({
+            ...base,
+            event: { ...base.event, id: `${eventRef.pluginId}/${eventRef.localId}`, identity: eventRef, automation: declared.automation },
+            setupAction: { ...base.setupAction, id: `${setupRef.pluginId}/${setupRef.localId}`, identity: setupRef,
+                inputSchema: declaration.inputSchema,
+                inputHints: normalizePluginActionInputHintsV2(declaration.inputHints, declaration.inputSchema) ?? null },
+        });
+        setupSchemas.set(event.setupAction.id, declaration.inputSchema);
+        const kit = await createPluginTestkit({ manifest, module: plugin });
+        onTestFinished(() => kit.dispose());
+        const origin = executionOrigin(MATERIALIZATION_ID, eventRef.pluginId);
+        const present = vi.fn<NonNullable<Parameters<typeof configurePluginEventAutomationSetup>[0]['present']>>(({ form }) => form.cancel());
+        const dispatch: PluginContributedActionDispatch = async ({ input, contributedAction }) => {
+            if (!contributedAction) throw new Error('Expected the setup Action to target the watcher');
+            const result = await kit.invokeAction(setupRef.localId, input, {
+                surface: 'ui',
+                chosenMachine: { machineId: contributedAction.machineId, installationId: 'watcher-installation',
+                    serverIdentityId: origin.origin.serverIdentityId },
+                services: { actions: { execute: async () => ({ status: 'ready' }) } },
+            });
+            return { ok: true, result: PluginUiJsonValueV1Schema.parse(result) };
+        };
+        const params = {
+            ...durablePushSetupParams(event),
+            observationTransport: 'checkpointedPull' as const,
+            resolveExecutionOrigin: () => origin,
+            present,
+            dispatch,
+        };
+
+        const configured = await configurePluginEventAutomationSetup(params);
+        expect(configured).toMatchObject({ kind: 'configured', draft: { draft: { source: {
+            sourceConfig: { v: 1, serverId: SERVER_IDENTITY_ID, machineId: MACHINE_ID },
+        } } } });
+        if (configured.kind !== 'configured') throw new Error('Expected to configure the Event source');
+        const source = configured.draft.draft.source;
+        expect(await configurePluginEventAutomationSetup({ ...params, initialSource: source }))
+            .toMatchObject({ kind: 'configured', draft: { draft: { source } } });
+        expect(present).not.toHaveBeenCalled();
     });
 
     it('saves the Home by its own identity and names the source from the submitted option', async () => {
