@@ -285,7 +285,7 @@ describe('Session Overview groups', () => {
         } finally { await screen.unmount(); }
     });
 
-    it("says on the Bot's page since when its date waits for its computer, and lets it be skipped but not moved", async () => {
+    it("says under the Bot's Automations since when its date waits for its computer, and lets it be skipped but not moved", async () => {
         const scheduledFor = Date.now() - 2 * 24 * 60 * 60 * 1000;
         const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerId: 'weekly', triggerRevision: 1, triggerKind: 'schedule',
             occurrenceKey: 'A'.repeat(43), occurredAt: scheduledFor, evidence: { scheduledFor } });
@@ -297,12 +297,14 @@ describe('Session Overview groups', () => {
         state.applyMachines([machine], true, { sourceServerId: runtime.serverId, sourceAccountId: accountId });
         state.markMachineListSettled(runtime.serverId);
         state.applySessions([session(leadId)]);
-        const screen = await renderScreen(<runtime.Wrapper><Groups demanded /></runtime.Wrapper>);
+        const { SessionHabitsSection } = await import('@/components/sessions/work/SessionSetupSections');
+        const screen = await renderScreen(<runtime.Wrapper><Groups demanded />
+            <SessionHabitsSection sessionId={leadId} serverId={runtime.serverId} onOpenEditor={() => {}} /></runtime.Wrapper>);
         try {
-            await vi.waitFor(() => expect(screen.findByTestId('overview-waiting')).not.toBeNull());
-            expect(screen.findByTestId('workflow-run-row:own-date')).not.toBeNull();
+            await vi.waitFor(() => expect(screen.findByTestId('workflow-run-row:own-date')).not.toBeNull());
+            expect(screen.findByTestId('overview-waiting')).toBeNull();
+            expect(screen.getTextContent().split(t('workflows.waiting.sinceWeekday', { weekday: new Date(scheduledFor).getDay() }))).toHaveLength(2);
             expect(screen.findByTestId('workflow-run-row:other-date')).toBeNull();
-            expect(screen.getTextContent()).toContain(t('workflows.waiting.sinceWeekday', { weekday: new Date(scheduledFor).getDay() }));
             expect(screen.findByTestId('waiting-occurrence:own-date:skip')).not.toBeNull();
             // A Bot works in its own chat, on that chat's computer: the Home refuses to move such a date.
             expect(screen.findByTestId('waiting-occurrence:own-date:move')).toBeNull();

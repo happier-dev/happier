@@ -1,15 +1,13 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { StyleSheet } from 'react-native-unistyles';
 import { resolveScheduledRepositoryWorkflowCheckoutV1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import { isRepositoryWorkflowBindingV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 import { MachineSelector } from '@/components/sessions/new/components/MachineSelector';
-import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
-import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
-import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { resolveWaitingOccurrenceProblem } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { useHeldWorkflowTriggerSets } from '@/components/workflows/triggers/useWorkflowTriggerSetsById';
@@ -28,15 +26,16 @@ import { offerSkippedOccurrenceUndo } from './skippedOccurrenceUndo';
 const NO_ITEMS: readonly never[] = [];
 const ignoreItem = () => {};
 
-/** The ways on for one date that can't start on its computer, under its Run's row. The Home's own push then updates the row. */
-export const WaitingOccurrenceChoices = React.memo(function WaitingOccurrenceChoices(props: Readonly<{
+type WaitingOccurrenceChoicesProps = Readonly<{
     summary: Pick<WorkflowRunSummaryV1, 'id' | 'state' | 'revision' | 'machineId' | 'availability' | 'origin'>;
     movable: boolean;
     serverId: string;
     accountLifetime: ServerAccountScopeLifetime | null;
-}>) {
+}>;
+
+/** The ways on for one date that can't start on its computer, and why the last one taken was refused. The Home's own push then updates the row. */
+export function useWaitingOccurrenceChoices(props: WaitingOccurrenceChoicesProps): Readonly<{ controls: React.ReactNode; problem: React.ReactNode }> {
     const { summary, accountLifetime } = props;
-    const { theme } = useUnistyles();
     const [open, setOpen] = React.useState(false);
     // The revision whose choice was taken: the pushed Run brings the next one and with it fresh choices.
     const [taken, setTaken] = React.useState<Readonly<{ revision: number; choice: 'move' | 'skip' }> | null>(null);
@@ -72,8 +71,8 @@ export const WaitingOccurrenceChoices = React.memo(function WaitingOccurrenceCho
         });
     });
     const testID = `waiting-occurrence:${summary.id}`;
-    return <View testID={testID} style={styles.choices}>
-        <View style={styles.buttons}>
+    return {
+        controls: <View testID={testID} style={styles.buttons}>
             {props.movable ? <DropdownMenu testID={`${testID}:machines`} open={open} onOpenChange={setOpen}
                 items={NO_ITEMS} onSelect={ignoreItem} matchTriggerWidth={false} minWidth={MENU_WIDTH_PX}
                 popoverPhonePresentation="sheet" popoverAccessibilityLabel={t('workflows.waiting.runThisOneOn')}
@@ -81,17 +80,19 @@ export const WaitingOccurrenceChoices = React.memo(function WaitingOccurrenceCho
                     automationId={automationId}
                     // A computer that gave the date back can take it again once the Project is there.
                     leftOutMachineId={summary.state === 'queued' ? summary.machineId : null} onSelect={move} />}
-                trigger={({ toggle }) => <ToolbarButton testID={`${testID}:move`} label={t('workflows.waiting.runSomewhereElse')}
-                    trailing={<Icon name="caret-down" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />}
-                    active={open} busy={busy === 'move'} disabled={busy !== null} onPress={toggle} />} /> : null}
-            {summary.availability.cancel ? props.movable
-                ? <View><TextLinkButton testID={`${testID}:skip`} label={t('workflows.waiting.skipThisOne')} size="meta"
-                    disabled={busy !== null} onPress={skip} /></View>
-                : <ToolbarButton testID={`${testID}:skip`} label={t('workflows.waiting.skipThisOne')}
-                    busy={busy === 'skip'} disabled={busy !== null} onPress={skip} /> : null}
-        </View>
-        {problem ? <SurfaceFreshnessLine testID={`${testID}:problem`} presentation="inline" reason={problem} /> : null}
-    </View>;
+                trigger={({ toggle }) => <RoundButton testID={`${testID}:move`} size="small" display="secondary" title={t('workflows.waiting.runSomewhereElse')}
+                    expanded={open} loading={busy === 'move'} disabled={busy !== null} onPress={toggle} />} /> : null}
+            {summary.availability.cancel ? <RoundButton testID={`${testID}:skip`} size="small" display={props.movable ? 'ghost' : 'inverted'} title={t('workflows.waiting.skipThisOne')}
+                textStyle={props.movable ? undefined : styles.alone} loading={busy === 'skip'} disabled={busy !== null} onPress={skip} /> : null}
+        </View>,
+        problem: problem ? <SurfaceFreshnessLine testID={`${testID}:problem`} presentation="inline" reason={problem} /> : null,
+    };
+}
+
+/** The same ways on beneath a row of its own words: a date its computer gave back because the Project isn't there. */
+export const WaitingOccurrenceChoices = React.memo(function WaitingOccurrenceChoices(props: WaitingOccurrenceChoicesProps) {
+    const { controls, problem } = useWaitingOccurrenceChoices(props);
+    return <View style={styles.choices}>{controls}{problem}</View>;
 });
 
 /** New Session's own computer list without the one this date waits for; one that is off or lacks the Project stays in sight and can't be chosen. */
@@ -130,5 +131,7 @@ const MENU_WIDTH_PX = 300;
 
 const styles = StyleSheet.create(theme => ({
     choices: { gap: theme.space.s8, paddingBottom: theme.space.s12 },
-    buttons: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s16, rowGap: theme.space.s8 },
+    // On its own it is a bare word on the row's text edge, as quiet as beside the other way on.
+    alone: { color: theme.colors.text.secondary },
+    buttons: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s4, rowGap: theme.space.s8 },
 }));

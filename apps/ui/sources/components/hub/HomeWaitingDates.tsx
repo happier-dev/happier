@@ -11,8 +11,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { HOME_WIDGET_BODY_ROWS } from '@/components/widgets/frame/WidgetFrame';
-import { formatWorkflowRunDisplayName, resolveWorkflowRunDisplayName } from '@/components/workflows/presentation/workflowRunDisplayName';
-import { useWorkflowRunSourceTitles } from '@/components/workflows/presentation/useWorkflowRunSourceTitles';
+import { useScheduleDateName } from '@/components/workflows/run/useScheduleDateName';
 import { useWaitingDates, type WaitingDate } from '@/components/workflows/run/useWaitingDates';
 import { resolveTriggerEditorHref, type TriggerEditorHref } from '@/components/workflows/triggers/triggerEditorDestination';
 import { WORKFLOWS_RUNS_ROUTE } from '@/components/workflows/workflowsRoutes';
@@ -27,8 +26,8 @@ import { useHasHomeArrived } from './homeArrival';
 const FACE_SIZE = 32;
 
 /**
- * Home's quiet line for a repeated date whose computer is off: whose date it is, since when it waits and for which
- * computer. It opens where the date can run somewhere else or be skipped, rings nowhere and is absent when nothing waits.
+ * Home's quiet line for a repeated date whose computer is off: whose date it is and since when it waits. For which
+ * computer stands where it opens, and there the date can run somewhere else or be skipped. It rings nowhere and is absent when nothing waits.
  */
 export const HomeWaitingDates = React.memo(function HomeWaitingDates() {
     const arrived = useHasHomeArrived();
@@ -66,21 +65,18 @@ function readOwner({ row }: WaitingDate): Readonly<{ sessionId: string | null; a
         automationId: summary?.origin.kind === 'automation' ? summary.origin.automationId : null };
 }
 
-const HomeWaitingDateRow = React.memo(function HomeWaitingDateRow(props: Readonly<{ date: WaitingDate; serverId: string; onOpen: (href: TriggerEditorHref | string) => void }>) {
+export const HomeWaitingDateRow = React.memo(function HomeWaitingDateRow(props: Readonly<{ date: WaitingDate; serverId: string; onOpen: (href: TriggerEditorHref | string) => void }>) {
     const { date, serverId, onOpen } = props;
     const { sessionId, automationId } = readOwner(date);
     const summary = date.row.summary;
     const session = useSessionListRenderableWithServerScope(serverId, sessionId ?? '');
     const face = React.useMemo(() => session ? readSessionBotFaceFacts(session, serverId) : null, [serverId, session]);
-    const rows = React.useMemo(() => [date.row], [date.row]);
-    const sourceTitle = useWorkflowRunSourceTitles(rows, !session)(date.row);
-    const ownName = resolveWorkflowRunDisplayName(date.row.metadata);
-    const title = session ? getSessionName(session)
-        : ownName.kind === 'name' ? ownName.value : sourceTitle ?? formatWorkflowRunDisplayName({ kind: 'unknown' });
+    const scheduleName = useScheduleDateName(date.row, !session);
+    const title = session ? getSessionName(session) : scheduleName;
     const triggerId = summary?.origin.kind === 'automation' && summary.origin.cause?.kind === 'trigger' ? summary.origin.cause.triggerId : undefined;
     const testID = `home.waiting-dates.${sessionId ?? automationId}`;
     return <Item testID={testID} title={title} titleLines={1}
-        detail={date.waiting.since} subtitle={date.waiting.detail} subtitleLines={2} subtitleTestID={`${testID}.subtitle`}
+        titleMeta={date.waiting.since}
         leftElement={face ? <SessionBotFace facts={face} size={FACE_SIZE} motion="interaction" />
             : <View style={styles.mark}><Icon name="timer" size={ICON_SIZE.md} /></View>}
         onPress={automationId ? () => onOpen(resolveTriggerEditorHref({ automationId, triggerId, serverId, scopeSessionId: sessionId, view: 'history' })) : undefined} showChevron />;

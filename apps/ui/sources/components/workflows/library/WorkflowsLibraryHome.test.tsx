@@ -2298,7 +2298,9 @@ describe('workflow library page anatomy', () => {
             await vi.waitFor(() => expect(screen.findHostByTestId('workflows-column:row-window:account-trigger:digest'), screen.getTextContent()).not.toBeNull());
             expect(screen.findByTestId('workflows-home:firstVisit')).toBeNull();
             expect(screen.findByTestId('workflows-home:idle')).toBeNull();
-            expect(execute.mock.calls.filter(([actionId]) => actionId === 'workflow.run.list')).toHaveLength(0);
+            // The history that tells a first visit isn't read; dates that wait for a computer are, since this one has a schedule.
+            const listed = execute.mock.calls.filter(([actionId]) => actionId === 'workflow.run.list') as unknown as [string, { states?: readonly string[] }][];
+            expect(listed.filter(([, input]) => input.states?.join() !== 'queued')).toHaveLength(0);
             return;
         }
         const { formatClockTime } = await import('../triggers/triggerSchedule');

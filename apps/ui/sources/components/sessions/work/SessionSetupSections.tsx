@@ -19,6 +19,7 @@ import {
   type ResourceAutomationsSectionRead,
 } from '@/components/workflows/triggers/useResourceAutomationsSection';
 import { isSessionContentReadable, readSessionContentAvailability } from '@/sync/domains/session/encryptedContentAvailability';
+import { SessionWaitingDates } from '@/components/workflows/run/SessionWaitingDates';
 import { parseExactTurnAutomationPrefillRoute } from '@/components/automations/sessionLifecycle/exactTurnAutomationPrefill';
 import { useLocalSearchParams } from '@/components/appShell/workspace/destinationRoute';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
@@ -185,7 +186,7 @@ function SessionAutomationsSummary(props: Readonly<{ sessionId: string; homeId: 
     title={t('sessionWork.comingUp.automations')}
     detail={status === 'ready' && isComplete ? joinHappierFacts(t('sessionWork.comingUp.enabledCount', { count: enabledCount }),
       failedCount > 0 ? t('sessionWork.comingUp.failedCount', { count: failedCount }) : null) : undefined}
-    onPress={props.onPress} /></ItemGroup>;
+    onPress={props.onPress} /><SessionWaitingDates sessionId={props.sessionId} /></ItemGroup>;
 }
 
 const NO_SETS: readonly never[] = [];

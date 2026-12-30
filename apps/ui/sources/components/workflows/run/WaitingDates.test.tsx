@@ -111,9 +111,12 @@ it('History says since when a date waits and for which computer, moves it, and n
     await publishMachines(machine('shop', 'Shop computer', false), machine('studio', 'Studio Mac', true), machine('old', 'Old laptop', false));
     const screen = await renderHistory();
     await waitForHomeGovernance(() => expect(screen.findHostByTestId(row)).not.toBeNull());
-    expect(screen.getTextContent()).toContain(`Waiting since ${weekday(monday)}`);
-    expect(screen.getTextContent()).toContain('For Shop computer');
-    // The computer's name is said once: the row's state word gives way to the date.
+    expect(screen.getTextContent()).toContain('Waiting for Shop computer');
+    expect(screen.getTextContent()).toContain(`Since ${weekday(monday)}`);
+    // Its day stands before the words; the schedule it stands under isn't named again.
+    expect(screen.getTextContent()).toContain(String(new Date(monday).getDate()));
+    expect(screen.getTextContent()).not.toContain('Monthly report');
+    // The computer's name is said once.
     expect(screen.getTextContent().split('Shop computer')).toHaveLength(2);
 
     home.answer(serverId, '/v3/automations/runs/date-1/move', { status: 409, body: { error: 'target_unavailable' } });
@@ -135,7 +138,8 @@ it('History says since when a date waits and for which computer, moves it, and n
     storage.setState({ automations: { report: { id: 'report', name: 'Monthly report', enabled: true, triggers: [],
         assignments: [{ machineId: 'shop', enabled: true, priority: 0 }] } as never } });
     await act(async () => { publishHomeAccountChange(serverId, ['workflow-run:date-1']); });
-    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Runs on Studio Mac. The next stays on Shop computer'));
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Works on Studio Mac now'));
+    expect(screen.getTextContent()).toContain('Only this one. The next stays on Shop computer');
     expect(screen.findHostByTestId('waiting-occurrence:date-1')).toBeNull();
 });
 
@@ -182,7 +186,7 @@ it('History offers no repair while a cloud computer wakes by itself, and reads a
     const screen = await renderHistory();
     await waitForHomeGovernance(() => expect(screen.findHostByTestId(row)).not.toBeNull());
     expect(screen.findHostByTestId('waiting-occurrence:date-1')).toBeNull();
-    expect(screen.getTextContent()).not.toContain('Waiting since');
+    expect(screen.getTextContent()).not.toContain('Waiting for');
     await screen.unmount();
     resetWorkflowLibraryReadsForTests();
     storage.setState({ workflowRunsById: {}, workflowRunListWindows: {} });
@@ -193,6 +197,55 @@ it('History offers no repair while a cloud computer wakes by itself, and reads a
     await waitForHomeGovernance(() => expect(after.findHostByTestId(row)).not.toBeNull());
     expect(after.getTextContent()).toContain('Skipped');
     expect(after.getTextContent()).not.toContain('Stopped');
+});
+
+it('a time that has come is said once, by the date that waits for it', async () => {
+    runs = [];
+    const screen = await renderScreen(<WorkflowTriggerRunHistory automationId="report" triggerId={triggerId} triggerName="Monthly report" nextRunAt={Date.now() - DAY} />);
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Next run pending'));
+    await screen.unmount();
+    resetWorkflowLibraryReadsForTests();
+    runs = [queuedDate(Date.now() - DAY)];
+    await publishMachines(machine('shop', 'Shop computer', false));
+    const waits = await renderScreen(<WorkflowTriggerRunHistory automationId="report" triggerId={triggerId} triggerName="Monthly report" nextRunAt={Date.now() - DAY} />);
+    await waitForHomeGovernance(() => expect(waits.getTextContent()).toContain('Waiting for Shop computer'));
+    expect(waits.getTextContent()).not.toContain('Next run pending');
+});
+
+it('the Workflows page shows each schedule with its next date over the one that waits, a chat’s own too', async () => {
+    const { WorkflowsWaitingDates } = await import('@/components/workflows/library/WorkflowsWaitingDates');
+    const { PresentationNoticeHost: Notices } = await import('@/components/sessions/presentation/PresentationNoticeHost');
+    const waitsSince = Date.now() - 2 * DAY;
+    const next = Date.UTC(new Date().getUTCFullYear() + 1, 4, 4, 9);
+    runs = [queuedDate(waitsSince, { automationScopeSessionId: 'chat' })];
+    await publishMachines(machine('shop', 'Shop computer', false));
+    storage.setState({ workflowTriggerSetsById: { report: { automationId: 'report', name: 'Monthly report', revision: 1, enabled: true, health: 'available', target: { kind: 'inline', definition: { blocks: [], inputs: [] } },
+        triggers: [{ id: triggerId, kind: 'schedule', enabled: true, revision: 1, nextRunAt: next, schedule: { kind: 'cron', scheduleExpr: '0 9 * * 1#1', everyMs: null, timezone: 'UTC' } }] } } as never });
+    const toggle = vi.fn(async () => {});
+    const editor = { open: vi.fn(async () => {}), toggle, pending: new Set<string>() } as never;
+    const screen = await renderScreen(<><WorkflowsWaitingDates demanded editor={editor} /><Notices /></>);
+    await waitForHomeGovernance(() => expect(screen.findHostByTestId('waiting-occurrence:date-1:skip')).not.toBeNull());
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toMatch(/Next: .*4 May|Next: .*May 4/));
+    const text = screen.getTextContent();
+    expect(text.indexOf('Next: ')).toBeLessThan(text.indexOf('Waiting for Shop computer'));
+    expect(text.split('Monthly report')).toHaveLength(2);
+    const covered = new Date(waitsSince);
+    covered.setUTCDate(0);
+    const month = covered.toLocaleDateString('en', { month: 'long', timeZone: 'UTC' });
+    expect(text).toContain(`Since ${weekday(waitsSince)}, about ${month}`);
+    // The Home refuses to move a chat's own date.
+    expect(screen.findHostByTestId('waiting-occurrence:date-1:move')).toBeNull();
+
+    home.answer(serverId, route, { select: async input => {
+        if ((input as { operation?: string }).operation === 'cancel') {
+            runs = [{ ...queuedDate(waitsSince, { automationScopeSessionId: 'chat', state: 'cancelled', revision: 6, availability: { cancel: false }, finishedAt: new Date().toISOString() }), wasTaken: false }];
+            return { body: { intent: 'cancelled' } };
+        }
+        return { body: { runs, acceptedEnvelopesByRunId: {}, keyCensusByRunId: {}, rootProgressByRunId: {} } };
+    } });
+    await screen.pressByTestIdAsync('waiting-occurrence:date-1:skip');
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Skipped. The next one is on'));
+    await waitForHomeGovernance(() => expect(screen.findHostByTestId('workflow-run-row:date-1')).toBeNull());
 });
 
 const undoSkipPath = '/v3/automations/runs/date-1/undo-skip';
@@ -234,7 +287,7 @@ it('a skipped date is left out with Undo, which brings its row back as it was', 
     expect(home.requestsFor(undoSkipPath)[0]?.input).toEqual({ expectedRevision: 6 });
     await act(async () => { publishHomeAccountChange(serverId, ['workflow-run:date-1']); });
     await waitForHomeGovernance(() => expect(screen.findHostByTestId('waiting-occurrence:date-1:skip')).not.toBeNull());
-    expect(screen.getTextContent()).toContain(`Waiting since ${weekday(monday)}`);
+    expect(screen.getTextContent()).toContain(`Since ${weekday(monday)}`);
     expect(screen.getTextContent()).not.toContain('Skipped');
     expect(screen.getTextContent()).not.toContain('This one is left out');
 });
@@ -255,7 +308,7 @@ it('a skipped date of a Bot says when its next one is', async () => {
 
 it.each([
     { error: 'currentness_conflict', now: { state: 'running', revision: 8 }, says: 'A computer has already taken this one.', row: 'Running' },
-    { error: 'currentness_conflict', now: { state: 'queued', revision: 7 }, says: 'This one changed somewhere else.', row: 'Waiting since' },
+    { error: 'currentness_conflict', now: { state: 'queued', revision: 7 }, says: 'This one changed somewhere else.', row: 'Waiting for Shop computer' },
     { error: 'automation_rearm_required', now: null, says: 'Its schedule has to be set up again first.', row: 'Skipped' },
 ] as const)('an Undo refused with $error says why and shows the date as it is now ($row)', async ({ error, now, says, row: word }) => {
     const monday = Date.now() - 2 * DAY;
@@ -288,7 +341,8 @@ it('Home names the Bot whose date waits, once and with the same words, and opens
         expect(text).toContain('Ada');
         expect(text.split('Waiting since ')).toHaveLength(2);
         expect(text).toContain(`Waiting since ${weekday(oldest)}`);
-        expect(text).toContain('For Shop computer');
+        // Which computer it is stands where the row opens.
+        expect(text).not.toContain('Shop computer');
         await screen.pressByTestIdAsync('home.waiting-dates.bot');
         expect(routerPush).toHaveBeenCalledWith(expect.objectContaining({ params: expect.objectContaining({ id: 'bot', view: 'history' }) }));
     } finally { release(); vi.unstubAllGlobals(); }

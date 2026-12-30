@@ -22,8 +22,8 @@ export function readRepeatWord(when: ScheduleWhen): RepeatWord {
 /** One coming date in the schedule's own time zone, and the month it is about when it is about one. */
 export type RepeatEdition = Readonly<{
     at: number;
+    timeZone: string;
     month: string;
-    monthShort: string;
     day: string;
     /** "6 April" */
     date: string;
@@ -45,8 +45,8 @@ export function describeRepeatEdition(at: number, timeZone: string, monthly: boo
     const time = part(at, timeZone, AT_FIELD_CLOCK);
     return {
         at,
+        timeZone,
         month: part(at, timeZone, { month: 'long' }),
-        monthShort: part(at, timeZone, { month: 'short' }).replace(/\.$/u, ''),
         day: part(at, timeZone, { day: 'numeric' }).replace(/\D/gu, ''),
         date: part(at, timeZone, { day: 'numeric', month: 'long' }),
         fullDate: part(at, timeZone, { weekday: 'long', day: 'numeric', month: 'long' }),

@@ -21,6 +21,9 @@ export type WaitingForComputer = Readonly<{
 export type WaitingOccurrence = WaitingForComputer & Readonly<{
     /** The date itself. */
     sinceMs: number;
+    /** "Waiting for Shop computer" and "Since Monday": the same under its own schedule, where the day leads. */
+    title: string;
+    day: string;
     /** A Bot works in its own chat, on that chat's computer: only a date without a chat can run somewhere else. */
     movable: boolean;
 }>;
@@ -28,7 +31,7 @@ export type WaitingOccurrence = WaitingForComputer & Readonly<{
 type OccurrenceSummary = Pick<WorkflowRunSummaryV1, 'state' | 'origin' | 'machineId' | 'automationScopeSessionId'>;
 
 /** The date a schedule started this Run for. */
-function readScheduleDate(summary: Pick<OccurrenceSummary, 'origin'>): number | null {
+export function readScheduleDate(summary: Pick<OccurrenceSummary, 'origin'>): number | null {
     if (summary.origin.kind !== 'automation') return null;
     const cause = summary.origin.cause;
     return cause?.kind === 'trigger' && cause.triggerKind === 'schedule' ? cause.evidence.scheduledFor : null;
@@ -42,14 +45,17 @@ function waitsForAPerson(machine: MachinePresenceSummary): boolean {
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-function describeWaitingSince(sinceMs: number, nowMs: number): string {
+const WAITING_WORDS = { weekday: 'workflows.waiting.sinceWeekday', time: 'workflows.waiting.sinceTime', date: 'workflows.waiting.sinceDate' } as const;
+const DAY_WORDS = { weekday: 'workflows.waiting.dayWeekday', time: 'workflows.waiting.dayTime', date: 'workflows.waiting.dayDate' } as const;
+
+function describeSince(words: typeof WAITING_WORDS | typeof DAY_WORDS, sinceMs: number, nowMs: number): string {
     const since = new Date(sinceMs);
     const midnight = new Date(nowMs);
     midnight.setHours(0, 0, 0, 0);
-    if (sinceMs >= midnight.getTime()) return t('workflows.waiting.sinceTime', { time: formatWithCachedDateTimeFormatter(since, undefined, { timeStyle: 'short' }) });
+    if (sinceMs >= midnight.getTime()) return t(words.time, { time: formatWithCachedDateTimeFormatter(since, undefined, { timeStyle: 'short' }) });
     // Six days back at most, so the weekday of today is never last week's.
-    if (sinceMs >= midnight.getTime() - 6 * DAY_MS) return t('workflows.waiting.sinceWeekday', { weekday: since.getDay() });
-    return t('workflows.waiting.sinceDate', { date: formatWithCachedDateTimeFormatter(since, undefined, {
+    if (sinceMs >= midnight.getTime() - 6 * DAY_MS) return t(words.weekday, { weekday: since.getDay() });
+    return t(words.date, { date: formatWithCachedDateTimeFormatter(since, undefined, {
         day: 'numeric', month: 'long', ...(since.getFullYear() !== midnight.getFullYear() ? { year: 'numeric' } : {}),
     }) });
 }
@@ -60,7 +66,7 @@ export function readWaitingForComputer(summary: Pick<WorkflowRunSummaryV1, 'stat
     // Queued: nothing has taken it yet.
     if (summary.state !== 'queued' || !summary.machineId || !waitsForAPerson(machine)) return null;
     return {
-        since: describeWaitingSince(sinceMs, nowMs),
+        since: describeSince(WAITING_WORDS, sinceMs, nowMs),
         detail: t('workflows.waiting.forMachine', { machine: machine.sentenceName ?? t('machine.thisMachineInSentence') }),
     };
 }
@@ -72,7 +78,8 @@ export function readWaitingForComputer(summary: Pick<WorkflowRunSummaryV1, 'stat
 export function readWaitingOccurrence(summary: OccurrenceSummary, machine: MachinePresenceSummary, nowMs = Date.now()): WaitingOccurrence | null {
     const sinceMs = readScheduleDate(summary);
     const waiting = sinceMs === null ? null : readWaitingForComputer(summary, machine, sinceMs, nowMs);
-    return waiting && sinceMs !== null ? { ...waiting, sinceMs, movable: worksWithoutAChat(summary) } : null;
+    return waiting && sinceMs !== null ? { ...waiting, sinceMs, day: describeSince(DAY_WORDS, sinceMs, nowMs), movable: worksWithoutAChat(summary),
+        title: t('workflows.waiting.waitsFor', { machine: machine.sentenceName ?? t('machine.thisMachineInSentence') }) } : null;
 }
 
 function worksWithoutAChat(summary: Pick<OccurrenceSummary, 'origin' | 'automationScopeSessionId'>): boolean {
@@ -111,12 +118,22 @@ export function describeSkippedOccurrence(
         return trigger.nextRunAt !== null && trigger.nextRunAt > nowMs
             ? describeNextDate(trigger.nextRunAt, nowMs) : t('workflows.waiting.leftOut');
     }
+    const month = readCoveredMonth(summary, saved);
+    return month ? t('workflows.waiting.leftOutMonth', { month }) : t('workflows.waiting.leftOut');
+}
+
+/** The month a date of a monthly schedule is about: the one before it. Null for every other schedule, and until this one is held. */
+export function readCoveredMonth(summary: Pick<OccurrenceSummary, 'origin'>, saved: WorkflowTriggerSetV1 | undefined): string | null {
+    const cause = summary.origin.kind === 'automation' ? summary.origin.cause : undefined;
+    const trigger = cause?.kind === 'trigger' ? saved?.triggers.find(row => row.id === cause.triggerId) : undefined;
+    const scheduledFor = readScheduleDate(summary);
+    if (trigger?.kind !== 'schedule' || scheduledFor === null) return null;
     const { schedule } = trigger;
     const monthly = schedule.kind === 'cron' && (parseSimpleSchedule(schedule.scheduleExpr)?.repeat === 'monthlyWeekday'
         || parseCalendarSchedule(schedule.scheduleExpr)?.repeat === 'monthly');
     // The month before the date, as a scheduled report's own input takes it.
     const month = monthly ? previousCalendarMonth(scheduledFor, resolveAutomationCronTimezone(schedule.timezone)) : undefined;
-    return month ? t('workflows.waiting.leftOutMonth', { month: formatMonthName(Number(month.startDate.slice(5, 7))) }) : t('workflows.waiting.leftOut');
+    return month ? formatMonthName(Number(month.startDate.slice(5, 7))) : null;
 }
 
 function describeNextDate(nextMs: number, nowMs: number): string {

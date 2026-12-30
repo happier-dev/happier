@@ -2518,7 +2518,7 @@ function ItemRow(props: ItemProps & Readonly<{
         : null;
     const bottomTextInset = bottomElementInset === 'text' && isPageRow && (icon != null || leftElement != null || reservesLeadingColumn)
         // The page row's leading column and its gap (`pageLeadingColumnStyle`), the edge its title starts on.
-        ? treeStartPx + pageLeadingColumnPx + pageLeadingGapPx
+        ? treeStartPx + (iconBoxSize ?? pageLeadingColumnPx) + pageLeadingGapPx
         : 0;
     const bottomPaddingLeft = menuBottomText
         ? MENU_ROW_SHAPE.paddingHorizontal + MENU_ROW_METRICS.iconBoxSizePx + MENU_ROW_METRICS.iconMarginRightPx

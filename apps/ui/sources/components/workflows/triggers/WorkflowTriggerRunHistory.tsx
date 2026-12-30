@@ -19,7 +19,7 @@ import type { AutomationDefinition } from '@/sync/domains/automations/automation
 import { t } from '@/text';
 import { WorkflowRunWindowRow } from '../library/WorkflowRunWindowRow';
 import { Item } from '@/components/ui/lists/Item';
-import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
+import { ListPresentationProvider, useListPresentation } from '@/components/ui/lists/listPresentation';
 import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { formatNextScheduledRun, formatNextScheduledRunAccessibilityLabel, formatNextScheduledRunTime, readNextScheduledRunRefreshAtMs } from './formatTriggerSummary';
 import { isSpentOnceSchedule, presentSpentOnceSchedule, type OnceScheduleSource } from './triggerSchedule';
@@ -64,6 +64,11 @@ const NO_COMPUTER_REASON = 'noEnabledAssignment' satisfies Extract<AutomationEve
 
 /** The folder source reported that it could no longer watch its folder. */
 const WATCHER_ERROR_REASON = 'watcher_error';
+
+/** Rows of a page section wherever they stand; one that already is a page section keeps its own row edge. */
+function HistoryRunRows(props: React.PropsWithChildren) {
+    return useListPresentation() === 'page' ? <>{props.children}</> : <ListPresentationProvider value="page">{props.children}</ListPresentationProvider>;
+}
 
 /** Two sentences of one note, the cause first. */
 function joinSentences(...sentences: readonly (string | null)[]): string {
@@ -766,6 +771,8 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
     const held = presentScheduleHold(props.hold, nextRunAt, nowMs, holdingRun);
     // An empty History with a future occurrence says both in one sentence (07 S4), so the next run isn't said twice.
     const emptyWithNext = empty && read.status !== 'loading' && nextRunAt !== null && nextRunAt > nowMs && held === null;
+    // A time that has come is the listed Run that waits to start: "Next run pending" would say it once more.
+    const dueRunListed = nextRunAt !== null && nextRunAt <= nowMs && read.rows.some(row => row.summary?.state === 'queued');
     const router = useRouter();
     const holdingRunId = held?.runId ?? null;
     const openHoldingRun = useEventCallback(() => {
@@ -796,7 +803,7 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
             titleLines={0} accessoryLayout="adaptive"
             rightElement={holdingRunId === null ? undefined : <ToolbarButton testID={`session-work-trigger-history:${props.automationId}-open-run`}
                 label={t('workflows.events.openRun')} onPress={openHoldingRun} />} />
-            : nextRunAt !== null && !emptyWithNext ? <Item title={formatNextScheduledRun(nextRunAt, true, nowMs)} mode="info"
+            : nextRunAt !== null && !emptyWithNext && !dueRunListed ? <Item title={formatNextScheduledRun(nextRunAt, true, nowMs)} mode="info"
                 accessibilityLabel={formatNextScheduledRunAccessibilityLabel(nextRunAt, true, nowMs)} /> : null}
         {/* A spent one-time trigger states how it ended once, then the one way on (R12 M12). */}
         {spent ? <Item testID={`session-work-trigger-history:${props.automationId}-once`} mode="info"
@@ -818,11 +825,11 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
         {/* History's Runs are rows of its page section wherever the section is hosted (the editor's When card,
             a Session's or the Account's triggers): flat on the section's edge, and on a narrow row their name and
             progress wrap rather than clip (QA-LAYOUT H1). */}
-        {serverId !== null ? <ListPresentationProvider value="page">{read.rows.filter(row => !linkedRunIds.has(row.id)).map(row => <WorkflowRunWindowRow
+        {serverId !== null ? <HistoryRunRows>{read.rows.filter(row => !linkedRunIds.has(row.id)).map(row => <WorkflowRunWindowRow
             key={row.id} row={row} serverId={serverId} accountLifetime={read.accountLifetime}
             fallbackName={props.triggerName} inTriggerHistory
             // The heading states a missed or stopped time whole; "Ran" leaves how it went to the row.
-            outcomeStated={(spent?.state === 'missed' || spent?.state === 'stopped') && row.id === occurrence?.id} testID={`session-work-trigger-history-row:${row.id}`} />)}</ListPresentationProvider> : null}
+            outcomeStated={(spent?.state === 'missed' || spent?.state === 'stopped') && row.id === occurrence?.id} testID={`session-work-trigger-history-row:${row.id}`} />)}</HistoryRunRows> : null}
         {matchingDispositions !== null && filteredDispositions !== null ? (
             <View style={dispositionStyles.section}>
                 <View style={dispositionStyles.chipsRow}>

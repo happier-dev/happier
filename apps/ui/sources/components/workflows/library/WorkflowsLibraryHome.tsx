@@ -70,6 +70,7 @@ import { WorkflowsViewGroupBy, WorkflowsViewNewSection, WorkflowsViewRowDetails 
 import { WorkflowsLibraryHeaderActions } from './WorkflowsLibraryHeaderActions';
 import { workflowLibraryProjectAxis } from './workflowLibraryProjectGroups';
 import { WorkflowExamplesSection } from './WorkflowExamplesSection';
+import { WorkflowsWaitingDates } from './WorkflowsWaitingDates';
 import { WorkflowBuiltinsSection } from './WorkflowBuiltinsSection';
 import { WorkflowRepositorySection } from './WorkflowRepositorySection';
 import { showWorkflowRepositoryCopySheet } from './WorkflowRepositoryCopySheet';
@@ -204,6 +205,8 @@ export function WorkflowsLibraryHome(): React.ReactElement {
         && !libraryView.hasActiveFilter;
     // Only a presented, eligible empty library needs history to distinguish first visit from returning to it.
     const history = useWorkflowRunWindow('all', { enabled: firstVisitEligible, demanded: presented });
+    // Without a schedule no date can wait, so the page asks for none.
+    const hasSchedule = libraryView.accountWorkflows.sets.some(set => set.triggers.some(trigger => trigger.kind === 'schedule'));
     const allRows = libraryView.rows;
     const rows = React.useMemo(() => allRows.filter((row): row is LibraryRow => row.group !== 'builtin'), [allRows]);
     const accountEditor = useAccountWorkflowEditor({ read: libraryView.accountWorkflows, titlesEnabled: false });
@@ -465,6 +468,7 @@ export function WorkflowsLibraryHome(): React.ReactElement {
                             <WorkflowsFirstVisit onNewWorkflow={newWorkflow} onCreateWithAgent={createWithAgent} />
                         ) : <>
                             {header}
+                            <WorkflowsWaitingDates demanded={presented && hasSchedule} editor={accountEditor} />
                             {libraryStateBesideRows ? empty : null}
                             <Collection<LibraryRow>
                                 testID="workflows-home:collection"

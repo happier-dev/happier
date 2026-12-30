@@ -7,6 +7,7 @@ import type { ReturnedResultRow } from '@/components/results/useReturnedResults'
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
+import { DateLeaf } from '@/components/workflows/run/DateLeaf';
 import { useArtifact, useArtifactsLoaded } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { isRepeatResultOn, pickRepeatResultSchedule, showRepeatResultSheet, useRepeatResultSchedules } from './RepeatResultSheet';
@@ -57,12 +58,7 @@ export function RepeatResultEntry(props: Readonly<{ on: ReturnType<typeof descri
             leading={<Icon name="calendar" size={14} color={theme.colors.text.primary} />} onPress={props.onPress} />
     </View>;
     return <View testID="repeat-result.on" style={styles.on}>
-        <View style={styles.leaf} aria-hidden accessible={false} importantForAccessibility="no-hide-descendants">
-            {on.next ? <>
-                <Text variant="micro" numberOfLines={1} style={styles.leafMonth}>{on.next.monthShort}</Text>
-                <Text variant="label" emphasis="semiBold" style={styles.leafDay}>{on.next.day}</Text>
-            </> : <Icon name="calendar" size={18} color={theme.colors.text.secondary} />}
-        </View>
+        <DateLeaf atMs={on.next?.at ?? null} timeZone={on.next?.timeZone} />
         <View style={styles.words}>
             <Text variant="label" emphasis="semiBold" numberOfLines={1}>{t(`repeatResult.isOn.${on.word}`)}</Text>
             {on.next ? <Text variant="meta" numberOfLines={2} style={styles.quiet}>{t('repeatResult.nextLine', { date: on.next.fullDate, month: on.next.about })}</Text> : null}
@@ -78,12 +74,6 @@ const styles = StyleSheet.create((theme) => ({
         borderRadius: theme.borderRadius.lg,
         borderWidth: 1, borderColor: theme.colors.border.default, backgroundColor: theme.colors.surface.base,
     },
-    leaf: {
-        width: 40, height: 44, overflow: 'hidden', alignItems: 'center', justifyContent: 'center', borderRadius: theme.borderRadius.md,
-        borderWidth: 1, borderColor: theme.colors.border.default, backgroundColor: theme.colors.surface.base,
-    },
-    leafMonth: { alignSelf: 'stretch', textAlign: 'center', color: theme.colors.text.secondary, backgroundColor: theme.colors.surface.inset, lineHeight: 15 },
-    leafDay: { flex: 1, fontSize: 18, lineHeight: 26, fontVariant: ['tabular-nums'] },
     words: { flex: 1, minWidth: 0 },
     quiet: { color: theme.colors.text.secondary },
 }));

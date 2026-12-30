@@ -358,7 +358,7 @@ const styles = StyleSheet.create((theme) => ({
         width: '100%',
     },
     // The pushed page's Back keeps its own width at the page's leading edge, never a full-width bar.
-    back: { paddingHorizontal: theme.space.s16, paddingTop: theme.space.s12, alignItems: 'flex-start' },
+    back: { paddingTop: theme.space.s12, alignItems: 'flex-start' },
 }));
 
 

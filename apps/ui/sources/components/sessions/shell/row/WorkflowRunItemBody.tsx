@@ -12,6 +12,7 @@ import { normalizeWorkflowRunResultPreview } from '@/components/workflows/presen
 import { resolveWorkflowProblemPresentation, resolveWorkflowRunProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { useWorkflowRunComputerStart } from '@/components/workflows/presentation/useWorkflowRunComputerStart';
 import { isDateWithoutItsProject, isSkippedScheduleDate, readWaitingOccurrence } from '@/components/workflows/run/waitingOccurrence';
+import { MovedDateRow, WaitingDateRow } from '@/components/workflows/run/WaitingDateRow';
 import { WaitingOccurrenceChoices } from '@/components/workflows/run/WaitingOccurrenceChoices';
 import { useMovedOccurrence } from '@/components/workflows/run/useMovedOccurrence';
 import { WorkflowRunRowMark } from '@/components/workflows/presentation/WorkflowRunRowMark';
@@ -75,7 +76,7 @@ export type WorkflowRunItemProps = Readonly<{
      * its outcome sentence nor why its title could not be read (R12 M12). */
     outcomeStated?: boolean;
     /** Where the person deals with a schedule's dates (its History, its Bot's page): a date whose computer is off
-     * offers its ways on beneath the row, and a moved one names both computers. */
+     * is a day with its ways on, and a moved one names both computers. */
     offersWaitingChoices?: boolean;
     /** Work-pane configuration rows use the same Item anatomy as Triggers. */
     presentation?: 'list' | 'work';
@@ -192,10 +193,11 @@ function WorkflowRunRowContent(props: WorkflowRunItemProps & Readonly<{
     // The app's text size, as a Session row reads it (SessionItem): the window's own scale is 1 on web.
     const uiFontScale = useLocalSetting('uiFontScale');
     const fontScale = typeof uiFontScale === 'number' ? uiFontScale : 1;
-    const bareSectionRow = useBareSectionRowEdge();
     // Among a bare section's rows it reaches out by their bleed, so its mark stands where theirs do.
     const sectionRowBleed = useSectionRowBleedStyle();
     const pageRow = useListPresentation() === 'page';
+    // A contained section (History's popover) bleeds its rows instead of calling them bare: the Run is one of them there too.
+    const bareSectionRow = useBareSectionRowEdge() || (pageRow && sectionRowBleed !== null);
     // A page row's status follows the page row rule: it stays beside the name while the name keeps its label
     // column, and moves beneath it on a narrow row (a phone at a large text size). Only page rows measure.
     const [rowWidthPx, setRowWidthPx] = React.useState<number | null>(null);
@@ -260,7 +262,7 @@ function WorkflowRunRowContent(props: WorkflowRunItemProps & Readonly<{
     // work row keeps its start time, so it never reads bare.
     const runProblem = props.outcomeStated === true
         ? null : resolveWorkflowRunProblemPresentation(summary, undefined, machineName);
-    const context = [props.outcomeStated === true ? null : waiting?.detail ?? computerStart ?? moved ?? quietOutcome ?? runProblem?.message, ...destinationProgress,
+    const context = [props.outcomeStated === true ? null : waiting?.detail ?? computerStart ?? quietOutcome ?? runProblem?.message, ...destinationProgress,
         props.presentation === 'work' && destinationProgress.length === 0 ? formatAsOfTime(Date.parse(summary.createdAt)) : null,
         describeWorkflowRunProgress(summary.stepProgress),
         props.presentation !== 'work' ? starterLabel : null, props.outcomeStated === true ? null : unreadable].filter(Boolean).join(' · ');
@@ -319,6 +321,14 @@ function WorkflowRunRowContent(props: WorkflowRunItemProps & Readonly<{
             accessibilityLabel={[name, word, presentedContext, starterLabel, editedBy].filter(Boolean).join('. ')}
             onPress={() => router.push(runRoute as never)} />
     );
+    // Where the person deals with a schedule's dates, one that waits or works elsewhere is a day with its ways on. It
+    // stands under its own schedule, so it isn't named again.
+    if (props.offersWaitingChoices && (waiting || moved)) {
+        const dateRow = { summary, serverId: props.serverId, accountLifetime: props.accountLifetime ?? null, href: runRoute,
+            onPress: () => router.push(runRoute as never) };
+        return waiting ? <WaitingDateRow {...dateRow} waiting={waiting} /> : moved ? <MovedDateRow {...dateRow} moved={moved}
+            mark={<WorkStatusRowMark status={status} testIDSuffix={`workflow-run-${props.runId}`} animationEnabled={dataActive} />} /> : null;
+    }
     // The choices stand on the row's own text edge, past its mark.
     const choicesStartPx = (bareSectionRow ? PAGE_LIST_METRICS.rowPaddingHorizontalPx : HAPPIER_COLLECTION_ROW_METRICS.padding[rowDensity])
         + resolveHappierCollectionRowIdentityMetrics(rowDensity, readablePhone).slotSize + HAPPIER_COLLECTION_ROW_METRICS.contentGap[rowDensity];
@@ -369,8 +379,8 @@ function WorkflowRunRowContent(props: WorkflowRunItemProps & Readonly<{
                 {attributionLine !== null ? <CollectionRowLine testID={`workflow-run-row:${props.runId}:edited-by`}
                     density={rowDensity} touchCompact={readablePhone} textScale={fontScale}>{attributionLine}</CollectionRowLine> : null}
             </CollectionRowContent>
-            {props.offersWaitingChoices && (waiting || isDateWithoutItsProject(summary)) ? <View style={{ paddingStart: choicesStartPx }}>
-                <WaitingOccurrenceChoices summary={summary} movable={waiting?.movable ?? true} serverId={props.serverId} accountLifetime={props.accountLifetime ?? null} />
+            {props.offersWaitingChoices && isDateWithoutItsProject(summary) ? <View style={{ paddingStart: choicesStartPx }}>
+                <WaitingOccurrenceChoices summary={summary} movable serverId={props.serverId} accountLifetime={props.accountLifetime ?? null} />
             </View> : null}
         </View>
     </View>;
