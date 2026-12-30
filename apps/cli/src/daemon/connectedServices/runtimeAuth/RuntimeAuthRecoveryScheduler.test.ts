@@ -1615,6 +1615,50 @@ describe('RuntimeAuthRecoveryScheduler', () => {
     }
   });
 
+  it.each([
+    { retryAfterMs: null, expectedChecks: [1_000, 12_000], outcome: 'after the pool ran out of eligible members' },
+    { retryAfterMs: 60_000, expectedChecks: [1_000, 180_000], outcome: 'but not before the provider allows a retry' },
+  ])('rechecks capacity recovery on a pool switch $outcome', async ({ retryAfterMs, expectedChecks }) => {
+    const { RuntimeAuthRecoveryScheduler } = await import('./RuntimeAuthRecoveryScheduler');
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    onTestFinished(() => { vi.useRealTimers(); });
+    const sessionId = 'late-capacity';
+    const classification = usageLimitClassification({
+      kind: 'capacity', limitCategory: 'capacity', quotaScope: 'provider', providerLimitId: null, groupGeneration: 1, retryAfterMs,
+    });
+    const target = { serviceId: classification.serviceId, groupId: 'codex-main', profileId: 'available' };
+    const resetAtMs = 180_000;
+    const checks: number[] = [];
+    const scheduler = new RuntimeAuthRecoveryScheduler({
+      nowMs: Date.now, baseBackoffMs: 1_000, jitterMs: () => 0,
+      recover: async () => {
+        checks.push(Date.now());
+        return { status: 'switch_attempted', result: checks.length === 1
+          ? { status: 'no_eligible_member', groupExhausted: true, retryAtMs: resetAtMs, generation: 2, excluded: [] }
+          : { status: 'observed_generation', activeProfileId: target.profileId, generation: 3 } };
+      },
+    });
+    onTestFinished(() => scheduler.dispose());
+    await scheduler.beginClassifiedFailure({ sessionId, classification, resumePromptMode: 'standard', deferToScheduler: true });
+    expect(scheduler.read(sessionId)).toMatchObject({ status: 'waiting', lastError: 'capacity', nextRetryAtMs: 1_000 });
+    await scheduler.wakeAfterPoolSwitch({ sessionId, target: { ...target, profileId: 'backup' } });
+    expect(checks).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(scheduler.read(sessionId)).toMatchObject({ status: 'waiting', lastError: 'no_eligible_member', nextRetryAtMs: resetAtMs });
+    await scheduler.wakeMatchingQuotaRecoveries({ fetchedAtMs: Date.now(), owns: async () => true, matches: () => true });
+    await scheduler.wakeAfterPoolSwitch({ sessionId, target: { ...target, groupId: 'other-pool' } });
+    expect(checks).toEqual([1_000]);
+    await scheduler.wakeAfterPoolSwitch({ sessionId, target });
+    expect(checks).toEqual(expectedChecks.filter(checkedAtMs => checkedAtMs <= Date.now()));
+    await vi.advanceTimersByTimeAsync(resetAtMs - Date.now());
+    expect(checks).toEqual(expectedChecks);
+    expect(scheduler.read(sessionId)).toMatchObject({
+      status: 'resumed_awaiting_proof', pendingTargetProfileId: target.profileId, nextRetryAtMs: null,
+    });
+  });
+
   it('rechecks settled waits when the Session applies a generation of the same pool', async () => {
     const { RuntimeAuthRecoveryScheduler } = await import('./RuntimeAuthRecoveryScheduler');
     const checked: string[] = [];
