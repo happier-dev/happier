@@ -73,6 +73,8 @@ const modalShowSpy = vi.hoisted(() => vi.fn((dialog: {
 const scopedSocketEmitWithAckSpy = vi.hoisted(() => vi.fn());
 const withdrawals: ((path: string) => Response)[] = [];
 const taskPendingWrite = vi.hoisted(() => ({ handle: undefined as ((body: unknown) => Response | undefined) | undefined }));
+const outsideIssueHttp = { handle: undefined as ((url: URL, init?: RequestInit) => Promise<Response | null>) | undefined };
+const sourceMachineRpc = { handle: undefined as ((machineId: string, method: string, input: unknown) => unknown) | undefined };
 const taskHomeHttp = {
   handle: undefined as ((url: URL, init?: RequestInit) => Response | Promise<Response> | undefined) | undefined,
 };
@@ -127,6 +129,7 @@ type HarnessOptions = Readonly<{
   promptLibraryRowsNeverAnswer?: boolean;
   browserAutomation?: boolean;
   taskPendingInput?: boolean;
+  issueMachineId?: string;
   taskHomeId?: string;
   destinationCodexSettings?: { scopedMode: 'acp' | null };
 }>;
@@ -165,6 +168,8 @@ async function createHarness() {
     request: createSessionReadBatchFetchBoundary(async (url, init) => {
       const target = new URL(String(url));
       const path = target.pathname;
+      const issueResponse = await outsideIssueHttp.handle?.(target, init);
+      if (issueResponse) return issueResponse;
       const taskHomeResponse = taskHomeHttp.handle?.(target, init);
       if (taskHomeResponse) return await taskHomeResponse;
       const sessionRows = target.origin === 'https://server-b' ? temporaryDestinationSessions : createdSessions;
@@ -245,13 +250,19 @@ async function createHarness() {
         return session ? Response.json({ session }) : Response.json({ error: 'not_found' }, { status: 404 });
       }
       if (path === '/v1/machines/read-batch' && init?.method === 'POST') return createMachineReadBatchResponseFixture(init.body,
-        id => id === 'm1' ? createPlainMachineRowFixture({ id, accountId: target.origin === 'https://server-b' ? 'account-b' : 'account-a' }) : null);
+        id => id === 'm1' || id === currentHarnessOptions?.issueMachineId ? createPlainMachineRowFixture({ id, accountId: target.origin === 'https://server-b' ? 'account-b' : 'account-a' }) : null);
       const machineAccountId = target.origin === 'https://server-b' && currentHarnessOptions?.destinationCodexSettings
         ? 'account-b' : 'account-a';
-      if (path === '/v1/machines/m1') return Response.json({ machine: createPlainMachineRowFixture({ id: 'm1', accountId: machineAccountId }) });
-      if (path === '/v1/machines/m1/access') {
+      if (path === '/v1/machines' && currentHarnessOptions?.issueMachineId) {
+        return Response.json(['m1', currentHarnessOptions.issueMachineId].map(id =>
+          createPlainMachineRowFixture({ id, accountId: machineAccountId })));
+      }
+      const machine = /^\/v1\/machines\/([^/]+)(\/access)?$/.exec(path);
+      if (machine && (machine[1] === 'm1' || machine[1] === currentHarnessOptions?.issueMachineId)) {
+        const id = machine[1];
+        if (!machine[2]) return Response.json({ machine: createPlainMachineRowFixture({ id, accountId: machineAccountId }) });
         const custodian = { accountId: machineAccountId, displayName: 'Machine custodian' };
-        return Response.json({ machineId: 'm1', custodian,
+        return Response.json({ machineId: id, custodian,
           access: { custodian, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
           canManage: true, grants: [], ownDirectGrant: false, ownAccessSources: [],
         });
@@ -304,6 +315,8 @@ async function createHarness() {
   vi.spyOn(apiSocket, 'machineRPC').mockImplementation(async (_machineId, method, input, options) => {
     // This transport accepts the request before awaiting the daemon result.
     options?.onIssued?.();
+    const source = sourceMachineRpc.handle?.(_machineId, method, input);
+    if (source !== undefined) return source as never;
     if (method === ACTION_OPERATION_RPC_METHODS_V2.get) return await actionOperationGetRpcSpy(ActionOperationGetV2RequestSchema.parse(input));
     return method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT
       ? createExistingSessionDirectoryPreflightResult(input)
@@ -368,13 +381,19 @@ async function createHarness() {
       scopedSocketEmitWithAckSpy.mockImplementation(async (event, input) => {
         expect(event).toBe('rpc-call');
         const request = input as Readonly<{ method: string; params: unknown }>;
-        if (request.method === `m1:${RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT}`) {
+        const separator = request.method.indexOf(':');
+        const machineId = request.method.slice(0, separator);
+        const method = request.method.slice(separator + 1);
+        const source = sourceMachineRpc.handle?.(machineId, method, request.params);
+        if (source !== undefined) return { ok: true, result: source };
+        expect([ 'm1', options?.issueMachineId ]).toContain(machineId);
+        if (method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT) {
           return { ok: true, result: createExistingSessionDirectoryPreflightResult(request.params) };
         }
-        if (request.method === `m1:${ACTION_OPERATION_RPC_METHODS_V2.get}`) {
+        if (method === ACTION_OPERATION_RPC_METHODS_V2.get) {
           return { ok: true, result: await actionOperationGetRpcSpy(ActionOperationGetV2RequestSchema.parse(request.params)) };
         }
-        expect(request.method).toBe(`m1:${RPC_METHODS.SESSION_SPAWN_NEW}`);
+        expect(method).toBe(RPC_METHODS.SESSION_SPAWN_NEW);
         return { ok: true, result: await spawn(request.params) };
       });
       publishModeSpy.mockClear();
@@ -382,7 +401,8 @@ async function createHarness() {
       // Keep the Account lifetime just restored above; replaying the complete
       // initial snapshot would resurrect its retired credential authority.
       storage.setState({ sessions: {}, sessionPending: {}, artifacts: {} });
-      storage.getState().applyMachines([createMachineFixture({ id: 'm1' })], true, { sourceServerId: account.serverId });
+      const machines = ['m1', ...(options?.issueMachineId ? [options.issueMachineId] : [])];
+      storage.getState().applyMachines(machines.map(id => createMachineFixture({ id })), true, { sourceServerId: account.serverId });
       storage.getState().applySettings(
         { ...initialStore.settings, ...options?.storageState?.settings as Partial<Settings> },
         (storage.getState().settingsVersion ?? 0) + 1,
@@ -1084,18 +1104,21 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
 
   it.each([
     'agent', 'linked', 'refused', 'confirmation', 'account-mismatch',
-    'docked-fix-start', 'docked-add-instructions', 'docked-investigate', 'docked-refused', 'docked-plain',
+    'docked-fix-start', 'docked-add-instructions', 'docked-outside-issue', 'docked-investigate', 'docked-refused', 'docked-plain',
     'docked-fix-review', 'docked-add-instructions-review', 'docked-walkthrough',
     'docked-task', 'docked-task-deferred-input-refused', 'docked-task-file-input-refused', 'docked-task-home-input-rejected',
     'docked-task-home-release-refused', 'docked-task-home-input-unknown', 'docked-task-conflict', 'docked-task-claimed', 'docked-task-claimed-handoff', 'docked-task-hold', 'docked-task-lost-reply',
   ] as const)('settles a New Session draft with an ordinary Triage Action (%s)', async scenario => {
     const docked = scenario.startsWith('docked-');
     const task = scenario.startsWith('docked-task');
+    const outsideIssue = scenario === 'docked-outside-issue';
+    const issueMachineId = outsideIssue ? 'issue-session-machine' : undefined;
+    const composerMachineId = issueMachineId ?? 'm1';
     const homeId = scenario.startsWith('docked-task-home-') ? 'srv_composer_task' : undefined;
     const unknownHomeInput = scenario === 'docked-task-home-input-unknown';
     const refusedHomeRelease = scenario === 'docked-task-home-release-refused';
     const { useCreateNewSession, sessionSpawnNewRpcSpy, actionOperationGetRpcSpy, seedOwnedSession, seedTemporaryDestination } =
-      await setupHarness(task ? { taskPendingInput: true, taskHomeId: homeId } : undefined);
+      await setupHarness(task || outsideIssue ? { taskPendingInput: true, taskHomeId: homeId, issueMachineId } : undefined);
     const handoff = scenario === 'docked-task-claimed-handoff' ? {
       reachedTake: createDeferred<void>(), finishTake: createDeferred<void>(),
     } : undefined;
@@ -1107,7 +1130,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
       : scenario === 'docked-task-hold' ? 'on_hold' : undefined;
     const refusalLine = alreadyClaimed ? 'inbox.actionOperations.taskAlreadyClaimed'
       : scenario === 'docked-task-hold' ? 'plugins.triage.tasks.hold.startDisabled' : 'inbox.actionOperations.followUpNeedsAttention';
-    const editedRequest = 'The edited Task request';
+    const editedRequest = outsideIssue ? 'Fix issue 36 and explain the regression' : 'The edited Task request';
     const refused = scenario === 'refused' || scenario === 'docked-refused';
     const plain = scenario === 'docked-plain';
     const startsAnother = scenario === 'docked-add-instructions' || scenario === 'docked-add-instructions-review';
@@ -1118,7 +1141,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
         : undefined;
     const linksEntry = scenario === 'agent' || scenario === 'linked'
       || scenario === 'docked-fix-start' || scenario === 'docked-add-instructions' || scenario === 'docked-investigate'
-      || scenario === 'docked-walkthrough';
+      || scenario === 'docked-walkthrough' || outsideIssue;
     const comparison = { kind: 'pullRequest', locator: { providerId: 'forge', repository: 'example/repository',
       number: 17, baseOid: 'a'.repeat(40), headOid: 'b'.repeat(40) } } as const;
     const { seedAndOpenNewSession } = await import('../newSessionSeedComposer');
@@ -1156,7 +1179,10 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     const draftScope = scenario === 'account-mismatch' ? await seedTemporaryDestination('unused-session') : scope;
     let draftId = '00000000-0000-4000-8000-000000000058';
     const { collections, control } = createTestkitCorpusCollections();
-    const entryRef = task ? { source: { pluginId: 'happier.triage', localId: 'internal' },
+    const github = outsideIssue ? await import('../../../../../../../packages/plugins/scm-github/src/manifest') : undefined;
+    const githubSource = github ? { pluginId: github.PLUGIN_MANIFEST.id, localId: 'github-forge' } : undefined;
+    const entryRef = githubSource ? testkitEntryRef({ source: githubSource, kindId: 'issue', collisionScope: 'github:42', entryId: '36' })
+      : task ? { source: { pluginId: 'happier.triage', localId: 'internal' },
       kindId: 'task', collisionScope: 'personal', entryId: 'task-1' }
       : scenario === 'agent' ? testkitEntryRef({ kindId: 'issue' }) : testkitEntryRef();
     const { executeInternalTaskAction } = await import('@happier-dev/protocol/todos/todoActionOperationsV1');
@@ -1169,13 +1195,14 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     ]);
     const admittedMessages: unknown[] = [];
     let refuseDeferredInput = deferredInputRefused;
-    if (task) taskPendingWrite.handle = body => {
+    let readClaimedIssueTask: (() => unknown) | undefined;
+    if (task || outsideIssue) taskPendingWrite.handle = body => {
       if (refuseDeferredInput) {
         refuseDeferredInput = false;
         expect(taskRows.get('todo.task-1')?.value).toMatchObject({ attemptBinding: { sessionId: 'sess_new' } });
         return Response.json({ error: 'forbidden', code: 'session_access_forbidden' }, { status: 403 });
       }
-      admittedMessages.push({ body, task: taskRows.get('todo.task-1')?.value });
+      admittedMessages.push({ body, task: outsideIssue ? readClaimedIssueTask?.() : taskRows.get('todo.task-1')?.value });
     };
     const homeStarts: string[] = [];
     let homeAuthoringDraft: ReturnType<
@@ -1274,8 +1301,122 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
         return { success: true as const, results };
       },
     };
-    const configured = testkitConfiguredInstance();
-    if (!refused) {
+    const configuredFixture = testkitConfiguredInstance();
+    const configured = githubSource ? {
+      ...configuredFixture,
+      instance: { ...configuredFixture.instance, source: githubSource },
+      binding: {
+        source: 'native' as const,
+        purpose: (await import('../../../../../../../packages/plugins/scm-github/src/observations/githubProviderContracts')).GITHUB_CONNECTED_ACCOUNT_PURPOSE,
+        service: (await import('../../../../../../../packages/plugins/scm-github/src/observations/githubProviderContracts')).GITHUB_CONNECTED_ACCOUNT_SERVICE,
+      },
+      localInstanceKey: 'github.com',
+      configuration: { v: 1 as const, token: (await import('../../../../../../../packages/plugins/scm-github/src/triage/configuration'))
+        .encodeGithubTriageConfiguration({ v: 1, scope: { kind: 'account' } })! },
+    } : configuredFixture;
+    const sourceReads: string[] = [];
+    const cachedSpawnPlacement: unknown[] = [];
+    let onReadSessionPlacement: ((sessionId: string) => void) | undefined;
+    if (github && issueMachineId) {
+      const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+      await publishMachineInventoryForTest(scope, ['m1', issueMachineId].map(id => createMachineFixture({
+        id, active: true, activeAt: Date.now(), access: createPlainMachineRowFixture({ id, accountId: scope.accountId }).access,
+      })));
+      const { createAccountKvHttpFixture } = await import('@/dev/testkit/fixtures/accountKvHttpFixture');
+      const { decodeBase64StoredJsonContentEnvelope } = await import('@/sync/encryption/base64StoredJsonContent');
+      const { compilePluginJsonSchema } = await import('@happier-dev/protocol/plugins/actions/json-schema-validation');
+      const { encodePluginCollectionLogicalValueV1 } = await import('@happier-dev/protocol/plugins/data/collectionLogicalCodecV1');
+      const {
+        normalizePluginAccountCollectionContractsV1, PluginCollectionContractReadRequestV1Schema,
+        PluginCollectionGetRequestV1Schema, PluginCollectionMutationRequestV1Schema, PluginCollectionQueryRequestV1Schema,
+      } = await import('@happier-dev/protocol/plugins/data/collectionsV1');
+      const { ingestPluginManifestV2 } = await import('@happier-dev/protocol/plugins/manifest');
+      const { PluginProjectionV2Schema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
+      const { DaemonPluginStructuredMessageActionExecuteRequestSchema } = await import('@happier-dev/protocol/plugins/actions/daemonInvocationV1');
+      const { githubNativeActionId } = await import('../../../../../../../packages/plugins/scm-github/src/actions/actionIds');
+      const { readMachineTargetForSession } = await import('@/sync/ops/sessionMachineTarget');
+      const { testkitPresentOutcome } = await import('../../../../../../../packages/plugins/triage/src/corpus/testkit/observations.test-support');
+      const parsed = ingestPluginManifestV2(github.PLUGIN_MANIFEST);
+      if (!parsed.ok) throw new Error(JSON.stringify(parsed.diagnostics));
+      const triage = ingestPluginManifestV2(manifest);
+      if (!triage.ok) throw new Error(JSON.stringify(triage.diagnostics));
+      const contracts = normalizePluginAccountCollectionContractsV1({
+        pluginId: manifest.id, contributions: triage.manifest.contributes.accountCollections,
+      });
+      const sourceContract = contracts.find(contract => contract.collectionId === CORPUS_SOURCE_INSTANCES_COLLECTION_ID)!;
+      const encoded = encodePluginCollectionLogicalValueV1({
+        writePolicy: null, contract: sourceContract, isValidLogicalValue: compilePluginJsonSchema(sourceContract.schema),
+        value: { instanceTag: 'a'.repeat(43), sourceQualifiedId: `${entryRef.source.pluginId}/${entryRef.source.localId}`,
+          lifecycle: CORPUS_SOURCE_INSTANCE_LIFECYCLE.active, configuredAtMs: 1, configured },
+        encryptionMode: 'plain', material: null, randomBytes: length => new Uint8Array(length),
+      });
+      if (encoded.status !== 'encoded') throw new Error(encoded.reason);
+      const sourceRow = { rowId: encoded.rowId, content: encoded.content, projection: encoded.projection, revision: 1 };
+      const kvRows = new Map<string, import('@/sync/api/account/apiKv').KvItem>();
+      const kv = createAccountKvHttpFixture({ rows: kvRows });
+      readClaimedIssueTask = () => [...kvRows.values()].map(({ value }) => {
+        const row = decodeBase64StoredJsonContentEnvelope(value);
+        return row?.t === 'plain' ? row.v : undefined;
+      }).find(value => value && typeof value === 'object' && 'attemptBinding' in value);
+      outsideIssueHttp.handle = async (url, init) => {
+        if (url.pathname === '/v1/tasks' && init?.method === 'GET') return Response.json({ tasks: [] });
+        if (!url.pathname.startsWith('/v1/plugins/data/')) return kv.handleFetch(url, init);
+        const body: unknown = JSON.parse(String(init?.body));
+        if (url.pathname === '/v1/plugins/data/contract') {
+          const { ref } = PluginCollectionContractReadRequestV1Schema.parse(body);
+          return Response.json({ access: 'writable', contract: contracts.find(contract => contract.collectionId === ref.collectionId) });
+        }
+        if (url.pathname === '/v1/plugins/data/query') {
+          const { collectionId } = PluginCollectionQueryRequestV1Schema.parse(body);
+          return Response.json({ rows: collectionId === sourceContract.collectionId ? [sourceRow] : [], changeCursor: 1 });
+        }
+        if (url.pathname === '/v1/plugins/data/get') {
+          const { collectionId, rowId } = PluginCollectionGetRequestV1Schema.parse(body);
+          return Response.json({ row: collectionId === sourceContract.collectionId && rowId === sourceRow.rowId ? sourceRow : null, absenceEpoch: 0 });
+        }
+        if (url.pathname === '/v1/plugins/data/mutate') {
+          const { operations } = PluginCollectionMutationRequestV1Schema.parse(body);
+          return Response.json({ status: 'updated', changeCursor: 2, results: operations.map(operation => ({
+            rowId: operation.rowId, revision: 1, deleted: operation.kind === 'delete',
+          })) });
+        }
+        throw new Error(`Unexpected issue fixture request ${url.pathname}`);
+      };
+      const sourceManifest = parsed.manifest;
+      const get = sourceManifest.contributes.actions.find(action => action.id === githubNativeActionId(github.GITHUB_TRIAGE_ACTION_IDS_V1.get))!;
+      const occurrenceId = 'github-source-on-issue-machine';
+      const qualifiedActionId = `${sourceManifest.id}/${get.id}`;
+      const sourceProjection = PluginProjectionV2Schema.parse({ v: 2, generation: 1,
+        installedPackagesById: { [sourceManifest.id]: { id: sourceManifest.id, displayName: 'GitHub',
+          version: sourceManifest.version, enabled: true, source: { kind: 'local', locator: '/plugins/github' }, occurrenceId } },
+        actionsById: { [qualifiedActionId]: { id: get.id, pluginId: sourceManifest.id, title: get.title,
+          scopes: get.scopes, surfaces: get.surfaces, execution: get.execution, dangerLevel: get.dangerLevel,
+          available: true, readOnly: get.readOnly, occurrenceId } }, familiesById: {},
+      });
+      const { source: _source, ...localRef } = entryRef;
+      sourceMachineRpc.handle = (machineId, method, input) => {
+        if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+          return { protocolVersion: 1, projection: sourceProjection };
+        }
+        if (method === RPC_METHODS.DAEMON_PLUGIN_UI_TARGETED_CONTRIBUTIONS_READ) return {
+          status: 'sourceDeclarations', pluginId: manifest.id, sourceDeclarations: [],
+        };
+        if (method === RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ) {
+          return { ok: true, inputSchema: get.inputSchema, outputSchema: get.resultSchema };
+        }
+        if (method !== RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE) return;
+        const request = DaemonPluginStructuredMessageActionExecuteRequestSchema.parse(input);
+        expect(request).toMatchObject({ qualifiedActionId, machineId, input: { localRef } });
+        sourceReads.push(machineId);
+        return { ok: true, result: { ...testkitPresentOutcome(), localRef } };
+      };
+      onTestFinished(() => { sourceMachineRpc.handle = undefined; outsideIssueHttp.handle = undefined; });
+      // Inspect the App's live projection when the daemon child is selected, not its stored Home row.
+      onReadSessionPlacement = sessionId => {
+        cachedSpawnPlacement.push(readMachineTargetForSession({ ...scope, sessionId }));
+      };
+    }
+    if (!refused && !outsideIssue) {
       control.sourceInstances.seed(toCorpusStoredValue({ instanceTag: 'a'.repeat(43),
         lifecycle: CORPUS_SOURCE_INSTANCE_LIFECYCLE.active, configuredAtMs: 1,
         sourceQualifiedId: entryRef.source.pluginId + '/' + entryRef.source.localId, configured }));
@@ -1294,6 +1435,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
       } : manifest,
       accountLifetime,
       publishProjection: true,
+      additionalPlugins: github ? [{ manifest: github.PLUGIN_MANIFEST, activate: github.GITHUB_PLUGIN.activateAccount }] : undefined,
       activate(api) {
         return TRIAGE_PLUGIN.activateAccount({ ...api, actions: {
           register(id, handler, options) {
@@ -1349,6 +1491,11 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
               const sessionId = 'sessionId' in input ? input.sessionId : input.claimSessionId;
               invocations.push({ sessionId, accountScope: context.accountScope });
               linkRequestId = context.requestId;
+              if (outsideIssue) {
+                if (!('claimSessionId' in input)) throw new Error('Expected the new Session claim');
+                onReadSessionPlacement?.(input.claimSessionId);
+                return handler(value, context);
+              }
               // Supply the source census and Account Collections at their service boundaries.
               const collection = ((definition: { id: string }) => {
                 if (definition.id === CORPUS_SOURCE_INSTANCES_COLLECTION_ID) return collections.sourceInstances;
@@ -1442,6 +1589,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
             presentation: { label: 'The Task' },
           }] : [],
           linkEntry: { entryRef, display: TESTKIT_LINK_DISPLAY, ...(task ? {} : { sourceInstance: configured.instance }) },
+          ...(outsideIssue ? { take: { kind: 'outside' as const, title: 'Fix GitHub issue 36' } } : {}),
           ...(task ? { take: { expectedVersion: competingTake ? 3 : 4,
             ...(!alreadyClaimed ? { replaceAttempt: { sessionId: 'earlier-session' } } : {}) } } : {}),
           ...(scenario === 'docked-walkthrough' ? {
@@ -1455,13 +1603,14 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
             : startsAnother ? 'Add instructions for this entry' : 'Fix this entry',
           profileId: null,
           checkoutIntent: 'none' as const,
-          placement: null,
+          placement: outsideIssue ? { executionTarget: { serverId: scope.serverId, machineId: 'm1' }, directory: '/tmp' } : null,
           candidates: [],
         };
         expect(await requestTriageNewSessionAuthoringV1({
           version: () => ({ methods: ['openNewSession'] }),
           openNewSession: async seed => {
-            if (!reviewCopy && scenario !== 'docked-fix-start') return open(seed);
+            if (!reviewCopy && scenario !== 'docked-fix-start' && !outsideIssue) return open(seed);
+            if (outsideIssue) expect(seed.placement).toMatchObject({ machineId: 'm1' });
             const { createPluginOpenNewSessionHandler } = await import('@/components/plugins/surfaces/pluginOpenNewSessionHostApi');
             const caller = { pluginId: manifest.id, contributionLocalId: TRIAGE_APP_PAGE_LOCAL_ID_V1 };
             const handler = createPluginOpenNewSessionHandler({
@@ -1491,7 +1640,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
       const { NewSessionEmbeddedHostProvider } = await import('../navigation/newSessionHost');
       const host = { kind: 'docked' as const, params: {}, demanded: true, createdSessionPresentation: 'inPlace' as const,
         setParams: vi.fn(), openDraft: vi.fn(), onHandedOff: vi.fn() };
-      if (docked && !homeId) {
+      if (docked && !homeId && !outsideIssue) {
         const terminal = sessionSpawnNewRpcSpy.getMockImplementation()!;
         sessionSpawnNewRpcSpy.mockImplementationOnce(async input => {
           const result = await terminal(input);
@@ -1510,9 +1659,10 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
       }
       const promptStore = createNewSessionPromptStore(editedRequest);
       const params = buildCreateSessionHookParams({ draftId, draftScope, targetServerId: scope.serverId, router,
-        ...(task ? { promptStore } : {}),
+        ...(task || outsideIssue ? { promptStore } : {}),
+        ...(outsideIssue ? { allowedTargetServerIds: [scope.serverId] } : {}),
         onStartAnother: () => presentedWithInvocationCounts.push(invocations.length),
-        ...(docked ? { launchUserAttemptId: createRequestId, selectedMachine: createMachineFixture({ id: 'm1',
+        ...(docked ? { launchUserAttemptId: createRequestId, selectedMachineId: composerMachineId, selectedMachine: createMachineFixture({ id: composerMachineId,
           operationProtocolCapabilities: { sessionSpawn: { protocolVersions: [1, 2, 3] } },
         }) } : {}),
         ...(homeId ? { selectedMachineId: null, selectedMachine: null, selectedPath: '', directoryKind: 'managed', agentType: 'cursor',
@@ -1622,6 +1772,22 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
           return;
         }
         expect(sessionSpawnNewRpcSpy).toHaveBeenCalledTimes(1);
+        if (outsideIssue) {
+          expect(sessionSpawnNewRpcSpy.mock.calls[0]?.[0]).toMatchObject({ executionTarget: { machineId: issueMachineId } });
+          expect(sessionSpawnNewRpcSpy.mock.calls[0]?.[0].initialInput).toBeUndefined();
+          expect(cachedSpawnPlacement).toEqual([null]);
+          if (!admittedMessages.length) hook.getCurrent().startFailureLine?.secondaryAction?.onPress();
+          expect(sourceReads, JSON.stringify({
+            alerts: modalAlertSpy.mock.calls, failure: hook.getCurrent().startFailureLine,
+          })).toEqual([issueMachineId]);
+          expect(admittedMessages, JSON.stringify(modalAlertSpy.mock.calls)).toEqual([expect.objectContaining({
+            body: expect.objectContaining({ content: { t: 'plain', v: expect.objectContaining({
+              content: expect.objectContaining({ text: editedRequest }),
+            }) } }),
+            task: expect.objectContaining({ about: entryRef, attemptBinding: { sessionId: 'sess_new' } }),
+          })]);
+          return;
+        }
         if (deferredInputRefused) {
           expect(refuseDeferredInput, JSON.stringify(modalAlertSpy.mock.calls)).toBe(false);
           expect(taskRows.get('todo.task-1')?.version).toBe(6);

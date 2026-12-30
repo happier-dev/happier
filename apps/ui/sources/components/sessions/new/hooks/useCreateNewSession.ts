@@ -1164,6 +1164,7 @@ export function useCreateNewSession(params: Readonly<{
         const runSeededPostCreateAction = async (input: Readonly<{
             scope: ServerAccountScope;
             sessionId: string;
+            machineId?: string;
             sessionAlreadyCreated?: true;
             requestId: string;
             signal: AbortSignal;
@@ -1208,7 +1209,8 @@ export function useCreateNewSession(params: Readonly<{
                             ...(seededAction.contributionLocalId === undefined ? {} : { contributionLocalId: seededAction.contributionLocalId }),
                         })),
                         surface: 'ui', serverId: input.scope.serverId, expectedAccountId: input.scope.accountId,
-                        defaultSessionId: input.sessionId, actionRequestId: requestId, signal: input.signal },
+                        defaultSessionId: input.sessionId, defaultSessionMachineId: input.machineId,
+                        actionRequestId: requestId, signal: input.signal },
                     ).catch((error: unknown): ActionExecuteFailure => ({
                         ...normalizeActionExecutorThrownError(error),
                         ok: false,
@@ -3917,6 +3919,8 @@ export function useCreateNewSession(params: Readonly<{
                         const settleSeededAction = () => runSeededPostCreateAction({
                             scope: executionAccountScope,
                             sessionId: createdSessionId,
+                            // The admitted start already knows the Machine, even before the Session projects locally.
+                            machineId: launchAttempt.submittedStart?.executionTarget.machineId,
                             sessionAlreadyCreated: true,
                             requestId: readManualSessionSpawnOperation(executionAccountScope, launchAttempt.attemptId)?.requestId
                                 ?? launchAttempt.attemptId,

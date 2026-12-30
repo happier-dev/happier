@@ -8128,9 +8128,11 @@ describe('Account Action placement through the executable dispatcher', () => {
         } finally { await activation.composition.unload(); accountLifetime.retire(); }
     });
 
-    it.each([true, false, 'Session origin', 'mounted Online Auto', 'mounted offline', 'mounted native read'] as const)('observes and reads a Machine source through the Account dispatcher with Machine available=%s', async placement => {
+    it.each([true, false, 'Session origin', 'selected Machine', 'Session without a Machine', 'mounted Online Auto', 'mounted offline', 'mounted native read'] as const)('observes and reads a Machine source through the Account dispatcher with Machine placement=%s', async placement => {
         const mounted = typeof placement === 'string' && placement.startsWith('mounted');
-        const machineAvailable = placement !== false && placement !== 'mounted offline';
+        const selectedMachine = placement === 'selected Machine';
+        const sessionWithoutMachine = placement === 'Session without a Machine';
+        const machineAvailable = placement !== false && !sessionWithoutMachine && placement !== 'mounted offline';
         const sessionTarget = placement === 'Session origin' ? { field: 'sessionId', cardinality: 'one' as const } : undefined;
         const accountLifetime = clientAccountLifetime(rpcHomes.get('server-client-action')!.id);
         const schema = defineProtocolObject({ key: defineProtocolString() }, { policy: 'closed' });
@@ -8275,6 +8277,20 @@ describe('Account Action placement through the executable dispatcher', () => {
                 return createEmptyAccountBootstrapHttpResponse(new URL(String(url)).pathname, init);
             });
         }
+        if (selectedMachine) {
+            const { createHydratedPlainMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+            await publishManageMachine(accountLifetime.scope, 'provider-machine', undefined, [
+                createHydratedPlainMachineFixture({ id: 'ambient-machine', accountId: accountLifetime.scope.accountId }),
+            ]);
+        }
+        if (sessionWithoutMachine) {
+            const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+            const { sessions } = getStorage().getState();
+            onTestFinished(() => getStorage().setState({ sessions }));
+            getStorage().setState({ sessions: { ...sessions, 'source-session': createSessionFixture({
+                id: 'source-session', serverId: accountLifetime.scope.serverId, metadata: { path: '/source-project', host: '' },
+            }) } });
+        }
         try {
             await activation.composition.reconcile([activation.activation]);
             // Use the Account producer's declaration: a hand-built Action used
@@ -8295,12 +8311,18 @@ describe('Account Action placement through the executable dispatcher', () => {
             if (controller) onTestFinished(() => controller.dispose());
             const outcome = controller ? await controller.hostApi.handleRequest(executeActionRequest({
                 action: activation.action.id, input: {},
-            })) : sessionTarget ? await dispatchPluginSurfaceAction({
-                action: { pluginId: CALLER_PLUGIN_ID, localId: activation.action.id }, input: { sessionId: 'source-session' },
+            })) : sessionTarget || selectedMachine || sessionWithoutMachine ? await dispatchPluginSurfaceAction({
+                action: { pluginId: CALLER_PLUGIN_ID, localId: activation.action.id },
+                input: sessionTarget ? { sessionId: 'source-session' } : {},
                 clientAction: {}, pluginUiProjection: projection,
+                ...(selectedMachine ? { contributedAction: { machineId: 'provider-machine', serverId: accountLifetime.scope.serverId,
+                    accountLifetime } } : {}),
                 resolveContributedAction: createPluginUiProjectedActionResolver(projection.actionsById),
                 hostAction: { execute: (await import('@/sync/ops/actions/scopedHomeActionExecutor')).scopedHomeActionExecutor(accountLifetime.scope),
-                    context: { serverId: accountLifetime.scope.serverId, runtimeAccountId: accountLifetime.scope.accountId } },
+                    context: { serverId: accountLifetime.scope.serverId, runtimeAccountId: accountLifetime.scope.accountId,
+                        ...(selectedMachine ? { defaultSessionMachineId: 'ambient-machine' } : {}),
+                        ...(sessionWithoutMachine ? { defaultSessionId: 'source-session' } : {}),
+                    } },
             }) : await dispatchPluginResolvedSemanticCommand({ projection, callerPluginId: CALLER_PLUGIN_ID,
                 command: { kind: 'executeAction', action: { pluginId: CALLER_PLUGIN_ID, localId: activation.action.id }, input: {} },
                 scopedLaunchFacts: { serverId: accountLifetime.scope.serverId, machineId: machineAvailable ? 'provider-machine' : null, interactionEnabled: true },
