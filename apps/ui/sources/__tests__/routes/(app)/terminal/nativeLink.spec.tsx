@@ -430,7 +430,7 @@ describe('a computer link tapped in another app on a phone', () => {
         params = {};
         browser.reconfigureUrl('https://ui.example.test/terminal/connect');
         const { setPendingTerminalConnect } = await import('@/sync/domains/pending/pendingTerminalConnect');
-        setPendingTerminalConnect({ ...link, serverUrl: homeUrl, serverIdentityId: homeIdentity });
+        setPendingTerminalConnect({ ...link, serverUrl: homeUrl, serverIdentityId: homeIdentity, supportsTokenOnly: true });
         let statusReads = 0;
         holdStatus = async () => {
             statusReads += 1;
