@@ -187,7 +187,8 @@ export function createPlanActionDeps(account: LazyActionAccountContext | undefin
                 return result;
             } catch (error) {
                 if (!(error instanceof PlanSurfaceRequestError) || !error.code) throw error;
-                if ((error.code === 'plan_ending' || error.code === 'plan_changed' || (input.intervalChange === 'keep' && error.code === 'plan_change_unavailable')) && !signal?.aborted) {
+                if (!signal?.aborted && (error.code === 'plan_ending' || error.code === 'plan_changed' || error.code === 'plan_change_unconfirmed'
+                    || (input.intervalChange === 'keep' && error.code === 'plan_change_unavailable'))) {
                     await refreshAccountPlan({ serverId: account.serverId });
                 }
                 return refusal(error.code);

@@ -280,6 +280,154 @@ describe("Polar billing end to end on a real database", () => {
         }
     });
 
+    it.each(["keep", "renew", "cancel", "lookup failed", "payment declined"] as const)(
+        "publishes the Account plan after %s only when the write is unconfirmed", async (operation) => {
+            const account = await db.account.create({ data: { publicKey: randomUUID() } });
+            const polar = createFakePolar();
+            const monthlyProduct = randomUUID();
+            const yearlyProduct = randomUUID();
+            const sub = subscription(account.id, "plus", {
+                product_id: monthlyProduct, recurring_interval_count: 1, amount: 699, currency: "usd",
+                pending_update: operation === "keep" ? { product_id: yearlyProduct } : null,
+                cancel_at_period_end: operation === "renew",
+            });
+            polar.state.subscriptions.push(sub);
+            let failLookup = false;
+            const providerRequests: unknown[] = [];
+            const app = await buildApp({ ...CLOUD_ENV, HAPPIER_PLANS__CONFIG: JSON.stringify({
+                v: 1, graceDays: 0, teams: null, supporter: null, plans: [{ ...PLUS, prices: [
+                    { ...PLUS.prices[0], polarProductId: monthlyProduct },
+                    { interval: "year", amountMinor: 6900, currency: "usd", polarProductId: yearlyProduct },
+                ] }],
+            }) }, async (input, init) => {
+                const path = new URL(String(input)).pathname;
+                if (path === "/v1/subscriptions/") {
+                    providerRequests.push("subscriptions");
+                    if (failLookup) return Response.json({}, { status: 503 });
+                }
+                if (path === `/v1/subscriptions/${sub.id}` && init?.method === "PATCH") {
+                    const change = JSON.parse(String(init.body));
+                    providerRequests.push(change);
+                    if (operation === "payment declined") return Response.json({}, { status: 402 });
+                    Object.assign(sub, change);
+                    throw new DOMException("Test response timed out", "TimeoutError");
+                }
+                return polar.fetchImpl(input, init);
+            });
+            const headers = { "x-test-user-id": account.id };
+            const post = (url: string, payload: object) => app.inject({ method: "POST", url, headers, payload });
+            const readPlan = async () => AccountPlanResponseV1Schema.parse((await app.inject({ url: "/v1/account/plan", headers })).json()).plan;
+            try {
+                expect((await post("/v1/billing/refresh", {})).statusCode).toBe(200);
+                const shown = await readPlan();
+                expect(shown).toMatchObject({ id: "plus", subscriptionId: sub.id, renews: operation !== "renew" });
+                if (operation === "keep") expect(shown?.nextInterval).toBe("year");
+                const change = () => operation === "cancel"
+                    ? post("/v1/billing/plan-cancel", { subscriptionId: shown?.subscriptionId })
+                    : post("/v1/billing/plan-switch", { offerId: "plus", renewalShown: true,
+                        ...(operation === "keep" ? { intervalChange: "keep" } : {}),
+                        ...(operation === "payment declined" ? { interval: "year", intervalChange: "reviewed" } : {}),
+                        reviewedSource: { subscriptionId: shown?.subscriptionId, planId: shown?.id,
+                            interval: shown?.interval ?? "month", endsAt: shown?.endsAt, renews: shown?.renews },
+                    });
+                failLookup = operation === "lookup failed";
+                providerRequests.length = 0;
+                const result = await change();
+                if (operation === "lookup failed" || operation === "payment declined") {
+                    const declined = operation === "payment declined";
+                    expect(result.statusCode, result.body).toBe(declined ? 402 : 503);
+                    expect(result.json()).toEqual({ error: declined ? "payment_failed" : "provider_unavailable" });
+                    expect(providerRequests).toEqual(declined
+                        ? ["subscriptions", { product_id: yearlyProduct, proration_behavior: "invoice" }] : ["subscriptions"]);
+                    expect(await readPlan()).toEqual(shown);
+                    return;
+                }
+                expect(result.statusCode, result.body).toBe(503);
+                expect.soft(result.json()).toEqual({ error: operation === "cancel" ? "provider_unavailable" : "plan_change_unconfirmed" });
+                const write = operation === "keep" ? { pending_update: null } : { cancel_at_period_end: operation === "cancel" };
+                expect.soft(providerRequests).toEqual(["subscriptions", write, "subscriptions"]);
+                const readback = await readPlan();
+                expect.soft(readback).toMatchObject({ id: "plus", renews: operation !== "cancel" });
+                expect.soft(readback?.nextInterval).toBeUndefined();
+                const replay = await change();
+                expect(replay.statusCode, replay.body).toBe(operation === "renew" ? 409 : 200);
+                expect(replay.json()).toEqual(operation === "renew" ? { error: "plan_changed" }
+                    : { status: operation === "cancel" ? "scheduled" : "unchanged" });
+                expect(providerRequests.filter((request) => typeof request === "object")).toEqual([write]);
+            } finally {
+                await app.close();
+                // This paid plan earns a number in the suite-wide Supporter table.
+                await db.supporterRecord.deleteMany({ where: { accountId: account.id } });
+            }
+        },
+    );
+
+    it.each(["applied before readback", "never applied", "applied after readback"] as const)("shows a paid Account plan change that was %s", async (whenApplied) => {
+        const account = await db.account.create({ data: { publicKey: randomUUID() } });
+        const polar = createFakePolar();
+        const entryProduct = randomUUID();
+        const plusProduct = randomUUID();
+        const sub = subscription(account.id, "entry", { product_id: entryProduct, recurring_interval_count: 1 });
+        polar.state.subscriptions.push(sub);
+        const writes: unknown[] = [];
+        let subscriptionReads = 0;
+        const applyChange = () => Object.assign(sub, { product_id: plusProduct, product: { metadata: { happier_kind: "plus" } } });
+        const app = await buildApp({ ...CLOUD_ENV, HAPPIER_PLANS__CONFIG: JSON.stringify({
+            v: 1, graceDays: 0, teams: null, supporter: null, plans: [
+                { ...ENTRY, prices: [{ ...ENTRY.prices[0], polarProductId: entryProduct }] },
+                { ...PLUS, prices: [{ ...PLUS.prices[0], polarProductId: plusProduct }] },
+            ],
+        }) }, async (input, init) => {
+            const path = new URL(String(input)).pathname;
+            if (path === "/v1/subscriptions/") subscriptionReads += 1;
+            if (path === `/v1/subscriptions/${sub.id}` && init?.method === "PATCH") {
+                const change = JSON.parse(String(init.body));
+                writes.push(change);
+                if (whenApplied === "applied before readback") applyChange();
+                throw new DOMException("Test response timed out", "TimeoutError");
+            }
+            return polar.fetchImpl(input, init);
+        });
+        const headers = { "x-test-user-id": account.id };
+        const read = async () => AccountPlanResponseV1Schema.parse((await app.inject({ url: "/v1/account/plan", headers })).json());
+        try {
+            expect((await app.inject({ method: "POST", url: "/v1/billing/refresh", headers })).statusCode).toBe(200);
+            const { plan } = await read();
+            expect(plan).toMatchObject({ id: "entry", subscriptionId: sub.id, renews: true });
+            const change = () => app.inject({
+                method: "POST", url: "/v1/billing/plan-switch", headers,
+                payload: { offerId: "plus", reviewedSource: {
+                    subscriptionId: plan?.subscriptionId, planId: plan?.id, interval: plan?.interval ?? "month", endsAt: plan?.endsAt, renews: plan?.renews,
+                } },
+            });
+            subscriptionReads = 0;
+            const unconfirmed = await change();
+            expect(unconfirmed.statusCode, unconfirmed.body).toBe(503);
+            expect(unconfirmed.json()).toEqual({ error: "plan_change_unconfirmed" });
+            expect.soft(subscriptionReads).toBe(2);
+            expect.soft((await read()).plan).toMatchObject({
+                id: whenApplied === "applied before readback" ? "plus" : "entry", subscriptionId: sub.id, renews: true,
+            });
+            if (whenApplied === "never applied") {
+                expect(writes).toEqual([{ product_id: plusProduct, proration_behavior: "invoice" }]);
+                return;
+            }
+            if (whenApplied === "applied after readback") {
+                applyChange();
+                const payload = JSON.stringify({ type: "subscription.updated", data: sub });
+                expect((await app.inject({ method: "POST", url: "/v1/billing/polar", headers: signedWebhookHeaders(payload), payload })).statusCode).toBe(200);
+                expect((await read()).plan?.id).toBe("plus");
+            }
+            const repeated = await change();
+            expect(repeated.statusCode, repeated.body).toBe(409);
+            expect(repeated.json()).toEqual({ error: "plan_changed" });
+            expect(writes).toEqual([{ product_id: plusProduct, proration_behavior: "invoice" }]);
+        } finally {
+            await app.close();
+            await db.supporterRecord.deleteMany({ where: { accountId: account.id } });
+        }
+    });
+
     it("buys yearly Plus, resets allowances monthly, switches in both directions and keeps the paid term with the offer removed", async () => {
         const account = await db.account.create({ data: { publicKey: randomUUID() } });
         const fake = createFakePolar();

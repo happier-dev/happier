@@ -170,7 +170,7 @@ export function billingRoutes(app: Fastify, deps: Readonly<{ env?: NodeJS.Proces
         try {
             await reconcile(accountId, request);
         } catch (error) {
-            // Polar already holds the change, so whatever stopped this read is not the person's failed change.
+            // A failed readback leaves the billing change to be verified later.
             log({ module: "billing", level: isProviderError(error) ? "warn" : "error" }, "Plan change verification deferred",
                 error instanceof Error ? error.name : "Error");
         }

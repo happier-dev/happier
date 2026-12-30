@@ -112,6 +112,22 @@ export async function estimatePolarAccountPlanSwitch(
     };
 }
 
+function isPolarRequestRefusal(error: PolarRequestError): boolean {
+    return error.status !== null && error.status >= 400 && error.status < 500;
+}
+
+/** A failed reply to a subscription write leaves the change unconfirmed unless Polar refused it. */
+export async function writePolarSubscriptionChange<T>(write: () => Promise<T>): Promise<T> {
+    try {
+        return await write();
+    } catch (error) {
+        if (error instanceof PolarRequestError && !isPolarRequestRefusal(error)) {
+            throw new PolarChangeUnconfirmedError(error.message, error.status);
+        }
+        throw error;
+    }
+}
+
 /** Polar changes no subscription that is set to end, and paying for a change means keeping it. */
 export async function changeKeptPolarSubscription<T>(
     polar: Pick<PolarAccountSessionClient, 'resumeSubscription' | 'cancelSubscriptionAtPeriodEnd'>,
@@ -124,10 +140,10 @@ export async function changeKeptPolarSubscription<T>(
     try {
         if (resumes) await polar.resumeSubscription(subscription.id);
         changeRequested = true;
-        return await change();
+        return await writePolarSubscriptionChange(change);
     } catch (error) {
         const failedRequest = error instanceof PolarRequestError;
-        const refused = failedRequest && error.status !== null && error.status >= 400 && error.status < 500;
+        const refused = failedRequest && isPolarRequestRefusal(error);
         // An uncertain change may already be charged. An uncertain resume could only have turned renewal on.
         const shouldRestore = changeRequested ? refused : failedRequest && !refused;
         if (resumes && shouldRestore) {
@@ -147,7 +163,6 @@ export async function changeKeptPolarSubscription<T>(
                 }
             }
         }
-        if (changeRequested && failedRequest && !refused) throw new PolarChangeUnconfirmedError(error.message, error.status);
         throw error;
     }
 }
@@ -211,7 +226,7 @@ export async function changePolarAccountPlanSubscription(
         }
     }
     if (intervalChange === 'keep') {
-        if (keepsInterval) await polar.clearPendingSubscriptionUpdate(subscription.id);
+        if (keepsInterval) await writePolarSubscriptionChange(() => polar.clearPendingSubscriptionUpdate(subscription.id));
         return { status: keepsInterval ? 'changed' : 'unchanged', subscriptionId: subscription.id };
     }
     if (intervalChange === 'reviewed' && targetPlan?.id !== current.planId) return { status: 'plan_changed' };
@@ -224,8 +239,8 @@ export async function changePolarAccountPlanSubscription(
     if (!reviewedSource && (!renews || (!holdsProduct && !alreadyPending))) return { status: 'plan_changed' };
     if (holdsProduct || alreadyPending) {
         const resumes = !renews;
-        if (resumes) await polar.resumeSubscription(subscription.id);
-        if (keepsInterval) await polar.clearPendingSubscriptionUpdate(subscription.id);
+        if (resumes) await writePolarSubscriptionChange(() => polar.resumeSubscription(subscription.id));
+        if (keepsInterval) await writePolarSubscriptionChange(() => polar.clearPendingSubscriptionUpdate(subscription.id));
         return { status: resumes || keepsInterval ? 'changed' : 'unchanged', subscriptionId: subscription.id };
     }
     if (admitIntake && !await admitIntake(current.planId)) return { status: 'capacity_reached' };
@@ -264,7 +279,9 @@ export async function cancelPolarAccountPlanSubscription(
     if (shown && shown.subscriptionId !== subscriptionId) return { status: 'replaced' };
     if (timing === 'period_end') {
         // Polar refuses to schedule the same cancellation twice, so a repeat reports the one it holds.
-        if (!found.subscription.cancel_at_period_end) await polar.cancelSubscriptionAtPeriodEnd(subscriptionId);
+        if (!found.subscription.cancel_at_period_end) {
+            await writePolarSubscriptionChange(() => polar.cancelSubscriptionAtPeriodEnd(subscriptionId));
+        }
         return { status: 'scheduled', subscriptionId, customerId };
     }
     await polar.revokeSubscription(subscriptionId);
