@@ -226,6 +226,28 @@ describe('useComputerSessionControl', () => {
         } finally { await hook.unmount(); }
     });
 
+    it('stops the share the person sees when another driver holds a second one', async () => {
+        const open = new Map([['cua', 'computer:1'], ['agent-desktop', 'computer:2']]);
+        const shown = { ...selection, provider: 'agent-desktop', sourceId: 'computer:2' } as const;
+        const hook = await renderControl(async ({ actionId, input }) => {
+            if (actionId === 'computer.target.close') {
+                // The Machine closes the named driver's share, or its default driver's when none is named.
+                const provider = (input as { provider?: string }).provider ?? 'cua';
+                const sourceId = open.get(provider);
+                open.delete(provider);
+                return { target, provider, sourceId, status: 'dispatched' };
+            }
+            if (actionId === 'computer.target.get') return shown;
+            if (actionId === 'computer.control.status') return { ...status('human'), provider: 'agent-desktop', sourceId: 'computer:2' };
+            throw new Error(`Unexpected Computer RPC: ${actionId}`);
+        });
+        try {
+            await act(async () => hook.getCurrent().stopSharing());
+            expect([...open.values()]).toEqual(['computer:1']);
+            expect(hook.getCurrent().selection?.sourceId).toBeUndefined();
+        } finally { await hook.unmount(); }
+    });
+
     it('retires the mounted source from the close answer with no follow-up target read', async () => {
         let shared = true;
         const calls: string[] = [];

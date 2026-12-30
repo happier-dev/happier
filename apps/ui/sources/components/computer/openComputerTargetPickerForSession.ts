@@ -30,6 +30,7 @@ type ComputerTargetPickerForSessionParams = Readonly<{
     /** Null while the Machine has no readable name: the picker then says "Computer", never the raw id. */
     machineName: string | null;
     currentTargetKey?: string | null;
+    currentProvider?: ComputerTargetPickerRequest['currentProvider'];
     access?: ComputerAccessV1;
     maxAccess?: ComputerAccessV1;
     onSelected: (selection: ComputerSelectedTargetResponseV1) => void;
@@ -85,6 +86,7 @@ export function resolveComputerTargetPickerForSession(params: ComputerTargetPick
         agentless: core === null,
         machineName: params.machineName ?? t('computerUse.presentation.tabFallback'),
         currentTargetKey: params.currentTargetKey ?? null,
+        currentProvider: params.currentProvider,
         access: params.access,
         maxAccess: params.maxAccess,
         ...(refusalCode ? { refusalCode } : {}),

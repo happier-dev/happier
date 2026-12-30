@@ -109,6 +109,7 @@ export function useComputerScreen(props: Readonly<{
         const params = {
             serverId, accountLifetime, commandBridge, machineId: scope.machineId, machineName,
             currentTargetKey: selectedTarget ? computerTargetKey(selectedTarget) : null,
+            currentProvider: control.selection?.provider,
             access: control.selection?.access ?? control.selection?.approvalDisplay.access,
             onSelected: applySelection,
         };
@@ -119,7 +120,7 @@ export function useComputerScreen(props: Readonly<{
         if (!accountLifetime?.isCurrent() || !selectActiveServerAccountScopeForServer(accountLifetime.scope, serverId)) return null;
         return { ...params, scope, purpose: null, machineName: machineName ?? t('computerUse.presentation.tabFallback'),
             agentName: t('browserPresence.agentFallbackName'), agentless: true, currentTargetKey: params.currentTargetKey };
-    }, [accountLifetime, applySelection, commandBridge, control.selection?.access, control.selection?.approvalDisplay.access, machineName, props.execute, scope, selectedTarget, serverId]);
+    }, [accountLifetime, applySelection, commandBridge, control.selection?.access, control.selection?.approvalDisplay.access, control.selection?.provider, machineName, props.execute, scope, selectedTarget, serverId]);
     const chooseWindow = React.useCallback(() => {
         const request = resolveChooseWindow();
         if (request) showComputerTargetPicker(request);

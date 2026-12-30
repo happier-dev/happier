@@ -110,8 +110,9 @@ export function createComputerControlClient(scope: ComputerScope, execute: Compu
         /** A fresh look at the window by the person: what confirms an unconfirmed stop. */
         observe: (identity?: Readonly<{ target: ComputerTargetV1; sourceId: string }>) => run<ComputerCaptureResponseV1>(
             'computer.capture', { ...machine, ...identity }, ComputerCaptureResponseV1Schema),
-        stopSharing: async (): Promise<ComputerOutcome<ComputerActionResultV1>> => {
-            const result = await run<ComputerActionResultV1>('computer.target.close', machine, ComputerActionResultV1Schema);
+        /** Each driver can hold one share; naming the driver stops the share the person sees. */
+        stopSharing: async (provider?: SharedComputerIdentity['provider']): Promise<ComputerOutcome<ComputerActionResultV1>> => {
+            const result = await run<ComputerActionResultV1>('computer.target.close', { ...machine, ...(provider ? { provider } : {}) }, ComputerActionResultV1Schema);
             if (result.ok) applyComputerCloseAnswer(scope, result.value);
             return result;
         },

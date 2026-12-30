@@ -12,6 +12,8 @@ export type ComputerTargetPickerInput = Readonly<{
     execute: ComputerActionExecute;
     accountLifetime?: ServerAccountScopeLifetime | null;
     currentTargetKey: string | null;
+    /** The driver that holds the current share. */
+    currentProvider?: ComputerSelectedTargetResponseV1['provider'];
     access?: ComputerAccessV1;
     preferredTargetKind?: ComputerTargetV1['kind'];
     requestedTarget?: string | null;
@@ -23,7 +25,7 @@ export type ComputerTargetPickerInput = Readonly<{
 
 /** The picker has one data owner; each intent uses the ordinary Machine's Computer Actions. */
 export function useComputerTargetPicker(input: ComputerTargetPickerInput) {
-    const { execute, onChosen, onClose, onSelected, preferredTargetKind } = input;
+    const { currentProvider, execute, onChosen, onClose, onSelected, preferredTargetKind } = input;
     const { serverId, sessionId, machineId } = input.scope;
     const personId = 'source' in input.scope ? input.scope.source.personId : null;
     const accountLifetime = input.accountLifetime;
@@ -123,13 +125,13 @@ export function useComputerTargetPicker(input: ComputerTargetPickerInput) {
     }, [access, client, onChosen, onClose, onSelected, retry, selectedKey, state]);
     const stopSharing = React.useCallback(() => {
         if (currentClient.current !== client || !client.isCurrent()) return;
-        void client.stopSharing().then(result => {
+        void client.stopSharing(currentProvider).then(result => {
             if (currentClient.current !== client || !client.isCurrent()) return;
             if (result.ok && result.value.status === 'dispatched') { onClose(); return; }
             setNotice(result.ok ? { code: result.value.status === 'failed' ? result.value.code : 'control_not_drained' }
                 : { code: result.code, actionFailure: result.actionFailure });
         });
-    }, [client, onClose]);
+    }, [client, currentProvider, onClose]);
     const requestSettings = React.useCallback((permission: 'capture' | 'input') => {
         if (currentClient.current !== client || !client.isCurrent()) return;
         setSettings({ status: 'opening' });

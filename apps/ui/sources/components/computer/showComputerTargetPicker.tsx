@@ -79,7 +79,7 @@ export function computerTargetPickerChrome(params: Readonly<{ agentName: string;
     };
 }
 
-export type PickerModalProps = CustomModalInjectedProps & Pick<ComputerTargetPickerInput, 'preferredTargetKind'> & Readonly<{
+export type PickerModalProps = CustomModalInjectedProps & Pick<ComputerTargetPickerInput, 'preferredTargetKind' | 'currentProvider'> & Readonly<{
     scope: ComputerScope;
     accountLifetime?: ServerAccountScopeLifetime | null;
     agentName: string;
@@ -175,7 +175,7 @@ export function ComputerTargetPickerModal(props: PickerModalProps): React.ReactE
     );
 }
 
-export type ComputerTargetPickerRequest = Pick<ComputerTargetPickerInput, 'preferredTargetKind'> & Readonly<{
+export type ComputerTargetPickerRequest = Pick<ComputerTargetPickerInput, 'preferredTargetKind' | 'currentProvider'> & Readonly<{
     scope: ComputerScope;
     accountLifetime?: ServerAccountScopeLifetime | null;
     commandBridge?: React.ComponentType<ModalCommandBridgeProps>;
@@ -205,6 +205,7 @@ export function computerTargetPickerProps(params: ComputerTargetPickerRequest): 
         ...(params.agentless ? { agentless: true } : {}),
         machineName: params.machineName,
         currentTargetKey: params.currentTargetKey ?? null,
+        currentProvider: params.currentProvider,
         access: params.access,
         maxAccess: params.maxAccess,
         preferredTargetKind: params.preferredTargetKind,

@@ -269,7 +269,7 @@ export function useComputerSessionControl(input: Readonly<{
         if (!owner?.isCurrent()) return;
         updateLocalPresentation({ busy: 'stop', failure: null });
         void (async () => {
-            const result = await owner.stopSharing();
+            const result = await owner.stopSharing(controlProvider);
             if (clientRef.current !== owner || !owner.isCurrent()) return;
             // The answer ends the press: Retry is offered at once, not after the follow-up read settles.
             if (!result.ok) updateLocalPresentation({ failure: result.code, actionFailure: result.actionFailure, stopFailed: true, busy: null });
@@ -282,7 +282,7 @@ export function useComputerSessionControl(input: Readonly<{
             if (clientRef.current !== owner || !owner.isCurrent()) return;
             updateLocalPresentation({ busy: null });
         })();
-    }, [client, refreshStatus, updateLocalPresentation]);
+    }, [client, controlProvider, refreshStatus, updateLocalPresentation]);
 
     const refresh = React.useCallback(() => {
         void refreshStatus();
