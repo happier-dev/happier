@@ -2,7 +2,7 @@ import { createTriageBulkEntrySessionsController, projectTriageConfiguredBulkRes
 import { createTriageEntrySessionStartController, planTriageEntryTaskTakeV1, type TriageStartHostV1, type TriagePendingPullRequestReviewV1 } from './entrySessionStartController.js';
 import type { TriageRunConfiguredActionInputV1, TriageLegacyConfiguredStartRecoveryV1, TriageLegacyRunConfiguredActionResultV1 as TriageRunConfiguredActionResultV1, TriageSessionDeliveryFailureDetailV1 } from '../actions/configuredActionRunProtocol.js';
 import { planTriageOfferedActionsV1, applyTriageActionLaunchModeV1, readTriageActionIntentV1, type TriageActionV1 } from '../settings/actions.js';
-import { canRetryTriageOutsideTakeV1, type TriagePullRequestReviewChoiceV1, type TriageStartEntrySessionInputV1, type TriageStartEntrySessionResultV1 } from '../actions/entrySessionProtocol.js';
+import { canRetryTriageOutsideTakeV1, projectTriageTaskStartResumeV1, type TriagePullRequestReviewChoiceV1, type TriageStartEntrySessionInputV1, type TriageStartEntrySessionResultV1 } from '../actions/entrySessionProtocol.js';
 import { continueTriagePullRequestReviewV1 } from './pullRequestReviewContinuation.js';
 import { openLinkedSession } from './entrySessionOpen.js';
 import { triageEntryRowKey } from '../projection/listWindow.js';
@@ -155,7 +155,7 @@ export async function runTriageConfiguredHandoffV1(
         const recovery: TriageHandoffStartRecoveryV1 = { ...custody, state: { ...state, uncertainPhase: phase,
             pending: { phase: result.type === 'linkPending' ? 'linkPending' : 'openPending',
                 sessionId: session.sessionId, disposition: result.disposition,
-                ...(result.type !== 'linkPending' && result.taskClaim !== undefined ? { taskClaim: result.taskClaim } : {}),
+                ...projectTriageTaskStartResumeV1(result),
             },
         } };
         if (result.deliveryResult === undefined || result.delivery === 'outcomeUnknown') {

@@ -72,10 +72,12 @@ describe('taking an outside issue', () => {
       await port.mutate(mutations);
       throw new Error('lost response');
     } }, 'worker')).toMatchObject({ status: 'uncertain' });
-    expect(await start(port, 'worker')).toMatchObject({ status: 'applied',
+    expect(await start(port, 'worker')).toMatchObject({ status: 'applied', claimOwnedByCall: true,
       todo: { id: 'worker', about, attemptBinding: { sessionId: 'worker' } } });
-    expect(await start(port, 'worker', 'another-send')).toMatchObject({ status: 'applied',
+    const anotherTake = await start(port, 'worker', 'another-send');
+    expect(anotherTake).toMatchObject({ status: 'applied',
       todo: { id: 'worker', about, attemptBinding: { sessionId: 'worker' } } });
+    expect(anotherTake).not.toHaveProperty('claimOwnedByCall');
     expect(writes).toHaveLength(1);
     expect(await executeInternalTaskAction({ actionId: 'tasks.internal.edit',
       scope: { serverId: 'home', accountId: 'account' }, port, requireCurrent() {}, createId: () => 'unused',
@@ -93,7 +95,7 @@ describe('taking an outside issue', () => {
         claim: { kind: 'take', attemptBinding: attempt, takeKey: attempt.runId } },
     });
     const won = await take(attemptBinding);
-    expect(won).toMatchObject({ status: 'applied', todo: { about, attemptBinding } });
+    expect(won).toMatchObject({ status: 'applied', claimOwnedByCall: true, todo: { about, attemptBinding } });
     if (won.status !== 'applied') throw new Error('Expected the first Run to take the issue');
     expect(await take(second)).toMatchObject({ status: 'task_claimed', holder: attemptBinding });
     expect(await take(attemptBinding)).toEqual(won);
@@ -133,7 +135,7 @@ describe('taking an outside issue', () => {
     })).toMatchObject({ status: 'applied', clearedHold: hold });
 
     const won = await take();
-    expect(won).toMatchObject({ status: 'applied', todo: { id: taskId, about, attemptBinding } });
+    expect(won).toMatchObject({ status: 'applied', claimOwnedByCall: true, todo: { id: taskId, about, attemptBinding } });
     expect(rows.get(key)?.value).toMatchObject({ about: futureAbout, futureField: { keep: true } });
     expect(rows.get(key)?.value).not.toHaveProperty('hold');
     if (won.status !== 'applied') throw new Error('Expected the existing Task to be taken');

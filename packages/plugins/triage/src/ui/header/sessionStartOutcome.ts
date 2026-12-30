@@ -169,6 +169,7 @@ function settledNotice(
         result.failure,
       );
     case 'openPending':
+      if (result.retryDelivery === true) return undeliveredNotice(result);
       return notice(
         'warning',
         'plugins.triage.surface.session.openPending',
@@ -295,6 +296,36 @@ function outsideTakeNotice(
   return Object.freeze({ ...notice('warning', copy.key, copy.fallback, result.failure), failureCode });
 }
 
+/** Says that nothing was sent, why, and what to do. The refusal's own code stays readable beside it. */
+function refusedNotice(code: string | undefined): TriageEntrySessionNoticeV1 {
+  const words = code === 'session_input_unauthorized' || code === 'session_access_forbidden'
+    ? notice('warning', 'plugins.triage.surface.session.refusedNoAccess',
+      'Nothing was sent: you can\u2019t write to this session. Start a new session on your own computer instead.')
+    : code === 'session_input_archived'
+      ? notice('warning', 'plugins.triage.surface.session.refusedArchived',
+        'Nothing was sent: this session is archived. Choose another one or start a new session.')
+      : notice('warning', 'plugins.triage.surface.session.refusedMessage',
+        'Nothing was sent: the session didn\u2019t accept your message. Press the button to try again.');
+  return Object.freeze({ ...words, ...(code === undefined ? {} : { failureCode: code }) });
+}
+
+/** The Session exists, but its message is still owed. Only a named refusal proves that nothing was sent. */
+function undeliveredNotice(
+  result: Extract<TriageStartEntrySessionResultV1, { type: 'openPending' }>,
+): TriageEntrySessionNoticeV1 {
+  if (result.delivery !== 'rejected') return notice('warning', 'plugins.triage.surface.session.sendUnknown',
+    'Happier couldn\u2019t confirm that your message was sent. Press again: it sends the same one, not a second.');
+  const refusal = result.deliveryResult?.status === 'rejected' ? result.deliveryResult.code : undefined;
+  const code = result.deliveryFailure?.diagnostic.codes[0] ?? (typeof refusal === 'string' ? refusal : undefined);
+  // Giving the work back failed: that is what the reader has to know beside the refusal.
+  if (result.failure !== undefined) return Object.freeze({
+    ...notice('warning', 'plugins.triage.surface.session.refusedStillTaken',
+      'Nothing was sent, but this still counts as taken. Press the button to try again.', result.failure),
+    ...(code === undefined ? {} : { failureCode: code }),
+  });
+  return refusedNotice(code);
+}
+
 export function describeTriageEntrySessionPhaseV1(
   phase: TriageEntrySessionStartPhaseV1,
   context?: TriageEntrySessionNoticeContextV1,
@@ -310,6 +341,7 @@ export function describeTriageEntrySessionPhaseV1(
     case 'handoffSettled': {
       const start = phase.result.result;
       if (start?.type === 'linkPending' && start.outsideTake !== undefined) return outsideTakeNotice(start, start.outsideTake);
+      if (start?.type === 'openPending' && start.retryDelivery === true) return undeliveredNotice(start);
       const result = phase.result.handoff;
       switch (result.kind) {
         case 'cancelled': return null;
@@ -322,10 +354,7 @@ export function describeTriageEntrySessionPhaseV1(
           }
           switch (send.status) {
             case 'rejected':
-              return Object.freeze({
-                ...notice('warning', 'plugins.triage.surface.session.handoffRefused', 'The selected Session could not accept this action’s input.'),
-                ...(typeof send.code === 'string' ? { failureCode: send.code } : {}),
-              });
+              return refusedNotice(typeof send.code === 'string' ? send.code : undefined);
             case 'failed':
               return describeFailedHandoffSend(send, context);
             case 'cancelled':

@@ -1,3 +1,4 @@
+import { isSessionInputClearlyRefusedV1 as protocolIsSessionInputClearlyRefusedV1 } from '@happier-dev/protocol/sessions/creation/sessionInputRefusalV1';
 import type { ActionExecutionOptions } from '../actions/index.js';
 import type { PluginActionInputById, PluginActionResultById } from '../actions/actionTypeMap.generated.js';
 import { ActionFailureCauseV1Schema, isPluginError, readUnexpectedActionErrorDiagnosticV1 } from '../errors.js';
@@ -5,6 +6,10 @@ import type { SessionId } from '../services/sessions.js';
 import type { ComposerTransactionV1, PluginUiHostApi } from '../ui/index.js';
 import { defineProtocolJsonValue } from '../protocol/protocolFacade.js';
 import { sendSessionInputHandoffV1 } from './inputHandoff.js';
+
+export function isSessionInputClearlyRefusedV1(outcome: unknown): boolean {
+    return protocolIsSessionInputClearlyRefusedV1(outcome);
+}
 
 const attachmentJsonValue = defineProtocolJsonValue();
 
@@ -99,7 +104,7 @@ export async function deliverSessionInputV1(input: Readonly<{
         input.onFailure?.({ step, errorClass: cause.success ? cause.data.errorClass
             : pluginError ? 'PluginError' : diagnostic.errorClass,
             errorCode: cause.success ? cause.data.errorCode : pluginError?.code ?? diagnostic.errorCode });
-        if (step === 'dispatch' && pluginError?.data.effectAttempted === false) throw error;
+        if (step === 'dispatch' && pluginError && isSessionInputClearlyRefusedV1(pluginError.data)) throw error;
         return 'outcomeUnknown';
     }
 }

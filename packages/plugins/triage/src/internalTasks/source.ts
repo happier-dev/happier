@@ -456,16 +456,20 @@ function fieldsFrom(fields: TriageTaskFieldsV1): TaskFields | null {
   };
 }
 
+type InternalTaskWriteResult = TriageTaskWriteResultV1 & Readonly<{ claimOwnedByCall?: true }>;
 type HostWriteResult = PluginActionResultById['tasks.internal.create' | 'tasks.internal.edit' | 'tasks.internal.transition'];
 type TaskWriteContext = Pick<TriageDataActionContext, 'signal'> & Readonly<{ services: Pick<TriageDataActionContext['services'], 'actions'> }>;
 async function invokeWrite(operation: () => Promise<HostWriteResult | ActionApprovalRequestCreatedResult>,
-  context: TaskWriteContext): Promise<TriageTaskWriteResultV1> {
+  context: TaskWriteContext): Promise<InternalTaskWriteResult> {
   try { return writeResult(await operation()); }
   catch (error) { if (context.signal.aborted) throw error; return triageTaskWriteInvocationFailureV1(error); }
 }
-function writeResult(result: HostWriteResult | ActionApprovalRequestCreatedResult): TriageTaskWriteResultV1 {
+function writeResult(result: HostWriteResult | ActionApprovalRequestCreatedResult): InternalTaskWriteResult {
   if (isPluginActionApprovalRequestCreated(result)) return { kind: 'refused', reason: 'approvalRequired' };
-  if (result.status === 'applied') return { kind: 'applied', observation: observation(result.todo, result) };
+  if (result.status === 'applied') return {
+    kind: 'applied', observation: observation(result.todo, result),
+    ...('claimOwnedByCall' in result && result.claimOwnedByCall === true ? { claimOwnedByCall: true } : {}),
+  };
   return internalTaskWriteFailureV1(result);
 }
 type HostWriteFailure = Exclude<HostWriteResult | PluginActionResultById['tasks.internal.reorder'], { status: 'applied' }>;
@@ -504,7 +508,7 @@ export async function editInternalTask(input: TriageTaskEditInputV1, context: Tr
     ...(input.expectedVersion === undefined ? {} : { expectedVersion: input.expectedVersion }), fields }, { signal: context.signal }), context);
 }
 
-export async function transitionInternalTask(input: TriageTaskTransitionInputV1, context: TaskWriteContext): Promise<TriageTaskWriteResultV1> {
+export async function transitionInternalTask(input: TriageTaskTransitionInputV1, context: TaskWriteContext): Promise<InternalTaskWriteResult> {
   if (!isInternalTaskConfiguredInstanceV1(input.instance) || !admitsRef(input.localRef)) return { kind: 'refused', reason: 'unsupportedKind' };
   if ((input.fieldValues?.length ?? 0) > 0) return { kind: 'refused', reason: 'unsupportedField' };
   const state = INTERNAL_TASK_STATES_V1.find(candidate => candidate === input.transitionId);

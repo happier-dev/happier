@@ -4,7 +4,7 @@ import type {
     PluginActionResultById,
 } from '@happier-dev/plugin-sdk/actions';
 import { ActionFailureCauseV1Schema, isPluginError } from '@happier-dev/plugin-sdk/errors';
-import { completeSessionInputLifecycleV1, runSessionInputDestinationV1, spawnSessionInputDestinationV1, projectSessionInputLifecycleFailureV1, projectSessionInputSpawnFailureV1,
+import { completeSessionInputLifecycleV1, runSessionInputDestinationV1, spawnSessionInputDestinationV1, projectSessionInputLifecycleFailureV1, projectSessionInputSpawnFailureV1, isSessionInputClearlyRefusedV1,
     SessionServerStartSpawnDraftV1Schema, projectSessionSpawnNewActionInputV2, type SessionId } from '@happier-dev/plugin-sdk/sessions';
 import type { TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 import type { TriageEntrySessionDeliveryFailureV1, TriageStartEntrySessionInputV1 } from '../actions/entrySessionProtocol.js';
@@ -204,6 +204,7 @@ export type TriageEntrySessionStartResultV1 = (
     | Readonly<{
         type: 'openPending';
         retryDelivery?: true;
+        takeExpectedVersion?: number;
         failure?: TriageNewSessionFailureV1;
         sessionId: SessionId;
         disposition: TriageEntrySessionDispositionV1;
@@ -245,10 +246,12 @@ export type TriageEntrySessionDepsV1 = Readonly<{
     linkSession: (input: Readonly<{
         entryRef: TriageEntryRefV1; display: TriageEntrySessionLinkDisplayV1;
         sessionId: string; sourceInstanceId?: string;
-    }>) => Promise<Readonly<{ status: 'linked'; linkTag?: string; taskClaim?: TriageTaskClaimReceiptV1 }
+    }>) => Promise<Readonly<{ status: 'linked'; linkTag?: string; taskClaim?: TriageTaskClaimReceiptV1; claimOwnedByCall?: true }
         | { status: 'failed'; failure?: TriageNewSessionFailureV1; takeRefusal?: string }>>;
     takeOutsideTask?: (sessionId: SessionId) => Promise<
-        Readonly<{ status: 'taken'; receipt: TriageTaskClaimReceiptV1 }> | TodoOutsideTakeFailureV1>;
+        Readonly<{ status: 'taken'; receipt: TriageTaskClaimReceiptV1; claimOwnedByCall?: true }> | TodoOutsideTakeFailureV1>;
+    releaseTaskClaim?: (sessionId: SessionId, receipt: TriageTaskClaimReceiptV1) => Promise<
+        { kind: 'released'; version: number } | { kind: 'failed'; code: string }>;
     execute: TriageSessionActionInvokerV1;
     onDeliveryFailure?: (detail: TriageSessionDeliveryFailureDetailV1) => void;
     /**
@@ -393,6 +396,7 @@ async function linkDeliverThenOpen(
     }
     let linkTag: string | undefined;
     let taskClaim: TriageTaskClaimReceiptV1 | undefined;
+    let claimOwnedByCall: true | undefined;
     for (let index = 0; index < requiredLinks.length; index += 1) {
         const [key] = requiredLinks[index]!;
         const link = results[index];
@@ -413,9 +417,10 @@ async function linkDeliverThenOpen(
         if (primaryKey !== undefined && key === primaryKey) {
             linkTag = link.linkTag;
             taskClaim = link.taskClaim;
+            claimOwnedByCall = link.claimOwnedByCall;
         }
     }
-    return await deliverThenOpen(deps, input, linkTag, taskClaim);
+    return await deliverThenOpen(deps, input, linkTag, taskClaim, claimOwnedByCall);
 }
 
 /** Every linked start/retry shares the same delivery and final-navigation decision. */
@@ -424,6 +429,7 @@ async function deliverThenOpen(
     input: LinkedSessionDeliveryInput,
     linkTag?: string,
     taskClaim?: TriageTaskClaimReceiptV1,
+    claimOwnedByCall?: true,
 ): Promise<TriageEntrySessionStartResultV1> {
     if (deps.takeOutsideTask !== undefined && input.settledDelivery === undefined && input.delivery !== undefined) {
         const take = await deps.takeOutsideTask(input.sessionId);
@@ -432,13 +438,16 @@ async function deliverThenOpen(
             outsideTake: take, ...(linkTag === undefined ? {} : { linkTag }),
         };
         taskClaim = take.receipt;
+        claimOwnedByCall = take.claimOwnedByCall;
     }
     const requested = input.delivery;
     let retryDelivery = false;
+    let takeExpectedVersion: number | undefined;
+    let releaseFailure: TriageNewSessionFailureV1 | undefined;
     let deliveryFailure: TriageEntrySessionDeliveryFailureV1 | undefined;
     const result = await completeSessionInputLifecycleV1({
         context: { sessionId: input.sessionId, disposition: input.disposition, workspace: input.workspace,
-            ...(linkTag === undefined ? {} : { linkTag }), ...(taskClaim === undefined ? {} : { taskClaim }) },
+            ...(linkTag === undefined ? {} : { linkTag }) },
         ...(input.settledDelivery === undefined ? {} : { settledDelivery: input.settledDelivery }),
         ...(input.finalOpen === undefined ? {} : { finalOpen: input.finalOpen }),
         ...(requested === undefined ? {} : { deliver: async () => {
@@ -448,19 +457,36 @@ async function deliverThenOpen(
                 sessionId: input.sessionId,
                 serverId: input.serverId,
                 delivery: requested,
-                onResult: (result) => { if (requested.returnResult === true) deliveryResult = result; },
+                onResult: (result) => {
+                    if (requested.returnResult === true
+                        || (taskClaim !== undefined && isSessionInputClearlyRefusedV1(result))) {
+                        deliveryResult = result;
+                    }
+                },
                 ...(deps.onDeliveryFailure === undefined ? {} : { onFailure: deps.onDeliveryFailure }),
                 ...(deps.signal ? { signal: deps.signal } : {}),
             }).catch((error: unknown) => {
                 // Receipt-requesting handoffs retain recovery at their own boundary.
-                if ((requested.returnResult === true && taskClaim === undefined) || !isPluginError(error) || error.data.effectAttempted !== false) throw error;
+                if ((requested.returnResult === true && taskClaim === undefined) || !isPluginError(error) || !isSessionInputClearlyRefusedV1(error.data)) throw error;
                 const diagnostic = projectSessionInputLifecycleFailureV1(error);
                 if (diagnostic === undefined) throw error;
                 deliveryFailure = { diagnostic, ...(error.data.failureCause === undefined ? {} : { failureCause: error.data.failureCause }) };
                 return 'rejected' as const;
             });
+            const refused = isSessionInputClearlyRefusedV1({ status: delivery });
             retryDelivery = taskClaim !== undefined
-                && (delivery === 'rejected' || delivery === 'failed' || delivery === 'cancelled' || delivery === 'outcomeUnknown');
+                && (refused || delivery === 'failed' || delivery === 'cancelled' || delivery === 'outcomeUnknown');
+            if (refused && taskClaim !== undefined && claimOwnedByCall === true && deps.releaseTaskClaim !== undefined) {
+                try {
+                    const release = await deps.releaseTaskClaim(input.sessionId, taskClaim);
+                    if (release.kind === 'released') {
+                        if (taskClaim.task === undefined) takeExpectedVersion = release.version;
+                        taskClaim = undefined;
+                    } else releaseFailure = { codes: [release.code] };
+                } catch (error) {
+                    releaseFailure = projectSessionInputLifecycleFailureV1(error) ?? { codes: ['action_failed'] };
+                }
+            }
             return { delivery, ...(deliveryResult === undefined ? {} : { deliveryResult }) };
         } }),
         open: () => retryDelivery ? Promise.resolve({ status: 'failed' }) : openLinkedSession({ execute: deps.execute, sessionId: input.sessionId,
@@ -468,7 +494,14 @@ async function deliverThenOpen(
             ...(deps.signal ? { signal: deps.signal } : {}),
         }),
     });
-    return { ...result, ...(retryDelivery ? { type: 'openPending' as const, retryDelivery: true as const } : {}), ...(deliveryFailure === undefined ? {} : { deliveryFailure }) };
+    return {
+        ...result,
+        ...(taskClaim === undefined ? {} : { taskClaim }),
+        ...(retryDelivery ? { type: 'openPending' as const, retryDelivery: true as const } : {}),
+        ...(takeExpectedVersion === undefined ? {} : { takeExpectedVersion }),
+        ...(releaseFailure === undefined ? {} : { failure: releaseFailure }),
+        ...(deliveryFailure === undefined ? {} : { deliveryFailure }),
+    };
 }
 
 /**

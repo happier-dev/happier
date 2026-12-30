@@ -31,7 +31,7 @@ import { buildTriageForgeEvidenceAttachmentDraftV1 } from '../composer/mutationP
 import { openLinkedSession } from '../sessions/entrySessionOpen.js';
 import { readTriageCreationResumeV1, resolvesTriageUnknownSessionStartV1 } from '../ui/header/sessionStartOutcome.js';
 import {
-    canRetryTriageOutsideTakeV1,
+    canRetryTriageOutsideTakeV1, projectTriageTaskStartResumeV1,
     type TriageStartEntrySessionInputV1,
     type TriageStartEntrySessionResultV1,
 } from '../actions/entrySessionProtocol.js';
@@ -754,7 +754,7 @@ export function createTriageEntrySessionStartController(
                             || (result.type === 'openPending' && result.retryDelivery === true)
                             ? {}
                             : { delivery: result.delivery }),
-                        ...(result.type === 'openPending' && result.taskClaim !== undefined ? { taskClaim: result.taskClaim } : {}),
+                        ...projectTriageTaskStartResumeV1(result),
                         ...(result.preparedReviewWorkspace === undefined
                             ? {}
                             : { preparedReviewWorkspace: result.preparedReviewWorkspace }),

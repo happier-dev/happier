@@ -1,9 +1,10 @@
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginUiActionExecutionOptions, PluginUiHostApi, PluginUiSessionPlacementCandidateV1 } from '@happier-dev/plugin-sdk/ui';
 
-import type {
-    TriageStartEntrySessionInputV1,
-    TriageStartEntrySessionResultV1,
+import {
+    projectTriageTaskStartResumeV1,
+    type TriageStartEntrySessionInputV1,
+    type TriageStartEntrySessionResultV1,
 } from '../../actions/entrySessionProtocol.js';
 import { openLinkedSession } from '../../sessions/entrySessionOpen.js';
 import { mintTriageOpaqueIdV1 } from '../../opaqueId.js';
@@ -100,7 +101,7 @@ function readTriageBulkStartResumeV1(
                 || (result.type === 'openPending' && result.retryDelivery === true)
                 ? {}
                 : { delivery: result.delivery }),
-            ...(result.type === 'openPending' && result.taskClaim !== undefined ? { taskClaim: result.taskClaim } : {}),
+            ...projectTriageTaskStartResumeV1(result),
             ...(result.preparedReviewWorkspace === undefined
                 ? {}
                 : { preparedReviewWorkspace: result.preparedReviewWorkspace }),

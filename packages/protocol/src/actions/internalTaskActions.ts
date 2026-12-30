@@ -131,9 +131,14 @@ export const InternalTaskMutationOutputSchema = lazyZodSchema(() => z.discrimina
 const internalTaskEditOutputSchema = lazyZodSchema(() => z.discriminatedUnion('status', [
   z.extend(taskMutationApplied, { clearedHold: TodoItemV1Schema.shape.hold }), ...taskMutationFailures,
 ]));
+const claimOwnedByCall = z.optional(z.literal(true));
+const internalTaskTakeMutationOutputSchema = lazyZodSchema(() => z.discriminatedUnion('status', [
+  z.extend(taskMutationApplied, { claimOwnedByCall }), ...taskMutationFailures,
+]));
 // A failed proposal doesn't change or downgrade the Task write.
 const InternalTaskTransitionOutputSchema = lazyZodSchema(() => z.discriminatedUnion('status', [
   z.extend(taskMutationApplied, {
+    claimOwnedByCall,
     discussionDraftFailure: z.optional(z.strictObject({ errorCode: z.string(), error: z.string() })),
   }), ...taskMutationFailures,
 ]));
@@ -161,7 +166,7 @@ export const InternalTaskPlanChangedSchema = lazyZodSchema(() => z.strictObject(
   comparison: z.optional(InternalTaskPlanComparisonSchema),
 }));
 export const InternalTaskCreateOutputSchema = lazyZodSchema(() => z.union([
-  InternalTaskMutationOutputSchema, InternalTaskPlanCreateAppliedSchema, InternalTaskPlanChangedSchema,
+  internalTaskTakeMutationOutputSchema, InternalTaskPlanCreateAppliedSchema, InternalTaskPlanChangedSchema,
   z.strictObject({ status: z.literal('refused'), reason: z.literal('task_has_discussion'), taskId: taskAddress.taskId }),
   z.strictObject({ status: z.literal('refused'), reason: z.literal('task_plan_reference_missing'),
     taskId: taskAddress.taskId, referencedTaskId: taskAddress.taskId }),

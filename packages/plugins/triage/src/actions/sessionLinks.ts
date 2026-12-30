@@ -31,19 +31,16 @@ export function createTriageLinkEntryToSessionActionHandler(): TriageDataActionH
     return async (input, context: TriageDataActionContext) => {
         if ('release' in input) {
             const result = await releaseInternalTaskForSession(input.entryRef, input.claimSessionId, input.release, context);
-            if (result.kind !== 'applied') {
-                throw new PluginError({ code: result.kind === 'refused' ? result.reason : result.failure?.code ?? 'action_failed' });
-            }
-            const version = result.observation.snapshot.version;
-            if (version === undefined) throw new PluginError({ code: 'action_failed' });
-            return { v: 1, status: 'linked', taskClaim: { attempt: input.release.attempt, version } };
+            if (result.kind === 'failed') throw new PluginError({ code: result.code });
+            return { v: 1, status: 'linked', taskClaim: { attempt: input.release.attempt, version: result.version } };
         }
         if ('take' in input) {
             const result = await takeInternalTaskForSession(input.entryRef, input.claimSessionId, input.take, context.requestId, context);
             if (result.status === 'failed') {
                 throw new PluginError({ code: result.takeRefusal ?? result.failure?.codes[0] ?? 'action_failed' });
             }
-            return { v: 1, ...result };
+            return { v: 1, status: 'linked',
+                ...(result.claimOwnedByCall === true ? { taskClaim: result.taskClaim } : {}) };
         }
         const collections = bindCorpusCollections(requireTriageAccountStorage(context));
         const result = await createTriageSourceSessionRelations(context, collections).write({ ...input,

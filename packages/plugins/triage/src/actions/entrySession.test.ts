@@ -87,7 +87,8 @@ import {
     TriageVerifyExistingReviewWorkspaceInputV1Schema,
     TriageVerifyExistingReviewWorkspaceResultV1Schema,
 } from './entrySessionProtocol.js';
-import { INTERNAL_TASK_ACCOUNT_DATA_INSTANCE_V1 } from '../internalTasks/configuration.js';
+import { TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1, TriageLinkEntryToSessionActionResultV1Schema } from './sessionLinksProtocol.js';
+import { INTERNAL_TASK_ACCOUNT_DATA_INSTANCE_V1, INTERNAL_TASK_SOURCE_RECORD_V1 } from '../internalTasks/configuration.js';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { TaskResourceMutateRequestV1Schema, TaskResourceV1Schema } from '@happier-dev/protocol/todos/taskResourceV1';
 import type { TaskResourceClientOptionsV1 } from '@happier-dev/protocol/todos/taskResourceClientV1';
@@ -1205,19 +1206,52 @@ describe('the Session-start Action a mounted header can actually press', () => {
                 attachments: [{ entryRef, display, sourceInstanceId, title: 'Fix the import' }] },
         };
 
-        const pending = TriageStartEntrySessionResultV1Schema.parse(await handler(TriageStartEntrySessionInputV1Schema.parse(start), context));
-        const taskClaim = { attempt: { sessionId: 'session-a' }, version: 5 };
-        expect(pending).toMatchObject({ type: 'openPending', sessionId: 'session-a', taskClaim });
-        expect(calls).toEqual(['session.spawn_new', 'tasks.internal.transition', 'session.message.send']);
-        expect(rows.get('todo.task-1')?.value).toMatchObject({ state: 'started', attemptBinding: { sessionId: 'session-a' } });
+        let dispatched = TriageStartEntrySessionInputV1Schema.parse(start);
+        const controller = destination.kind === 'new' ? createTriageEntrySessionStartController({
+            executeAction: async (_action, input) => {
+                dispatched = TriageStartEntrySessionInputV1Schema.parse(input);
+                return handler(dispatched, context);
+            },
+        } as TriageStartHostV1, { mintCreationKey: () => start.delivery.idempotencyKey }) : undefined;
+        const request: TriageEntrySessionStartRequestV1 = {
+            action: { actionId: TRIAGE_DEFAULT_FIX_ACTION_ID_V1, label: 'Fix', enabled: true, appliesTo: ['task'],
+                profileId: null, workspaceMode: 'reference_only',
+                target: { kind: 'agent', delivery: 'send', promptInvocationId: null, seededFallbackInstruction: 'Fix this.' } },
+            entryRef, display, sourceInstance: INTERNAL_TASK_SOURCE_RECORD_V1.value.configured.instance,
+            presentation: buildTriageEntryAttachmentPresentation({ entryRef, title: 'Fix the import', scopeLabel: 'Tasks' }),
+            settlement: { ...TESTKIT_SPAWN_REQUEST, directory: { kind: 'path', path: '/workspaces/example' } },
+            workflowSubject: 'task', take: start.take,
+        };
+        const press = async () => {
+            if (controller === undefined) throw new Error('Expected the mounted start controller');
+            controller.getSnapshot().start(request);
+            const { phase } = await controller.waitForSettled();
+            if (phase.kind !== 'settled') throw new Error(JSON.stringify(phase));
+            return phase.result;
+        };
+        const pending = TriageStartEntrySessionResultV1Schema.parse(
+            controller ? await press() : await handler(dispatched, context),
+        );
+        const taskClaim = { attempt: { sessionId: 'session-a' }, version: 7 };
+        expect(pending).toMatchObject({
+            type: 'openPending', sessionId: 'session-a', takeExpectedVersion: 6, retryDelivery: true,
+            deliveryResult: { status: 'rejected', code: 'session_input_archived' },
+        });
+        expect(pending).not.toHaveProperty('taskClaim');
+        expect(calls).toEqual(['session.spawn_new', 'tasks.internal.transition', 'session.message.send', 'tasks.internal.transition']);
+        expect(rows.get('todo.task-1')).toMatchObject({ version: 6, value: { state: 'unstarted' } });
 
         if (pending.type !== 'openPending') throw new Error('Expected delivery to need a retry');
-        const resumed = await handler({ ...start, resume: { phase: 'openPending', sessionId: 'session-a',
-            disposition: 'created', taskClaim,
+        const resumed = controller ? await press() : await handler({ ...start, resume: { phase: 'openPending', sessionId: 'session-a',
+            disposition: 'created', takeExpectedVersion: pending.takeExpectedVersion,
             ...(destination.kind === 'crew' ? { serverId: pending.sessionAddress?.serverId } : {}),
         } }, context);
-        expect(TriageStartEntrySessionResultV1Schema.parse(resumed)).toMatchObject({ type: 'linked', taskClaim });
-        expect(takeWrites).toBe(1);
+        if (controller) expect(dispatched.resume).toMatchObject({ takeExpectedVersion: 6 });
+        controller?.dispose();
+        expect(TriageStartEntrySessionResultV1Schema.parse(resumed)).toMatchObject({
+            type: controller ? 'opened' : 'linked', taskClaim,
+        });
+        expect(takeWrites).toBe(3);
         const messages = invoker.callsFor('session.message.send');
         expect(messages).toHaveLength(2);
         expect(messages[1].input).toEqual(messages[0].input);
@@ -1239,12 +1273,97 @@ describe('the Session-start Action a mounted header can actually press', () => {
             takeRefusal: 'task_claimed', failure: { codes: ['task_claimed'] },
         });
         expect(calls).toEqual(['session.spawn_new', 'tasks.internal.transition']);
-        expect(takeWrites).toBe(1);
+        expect(takeWrites).toBe(3);
         expect(invoker.callsFor('session.message.send')).toHaveLength(2);
         expect(describeTriageEntrySessionPhaseV1({ kind: 'settled', result: conflict })).toMatchObject({
             labelKey: 'plugins.triage.surface.session.linkPending', failure: { codes: ['task_claimed'] },
         });
         expect(rows.get('todo.task-1')?.value).toMatchObject({ attemptBinding: { sessionId: 'session-a' } });
+
+    });
+
+    it.each([
+        { name: 'fresh Take', release: true },
+        { name: 'follow-up under a different key', priorTake: true },
+        { name: 'old writer without ownership', oldWriter: true },
+        { name: 'unknown delivery', unknown: true },
+        { name: 'failed delivery', failed: true },
+        { name: 'cancelled delivery', cancelled: true },
+        { name: 'release refused', failRelease: true },
+        { name: 'Action refusal before dispatch', actionRefusal: true, release: true },
+    ])('settles an outside issue after $name', async ({ release, priorTake, oldWriter, unknown, failed, cancelled, failRelease, actionRefusal }) => {
+        const scope = { serverId: 'home', accountId: 'requester' };
+        const rows = new Map<string, AccountJsonKvRow>();
+        const port = {
+            read: async (key: string) => rows.get(key) ?? { value: null, version: -1 },
+            list: async () => [...rows.values()],
+            mutate: async (mutations: readonly Readonly<{ key: string; value: unknown; version: number }>[]) => {
+                const results = mutations.map(({ key, value, version }) => {
+                    expect(rows.get(key)?.version ?? -1).toBe(version);
+                    rows.set(key, { key, value, version: version + 1 });
+                    return { key, version: version + 1 };
+                });
+                return { success: true as const, results };
+            },
+        };
+        const entryRef = testkitEntryRef({ kindId: 'issue' });
+        const attempt = { sessionId: 'session-a' };
+        const writer = (actionId: 'tasks.internal.create' | 'tasks.internal.transition', input: unknown) =>
+            executeInternalTaskAction({ actionId, input, scope, port, requireCurrent() {}, createId: () => 'issue-task' });
+        if (priorTake) expect(await writer('tasks.internal.create', {
+            fields: { title: 'The issue', about: entryRef },
+            claim: { kind: 'take', takeKey: 'earlier-press', attemptBinding: attempt },
+        })).toMatchObject({ status: 'applied' });
+        const { collections } = createTestkitCorpusCollections();
+        const invoker = createTestkitActionInvoker({ spawn: [spawnSuccess({ sessionId: attempt.sessionId })],
+            send: [unknown ? { status: 'outcomeUnknown', localId: 'pending-local-id', code: 'action_outcome_unknown' }
+                : failed ? { status: 'failed', localId: 'pending-local-id', code: 'session_input_turn_failed' }
+                    : cancelled ? { status: 'cancelled', localId: 'pending-local-id', code: 'session_input_turn_cancelled' }
+                    : { status: 'rejected', code: 'session_input_archived' }] });
+        const refused = new PluginError({ code: 'session_access_forbidden', effectAttempted: false });
+        const context = await createContext(collections, invoker, async (id, input) => {
+            if (id === 'session.message.send' && actionRefusal) throw refused;
+            if (id === 'tasks.internal.transition') {
+                expect(input).toMatchObject({ ownerAccountId: scope.accountId, taskId: 'issue-task',
+                    claim: { kind: 'release', attemptBinding: attempt } });
+                if (failRelease) return { status: 'refused', reason: 'task_claim_lost' };
+                return writer(id, input);
+            }
+            if (id === 'tasks.internal.create') {
+                const result = await writer(id, input);
+                if (oldWriter && result.status === 'applied') {
+                    const { claimOwnedByCall: _ownership, ...legacy } = result as typeof result & { claimOwnedByCall?: true };
+                    return legacy;
+                }
+                return result;
+            }
+            return (invoker.execute as (id: unknown, value: unknown) => Promise<unknown>)(id, input);
+        }, true, true);
+        const handler = registeredHandler(TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1);
+        const result = TriageStartEntrySessionResultV1Schema.parse(await handler(TriageStartEntrySessionInputV1Schema.parse({
+            ...START_INPUT_BASE, entryRef, sourceInstanceId: TESTKIT_SOURCE_INSTANCE_ID,
+            destination: NEW_DESTINATION, workspaceMode: 'reference_only', finalOpen: 'suppressed',
+            take: { kind: 'outside', title: 'The issue' },
+            delivery: { kind: 'send', text: 'Fix this.', attachments: [], idempotencyKey: 'new-press' },
+        }), context));
+        expect(result).toMatchObject({ type: 'openPending', retryDelivery: true,
+            delivery: unknown ? 'outcomeUnknown' : failed ? 'failed' : cancelled ? 'cancelled' : 'rejected' });
+        if (actionRefusal) expect(result).toMatchObject({
+            deliveryFailure: { diagnostic: { codes: ['session_access_forbidden'] } },
+        });
+        else if (!unknown && !failed && !cancelled) expect(result).toMatchObject({
+            deliveryResult: { status: 'rejected', code: 'session_input_archived' },
+        });
+        if (failRelease) expect(result).toMatchObject({ failure: { codes: ['task_claim_lost'] } });
+        const row = rows.get('todo.issue-task');
+        if (release) {
+            expect(result).not.toHaveProperty('taskClaim');
+            expect(row).toMatchObject({ version: 1, value: { state: 'unstarted' } });
+            expect(row?.value).not.toHaveProperty('attemptBinding');
+        } else {
+            expect(result).toMatchObject({ taskClaim: { attempt, version: 0 } });
+            expect(row).toMatchObject({ version: 0, value: { state: 'started', attemptBinding: attempt } });
+        }
     });
 
     it('gives the shared Task to the selected Session and releases only the returned attempt', async () => {
@@ -1320,6 +1439,20 @@ describe('the Session-start Action a mounted header can actually press', () => {
         expect(await run()).toMatchObject({ type: 'linked', disposition: 'existing', taskClaim });
         expect(resource.content).toMatchObject({ t: 'plain', v: { state: 'started', attemptBinding: taskClaim.attempt } });
         expect(writes).toBe(1);
+
+        const link = registeredHandler(TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1);
+        const linkInput = { v: 1, entryRef, display, claimSessionId: 'recipient', take: { expectedVersion: 4 } };
+        const caller = { ...context, requestId: start.delivery.idempotencyKey };
+        expect(TriageLinkEntryToSessionActionResultV1Schema.parse(await link(linkInput, caller)))
+            .toMatchObject({ status: 'linked', taskClaim });
+        const oldWriter = await createContext(collections, invoker, async (_id, input) => {
+            const answer = await transition(input);
+            if (answer.status !== 'applied') return answer;
+            const { claimOwnedByCall: _ownership, ...legacy } = answer as typeof answer & { claimOwnedByCall?: true };
+            return legacy;
+        });
+        expect(TriageLinkEntryToSessionActionResultV1Schema.parse(await link(linkInput, { ...oldWriter, requestId: caller.requestId })))
+            .toEqual({ v: 1, status: 'linked' });
 
         // A replay of the same press recovers the version from the owner.
         expect(await run()).toMatchObject({ type: 'linked', taskClaim });

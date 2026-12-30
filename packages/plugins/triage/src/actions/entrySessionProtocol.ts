@@ -42,6 +42,7 @@ import {
     TriageReviewWorkspaceObservedRevisionV1Schema,
     TriageSelectedWorkspaceScopeV1Schema,
     TriageSourceInstanceIdV1Schema,
+    TriageTaskVersionV1Schema,
     TriagePrepareReviewWorkspaceResultV1Schema,
     TriageVerifyReviewWorkspaceResultV1Schema,
 } from '@happier-dev/triage-protocol/v1';
@@ -454,6 +455,7 @@ export const TriageStartEntrySessionResumeV1Schema = defineProtocolUnion([
         /** A genuinely unknown admission must resume through its identity owner. */
         delivery: triageSettledDeliveryOutcome.optional(),
         taskClaim: TriageTaskClaimReceiptV1Schema.optional(),
+        takeExpectedVersion: TriageTaskVersionV1Schema.optional(),
         preparedReviewWorkspace: TriageStartEntrySessionPreparedReviewWorkspaceV1Schema.optional(),
     }, { policy: 'closed' }),
 ]);
@@ -690,6 +692,7 @@ const startEntrySessionLinkPendingMembers = {
     takeRefusal: triageIdentifier.optional(),
     outsideTake: TodoOutsideTakeFailureV1ProtocolSchema.optional(),
     linkTag: triageIdentifier.optional(),
+    takeExpectedVersion: TriageTaskVersionV1Schema.optional(),
     failure: TriageNewSessionFailureV1Schema.optional(),
     sessionAddress: ActionSessionAddressV1Schema.optional(),
     deliveryResult: SessionMessageSendResultV1ProtocolSchema.optional(),
@@ -714,6 +717,7 @@ const startEntrySessionOpenPendingMembers = {
     /** Linked and delivered, but navigation failed. Retry re-opens. */
     type: defineProtocolLiteral('openPending'),
     linkTag: triageIdentifier.optional(),
+    takeExpectedVersion: TriageTaskVersionV1Schema.optional(),
     failure: TriageNewSessionFailureV1Schema.optional(),
     retryDelivery: defineProtocolLiteral(true).optional(),
     taskClaim: TriageTaskClaimReceiptV1Schema.optional(),
@@ -812,6 +816,18 @@ const startEntrySessionResult = defineProtocolUnion([
 ]);
 export type TriageStartEntrySessionAuthoredResultV1 = ProtocolSchemaInput<typeof startEntrySessionResult>;
 export type TriageStartEntrySessionResultV1 = ProtocolSchemaOutput<typeof startEntrySessionResult>;
+
+/** A released Take needs the writer's new version. A held Take keeps its receipt. */
+export function projectTriageTaskStartResumeV1(
+    result: TriageStartEntrySessionLinkPendingV1 | TriageStartEntrySessionOpenPendingV1 | TriageStartEntrySessionLinkedV1,
+) {
+    return {
+        ...('taskClaim' in result && result.taskClaim !== undefined ? { taskClaim: result.taskClaim } : {}),
+        ...('takeExpectedVersion' in result && result.takeExpectedVersion !== undefined
+            ? { takeExpectedVersion: result.takeExpectedVersion } : {}),
+    };
+}
+
 export const TriageStartEntrySessionResultV1Schema: ProtocolComposableSchema<
     TriageStartEntrySessionAuthoredResultV1, TriageStartEntrySessionResultV1
 > = startEntrySessionResult;

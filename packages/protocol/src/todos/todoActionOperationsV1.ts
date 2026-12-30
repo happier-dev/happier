@@ -502,6 +502,13 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
       ? { state: transition.state, claim: transition.claim, claimant: args.claimant, expectedVersion } : null;
     const takeClaim = transition?.claim?.kind === 'take' ? transition.claim : undefined;
     const takeAttempt = takeClaim?.attemptBinding ?? args.claimant;
+    const callTakeKey = (initialTake ?? takeClaim)?.takeKey;
+    const callTakeAttempt = initialTake?.attemptBinding ?? takeAttempt;
+    const claimOwnership = (todo: TodoItemV1) => (
+      callTakeKey !== undefined && callTakeAttempt
+        && matchesTodoTakeIdentityV1({ todo, key: callTakeKey, requester: args.scope.accountId, attempt: callTakeAttempt })
+        ? { claimOwnedByCall: true as const } : {}
+    );
     const takeReplay = takeClaim?.takeKey !== undefined && takeAttempt && expectedVersion !== undefined
       ? { key: takeClaim.takeKey, requester: args.scope.accountId, attempt: takeAttempt, expectedVersion } : null;
     const refuseTransition = (reason: string, todo?: TodoItemV1) => {
@@ -554,7 +561,7 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
       if (!todo) return null;
       const previous = committedResult(todo, row.version);
       return previous ? { status: 'applied' as const, scope: args.scope,
-        todo: projectOwned(previous.todo, previous.version) } : null;
+        todo: projectOwned(previous.todo, previous.version), ...claimOwnership(previous.todo) } : null;
     };
     const replayFromResource = (resource: OpenedTaskResourceV1) => {
       const previous = committedResult(resource.todo, resource.resource.version);
@@ -724,7 +731,8 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
         }
         const current = await resources.read(address);
         const previous = replayFromResource(current);
-        if (previous) return { status: 'applied', scope: args.scope, todo: await projectVisibleResource(previous) };
+        if (previous) return { status: 'applied', scope: args.scope, todo: await projectVisibleResource(previous),
+          ...claimOwnership(previous.todo) };
         if (expectedVersion !== undefined && expectedVersion !== current.resource.version) {
           return refuseStale(current.todo);
         }
@@ -736,6 +744,7 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
           const parentVisible = ('parentVisible' in next ? next.parentVisible : undefined) ?? await readParentVisibility(next.todo);
           writing = true; const result = await resources.save(current, next.todo, expectedVersion); writing = false;
           return { status: 'applied', scope: args.scope, todo: includeVisibleParent(projectResource(result), parentVisible),
+            ...claimOwnership(result.todo),
             ...('clearedHold' in next ? { clearedHold: next.clearedHold } : {}) };
         }
         preparedMutation = { version: current.resource.version, next };
@@ -744,7 +753,8 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
           || (takeReplay && (!(error instanceof TaskResourceClientErrorV1) || error.outcome === 'uncertain')))) {
           const committed = await resources.read(address).catch(() => null);
           const previous = committed && replayFromResource(committed);
-          if (previous) return { status: 'applied', scope: args.scope, todo: await projectVisibleResource(previous) };
+          if (previous) return { status: 'applied', scope: args.scope, todo: await projectVisibleResource(previous),
+            ...claimOwnership(previous.todo) };
           if (committed && error instanceof TaskResourceClientErrorV1 && error.code === 'task_version_conflict') return refuseStale(committed.todo);
         }
         if (!(error instanceof TaskResourceClientErrorV1) || error.code !== 'task_resource_unsupported') throw error;
@@ -849,6 +859,7 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
       return committed ?? { status: 'uncertain', reason: 'task_receipt_incomplete' };
     }
     return { status: 'applied', scope: args.scope, todo: projectOwned(todo, written.version),
+      ...claimOwnership(todo),
       ...('clearedHold' in next ? { clearedHold: next.clearedHold } : {}) };
   } catch (error) {
     if (error instanceof TaskResourceClientErrorV1) return { status: error.outcome === 'uncertain' && (args.actionId === 'tasks.internal.list' || args.actionId === 'tasks.internal.read') ? 'failed' : error.outcome, reason: error.code };

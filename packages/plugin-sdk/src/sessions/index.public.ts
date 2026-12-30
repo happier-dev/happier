@@ -25,7 +25,7 @@ export { openSessionInputAuthoringV1, openSessionInputDestinationV1, completeSes
 export type { SessionInputAuthoringHostV1, SessionInputAuthoringResultV1, SessionInputOpenInvokerV1,
     SessionInputLifecycleFailureV1, SessionInputLifecycleDeliveryV1, SessionInputLifecycleResultV1,
     SessionInputSpawnInvokerV1 } from './inputLifecycle.js';
-export { deliverSessionInputV1, composeSessionInputV1 } from './inputDelivery.js';
+export { deliverSessionInputV1, composeSessionInputV1, isSessionInputClearlyRefusedV1 } from './inputDelivery.js';
 export type { SessionInputDeliveryPlanV1, SessionInputDeliveryFailureV1, SessionInputDeliveryOutcomeV1, SessionInputCompositionPlanV1 } from './inputDelivery.js';
 export { SessionTargetV1Schema, ActionSessionAddressV1Schema } from './sessionTargets.js';
 export type { SessionTargetV1, SessionTargetSelectorV1, ActionSessionTargetDeclarationV1, ActionSessionAddressV1 } from './sessionTargets.js';
