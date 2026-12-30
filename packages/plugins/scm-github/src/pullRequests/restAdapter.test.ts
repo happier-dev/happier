@@ -610,6 +610,57 @@ describe('merged pull request commit completion', () => {
     expect(requests).toEqual(['https://api.github.com/repos/happier-dev/happier/pulls/1']);
   });
 
+  it.each([
+    { mode: 'same head', contains: undefined, comparisons: 0 },
+    { mode: 'descendant', contains: true, comparisons: 1 },
+    { mode: 'rewrite', contains: false, comparisons: 1 },
+    { mode: 'fork', contains: true, comparisons: 1 },
+    { mode: 'different repository', contains: undefined, comparisons: 0 },
+    { mode: 'other PR', contains: true, comparisons: 1 },
+    { mode: 'unavailable', contains: undefined, comparisons: 1 },
+    { mode: 'rate limited', contains: undefined, comparisons: 1 },
+  ])('reads merge-time head membership once for $mode', async ({ mode, contains, comparisons }) => {
+    const returnedHeadSha = '1'.repeat(40);
+    const mergedHead = mode === 'same head' ? returnedHeadSha : '2'.repeat(40);
+    const number = mode === 'other PR' ? 2 : 1;
+    const requests: string[] = [];
+    const adapter = createGithubRestAdapter({
+      resolveToken: async () => ({ kind: 'available', token: 'fixture' }),
+      fetcher: async url => {
+        const path = new URL(url).pathname;
+        requests.push(path);
+        if (path === `/repos/happier-dev/happier/pulls/${number}`) return jsonResponse({
+          ...mergedRestPayload, number, html_url: `https://github.com/happier-dev/happier/pull/${number}`,
+          merge_commit_sha: mergeCommitSha,
+          head: { ref: 'move-repository', sha: mergedHead,
+            ...(mode === 'fork' ? { repo: { full_name: 'contributor/happier' } } : {}) },
+        });
+        expect(path).toBe('/repos/happier-dev/happier/compare/' + returnedHeadSha + '...' + mergedHead);
+        if (mode === 'unavailable') return jsonResponse({ message: 'Not Found' }, { status: 404 });
+        if (mode === 'rate limited') return jsonResponse({ message: 'Rate Limited' }, { status: 429 });
+        return jsonResponse({ base_commit: { sha: returnedHeadSha },
+          merge_base_commit: { sha: mode === 'rewrite' ? '3'.repeat(40) : returnedHeadSha } });
+      },
+    });
+    const reference = mode === 'different repository'
+      ? { url: 'https://github.com/contributor/happier/pull/1', returnedHeadSha }
+      : { number, returnedHeadSha };
+    const read = adapter.getPullRequest({ provider: githubProvider, reference });
+    if (mode === 'different repository') {
+      await expect(read).resolves.toBeNull();
+      expect(requests).toEqual([]);
+      return;
+    }
+    if (mode === 'unavailable') await expect(read).rejects.toMatchObject({ errorCode: 'REMOTE_NOT_FOUND' });
+    else if (mode === 'rate limited') await expect(read).rejects.toMatchObject({ errorCode: 'REMOTE_RATE_LIMITED' });
+    else {
+      const result = await read;
+      expect(result).toMatchObject({ number, mergeCommitSha });
+      expect(result?.containsReturnedHead).toBe(contains);
+    }
+    expect(requests).toHaveLength(1 + comparisons);
+  });
+
   it('leaves a merged commit unavailable when GraphQL also has none rather than substituting the reviewed head', async () => {
     const requests: string[] = [];
     const adapter = createGithubRestAdapter({

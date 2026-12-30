@@ -4,8 +4,8 @@ import { transitionTodoItemV1, resolveTodoStateV1, sameTodoAttempt, type TodoCla
   type TodoAcceptanceActorV1, type TodoClaimMutationV1, type TodoItemV1, type TodoStateV1 } from './todoSessionLinkV1.js';
 
 export type TodoLinkedEvidenceReaderV1 = Readonly<{
-  readPullRequest(input: Readonly<{ sessionId: string; prRef: { url: string } }>): Promise<
-    Pick<ScmPullRequestSummary, 'url' | 'state' | 'headBranch' | 'headSha' | 'mergeCommitSha'> | null>;
+  readPullRequest(input: Readonly<{ sessionId: string; prRef: { url: string }; returnedHeadSha?: string }>): Promise<
+    Pick<ScmPullRequestSummary, 'url' | 'state' | 'headBranch' | 'headSha' | 'mergeCommitSha' | 'containsReturnedHead'> | null>;
   readDeployment(input: Readonly<{ serverId: string; environmentId: string; deploymentId: string }>): Promise<
     Readonly<{ deploymentId: string; environmentId: string; projectSourceId: string; state: 'succeeded' | 'failed'; sha: string }> | null>;
   compareCommit(input: Readonly<{ sessionId: string; baseOid: string; headOid: string }>): Promise<'equal' | 'forward' | 'diverged' | undefined>;
@@ -171,14 +171,21 @@ export async function settleTodoLinkedWorkV1(input: Readonly<{
   let mergeCommitSha = handoff.mergeCommitSha;
   if (!mergeCommitSha) {
     const sessionId = handoff.attempt.sessionId;
-    const pr = await evidence?.readPullRequest({ sessionId, prRef: handoff.prRef });
+    const returnedHeadSha = handoff.prRef.headSha;
+    const pr = await evidence?.readPullRequest({
+      sessionId, prRef: handoff.prRef, ...(returnedHeadSha === undefined ? {} : { returnedHeadSha }),
+    });
     if (!pr) return { ok: false as const, reason: 'task_pr_unavailable' };
     if (pr.url !== handoff.prRef.url) return { ok: false as const, reason: 'task_pr_mismatch' };
     if (pr.state !== 'merged' || !pr.mergeCommitSha) return { ok: false as const, reason: 'task_pr_not_merged' };
-    const pinnedHead = handoff.prRef.headSha;
-    if (pinnedHead) {
-      const relation = pr.headSha ? await evidence?.compareCommit({ sessionId, baseOid: pinnedHead, headOid: pr.headSha }) : undefined;
-      if (relation !== 'equal' && relation !== 'forward') return { ok: false as const, reason: 'task_pr_mismatch' };
+    if (!returnedHeadSha) return { ok: false as const, reason: 'task_pr_mismatch' };
+    if (!pr.headSha) return { ok: false as const, reason: 'task_pr_unavailable' };
+    if (returnedHeadSha !== pr.headSha) {
+      const relation = pr.containsReturnedHead === undefined
+        ? await evidence?.compareCommit({ sessionId, baseOid: returnedHeadSha, headOid: pr.headSha })
+        : pr.containsReturnedHead ? 'forward' : 'diverged';
+      if (relation === undefined) return { ok: false as const, reason: 'task_pr_unavailable' };
+      if (relation !== 'forward') return { ok: false as const, reason: 'task_pr_mismatch' };
     }
     mergeCommitSha = pr.mergeCommitSha;
   }

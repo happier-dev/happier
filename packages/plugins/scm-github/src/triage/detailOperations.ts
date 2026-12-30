@@ -612,7 +612,9 @@ export async function listGithubChangedFiles(
   if (captured?.ok && pinnedComparison !== null) {
     const pinned = pinnedComparison;
     const membership = await verifyGithubPullRequestComparisonMembership({
-      route: admitted.route, pinned, current: captured.value,
+      route: admitted.route,
+      base: { pinned: pinned.baseOid, current: captured.value.baseOid },
+      head: { pinned: pinned.headOid, current: captured.value.headOid },
     }, dependencies);
     if (!membership.ok) return unavailable(toTriageFailure(membership.failure));
     if (!membership.value) return unavailable({ class: 'unsupportedContract', code: 'github_comparison_membership_mismatch' });

@@ -447,8 +447,9 @@ async function authorizeGithubReviewWorkspace(
       return { kind: 'refused', reason: 'observedHeadMoved' };
     }
     const membership = await verifyGithubPullRequestComparisonMembership({
-      route, pinned: { baseOid: observed.baseSha, headOid: observed.headSha },
-      current: { baseOid: revision.baseSha, headOid: revision.headSha },
+      route,
+      base: { pinned: observed.baseSha, current: revision.baseSha },
+      head: { pinned: observed.headSha, current: revision.headSha },
     }, { client: opened.client, now: dependencies.now ?? (() => context.invokedAtMs) });
     context.signal.throwIfAborted();
     if (!membership.ok) return { kind: 'unavailable', reason: 'account', failure: toTriageFailure(membership.failure) };

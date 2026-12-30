@@ -15,6 +15,7 @@ import type {
   ScmPullRequestState,
   ScmPullRequestSummary,
 } from '@happier-dev/plugin-sdk/scm';
+import { ScmCommitOidSchema } from '@happier-dev/plugin-sdk/scm';
 import type { ConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
 
 import { createGithubRequestHeaders } from '../observations/githubRequestHeaders.js';
@@ -27,7 +28,10 @@ import {
 } from '../observations/githubResponseFailure.js';
 import { sendGithubGraphqlRequest } from '../triage/mutations/graphql.js';
 import { GITHUB_API_ORIGIN } from '../observations/githubProviderContracts.js';
-import { readGithubChangedFilesPage, readGithubPullRequestComparisonEndpoints } from '../triage/detail/reads.js';
+import {
+  readGithubChangedFilesPage, readGithubPullRequestComparisonEndpoints, verifyGithubPullRequestComparisonMembership,
+  type GithubDetailReadDependenciesV1,
+} from '../triage/detail/reads.js';
 import { GITHUB_CHANGED_FILES_PAGE_SIZE_V1 } from '../triage/detail/routes.js';
 import { parseGithubRoutingToken } from '../triage/locator.js';
 
@@ -336,20 +340,31 @@ export function createGithubRestAdapter(params?: Readonly<{
     });
   }
 
-  const readPullRequestChangedPaths: GithubRestPullRequestAdapter['readPullRequestChangedPaths'] = async input => {
-    const executionOrigin = apiBaseUrl(input.provider);
-    const route = parseGithubRoutingToken(input.provider.nameWithOwner);
-    if (executionOrigin !== GITHUB_API_ORIGIN || route === null) return { complete: false };
+  async function detailReadDependencies(input: Readonly<{
+    provider: ScmHostingProviderRef; runtimeServices?: ScmHostingProviderRuntimeServices; signal?: AbortSignal;
+  }>): Promise<GithubDetailReadDependenciesV1> {
+    const apiBase = apiBaseUrl(input.provider);
+    const executionOrigin = new URL(apiBase).origin;
     const auth = await resolveRequestAuth(input.provider, input.runtimeServices, input.signal);
-    const dependencies = {
+    return {
       now: Date.now,
       client: {
-        request: ({ url }: Readonly<{ url: string }>) => requestGithubAccountForgeResponseV1({
-          url, auth, executionOrigin, headers: buildHeaders(auth.token), lifetime: adapterLifetime, fetcher,
-          ...(input.signal ? { signal: input.signal } : {}),
-        }),
+        request: ({ url }) => {
+          const { pathname, search } = new URL(url, GITHUB_API_ORIGIN);
+          return requestGithubAccountForgeResponseV1({
+            url: `${apiBase}${pathname}${search}`,
+            auth, executionOrigin, headers: buildHeaders(auth.token), lifetime: adapterLifetime, fetcher,
+            ...(input.signal ? { signal: input.signal } : {}),
+          });
+        },
       },
     };
+  }
+
+  const readPullRequestChangedPaths: GithubRestPullRequestAdapter['readPullRequestChangedPaths'] = async input => {
+    const route = parseGithubRoutingToken(input.provider.nameWithOwner);
+    if (apiBaseUrl(input.provider) !== GITHUB_API_ORIGIN || route === null) return { complete: false };
+    const dependencies = await detailReadDependencies(input);
     const pull = { route, entryNumber: String(input.number) };
     const before = await readGithubPullRequestComparisonEndpoints(pull, dependencies);
     input.signal?.throwIfAborted();
@@ -423,11 +438,23 @@ export function createGithubRestAdapter(params?: Readonly<{
     if (number) {
       const raw = await requestJson(input.provider, pullUrl({ provider: input.provider, number }), { method: 'GET' }, input.runtimeServices, input.signal);
       const pullRequest = mapGithubPullRequest(input.provider, raw);
-      if (pullRequest?.state !== 'merged' || pullRequest.mergeCommitSha) return pullRequest;
+      if (pullRequest?.state !== 'merged') return pullRequest;
       // GitHub can report a merged REST PR with merge_commit_sha: null while
       // GraphQL still exposes the authoritative mergeCommit (SWEEP-A1 PR1).
-      const mergeCommitSha = await readMergedCommitSha(input, number);
-      return mergeCommitSha === null ? pullRequest : { ...pullRequest, mergeCommitSha };
+      const mergeCommitSha = pullRequest.mergeCommitSha ?? await readMergedCommitSha(input, number);
+      if (mergeCommitSha === null) return pullRequest;
+      const merged = pullRequest.mergeCommitSha ? pullRequest : { ...pullRequest, mergeCommitSha };
+      const pin = ScmCommitOidSchema.safeParse(input.reference.returnedHeadSha);
+      const { headSha } = merged;
+      if (!pin.success || !headSha || pin.data === headSha) return merged;
+      const route = parseGithubRoutingToken(input.provider.nameWithOwner);
+      if (route === null) throw createGithubCommandFailedError('GitHub pull request comparison is unavailable');
+      const membership = await verifyGithubPullRequestComparisonMembership({
+        route, head: { pinned: pin.data, current: headSha },
+      }, await detailReadDependencies(input));
+      input.signal?.throwIfAborted();
+      if (!membership.ok) throw mapGithubPullRequestFailure(membership.failure, 'GitHub pull request comparison failed');
+      return { ...merged, mergeCommitSha, containsReturnedHead: membership.value };
     }
     const reference = input.reference as Readonly<{ headBranch?: unknown }>;
     if (typeof reference.headBranch === 'string') {

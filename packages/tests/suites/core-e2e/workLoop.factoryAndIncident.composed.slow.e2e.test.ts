@@ -47,15 +47,20 @@ it.each(['plain', 'encrypted'] as const)('settles returned Tasks through separat
   const token = `github_pat_TEST_ONLY_WORK_LOOP_${randomUUID()}`;
   const fingerprint = `sha256:${createHash('sha256').update(token).digest('hex')}`;
   const mergeCommitSha = 'c'.repeat(40);
+  const advancedHead = 'd'.repeat(40);
+  const comparisonPath = `/repos/${repository}/compare/${prRef.headSha}...${advancedHead}`;
   let merged = false;
+  let headSha = prRef.headSha;
   const proxy = await startConnectedAccountTlsRecordingProxy({ additionalDnsNames: ['api.github.com'],
     responseForRequest(request) {
       if (request.authorizationFingerprint !== fingerprint) return { statusCode: 401, body: { message: 'Connected Account required' } };
       if (request.method === 'GET' && request.path === '/user') {
         return { statusCode: 200, body: { id: 1116, login: 'work-loop-fixture' }, headers: { 'x-oauth-scopes': 'repo' } };
       }
+      if (request.method === 'GET' && request.path.split('?')[0] === comparisonPath) return { statusCode: 200,
+        body: { base_commit: { sha: prRef.headSha }, merge_base_commit: { sha: prRef.headSha } } };
       if (request.method === 'GET' && request.path === pullPath) return { statusCode: 200,
-        body: { number: 7, title: 'Fix incident', html_url: prRef.url, base: { ref: 'main' }, head: { ref: branch, sha: prRef.headSha },
+        body: { number: 7, title: 'Fix incident', html_url: prRef.url, base: { ref: 'main' }, head: { ref: branch, sha: headSha },
           state: merged ? 'closed' : 'open', merged, merge_commit_sha: mergeCommitSha } };
       return { statusCode: 404, body: { message: 'Unexpected GitHub fixture request' } };
     },
@@ -165,6 +170,8 @@ it.each(['plain', 'encrypted'] as const)('settles returned Tasks through separat
     });
     expect(await settle()).toMatchObject({ ok: true, result: { status: 'refused', reason: 'task_pr_not_merged' } });
     merged = true;
+    // The local repository has neither fixture commit. The forge proves ancestry.
+    headSha = advancedHead;
     const completed = await settle();
     expect(completed, JSON.stringify(completed)).toMatchObject({ ok: true, result: { status: 'applied', todo: {
       state: 'completed', handoff: { taskId, mergeCommitSha },
@@ -173,7 +180,12 @@ it.each(['plain', 'encrypted'] as const)('settles returned Tasks through separat
       .map(({ method, authorizationFingerprint }) => ({ method, authorizationFingerprint }))).toEqual(
       Array.from({ length: 3 }, () => ({ method: 'GET', authorizationFingerprint: fingerprint })),
     );
+    expect(proxy.entries().filter(request => request.path.split('?')[0] === comparisonPath)
+      .map(({ method, authorizationFingerprint }) => ({ method, authorizationFingerprint }))).toEqual(
+      [{ method: 'GET', authorizationFingerprint: fingerprint }],
+    );
     expect(proxy.entries().filter(request => request.method === 'POST')).toHaveLength(0);
+    headSha = prRef.headSha;
 
     await clientRuntime.close();
     client = undefined;

@@ -73,16 +73,25 @@ function refuse(code: string): never {
   throw Object.assign(new Error(code), { code });
 }
 
+function refuseForTask(result: EvidenceInterruption, fallback: string): never {
+  if ('actionErrorCode' in result && typeof result.actionErrorCode === 'string') return refuse(result.actionErrorCode);
+  if ('kind' in result && result.kind === 'approval_request_created') return refuse('task_evidence_approval_required');
+  return refuse('errorCode' in result && typeof result.errorCode === 'string' ? result.errorCode : fallback);
+}
+
 function unwrapForTask<T>(result: Awaited<ReturnType<typeof readAction<T>>>): T {
   if (result.kind === 'read') return result.value;
-  return refuse('errorCode' in result.value ? result.value.errorCode : 'task_evidence_approval_required');
+  return refuseForTask(result.value, 'invalid_action_output');
 }
 
 const pullRequestResultSchema = lazyZodSchema(() => z.union([ScmNativeOperationRefusalSchema, ScmPullRequestGetResponseSchema]));
 const commitRangeResultSchema = lazyZodSchema(() => z.union([ScmNativeOperationRefusalSchema, ScmLogListResponseSchema]));
 
-function readPullRequest(execute: ExecuteEvidenceAction, { sessionId, prRef }: Pick<PullRequestDeploymentEvidenceInputV1, 'sessionId' | 'prRef'>) {
-  return readAction(execute('scm.pullRequest.get', { sessionId, prReference: { url: prRef.url } }, sessionId), pullRequestResultSchema);
+function readPullRequest(execute: ExecuteEvidenceAction, { sessionId, prRef, returnedHeadSha }: Parameters<TodoLinkedEvidenceReaderV1['readPullRequest']>[0]) {
+  const pin = ScmCommitOidSchema.safeParse(returnedHeadSha).data;
+  return readAction(execute('scm.pullRequest.get', {
+    sessionId, prReference: { url: prRef.url }, ...(pin === undefined ? {} : { returnedHeadSha: pin }),
+  }, sessionId), pullRequestResultSchema);
 }
 
 function readReceipt(execute: ExecuteEvidenceAction, address: EnvironmentAddress & { deploymentId: string }) {
@@ -194,7 +203,7 @@ export function createTodoLinkedEvidenceReaderV1(execute: ExecuteEvidenceAction)
   return {
     async readPullRequest(input) {
       const result = unwrapForTask(await readPullRequest(execute, input));
-      if (!result.success) return refuse(result.errorCode ?? 'task_pr_unavailable');
+      if (!result.success) return refuseForTask(result, 'task_pr_unavailable');
       return result.pullRequest;
     },
     async readDeployment(address) {
@@ -208,7 +217,7 @@ export function createTodoLinkedEvidenceReaderV1(execute: ExecuteEvidenceAction)
     },
     async compareCommit(input) {
       const relation = await compareCommit(execute, input);
-      return typeof relation === 'object' ? undefined : relation;
+      return typeof relation === 'object' ? refuseForTask(relation, 'task_pr_unavailable') : relation;
     },
   };
 }

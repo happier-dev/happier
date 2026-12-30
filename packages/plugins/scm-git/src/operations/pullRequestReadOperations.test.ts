@@ -15,6 +15,7 @@ import type {
 } from '@happier-dev/plugin-sdk/scm';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/plugin-sdk/scm';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { ScmHostingOperationSchemasV1 } from '@happier-dev/protocol/scm/hostingProviderOperations';
 import { ScmNativeOperationRefusalSchema } from '@happier-dev/protocol/scm/operationError';
 import { createScmBackendRegistry } from '@/scm/registry';
 import { runWithScmRequesterCredentials } from '@/scm/accountScope';
@@ -702,6 +703,47 @@ describe('git pull request read operations', () => {
 
         expect(response.success).toBe(false);
         expect(response.errorCode).toBe(SCM_OPERATION_ERROR_CODES.FEATURE_UNSUPPORTED);
+    });
+
+    it('keeps merge ancestry evidence available through the existing hosted provider input shape', async () => {
+        const returnedHeadSha = '1'.repeat(40);
+        const mergedHead = '2'.repeat(40);
+        const mergeCommitSha = '3'.repeat(40);
+        const github = createGithubRestAdapter({
+            resolveToken: async () => ({ kind: 'available', token: 'fixture' }),
+            fetcher: async url => {
+                const path = new URL(url).pathname;
+                expect([
+                    '/repos/happier-dev/happier/pulls/42',
+                    `/repos/happier-dev/happier/compare/${returnedHeadSha}...${mergedHead}`,
+                ]).toContain(path);
+                const body = path === '/repos/happier-dev/happier/pulls/42'
+                    ? {
+                        number: 42, title: pullRequest.title, html_url: pullRequest.url, state: 'closed',
+                        merged: true, merge_commit_sha: mergeCommitSha,
+                        base: { ref: 'main' }, head: { ref: 'feature/pr-cache', sha: mergedHead },
+                    }
+                    : {
+                        base_commit: { sha: returnedHeadSha },
+                        merge_base_commit: { sha: returnedHeadSha },
+                    };
+                return { ok: true, status: 200, statusText: 'OK', json: async () => body, text: async () => JSON.stringify(body) };
+            },
+        });
+        const operations = createGitPullRequestReadOperations({
+            cache: createPrStatusCache(),
+            registry: createRegistry({
+                getPullRequest: async ({ runtimeServices, signal, ...input }) => {
+                    // Both methods shared this strict envelope before getPullRequest gained the ancestry qualifier.
+                    const admitted = ScmHostingOperationSchemasV1.resolvePullRequestCheckoutReference.input.parse(input);
+                    return github.getPullRequest({ ...admitted, runtimeServices, signal });
+                },
+            }),
+            readSnapshot: async () => createSnapshot(),
+        });
+
+        await expect(operations.get({ context, request: { prReference: { number: 42 }, returnedHeadSha } }))
+            .resolves.toMatchObject({ success: true, pullRequest: { mergeCommitSha, containsReturnedHead: true } });
     });
 
     it('uses the grouped exact-get result instead of guessing from the current head list for numeric references', async () => {

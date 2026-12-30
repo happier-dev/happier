@@ -6140,6 +6140,19 @@ inventing an address. This is an in-place development change with no persisted
 format change, migration or protocol epoch. UUID-only administration keeps its
 existing lifecycle-index lookup.
 
+## Merged PR evidence for linked Tasks (unreleased 0.3)
+
+The Session `scm.pullRequest.get` request accepts an optional `returnedHeadSha`.
+The Git backend puts the qualifier inside the hosted provider's extensible
+`reference`. The hosted Action retains its existing `provider` and `reference`
+fields. Older hosted Actions can read the referenced PR and omit the optional
+`containsReturnedHead` result, as can older Session executors.
+
+Task settlement checks an identical returned and merged head directly. For a
+different head, it can use the existing Session history reader when the provider
+omits membership evidence. Unknown ancestry leaves the Task open for the
+existing manual completion flow. The Task handoff format is unchanged.
+
 ## Execution Run starting Account (0.2 → 0.3)
 
 The Run store owns requester-scoped ID reads and lists. A detached Run's stored

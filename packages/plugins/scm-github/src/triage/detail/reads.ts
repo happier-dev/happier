@@ -322,24 +322,24 @@ export async function readGithubPullRequestComparisonBeforeOid(
   return comparison.ok ? succeeded(comparison.value.beforeOid) : comparison;
 }
 
-/** Prove both pinned endpoints are in the history of the qualified PR's branches. */
+/** Prove the pinned head, and the base when supplied, are in the qualified PR's branch histories. */
 export async function verifyGithubPullRequestComparisonMembership(
   input: Readonly<{
     route: GithubRepositoryRouteV1;
-    pinned: { baseOid: string; headOid: string };
-    current: { baseOid: string; headOid: string };
+    head: { pinned: string; current: string };
+    base?: { pinned: string; current: string };
   }>,
   dependencies: GithubDetailReadDependenciesV1,
 ): Promise<GithubDetailReadResultV1<boolean>> {
   const compare = (pin: string, tip: string) => pin === tip ? succeeded(pin)
     : readGithubPullRequestComparisonBeforeOid({ route: input.route, baseOid: pin, headOid: tip }, dependencies);
   const [base, head] = await Promise.all([
-    compare(input.pinned.baseOid, input.current.baseOid),
-    compare(input.pinned.headOid, input.current.headOid),
+    input.base && compare(input.base.pinned, input.base.current),
+    compare(input.head.pinned, input.head.current),
   ]);
-  if (!base.ok) return base;
+  if (base && !base.ok) return base;
   if (!head.ok) return head;
-  return succeeded(base.value === input.pinned.baseOid && head.value === input.pinned.headOid);
+  return succeeded((base === undefined || base.value === input.base?.pinned) && head.value === input.head.pinned);
 }
 
 /** One SHA-bound comparison read, followed by a check that this is still the target PR; null once the pull request moved on. */

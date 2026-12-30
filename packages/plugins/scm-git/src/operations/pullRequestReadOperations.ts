@@ -302,7 +302,9 @@ export function createGitPullRequestReadOperations(
             try {
                 const pullRequest = await resolved.adapter.getPullRequest({
                     provider: resolved.provider,
-                    reference: request.prReference,
+                    reference: request.returnedHeadSha === undefined
+                        ? request.prReference
+                        : { ...request.prReference, returnedHeadSha: request.returnedHeadSha },
                     runtimeServices: readRuntimeServices(),
                 });
                 return { success: true, pullRequest };

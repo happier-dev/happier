@@ -259,6 +259,8 @@ export const ScmPullRequestSummarySchema = lazyZodSchema(() => z.looseObject({
     isCrossRepository: z.optional(z.boolean()),
     headSha: z.optional(z.nullable(z.string().check(z.minLength(1)))),
     baseSha: z.optional(z.nullable(z.string().check(z.minLength(1)))),
+    /** Membership of the requested returnedHeadSha in a different merged head, when the provider can compare them. */
+    containsReturnedHead: z.optional(z.boolean()),
     /** Published target commit after merge/squash/rebase; never a pre-merge test commit. */
     mergeCommitSha: z.optional(ScmCommitOidSchema),
     state: ScmPullRequestStateSchema,
@@ -375,6 +377,7 @@ export type ScmPullRequestListResponse = z.infer<typeof ScmPullRequestListRespon
 
 export const ScmPullRequestGetRequestSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.unknown() }) as z.ZodMiniObject<T['shape'], z.core.$loose>)(z.extend(ScmRequestBaseSchema, {
   prReference: ScmPullRequestReferenceSchema,
+  returnedHeadSha: z.optional(ScmCommitOidSchema),
   workEvidence: z.optional(ScmPullRequestWorkEvidenceRequestSchema),
 })));
 export type ScmPullRequestGetRequest = z.infer<typeof ScmPullRequestGetRequestSchema>;

@@ -1,5 +1,7 @@
 import { createActionExecutor, type ActionExecutorDeps } from '../actions/actionExecutor.js';
 import { describe, expect, it, vi } from 'vitest';
+import type { ActionId } from '../actions/actionIds.js';
+import type { ActionExecuteResult } from '../actions/actionExecutionResult.js';
 import { createTodoLinkedEvidenceReaderV1 } from '../actions/executor/taskLinkedEvidence.js';
 import { createActionExecutorWithEmptyAutomationPort } from '../actions/executor/actionAutomationAdmission.testkit.js';
 import type { ActionExecutorContext } from '../actions/executor/types.js';
@@ -1555,6 +1557,69 @@ describe('Internal Task Action revisions', () => {
     expect(task.current()).toMatchObject({ version: 4, todo: { title: 'Edited title', state: 'completed', results: firstResults } });
   });
 
+  it.each([
+    { scenario: 'same head', settled: true },
+    { scenario: 'forge descendant', containsReturnedHead: true, settled: true },
+    { scenario: 'rewritten history', containsReturnedHead: false, reason: 'task_pr_mismatch' },
+    { scenario: 'unsupported forge with complete local history', localForward: true, settled: true },
+    { scenario: 'unavailable local history', reason: 'task_pr_unavailable' },
+    { scenario: 'offline Session', interruption: { ok: false, errorCode: 'machine_offline', error: 'offline' }, reason: 'machine_offline' },
+    { scenario: 'native refusal', interruption: { ok: true, result: { success: false, errorCode: 'BACKEND_UNAVAILABLE',
+      actionErrorCode: 'agent_isolation_unavailable', effectAttempted: false } }, reason: 'agent_isolation_unavailable' },
+    { scenario: 'approval waiting', interruption: { ok: true, result: { kind: 'approval_request_created',
+      artifactId: 'ask', actionId: 'scm.log.list' } }, reason: 'task_evidence_approval_required' },
+    { scenario: 'no first or merged head', headless: true, reason: 'task_pr_mismatch' },
+    { scenario: 'missing merged head', missingMergedHead: true, reason: 'task_pr_unavailable' },
+  ] satisfies Array<{
+    scenario: string; containsReturnedHead?: boolean; settled?: boolean; localForward?: boolean;
+    interruption?: ActionExecuteResult; headless?: boolean; missingMergedHead?: boolean; reason?: string;
+  }>)('settles a linked Task with $scenario', async ({ scenario, containsReturnedHead, settled, localForward, interruption, headless, missingMergedHead, reason }) => {
+    const task = linkedTaskFixture();
+    const returnedHeadSha = '1'.repeat(40);
+    const laterHead = '2'.repeat(40);
+    task.pr.headSha = headless ? undefined : returnedHeadSha;
+    const calls: ActionId[] = [];
+    const linkedEvidence = createTodoLinkedEvidenceReaderV1(async (actionId, params, sessionId) => {
+      expect(sessionId).toBe(task.attempt.sessionId);
+      calls.push(actionId);
+      if (actionId === 'scm.pullRequest.get') {
+        return { ok: true, result: { success: true, pullRequest: {
+          provider: { id: 'forge', kind: 'github', displayName: 'Forge', baseUrl: 'https://github.com' },
+          title: 'The fix', baseBranch: 'main', ...task.pr,
+          ...((params as { returnedHeadSha?: string }).returnedHeadSha === returnedHeadSha && containsReturnedHead !== undefined
+            ? { containsReturnedHead } : {}),
+        } } };
+      }
+      expect(actionId).toBe('scm.log.list');
+      return interruption ?? { ok: true, result: localForward
+        ? { success: true, revisionRange: { kind: 'revisionRange', baseOid: returnedHeadSha,
+          headOid: laterHead, historyComplete: true, graphRelation: 'forward' } }
+        : { success: false, errorCode: 'COMMAND_FAILED' } };
+    });
+    const transition = (expectedVersion: number, claim: unknown) => executeInternalTaskAction({
+      actionId: 'tasks.internal.transition', input: { taskId: 'task', expectedVersion, claim,
+        ...(expectedVersion === 1 ? { state: 'ready_for_review' } : {}) },
+      scope: task.scope, port: task.port, requireCurrent() {}, createId: () => 'task', claimant: task.attempt, linkedEvidence,
+    });
+    expect(await transition(1, { kind: 'result', finish: { prRef: task.prRef } })).toMatchObject({
+      status: 'applied', todo: { version: 2, state: 'ready_for_review' },
+    });
+    task.pr = { ...task.pr, state: 'merged', mergeCommitSha: task.sha,
+      headSha: headless || missingMergedHead ? undefined : scenario === 'same head' ? returnedHeadSha : laterHead };
+    const before = task.current();
+    const result = await transition(2, { kind: 'merge' });
+    if (settled) {
+      expect(result).toMatchObject({ status: 'applied', todo: { version: 3, state: 'completed',
+        handoff: { mergeCommitSha: task.sha } } });
+      expect(await transition(2, { kind: 'merge' })).toEqual(result);
+    } else {
+      expect(result).toMatchObject({ reason });
+      expect(task.current()).toEqual(before);
+    }
+    const local = containsReturnedHead === undefined && scenario !== 'same head' && !headless && !missingMergedHead;
+    expect(calls).toEqual(['scm.pullRequest.get', 'scm.pullRequest.get', ...(local ? ['scm.log.list'] : [])]);
+  });
+
   it('refuses caller-asserted acceptance even for the current reviewable return', async () => {
     const task = linkedTaskFixture();
     await expect(task.transition(1, 'ready_for_review', { kind: 'result', finish: { prRef: task.prRef, requireAccept: true } }))
@@ -1990,7 +2055,7 @@ function linkedTaskFixture(blockedBy?: string[]) {
     },
   };
   const evidence = {
-    pr: { ...prRef, state: 'open', headBranch: 'worker/fix' } as { url: string; state: 'open' | 'merged'; headBranch: string; headSha?: string; mergeCommitSha?: string },
+    pr: { ...prRef, state: 'open', headBranch: 'worker/fix', headSha: '1'.repeat(40) } as { url: string; state: 'open' | 'merged'; headBranch: string; headSha?: string; mergeCommitSha?: string },
     prAvailable: true,
     compareCommit: async ({ baseOid, headOid }: { sessionId: string; baseOid: string; headOid: string }):
       Promise<'equal' | 'forward' | 'diverged' | undefined> => baseOid === headOid ? 'equal' : undefined,
