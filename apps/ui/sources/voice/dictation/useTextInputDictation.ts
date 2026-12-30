@@ -173,8 +173,7 @@ export function useTextInputDictation(input: Readonly<{
                     return unavailable(resolveVoiceDictationStartErrorTranslationKey(error) ? 'dictation_capture_unavailable' : 'dictation_failed');
                 } finally { signal.removeEventListener('abort', cancel); }
             };
-            const cancelFocusedDictation = dictationRef.current.cancel;
-            const retirement = account.onRetire(() => { commands.clear(); void cancelFocusedDictation(); });
+            const retirement = account.onRetire(() => commands.clear());
             focus.current = { account, dispose: () => retirement.dispose(), enrichment: {
                 commands: (['start', 'finish', 'cancel', 'dismiss', 'retry'] as const).map(operation => ({
                     title: t(operation === 'start' ? 'voiceAssistant.startDictation' : operation === 'finish' ? 'voiceAssistant.endDictation'

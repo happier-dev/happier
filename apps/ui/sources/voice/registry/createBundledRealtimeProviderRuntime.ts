@@ -2431,6 +2431,7 @@ export function createBundledRealtimeProviderRuntime(
       return { nativeDestination: config.readImageTurnDestination?.() ?? null };
     },
     prepareTextTurn({ controlSessionId, conversationSessionId, text, media }) {
+      const preparedAttemptId = runtime!.getOwnedAttemptId();
       const privateEntry = media && readPrivateEntryMediaSignal();
       const assertCurrentMedia = () => {
         if (media && (privateEntry?.aborted || !media.isCurrent())) {
@@ -2478,14 +2479,19 @@ export function createBundledRealtimeProviderRuntime(
             'unsupported_action',
           );
         }
-        if (!runtime!.getActiveControlSessionId()) {
+        const ownedAttemptId = runtime!.getOwnedAttemptId();
+        if (preparedAttemptId !== null && preparedAttemptId !== ownedAttemptId) {
+          throw createVoiceTextTurnRejectedBeforeEffectError(
+            new Error('voice_transcript_attempt_ownership_mismatch'),
+            'runtime_disposed_before_delivery',
+          );
+        }
+        if (ownedAttemptId === null) {
           await start({
             sessionId: controlSessionId,
             requestedTargetSessionAddress: null,
             textOnly: true,
           });
-          // How the answer comes back is the started conversation's choice.
-          events = encodeTurn();
         }
         if (host.resolveConversationSessionId(controlSessionId, providerId) !== conversationSessionId) {
           throw createVoiceTextTurnRejectedBeforeEffectError(
@@ -2493,6 +2499,15 @@ export function createBundledRealtimeProviderRuntime(
             'provider_rejected_before_acceptance',
           );
         }
+        if (ownedAttemptId !== null) {
+          try {
+            await runtime!.waitForCurrentReconnect(controlSessionId);
+          } catch (error) {
+            throw createVoiceTextTurnRejectedBeforeEffectError(error, 'runtime_disposed_before_delivery');
+          }
+        }
+        // The connected conversation determines how the answer comes back.
+        events = encodeTurn();
         const transcriptAttempt = activeTranscriptAttempt;
         const attemptIdentity = transcriptAttempt?.attemptIdentity ?? null;
         if (

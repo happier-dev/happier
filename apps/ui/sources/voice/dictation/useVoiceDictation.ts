@@ -55,7 +55,7 @@ export function useVoiceDictation(
             return;
         }
         return () => {
-            void voiceDictationController.cancel(normalizedSessionId);
+            void voiceDictationController.releaseComposer(normalizedSessionId);
         };
     }, [isEditable, normalizedSessionId, voiceEnabled]);
 

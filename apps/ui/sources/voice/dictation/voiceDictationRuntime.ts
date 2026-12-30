@@ -1,6 +1,7 @@
 import { Platform } from 'react-native';
 import { getOptionalSharedVoiceAudioSessionCoordinator } from '@/voice/runtime/optionalAudioStreamNative';
 
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { storage } from '@/sync/domains/state/storage';
 import { resolveLocalUploadSourceSizeBytes } from '@/sync/runtime/files/localUploadSourceReader';
 import { runtimeFetch } from '@/utils/system/runtimeFetch';
@@ -69,6 +70,7 @@ export const voiceDictationController = createVoiceDictationController({
             runVoiceDictationCleanup(input));
     },
     captureOwner: dictationCaptureOwner,
+    captureAccountLifetime: captureActiveServerAccountScopeLifetime,
     getSettings: () => storage.getState().settings,
     nativeAudioSessionCoordinator: getOptionalSharedVoiceAudioSessionCoordinator(),
     resolveExecutionMachineId: () => resolveVoiceExecutionMachineId(),

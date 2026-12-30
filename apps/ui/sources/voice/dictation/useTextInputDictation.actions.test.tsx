@@ -4,7 +4,7 @@ import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSet
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { createMachineFixture, createPlainMachineRowFixture, createRootLayoutFeaturesResponse, pressTestInstanceAsync, renderHook, standardCleanup } from '@/dev/testkit';
+import { createMachineFixture, createPlainMachineRowFixture, createRootLayoutFeaturesResponse, pressTestInstanceAsync, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { ApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { loadVitestModuleForNodeRequire } from '@/dev/vitestRnShim';
@@ -405,38 +405,62 @@ describe('mounted field Dictation Actions', () => {
         expect(await execute('ui.voice_global.dictation.start', { commandId: start }, ui))
             .toMatchObject({ ok: true, result: { status: 'unavailable', code: 'dictation_field_unmounted' } });
         expect(home.requests.some(request => request.path.includes('/pending') || request.path.includes('/messages'))).toBe(false);
-        // The same incumbent retirement signal used by Account reset must
-        // dispose a failed recording even while its field stays mounted.
-        const accountField = await renderHook(() => {
-            const [presented, setPresented] = React.useState(true);
-            return { ...useTextInputDictation({ controlId: 'account-retirement-field', enabled: true,
-                presented, editable: true, transcriptionSessionId: null, onTranscription: text => { words += ` ${text}`; } }), setPresented };
-        }, { wrapper });
-        // Activation settles at the mounted React commit, as for the first field above.
-        let accountFocused: Promise<boolean> | undefined;
-        await act(async () => { accountFocused = accountField.getCurrent().onFocus(); });
-        expect(await accountFocused).toBe(true);
-        await act(async () => {
-            await accountField.getCurrent().onPress();
-        });
-        expect(voiceDictationController.getSnapshot()).toMatchObject({ status: 'listening' });
-        await act(async () => { await accountField.getCurrent().onPress(); });
-        expect(voiceDictationController.getSnapshot()).toMatchObject({ failure: { sessionId: 'account-retirement-field', canRetry: true } });
-        // The kept recording's line is the one recovery: no second dialog for the same failure.
-        expect(findByTestId('web-modal-button-0', accountField.tree)).toBeNull();
-        expect(accountField.getCurrent().notice).toBeNull();
-        // Hiding the field keeps the recording for its Retry; the Account's end still deletes it.
-        await act(async () => { accountField.getCurrent().setPresented(false); });
-        expect(voiceDictationController.getSnapshot()).toMatchObject({ failure: { sessionId: 'account-retirement-field', canRetry: true } });
+        const { AgentInputDictationRecovery } = await import('@/components/sessions/agentInput/components/AgentInputDictationRecovery');
+        const { AgentInputDictationButton } = await import('@/components/sessions/agentInput/components/AgentInputDictationButton');
+        const { router } = await import('expo-router');
+        const { SETTINGS_ROUTES } = await import('@/components/settings/catalog/routes');
+        let setInSetup!: React.Dispatch<React.SetStateAction<boolean>>;
+        let sessionWords = 'Session draft';
+        function SessionDictation() {
+            const dictation = useTextInputDictation({ controlId: 'session-reply', enabled: true,
+                presented: true, editable: true, transcriptionSessionId: 'words', onTranscription: text => { sessionWords += ` ${text}`; } });
+            return <>
+                <AgentInputDictationButton status={dictation.status} onPress={dictation.onPress} />
+                <AgentInputDictationRecovery {...dictation} />
+            </>;
+        }
+        function SessionRoute() {
+            const [inSetup, setSetup] = React.useState(false);
+            setInSetup = setSetup;
+            return inSetup ? null : <SessionDictation />;
+        }
+        const screen = await renderScreen(<SessionRoute />, { wrapper });
+        const openSetup = async () => {
+            vi.mocked(router.push).mockImplementationOnce(href => {
+                expect(href).toBe(SETTINGS_ROUTES.voiceDictation);
+                setInSetup(true);
+            });
+            await screen.pressByTestIdAsync('agent-input-dictation-recovery-setup');
+            expect(screen.findByTestId('agent-input-dictation')).toBeNull();
+        };
+        await screen.pressByTestIdAsync('agent-input-dictation');
+        expect(voiceDictationController.getSnapshot().status).toBe('listening');
+        await screen.pressByTestIdAsync('agent-input-dictation');
+        expect(screen.findByTestId('agent-input-dictation-recovery-retry')).toBeTruthy();
+        expect(screen.findByTestId('web-modal-button-0')).toBeNull();
+        const startsBeforeSetup = recording.starts;
+        await openSetup();
+        transcriptionFails = false;
+        await act(async () => { setInSetup(false); });
+        expect(screen.findByTestId('agent-input-dictation-recovery-retry')).toBeTruthy();
+        await screen.pressByTestIdAsync('agent-input-dictation-recovery-retry');
+        expect(sessionWords === `Session draft ${dictatedWords}`).toBe(true);
+        expect(recording.starts).toBe(startsBeforeSetup);
+        expect(screen.findByTestId('agent-input-dictation-recovery-retry')).toBeNull();
+
+        transcriptionFails = true;
+        await screen.pressByTestIdAsync('agent-input-dictation');
+        await screen.pressByTestIdAsync('agent-input-dictation');
+        await openSetup();
         const revoke = vi.spyOn(URL, 'revokeObjectURL');
         try {
             await act(async () => { retireActiveServerAccountScopeLifetime(); });
             await waitForHomeGovernance(() => { expect(revoke).toHaveBeenCalledWith('blob:dictation-action'); });
             expect(voiceDictationController.getSnapshot()).toEqual({ sessionId: null, status: 'idle' });
-            expect(words === `draft ${dictatedWords}`).toBe(true);
+            expect(sessionWords === `Session draft ${dictatedWords}`).toBe(true);
         } finally {
             revoke.mockRestore();
-            await accountField.unmount();
+            await screen.unmount();
         }
     });
 });

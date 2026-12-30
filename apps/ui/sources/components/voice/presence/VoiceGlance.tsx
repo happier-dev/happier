@@ -170,7 +170,11 @@ export const VoiceGlance = React.memo(function VoiceGlance(
             />
             {/* One field through rest, call and end: it keeps its place and its words while the state above changes. */}
             {voice.quotaRecovery ? null : (
-              <VoiceGlanceComposer voice={voice} connected={model.status === 'connected'} testID={`${testID}-composer`} />
+              <VoiceGlanceComposer
+                voice={voice}
+                canSendToCall={model.status === 'connected' || voice.surfaceState === 'reconnecting'}
+                testID={`${testID}-composer`}
+              />
             )}
           </View>
         ),

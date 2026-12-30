@@ -27,8 +27,8 @@ const noSuggestions = async () => [];
  */
 export const VoiceGlanceComposer = React.memo(function VoiceGlanceComposer(props: Readonly<{
     voice: Pick<VoiceAttemptControlProjection, 'canStart' | 'canStop' | 'onStartMuted' | 'startRefusal'>;
-    /** The call is open; while it still connects the field keeps its words and Send waits. */
-    connected: boolean;
+    /** Send through the current call, including while its transport reconnects. */
+    canSendToCall: boolean;
     testID: string;
 }>): React.ReactElement | null {
     const { voice } = props;
@@ -63,13 +63,13 @@ export const VoiceGlanceComposer = React.memo(function VoiceGlanceComposer(props
         : computerOffline ? t('settingsProviders.errors.machineOfflineTitle') : feedback;
 
     React.useEffect(() => {
-        if (props.connected) setFeedback(current => typeof current === 'string' ? null : current);
-    }, [props.connected]);
+        if (props.canSendToCall) setFeedback(current => typeof current === 'string' ? null : current);
+    }, [props.canSendToCall]);
 
     const submit = useEventCallback(async (words: string): Promise<boolean> => {
         const account = captureActiveServerAccountScopeLifetime();
-        const startedAttempt = account && !props.connected ? await voice.onStartMuted?.() : null;
-        if (account && (props.connected || startedAttempt) && account.isCurrent()) {
+        const startedAttempt = account && !props.canSendToCall ? await voice.onStartMuted?.() : null;
+        if (account && (props.canSendToCall || startedAttempt) && account.isCurrent()) {
             const result = await submitVoiceComposerText({
                 text: words, accountScope: account.scope, isCurrent: () => account.isCurrent(),
                 ...(startedAttempt ? { expectedAttemptId: startedAttempt } : {}),
@@ -123,7 +123,7 @@ export const VoiceGlanceComposer = React.memo(function VoiceGlanceComposer(props
                 onChangeText={changeText}
                 onSend={send}
                 isSending={sending}
-                isSendDisabled={!draftKey || (!props.connected && (!voice.canStart || !voice.onStartMuted))}
+                isSendDisabled={!draftKey || (!props.canSendToCall && (!voice.canStart || !voice.onStartMuted))}
                 autocompleteKinds={NO_SUGGESTION_KINDS}
                 autocompleteSuggestions={noSuggestions}
                 // Inside the card: on its content edges, with its rhythm around it and no floating coat of its own.

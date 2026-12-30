@@ -1660,7 +1660,10 @@ describe('realtime_openai source-composed WebRTC gate', () => {
   });
 
   /** Happier Voice's own service: it admits the call and accepts pictures as tool results. */
-  function serveHostedVoiceCalls(holdReconnect?: (release: () => void) => void): void {
+  function serveHostedVoiceCalls(
+    holdReconnect?: (release: () => void) => void,
+    completeSession = () => Response.json({ ok: true }),
+  ): void {
     class HostedVoiceSocket extends XaiVoiceWebSocket {
       private announcedSession = false;
 
@@ -1690,7 +1693,8 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       if (path === '/v1/voice/token') return Response.json({ allowed: true, token: 'hosted-test-token',
         leaseId: 'hosted-test-lease', bindingNonce: 'hosted-test-binding', expiresAtMs: Date.now() + 55_000,
         endpointUrl: 'wss://hosted.example.test/v1/realtime', reservedSeconds: 55, purpose: 'conversation' });
-      if (path === '/v1/voice/session/complete' || path === '/v1/voice/session/release') return Response.json({ ok: true });
+      if (path === '/v1/voice/session/complete') return completeSession();
+      if (path === '/v1/voice/session/release') return Response.json({ ok: true });
     });
   }
 
@@ -1867,6 +1871,122 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       expect(call.replyRequests()).toBe(beforeQuestion + (disposition === 'stopped' ? 1 : 2));
     } finally {
       await call.close();
+    }
+  });
+
+  it.each(['recovers', 'ends', 'is refused', 'is stopped by consent withdrawal'] as const)('settles typed Hosted Voice text when reconnect %s', async outcome => {
+    const { VoiceGlance } = await import('@/components/voice/presence/VoiceGlance');
+    const { useVoiceSurfaceModel } = await import('@/components/voice/surface/useVoiceSurfaceModel');
+    const { t } = await import('@/text');
+    const { changeTextTestInstance } = await import('@/dev/testkit');
+    const { settleHostedVoiceEvents } = await import('@/voice/visual/hostedVoiceCall.testkit');
+    const { getVoiceSessionAttemptId, getVoiceSessionPresentedBinding } = await import('@/voice/session/voiceSessionStore');
+    const { sendVoiceSessionComposerText } = await import('@/voice/binding/sendVoiceSessionComposerText');
+    const browser = installVoiceWebRtcBrowserBoundary({
+      createAudioContext: () => new TestVoiceAudioContext() as unknown as AudioContext,
+    });
+    const capture = vi.spyOn(realtimeMicSession, 'createRealtimeMicSession').mockImplementation(browser.createMicSession);
+    const reconnectOpening = createDeferred<() => void>();
+    let lineCut = false;
+    const completeSession = vi.fn(() => lineCut
+      ? Response.json({ error: 'upstream_error' }, { status: 503 })
+      : Response.json({ ok: true }));
+    serveHostedVoiceCalls(reconnectOpening.resolve, completeSession);
+    const voice = voiceSettingsParse(environment.persistedAccountSettings.voiceSettingsV1);
+    await environment.configureVoice({ ...acceptHostedVoiceProcessing(voice), providerId: HAPPIER_HOSTED_VOICE_PROVIDER_ID });
+    function Dock() {
+      const model = useVoiceSurfaceModel({ variant: 'sidebar', sessionId: null });
+      return model ? React.createElement(VoiceGlance, { model, presentation: 'companion' }) : null;
+    }
+    const screen = await renderScreen(React.createElement(React.Fragment, null,
+      React.createElement(VoiceSessionRuntime), React.createElement(Dock)));
+    const lifecycle = getVoiceSessionLifecycleController()!;
+    const sentTexts = () => XaiVoiceWebSocket.instances.flatMap(socket => socket.sent.map(frame => JSON.parse(frame)))
+      .filter(event => event.type === 'conversation.item.create' && event.item?.role === 'user')
+      .flatMap(event => event.item.content.map((part: { text?: string }) => part.text));
+    try {
+      await act(async () => { await lifecycle.toggle(null); });
+      expect(getVoiceSessionSnapshot()).toMatchObject({ status: 'connected', adapterId: HAPPIER_HOSTED_VOICE_PROVIDER_ID });
+      const binding = getVoiceSessionPresentedBinding()!;
+      const attemptId = getVoiceSessionAttemptId();
+      lineCut = true;
+      XaiVoiceWebSocket.instances[0]!.emit('close', { code: 1006, reason: '' });
+      const release = await reconnectOpening.promise;
+      const replacement = XaiVoiceWebSocket.instances[1]!;
+      expect(getVoiceSessionSnapshot()).toMatchObject({ status: 'connecting', presentationState: 'reconnecting' });
+      expect(replacement.readyState).toBe(XaiVoiceWebSocket.CONNECTING);
+      if (outcome === 'is stopped by consent withdrawal') {
+        const { hostedProcessingAcceptedV1: _accepted, ...privacy } = storage.getState().settings.voice.privacy;
+        await act(async () => environment.configureVoice({ ...storage.getState().settings.voice, privacy }));
+        await vi.waitFor(() => expect(getVoiceSessionSnapshot()).toMatchObject({ status: 'disconnected', canStop: false }));
+        expect(completeSession).toHaveBeenCalled();
+        expect(browser.micTrack.readyState).toBe('ended');
+        expect(XaiVoiceWebSocket.instances).toHaveLength(2);
+        return;
+      }
+      const text = 'Which branch contains the fixtures?';
+      const handled = vi.fn(async () => {});
+      const blocked = vi.fn(async () => {});
+      let settled = false;
+      const send = sendVoiceSessionComposerText({
+        conversationSessionId: binding.conversationSessionId, text,
+        getAdapter: id => getVoiceAdapterRegistry().get(id),
+        pendingPort: {
+          enqueuePendingMessage: async ({ localId }) => ({ localId, accepted: true, externalHandoffClaimed: true }),
+          markPendingDeliveryHandled: handled,
+          blockPendingDelivery: blocked,
+        },
+      }).finally(() => { settled = true; });
+      await settleHostedVoiceEvents();
+      expect(getVoiceSessionAttemptId(), 'Send must keep the original attempt').toBe(attemptId);
+      expect(voiceRequest.mock.calls.filter(([path]) => path === '/v1/voice/token')).toHaveLength(1);
+      expect(replacement.readyState).toBe(XaiVoiceWebSocket.CONNECTING);
+      expect(completeSession).not.toHaveBeenCalled();
+      expect(settled).toBe(false);
+      expect(sentTexts()).not.toContain(text);
+
+      if (outcome === 'ends') {
+        await act(async () => lifecycle.stop(binding.controlSessionId).catch(() => undefined));
+        expect(completeSession).toHaveBeenCalled();
+        expect(getVoiceSessionSnapshot()).toMatchObject({ status: 'disconnected', canStop: false });
+      } else if (outcome === 'is refused') {
+        replacement.emit('close', { code: 4001, reason: 'voice_balance_depleted' });
+      } else {
+        const field = screen.findAll(node => node.props?.accessibilityLabel === t('voicePresence.typeToVoice')
+          && (node.props.onChangeText || node.props.onComposerChange || node.props.onChange))[0];
+        await act(async () => { changeTextTestInstance(field, text); });
+        expect(field?.props.textSource.getPrompt()).toBe(text);
+        expect(screen.findByTestId('new-session-composer-send')?.props.accessibilityState).toMatchObject({ disabled: false });
+        lineCut = false;
+        release();
+      }
+      if (outcome === 'recovers') {
+        await expect(send).resolves.toMatchObject({ ok: true, disposition: 'settled' });
+        expect(getVoiceSessionAttemptId()).toBe(attemptId);
+        expect(getVoiceSessionPresentedBinding()?.conversationSessionId).toBe(binding.conversationSessionId);
+        expect(XaiVoiceWebSocket.instances).toHaveLength(2);
+        expect(sentTexts().filter(words => words === text)).toEqual([text]);
+        expect(completeSession).not.toHaveBeenCalled();
+        expect(handled).toHaveBeenCalledOnce();
+        expect(blocked).not.toHaveBeenCalled();
+      } else {
+        await expect(send).resolves.toMatchObject({ ok: false, reason: 'terminal_rejected' });
+        if (outcome === 'is refused') {
+          expect(getVoiceSessionSnapshot()).toMatchObject({ status: 'error', errorCode: 'voice_balance_depleted' });
+        }
+        expect(XaiVoiceWebSocket.instances).toHaveLength(2);
+        expect(sentTexts()).not.toContain(text);
+        expect(handled).not.toHaveBeenCalled();
+        expect(blocked).toHaveBeenCalledOnce();
+      }
+    } finally {
+      lineCut = false;
+      await screen.unmount();
+      await lifecycle.dispose();
+      setVoiceSessionLifecycleController(null);
+      capture.mockRestore();
+      browser.restore();
+      vi.unstubAllGlobals();
     }
   });
 

@@ -3,6 +3,7 @@ import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionE
 import type { ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { isHostedVoiceStartFailure, type HostedVoiceStartFailure } from '@/voice/minutes/hostedVoiceStartCopy';
 import { isHostedVoiceStopCause, type HostedVoiceStopCause } from '@happier-dev/protocol/voice/hostedVoice';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { SERVER_UNREACHABLE_ERROR_CODE } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 
 import { normalizeRecognizedTranscriptText } from '@/voice/transcript/normalizeRecognizedTranscriptText';
@@ -154,6 +155,7 @@ type ActiveDictation = {
     cancelled: boolean;
     failed: boolean;
     retryableRecording: boolean;
+    accountRetirement: ReturnType<ServerAccountScopeLifetime['onRetire']> | null;
     stopCapturePromise: Promise<Awaited<ReturnType<DictationCaptureOwner['stopCapture']>>> | null;
     stopCaptureSettled: boolean;
     stopSessionPromise: Promise<void> | null;
@@ -180,6 +182,7 @@ export type FinalizedDictationCleanup = (input: Readonly<{
 
 export type VoiceDictationController = Readonly<{
     cancel: (sessionId?: string | null) => Promise<void>;
+    releaseComposer: (sessionId: string) => Promise<void>;
     discard: (sessionId: string) => Promise<void>;
     retry: (sessionId: string, invocation?: ActionExecutorContext) => Promise<VoiceDictationToggleResult>;
     dismissFailure: (failureId: number) => void;
@@ -194,6 +197,7 @@ export type VoiceDictationController = Readonly<{
 
 export function createVoiceDictationController(deps: Readonly<{
     captureOwner: DictationCaptureOwner;
+    captureAccountLifetime?: () => ServerAccountScopeLifetime | null;
     getSettings: () => any;
     nativeAudioSessionCoordinator?: VoiceAudioSessionCoordinator | null;
     resolveExecutionMachineId?: () => string | null;
@@ -284,6 +288,7 @@ export function createVoiceDictationController(deps: Readonly<{
             void stopCapture(attempt).catch(() => {});
         }
         attempt.cleanupPromise ??= (async () => {
+            attempt.accountRetirement?.dispose();
             const artifactCleanup = cleanupArtifact(attempt);
             await stopSessionAfterCapture(attempt);
             if (active !== attempt) return;
@@ -638,6 +643,7 @@ export function createVoiceDictationController(deps: Readonly<{
             cancelled: false,
             failed: false,
             retryableRecording: false,
+            accountRetirement: null,
             stopCapturePromise: null,
             stopCaptureSettled: false,
             stopSessionPromise: null,
@@ -646,6 +652,9 @@ export function createVoiceDictationController(deps: Readonly<{
             cleanupPromise: null,
         };
         active = attempt;
+        attempt.accountRetirement = deps.captureAccountLifetime?.()?.onRetire(() => {
+            if (active === attempt) void cancel(sessionId);
+        }) ?? null;
         publish({ sessionId, status: 'starting' });
         try {
             const captureStart = deps.captureOwner.startCapture({
@@ -704,6 +713,10 @@ export function createVoiceDictationController(deps: Readonly<{
 
     return {
         cancel,
+        releaseComposer: async (sessionId) => {
+            if (active?.sessionId === sessionId.trim() && active.retryableRecording) return;
+            await cancel(sessionId);
+        },
         discard: (sessionId) => cancel(sessionId, { awaitTeardown: true }),
         retry: async (sessionId, invocation) => {
             const attempt = active;
