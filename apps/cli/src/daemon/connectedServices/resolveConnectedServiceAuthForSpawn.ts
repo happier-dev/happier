@@ -11,7 +11,9 @@ import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connected-acc
 import { isOwnedQualifiedConnectedAccountGroupMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import type { ConnectedServiceCredentialReconnectCauseV1 } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 
+import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
 import type { CatalogAgentId } from '@/agent/catalog/ids';
+import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import type { ApiClient } from '@/api/api';
 import { logger } from '@/ui/logger';
 import { reconcileMemberRuntimeStateWithFreshQuotaEvidence } from './accountGroups/state/memberRuntimeState';
@@ -1407,9 +1409,14 @@ async function materializeAndVerifyConnectedServiceAuthForSpawn(params: Readonly
       materializedEnv: resolveNativeAgentLaunchEnvironment({
         processEnv: params.processEnv,
         environmentVariables: materialized.env,
-        // A guest's own Session is looked up as it will start: without the owner's values.
+        // A guest's probe uses the Machine's chosen executable with the requester's sign-in.
         unsetEnvironmentVariables: [...materialized.unsetEnvKeys ?? [], ...params.allowNativeAccountState === false
-          ? readWithheldHostEnvironmentNames({ processEnv: params.processEnv, launchEnvironment: materialized.env }) : []],
+          ? readWithheldHostEnvironmentNames({
+            processEnv: params.processEnv,
+            launchEnvironment: materialized.env,
+            agentCliPathKey: resolveAgentCliOverrideEnvKey(readAgentCatalogSnapshot({ agentId: params.agentId })
+              .agentDefinitionsById.get(params.agentId)?.runtimeSpec?.id ?? params.agentId),
+          }) : []],
       }).values,
       vendorResumeId: params.vendorResumeId,
       cwd: params.sessionDirectory,
