@@ -165,6 +165,19 @@ describe('a Read only or Plan member reporting to its lead', () => {
   });
 });
 
+it('allows a read-only turn to enter its own Session’s Plan', async () => {
+  const ingress = createHappierActionIngressExecutor({
+    executor: { execute: async (_id, input) => ({ ok: true, result: input }) },
+    callerSession, callerIsSession: true, readPlanModeId: () => 'native-plan',
+    readPermission: () => ({ mode: 'yolo', witness: { callerPermissionMode: 'read-only' } }),
+  });
+  const input = { modeId: 'plan' };
+  const context = { defaultSessionId: callerSession.sessionId };
+  expect(await ingress.execute('session.mode.set', input, context)).toEqual({ ok: true, result: { modeId: 'native-plan' } });
+  expect(await ingress.execute('session.mode.set', { ...input, sessionId: 'other-session' }, context))
+    .toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
+});
+
 describe('Happier Action ingress under a tool list', () => {
   const run = (onlyTools: readonly string[], actionId: ActionId, input: unknown = {}) => createHappierActionIngressExecutor({
     executor: { execute: async () => targetResult },

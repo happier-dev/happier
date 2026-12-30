@@ -7,10 +7,12 @@ import { ActionDefinitionV1Schema, type ActionDefinitionV1 } from '@happier-dev/
 import { readAgentStartActionV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import { ExecutionRunActionPermissionModeSchema } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
 import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { resolveEffectivePermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
 import { readActionSessionTargetField } from '@happier-dev/protocol/actions/executor/sessionTargets';
 import { normalizeSessionTargetV1, type ActionSessionAddressV1 } from '@happier-dev/protocol/actions/sessionTargetV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { parseAgentPermissionIntentV1Alias } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import { parseSessionPermissionModeAlias } from '@happier-dev/protocol/sessions/metadata/permission-modes';
 import type { PermissionMode } from '@/api/types';
 import { matchesAdmittedReviewVerificationAction, type ReviewVerificationScopeV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
@@ -120,8 +122,9 @@ function resolveHappierActionIngressMode(
   witness: ActionPermissionWitness | null,
   sessionModeKind: SessionModeKind | null | undefined,
 ): PermissionMode {
+  const callerPermissionMode = parseSessionPermissionModeAlias(witness?.callerPermissionMode ?? '');
   const currentPermissionMode = parseSessionPermissionModeAlias(currentMode ?? '')
-    ?? parseSessionPermissionModeAlias(witness?.callerPermissionMode ?? '')
+    ?? callerPermissionMode
     ?? 'default';
   const effective = witness?.causalPermissionAuthority ? resolveCausalPermissionMode({
     currentPermissionMode,
@@ -129,6 +132,9 @@ function resolveHappierActionIngressMode(
       causalPermissionAuthority: witness.causalPermissionAuthority,
       ...(witness.callerPermissionMode ? { callerPermissionMode: witness.callerPermissionMode } : {}),
     },
+  }) : callerPermissionMode ? resolveEffectivePermissionMode({
+    currentMode: callerPermissionMode,
+    admittedPermissionCeiling: parseAgentPermissionIntentV1Alias(currentPermissionMode),
   }) : null;
   const permissionMode = effective?.ok ? effective.effectiveMode : currentPermissionMode;
   return applySessionModePermissionCeiling(
