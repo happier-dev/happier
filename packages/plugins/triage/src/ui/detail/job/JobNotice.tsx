@@ -73,7 +73,7 @@ const SEAT_STYLE = Object.freeze({ height: 0, zIndex: 2 });
 /** Past the page's own margins, so the card keeps 12 from the screen's edges on a phone. */
 const CARD_PLACE_STYLE = Object.freeze({ position: 'absolute' as const, left: -8, right: -8, bottom: 12 });
 /** Over a foot the card stands clear of the foot's line. */
-const CARD_OVER_FOOT_STYLE = Object.freeze({ ...CARD_PLACE_STYLE, bottom: 24 });
+const CARD_OVER_FOOT_STYLE = Object.freeze({ ...CARD_PLACE_STYLE, bottom: 17 });
 /** The width of a phone, and no wider beside a list: one compact card in the middle. */
 const CARD_STYLE = Object.freeze({ width: '100%' as const, maxWidth: 420 });
 const WORDS_STYLE = Object.freeze({ minWidth: 0 });

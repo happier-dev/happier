@@ -144,7 +144,7 @@ export const PaneHeaderLineView = React.memo(function PaneHeaderLineView(props: 
             const onPress = segment.onPress;
             const fact = (hovered: boolean) => <>
                 {'icon' in segment ? <Icon name={segment.icon} size={ICON_SIZE.xs} color={hovered ? theme.colors.text.primary : theme.colors.text.secondary} /> : null}
-                <Text numberOfLines={1} style={[styles.subtitle, large ? styles.largeSubtitle : null, styles.iconFactText, hovered ? styles.linkHovered : null]}>{segment.text}</Text>
+                <Text numberOfLines={1} style={[styles.subtitle, large ? styles.largeSubtitle : null, 'icon' in segment ? styles.iconFactText : null, hovered ? styles.linkHovered : null]}>{segment.text}</Text>
             </>;
             return (
                 <View key={index} style={[styles.iconFact, holdsWhole(segment, index) ? styles.followingFact : null]}>

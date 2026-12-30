@@ -72,6 +72,33 @@ it('gives a short phase the room of its name out of the large ones, with marks o
   expect(last.x + last.width).toBeLessThanOrEqual(611.001);
 });
 
+it('keeps a long phase name clear of the next one where the page is narrow', () => {
+  const sizes = { Understand: 14, Build: 48, Move: 27, Try: 30, Switch: 21, 'Clean up': 0 };
+  const groups = Object.entries(sizes).map(([title, size]) => ({ key: title, title, marks: Array.from({ length: size }, (_, index) => ({
+    key: `${title}-${index}`, state: 'waiting', step: Math.floor(index / 6),
+  })) satisfies PiecePictureMark[] }));
+  const layout = layoutPiecePicture(groups, 600);
+  const [understand, build] = layout.spans;
+  // The word itself is 82 px wide.
+  expect(build!.x - understand!.x).toBeGreaterThanOrEqual(82 + 16);
+  const last = layout.spans.at(-1)!;
+  expect(last.x + last.width).toBeLessThanOrEqual(600.000001);
+  expectPlaced(layout, groups.flatMap(group => group.marks));
+});
+
+it('gives a small job’s free width to the phase names that need it', () => {
+  const sizes = { 'Look at what we have': 4, 'Build the shop': 14, 'Move the orders': 4, 'Open it': 4 };
+  const groups = Object.entries(sizes).map(([title, size]) => ({ key: title, title, marks: Array.from({ length: size }, (_, index) => ({
+    key: `${title}-${index}`, state: 'waiting', step: 0,
+  })) satisfies PiecePictureMark[] }));
+  const { spans } = layoutPiecePicture(groups, 1072);
+  // The first name is 143 px wide.
+  expect(spans[0]!.width).toBeGreaterThanOrEqual(143);
+  // A page without room to spare still ends where it ends.
+  const last = layoutPiecePicture(groups, 460).spans.at(-1)!;
+  expect(last.x + last.width).toBeLessThanOrEqual(460.001);
+});
+
 it('stands independent pieces of each part four high while the width allows it, and higher where it runs out', () => {
   const groups = Array.from({ length: 7 }, (_, group) => ({ key: String(group),
     marks: Array.from({ length: 10 }, (_, index) => ({ key: `${group}-${index}`, state: 'waiting' as const, step: 0 })) }));

@@ -303,6 +303,8 @@ const DETAIL_PARKED_STYLE_V1 = Object.freeze({ display: 'none' as const });
 /** The entry's reason leading the inline identity's facts line, when it adds information. */
 export const TRIAGE_DETAIL_REASON_TEST_ID_V1 = 'triage-detail-reason';
 const DETAIL_FILL_STYLE_V1 = Object.freeze({ flex: 1, minWidth: 0, minHeight: 0 });
+/** Notes stands clear of the properties above it, as a job's count does. */
+const DETAIL_TASK_AIR_STYLE_V1 = Object.freeze({ paddingTop: 12 });
 /** The story's clip stands in the page's gutter, so a fill or a focus ring that hangs over the page's edge is drawn whole. */
 const DETAIL_TASK_SCROLL_STYLE_V1 = Object.freeze({ ...DETAIL_FILL_STYLE_V1, marginLeft: -10 });
 const DETAIL_TASK_SCROLL_CONTENT_STYLE_V1 = Object.freeze({ paddingLeft: 10 });
@@ -1791,7 +1793,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
     const wrapWholeSurface = (notes: React.ReactElement) => !isTask ? <>{notes}{subjectRuns}</> : (
       <ScrollArea clipContentOverflow style={DETAIL_TASK_SCROLL_STYLE_V1} contentContainerStyle={footed ? DETAIL_TASK_SCROLL_FOOTED_CONTENT_STYLE_V1 : DETAIL_TASK_SCROLL_CONTENT_STYLE_V1}
         testID={TRIAGE_DETAIL_TASK_SCROLL_TEST_ID_V1}>
-      <Stack gap={job.model === null ? 'xlarge' : 'medium'}>
+      <Stack gap={job.model === null ? 'xlarge' : 'medium'} style={job.model === null && props.pushed !== true ? DETAIL_TASK_AIR_STYLE_V1 : undefined}>
       {props.pushed === true ? <Tabs.Lead /> : null}
       <TriageTaskStory
         task={task}
