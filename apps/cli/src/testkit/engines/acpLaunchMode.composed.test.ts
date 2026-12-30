@@ -4,10 +4,12 @@ import { getAgentSessionModeDescriptor } from '@happier-dev/agents';
 import { createReducer, reducer } from '@happier-dev/session-core/reducer';
 import { normalizeToolCallForRendering } from '@happier-dev/session-core/tools';
 import {
-  withAntigravityEngine, withCodeBuddyEngine, withCodexAcpEngine, withCopilotEngine, withCursorEngine,
+  withAntigravityEngine, withCodeBuddyEngine, withCopilotEngine, withCursorEngine,
   withDevinEngine, withGeminiEngine, withGrokEngine, withKiloEngine, withKimiPlanEngine, withOhMyPiEngine,
-  withOpenCodeAcpEngine, withQwenEngine,
+  withQwenEngine,
 } from './acp';
+import { withCodexEngine } from './codex';
+import { withOpenCodeEngine } from './opencode';
 import { openSession, startRun, type EngineConversation } from './host';
 
 const standardPlan = 'https://agentclientprotocol.com/protocol/session-modes#plan';
@@ -47,7 +49,6 @@ it.each([
 it.each([
   { name: 'Antigravity', withEngine: withAntigravityEngine },
   { name: 'CodeBuddy', withEngine: withCodeBuddyEngine },
-  { name: 'Codex ACP', withEngine: withCodexAcpEngine },
   { name: 'Copilot', withEngine: withCopilotEngine },
   { name: 'Cursor', withEngine: withCursorEngine },
   { name: 'Devin', withEngine: withDevinEngine },
@@ -56,7 +57,6 @@ it.each([
   { name: 'Kilo', withEngine: withKiloEngine },
   { name: 'Kimi', withEngine: withKimiPlanEngine },
   { name: 'Oh My Pi', withEngine: withOhMyPiEngine },
-  { name: 'OpenCode ACP', withEngine: withOpenCodeAcpEngine },
   { name: 'Qwen', withEngine: withQwenEngine },
 ])('refuses a workspace edit in picker Plan with Default permissions on $name', ({ withEngine }) =>
   withEngine(async engine => {
@@ -71,6 +71,24 @@ it.each([
       expect(session.asked).toBe(0);
     } finally { await session.dispose(); }
   }, undefined, ['default', 'plan', standardPlan]));
+
+it.each([
+  { name: 'Codex App Server', withEngine: withCodexEngine },
+  { name: 'OpenCode server', withEngine: withOpenCodeEngine },
+])('confines the first picker Plan input with Default permissions on $name', ({ withEngine }) =>
+  withEngine(async engine => {
+    const plan = getAgentSessionModeDescriptor(engine.agentId)?.planModeId;
+    if (!plan) throw new Error(`${engine.agentId} has no catalog Plan mode`);
+    const session = await openSession({ ...engine, acpSessionModeId: plan }, 'Inspect the workspace');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts[0]).toMatchObject({
+        text: expect.stringContaining('Inspect the workspace'), readOnlyWorkspace: true,
+      }));
+      await engine.vendor.say('The workspace is ready for review.');
+      await engine.vendor.finishTurn();
+      expect(await session.outcome()).toMatchObject({ status: 'completed' });
+    } finally { await session.dispose(); }
+  }));
 
 it('applies a native mode change between two inputs in a Session', () => withGrokEngine(async engine => {
   const { vendor } = engine;
