@@ -100,7 +100,7 @@ import {
   type ApprovalDecisionOptions,
 } from '@/components/tools/shell/approvals/useApprovalDecisionHandler';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
-import { presentApprovalFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
+import { presentApprovalFailureOutcome, readApprovalOfflineMachineId } from '@/components/tools/shell/approvals/approvalFailureOutcome';
 import { presentApprovalResultDelivery, readApprovalResultDelivery } from '@/components/approvals/approvalResultDelivery';
 import { useRetargetNavigationFocusReturnIntent } from '@/keyboard/focusReturn';
 import { useApprovalResultDestination, useApprovalSessionReading } from './useApprovalSessionReading';
@@ -110,7 +110,7 @@ import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRout
 import { useSessionAudienceContext } from '@/hooks/teams/useSessionAudienceContext';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { useAccountInventoryDemand } from '@/sync/store/hooks';
+import { useAccountInventoryDemand, useServerScopedMachineName } from '@/sync/store/hooks';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { projectUiSessionAwareness } from '@/sync/domains/session/awareness/sessionAwareness';
 import { projectApprovalArtifactAccountActor } from '@/sync/domains/artifacts/approvalArtifactAccountActor';
@@ -383,6 +383,7 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
     return sessionId ? resolvePreferredServerIdForSessionId(sessionId) ?? null : null;
   }, [artifactServerId, replayRoute?.serverId, parsed, requestedServerId, sessionId]);
   const askingWorkflowRun = useApprovalRequesterWorkflowRun(matchedBody, approvalServerId);
+  const offlineMachineName = useServerScopedMachineName(approvalServerId, readApprovalOfflineMachineId(builtInExecutionFailure), { loadHistorical: false });
   // A deploy names its decision and consequence from its own review (lab d3); others keep the request's title.
   const deploymentDecision = useDeploymentReviewDecision(deploymentReview,
     parsed?.kind === 'built_in' ? parsed.request.actionId : null, approvalServerId,
@@ -770,7 +771,7 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
     : null;
   // The same outcome the composer card reads, so one failed request names itself alike on both.
   const failureOutcome = parsed.kind === 'built_in' && builtInExecutionFailure
-    ? presentApprovalFailureOutcome(parsed.request, builtInExecutionFailure) : null;
+    ? presentApprovalFailureOutcome(parsed.request, builtInExecutionFailure, offlineMachineName) : null;
   const failureTechnicalDetails = [
     ...(failureOutcome?.technicalDetails ?? (executionFailureResult && executionFailure?.code
       ? presentActionExecutionFailure(executionFailureResult, executionFailure.reason, { closedCodesOnly: true }).technicalDetails

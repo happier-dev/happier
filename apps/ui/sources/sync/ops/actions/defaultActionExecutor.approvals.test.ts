@@ -2997,6 +2997,30 @@ describe('createDefaultActionExecutor approvals', () => {
             account.dispose();
         }
     });
+    it('names the Machine that is off and keeps the Ask open for another try', async () => {
+        const artifactId = 'offline-origin-machine';
+        await seedApproval(artifactId, ApprovalRequestV2Schema.parse({
+            v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1, summary: 'Review original Machine read',
+            createdBy: { surface: 'cli' }, requestedSurface: 'cli',
+            approval: { flow: 'deferred', result: 'required' },
+            actionId: 'paths.list_recent', actionArgs: { machineId: 'machine-exact', limit: 10 },
+            executionOriginV1: { v: 1, authority: 'account_automation', surface: 'cli', caller: { kind: 'host' },
+                serverId: homeId, serverIdentityId: 'srv_approval_home', accountId: 'account-a',
+                machineId: 'machine-exact', actionId: 'paths.list_recent', requestId: 'offline-origin-request' },
+        }));
+        const { createMachineFixture, createMachineMetadataFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { storage } = await import('@/sync/domains/state/storage');
+        storage.getState().applyMachines([createMachineFixture({ id: 'machine-exact', metadata: createMachineMetadataFixture({ displayName: 'Studio' }) })], true, { sourceServerId: homeId });
+        const transport = await import('@/sync/api/externalActionAccountTransport');
+        const machineTransport = vi.spyOn(transport, 'executeOriginalAccountMachineAction').mockResolvedValue({ ok: false,
+            errorCode: 'target_unavailable', error: 'target_unavailable', effectAttempted: false,
+            details: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' } });
+        try {
+            expect(await executor.execute('approval.request.decide', { artifactId, decision: 'approve' }, context()))
+                .toMatchObject({ ok: false, errorCode: 'target_unavailable', details: { reason: 'machine_offline', machineDisplayName: 'Studio' } });
+            expect(persistedApproval(artifactId).status).toBe('open');
+        } finally { machineTransport.mockRestore(); }
+    });
     it('keeps a deferred Ask open when Home cannot route its decision to the Machine', async () => {
         const artifactId = 'missing-origin-machine';
         await seedApproval(artifactId, ApprovalRequestV2Schema.parse({

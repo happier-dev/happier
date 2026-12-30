@@ -18,7 +18,7 @@ import { DeploymentTemplateInstantiationPartialV1Schema } from '@happier-dev/pro
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 
-import { presentActionFailureOutcome, presentActionFailureTechnicalDetails, presentApprovalFailureOutcome } from './approvalFailureOutcome';
+import { presentActionFailureOutcome, presentActionFailureTechnicalDetails, presentApprovalFailureOutcome, readApprovalOfflineMachineId } from './approvalFailureOutcome';
 import { presentRecordedApprovalFailure } from './useApprovalDecisionHandler';
 import { formatApprovalStatusLabel, resolveApprovalDisplayStatus } from '@/components/approvals/approvalStatusLabel';
 import { readDeploymentActionError } from '@/components/projects/deployments/deploymentActionOutcome';
@@ -114,6 +114,27 @@ it.each([
     const expected = { reason: t(reason), code: errorCode, message: null };
     expect.soft(presentActionFailureOutcome(failure, undefined, t('approvals.failureNoReason'))).toMatchObject(expected);
     expect(presentApprovalFailureOutcome(request, failure)).toMatchObject(expected);
+});
+
+it.each([
+    ['machine_offline', { failure: { ok: false, errorCode: 'machine_offline', error: 'machine_offline', details: { machineId: 'studio' } } },
+        'errors.machineNotAnsweringNamed'],
+    ['session_not_running', {}, 'errors.sessionNotRunning'],
+] as const)('says why an approved second opinion stopped (%s) and that the Agent has to ask again', (errorCode, details, reason) => {
+    const request = ApprovalRequestV2Schema.parse({
+        v: 2, status: 'failed', createdAtMs: 1, updatedAtMs: 3, createdBy: { surface: 'agent', sessionId: 'source' },
+        requestedSurface: 'agent', actionId: 'discussion.second_opinion.start', actionArgs: null,
+        summary: 'Get a second opinion', decision: { kind: 'approve', decidedAtMs: 2 },
+        executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', caller: { kind: 'host' },
+            serverId: 'home', sessionId: 'source', actionId: 'discussion.second_opinion.start', requestId: 'review' },
+        execution: { executedAtMs: 3, ok: false, errorCode, error: errorCode,
+            details: { status: 'pending', stage: 'invite', errorCode, grantedAccountIds: [], ...details } },
+    });
+    const failure = readApprovalExecutionFailure(request);
+    if (!failure) throw new Error('Missing second opinion refusal');
+    expect(readApprovalOfflineMachineId(failure)).toBe(errorCode === 'machine_offline' ? 'studio' : null);
+    expect(presentApprovalFailureOutcome(request, failure, 'Studio').reason)
+        .toBe(`${reason === 'errors.sessionNotRunning' ? t(reason) : t(reason, { machine: 'Studio' })} ${t('approvals.askAgentToRequestAgain')}`);
 });
 
 it('says cancelled approved work stopped before it finished, wherever its record is read', () => {

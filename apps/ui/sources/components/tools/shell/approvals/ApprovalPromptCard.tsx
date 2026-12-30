@@ -38,7 +38,7 @@ import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { ApprovalPreviewSummary, ApprovalPreviewSummaryRenderScope } from '@/components/approvals/ApprovalPreviewCard';
 import { WorkflowApprovalReason, type WorkflowApprovalReasonHref } from '@/components/approvals/WorkflowApprovalReason';
 import { ServiceOutputDisclosure } from '@/components/sessions/localServices/ServiceOutputDisclosure';
-import { presentActionFailureOutcome, presentApprovalFailureOutcome, resolveApprovalActionTitle } from './approvalFailureOutcome';
+import { presentActionFailureOutcome, presentApprovalFailureOutcome, readApprovalOfflineMachineId, resolveApprovalActionTitle } from './approvalFailureOutcome';
 import { useFailedApprovalDismissal } from './failedApprovalDismissal';
 import { ActionApprovalFieldsCard, ApprovalTechnicalDetails } from '@/components/approvals/ActionApprovalFieldsCard';
 import { DeploymentRequestFacts, readDeploymentRequest } from '@/components/approvals/DeploymentRequestFacts';
@@ -92,6 +92,7 @@ import { ApprovalDecisionBar } from '@/components/approvals/ApprovalDecisionBar'
 import { useApprovalResultResend } from '@/components/approvals/useApprovalResultResend';
 import { readApprovedRequestContinuation } from '@/sync/domains/artifacts/approvalContinuation';
 import { isLeftBehindWithoutCall, runsInApprovingApp, useApprovalExecutorComputer } from '@/components/approvals/approvalLeftBehind';
+import { useServerScopedMachineName } from '@/sync/domains/state/storage';
 import { useApprovalAnswerInFlight } from '@/sync/domains/artifacts/approvalsDecidingHere';
 import { PublicLinkApprovalChoiceField, readPublicLinkApprovalWithheldHint, usePublicLinkApprovalChoice } from '@/components/sharing/PublicLinkApprovalChoice';
 import { withoutPublicLinkNetworkFact } from '@/components/sharing/publicLinkApprovalRequest';
@@ -477,9 +478,10 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
         () => readApprovalExecutionFailure(props.approval),
         [props.approval],
     );
+    const offlineMachineName = useServerScopedMachineName(approvalHome.serverId, readApprovalOfflineMachineId(executionFailure), { loadHistorical: false });
     const failureOutcome = React.useMemo(
-        () => executionFailure ? presentApprovalFailureOutcome(props.approval, executionFailure) : null,
-        [executionFailure, props.approval],
+        () => executionFailure ? presentApprovalFailureOutcome(props.approval, executionFailure, offlineMachineName) : null,
+        [executionFailure, offlineMachineName, props.approval],
     );
     // A declined request keeps its review at its originating call: what was asked, and that the person said no.
     const declined = (props.approval.status === 'rejected' || props.approval.status === 'canceled') && executionFailure === null;

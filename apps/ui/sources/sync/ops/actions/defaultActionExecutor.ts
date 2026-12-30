@@ -817,6 +817,15 @@ export function isApprovalExecutionOriginCurrentForAccountContext(input: Readonl
   return areServerProfileIdentifiersEquivalent(input.origin.serverId, input.accountServerId) || stale('home_changed');
 }
 
+/** Home refused a Machine that can't answer. The person reads which one. */
+function nameUnavailableMachine(failure: ActionExecuteFailure, machine: Parameters<typeof readDisplayedMachineName>[0]): ActionExecuteFailure {
+  const machineDisplayName = failure.errorCode === 'target_unavailable' && readMachineAvailabilityReason(failure.details)
+    ? readDisplayedMachineName(machine) : null;
+  if (!machineDisplayName) return failure;
+  const details = readRecord(failure.details);
+  return { ...failure, details: { ...details, diagnostic: details.diagnostic ?? failure.details, machineDisplayName } };
+}
+
 export async function replayApprovalRequestAtExactDaemon(input: Readonly<{
   artifactId: string;
   decision: 'approve' | 'reject';
@@ -1509,15 +1518,7 @@ function deferActionPort<T>(create: () => T): () => T {
             accountLifetime: accountContext.accountLifetime, machineId: executionTarget.machineId,
             target: agentTarget, failureCode: execution.errorCode, signal,
           });
-          if (context.surface === 'ui' && isPresentUserHostInvocation(context)
-            && execution.errorCode === 'target_unavailable' && readMachineAvailabilityReason(execution.details)) {
-            const machineDisplayName = readDisplayedMachineName(machine);
-            if (machineDisplayName) {
-              const details = readRecord(execution.details);
-              return { ...execution, details: { ...details, diagnostic: details.diagnostic ?? execution.details, machineDisplayName } };
-            }
-          }
-          return execution;
+          return context.surface === 'ui' && isPresentUserHostInvocation(context) ? nameUnavailableMachine(execution, machine) : execution;
         }
         const result = readForwardedSpawnResult(execution.result);
         if (startsWithoutSignIn && 'type' in result
@@ -5255,7 +5256,8 @@ function deferActionPort<T>(create: () => T): () => T {
             } });
           if (recorded) return buildApprovalDecisionResult(recorded);
         }
-        if (execution) return execution;
+        if (execution) return execution.ok ? execution
+          : nameUnavailableMachine(execution, resolveServerScopedMachine(storage.getState(), accountContext.serverId, machineId));
       }
       if (decidingOpenRequest) return null;
       if (decision === 'approve') {

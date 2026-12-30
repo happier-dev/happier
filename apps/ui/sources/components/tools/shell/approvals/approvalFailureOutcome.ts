@@ -33,6 +33,8 @@ import { resolveActionTitle } from '@/text/actionTitles';
 import { formatWorkflowProblemMessage } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { isWorkflowOperationErrorCode, WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { resolveReasonCopy } from '@/sync/domains/surfaces/copy';
+import { resolveMachineAvailabilityReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import { DISCUSSION_SECOND_OPINION_START_ACTION_ID_V1 } from '@happier-dev/protocol/discussions/idsV1';
 import { resolveActionExecutionFailureMessage, resolveTeardownPreviewUnavailableMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { readSessionSpawnNewFailure, resolveSessionSpawnNewResultFailureMessage } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
 import { resolveLocalServiceOutput, type LocalServiceOutputRecovery } from '@/sync/domains/local/services/serviceFailure';
@@ -408,11 +410,26 @@ export function readFailedApprovalReason(parsed: ParsedApprovalArtifactBodyV1): 
     return reason === t('approvals.failureNoReason') ? undefined : reason;
 }
 
+/** The reviewer's computer that was off when an approved second opinion ran. */
+export function readApprovalOfflineMachineId(failure: ActionExecuteFailure | null): string | null {
+    if (failure?.errorCode !== 'machine_offline') return null;
+    const machineId = asDetailsRecord(asDetailsRecord(asDetailsRecord(failure.details)?.failure)?.details)?.machineId;
+    return typeof machineId === 'string' ? machineId : null;
+}
+
+/** This request is finished, so posting it again is no way out: the Agent asks again, and what exists already is used again. */
+function readSecondOpinionRecovery(approval: ApprovalRequest, failure: ActionExecuteFailure, machineName?: string | null): string | null {
+    if (approval.actionId !== DISCUSSION_SECOND_OPINION_START_ACTION_ID_V1) return null;
+    const cause = failure.errorCode === 'machine_offline' ? resolveMachineAvailabilityReasonCopy(failure.errorCode, machineName)
+        : failure.errorCode === 'session_not_running' ? t('errors.sessionNotRunning') : null;
+    return cause && `${cause} ${t('approvals.askAgentToRequestAgain')}`;
+}
+
 /**
  * What a settled approval whose effect failed says to a person: a plain headline for the outcome, a readable
  * reason when the failure has one, and the executor's own words and code for the Details disclosure.
  */
-export function presentApprovalFailureOutcome(approval: ApprovalRequest, failure: ActionExecuteFailure): Readonly<{
+export function presentApprovalFailureOutcome(approval: ApprovalRequest, failure: ActionExecuteFailure, machineName?: string | null): Readonly<{
     headline: string;
     /** Readable failure copy or the typed projector's recovery; null when neither is recorded. */
     reason: string | null;
@@ -442,7 +459,7 @@ export function presentApprovalFailureOutcome(approval: ApprovalRequest, failure
                 // Sign-in rules share this code, so only the friend request says what it means here.
                 : approval.actionId === 'friends.add' && failure.errorCode === 'provider-required' ? t('friends.bothMustHaveGithub')
                 // The Home refused the signed request before any effect: its cause, said once.
-                : presented.reason ?? readUnwordedFailureReason(failure, presented.message),
+                : readSecondOpinionRecovery(approval, failure, machineName) ?? presented.reason ?? readUnwordedFailureReason(failure, presented.message),
         message: presented.message,
         code: presented.code,
         technicalDetails,
