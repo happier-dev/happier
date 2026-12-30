@@ -152,7 +152,7 @@ function MountedBrowserActionReference(props: Readonly<{
     // An open that failed, or still waits for its answer, has no page yet, so there is nothing to watch.
     const watch = props.outcome === null || props.outcome === 'failed' || (props.outcome === 'pending' && reference.verb === 'open')
         ? null : reference.watch;
-    if (props.outcome === null && !screenshot) return null;
+    if (props.outcome === null && !screenshot && !reference.cleanupFailure) return null;
 
     return (
         <View style={stylesheet.root} testID={testID}>
@@ -161,6 +161,9 @@ function MountedBrowserActionReference(props: Readonly<{
                 <Text style={stylesheet.action} numberOfLines={1} testID={`${testID}-label`}>{describeBrowserAction(reference, props.outcome)}</Text>
                 {showPage ? <Text style={stylesheet.page} numberOfLines={1}>{`· ${reference.pageLabel}`}</Text> : null}
             </View> : null}
+            {reference.cleanupFailure ? <Text style={stylesheet.action}>
+                {t('browserPresence.replacedTabKept')}
+            </Text> : null}
             {screenshot || (watch && props.sessionId) ? (
                 <View style={stylesheet.shot}>
                     {screenshot && props.sessionId ? (
