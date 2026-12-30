@@ -55,4 +55,40 @@ describe('the Timeline of a Session’s work', () => {
         expect(said('resumed:session:helper:next')).toBeUndefined();
         await screen.unmount();
     }, 180_000);
+
+    it('draws the lead and one branch on a phone, folds the rest and opens it in place, and follows whoever is chosen', async () => {
+        const { projectWork } = await import('./workProjection');
+        const { SessionWorkTimelineContent } = await import('./SessionWorkTimeline');
+        const names = ['page', 'email', 'codes'];
+        const projection = projectWork({
+            sessionId: 'lead', workflowHeadlineRuns: [], managedRuns: [], ownTriggerRunIds: new Set(), agentEntries: [],
+            reportSessions: names.map(sessionId => ({ sessionId, managerSessionId: 'lead', title: sessionId, agentId: null, facts: [], stalled: false, archived: false,
+                statusFacts: readSessionWorkStatusFacts(createSessionListRenderableSessionFixture({ active: true }), 100) })),
+            describeAgentStatus: entry => entry.status, describeProgress: () => '',
+        });
+        const told = (messageId: string, senderSessionId: string, sessionId: string, observedAt: number) =>
+            ({ kind: 'delivered' as const, senderSessionId, recipient: { sessionId, messageId }, observedAt, returned: false });
+        const history = { kind: 'ready', pages: [{ nextCursor: null, personInputs: [], exchanges: [told('a', 'codes', 'email', 20), told('b', 'email', 'page', 30)],
+            members: ['lead', ...names].map((sessionId, at) => ({ sessionId, starterSessionId: at ? 'lead' : null, startedAt: at, endedAt: null, turns: [], models: [] })) }] } as unknown as SessionWorkTimelineHistory;
+        const screen = await renderScreen(<SessionWorkTimelineContent serverId="home" onRetry={() => {}} live size="phone" projection={projection}
+            lead={{ key: 'session:lead', title: 'Gift cards', agentId: 'claude', startedAtMs: 0 }} onOpenItem={() => {}} history={history} />);
+        await React.act(async () => screen.findHostByTestId('session-work-timeline-scope')!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 600 } } }));
+        const row = (key: string) => screen.findByTestId(`session-work-timeline-row:${key}`);
+        // The last message was Email's, so its line is the one that is drawn.
+        expect(row('start:session:email')).toBeTruthy();
+        expect(row('start:session:page')).toBeNull();
+        expect(row('event:exchange:b')).toBeTruthy();
+        const fold = row('event:others:start:session:page')!;
+        expect(fold.props.accessibilityState).toMatchObject({ expanded: false });
+        await pressTestInstanceAsync(fold);
+        expect(row('event:others:start:session:page')!.props.accessibilityState).toMatchObject({ expanded: true });
+
+        await pressTestInstanceAsync(screen.findByTestId('session-work-timeline-follow:session:codes')!);
+        expect(row('start:session:codes')).toBeTruthy();
+        expect(row('start:session:email')).toBeNull();
+        expect(row('event:exchange:a')).toBeTruthy();
+        await pressTestInstanceAsync(screen.findByTestId('session-work-timeline-messages')!);
+        expect(row('event:exchange:a')).toBeNull();
+        await screen.unmount();
+    }, 180_000);
 });

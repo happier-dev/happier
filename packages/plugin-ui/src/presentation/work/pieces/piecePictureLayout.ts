@@ -1,6 +1,6 @@
 import type { PieceGroup } from './pieceGroup.js';
 
-/** One piece as the picture draws it: never an agent, always one Task, item or named part. */
+/** One piece as the picture draws it: one Task, item or named part. */
 export type PiecePictureMark = Readonly<{
   key: string;
   /** `unread`: outside this job, and nobody here can read its state. `new` and `gone`: what a proposed change adds or drops. */
@@ -9,6 +9,8 @@ export type PiecePictureMark = Readonly<{
   step: number;
   /** Not a part of the job, only waited for: drawn round. */
   outside?: boolean;
+  /** Not a piece at all: an agent, where nobody wrote a list of pieces. Drawn round, smaller and with more air. */
+  agent?: boolean;
 }>;
 
 export type PiecePictureBox = Readonly<{ key: string; x: number; y: number; size: number; mark: PiecePictureMark }>;
@@ -26,6 +28,17 @@ const GROUP_GAP = 22;
 const MARK_MIN = 2;
 const MARK_MAX = 24;
 const COLUMN_MAX = 9;
+/** Groups beside each other begin with columns this high and grow only where the width runs out. */
+const GROUP_ROWS_MIN = 4;
+const AGENT_MARK = 19;
+const AGENT_GAP = 8;
+/** Beside the chat and on a phone. */
+const AGENT_NARROW = { size: 14, gap: 6 } as const;
+const PIECE_NARROW = { size: 19, gap: 4 } as const;
+const BLOCK_COLUMNS = 5;
+/** From this many pieces on, one group is small enough to be seen with what stands under it (lab s=7, a Run's items). */
+const MANY_PIECES = 100;
+const MANY_NARROW = { size: 14, gap: 4 } as const;
 /** An empty or tiny group still has room for its name. */
 const GROUP_COLUMNS_MIN = 3;
 /** With what its label takes from the gap beside it, the room of an ordinary name ("Understand"). */
@@ -87,9 +100,27 @@ export function layoutPiecePictureMini(marks: readonly PiecePictureMark[]): Omit
 
 /** Pieces with nothing before or beside them lie along the width; only what doesn't fit there is stacked. */
 function readColumnMax(groups: readonly Group[], width: number): number {
-  const marks = groups.length === 1 ? groups[0]!.marks : [];
-  if (marks.length === 0 || marks.some(mark => mark.step !== marks[0]!.step)) return COLUMN_MAX;
+  if (groups.some(({ marks }) => marks.some(mark => mark.step !== marks[0]!.step))) return COLUMN_MAX;
+  if (groups.length > 1) {
+    const room = width - GROUP_GAP * (groups.length - 1);
+    for (let rows = GROUP_ROWS_MIN; rows < COLUMN_MAX; rows += 1) {
+      const columns = groups.reduce((sum, group) => sum + Math.max(GROUP_COLUMNS_MIN, Math.ceil(group.marks.length / rows)), 0);
+      if (columns * (MARK_MAX + GAP) <= room) return rows;
+    }
+    return COLUMN_MAX;
+  }
+  const marks = groups[0]?.marks ?? [];
+  if (marks.length === 0) return COLUMN_MAX;
   return Math.min(COLUMN_MAX, Math.ceil(marks.length / Math.max(1, Math.floor((width + GAP) / (MARK_MAX + GAP)))));
+}
+
+/** Agents lie in one row; only where their marks would run into each other they take another. */
+function readAgentRows(groups: readonly Group[], width: number): number {
+  for (let rows = 1; rows < COLUMN_MAX; rows += 1) {
+    const columns = groups.reduce((sum, group) => sum + Math.max(GROUP_COLUMNS_MIN, Math.ceil(group.marks.length / rows)), 0);
+    if (columns * (AGENT_MARK + GAP) <= width) return rows;
+  }
+  return COLUMN_MAX;
 }
 
 /** The size of one column when no group is narrower than `room`: the wide groups give what the short ones lack. */
@@ -105,20 +136,22 @@ function fitColumn(units: readonly number[], available: number, room: number, la
 
 /** Wide: every group stands on its own ground, side by side, columns growing upwards. */
 export function layoutPiecePicture(groups: readonly Group[], width: number, openKey?: string): PiecePictureLayout {
-  const columnMax = readColumnMax(groups, width);
+  const agents = groups.some(group => group.marks.length > 0) && groups.every(group => group.marks.every(mark => mark.agent === true));
+  const markGap = agents ? AGENT_GAP : GAP;
+  const columnMax = agents ? readAgentRows(groups, width - GROUP_GAP * (groups.length - 1)) : readColumnMax(groups, width);
   const columns = groups.map(group => stackPieceColumns(group.marks, columnMax));
   const weight = (index: number) => groups[index]!.key === openKey ? OPEN_WEIGHT : 1;
   const units = columns.map((group, index) => Math.max(group.length, GROUP_COLUMNS_MIN) * weight(index));
   const groupGap = Math.min(GROUP_GAP, width / Math.max(1, groups.length));
   const available = width - groupGap * Math.max(0, groups.length - 1);
   // The opened group grows out of the others' room; without one every mark has the same size.
-  const largest = openKey === undefined ? MARK_MAX : OPEN_MARK_MAX;
+  const largest = openKey !== undefined ? OPEN_MARK_MAX : agents ? AGENT_MARK : MARK_MAX;
   // Many groups share the width before their names do: some of it always stays for the large ones.
   const room = Math.min(GROUP_NAME_PX, available / Math.max(1, groups.length) * 0.87);
-  const unit = fitColumn(units, available, room, (largest + GAP) / (openKey === undefined ? 1 : OPEN_WEIGHT));
+  const unit = fitColumn(units, available, room, (largest + markGap) / (openKey === undefined ? 1 : OPEN_WEIGHT));
   const pitches = groups.map((_group, index) => unit * weight(index));
   // Give up the gap first so dense columns keep room for the mark's outline.
-  const gaps = pitches.map(pitch => Math.min(GAP, Math.max(0, pitch - MARK_MIN)));
+  const gaps = pitches.map(pitch => agents ? Math.max(GAP, Math.min(markGap, pitch - AGENT_MARK)) : Math.min(GAP, Math.max(0, pitch - MARK_MIN)));
   const sizes = pitches.map((pitch, index) => pitch - gaps[index]!);
   const height = Math.max(1, ...columns.map((group, index) => Math.max(1, ...group.map(column => column.length)) * pitches[index]! - gaps[index]!));
   const boxes: PiecePictureBox[] = [];
@@ -160,6 +193,28 @@ export function layoutPiecePictureRows(groups: readonly Group[], width: number):
     y += height;
   }
   return { width, height: y, boxes, spans };
+}
+
+/** Narrow: marks beside each other in the order of the job, as many rows as they need. */
+export function layoutPiecePictureNarrow(group: Group, width: number): PiecePictureLayout {
+  const { size, gap } = group.marks.some(mark => mark.agent === true) ? AGENT_NARROW : group.marks.length < MANY_PIECES ? PIECE_NARROW : MANY_NARROW;
+  return layOutLines(group, width, size, gap, Math.max(1, Math.floor((width + gap) / (size + gap))));
+}
+
+function layOutLines(group: Group, width: number, size: number, gap: number, columns: number): PiecePictureLayout {
+  const pitch = size + gap;
+  const boxes = sortPieceSteps(group.marks).flat().map((mark, index) => ({
+    key: mark.key, mark, size, x: (index % columns) * pitch, y: Math.floor(index / columns) * pitch,
+  }));
+  const height = Math.max(1, Math.ceil(boxes.length / columns)) * pitch - gap;
+  return { width, height, boxes, spans: [{ key: group.key, x: 0, width, y: 0, height }] };
+}
+
+/** Narrow, several groups beside each other: one group's marks, five to a line. */
+export function layoutPiecePictureBlock(group: Group, width: number): PiecePictureLayout {
+  const { gap } = PIECE_NARROW;
+  const size = Math.max(MARK_MIN, (width - gap * (BLOCK_COLUMNS - 1)) / BLOCK_COLUMNS);
+  return layOutLines(group, width, size, gap, BLOCK_COLUMNS);
 }
 
 /** Narrow, one group by itself: big enough for a finger, and with many pieces small enough to be seen as one picture. */

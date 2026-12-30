@@ -231,6 +231,16 @@ export type CollectionAnatomy<Item> = Readonly<{
   kindLabel?: (item: Item) => string | null;
   /** Bounded card content, shared by grid and Board; controls stay outside the open target. */
   card?: Readonly<{
+    /**
+     * A Board for many small things (the work of a large job, lab agents-at-work s=7): columns between hairlines, each
+     * with its group's mark and name, and cards of one small title with its `age` at the end and one quiet line of
+     * `facts` (or the description) beneath.
+     */
+    dense?: true;
+    /** On a dense Board: what stands above this card, such as the name of the part it begins. Outside the card's own target. */
+    above?: (item: Item) => ReactNode;
+    /** On a dense Board: this card stands for several, drawn with the edges of the others beneath it. */
+    stacked?: (item: Item) => boolean;
     headerRight?: (item: Item) => ReactNode;
     /**
      * The marks of what the item brings together (an account's agents, a preset's tools), in the card's right slot:

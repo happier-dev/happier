@@ -60,6 +60,26 @@ it('orders steps from left to right, keeps the empty phase between its neighbour
   expectPlaced(opened, groups.flatMap(group => group.marks));
 });
 
+it('gives a short phase the room of its name out of the large ones, with marks of one size', () => {
+  const steps = [4, 8, 7, 7, 9, 0];
+  const groups = steps.map((count, group) => ({ key: String(group),
+    marks: Array.from({ length: count }, (_, step) => ({ key: `${group}-${step}`, state: 'waiting' as const, step })) }));
+  const layout = layoutPiecePicture(groups, 611);
+  for (const span of layout.spans) expect(span.width).toBeGreaterThanOrEqual(72);
+  expect(new Set(layout.boxes.map(box => box.size.toFixed(3))).size).toBe(1);
+  expectPlaced(layout, groups.flatMap(group => group.marks));
+  const last = layout.spans[layout.spans.length - 1]!;
+  expect(last.x + last.width).toBeLessThanOrEqual(611.001);
+});
+
+it('stands independent pieces of each part four high while the width allows it, and higher where it runs out', () => {
+  const groups = Array.from({ length: 7 }, (_, group) => ({ key: String(group),
+    marks: Array.from({ length: 10 }, (_, index) => ({ key: `${group}-${index}`, state: 'waiting' as const, step: 0 })) }));
+  const linesOf = (width: number) => new Set(layoutPiecePicture(groups, width).boxes.map(box => box.y.toFixed(2))).size;
+  expect(linesOf(1000)).toBe(4);
+  expect(linesOf(500)).toBeGreaterThan(4);
+});
+
 it('reads a large step in one order where it is drawn in lines: finished first, what waits last', () => {
   const states = ['done', 'working', 'waiting'] as const;
   const marks: PiecePictureMark[] = Array.from({ length: 60 }, (_, index) => ({ key: String(index), state: states[index % 3]!, step: 0 }));

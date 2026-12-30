@@ -21,6 +21,8 @@ export const WORK_OVERVIEW_MIN = 7;
 export type WorkPieceFilter = 'everything' | 'work' | 'agents';
 type WorkPiecePicture = Extract<WorkerDeliverableReferenceV1, { kind: 'screenshot' }>;
 
+export type WorkPiecePhase = Readonly<{ key: string; title: string }>;
+
 type WorkPieceCause = Readonly<{ key: string; repair: WorkItem['open'] }>;
 
 /** Of a Task nobody has begun: whether it may start, and who holds it and why. A hold of its job is not its own. */
@@ -37,7 +39,8 @@ export type WorkPieceSource = Readonly<{
     /** Given to this worker, who has not taken it: a name on the piece that says nothing about its state. */
     assignedKey?: string;
     savedFrom?: Exclude<WorkPieceRef, { kind: 'task' }>;
-    phaseKey?: string;
+    /** The part of the job it belongs to: the Task above it. */
+    phase?: WorkPiecePhase;
     picture?: WorkPiecePicture;
     attention?: WorkPieceCause;
     /** The Task or invocation owner’s count of downstream work this piece holds. */
@@ -53,7 +56,7 @@ export type WorkPiece = Readonly<{
     href?: string;
     workerKeys: readonly string[];
     assignedKey?: string;
-    phaseKey: string | null;
+    phase: WorkPiecePhase | null;
     picture: WorkPiecePicture | null;
     attention?: WorkPieceCause;
     heldCount?: number;
@@ -165,7 +168,7 @@ export function projectWorkPieces(
             ...(source.assignedKey !== undefined && !assigned.has(source.assignedKey) && workerByKey.has(source.assignedKey)
                 ? { assignedKey: source.assignedKey } : {}),
             ...(source.href === undefined ? {} : { href: source.href }),
-            phaseKey: source.phaseKey ?? origin?.phaseKey ?? null, picture: source.picture ?? origin?.picture ?? null,
+            phase: source.phase ?? origin?.phase ?? null, picture: source.picture ?? origin?.picture ?? null,
             ...(source.attention === undefined ? {} : { attention: source.attention }),
             ...(source.heldCount === undefined ? {} : { heldCount: source.heldCount }),
             ...(source.pause === undefined ? {} : { pause: source.pause, pauseReason: source.pauseReason, pausedByMe: source.pausedByMe }),

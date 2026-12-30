@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { ScrollView, View, type LayoutChangeEvent } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { usePaneMainColumn } from '@/components/appShell/panes/mainColumn/usePaneMainColumn';
 import type { DetailsTab } from '@/components/appShell/panes/model/appPaneReducer';
 import { useSessionViewShellSession } from '@/components/sessions/shell/sessionViewStableSession';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -21,6 +22,9 @@ import { useSessionWorkMap } from './useSessionWorkMap';
 import { filterWorkProjection } from './workPieces';
 import { useWorkShow } from './WorkShowFilter';
 import { useWorkViewPreference } from './workViewPreference';
+import { WORK_MESSAGE_FIELD_SPACE, WorkMessageField } from './WorkMessageField';
+import { useWorkSelection } from './workSelection';
+import { useWorkStops } from './workStops';
 import { useWorkReportContentDemand } from './useWorkReportContentDemand';
 
 export const SESSION_WORK_MAP_DETAILS_TAB_KIND = 'sessionWorkMap';
@@ -46,9 +50,12 @@ export function isSessionWorkMapDetailsResource(value: unknown): value is Readon
 export const WIDE_WORK_MIN = 640;
 
 const stylesheet = StyleSheet.create(() => ({
+    frame: { flex: 1, minHeight: 0 },
     scroll: { flex: 1, minHeight: 0 },
+    clearsField: { paddingBottom: WORK_MESSAGE_FIELD_SPACE },
     content: { paddingHorizontal: 16, paddingBottom: 16, gap: 16 },
     tabs: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 12 },
+    timelineTabs: { paddingHorizontal: 16, paddingBottom: 12 },
 }));
 
 export const SessionWorkMapDetailsView = React.memo((props: Readonly<{
@@ -80,6 +87,12 @@ export const SessionWorkMapDetailsView = React.memo((props: Readonly<{
         projection: shownWork,
         active: view === 'map',
     });
+    // With the chat away, this page carries the line to whoever leads. Who is chosen in the List gets its own bar there.
+    const { theme } = useUnistyles();
+    const chatAway = usePaneMainColumn()?.hidden === true;
+    const { lead: messageTarget } = useWorkStops();
+    const { selecting } = useWorkSelection();
+    const field = chatAway && !selecting && messageTarget && lifetime && presented;
     // Beside an open chat this tab is as narrow as the pane, and its views take the pane's form.
     const [width, setWidth] = React.useState(0);
     const wide = width >= WIDE_WORK_MIN;
@@ -94,36 +107,50 @@ export const SessionWorkMapDetailsView = React.memo((props: Readonly<{
             </View>
         );
     }
+    const tabs = (
+        <View style={styles.tabs}>
+            <SegmentedTabBar
+                testIDPrefix="session-work-wide-view"
+                accessibilityLabel={t('sessionWork.view.a11y')}
+                segmentSizing="content"
+                tabs={[
+                    { id: 'board' as const, label: t('sessionWork.view.board') },
+                    { id: 'map' as const, label: t('sessionWork.view.map') },
+                    ...(hasFlow ? [{ id: 'flow' as const, label: t('sessionWork.view.flow') }] : []),
+                    { id: 'timeline' as const, label: t('sessionWork.view.timeline') },
+                ]}
+                activeTabId={view}
+                onSelectTab={setView}
+            />
+            {view === 'flow' ? null : showFilter}
+        </View>
+    );
+    const messageField = field ? <WorkMessageField sessionId={props.sessionId} lifetime={lifetime} ground={theme.colors.surface.base} /> : null;
+    if (view === 'timeline') return (
+        <View style={styles.frame}>
+            <View style={styles.timelineTabs}>{tabs}</View>
+            <View testID="session-work-wide-width" onLayout={onWidth} />
+            {width === 0 ? null : <SessionWorkTimeline fills endSpace={field ? WORK_MESSAGE_FIELD_SPACE : undefined} lead={lead} live={projection.summary.outstanding > 0} projection={shownWork} size={wide ? 'page' : 'pane'}
+                sessionId={props.sessionId} serverId={props.serverId ?? null} lifetime={presented ? lifetime : null} onOpenItem={openItem} canOpenItem={canOpenItem} />}
+            {messageField}
+        </View>
+    );
     const { onWheel, ...pageHandlers } = page.handlers;
     return page.provide(
-        <ScrollView ref={scrollRef} style={[...page.style]} contentContainerStyle={styles.content} {...pageHandlers}
+        <View style={styles.frame}>
+        <ScrollView ref={scrollRef} style={[...page.style]} contentContainerStyle={field ? [styles.content, styles.clearsField] : styles.content} {...pageHandlers}
             {...(onWheel ? { onWheel } as object : {})}>
-            <View style={styles.tabs}>
-                <SegmentedTabBar
-                    testIDPrefix="session-work-wide-view"
-                    accessibilityLabel={t('sessionWork.view.a11y')}
-                    segmentSizing="content"
-                    tabs={[
-                        { id: 'board' as const, label: t('sessionWork.view.board') },
-                        { id: 'map' as const, label: t('sessionWork.view.map') },
-                        ...(hasFlow ? [{ id: 'flow' as const, label: t('sessionWork.view.flow') }] : []),
-                        { id: 'timeline' as const, label: t('sessionWork.view.timeline') },
-                    ]}
-                    activeTabId={view}
-                    onSelectTab={setView}
-                />
-                {view === 'flow' ? null : showFilter}
-            </View>
+            {tabs}
             <View testID="session-work-wide-width" onLayout={onWidth} />
             {width === 0 && view !== 'map' ? null : view === 'board' ? <>
                 <SessionWorkOverview projection={projection} size={wide ? 'page' : 'pane'} onOpenItem={openItem} />
                 <SessionWorkBoard projection={projection} show={show} layout={wide ? 'columns' : 'stacked'} onOpenItem={openItem} />
             </>
                 : view === 'flow' ? <SessionWorkFlow projection={projection} onOpenItem={openItem} />
-                : view === 'timeline' ? <SessionWorkTimeline lead={lead} live={projection.summary.outstanding > 0} projection={shownWork} size={wide ? 'page' : 'pane'}
-                    sessionId={props.sessionId} serverId={props.serverId ?? null} lifetime={presented ? lifetime : null} onOpenItem={openItem} canOpenItem={canOpenItem} />
-                : map ? <SessionWorkMapView map={map} projection={shownWork} showFacts testIDPrefix="session-work-map-details" onOpenItem={openItem} canOpenItem={canOpenItem} />
+                : map ? <SessionWorkMapView map={map} projection={shownWork} showFacts agentsOnly={show === 'agents'} testIDPrefix="session-work-map-details" onOpenItem={openItem} canOpenItem={canOpenItem} />
                 : null}
-        </ScrollView>,
+        </ScrollView>
+        {messageField}
+        </View>,
     );
 });

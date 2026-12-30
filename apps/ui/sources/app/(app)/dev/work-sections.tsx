@@ -16,6 +16,8 @@ export default function WorkSectionsDevScreen() {
     const params = useLocalSearchParams<{ scene?: string }>();
     if (params.scene === 'views') return <WorkViewsSpecimen />;
     if (params.scene === 'pieces') return <WorkViewsSpecimen pieces />;
+    if (params.scene === 'job') return <WorkViewsSpecimen job />;
+    if (params.scene === 'map') return <WorkViewsSpecimen map />;
     if (params.scene === 'timeline') return <WorkViewsSpecimen timeline />;
     if (params.scene === 'goal') return <GoalStatesSpecimen />;
     return params.scene === 'states' ? <WorkStatesSpecimen /> : <WorkSectionsSpecimen />;

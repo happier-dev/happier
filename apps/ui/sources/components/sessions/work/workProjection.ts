@@ -175,6 +175,8 @@ export type WorkItem = Readonly<{
     facts: readonly string[];
     /** Of `facts`, the computer it runs on, when that is not the lead's. */
     place?: string;
+    /** The computer a Session runs on, when it says one. */
+    machineId?: string;
     /** The one fact that says what a waiting Session waits for ("Waits for your answer"). */
     asks?: string;
     /** Observations for Timeline, independent of present-day reporting and last activity. */
@@ -287,6 +289,7 @@ export type WorkReportSessionSource = Readonly<{
     agentId: string | null;
     /** Where it runs, only when that differs from the lead's machine. */
     facts: readonly string[];
+    machineId?: string | null;
     /** What it is doing now, in the row's own words (the request it waits on, or its latest update headline). */
     activity?: string | null;
     /** The recorded birth of this Session, where available. */
@@ -484,6 +487,7 @@ function projectReportSessions(
                 ...(source.activity && (status.attentionType === 'decision' || status.attentionType === 'approval') ? { asks: source.activity } : {}),
                 ...(source.facts[0] ? { place: source.facts[0] } : {}),
                 managerSessionId,
+                ...(source.machineId ? { machineId: source.machineId } : {}),
                 timelineStartedAtMs: source.createdAt,
                 atMs: source.atMs ?? null,
                 ...(status.failedOutcome ? { outcomeAtMs: source.statusFacts.latestWorkerUpdate?.createdAt } : {}),
@@ -791,6 +795,7 @@ function retainWorkItems(next: readonly WorkItem[], previous: readonly WorkItem[
         const projectCommands = item.projectCommands && old.projectCommands
             ? retainWorkItems(item.projectCommands, old.projectCommands) : item.projectCommands;
         if (item.kind === old.kind && item.title === old.title && item.agentId === old.agentId
+            && item.machineId === old.machineId
             && item.parentKey === old.parentKey && item.level === old.level && item.operation === old.operation
             && item.managerSessionId === old.managerSessionId
             && item.timelineStarterKey === old.timelineStarterKey

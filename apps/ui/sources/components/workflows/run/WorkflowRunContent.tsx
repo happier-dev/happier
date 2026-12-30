@@ -12,7 +12,7 @@ import type { WorkStatusPresentation } from '@/components/work/status/resolveWor
 import type { PluginUiWaitingMachine } from '@happier-dev/plugin-ui/advanced';
 import type { ManagedMachineIncludedHoursV1 } from '@/sync/ops/machines/managedMachineReadBasis';
 import { presentWorkflowRunMachineWait } from '@/components/work/status/workflowWorkStatusFacts';
-import { HappierPressable, projectWorkflowWaitV1 } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_PAGE_METRICS, HappierPressable, projectWorkflowWaitV1 } from '@happier-dev/plugin-ui/presentation';
 import {
     Platform,
     ScrollView,
@@ -64,7 +64,7 @@ import { Item } from '@/components/ui/lists/Item';
 import { TechnicalDetailsDisclosure, type TechnicalDetailsLine } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { RecordFacts } from '@/components/ui/lists/RecordFacts';
-import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
+import { ListPresentationProvider, PageColumnProvider, useDeclaredPageColumn } from '@/components/ui/lists/listPresentation';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import type { ItemAction } from '@/components/ui/lists/itemActions';
 import { Text } from '@/components/ui/text/Text';
@@ -677,6 +677,8 @@ function WorkflowRunPagingAction(props: Readonly<{
     );
 }
 
+const ITEMS_WIDTH_STYLE = { maxWidth: HAPPIER_PAGE_METRICS.columnMaxWidthPx.dashboard } as const;
+
 export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactElement {
     const testIDPrefix = props.testIDPrefix ?? 'workflow-run';
     const { theme } = useUnistyles();
@@ -684,7 +686,10 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     const [technicalOpen, setTechnicalOpen] = React.useState(false);
     const [notifyOpen, setNotifyOpen] = React.useState(false);
     const operationPending = props.pendingControl !== null && props.pendingControl !== undefined;
-    const maxWidthStyle = useLayoutMaxWidthStyle();
+    const readingWidthStyle = useLayoutMaxWidthStyle();
+    // The items' picture and Board take the page's width.
+    const maxWidthStyle = props.view === 'items' ? ITEMS_WIDTH_STYLE : readingWidthStyle;
+    const declaredColumn = useDeclaredPageColumn();
     const outlineColumnStyle = React.useMemo(() => [styles.outlineColumn, maxWidthStyle], [maxWidthStyle]);
     /**
      * Wide layouts keep the selected detail in a neighbouring inspector beside
@@ -1802,6 +1807,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                 />
             ) : (
                 // On a phone the title hangs from the bar that named the page (lab P1), not the page's top rhythm.
+                <PageColumnProvider value={props.view === 'items' ? 'dashboard' : declaredColumn}>
                 <NavigationLargeTitleProvider largeTitle={phone}>
                 <PageHeader
                     testID={`${testIDPrefix}-header`}
@@ -1819,6 +1825,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                     {...(phone ? {} : { actionsLayout: 'hang' as const })}
                 />
                 </NavigationLargeTitleProvider>
+                </PageColumnProvider>
             )}
             <View
                 testID={`${testIDPrefix}-outcome-region`}

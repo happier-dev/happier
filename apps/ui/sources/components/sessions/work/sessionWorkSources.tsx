@@ -117,6 +117,8 @@ export type SessionWorkSources = Readonly<{
     managedRuns: SessionManagedWorkflowRunsState;
     agentActivity: SessionAgentActivityState;
     taskItems?: PresentedSessionTaskItems | null;
+    /** How many of its agents may work at once, when the Session has a limit. */
+    workLimit?: number | null;
     projection: WorkProjection;
 }>;
 
@@ -215,6 +217,7 @@ export function toWorkReportSessionSource(
     // The mark already says the engine, and every report runs where its lead does: a machine is said
     // only when this report runs somewhere else.
     const location = getSessionWorkContextParts(display, display.serverId).locationLabel;
+    const machineId = resolveSessionMachineId(display.metadata);
     const statusFacts = readSessionWorkStatusFacts(session, nowMs, presentationSource);
     const title = sessionDisplayTitle(display);
     const update = context.workerUpdate;
@@ -224,7 +227,7 @@ export function toWorkReportSessionSource(
     const canStop = stop.isActive && !stop.isArchived && stop.canStop
         && !('historicalContentReadOnly' in session && session.historicalContentReadOnly);
     const catalog = canStop && agentId && context.stopScopeLifetime ? readObservedDaemonMergedProjectionCacheEntry({
-        machineId: resolveSessionMachineId(display.metadata), serverId: context.stopScopeLifetime.scope.serverId,
+        machineId, serverId: context.stopScopeLifetime.scope.serverId,
         accountLifetime: context.stopScopeLifetime, sections: DAEMON_AGENT_CATALOG_SECTIONS,
     }) : null;
     const stopEffects = catalog?.kind === 'ready'
@@ -240,6 +243,7 @@ export function toWorkReportSessionSource(
         title,
         agentId,
         facts: location && location !== context.leadLocation ? [location] : [],
+        machineId,
         // The row says the state itself. A report without words of its own leaves the place to what the helper said.
         activity: readSessionWorkActivity(statusFacts, (update && describeWorkerUpdateHeadline(update, { title, stateWord: '' }))
             || context.lastWord),
@@ -620,12 +624,13 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
         managedRuns,
         agentActivity: params.agentActivity,
         recordingPrivacyWithheld,
+        workLimit: workCapacity?.limit ?? null,
         reportIds,
         runningWorkCount: params.runningWorkCount,
         leadStatus,
         taskItems,
         projection,
-    }), [leadStatus, managedRuns, operationBinding, params.agentActivity, params.runningWorkCount, params.serverId, params.sessionId, projection, recordingPrivacyWithheld, reportIds, taskItems, workflowActivity]);
+    }), [leadStatus, managedRuns, operationBinding, params.agentActivity, params.runningWorkCount, params.serverId, params.sessionId, projection, recordingPrivacyWithheld, reportIds, taskItems, workCapacity, workflowActivity]);
 }
 
 /**

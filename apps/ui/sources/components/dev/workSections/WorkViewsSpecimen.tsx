@@ -3,6 +3,8 @@ import { ScrollView, useWindowDimensions, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { HAPPIER_WORK_PANE_METRICS } from '@happier-dev/plugin-ui/presentation';
 
+import { createMachineFixture, createMachineMetadataFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { storage } from '@/sync/domains/state/storageStore';
 import { SessionWorkBoard } from '@/components/sessions/work/SessionWorkBoard';
 import { SessionWorkOverview } from '@/components/sessions/work/SessionWorkOverview';
 import { SessionWorkTimelineContent } from '@/components/sessions/work/SessionWorkTimeline';
@@ -46,14 +48,14 @@ const MANY: readonly Fixture[] = PLACES.flatMap((place, p) => JOBS.map((job, j):
 /** Sessions carry their Agent; a waiting or failed one is work inside the lead's own Session. */
 const TURNS: Partial<Record<AgentActivityEntry['status'], 'in_progress' | 'completed' | 'needs_you'>> = { running: 'in_progress', succeeded: 'completed', waiting: 'needs_you' };
 
-function project(fixtures: readonly Fixture[], pieceSources?: readonly WorkPieceSource[]): WorkProjection {
-    const rows = fixtures.map(([title, agentId, status, minutes, detail], index) => ({ id: `work-${index}`, title, agentId, status, at: NOW - minutes * 60_000, detail }));
+function project(fixtures: readonly Fixture[], pieceSources?: readonly WorkPieceSource[], managerOf: (index: number) => string = () => 'lead'): WorkProjection {
+    const rows = fixtures.map(([title, agentId, status, minutes, detail], index) => ({ id: `work-${index}`, title, agentId, status, at: NOW - minutes * 60_000, detail, managerSessionId: managerOf(index) }));
     return projectWork({
         sessionId: 'lead', pieceSources, workflowHeadlineRuns: [], managedRuns: [], ownTriggerRunIds: new Set(),
-        reportSessions: rows.flatMap(({ id, title, agentId, status, at, detail }) => {
+        reportSessions: rows.flatMap(({ id, title, agentId, status, at, detail, managerSessionId }) => {
             const turn = TURNS[status];
             return turn ? [{
-                sessionId: id, createdAt: at, managerSessionId: 'lead', title, agentId, facts: detail ? [detail] : [], atMs: at, stalled: false, archived: false,
+                sessionId: id, createdAt: at, managerSessionId, title, agentId, facts: detail ? [detail] : [], atMs: at, stalled: false, archived: false,
                 statusFacts: readSessionWorkStatusFacts(createSessionListRenderableSessionFixture({
                     id, active: true, activeAt: at,
                     ...(turn === 'needs_you'
@@ -73,6 +75,11 @@ function project(fixtures: readonly Fixture[], pieceSources?: readonly WorkPiece
 }
 const few = project(FEW);
 const many = project(MANY);
+/** Three helpers that lead agents of their own: more at work than one column shows, nobody who waits for you. */
+const CREWS = ['Payments', 'Shipping', 'Search'];
+const crews = project([...CREWS.map((title, c): Fixture => [title, 'claude', 'running', 62 - c]), ...Array.from({ length: 48 }, (_, i): Fixture =>
+    [`${CREWS[i % 3]}: ${JOBS[i % JOBS.length]} ${i + 1}`, i % 2 ? 'codex' : 'claude', i % 4 === 3 ? 'succeeded' : 'running', 4 + i])],
+undefined, index => index < 3 ? 'lead' : `work-${(index - 3) % 3}`);
 
 /** A job of saved Tasks: four agents on them (one on several, one that asks), and one that only reads. */
 const TASKS = ['The total jumps after a refresh', 'Save for later empties it', 'The house number is cut off', 'Austria is missing', 'Asks for the phone number twice',
@@ -82,9 +89,45 @@ const TASK_STATES = ['started', 'started', 'started', 'ready_for_review', 'unsta
 const TASK_WORKERS: Partial<Record<number, readonly string[]>> = { 0: ['work-0', 'work-3'], 1: ['work-1'], 2: ['work-2'], 3: ['work-3'], 5: ['work-0'], 7: ['work-4'], 8: ['work-4'] };
 const tasks = project(FEW, TASKS.map((title, index): WorkPieceSource => ({
     ref: { kind: 'task', ownerAccountId: 'nora', taskId: `task-${index}` }, title, href: '/dev/work-sections',
-    classification: { state: TASK_STATES[index], readiness: { ready: index % 2 === 0 } },
+    classification: { state: TASK_STATES[index], readiness: index % 2 === 0 ? { ready: true } : { ready: false, reason: 'task_terminal' } },
     workerKeys: (TASK_WORKERS[index] ?? []).flatMap(id => [`session:${id}`, `agent:${id}`]),
 })));
+
+/** The same shop as a job of 64 screens in seven parts, with an agent on each that somebody has begun (lab s=7, Code). */
+const SCREENS: readonly (readonly [part: string, names: readonly string[], done: number, back: number, working: number])[] = [
+    ['Shared', ['Button', 'Menu', 'Card', 'Form', 'Table', 'Dialog'], 3, 0, 3],
+    ['Account', ['Sign in', 'Profile', 'Addresses', 'Notifications', 'Password', 'Payment cards', 'Sign up', 'Welcome', 'Language', 'Close the account'], 2, 1, 3],
+    ['Checkout', ['Cart', 'Empty cart', 'Delivery', 'Payment', 'Vouchers', 'Address', 'Summary', 'Thank you', 'Card refused', 'Pick up'], 1, 1, 3],
+    ['Orders', ['Order again', 'Reviews', 'Order', 'Returns', 'All orders', 'Invoice', 'Track a parcel', 'Cancel', 'Refund', 'Gift note'], 0, 2, 2],
+    ['Search', ['Search results', 'Filters', 'No results', 'Suggestions', 'Recent', 'Sort', 'By colour', 'By price', 'On a phone'], 1, 2, 4],
+    ['Products', ['Product', 'Pictures', 'Sizes', 'Reviews of others', 'Sold out', 'Compare', 'Bundles', 'Care', 'Shelf', 'Video', 'New in'], 1, 0, 10],
+    ['Admin', ['Stock', 'Prices', 'People', 'Reports', 'Opening hours', 'Labels', 'Taxes', 'Exports'], 0, 0, 0],
+];
+const SCREEN_WORK = SCREENS.flatMap(([part, names, done, back, working]) => names.map((title, index) => ({ part, title,
+    state: index < done ? 'completed' as const : index < done + back ? 'ready_for_review' as const : index < done + back + working ? 'started' as const : 'unstarted' as const })));
+const DOING = ['Moves it to the new buttons', 'Tries it on a small phone', 'Reads what the old one did', 'Runs the tests'];
+const BEGUN = SCREEN_WORK.filter(({ state }) => state !== 'unstarted');
+const screensAnywhere = project([
+    ...BEGUN.map(({ title, state }, index): Fixture => [title, index % 3 ? 'claude' : 'codex',
+        state === 'completed' ? 'succeeded' : state === 'started' ? 'running' : 'succeeded', 2 + index % 21, state === 'started' ? DOING[index % DOING.length] : undefined]),
+    ...Array.from({ length: 36 }, (_, index): Fixture => [`Second look ${index + 1}`, index % 2 ? 'codex' : 'claude', index < 9 ? 'running' : 'succeeded', 3 + index]),
+], SCREEN_WORK.map((screen, index): WorkPieceSource => { const { part, title, state } = screen; return {
+    ref: { kind: 'task', ownerAccountId: 'nora', taskId: `screen-${index}` }, title, href: '/dev/work-sections', phase: { key: part, title: part },
+    classification: { state, readiness: { ready: false, reason: 'blocker_not_terminal' } }, ...(state === 'unstarted' ? { blockedBy: [{ ownerAccountId: 'nora', taskId: 'screen-3' }] } : { workerKeys: [`session:work-${BEGUN.indexOf(screen)}`] }),
+}; }));
+
+/** Where they work (lab: its strip of computers over the Board). */
+const COMPUTERS = { 'specimen-laptop': ['Nora’s laptop', 'darwin'], 'specimen-shop': ['Shop computer', 'linux'], 'specimen-mini': ['Workshop Mini', 'darwin'] } as const;
+const COMPUTER_IDS = Object.keys(COMPUTERS);
+const HOME = 'specimen-work-home';
+const screens: WorkProjection = { ...screensAnywhere, sessions: screensAnywhere.sessions.map((item, index) => ({ ...item, machineId: COMPUTER_IDS[index % 5 === 0 ? 0 : index % 5 < 3 ? 1 : 2]! })) };
+const HOME_BINDING = { scope: { serverId: HOME, accountId: 'nora' }, isCurrent: () => true };
+
+/** The strip reads its computers' names from the store, as in the App. */
+function useComputerNames(): void {
+    React.useLayoutEffect(() => storage.getState().applyMachines(Object.entries(COMPUTERS).map(([id, [displayName, platform]]) =>
+        createMachineFixture({ id, metadata: createMachineMetadataFixture({ host: id, displayName, platform }) })), true, { sourceServerId: HOME }), []);
+}
 
 const styles = StyleSheet.create(theme => ({
     root: { flex: 1, backgroundColor: theme.colors.surface.inset },
@@ -117,27 +160,49 @@ const told = { serverId: null, onRetry: noop, history: { kind: 'ready', pages: [
 const older = { serverId: null, onRetry: noop, history: { kind: 'older_home' } as const };
 
 /** The same job of Tasks as a Board, a List and a Map, for one choice of Show. */
-function WorkPiecesSpecimen(props: Readonly<{ phone: boolean }>) {
-    const { show, filter } = useWorkShow(tasks, null, 'lead');
-    const shown = filterWorkProjection(tasks, show);
+function WorkPiecesSpecimen(props: Readonly<{ phone: boolean; job?: WorkProjection }>) {
+    const { job = tasks } = props;
+    const { show, filter } = useWorkShow(job, null, 'lead');
+    const shown = filterWorkProjection(job, show);
     const map = projectSessionWorkMap({ managerSessionId: 'lead', leadTitle: lead.title, leadAgentId: lead.agentId, projection: shown });
     // Only the projection is read here.
-    const sources = { sessionId: 'lead', serverId: null, projection: tasks } as unknown as SessionWorkSources;
+    useComputerNames();
+    const sources = { sessionId: 'lead', serverId: HOME, projection: job, operationBinding: HOME_BINDING } as unknown as SessionWorkSources;
     return (
         <SessionWorkSourcesProvider value={sources}>
             <ScrollView style={styles.root} contentContainerStyle={[styles.content, props.phone ? styles.phone : null]}>
-                {props.phone ? null : <View style={[styles.page, styles.pageInset]}><View style={styles.row}>{filter}</View><SessionWorkOverview projection={tasks} size="page" onOpenItem={noop} /><SessionWorkBoard projection={tasks} show={show} layout="columns" onOpenItem={noop} /></View>}
-                <View style={styles.pane}>{props.phone ? <View style={styles.row}>{filter}</View> : null}<SessionWorkOverview projection={tasks} size="pane" onOpenItem={noop} /><SessionWorkBoard projection={tasks} show={show} layout={props.phone ? 'tabs' : 'stacked'} onOpenItem={noop} /></View>
-                <View style={styles.pane}><WorkPieceSection projection={tasks} onOpenItem={noop} /></View>
+                {props.phone ? null : <View style={[styles.page, styles.pageInset]}><View style={styles.row}>{filter}</View><SessionWorkOverview projection={job} size="page" onOpenItem={noop} /><SessionWorkBoard projection={job} show={show} layout="columns" onOpenItem={noop} /></View>}
+                <View style={styles.pane}>{props.phone ? <View style={styles.row}>{filter}</View> : null}<SessionWorkOverview projection={job} size="pane" onOpenItem={noop} /><SessionWorkBoard projection={job} show={show} layout={props.phone ? 'tabs' : 'stacked'} onOpenItem={noop} /></View>
+                <View style={styles.pane}><WorkPieceSection projection={job} onOpenItem={noop} /></View>
                 <View style={styles.pane}><SessionWorkMapView map={map} projection={shown} showFacts={false} testIDPrefix="specimen-map" onOpenItem={noop} /></View>
             </ScrollView>
         </SessionWorkSourcesProvider>
     );
 }
 
-export function WorkViewsSpecimen(props: Readonly<{ timeline?: boolean; pieces?: boolean }>) {
+/** The same screens under three who lead agents of their own (lab s=7, Map). */
+const LEADS = ['Screens', 'Tests', 'Review'];
+const mapped = project([...LEADS.map((title, index): Fixture => [title, index === 1 ? 'codex' : 'claude', 'running', 60]),
+    ...BEGUN.map(({ title, state }, index): Fixture => [title, 'claude', state === 'started' ? 'running' : 'succeeded', 2 + index % 21, state === 'started' ? DOING[index % DOING.length] : undefined]),
+    ...Array.from({ length: 30 }, (_, index): Fixture => [`Second look ${index + 1}`, index % 2 ? 'codex' : 'claude', index < 9 ? 'running' : index === 12 ? 'waiting' : 'succeeded', 3 + index])],
+SCREEN_WORK.map((screen, index): WorkPieceSource => ({
+    ref: { kind: 'task', ownerAccountId: 'nora', taskId: `screen-${index}` }, title: screen.title, href: '/dev/work-sections', phase: { key: screen.part, title: screen.part },
+    classification: { state: screen.state, readiness: { ready: false, reason: 'blocker_not_terminal' } }, ...(screen.state === 'unstarted' ? {} : { workerKeys: [`session:work-${BEGUN.indexOf(screen) + 3}`] }),
+})), index => index < 3 ? 'lead' : index < 3 + BEGUN.length ? 'work-0' : index % 3 === 0 ? 'work-2' : 'work-1');
+
+function WorkMapSpecimen(props: Readonly<{ phone: boolean; job: WorkProjection }>) {
+    const { show, filter } = useWorkShow(props.job, null, 'lead');
+    const shown = filterWorkProjection(props.job, show);
+    const map = projectSessionWorkMap({ managerSessionId: 'lead', leadTitle: lead.title, leadAgentId: lead.agentId, projection: shown });
+    return <View style={props.phone ? styles.pane : [styles.page, styles.pageInset]}><View style={styles.row}>{filter}</View>
+        <SessionWorkMapView map={map} projection={shown} showFacts={!props.phone} agentsOnly={show === 'agents'} testIDPrefix="specimen-grouped-map" onOpenItem={noop} /></View>;
+}
+
+export function WorkViewsSpecimen(props: Readonly<{ timeline?: boolean; pieces?: boolean; job?: boolean; map?: boolean }>) {
     const phone = useWindowDimensions().width < 700;
+    if (props.map) return <ScrollView style={styles.root} contentContainerStyle={[styles.content, phone ? styles.phone : null]}>{[mapped, crews, screens].map((job, index) => <WorkMapSpecimen key={index} phone={phone} job={job} />)}</ScrollView>;
     if (props.pieces) return <WorkPiecesSpecimen phone={phone} />;
+    if (props.job) return <WorkPiecesSpecimen phone={phone} job={screens} />;
     if (props.timeline) return (
         <ScrollView style={styles.root} contentContainerStyle={[styles.content, phone ? styles.phone : null]}>
             <View style={styles.pane}><SessionWorkTimelineContent {...told} lead={lead} live projection={few} size={phone ? 'phone' : 'pane'} onOpenItem={noop} /></View>
@@ -148,8 +213,10 @@ export function WorkViewsSpecimen(props: Readonly<{ timeline?: boolean; pieces?:
     return (
         <ScrollView style={styles.root} contentContainerStyle={[styles.content, phone ? styles.phone : null]}>
             {phone ? null : <View style={[styles.page, styles.pageInset]}><SessionWorkOverview projection={many} size="page" onOpenItem={noop} /><SessionWorkBoard projection={many} layout="columns" onOpenItem={noop} /></View>}
+            {phone ? null : <View style={[styles.page, styles.pageInset]}><SessionWorkOverview projection={crews} size="page" onOpenItem={noop} /><SessionWorkBoard projection={crews} layout="columns" onOpenItem={noop} /></View>}
             <View style={styles.pane}><SessionWorkBoard projection={few} layout="stacked" onOpenItem={noop} /></View>
-            <View style={styles.pane}><SessionWorkOverview projection={many} size="pane" onOpenItem={noop} /><SessionWorkBoard projection={many} layout="stacked" onOpenItem={noop} /></View>
+            <View style={styles.pane}><SessionWorkOverview projection={many} size="pane" onOpenItem={noop} /><SessionWorkBoard projection={many} layout={phone ? 'tabs' : 'stacked'} onOpenItem={noop} /></View>
+            <View style={styles.pane}><SessionWorkOverview projection={crews} size="pane" onOpenItem={noop} /><SessionWorkBoard projection={crews} layout={phone ? 'tabs' : 'stacked'} onOpenItem={noop} /></View>
         </ScrollView>
     );
 }

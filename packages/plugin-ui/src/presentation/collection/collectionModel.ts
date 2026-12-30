@@ -1,5 +1,4 @@
-import type { ReactNode } from 'react';
-import { useSyncExternalStore } from 'react';
+import { useSyncExternalStore, type ReactNode } from 'react';
 
 import { resolveHappierRovingSelection } from './semantics.js';
 import type { HappierCollectionPresentation } from './collectionTable.js';
@@ -133,7 +132,8 @@ export type HappierCollectionGroup = Readonly<{
   /**
    * What the group says when it has no rows ("Nothing needs you right now."), in a list or table: the group keeps its
    * band, counted 0, over this one quiet line instead of disappearing. The caller sets it only while the claim is
-   * true (the read is complete and nothing narrows it). Board columns keep their empty lanes through `retainEmpty`.
+   * true (the read is complete and nothing narrows it). Board columns keep their empty lanes through `retainEmpty`; a
+   * dense one says this line in its lane.
    */
   emptyStatement?: string;
   /**

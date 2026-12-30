@@ -89,6 +89,8 @@ import { SessionWorkBoard } from './SessionWorkBoard';
 import { SessionWorkFlow } from './SessionWorkFlow';
 import { SessionWorkOverview } from './SessionWorkOverview';
 import { SessionWorkProgress } from './SessionWorkProgress';
+import { WORK_MESSAGE_FIELD_SPACE, WorkMessageField } from './WorkMessageField';
+import { useWorkSelection } from './workSelection';
 import { WorkPieceSection } from './WorkPieceRow';
 import { filterWorkProjection, isOnWorkPiece, selectWorkPieces } from './workPieces';
 import { useWorkShow } from './WorkShowFilter';
@@ -160,6 +162,7 @@ const stylesheet = StyleSheet.create(() => ({
     paneEdgeSection: {
         marginHorizontal: -HAPPIER_WORK_PANE_METRICS.contentInsetPx,
     },
+    timeline: { width: '100%', alignSelf: 'center' },
     content: {
         width: '100%',
         alignSelf: 'center',
@@ -612,6 +615,9 @@ export const SessionWorkView = React.memo((props: Readonly<{
         : projectSessionCrewTree({ rows: roles.crew.rows, branchRowId: roles.crew.branchRowId, groups: fullStateGroups, rowIdByItemKey, rosterByItemKey }),
     [fullStateGroups, hasCrew, roles, rosterByItemKey, rowIdByItemKey]);
     const showsBoard = view === 'board' && projection !== null;
+    // On a phone the chat is another screen: the Board carries the line to whoever leads.
+    const { selecting } = useWorkSelection();
+    const writesHere = phone && showsBoard && !selecting && lifetime;
     const showsFlow = view === 'flow' && projection !== null;
     const showsTimeline = view === 'timeline' && projection !== null;
     const showsList = !(showsBoard || showsFlow || showsTimeline || (view === 'map' && workMap));
@@ -856,11 +862,17 @@ export const SessionWorkView = React.memo((props: Readonly<{
             {stepRunId || nothingYet ? null : <View style={[styles.viewTabs, { maxWidth: columnMaxWidth }]}>{viewTabs}{showFilter && !showsFlow ? <View style={styles.showFilter}>{showFilter}</View> : null}</View>}
             <PluginUiScrollActivityProvider tracker={nearViewport}>
             <WorkViewportContext.Provider value={workViewport.viewport}>
-                <ScrollView
+                {showsTimeline && projection && !sources?.recordingPrivacyWithheld ? (
+                    <View style={[styles.scroll, styles.timeline, { maxWidth: columnMaxWidth }]}>
+                        <SessionWorkTimeline fills endSpace={writesHere ? WORK_MESSAGE_FIELD_SPACE : undefined} lead={timelineLead} live={projection.summary.outstanding > 0} projection={shownWork ?? projection}
+                            sessionId={props.sessionId} serverId={sessionServerId} lifetime={presented ? lifetime ?? null : null}
+                            size={phone ? 'phone' : 'pane'} onOpenItem={pressItem} canOpenItem={canOpenItem} />
+                    </View>
+                ) : <ScrollView
                     ref={scrollRef}
                     testID="session-work-scroll"
                     style={styles.scroll}
-                    contentContainerStyle={[styles.content, { maxWidth: columnMaxWidth }]}
+                    contentContainerStyle={[styles.content, { maxWidth: columnMaxWidth }, writesHere ? { paddingBottom: WORK_MESSAGE_FIELD_SPACE } : null]}
                     onScroll={(event) => { nearViewport.onScroll(event); workViewport.onScroll(); }}
                     scrollEventThrottle={100}
                     onLayout={(event) => { nearViewport.onLayout(event); workViewport.onLayout(); }}
@@ -984,12 +996,8 @@ export const SessionWorkView = React.memo((props: Readonly<{
                         <SessionWorkBoard projection={projection} show={show} layout={phone ? 'tabs' : 'stacked'} onOpenItem={pressItem} />
                     </>) : showsFlow && projection ? (
                         <SessionWorkFlow projection={projection} onOpenItem={pressItem} />
-                    ) : showsTimeline && projection ? (
-                        <SessionWorkTimeline lead={timelineLead} live={projection.summary.outstanding > 0} projection={shownWork ?? projection}
-                            sessionId={props.sessionId} serverId={sessionServerId} lifetime={presented ? lifetime ?? null : null}
-                            size={phone ? 'phone' : 'pane'} onOpenItem={pressItem} canOpenItem={canOpenItem} />
                     ) : view === 'map' && workMap && projection ? (
-                        <SessionWorkMapView map={workMap} projection={shownWork ?? projection} showFacts={false} testIDPrefix="session-work-map" onOpenItem={openItem} canOpenItem={canOpenItem} />
+                        <SessionWorkMapView map={workMap} projection={shownWork ?? projection} showFacts={false} agentsOnly={show === 'agents'} testIDPrefix="session-work-map" onOpenItem={openItem} canOpenItem={canOpenItem} />
                     ) : stateGroups ? (<>
                         {projection && show !== 'agents' ? <WorkPieceSection projection={projection} onOpenItem={pressItem} /> : null}
                         {show === 'work' ? null : WORK_STATE_SECTIONS.map((section) => (
@@ -1037,13 +1045,14 @@ export const SessionWorkView = React.memo((props: Readonly<{
                         </View>
                     ) : null}
                     </>)}
-                </ScrollView>
+                </ScrollView>}
             </WorkViewportContext.Provider>
             </PluginUiScrollActivityProvider>
             </SaveWorkAsTasksContext.Provider>
             </WriteToLeadContext.Provider>
             {savedWorkLine}
             {projection && fullStateGroups ? <WorkSelectionBar groups={fullStateGroups} pieces={projection.pieces} /> : null}
+            {writesHere ? <WorkMessageField sessionId={props.sessionId} lifetime={lifetime} ground={theme.colors.surface.base} /> : null}
         </View>
     );
 });

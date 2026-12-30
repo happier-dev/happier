@@ -12,7 +12,7 @@ import type { HappierLayoutChangeEvent } from '../../portableTypes.js';
 import { HappierText } from '../../text/Text.js';
 import { useHappierWorkTheme, type HappierWorkTheme } from '../workTheme.js';
 import {
-  findPiecePictureBox, layoutPiecePicture, layoutPiecePictureMini, layoutPiecePictureOpen, layoutPiecePictureRows, movePiecePictureFocus,
+  findPiecePictureBox, layoutPiecePictureBlock, layoutPiecePictureNarrow, layoutPiecePicture, layoutPiecePictureMini, layoutPiecePictureOpen, layoutPiecePictureRows, movePiecePictureFocus,
   PIECE_PICTURE_ROW_LABEL_PX,
   type PiecePictureBox, type PiecePictureLayout, type PiecePictureMark,
 } from './piecePictureLayout.js';
@@ -21,6 +21,8 @@ export type PiecePictureGroup = Readonly<{
   key: string;
   /** Empty for a job without phases: its marks then stand alone. */
   title: string;
+  /** The mark of the agent that leads it, over its name. */
+  mark?: ReactNode;
   /** Its tally ("12 of 14", "Done", "Empty"). */
   summary: string;
   /** Where the group stands: done and later ones are quieter than the one the work is in. */
@@ -44,6 +46,8 @@ export type PiecePictureProps = Readonly<{
   onOpenGroup?: (key: string) => void;
   /** The group whose page this is. */
   openGroupKey?: string;
+  /** How named groups of pieces stand where it is narrow: a row each, pressed as a whole, or beside each other with their marks. */
+  narrowGroups?: 'rows' | 'blocks';
   emptyLabel: string;
   theme?: HappierWorkTheme;
   testID?: string;
@@ -65,9 +69,17 @@ function roundedPath(x: number, y: number, width: number, height: number, top: n
     + `v${n(top + bottom - height)}${top ? `a${n(top)} ${n(top)} 0 0 1 ${n(top)} ${n(-top)}` : ''}z`;
 }
 
+const isRound = (box: PiecePictureBox) => box.mark.outside === true || box.mark.agent === true;
+
+/** What stands in the middle of a round mark: this agent is at work. */
+function dot(box: PiecePictureBox): string {
+  const radius = box.size * 0.185;
+  return `M${n(box.x + box.size / 2 - radius)} ${n(box.y + box.size / 2)}a${n(radius)} ${n(radius)} 0 1 0 ${n(radius * 2)} 0a${n(radius)} ${n(radius)} 0 1 0 ${n(-radius * 2)} 0z`;
+}
+
 function shape(box: PiecePictureBox, inset: number, level = 1): string {
   const size = box.size - inset * 2;
-  const radius = Math.max(0.1, (box.mark.outside ? 0.5 : CORNER) * box.size - inset);
+  const radius = Math.max(0.1, (isRound(box) ? 0.5 : CORNER) * box.size - inset);
   const height = size * level;
   // The part that is full has a straight top; only a full mark is round there too.
   return roundedPath(box.x + inset, box.y + inset + size - height, size, height, level === 1 ? radius : 0, Math.min(radius, height));
@@ -88,6 +100,12 @@ const plus = (box: PiecePictureBox) => {
 /** All marks of one state are one path, so 250 Tasks cost a handful of nodes. */
 const PieceMarks = memo(function PieceMarks(props: Readonly<{ layout: PiecePictureLayout; theme: HappierWorkTheme }>) {
   const { colors } = props.theme;
+  const agents = props.layout.boxes.filter(box => box.mark.agent === true);
+  if (agents.length > 0) return <>
+    <AgentMarks boxes={agents} theme={props.theme} />
+    {agents.length === props.layout.boxes.length ? null
+      : <PieceMarks layout={{ ...props.layout, boxes: props.layout.boxes.filter(box => box.mark.agent !== true) }} theme={props.theme} />}
+  </>;
   const success = props.theme.base.colors.success;
   const byState = new Map<PiecePictureMark['state'], PiecePictureBox[]>();
   for (const box of props.layout.boxes) {
@@ -137,6 +155,29 @@ const PieceMarks = memo(function PieceMarks(props: Readonly<{ layout: PiecePictu
   </>;
 });
 
+/** Agents: a ring waits, with a dot it works; full in grey came back, full and dark is done. */
+function AgentMarks(props: Readonly<{ boxes: readonly PiecePictureBox[]; theme: HappierWorkTheme }>) {
+  const { colors } = props.theme;
+  const all = (states: readonly PiecePictureMark['state'][], draw: (box: PiecePictureBox) => string) =>
+    props.boxes.filter(box => states.includes(box.mark.state)).map(draw).join('');
+  const full = (box: PiecePictureBox) => shape(box, 0);
+  const ring = (box: PiecePictureBox) => shape(box, EDGE / 2);
+  const fill = (d: string, color: string, opacity: number) => d === '' ? null : <Path d={d} fill={color} fillOpacity={opacity} />;
+  const edge = (d: string, color: string, opacity: number) => d === '' ? null
+    : <Path d={d} fill="none" stroke={color} strokeOpacity={opacity} strokeWidth={EDGE} />;
+  return <>
+    {edge(all(['waiting', 'can_start', 'unread', 'canceled', 'new', 'gone', 'stopped'], ring), colors.text, 0.14)}
+    {edge(all(['working'], ring), colors.text, 0.44)}
+    {fill(all(['working'], dot), colors.text, 1)}
+    {fill(all(['ready_for_review'], full), colors.text, 0.5)}
+    {fill(all(['done'], full), colors.text, 0.89)}
+    {fill(all(['needs_you'], full), colors.attention.foreground, 1)}
+    {edge(all(['stopped', 'canceled', 'gone'], slash), colors.text, 0.46)}
+    {edge(all(['failed'], ring), colors.danger.foreground, 1)}
+    {edge(all(['failed'], slash), colors.danger.foreground, 1)}
+  </>;
+}
+
 /** What belongs to the mark under the pointer: what waits for it is tinted, what it waits for has a ring. */
 function PieceRelations(props: Readonly<{
   layout: PiecePictureLayout; theme: HappierWorkTheme; activeKey: string; related: NonNullable<PiecePictureProps['related']>;
@@ -157,12 +198,15 @@ function ActiveMark(props: Readonly<{ box: PiecePictureBox; theme: HappierWorkTh
   const { box, theme } = props;
   const ring = 3;
   const stroke = box.mark.state === 'needs_you' ? theme.colors.attention.foreground : theme.colors.text;
-  return box.mark.outside
+  return isRound(box)
     ? <Circle cx={box.x + box.size / 2} cy={box.y + box.size / 2} r={box.size / 2 + ring} fill="none" stroke={stroke} strokeWidth={2} />
     : <Rect x={box.x - ring} y={box.y - ring} width={box.size + ring * 2} height={box.size + ring * 2} rx={box.size * CORNER + ring}
       fill="none" stroke={stroke} strokeWidth={2} />;
 }
 
+/** Named groups beside each other on a phone. */
+const BLOCKS_PER_LINE = 3;
+const BLOCK_GAP = 14;
 /** What a group's note takes above its marks. */
 const NOTE_PX = 46;
 /** The ring of a mark at the rim is drawn whole: the drawing keeps this much room around it. */
@@ -181,13 +225,28 @@ export function PiecePicture(props: PiecePictureProps): ReactElement {
   const opened = props.openGroupKey === undefined ? undefined : props.groups.find(group => group.key === props.openGroupKey);
   const untitled = props.groups.length === 1 && props.groups[0]!.title === '';
   const single = narrow ? opened ?? (untitled ? props.groups[0] : undefined) : undefined;
+  const agents = props.groups.every(group => group.marks.every(mark => mark.agent === true)) && props.groups.some(group => group.marks.length > 0);
   const rows = narrow && single === undefined;
   const layout = useMemo(() => width === null || width <= 0 ? null
-    : single !== undefined ? layoutPiecePictureOpen(single, width)
+    : single !== undefined ? opened === undefined ? layoutPiecePictureNarrow(single, width) : layoutPiecePictureOpen(single, width)
       : rows ? layoutPiecePictureRows(props.groups, width) : layoutPiecePicture(props.groups, width, opened?.key),
-  [opened?.key, props.groups, rows, single, width]);
+  [opened, props.groups, rows, single, width]);
+  const blocks = (agents || props.narrowGroups === 'blocks') && rows && width !== null && width > 0;
+  const blockWidth = width === null ? 0 : Math.floor((width - BLOCK_GAP * (BLOCKS_PER_LINE - 1)) / BLOCKS_PER_LINE);
   return <View style={{ alignSelf: 'stretch' }} onLayout={onLayout} testID={props.testID}>
-    {layout === null ? null : <PiecePictureDrawing {...props} theme={theme} layout={layout} rows={rows} named={!rows && single === undefined && !untitled} />}
+    {blocks && !agents ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-start', columnGap: BLOCK_GAP, rowGap: 11 }}>{props.groups.map(group => <View key={group.key} style={{ width: blockWidth }}>
+      <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 5, marginBottom: 4 }}>
+        <HappierText variant="body" emphasis="semiBold" tone={group.progress === 'later' ? 'secondary' : 'neutral'} numberOfLines={1} accessibilityRole="header" style={{ flexShrink: 1 }}>{group.title}</HappierText>
+        <HappierText variant="body" tone="secondary" tabularNumbers style={{ flexShrink: 0 }}>{group.summary}</HappierText>
+      </View>
+      <PiecePictureDrawing {...props} {...(props.testID === undefined ? {} : { testID: `${props.testID}:${group.key}` })} theme={theme}
+        layout={layoutPiecePictureBlock(group, blockWidth)} rows={false} named={false} />
+    </View>)}</View> : blocks ? <View style={{ gap: 20 }}>{props.groups.map(group => <View key={group.key}>
+      <PiecePictureDrawing {...props} {...(props.testID === undefined ? {} : { testID: `${props.testID}:${group.key}` })} theme={theme}
+        layout={layoutPiecePictureNarrow(group, width)} rows={false} named={false} />
+      <View style={{ height: 1, marginTop: 12, marginBottom: 12, backgroundColor: theme.colors.text, opacity: 0.16 }} />
+      <GroupWords theme={theme} group={group} strong />
+    </View>)}</View> : layout === null ? null : <PiecePictureDrawing {...props} theme={theme} layout={layout} rows={rows} named={!rows && single === undefined && !untitled} />}
   </View>;
 }
 
@@ -261,7 +320,7 @@ function PiecePictureDrawing(props: PiecePictureProps & Readonly<{
         {group.day === undefined ? null : <DayMark theme={theme} day={group.day} style={{ position: 'absolute', right: 0 }} />}
       </GroupTarget>;
     }) : null}
-    {props.named ? <View style={{ height: layout.spans.length === 0 ? 0 : 58, marginTop: 8 }}>
+    {props.named ? <View style={{ height: layout.spans.length === 0 ? 0 : props.groups.some(group => group.mark !== undefined) ? 78 : 58, marginTop: 8 }}>
       {layout.spans.map((span, index) => {
         const group = groupByKey.get(span.key)!;
         const current = props.openGroupKey === group.key;
@@ -294,12 +353,12 @@ const MINI_INK: Record<PiecePictureMark['state'], number> = {
 };
 
 /** One piece by itself, in front of its name: the picture's own mark. */
-export const PieceMark = memo(function PieceMark(props: Readonly<{ state: PiecePictureMark['state']; size: number; theme?: HappierWorkTheme }>): ReactElement {
-  const { size, state } = props;
+export const PieceMark = memo(function PieceMark(props: Readonly<{ state: PiecePictureMark['state']; size: number; /** An agent, not a piece. */ round?: boolean; theme?: HappierWorkTheme }>): ReactElement {
+  const { round = false, size, state } = props;
   const theme = useHappierWorkTheme(props.theme);
   const layout = useMemo((): PiecePictureLayout => ({
-    width: size, height: size, spans: [], boxes: [{ key: 'piece', x: 0, y: 0, size, mark: { key: 'piece', state, step: 0 } }],
-  }), [size, state]);
+    width: size, height: size, spans: [], boxes: [{ key: 'piece', x: 0, y: 0, size, mark: { key: 'piece', state, step: 0, ...(round ? { agent: true } : {}) } }],
+  }), [round, size, state]);
   return <Svg width={size} height={size} pointerEvents="none"><PieceMarks layout={layout} theme={theme} /></Svg>;
 });
 
@@ -323,6 +382,7 @@ function GroupText(props: Readonly<{ role: 'sectionTitle' | 'rowDescription'; co
 function GroupWords(props: Readonly<{ theme: HappierWorkTheme; group: PiecePictureGroup; strong?: boolean }>) {
   const { colors } = props.theme;
   return <>
+    {props.group.mark === undefined ? null : <View style={{ height: 20, justifyContent: 'center' }}>{props.group.mark}</View>}
     <GroupText role="sectionTitle" color={!(props.strong ?? props.group.progress === 'now') ? colors.secondaryText : colors.text}>{props.group.title}</GroupText>
     <GroupText role="rowDescription" color={colors.secondaryText}>{props.group.summary}</GroupText>
   </>;

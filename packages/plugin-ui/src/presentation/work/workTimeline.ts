@@ -1,3 +1,5 @@
+import type { HappierWorkTimelineItem } from './WorkTimelineView.js';
+
 export type HappierWorkTimelineActor = Readonly<{
     key: string;
     title: string | null;
@@ -24,12 +26,16 @@ export type HappierWorkTimelineEvent<TOpen> = HappierWorkTimelinePoint & (
     /** Where a line stood still, and where it was seen going on. */
     | Readonly<{ kind: 'interruption'; branchKey: string; cause: 'stopped' | 'limit' | 'computer' | 'failed' }>
     | Readonly<{ kind: 'resumed'; branchKey: string }>
+    /** What went on between those that aren't drawn, in one row ({@link focusHappierWorkTimeline}). */
+    | Readonly<{ kind: 'others'; items: readonly HappierWorkTimelineItem<TOpen>[] }>
 );
 
 export type HappierWorkTimelineInput<TOpen> = Readonly<{
     lead: HappierWorkTimelineActor;
     branches: readonly HappierWorkTimelineBranch[];
     events: readonly HappierWorkTimelineEvent<TOpen>[];
+    /** Each has a line of its own, also those that began together. */
+    separate?: boolean;
 }>;
 
 export type HappierWorkTimelineLine = Readonly<{
@@ -121,6 +127,45 @@ function readBranchDepths(leadKey: string, branches: readonly HappierWorkTimelin
     return depths;
 }
 
+/**
+ * The same job with the lead and only some of the others drawn. What one of them had to do with somebody else stays, and
+ * what a person did; what the rest did between themselves folds into one row where it happened.
+ */
+export function focusHappierWorkTimeline<TOpen>(input: HappierWorkTimelineInput<TOpen>, shown: ReadonlySet<string>): HappierWorkTimelineInput<TOpen> {
+    const drawn = (key: string) => key !== input.lead.key && shown.has(key);
+    const isShown = (event: HappierWorkTimelineEvent<TOpen>): boolean => {
+        if (event.kind === 'person_step' || event.kind === 'others') return true;
+        if (event.kind === 'exchange') return drawn(event.senderKey) || drawn(event.recipientKey);
+        return event.branchKey === input.lead.key || drawn(event.branchKey);
+    };
+    // `null` is something that is drawn: it ends the row of the others before it.
+    const told: Readonly<{ at: number; item: HappierWorkTimelineItem<TOpen> | null }>[] = [];
+    const depths = readBranchDepths(input.lead.key, input.branches);
+    for (const branch of input.branches) {
+        const { key, startedAtMs, starterKey, end } = branch;
+        const visible = drawn(key);
+        const line: HappierWorkTimelineLine = { key, members: [branch], column: 0, depth: depths.get(key) ?? null, startRow: 0, endRow: null,
+            startFromKey: starterKey, returnToKey: end.kind === 'returned' ? end.recipientKey : null };
+        told.push({ at: startedAtMs ?? -Infinity, item: visible ? null : { kind: 'started', key: `start:${key}`, atMs: startedAtMs, starterKey, lines: [line] } });
+        if (end.kind !== 'ongoing') told.push({ at: end.atMs ?? Infinity, item: visible ? null : { kind: 'finished', key: `end:${key}`, atMs: end.atMs, line } });
+    }
+    for (const event of input.events) told.push({ at: event.atMs ?? Infinity, item: isShown(event) ? null : { kind: 'event', key: `event:${event.key}`, atMs: event.atMs, event } });
+    told.sort((left, right) => left.at === right.at ? 0 : left.at - right.at);
+    const others: HappierWorkTimelineEvent<TOpen>[] = [];
+    let open: HappierWorkTimelineItem<TOpen>[] = [];
+    const close = () => {
+        const first = open[0];
+        if (first) others.push({ kind: 'others', key: `others:${first.key}`, atMs: first.atMs, items: open });
+        open = [];
+    };
+    for (const { item } of told) {
+        if (item) open.push(item);
+        else close();
+    }
+    close();
+    return { ...input, branches: input.branches.filter(({ key }) => drawn(key)), events: [...input.events.filter(isShown), ...others] };
+}
+
 export function buildHappierWorkTimeline<TOpen>(input: HappierWorkTimelineInput<TOpen>): HappierWorkTimeline<TOpen> {
     type StagedLine = Omit<HappierWorkTimelineLine, 'column'>;
     type Row = { atMs: number | null; events: HappierWorkTimelineEvent<TOpen>[]; starts: StagedLine[] };
@@ -140,7 +185,7 @@ export function buildHappierWorkTimeline<TOpen>(input: HappierWorkTimelineInput<
 
     const leadStart = rowAt(input.lead.startedAtMs, unknownStart);
     const depths = readBranchDepths(input.lead.key, input.branches);
-    const staged = groupSimultaneousStarts(input.branches).map((members) => {
+    const staged = (input.separate ? input.branches.map(branch => [branch]) : groupSimultaneousStarts(input.branches)).map((members) => {
         const first = members[0]!;
         const end = readLineEnd(members);
         return {

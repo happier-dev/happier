@@ -1,23 +1,29 @@
 import * as React from 'react';
-import { ScrollView, View, type LayoutChangeEvent } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { Platform, ScrollView, View, type LayoutChangeEvent } from 'react-native';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
     buildHappierWorkTimeline,
+    focusHappierWorkTimeline,
     HappierWorkStatusWord,
     HappierWorkTimelineView,
     joinHappierFacts,
     type HappierWorkTimelineActor,
+    type HappierWorkTimelineInput,
     type HappierWorkTimelineItem,
+    type HappierWorkTimelineLegendMark,
     type HappierWorkTimelineSize,
     type HappierWorkTimelineWords,
 } from '@happier-dev/plugin-ui/presentation';
 
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { AgentMarkGlyph } from '@/components/sessions/runs/ExecutionRunAgentMark';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { ScrollEdgeFades } from '@/components/ui/scroll/ScrollEdgeFades';
+import { Text } from '@/components/ui/text/Text';
 import { isWorkStatusFailure } from '@/components/work/status/resolveWorkStatusTone';
 import { WorkStatusRowMark } from '@/components/work/status/WorkStatusRowMark';
 import { describeWorkStatusBucket } from '@/components/work/status/workStatusBuckets';
@@ -31,6 +37,7 @@ import type { SessionWorkTimelineHistory } from '@/sync/domains/session/listing/
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 import { presentWorkItem } from './WorkItemRow';
+import { SessionWorkTimelineBar } from './SessionWorkTimelineBar';
 import { projectSessionWorkTimeline } from './workTimelineProducer';
 import type { WorkItem, WorkProjection } from './workProjection';
 import { useSessionWorkTimelineHistory } from './useSessionWorkTimelineHistory';
@@ -57,7 +64,7 @@ function describeHalt(cause: Extract<Extract<TimelineItem, { kind: 'event' }>['e
     }
 }
 
-function describeEvent(event: Extract<TimelineItem, { kind: 'event' }>['event'], nameOf: (key: string) => string): HappierWorkTimelineWords {
+function describeEvent(event: Exclude<Extract<TimelineItem, { kind: 'event' }>['event'], { kind: 'others' }>, nameOf: (key: string) => string): HappierWorkTimelineWords {
     switch (event.kind) {
         case 'exchange': {
             const recipient = marked(nameOf(event.recipientKey));
@@ -87,6 +94,35 @@ function WorkTimelineEnd({ item, theme }: Readonly<{ item: WorkItem; theme: Retu
     );
 }
 
+type TimelineInput = HappierWorkTimelineInput<SessionWorkTimelineLocatorV1>;
+
+/** On a phone the lead and one branch have room: whoever was last heard of, or is still at work. */
+function readNews({ lead, branches, events }: TimelineInput): string | null {
+    const own = branches.filter(({ starterKey }) => starterKey === null || starterKey === lead.key);
+    const keys = new Set(own.map(({ key }) => key));
+    let news: string | null = null;
+    let newsAtMs = -Infinity;
+    for (const event of events) {
+        if (event.kind !== 'exchange' || event.atMs === null || event.atMs < newsAtMs) continue;
+        const partner = [event.senderKey, event.recipientKey].find(key => keys.has(key));
+        if (partner) [news, newsAtMs] = [partner, event.atMs];
+    }
+    return news ?? (own.find(({ end }) => end.kind === 'ongoing') ?? own[0])?.key ?? null;
+}
+
+function readMarks({ branches, events }: TimelineInput): readonly HappierWorkTimelineLegendMark[] {
+    const ends = new Set(branches.map(({ end }) => end.kind));
+    const kinds = new Set(events.map(({ kind }) => kind));
+    return [
+        ...(branches.length > 0 ? ['started' as const] : []),
+        ...(ends.has('returned') ? ['returned' as const] : []),
+        ...(ends.has('ended') ? ['ended' as const] : []),
+        ...(kinds.has('exchange') ? ['told' as const] : []),
+        ...(kinds.has('person_step') ? ['person' as const] : []),
+        ...(kinds.has('interruption') ? ['still' as const] : []),
+    ];
+}
+
 /**
  * The Session's work as lines through time: who began whom, and how each ended. Read after the end it is what
  * happened of the job. Mounted only while it is the shown view, so a closed one reads nothing.
@@ -110,6 +146,10 @@ export const SessionWorkTimelineContent = React.memo(function SessionWorkTimelin
     size: HappierWorkTimelineSize;
     onOpenItem: (item: WorkItem) => void;
     canOpenItem?: (item: WorkItem) => boolean;
+    /** It has its place for itself: the bar stays, the lines scroll under it. Else the page it stands in scrolls. */
+    fills?: boolean;
+    /** Room at the end for what stands over it. */
+    endSpace?: number;
 }>) {
     const { canOpenItem, history, lead, onOpenItem, projection, serverId } = props;
     const router = useRouter();
@@ -120,15 +160,38 @@ export const SessionWorkTimelineContent = React.memo(function SessionWorkTimelin
     const [width, setWidth] = React.useState(0);
     const onLayout = React.useCallback((event: LayoutChangeEvent) => setWidth(Math.round(event.nativeEvent.layout.width)), []);
     const [followed, setFollowed] = React.useState<string | null>(null);
+    const [groupKey, setGroupKey] = React.useState<string | null>(null);
+    const [showsMessages, setShowsMessages] = React.useState(true);
+    const [opened, setOpened] = React.useState<ReadonlySet<string>>(() => new Set());
+    const { theme: appTheme } = useUnistyles();
+    const reducedMotion = useReducedMotionPreference();
     const itemByKey = React.useMemo(() => new Map([
         ...projection.sessions, ...projection.archivedSessions, ...projection.workflows, ...projection.backgroundRuns, ...projection.agents,
     ].map((item) => [item.key, item] as const)), [projection]);
+    const input = React.useMemo(() => projectSessionWorkTimeline({ active: true, lead, projection, history }), [history, lead, projection]);
+    const whole = React.useMemo(() => input ? buildHappierWorkTimeline(input) : null, [input]);
+    const branchByKey = React.useMemo(() => new Map(input?.branches.map(branch => [branch.key, branch] as const)), [input]);
+    // Whose line a phone opens with stays, also when others are heard of later.
+    const news = React.useRef<string | null>(null);
+    const oneBranch = props.size === 'phone' && (whole?.lines.length ?? 0) > 2;
+    if (oneBranch && input && (news.current === null || !branchByKey.has(news.current))) news.current = readNews(input);
+    const group = groupKey === null ? null : whole?.lines.find(({ key, members }) => key === groupKey && members.length > 1) ?? null;
+    const shownFollowed = followed !== null && branchByKey.has(followed) ? followed : oneBranch ? news.current : null;
     const timeline = React.useMemo(() => {
-        const input = projectSessionWorkTimeline({ active: true, lead, projection, history });
-        return input ? buildHappierWorkTimeline(input) : null;
-    }, [history, lead, projection]);
+        if (!input || !whole) return null;
+        const told = showsMessages ? input : { ...input, events: input.events.filter(({ kind }) => kind !== 'exchange') };
+        if (group) return buildHappierWorkTimeline({ ...focusHappierWorkTimeline(told, new Set([lead.key, ...group.members.map(({ key }) => key)])), separate: true });
+        if (!oneBranch || shownFollowed === null) return showsMessages ? whole : buildHappierWorkTimeline(told);
+        const line = whole.lines.find(({ members }) => members.some(({ key }) => key === shownFollowed));
+        const branch = new Set(line?.members.map(({ key }) => key) ?? [shownFollowed]);
+        return buildHappierWorkTimeline(focusHappierWorkTimeline(told,
+            new Set([lead.key, ...branch, ...input.branches.flatMap(({ key, starterKey }) => starterKey !== null && branch.has(starterKey) ? [key] : [])])));
+    }, [group, input, lead.key, oneBranch, showsMessages, shownFollowed, whole]);
     const nameOf = React.useCallback((key: string) => key === '' ? ''
         : (key === lead.key ? lead.title : itemByKey.get(key)?.title) || t('session.untitled'), [itemByKey, lead]);
+    // The day is said where it changes; the lines under it need only the clock.
+    const formatTime = React.useCallback((atMs: number, previousAtMs: number | null) => formatMoment(atMs,
+        previousAtMs !== null && new Date(previousAtMs).toDateString() === new Date(atMs).toDateString() ? atMs : Date.now()), []);
     const describe = React.useCallback((item: TimelineItem): HappierWorkTimelineWords => {
         switch (item.kind) {
             case 'lead_started': return { title: readNames(t('sessionWork.timeline.began', { names: marked(nameOf(lead.key)) })), strong: true };
@@ -156,14 +219,38 @@ export const SessionWorkTimelineContent = React.memo(function SessionWorkTimelin
                     trailing: work ? <WorkTimelineEnd item={work} theme={theme} /> : null,
                 };
             }
-            case 'event': return describeEvent(item.event, nameOf);
+            case 'event': {
+                if (item.event.kind !== 'others') return describeEvent(item.event, nameOf);
+                const { items } = item.event;
+                const count = items.length;
+                const expanded = opened.has(item.key);
+                return {
+                    title: [items.every(other => other.kind === 'event' && other.event.kind === 'exchange') ? t('sessionWork.timeline.messagesBetween', { count }) : t('sessionWork.timeline.thingsBetween', { count })],
+                    expanded,
+                    trailing: <Icon name={expanded ? 'caret-up' : 'caret-down'} size={ICON_SIZE.xs} color={theme.colors.secondaryText} />,
+                    below: expanded ? <View style={styles.others}>{items.map((other, index) => (
+                        <View key={other.key} style={styles.other}>
+                            <Text variant="meta" style={styles.quiet}>{other.atMs === null ? '—' : formatTime(other.atMs, items[index - 1]?.atMs ?? item.atMs)}</Text>
+                            <Text variant="meta" style={[styles.quiet, styles.otherWords]}>{describe(other).title.map((part, at) => typeof part === 'string' ? part
+                                : <Text key={at} variant="meta" style={styles.name}>{part.name}</Text>)}</Text>
+                        </View>
+                    ))}</View> : undefined,
+                };
+            }
         }
-    }, [itemByKey, lead, nameOf, theme]);
+    }, [formatTime, itemByKey, lead, nameOf, opened, theme]);
     const readPress = React.useCallback((item: TimelineItem) => {
         if (item.kind === 'event' && item.event.kind === 'exchange') {
             const locator = item.event.open;
             return locator ? () => onOpenMessage(locator) : undefined;
         }
+        if (item.kind === 'event' && item.event.kind === 'others') return () => setOpened((current) => {
+            const next = new Set(current);
+            if (!next.delete(item.key)) next.add(item.key);
+            return next;
+        });
+        const together = item.kind === 'started' ? item.lines.find(({ members }) => members.length > 1) : item.kind === 'now' && (item.line?.members.length ?? 0) > 1 ? item.line : null;
+        if (together) return () => setGroupKey(together.key);
         const line = item.kind === 'finished' || item.kind === 'now' ? item.line : item.kind === 'started' && item.lines.length === 1 ? item.lines[0]! : null;
         const work = item.kind === 'event' && (item.event.kind === 'interruption' || item.event.kind === 'resumed') ? itemByKey.get(item.event.branchKey)
             : line?.members.length === 1 ? itemByKey.get(line.members[0]!.key) : undefined;
@@ -175,30 +262,27 @@ export const SessionWorkTimelineContent = React.memo(function SessionWorkTimelin
         return <AgentMarkGlyph agentId={agentId ?? (historical ? null : work?.agentId ?? null)}
             iconName={work && !historical ? presentWorkItem(work).iconName : undefined} size={size} />;
     }, [history, itemByKey]);
-    // The day is said where it changes; the lines under it need only the clock.
-    const formatTime = React.useCallback((atMs: number, previousAtMs: number | null) => formatMoment(atMs,
-        previousAtMs !== null && new Date(previousAtMs).toDateString() === new Date(atMs).toDateString() ? atMs : Date.now()), []);
+    const readOffstage = React.useCallback((key: string) => branchByKey.get(key) ?? null, [branchByKey]);
+    const marks = React.useMemo(() => input ? readMarks(input) : [], [input]);
+    const scrollRef = React.useRef<ScrollView>(null);
+    const atEnd = React.useRef(false);
     if (history?.kind === 'unavailable') {
         return <SurfaceStateCard testID="session-work-timeline-error" kind="error" size="line" title={t('sessionWork.timeline.loadFailed')}
             action={{ label: t('common.retry'), onPress: props.onRetry }} />;
     }
-    if (!timeline) return <SurfaceStateCard testID="session-work-timeline-loading" kind="loading" size="line" title={t('common.loading')} />;
-    // Nobody to tell apart: one helper is out and back again.
-    const names = timeline.lines.length > 1 ? timeline.lines : [];
-    const shownFollowed = followed !== null && itemByKey.has(followed) ? followed : null;
-    return (
-        <View onLayout={onLayout} style={styles.root} testID="session-work-timeline-scope">
-            {names.length > 0 ? (
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.names}>
-                    <SegmentedTabBar presentation="plain" segmentSizing="content" role="radiogroup"
-                        accessibilityLabel={t('sessionWork.timeline.follow')} testIDPrefix="session-work-timeline-follow"
-                        // Beside the chat the names stand alone; with more room, or alone on a phone, each has its Agent's mark.
-                        tabs={names.map(({ key, members }) => ({ id: key,
-                            label: members.length > 1 ? `${nameOf(key)} +${members.length - 1}` : nameOf(key),
-                            icon: props.size === 'pane' ? undefined : renderMark(members[0]!.agentId, 13, members[0]!) }))}
-                        activeTabId={shownFollowed} onSelectTab={(key) => setFollowed((current) => (current === key ? null : key))} />
-                </ScrollView>
-            ) : null}
+    if (!timeline || !whole || !input) return <SurfaceStateCard testID="session-work-timeline-loading" kind="loading" size="line" title={t('common.loading')} />;
+    // Nobody to tell apart: one helper is out and back again. A phone's lead branches off once; whoever that one began comes with it.
+    const names = whole.lines.length < 2 ? [] : oneBranch ? whole.lines.filter(({ depth }) => (depth ?? 1) === 1) : whole.lines;
+    const lineName = ({ key, members }: (typeof names)[number]) => members.length > 1 ? `${nameOf(key)} +${members.length - 1}` : nameOf(key);
+    const bar = (
+        <SessionWorkTimelineBar size={props.size} marks={marks} followed={shownFollowed}
+            names={names.map(line => ({ key: line.key, label: lineName(line), icon: renderMark(line.members[0]!.agentId, 13, line.members[0]!) }))}
+            onFollow={key => setFollowed(current => current === key && !oneBranch ? null : key)}
+            group={group ? { name: lineName(group), close: () => setGroupKey(null) } : null}
+            messages={input.events.some(({ kind }) => kind === 'exchange') ? { shown: showsMessages, toggle: () => setShowsMessages(shown => !shown) } : null} />
+    );
+    const lines = (
+        <View onLayout={onLayout} testID="session-work-timeline-scope">
             {width > 0 ? (
                 <HappierWorkTimelineView
                     timeline={timeline}
@@ -210,7 +294,10 @@ export const SessionWorkTimelineContent = React.memo(function SessionWorkTimelin
                     describe={describe}
                     renderMark={renderMark}
                     readPress={readPress}
-                    highlightKey={shownFollowed}
+                    highlightKey={group || oneBranch ? null : shownFollowed}
+                    readOffstage={group || oneBranch ? readOffstage : undefined}
+                    reducedMotion={reducedMotion}
+                    choiceKey={[shownFollowed, group?.key, showsMessages].join()}
                     accessibilityLabel={t('sessionWork.view.timeline')}
                     testIDPrefix="session-work-timeline"
                     theme={theme}
@@ -219,10 +306,34 @@ export const SessionWorkTimelineContent = React.memo(function SessionWorkTimelin
             ) : null}
         </View>
     );
+    if (!props.fills) return <View><View style={styles.pinned}>{bar}</View>{lines}</View>;
+    return (
+        <View style={styles.fills}>
+            <View style={styles.inset}>{bar}</View>
+            <View style={styles.fills}>
+                <ScrollView ref={scrollRef} style={styles.fills} contentContainerStyle={[styles.inset, { paddingBottom: props.endSpace ?? 24 }]} testID="session-work-timeline-scroll"
+                    // While it goes on, now is what one came to see.
+                    onContentSizeChange={() => {
+                        if (atEnd.current || width === 0) return;
+                        atEnd.current = true;
+                        if (props.live) scrollRef.current?.scrollToEnd({ animated: false });
+                    }}>
+                    {lines}
+                </ScrollView>
+                <ScrollEdgeFades color={appTheme.colors.surface.base} size={6} edges={{ top: true }} />
+            </View>
+        </View>
+    );
 });
 
 const styles = StyleSheet.create((theme) => ({
-    root: { gap: theme.space.s12 },
-    names: { paddingHorizontal: theme.space.s8 },
+    fills: { flex: 1, minHeight: 0 },
+    inset: { paddingHorizontal: theme.space.s16 },
+    pinned: { ...(Platform.OS === 'web' ? { position: 'sticky' as 'absolute', top: 0 } : {}), zIndex: 6, backgroundColor: theme.colors.surface.base },
     end: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
+    others: { paddingBottom: theme.space.s8, gap: theme.space.s2 },
+    other: { flexDirection: 'row', gap: 10 },
+    otherWords: { flex: 1, minWidth: 0 },
+    quiet: { color: theme.colors.text.secondary },
+    name: { color: theme.colors.text.primary },
 }));

@@ -1584,6 +1584,7 @@ export {
 } from './work/workMap.js';
 export {
   buildHappierWorkTimeline,
+  focusHappierWorkTimeline,
   type HappierWorkTimeline,
   type HappierWorkTimelineActor,
   type HappierWorkTimelineBranch,
@@ -1594,8 +1595,10 @@ export {
   type HappierWorkTimelineRow,
 } from './work/workTimeline.js';
 export {
+  HappierWorkTimelineLegendGlyph,
   HappierWorkTimelineView,
   type HappierWorkTimelineItem,
+  type HappierWorkTimelineLegendMark,
   type HappierWorkTimelineSize,
   type HappierWorkTimelineViewProps,
   type HappierWorkTimelineWords,

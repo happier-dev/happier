@@ -46,3 +46,15 @@ export function groupWorkForBoard(
     }
     return rows.length === 0 ? EMPTY_BOARD : retainShallow(previous, rows);
 }
+
+/** Who leads whom among the shown work: each member of a crew inside it, and its lead, by that lead. Work under nobody has none. */
+export function readWorkLeads(projection: WorkProjection): ReadonlyMap<string, WorkItem> {
+    const itemByKey = indexWorkItems(projection);
+    const leadByKey = new Map<string, WorkItem>();
+    for (const item of itemByKey.values()) {
+        let lead = item;
+        for (let parent = item.parentKey; parent !== null && itemByKey.has(parent); parent = lead.parentKey) lead = itemByKey.get(parent)!;
+        if (lead !== item) leadByKey.set(item.key, lead).set(lead.key, lead);
+    }
+    return leadByKey;
+}

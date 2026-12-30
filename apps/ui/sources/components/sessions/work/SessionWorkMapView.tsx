@@ -10,6 +10,8 @@ import { workStatusWordStyle } from '@/components/work/status/workStatusTreatmen
 import { ExecutionRunAgentMark } from '@/components/sessions/runs/ExecutionRunAgentMark';
 import { t } from '@/text';
 
+import { SessionWorkGroupedMap } from './SessionWorkGroupedMap';
+import { readWorkMapGroups } from './workMapGroups';
 import { readWorkFoldedFromMap, type SessionWorkMap, type SessionWorkMapNode } from './workMapProducer';
 import type { WorkItem, WorkProjection } from './workProjection';
 import { WorkPieceMarks } from './WorkPieceRow';
@@ -49,7 +51,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
 }));
 
-export const SessionWorkMapView = React.memo((props: Readonly<{
+type SessionWorkMapViewProps = Readonly<{
     map: SessionWorkMap;
     projection: WorkProjection;
     /**
@@ -58,9 +60,23 @@ export const SessionWorkMapView = React.memo((props: Readonly<{
      */
     showFacts: boolean;
     testIDPrefix: string;
+    /** Show leaves only the agents: they stand without their pieces. */
+    agentsOnly?: boolean;
     onOpenItem: (item: WorkItem) => void;
     canOpenItem?: (item: WorkItem) => boolean;
-}>) => {
+}>;
+
+export const SessionWorkMapView = React.memo((props: SessionWorkMapViewProps) => {
+    const groups = React.useMemo(() => readWorkMapGroups(props.projection), [props.projection]);
+    const lead = props.map.nodesById.get(props.map.rootNodeIds[0] ?? '');
+    return groups && lead?.kind === 'lead'
+        ? <SessionWorkGroupedMap groups={groups} lead={{ title: lead.label, agentId: lead.agentId }} projection={props.projection} showPieces={!props.agentsOnly}
+            testIDPrefix={props.testIDPrefix} onOpenItem={props.onOpenItem} canOpenItem={props.canOpenItem} />
+        : <SessionWorkCardMap {...props} />;
+});
+
+/** A few agents: a card for each, under whoever it reports to. */
+const SessionWorkCardMap = React.memo((props: SessionWorkMapViewProps) => {
     const styles = stylesheet;
     const { map, projection, onOpenItem, canOpenItem, showFacts } = props;
     const itemByKey = React.useMemo(() => {

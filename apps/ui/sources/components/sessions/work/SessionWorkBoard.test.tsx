@@ -46,6 +46,31 @@ describe('SessionWorkBoard', () => {
         await screen.unmount();
     }, 180_000);
 
+    it('shows the first of a full column and stacks the finished ones, and opens the whole column from either', async () => {
+        const { SessionWorkBoard } = await import('./SessionWorkBoard');
+        const { projectWork } = await import('./workProjection');
+        const named = (state: string, count: number, status: AgentActivityEntry['status']) => Array.from({ length: count }, (_, i) => agent(`${state}-${i + 1}`, status));
+        const projection = projectWork({
+            sessionId: 'lead', reportSessions: [], workflowHeadlineRuns: [], managedRuns: [], ownTriggerRunIds: new Set(),
+            agentEntries: [...named('live', 14, 'running'), ...named('done', 8, 'succeeded')],
+            describeAgentStatus: entry => entry.status, describeProgress: () => '',
+        });
+        // Columns scroll their cards by themselves and draw none in this environment: their heads are read here, the cards below.
+        const screen = await renderScreen(<SessionWorkBoard projection={projection} layout="columns" onOpenItem={vi.fn()} />);
+        expect(screen.getTextContent()).toContain('sessionWork.board.nobodyNeeds');
+        await screen.update(<SessionWorkBoard projection={projection} layout="stacked" onOpenItem={vi.fn()} />);
+        const cards = (title: string) => projection.agents.filter(item => item.title.startsWith(title)
+            && screen.findByTestId(`session-work-board-card:${item.key}`) !== null).length;
+        expect([cards('live'), cards('done')]).toEqual([5, 0]);
+
+        await pressTestInstanceAsync(screen.findByTestId('session-work-board-more:working:')!);
+        expect([cards('live'), cards('done')]).toEqual([14, 0]);
+        await pressTestInstanceAsync(screen.findByTestId('session-work-board-all-columns')!);
+        await pressTestInstanceAsync(screen.findByTestId('session-work-board-stack:done::false')!);
+        expect([cards('live'), cards('done')]).toEqual([0, 8]);
+        await screen.unmount();
+    }, 180_000);
+
     it('opens over the page with every agent in one picture, and takes the narrow form beside an open chat', async () => {
         const { SessionWorkMapDetailsView } = await import('./SessionWorkMapDetailsView');
         const { SessionWorkSourcesProvider } = await import('./sessionWorkSources');

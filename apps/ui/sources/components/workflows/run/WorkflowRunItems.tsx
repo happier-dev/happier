@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { CollectionAnatomy } from '@happier-dev/plugin-ui';
-import { HappierWorkStatusWord, PiecePicture, type PiecePictureGroup, type PieceGroup } from '@happier-dev/plugin-ui/presentation';
+import { HappierWorkStatusWord, PieceMark, PiecePicture, type PiecePictureGroup, type PieceGroup } from '@happier-dev/plugin-ui/presentation';
 import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowRunInvocationIndexV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
@@ -112,21 +112,32 @@ function WorkflowRunItemGroupView(props: Readonly<{
     const open = React.useCallback((entry: ItemEntry) => { if (entry.item !== null) onOpenItem(entry.item.invocationId); }, [onOpenItem]);
     const openMark = React.useCallback((key: string) => open(entries[Number(key)]!), [entries, open]);
     const anatomy = React.useMemo((): CollectionAnatomy<ItemEntry> => ({
-        glyph: ({ item }) => item?.stepNodeId == null ? null : agentMarkForNode({
-            nodeId: item.stepNodeId, blockId: flowProjection?.nodesById.get(item.stepNodeId)?.blockId ?? item.stepNodeId }),
+        glyph: (entry) => <PieceMark state={entry.group} size={15} theme={theme} />,
         title: ({ title }) => title,
-        // A finished item says no step: nobody is at one any more.
-        description: ({ item, group: at }) => item?.stepNodeId == null || at === 'done' ? null
-            : flowProjection?.nodesById.get(item.stepNodeId)?.label ?? null,
-        reason: (entry) => {
-            if (entry.group === 'working' || entry.group === 'done') return null;
-            const word = stateWord(entry);
-            return word === describePieceGroup(entry.group) ? null
-                : <HappierWorkStatusWord tone={entry.status?.tone ?? 'neutral'} theme={theme}>{word}</HappierWorkStatusWord>;
-        },
         accessibilityLabel: (entry) => `${entry.title}, ${stateWord(entry)}`,
         testID: ({ key }) => `${testID}-card:${key}`,
         columnTitles: { title: '' },
+        card: {
+            // The column says the state: the line says who is at which step, and the state's own word where that says more.
+            facts: (entry) => {
+                const nodeId = entry.item?.stepNodeId;
+                // A finished item says no step: nobody is at one any more.
+                if (entry.group === 'done') return null;
+                const node = nodeId == null ? undefined : flowProjection?.nodesById.get(nodeId);
+                const mark = nodeId == null ? null : agentMarkForNode({ nodeId, blockId: node?.blockId ?? nodeId });
+                const word = entry.group === 'working' ? null : stateWord(entry);
+                const own = word === null || word === describePieceGroup(entry.group) ? null
+                    : <HappierWorkStatusWord tone={entry.status?.tone ?? 'neutral'} theme={theme}>{word}</HappierWorkStatusWord>;
+                if (mark === null && own === null && !node?.label) return null;
+                return <>
+                    {mark}
+                    <View style={styles.doing}>
+                        {own}
+                        {node?.label ? <Text variant="meta" numberOfLines={2} style={styles.quiet}>{node.label}</Text> : null}
+                    </View>
+                </>;
+            },
+        },
     }), [agentMarkForNode, flowProjection, stateWord, testID, theme]);
     return <View style={styles.group} testID={`${testID}-group:${group.path.blockId}`}>
         <View style={styles.heading}>
@@ -151,4 +162,5 @@ const styles = StyleSheet.create((theme) => ({
     // On a phone the Board has the width of the screen, its cards the edges of the page.
     phoneBoard: { marginHorizontal: -theme.space.s16 },
     quiet: { color: theme.colors.text.secondary },
+    doing: { flex: 1, minWidth: 0, gap: 2 },
 }));
