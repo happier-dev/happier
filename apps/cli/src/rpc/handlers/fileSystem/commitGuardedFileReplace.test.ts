@@ -1,10 +1,13 @@
 import { createHash } from 'node:crypto';
-import { chmod, copyFile, mkdtemp, readFile, readdir, readlink, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { openSync } from 'node:fs';
+import { chmod, copyFile, mkdtemp, readFile, readdir, readlink, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { commitGuardedFileReplace } from './commitGuardedFileReplace';
 import fileHashVectors from '../../../../../../packages/protocol/src/actions/__fixtures__/fileHashVectors.json';
+
+vi.mock('node:fs', { spy: true });
 
 const hash = (bytes: string | Buffer) => createHash('sha256').update(bytes).digest('hex');
 const roots: string[] = [];
@@ -44,6 +47,24 @@ describe('commitGuardedFileReplace', () => {
     });
     expect(result).toMatchObject({ success: false, errorCode: 'hash_mismatch' });
     expect(await readFile(path, 'utf8')).toBe('agent changed this');
+  });
+
+  it.each(['bytes', 'staged'] as const)('reads the destination once for a successful %s replacement', async kind => {
+    const { root, path } = await fixture();
+    const stage = join(root, 'upload');
+    await writeFile(path, 'opened');
+    const destination = await realpath(path);
+    if (kind === 'staged') await writeFile(stage, 'replacement');
+
+    expect(await commitGuardedFileReplace({
+      destPath: path,
+      expectation: hash('opened'),
+      source: kind === 'bytes'
+        ? { kind, bytes: Buffer.from('replacement') }
+        : { kind, path: stage, sha256: hash('replacement') },
+    })).toEqual({ success: true, hash: hash('replacement') });
+    expect(vi.mocked(openSync).mock.calls.filter(([file]) => file === destination)).toHaveLength(1);
+    expect(await readFile(path, 'utf8')).toBe('replacement');
   });
 
   it('publishes only one complete file when two absent-only writes reach publication together', async () => {

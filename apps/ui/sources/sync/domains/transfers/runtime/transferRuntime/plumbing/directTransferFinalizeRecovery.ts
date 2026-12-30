@@ -23,6 +23,7 @@ export type TransferFinalizeRecoveryActionResult<TResponse> =
         status: 'unavailable';
         reason: 'expired' | 'session_unavailable' | 'outcome_indeterminate' | 'result_unusable' | 'invalid_action';
         error: string;
+        errorCode?: string;
       }>;
 
 export type TransferFinalizeRecoveryAction =
@@ -80,11 +81,13 @@ export function isTransferFinalizeRecoveryFailure<TResponse>(
 function createUnavailableResult<TResponse>(input: Readonly<{
     reason: Extract<TransferFinalizeRecoveryActionResult<TResponse>, { status: 'unavailable' }>['reason'];
     error: string;
+    errorCode?: string;
 }>): TransferFinalizeRecoveryActionResult<TResponse> {
     return {
         status: 'unavailable',
         reason: input.reason,
         error: input.error,
+        ...(input.errorCode ? { errorCode: input.errorCode } : {}),
     };
 }
 
@@ -133,7 +136,7 @@ export function createTransferFinalizeRecovery<TResponse>(params: Readonly<{
         kind: 'transfer_finalize_recovery' as const,
         expiresAt: params.expiresAt,
         actions: Object.freeze(['retry_finalize', 'discard_staged'] as const),
-        isActionable: () => settled === null,
+        isActionable: () => settled === null && Date.now() < params.expiresAt,
         releaseLocalScope: params.onSettled,
         invoke,
     });
@@ -191,6 +194,7 @@ export function createDirectTransferFinalizeRecovery<TResponse>(params: Readonly
             return settleTransferFinalizeRecovery(createUnavailableResult({
                 reason: 'session_unavailable',
                 error: response.error,
+                errorCode: response.errorCode,
             }));
         }
 

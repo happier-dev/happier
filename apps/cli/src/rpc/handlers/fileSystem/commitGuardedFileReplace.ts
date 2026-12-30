@@ -98,7 +98,6 @@ export async function commitGuardedFileReplace(input: GuardedFileReplaceOptions 
       if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return input.destPath;
       throw error;
     });
-    if (!createOnly) checkFileWriteExpectation(destPath, input.expectation);
     // Atomic rename must preserve the existing writer's OS permission refusal;
     // writable parent directories alone do not admit overwriting read-only files.
     const isNew = createOnly || await access(destPath, constants.W_OK).then(() => false, (error: unknown) => {

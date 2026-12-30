@@ -90,7 +90,7 @@ export function resolveWorkspaceFileUploadTarget(input: Readonly<{
         input.accessPolicy ?? OS_USER_FILESYSTEM_ACCESS_POLICY,
     );
     if (!validation.valid || !validation.resolvedPath) {
-        return { success: false, error: validation.error ?? 'Access denied' };
+        return { success: false, error: validation.error ?? 'Access denied', errorCode: validation.errorCode };
     }
     const destPath = validation.resolvedPath;
     // Finalize is a later phase; it publishes into the source admitted at init.
