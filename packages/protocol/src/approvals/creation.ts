@@ -6,7 +6,7 @@ import { encodeExternalActionResolvedTargetV1 } from '../actions/externalActionE
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { MANAGED_POWER_SET_ACTION_ID_V1 } from '../machines/managed/actionIdsV1.js';
 import { ManagedPowerInputV1Schema } from '../machines/managed/actionsV1.js';
-import { approvalArtifactBodyMatchesHeaderV1, buildApprovalRequestArtifactHeaderV1, buildTargetActionApprovalArtifactHeaderV1, type ApprovalArtifactHeaderV1 } from './approvalArtifactHeaderV1.js';
+import { approvalArtifactBodyMatchesHeaderV1, buildApprovalRequestArtifactHeaderV1, buildTargetActionApprovalArtifactHeaderV1, readApprovalArtifactHeaderTargetV1, type ApprovalArtifactHeaderCandidateV1, type ApprovalArtifactHeaderV1 } from './approvalArtifactHeaderV1.js';
 import { ApprovalRequestSchema, isHistoricalPublishApprovalRequestV2, type ApprovalRequest, type CurrentApprovalRequest, type ApprovalRequestV2, type StoredApprovalRequestV2 } from './approvalRequestV1.js';
 import { settleApprovalRequestReplayInputs } from './approvalRequestTransition.js';
 import { TargetActionApprovalRequestV1Schema, type TargetActionApprovalRequestV1 } from './targetActionApprovalRequestV1.js';
@@ -175,6 +175,26 @@ export function deriveApprovalRequestSourceIdFromIdentityV1(input: Readonly<{
 export function deriveApprovalRequestArtifactId(request: CapturedRequest, accountId?: string | null): string {
   return deriveAccountScopedArtifactIdV1(accountId ?? request.executionOriginV1?.accountId ?? '',
     deriveApprovalRequestSourceId(request, accountId));
+}
+
+/**
+ * Match a first-party Ask in an already admitted private Account inventory.
+ * The header supplies Home and placement; the caller owns the expected request ID.
+ */
+export function matchesOwnApprovalRequestArtifactIdV1(
+  artifactId: string, header: ApprovalArtifactHeaderCandidateV1, accountId: string, requestId: string,
+): boolean {
+  const homeId = header.serverIdentityId ?? header.serverId;
+  const { actionId, machineId } = header;
+  if (typeof homeId !== 'string' || typeof actionId !== 'string') return false;
+  const target = readApprovalArtifactHeaderTargetV1(header);
+  if (!target) return false;
+  const matches = (candidate: typeof target) => artifactId === deriveAccountScopedArtifactIdV1(accountId,
+    deriveApprovalRequestSourceIdFromIdentityV1({ homeId, accountId, requesterId: accountId, requestId, actionId, target: candidate }));
+  // Without an explicit origin target, creation prefers the Machine while the
+  // observation header prefers the requesting Session. The ID disambiguates.
+  return matches(target) || (target.kind === 'session' && typeof machineId === 'string' && machineId.length > 0
+    && matches({ kind: 'machine', machineId }));
 }
 
 function originSubject(executionOrigin: ApprovalRequestV2['executionOriginV1']) {

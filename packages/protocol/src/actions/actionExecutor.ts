@@ -202,7 +202,7 @@ import { InternalTaskActionIdSchema, InternalTaskTransitionInputSchema, type Int
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../tasks/entryRefV1.js';
 import { DiscussionPostActionInputV1Schema } from '../discussions/actions.js';
 import { isDiscussionTaskReturnApproval } from '../approvals/approvalRequestV1.js';
-import { buildReturnedTaskEditionPart, isDiscussionTaskReturnLocalId } from '../discussions/content.js';
+import { buildReturnedTaskEditionPart, deriveDiscussionTaskReturnLocalIdV1, isDiscussionTaskReturnLocalId } from '../discussions/content.js';
 import { derivePrivateArtifactSourceIdV1 } from '../artifacts/idScope.js';
 import { PetChooseInputV1Schema } from '../pets/selection.js';
 import { PetImportInputV1Schema } from '../pets/importActionV1.js';
@@ -3751,9 +3751,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       || context.externalActionCredential || context.externalActionExecutionAuthorization) {
       return { errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' };
     }
-    const localId = `task-return-${computeActionInputApprovalDigestV1('tasks.internal.transition', {
-      ownerAccountId: owner, taskId: todo.id, expectedVersion,
-    })}`;
+    const localId = deriveDiscussionTaskReturnLocalIdV1({ ownerAccountId: owner, taskId: todo.id, expectedVersion });
     const draftContext: ActionExecutorContext = {
       ...ordinaryChildContext(context), actionCaller: caller, defaultSessionId: caller.sessionId, actionRequestId: localId,
       discussionReplyReturn: undefined, verifiedPersonDiscussionAnswer: undefined,

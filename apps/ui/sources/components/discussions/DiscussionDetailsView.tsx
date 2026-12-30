@@ -2160,7 +2160,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         }
         if (item.kind === 'participant_reply') return null;
         if (item.kind === 'made_task') return <View style={[styles.reference, threadColumn, styles.threadTextLine]}><DiscussionMadeTaskLine
-            taskKey={item.task.entry.entryId} title={item.task.title} fromMessages={item.task.fromMessages} onOpen={() => openTaskSource(item.task.entry)} /></View>;
+            taskKey={item.task.entry.entryId} title={item.task.title} fromMessages={item.task.fromMessages} resultKept={item.task.resultKept} onOpen={() => openTaskSource(item.task.entry)} /></View>;
         if (item.kind === 'crew_invitation') return <View style={[styles.reference, threadColumn, styles.threadTextLine]}><DiscussionCrewInvitationLine
             invitation={item.invitation} crew={item.invitation.crewId === null ? undefined : crewGroups.get(item.invitation.crewId)}
             inviterName={item.invitation.inviterAccountId === props.scope.accountId ? null

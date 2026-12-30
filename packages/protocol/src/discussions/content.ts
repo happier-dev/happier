@@ -14,6 +14,8 @@ import { DiscussionParticipantRefV1Schema } from './references.js';
 import { SessionInputReturnedAnswerV1Schema, SessionInputSourceSessionV1Schema } from '../sessions/messages/sessionInputAdmission.js';
 import { SessionMessageDiscussionReplyReturnV1Schema } from '../sessions/messages/sessionMessageReplyV1.js';
 import { ActionRequestAttributionV1Schema } from '../actions/actionRequestAttributionV1.js';
+import { computeActionInputApprovalDigestV1 } from '../actions/actionInputApprovalDigestV1.js';
+import { INTERNAL_TASK_TRANSITION_ACTION_ID_V1 } from '../actions/internalTaskActionIdsV1.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { WorkflowDecimalV1Schema } from '../workflows/workflowDecimalV1.js';
 import { WorkflowRunIdV1Schema, WorkflowInvocationRecordIdSchema } from '../workflows/workflowIdsV1.js';
@@ -115,8 +117,17 @@ export function readDiscussionReturnedEditions(content: DiscussionMessageContent
 }
 
 /** This local-ID namespace only identifies a return for review and display. */
+const TASK_RETURN_LOCAL_ID_PREFIX = 'task-return-';
+
+/** The saved return uses its transition's expected version and names both the draft and its Ask. */
+export function deriveDiscussionTaskReturnLocalIdV1(input: Readonly<{
+  ownerAccountId: string; taskId: string; expectedVersion: number;
+}>): string {
+  return TASK_RETURN_LOCAL_ID_PREFIX + computeActionInputApprovalDigestV1(INTERNAL_TASK_TRANSITION_ACTION_ID_V1, input);
+}
+
 export function isDiscussionTaskReturnLocalId(localId: unknown): boolean {
-  return typeof localId === 'string' && localId.startsWith('task-return-');
+  return typeof localId === 'string' && localId.startsWith(TASK_RETURN_LOCAL_ID_PREFIX);
 }
 
 /** A Task title is captured in ordinary text so existing Apps can still render the message. */

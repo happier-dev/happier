@@ -75,17 +75,25 @@ export function DiscussionTaskResult(props: Readonly<{
     </SurfaceCard>;
 }
 
-/** Only for whoever made it: the Task this conversation led to, one line, opening it. */
-export function DiscussionMadeTaskLine(props: Readonly<{ taskKey: string; title: string; fromMessages?: number; onOpen: () => void }>) {
+/** Only for whoever made it: the Task this conversation led to, opening it, and that its result was kept private. */
+export function DiscussionMadeTaskLine(props: Readonly<{ taskKey: string; title: string; fromMessages?: number; resultKept?: boolean; onOpen: () => void }>) {
     const { theme } = useUnistyles();
-    return <View testID={`session-discussion-made-task-${props.taskKey}`} style={styles.made}>
+    const testID = `session-discussion-made-task-${props.taskKey}`;
+    const kept = props.resultKept ? t('session.collaboration.discussion.work.resultKept').split(/<\/?link>/u) : null;
+    return <><View testID={testID} style={styles.made}>
         <Icon name="check-square" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
         <View style={styles.madeWords}>
             <Text variant="meta" style={styles.eyebrowText}>{props.fromMessages
                 ? t('session.collaboration.discussion.work.youMadeFrom', { count: props.fromMessages }) : t('session.collaboration.discussion.work.youMade')}</Text>
-            <TextLinkButton testID={`session-discussion-made-task-${props.taskKey}-open`} size="meta" presentation="inline" emphasis="semiBold" label={props.title} onPress={props.onOpen} />
+            <TextLinkButton testID={`${testID}-open`} size="meta" presentation="inline" emphasis="semiBold" label={props.title} onPress={props.onOpen} />
         </View>
-    </View>;
+    </View>
+    {kept ? <View testID={`${testID}-result-kept`} style={styles.made}>
+        <Icon name="lock" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
+        <Text variant="meta" style={styles.eyebrowText}>
+            {kept[0]}<Text variant="meta" emphasis="semiBold" accessibilityRole="link" onPress={props.onOpen} style={styles.keptLink}>{kept[1]}</Text>{kept[2]}
+        </Text>
+    </View> : null}</>;
 }
 
 const styles = StyleSheet.create((theme) => ({
@@ -95,6 +103,7 @@ const styles = StyleSheet.create((theme) => ({
     eyebrowText: { flexShrink: 1, color: theme.colors.text.secondary },
     actions: { flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', gap: theme.space.s8 },
     made: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s8, marginTop: theme.space.s8 },
+    keptLink: { color: theme.colors.text.secondary, textDecorationLine: 'underline', textDecorationColor: theme.colors.border.strong },
     // A title that needs its own line starts under the words, not under the glyph.
     madeWords: { flexShrink: 1, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s6 },
 }));

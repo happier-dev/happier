@@ -1,14 +1,20 @@
 import { InternalTaskListOutputSchema, type InternalTaskListOutput } from '@happier-dev/protocol/actions/internalTaskActions';
 import { INTERNAL_TASK_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
+import { readApprovalArtifactHeaderListFactsV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import { matchesOwnApprovalRequestArtifactIdV1 } from '@happier-dev/protocol/approvals/creation';
 import type { DiscussionAddressV1 } from '@happier-dev/protocol/discussions';
+import { isDiscussionPostActionIdV1 } from '@happier-dev/protocol/discussions/actionIds';
+import { deriveDiscussionTaskReturnLocalIdV1 } from '@happier-dev/protocol/discussions/content';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1, TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, type TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 import * as React from 'react';
+import { useShallow } from 'zustand/react/shallow';
 
 import { registerActivePluginAccountDataChangeWatch } from '@/sync/api/plugins/data/pluginCollectionChangeWatch';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
-import { useSessionDisplayNameProjections } from '@/sync/domains/state/storage';
+import { useSessionDisplayNameProjections, useStorage } from '@/sync/domains/state/storage';
+import { useSessionApprovalArtifactDiscovery } from '@/sync/store/hooks';
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
 import { useDiscussionSessionLabelProjection } from './discussionSessionLabel';
 import { useDiscussionManagedWorkflowRuns } from './useDiscussionManagedWorkflowRuns';
@@ -32,6 +38,7 @@ type LinkedTask = Readonly<{
     fromMessages: number;
     sessionIds: readonly string[];
     workerRun: { sessionId: string; runId: string } | null;
+    latestReturn: { sessionId: string; requestId: string } | null;
 }>;
 type TaskRead = { status: 'idle' | 'loading' | 'ready' | 'unavailable'; tasks: readonly LinkedTask[] };
 const EMPTY_TASKS: readonly LinkedTask[] = Object.freeze([]);
@@ -66,12 +73,20 @@ function projectLinkedTasks(inventory: TaskInventory, discussionId: string, serv
             || !areServerProfileIdentifiersEquivalent(task.discussion.serverId, serverId)) return [];
         const owner = task.ownerAccountId ?? accountId;
         const worker = task.attemptBinding ?? task.runLink;
+        const mine = (task.createdBy ?? owner) === accountId;
+        const returned = task.lastReturned;
         return [{
             entry: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(task.id, owner === accountId ? undefined : owner) },
             title: task.title,
             state: task.state,
             readiness: task.readiness,
-            mine: (task.createdBy ?? owner) === accountId,
+            mine,
+            latestReturn: mine && returned && returned.version > 0 ? {
+                sessionId: returned.by.sessionId,
+                requestId: deriveDiscussionTaskReturnLocalIdV1({
+                    ownerAccountId: owner, taskId: task.id, expectedVersion: returned.version - 1,
+                }),
+            } : null,
             createdAt: task.createdAt,
             fromMessages: countQuotedMessages(task.notes),
             sessionIds: linkedSessionIds(task, owner, inventory.scope),
@@ -142,10 +157,37 @@ export function useDiscussionLinkedTasks({ discussion, accountLifetime, enabled 
     return snapshot?.lifetime === accountLifetime && snapshot.discussionId === discussionId ? snapshot.read : LOADING;
 }
 
+/** The shared inventory discovers settled headers on reopen and follows approval pushes. */
+function useKeptTaskReturns(tasks: readonly LinkedTask[], discussionId: string | null, scope: ServerAccountScope) {
+    const sessionIds = React.useMemo(() => [...new Set(tasks.flatMap(({ latestReturn }) =>
+        latestReturn ? [latestReturn.sessionId] : []))], [tasks]);
+    useSessionApprovalArtifactDiscovery(discussionId === null ? null : scope.serverId, sessionIds);
+    const subscription = React.useMemo(() => ({ profileScope: true as const, artifactApprovalArtifactsBySessionId: sessionIds }), [sessionIds]);
+    const approvalRows = useStorage(useShallow(state => areServerAccountScopesEqual(state.profileScope, scope)
+        ? sessionIds.map(id => state.artifactApprovalArtifactsBySessionId[id]) : []), subscription);
+    return React.useMemo(() => {
+        const rejectedBySession = new Map(sessionIds.map((sessionId, index) => [sessionId,
+            Object.values(approvalRows[index] ?? {}).flatMap(artifact => {
+                const { header } = artifact;
+                if (artifact.access !== 'owner' || artifact.ownerAccountId !== scope.accountId || !artifact.sourceServerId
+                    || !areServerProfileIdentifiersEquivalent(artifact.sourceServerId, scope.serverId)
+                    || header?.approvalStatus !== 'rejected' || typeof header.actionId !== 'string'
+                    || !isDiscussionPostActionIdV1(header.actionId)) return [];
+                const facts = readApprovalArtifactHeaderListFactsV1(header);
+                return facts?.discussionDraftReview && facts.discussionId === discussionId ? [{ id: artifact.id, header }] : [];
+            }),
+        ] as const));
+        return tasks.map(({ latestReturn }) => latestReturn !== null
+            && rejectedBySession.get(latestReturn.sessionId)?.some(({ id, header }) =>
+                matchesOwnApprovalRequestArtifactIdV1(id, header, scope.accountId, latestReturn.requestId)) === true);
+    }, [approvalRows, discussionId, scope, sessionIds, tasks]);
+}
+
 /** One mounted reader supplies the thread and its Details. */
 export function useDiscussionWork(input: WorkTarget & Readonly<{ demanded?: boolean; companionPresented?: boolean }>) {
     const { discussion, accountLifetime, enabled } = input;
     const linked = useDiscussionLinkedTasks(input);
+    const resultKept = useKeptTaskReturns(linked.tasks, discussion?.discussionId ?? null, accountLifetime.scope);
     const managedRuns = useDiscussionManagedWorkflowRuns(input);
     const serverId = accountLifetime.scope.serverId;
     const sessionIds = React.useMemo(() => [...new Set(linked.tasks.flatMap(task => task.sessionIds))], [linked.tasks]);
@@ -157,13 +199,14 @@ export function useDiscussionWork(input: WorkTarget & Readonly<{ demanded?: bool
             const title = titles[index];
             return title == null ? [] : [[address.sessionId, { address, title }] as const];
         }));
-        return linked.tasks.map(({ sessionIds: ids, workerRun, ...task }) => ({
+        return linked.tasks.map(({ sessionIds: ids, workerRun, latestReturn: _latestReturn, ...task }, index) => ({
             ...task,
+            resultKept: resultKept[index] === true,
             sessions: ids.flatMap(id => {
                 const session = admittedSessions.get(id);
                 return session ? [{ ...session, runId: workerRun?.sessionId === id ? workerRun.runId : null }] : [];
             }),
         }));
-    }, [addresses, linked.tasks, titles]);
+    }, [addresses, linked.tasks, resultKept, titles]);
     return { tasks, status: linked.status, workflowRuns: enabled && discussion ? managedRuns.runs : [], managedRuns };
 }

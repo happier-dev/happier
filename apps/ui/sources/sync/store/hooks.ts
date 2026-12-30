@@ -4788,7 +4788,7 @@ export function useComposerApprovalArtifactsForSession(
 }
 
 /** A visible Session discovers its receipts by relationship, independently of the open Inbox census. */
-function useSessionApprovalArtifactDiscovery(serverId: string | null | undefined, sessionIds: readonly string[]): void {
+export function useSessionApprovalArtifactDiscovery(serverId: string | null | undefined, sessionIds: readonly string[]): void {
   const scope = useAccountSettingsScope();
   const profilesGeneration = useServerProfilesGeneration();
   const key = JSON.stringify([...new Set(sessionIds)].sort());

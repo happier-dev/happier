@@ -3899,6 +3899,116 @@ function taskReturnContent(taskId: string, ownerAccountId: string, title = taskR
     ] });
 }
 
+it('keeps only the latest declined Task return on its creator’s Discussion timeline', async () => {
+    const { serverId, serverUrl, serverIdentityId, fixture, client, credentials } = await prepareDiscussionHome(undefined, { signedInActions: true });
+    const { deriveDiscussionTaskReturnLocalIdV1 } = await import('@happier-dev/protocol/discussions/content');
+    const { deriveApprovalRequestArtifactId } = await import('@happier-dev/protocol/approvals/creation');
+    const { getStorage } = await import('@/sync/domains/state/storage');
+    if (!credentials) throw new Error('Expected the signed-in Discussion Account');
+    const discussionId = 'committed-thread';
+    const taskId = 'receipt';
+    const sessionId = 'release-agent';
+    const machineId = 'review-machine';
+    const content = taskReturnContent(taskId, 'alice');
+    const localId = (expectedVersion: number) => deriveDiscussionTaskReturnLocalIdV1({
+        ownerAccountId: 'alice', taskId, expectedVersion,
+    });
+    const request = ApprovalRequestV2Schema.parse({
+        v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1, createdBy: { surface: 'agent', sessionId },
+        requestedSurface: 'agent', discussionDraftReview: true, actionId: 'discussion.post', summary: 'Review the result',
+        actionArgs: { discussionId, localId: localId(3), content },
+        executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent',
+            caller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+            serverId, serverIdentityId, accountId: 'alice', sessionId, machineId, target: { kind: 'machine', machineId },
+            actionId: 'discussion.post', requestId: localId(3) },
+    });
+    const artifactId = deriveApprovalRequestArtifactId(request);
+    const store = homes.artifacts(serverId);
+    const writeRequest = (value: typeof request, version: number) => store.replaceStoredRow(createPlainArtifactHttpFixture({
+        id: artifactId, header: buildApprovalRequestArtifactHeaderV1(value), title: value.summary,
+        body: JSON.stringify(value), isDecrypted: true, headerVersion: version, bodyVersion: version,
+        seq: version, createdAt: 1, updatedAt: version,
+    }, 'alice'));
+    writeRequest(request, 1);
+    expect((await client.create({ creationLocalId: 'kept-review', messageLocalId: 'kept-root', title: 'Release discussion',
+        content: { v: 1, parts: [{ t: 'text', text: 'What did the checks find?' }] } })).kind).toBe('succeeded');
+
+    let taskVersion = 4;
+    homes.answer(serverId, 'GET /v1/tasks', { select: () => ({ body: { tasks: [{
+        taskId, ownerAccountId: 'alice', access: 'view', encryptionMode: 'plain', encryptedDataKey: null, version: taskVersion,
+        content: { t: 'plain', v: { id: taskId, title: taskResultTitle, done: true, createdAt: 1, updatedAt: 2,
+            createdBy: 'alice', discussion: { serverId, discussionId },
+            settledClaim: { attempt: { sessionId }, expectedVersion: taskVersion - 1 },
+        } },
+    }] } }) });
+    homes.answer(serverId, 'POST /v1/kv/bulk', { body: { values: [] } });
+    const open = () => renderScreen(<AppPaneProvider>
+        <DiscussionDetailsView target={{ kind: 'discussion', address: { serverId }, discussionId }} active standaloneSurface />
+    </AppPaneProvider>);
+    const kept = `session-discussion-made-task-${taskId}-result-kept`;
+    const decline = 'session-discussion-waiting-approval-decline';
+    let screen = await open();
+    try {
+        await vi.waitFor(() => {
+            expect(screen.findByTestId(`session-discussion-made-task-${taskId}`)).not.toBeNull();
+            expect(screen.findHostByTestId(decline)).not.toBeNull();
+        });
+        expect(screen.findByTestId(kept)).toBeNull();
+        await screen.pressByTestIdAsync(decline);
+        await vi.waitFor(() => {
+            expect(JSON.parse(store.readPlainBody(artifactId) ?? '{}')).toMatchObject({ status: 'rejected' });
+            expect(screen.findByTestId(decline)).toBeNull();
+            expect(screen.findByTestId(kept)).not.toBeNull();
+        });
+
+        await screen.unmount();
+        await connection?.dispose();
+        expect(getStorage().getState().artifacts[artifactId]).toBeUndefined();
+        const ownerReads = homes.requests.length;
+        connection = await restoreServerAccountForTest({ serverUrl, serverIdentityId, accountId: 'alice', credentials,
+            request: createSessionReadBatchFetchBoundary(homes.request) });
+        screen = await open();
+        await vi.waitFor(() => {
+            expect(screen.findByTestId(kept)).not.toBeNull();
+            expect(getStorage().getState().artifacts[artifactId]?.header?.approvalStatus).toBe('rejected');
+            expect(getStorage().getState().artifacts[artifactId]?.body).toBeUndefined();
+        });
+        expect(homes.requests.slice(ownerReads).some(({ path, method }) => {
+            const url = new URL(path, serverUrl);
+            return method === 'GET' && url.pathname === '/v1/artifacts'
+                && url.searchParams.get('approvalSessionIds') === JSON.stringify([sessionId]);
+        })).toBe(true);
+
+        await screen.unmount();
+        await homes.switchAccount(serverId, 'person-0', { currentAccount: true });
+        const viewerReads = homes.requests.length;
+        screen = await open();
+        await vi.waitFor(() => {
+            expect(getStorage().getState().profileScope?.accountId).toBe('person-0');
+            expect(homes.requests.slice(viewerReads).some(({ path }) => new URL(path, serverUrl).pathname === '/v1/tasks')).toBe(true);
+            expect(screen.getTextContent()).toContain('What did the checks find?');
+        });
+        expect(getStorage().getState().artifacts[artifactId]).toBeUndefined();
+        expect(screen.findByTestId(kept)).toBeNull();
+        await screen.unmount();
+
+        await homes.switchAccount(serverId, 'alice', { currentAccount: true });
+        taskVersion += 1;
+        expect((await client.post({ discussionId, localId: localId(4),
+            content: { v: 1, parts: [...content.parts, { t: 'text', text: 'A later result was posted.' }] },
+        })).kind).toBe('succeeded');
+        fixture.messages.at(-1)!.producerV1 = DiscussionProducerV1Schema.parse({ v: 1, kind: 'agent', sessionId });
+        screen = await open();
+        await vi.waitFor(() => {
+            expect(screen.findByTestId(`session-discussion-made-task-${taskId}`)).not.toBeNull();
+            expect(screen.getTextContent()).toContain('A later result was posted.');
+        });
+        expect(screen.findByTestId(kept)).toBeNull();
+    } finally {
+        await screen.unmount();
+    }
+});
+
 it.each(['waiting card', 'request page', 'Session card'] as const)('reviews the new readers before retrying Post from the %s', async surface => {
     const { serverId, serverIdentityId, fixture, client, roster } = await prepareDiscussionHome(undefined, { signedInActions: true });
     const { ApprovalDetailScreen } = await import('@/components/approvals/ApprovalDetailScreen');

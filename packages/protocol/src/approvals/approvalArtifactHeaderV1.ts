@@ -369,7 +369,7 @@ export function readApprovalArtifactObservationRequestV1(
   return approval.success ? { family: 'built_in', request: approval.data } : null;
 }
 
-function approvalHeaderTarget(header: ApprovalArtifactHeaderCandidateV1): ExternalActionTargetV1 | null {
+export function readApprovalArtifactHeaderTargetV1(header: ApprovalArtifactHeaderCandidateV1): ExternalActionTargetV1 | null {
   if (header.approvalTargetKind !== undefined && header.approvalTargetKind !== 'session' && header.approvalTargetKind !== 'machine') return null;
   return header.approvalTargetKind !== 'machine' && typeof header.sessionId === 'string' && header.sessionId
     ? { kind: 'session', sessionId: header.sessionId }
@@ -380,7 +380,7 @@ function approvalHeaderTarget(header: ApprovalArtifactHeaderCandidateV1): Extern
 /** Project subject kind separately from the requesting Session and execution placement. */
 function approvalObservationTargetKind(target: ExternalActionTargetV1 | undefined, sessionId: string | null | undefined,
   machineId: string | null | undefined) {
-  return (target ?? approvalHeaderTarget({ sessionId, machineId }))?.kind;
+  return (target ?? readApprovalArtifactHeaderTargetV1({ sessionId, machineId }))?.kind;
 }
 
 /** The body subject is distinct from the Machine that captured execution custody. */
@@ -394,7 +394,7 @@ export function readApprovalArtifactObservationSubjectV1(parsed: ApprovalObserva
   const origin = parsed.family === 'target_action' ? parsed.request.executionOriginV1
     : parsed.request.v === 2 ? parsed.request.executionOriginV1 : null;
   return { sessionId: typeof header.sessionId === 'string' ? header.sessionId.trim() || null : null,
-    target: origin?.target ?? approvalHeaderTarget(header) };
+    target: origin?.target ?? readApprovalArtifactHeaderTargetV1(header) };
 }
 
 /** Session-to-Machine membership comes only from authenticated current Session authority. */
@@ -582,7 +582,7 @@ export async function listApprovalArtifactsV1(params: Readonly<{
       ...(sessionId ? { approvalSessionIds: [sessionId] } : {}),
       ...(params.subjectKey ? { indexedKinds: [approvalArtifactSubjectIndexedKindV1(params.subjectKey)] } : {}),
       ...(params.targetGrant?.targets ? { headerAdmission: async (header: ApprovalArtifactHeaderCandidateV1) => {
-        const target = approvalHeaderTarget(header);
+        const target = readApprovalArtifactHeaderTargetV1(header);
         const candidates = [target];
         // Older headers cannot distinguish an explicit Machine subject from
         // its requesting Session. Exclude only if neither possible subject is

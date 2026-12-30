@@ -976,7 +976,7 @@ export type DiscussionTimelineItem<
       invitation: DiscussionCrewInvitation;
     }>;
 
-export type DiscussionMadeTask = Readonly<{ entry: TriageEntryRefV1; title: string; createdAt: number; fromMessages?: number }>;
+export type DiscussionMadeTask = Readonly<{ entry: TriageEntryRefV1; title: string; createdAt: number; fromMessages?: number; resultKept?: boolean }>;
 
 type AgentActivityReference = Extract<
   DiscussionTimelineItem,
