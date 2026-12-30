@@ -1,11 +1,12 @@
 import * as React from 'react';
-import { View, useWindowDimensions, type TextProps } from 'react-native';
+import { Platform, View, useWindowDimensions, type TextProps, type ViewStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SurfaceCard } from '@/components/ui/cards/SurfaceCard';
+import { SURFACE_CARD_PADDING_PX, SURFACE_CARD_RADIUS_PX } from '@/components/ui/cards/surfaceCardMetrics';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
@@ -17,6 +18,9 @@ import type { PlanCardCheck, PlanCardContent, PlanCardModel, PlanCardOption, Pla
 /** Below this window width the footer states where the plan stands and Edit moves into the head. */
 const PHONE_WIDTH_PX = 600;
 const MARK_PX = 16;
+const CARD_PADDING_PX = SURFACE_CARD_PADDING_PX.md.horizontal;
+// React Native Web passes `sticky` through to CSS; native platforms scroll the row with its card.
+const IN_VIEW: ViewStyle = Platform.OS === 'web' ? { position: 'sticky' as 'relative', bottom: 0, zIndex: 1 } : {};
 /** Rows the person adds have no id from the source yet. */
 const ADDED_ROW = 'added-';
 
@@ -127,6 +131,8 @@ export function PlanCard(props: PlanCardProps) {
         />
     );
     const footer = tasksWithStart && !editing ? <View style={styles.footerBlock}>{tasks}{planFooter}</View> : planFooter;
+    // A long plan scrolls behind its answers, so they stay in reach while any of it is in view.
+    const answersInView = open && !props.framed && !props.renderFrame;
     // On a phone the row below belongs to the two answers and what stands beside them.
     const phoneHead = phone && !editing && (startEditing || declinable(model)) ? <>
         <DeclinePlan model={model} testID={testID} />
@@ -175,12 +181,12 @@ export function PlanCard(props: PlanCardProps) {
                 </>
             )}
 
-            {!editing && model.options.length > 0 ? <PlanOptions options={model.options} testID={testID} fixed={!open} /> : null}
+            {!editing && model.options.length > 0 ? <PlanOptions options={model.options} testID={testID} fixed={!open} phone={phone} /> : null}
             {!editing && !tasksWithStart ? tasks : null}
 
             {props.supplement}
             {props.settlementNotice}
-            {props.renderFrame ? null : footer}
+            {props.renderFrame ? null : answersInView ? <View style={[styles.answers, phone ? styles.answersPhone : null]}>{footer}</View> : footer}
         </>
     );
     const body = props.framed
@@ -271,12 +277,23 @@ function PlanChecks(props: Readonly<{ checks: readonly PlanCardCheck[]; renderFi
     );
 }
 
-function PlanOptions(props: Readonly<{ options: readonly PlanCardOption[]; testID: string; fixed: boolean }>) {
+function PlanOptions(props: Readonly<{ options: readonly PlanCardOption[]; testID: string; fixed: boolean; phone: boolean }>) {
+    const { phone } = props;
     const styles = stylesheet;
     const { theme } = useUnistyles();
     const [open, setOpen] = React.useState(false);
     // A setting that needs attention can't hide behind the closed row.
     const expanded = open || props.options.some(option => option.attention !== undefined);
+    const brief = (
+        <View style={[styles.brief, phone ? styles.briefPhone : styles.grow]}>
+            {props.options.map(option => (
+                <View key={option.id} style={styles.briefItem}>
+                    {option.mark ?? <Icon name={OPTION_ICON[option.id]} size={MARK_PX} color={theme.colors.text.secondary} />}
+                    <Text numberOfLines={1} style={[styles.quiet, styles.briefText]}>{option.brief ?? option.value}</Text>
+                </View>
+            ))}
+        </View>
+    );
     return (
         <View style={[styles.section, styles.ruled]}>
             <HappierPressable
@@ -285,14 +302,13 @@ function PlanOptions(props: Readonly<{ options: readonly PlanCardOption[]; testI
                 expanded={expanded}
                 accessibilityLabel={t('session.planOutput.options')}
                 onPress={() => setOpen(value => !value)}
-                style={styles.optionRow}
+                style={[styles.optionRow, phone ? styles.wrap : null]}
             >
                 <View style={styles.mark}><Icon name="sliders-horizontal" size={MARK_PX} color={theme.colors.text.secondary} /></View>
                 <Text style={styles.sectionTitle}>{t('session.planOutput.options')}</Text>
-                <Text numberOfLines={1} style={[styles.quiet, styles.grow, styles.optionSummary]}>
-                    {expanded ? '' : props.options.map(option => option.value).join(' · ')}
-                </Text>
+                {expanded || phone ? <View style={styles.grow} /> : brief}
                 <Icon name={expanded ? 'caret-down' : 'caret-right'} size={12} color={theme.colors.text.secondary} />
+                {!expanded && phone ? brief : null}
             </HappierPressable>
             {expanded ? props.options.map(option => {
                 const row = (
@@ -470,7 +486,7 @@ function PlanFooter(props: Readonly<{
         <Text testID={`${testID}-state`} accessibilityLiveRegion="polite" style={[styles.quiet, styles.grow]}>
             <Text style={styles.value}>{t('session.planOutput.tasksSavedSentence', { count: saved.count })}</Text>{`${phone ? '\n' : ' '}${t('session.planOutput.nothingStartedSentence')}`}
         </Text>
-    ) : phone && waiting ? <Text testID={`${testID}-state`} accessibilityLiveRegion="polite" style={[styles.quiet, styles.grow]}>{footerNote(model)}</Text> : null;
+    ) : phone && waiting ? <Text testID={`${testID}-state`} accessibilityLiveRegion="polite" style={[styles.phoneState, styles.grow]}>{footerNote(model)}</Text> : null;
     const decline = phone ? null : <DeclinePlan model={model} testID={testID} />;
     const edit = !phone && props.onEdit ? <RoundButton testID={`${testID}-edit`} size="small" display="ghost" title={t('common.edit')} onPress={props.onEdit} /> : null;
     const openCurrent = state.kind === 'overtaken' && state.onOpenCurrent ? (
@@ -484,7 +500,7 @@ function PlanFooter(props: Readonly<{
                 <Text testID={`${testID}-state`} accessibilityLiveRegion="polite" style={state.kind === 'notSent' ? styles.attention : styles.quiet}>{note}</Text>
             ) : null}
             {hasActions ? (
-                <View style={styles.footer}>
+                <View style={[styles.footer, edit ? styles.footerFromWords : null]}>
                     {edit}
                     {words}
                     {decline}
@@ -527,12 +543,24 @@ const stylesheet = StyleSheet.create((theme) => ({
     indented: { paddingLeft: MARK_PX + theme.space.s10 },
     steps: { gap: theme.space.s10 },
     stepWords: { gap: theme.space.s2 },
-    stepTitle: { color: theme.colors.text.primary, ...Typography.variant('body', 'semiBold') },
+    stepTitle: { color: theme.colors.text.primary, ...Typography.variant('label') },
     section: { gap: theme.space.s8 },
     ruled: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.default, paddingTop: theme.space.s12 },
     optionRow: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s10, minHeight: 28 },
     optionLabel: { width: 150 },
-    optionSummary: { textAlign: 'right' },
+    wrap: { flexWrap: 'wrap' },
+    brief: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', columnGap: theme.space.s16, rowGap: theme.space.s2 },
+    briefPhone: { width: '100%', justifyContent: 'flex-start', paddingLeft: MARK_PX + theme.space.s10 },
+    briefItem: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6, maxWidth: '100%' },
+    briefText: { flexShrink: 1 },
+    // Reaches the card's edges, so nothing of the plan shows around it.
+    answers: {
+        ...IN_VIEW, marginHorizontal: -CARD_PADDING_PX, marginBottom: -CARD_PADDING_PX, paddingHorizontal: CARD_PADDING_PX,
+        marginTop: -theme.space.s8, paddingTop: theme.space.s8, paddingBottom: CARD_PADDING_PX, backgroundColor: theme.colors.edge.cardFill,
+        borderBottomLeftRadius: SURFACE_CARD_RADIUS_PX, borderBottomRightRadius: SURFACE_CARD_RADIUS_PX,
+    },
+    answersPhone: { paddingLeft: 14, paddingRight: theme.space.s10, paddingBottom: theme.space.s10 },
+    phoneState: { color: theme.colors.text.secondary, ...Typography.variant('meta') },
     editRow: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
     editSteps: { gap: theme.space.s12 },
     editStep: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s8 },
@@ -541,5 +569,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     editWords: { gap: theme.space.s6 },
     addRow: { flexDirection: 'row' },
     footerBlock: { gap: theme.space.s8 },
+    // A button without a face starts with its words at the card's text edge.
+    footerFromWords: { marginLeft: -theme.space.s10 },
     footer: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s8 },
 }));

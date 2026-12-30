@@ -518,7 +518,23 @@ it.each([
         nativeChoice: { requirementId: 'plan-offer', choiceId: 'deny', feedback } } });
     const screen = await renderWithSessionTranscriptSource(<>{renderToolPermissionFooter({ tool, toolName: 'ExitPlanMode',
         sessionId: 'lead-session', showPrompt: false, metadata: null, canApprovePermissions: true })}</>, createTestSessionTranscriptSource());
-    expect(collectHostText(screen.tree)).toEqual(shown);
+    // The person's own words stand there as their message; what only the agent needs never shows.
+    expect(collectHostText(screen.tree)).toEqual([]);
+    const message = screen.findByTestId('plan-change-message');
+    expect(message === null).toBe(shown.length === 0);
+    if (message) expect(message.findAll(node => node.props.markdown === shown[0]).length).toBeGreaterThan(0);
+});
+
+it('names the computer in the closed Options row and its folder only once it is open', async () => {
+    const { PlanCard } = await import('@/components/sessions/plans/PlanCard');
+    const screen = await renderScreen(<PlanCard model={{
+        content: { text: '', steps: [], groups: [], watchOut: [], checks: [] }, state: { kind: 'waiting' }, lead: null, primary: 'start', startSaves: false,
+        options: [{ id: 'where', value: 'Nora’s laptop · ~/shop', brief: 'Nora’s laptop' }],
+    }} />);
+    expect(screen.getTextContent()).toContain('Nora’s laptop');
+    expect(screen.getTextContent()).not.toContain('~/shop');
+    await screen.pressByTestIdAsync('plan-card-options');
+    expect(screen.getTextContent()).toContain('~/shop');
 });
 
 it('starts the plan in somebody else’s Session and leaves the Tasks not started in the list of the person who pressed', async () => {

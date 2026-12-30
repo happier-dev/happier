@@ -2,6 +2,7 @@ import type { ComponentProps } from 'react';
 import type { ToolCall } from '@happier-dev/session-core/messages';
 import { shouldShowGenericPermissionPromptForRequest } from '@/utils/sessions/permissions/permissionPromptPolicy';
 import { Text } from '@/components/ui/text/Text';
+import { PlanChangeMessage } from '@/components/sessions/plans/PlanChangeMessage';
 import { readOfferedPlanRevisionText } from '@/components/sessions/plans/offeredPlanAnswer';
 import { normalizeToolNameForView } from '@/components/tools/normalization/policy/normalizeToolNameForView';
 import { PermissionFooter } from './PermissionFooter';
@@ -22,9 +23,10 @@ export function renderToolPermissionFooter({ tool, sessionId, showPrompt, compos
     if (!permission || !sessionId) return null;
 
     const { nativeChoice, nativeChoices } = permission;
-    const feedback = normalizeToolNameForView(tool.name) === 'ExitPlanMode'
-        ? readOfferedPlanRevisionText(tool)
-        : permission.status === 'denied' ? nativeChoice?.feedback : undefined;
+    const planChange = readOfferedPlanRevisionText(tool);
+    if (planChange) return <PlanChangeMessage text={planChange} />;
+    const feedback = permission.status === 'denied' && normalizeToolNameForView(tool.name) !== 'ExitPlanMode'
+        ? nativeChoice?.feedback : undefined;
     if (feedback) {
         return <Text selectable variant="body" testID="tool-permission-feedback">
             {feedback}

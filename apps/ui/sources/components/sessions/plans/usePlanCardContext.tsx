@@ -35,8 +35,9 @@ export function usePlanCardContext(sessionId: string | null, serverId: string | 
     } : null;
     const options: PlanCardOption[] = lead ? [{ id: 'agents', value: lead.name, mark: lead.mark }] : [];
     const path = context?.path ? formatPathRelativeToHome(context.path, context.homeDir) : null;
-    const where = [context?.machinePhrase ?? context?.locationLabel, path].filter(Boolean).join(' · ');
-    if (where) options.push({ id: 'where', value: where });
+    const place = context?.machinePhrase ?? context?.locationLabel;
+    const where = [place, path].filter(Boolean).join(' · ');
+    if (where) options.push({ id: 'where', value: where, ...(place ? { brief: place } : {}) });
     if (context?.ownMetadata) {
         const machineDefault = resolveApprovalProfileMachineDefault(profiles, context.machineId);
         options.push({

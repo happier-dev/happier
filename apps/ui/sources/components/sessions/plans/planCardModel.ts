@@ -25,6 +25,8 @@ export type PlanCardContent = Readonly<{
 export type PlanCardOption = Readonly<{
     id: 'agents' | 'where' | 'approvals' | 'limit';
     value: string;
+    /** What the closed row says, when that is less than the open one. */
+    brief?: string;
     mark?: React.ReactNode;
     /** Says what is wrong with it; the row then stands open. */
     attention?: string;

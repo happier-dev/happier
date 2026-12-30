@@ -90,7 +90,7 @@ function ExitPlanToolBody({ renderFrame, ...props }: ToolViewProps & Pick<React.
                 words: <PlanAnswerWords permission={permission} serverId={props.serverId} planAnswer={planAnswer} /> } : undefined}
             renderFrame={renderFrame}
             primaryControlRef={card.primaryAnswerRef}
-            renderText={text => <MarkdownView markdown={text} findActive={findActive}
+            renderText={text => <MarkdownView profile="document" markdown={text} findActive={findActive}
                 findSourceRanges={find.ranges('tool-plan')} agentTexMath />}
             renderField={(id, text, textProps) => <ToolFindText {...textProps} messageId={messageId} blockId={`tool-plan-${id}`} text={text} />}
             tasks={card.tasks}
