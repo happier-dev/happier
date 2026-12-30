@@ -1631,14 +1631,16 @@ export function isOriginalOwnAccountActionCustody(binding: ExternalActionExecuti
  * stored sign-in, which the computer renews, instead of the app's token, which nothing renews.
  * Only when the stored sign-in is the same Account and holds the keys Home currently publishes;
  * otherwise the start keeps the custody it was admitted with. Admission already bound the start
- * to this computer's Home and installation.
+ * to this computer's Home and installation. That a Session of theirs asked for the start changes nothing.
  */
 export async function startsOnComputerSignIn(
   requester: Pick<RequesterAccountActionContext, 'authorization' | 'accountEncryptionCurrentness'>,
   stored: StoredCredentials, signal?: AbortSignal,
 ): Promise<boolean> {
   const { binding } = requester.authorization;
-  return isOriginalOwnAccountActionCustody(binding)
+  return 'authentication' in binding
+    && (binding.authentication.kind === 'account' || binding.authentication.kind === 'terminal')
+    && binding.accountId === binding.custodianAccountId
     && await installedSignInCarriesAccount(stored, binding.accountId, { published: requester.accountEncryptionCurrentness }, signal);
 }
 
