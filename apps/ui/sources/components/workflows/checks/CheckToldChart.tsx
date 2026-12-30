@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
+import Svg, { Path } from 'react-native-svg';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { WorkflowMetricNoticeCurveV1 } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { HappierPressable, StackedSeriesChart, type HappierSeries, type StackedSeriesChartProps } from '@happier-dev/plugin-ui/presentation';
@@ -10,6 +11,7 @@ import { t } from '@/text';
 
 import { CHECK_PLOT_HEIGHT_PHONE_PX, CHECK_PLOT_HEIGHT_PX } from './CheckLimitChart';
 import { formatCheckNumber, formatCheckPeriod } from './checkFormat';
+import { placeLimitMark, readCurveBeyondLimit, readCurveMarks, readCurveRange } from './checkCurve';
 import { checkDomain } from './viewCheck';
 
 type Plot = Parameters<NonNullable<StackedSeriesChartProps['renderPlotOverlay']>>[0];
@@ -20,6 +22,16 @@ const DOT_PX = 12;
 const VALUE_CHARACTER_PX = 9;
 const VALUE_HEIGHT_PX = 20;
 const VALUE_GAP_PX = 6;
+const LINE_PX = 2.25;
+const HOLLOW_PX = 14;
+const LATEST_PX = 10;
+const LOOKS_HEIGHT_PX = 210;
+/** How much of the page's chart is kept for the looks still to come. */
+const AHEAD_SHARE = 0.14;
+const MARK_CHARACTER_PX = 7;
+const MARK_HEIGHT_PX = 18;
+// A grid without lines: neither a scale nor a rule beneath the plot.
+const NO_TICKS: NonNullable<StackedSeriesChartProps['scaleTicks']> = [];
 
 /** False for a notice that the number is back within its limit; one without a limit told of something unusual. */
 export function isToldPastLimit({ limit, pointIndex, points }: WorkflowMetricNoticeCurveV1): boolean {
@@ -27,27 +39,25 @@ export function isToldPastLimit({ limit, pointIndex, points }: WorkflowMetricNot
     return !limit || (limit.side === 'above' ? told > limit.value : told < limit.value);
 }
 
-/**
- * What a check told about, as its notice keeps it: the numbers read then, the limit as it was then with the side it
- * tells about in a light wash, and the number it told about with the one before it. Nothing is set or read here.
- */
-export const CheckToldChart = React.memo(function CheckToldChart(props: Readonly<{
+type CurveProps = Readonly<{
     testID: string;
     name: string;
     curve: WorkflowMetricNoticeCurveV1;
     phone: boolean;
     /** The picture is one press, not a stop per number: whoever shows it says the number beside it. */
     onPress: () => void;
-}>) {
-    const { theme } = useUnistyles();
-    const chartTheme = usePluginUiTheme(theme);
+}>;
+
+/**
+ * What a check told about, as its notice keeps it: the numbers read then, the limit as it was then with the side it
+ * tells about in a light wash, and the number it told about with the one before it. Nothing is set or read here.
+ */
+export const CheckToldChart = React.memo(function CheckToldChart(props: CurveProps) {
     const { curve, name, phone, testID } = props;
     const { limit, points } = curve;
-    const daily = points.every(({ periodStart, periodEnd }) => periodEnd - periodStart >= DAY_MS);
+    const daily = isDaily(points);
     const domain = React.useMemo(() => checkDomain(points.map(({ periodStart, periodEnd, value }) =>
         ({ period: { from: periodStart, to: periodEnd }, value })), limit?.value ?? null), [limit, points]);
-    const series = React.useMemo<readonly HappierSeries[]>(() => [{ id: 'value', label: name, fillOpacity: 0.06, color: theme.colors.text.primary,
-        points: points.map(({ periodStart, value }) => ({ id: String(periodStart), x: periodStart, y: value })) }], [name, points, theme.colors.text.primary]);
     const axisTicks = React.useMemo(() => {
         const count = Math.min(phone ? 3 : 4, points.length);
         return Array.from({ length: count }, (_, index) => {
@@ -57,16 +67,82 @@ export const CheckToldChart = React.memo(function CheckToldChart(props: Readonly
     }, [daily, phone, points]);
     const scaleTicks = React.useMemo(() => domain.ticks.map(value => ({ value, label: formatCheckNumber(value) })), [domain]);
     const renderOverlay = React.useCallback((plot: Plot) => <ToldOverlay testID={testID} plot={plot} curve={curve} />, [curve, testID]);
-    const label = limit ? t('viewChecks.chart', { name, side: limit.side, limit: formatCheckNumber(limit.value) }) : name;
-    return <HappierPressable testID={testID} accessibilityLabel={label} onPress={props.onPress}><StackedSeriesChart decorative theme={chartTheme} variant="area" size="full"
-        label={label}
-        series={series} domain={domain} scaleTicks={scaleTicks} axisTicks={axisTicks}
-        viewportHeight={phone ? CHECK_PLOT_HEIGHT_PHONE_PX : CHECK_PLOT_HEIGHT_PX}
-        showLegend={false} showReadout={false} valuesLabel="" showGrid scaleSide="leading"
-        scaleGutter={12 + SCALE_CHARACTER_PX * Math.max(...scaleTicks.map(({ label }) => label.length))}
-        valueFormatter={formatCheckNumber} formattedReadings coordinateFormatter={at => formatCheckPeriod(at, daily, 'day')}
-        renderPlotOverlay={renderOverlay} /></HappierPressable>;
+    return <CurveChart testID={testID} name={name} drawn={curve} onPress={props.onPress} ahead={0} variant="area" domain={domain} scaleTicks={scaleTicks} axisTicks={axisTicks}
+        viewportHeight={phone ? CHECK_PLOT_HEIGHT_PHONE_PX : CHECK_PLOT_HEIGHT_PX} showGrid
+        scaleGutter={12 + SCALE_CHARACTER_PX * Math.max(...scaleTicks.map(({ label }) => label.length))} renderPlotOverlay={renderOverlay} />;
 });
+
+/**
+ * The same numbers on the check's own page: the line alone with its limit written where it is free, the stretch beyond
+ * the limit filled, a hollow point where it told, and a dotted line on to the looks still to come.
+ */
+export const CheckLooksChart = React.memo(function CheckLooksChart(props: CurveProps & Readonly<{
+    /** The start of each period it told about. */
+    told: readonly number[];
+}>) {
+    const { curve, phone, testID, told } = props;
+    const { limit, points } = curve;
+    const daily = isDaily(points);
+    const domain = React.useMemo(() => readCurveRange(points.map(({ value }) => value), limit?.value), [limit, points]);
+    const ahead = Math.max(1, Math.round(points.length * AHEAD_SHARE));
+    const axisTicks = React.useMemo(() => {
+        const kind = daily || points.at(-1)!.periodStart - points[0]!.periodStart >= DAY_MS ? 'since' : 'hourTick';
+        return readCurveMarks(points.map(({ periodStart }) => periodStart), daily, Math.ceil((points.length + ahead) * (phone ? 0.26 : 0.13)))
+            .map(bucket => ({ bucket, label: formatCheckPeriod(points[bucket]!.periodStart, daily, kind) }));
+    }, [ahead, daily, phone, points]);
+    const renderOverlay = React.useCallback((plot: Plot) => <LooksOverlay testID={testID} plot={plot} curve={curve} told={told} />, [curve, testID, told]);
+    return <CurveChart testID={testID} name={props.name} drawn={curve} onPress={props.onPress} ahead={ahead} variant="line" strokeWidth={LINE_PX} domain={domain} scaleTicks={NO_TICKS} axisTicks={axisTicks}
+        viewportHeight={phone ? CHECK_PLOT_HEIGHT_PHONE_PX : LOOKS_HEIGHT_PX} showGrid scaleGutter={0} renderPlotOverlay={renderOverlay} />;
+});
+
+const isDaily = (points: WorkflowMetricNoticeCurveV1['points']) => points.every(({ periodStart, periodEnd }) => periodEnd - periodStart >= DAY_MS);
+
+function CurveChart({ testID, name, drawn, onPress, ahead, ...chart }: Omit<CurveProps, 'curve' | 'phone'> & Readonly<{ drawn: WorkflowMetricNoticeCurveV1; ahead: number }>
+    & Pick<StackedSeriesChartProps, 'variant' | 'strokeWidth' | 'domain' | 'scaleTicks' | 'axisTicks' | 'viewportHeight' | 'showGrid' | 'scaleGutter' | 'renderPlotOverlay'>) {
+    const { theme } = useUnistyles();
+    const chartTheme = usePluginUiTheme(theme);
+    const { limit, points } = drawn;
+    const daily = isDaily(points);
+    const series = React.useMemo<readonly HappierSeries[]>(() => {
+        const last = points.at(-1)!;
+        const step = Math.max(1, last.periodStart - (points.at(-2)?.periodStart ?? last.periodStart - DAY_MS));
+        // Room for the looks still to come: periods without a number yet.
+        const coming = Array.from({ length: ahead }, (_, index) => last.periodStart + step * (index + 1));
+        return [{ id: 'value', label: name, fillOpacity: 0.06, color: theme.colors.text.primary, points: [
+            ...points.map(({ periodStart, value }) => ({ id: String(periodStart), x: periodStart, y: value })), ...coming.map(at => ({ id: String(at), x: at, y: null }))] }];
+    }, [ahead, name, points, theme.colors.text.primary]);
+    const label = limit ? t('viewChecks.chart', { name, side: limit.side, limit: formatCheckNumber(limit.value) }) : name;
+    return <HappierPressable testID={testID} accessibilityLabel={label} onPress={onPress}><StackedSeriesChart {...chart} decorative theme={chartTheme} size="full"
+        label={label} series={series} showLegend={false} showReadout={false} valuesLabel="" scaleSide="leading"
+        valueFormatter={formatCheckNumber} formattedReadings coordinateFormatter={at => formatCheckPeriod(at, daily, 'day')} /></HappierPressable>;
+}
+
+function LooksOverlay(props: Readonly<{ testID: string; plot: Plot; curve: WorkflowMetricNoticeCurveV1; told: readonly number[] }>) {
+    const { theme } = useUnistyles();
+    const styles = stylesheet;
+    const { plot, curve: { limit, points }, told } = props;
+    const { min, max, yAt } = plot.scale;
+    const drawn = points.map(({ value }, index) => ({ x: plot.centers[index] ?? 0, y: yAt(value) }));
+    const last = drawn.at(-1)!;
+    const ink = theme.colors.state.warning.textForeground;
+    const limitY = limit ? yAt(limit.value) : 0;
+    const word = limit ? t('viewChecks.limitMark', { side: limit.side, limit: formatCheckNumber(limit.value) }) : '';
+    const wordWidth = MARK_CHARACTER_PX * word.length;
+    const mark = limit ? placeLimitMark(drawn, { width: plot.width, top: yAt(max), bottom: yAt(min) }, limitY, { width: wordWidth, height: MARK_HEIGHT_PX }, limit.side) : null;
+    return <View pointerEvents="none" style={styles.fill}>
+        {limit && mark ? <>
+            <Svg width={plot.width} height={yAt(min)} style={styles.beyond}>
+                {readCurveBeyondLimit(drawn, limitY, limit.side).map(path => <Path key={path} d={path} fill={ink} fillOpacity={0.26} />)}
+            </Svg>
+            <View style={[styles.quietLine, { width: plot.width, top: limitY - 0.75 }]} />
+            <Text testID={`${props.testID}.limit`} variant="meta" numberOfLines={1} style={[styles.mark, mark.right ? { right: 0 } : { left: mark.x }, { top: mark.y }]}>{word}</Text>
+        </> : null}
+        <View style={[styles.coming, { left: last.x, width: Math.max(0, plot.width - last.x), top: last.y - 1 }]} />
+        {drawn.map(({ x, y }, index) => told.includes(points[index]!.periodStart)
+            ? <View key={index} testID={`${props.testID}.told`} style={[styles.hollow, { left: x - HOLLOW_PX / 2, top: y - HOLLOW_PX / 2, borderColor: ink }]} />
+            : index === drawn.length - 1 ? <View key={index} testID={`${props.testID}.latest`} style={[styles.latest, { left: x - LATEST_PX / 2, top: y - LATEST_PX / 2 }]} /> : null)}
+    </View>;
+}
 
 function ToldOverlay(props: Readonly<{ testID: string; plot: Plot; curve: WorkflowMetricNoticeCurveV1 }>) {
     const { theme } = useUnistyles();
@@ -109,6 +185,12 @@ function ToldOverlay(props: Readonly<{ testID: string; plot: Plot; curve: Workfl
 
 const stylesheet = StyleSheet.create(theme => ({
     fill: { ...StyleSheet.absoluteFillObject },
+    beyond: { position: 'absolute', left: 0, top: 0 },
+    quietLine: { position: 'absolute', left: 0, borderTopWidth: 1.5, borderStyle: 'dashed', borderTopColor: theme.colors.text.tertiary },
+    coming: { position: 'absolute', borderTopWidth: 2, borderStyle: 'dotted', borderTopColor: theme.colors.text.tertiary, opacity: 0.7 },
+    hollow: { position: 'absolute', width: HOLLOW_PX, height: HOLLOW_PX, borderRadius: HOLLOW_PX / 2, borderWidth: 3, backgroundColor: theme.colors.surface.base },
+    latest: { position: 'absolute', width: LATEST_PX, height: LATEST_PX, borderRadius: LATEST_PX / 2, backgroundColor: theme.colors.text.primary },
+    mark: { position: 'absolute', height: MARK_HEIGHT_PX, lineHeight: MARK_HEIGHT_PX, color: theme.colors.text.secondary, fontVariant: ['tabular-nums'] },
     wash: { position: 'absolute', left: 0 },
     line: { position: 'absolute', left: 0, borderTopWidth: 2, borderStyle: 'dashed' },
     dot: { position: 'absolute', width: DOT_PX, height: DOT_PX, borderRadius: DOT_PX / 2 },

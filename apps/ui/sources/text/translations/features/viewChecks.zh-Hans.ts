@@ -114,4 +114,6 @@ export const viewChecks = createViewCheckTranslations({
     sealedNumbers: '你的账户已加密。你的 Home 只保存数字是否超过限值，不保存数字本身。',
     firstLookAt: ({ day, time }) => day === null ? `首次查看在 ${time}。` : `首次查看在${day} ${time}。`,
     lastLookAt: ({ time }) => `上次查看：${time}。`,
+    limitMark: ({ side, limit }) => `${side === 'above' ? '高于' : '低于'} ${limit}`,
+    savedCounts: '已保存。从下次查看起生效。',
 });

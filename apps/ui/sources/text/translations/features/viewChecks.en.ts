@@ -119,4 +119,6 @@ export const viewChecks = createViewCheckTranslations({
     sealedNumbers: 'Your account is encrypted. Your Home keeps whether the number was past your limit, but not the number.',
     firstLookAt: ({ day, time }) => day === null ? `The first look is at ${time}.` : `The first look is ${day} at ${time}.`,
     lastLookAt: ({ time }) => `Last look: ${time}.`,
+    limitMark: ({ side, limit }) => `${side === 'above' ? 'Above' : 'Below'} ${limit}`,
+    savedCounts: 'Saved. It counts from the next look.',
 });

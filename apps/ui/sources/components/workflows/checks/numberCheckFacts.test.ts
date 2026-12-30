@@ -12,6 +12,7 @@ it('counts one telling for each time the number passes its limit, not for each d
     const facts = readNumberCheckFacts([look(0, 60), look(1, 40), look(2, 30), look(3, null), look(4, 35), look(5, 60), look(6, 44)], LIMIT);
     // The day it couldn't be read is neither good again nor a further telling.
     expect(facts.told).toBe(2);
+    expect(facts.toldFrom).toEqual([DAY, 6 * DAY]);
     expect(facts.counted).toEqual({ count: 6, average: 45 });
     expect(facts.lastPast).toEqual({ at: 7 * DAY, from: 6 * DAY, value: 44 });
     expect(facts.unit).toBe('day');

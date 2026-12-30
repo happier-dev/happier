@@ -98,9 +98,10 @@ function NumberCheckSpecimen({ scene, name }: Readonly<{ scene: string; name: st
     const nowMs = React.useMemo(() => Date.now(), []);
     const row = React.useMemo(() => pageRow(scene, name, nowMs), [scene, name, nowMs]);
     const nothing = async () => {};
+    const lifetime = useActiveServerAccountScopeLifetime();
     return <MetricCheckActionsContext.Provider value={React.useMemo(() => ({ open: nothing, pause: nothing, resume: nothing, stop: async () => ({ undo: nothing }) }), [])}>
         <NumberCheckDetail row={row} record={scene === 'page-elsewhere' || scene === 'page-sealed' ? null : HOME_CHECK} looks={LOOKS} sealed={scene === 'page-sealed'} viewTitle={name} looker={null} channelOptions={null} nowMs={nowMs}
-            onOpenView={() => {}} onOpenWorkflow={() => {}} />
+            change={{ artifactId: 'specimen', lifetime, canApprove: scene !== 'page-browser' }} onOpenView={() => {}} onOpenWorkflow={() => {}} />
     </MetricCheckActionsContext.Provider>;
 }
 

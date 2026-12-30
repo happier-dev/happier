@@ -143,6 +143,10 @@ export type ViewCheckCopy = Readonly<{
     /** `day` is "tomorrow" and the like, or null for today. */
     firstLookAt: (params: Readonly<{ day: string | null; time: string }>) => string;
     lastLookAt: (params: Readonly<{ time: string }>) => string;
+    /** Written at the limit's line on the chart. */
+    limitMark: (params: Limit) => string;
+    /** After a change on the check's own page. */
+    savedCounts: string;
 }>;
 
 export function createViewCheckTranslations(copy: ViewCheckCopy) {

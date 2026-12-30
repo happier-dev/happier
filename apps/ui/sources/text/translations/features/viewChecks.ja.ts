@@ -113,4 +113,6 @@ export const viewChecks = createViewCheckTranslations({
     sealedNumbers: 'アカウントは暗号化されています。Homeは数値が上限や下限を越えたかだけを保存し、数値は保存しません。',
     firstLookAt: ({ day, time }) => day === null ? `最初の確認は${time}です。` : `最初の確認は${day}の${time}です。`,
     lastLookAt: ({ time }) => `前回の確認：${time}。`,
+    limitMark: ({ side, limit }) => `${limit}${side === 'above' ? '超' : '未満'}`,
+    savedCounts: '保存しました。次の確認から有効です。',
 });

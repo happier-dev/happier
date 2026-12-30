@@ -57,7 +57,7 @@ it.each(['listed review', 'retained reading'] as const)('opens the exact Home ch
             } },
             ...(proof === 'retained reading' ? { [`POST ${WORKFLOW_RUN_STORAGE_HTTP_PATH}`]: { select: raw => {
                 const request = WorkflowRunReadingsRequestV1Schema.parse(raw);
-                return { body: WorkflowRunReadingsResultV1Schema.parse({ readingsByTriggerId: request.triggerIds.includes(triggerId) ? {
+                return { body: WorkflowRunReadingsResultV1Schema.parse({ readingsByTriggerId: request.triggerIds.some(id => id === triggerId) ? {
                     [triggerId]: [{ runId: 'first-signups-look', reading: { at: 15, outcome: 'crossed', value: 40, limits: [50] } }],
                 } : {} }) };
             } } } : {}),

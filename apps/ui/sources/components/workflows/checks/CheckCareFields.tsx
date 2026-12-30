@@ -13,6 +13,13 @@ import { readCheckDays, type CheckCare, type CheckPreview, type CheckSide, type 
 const READINGS = [1, 2, 3] as const;
 const MORE_READINGS = [4, 5, 7, 10] as const;
 
+/** Every wait there is to choose, with how often it would have told you. */
+export function useCareAnswers(preview: CheckPreview | null, unit: CheckUnit, side: CheckSide, limit: number | null, care: CheckCare) {
+    return React.useMemo(() => [...new Set([...READINGS, ...MORE_READINGS, care.readings])].sort((a, b) => a - b).map(readings => ({ readings, id: String(readings),
+        title: readings === 1 ? t('viewChecks.atOnce') : t('viewChecks.inARow', { count: readings, unit }),
+        count: limit === null || preview === null ? null : readCheckDays(preview, side, limit, { ...care, readings }).told.length })), [preview, side, limit, care, unit]);
+}
+
 /** "For how long": each answer says how often it would have told you. Longer waits stand behind More. */
 export function CheckCareFields(props: Readonly<{
     preview: CheckPreview;
@@ -26,11 +33,9 @@ export function CheckCareFields(props: Readonly<{
     const styles = stylesheet;
     const { preview, unit, side, limit, care, onChange } = props;
     const [open, setOpen] = React.useState(false);
-    const answers = React.useMemo(() => {
-        const answer = (readings: number) => ({ id: String(readings), title: readings === 1 ? t('viewChecks.atOnce') : t('viewChecks.inARow', { count: readings, unit }),
-            count: limit === null ? null : readCheckDays(preview, side, limit, { ...care, readings }).told.length });
-        return { tiles: [...new Set([...READINGS, care.readings])].map(answer), more: MORE_READINGS.map(answer) };
-    }, [preview, side, limit, care, unit]);
+    const all = useCareAnswers(preview, unit, side, limit, care);
+    const stands = (list: readonly number[]) => all.filter(({ readings }) => list.includes(readings));
+    const answers = { tiles: stands([...READINGS, care.readings]), more: stands(MORE_READINGS) };
     const choose = (id: string | null) => { if (id !== null) onChange({ ...care, readings: Number(id) }); };
     return <View testID="view-check.care" style={styles.part}>
         <View style={styles.head}>

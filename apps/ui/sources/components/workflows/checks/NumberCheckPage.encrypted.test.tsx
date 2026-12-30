@@ -71,6 +71,7 @@ it('finds an encrypted Account’s check by what its Home kept of it, and says t
         expect(screen.findByTestId('number-check.results')).not.toBeNull();
         const text = screen.getTextContent();
         expect(text).toContain('Number not shown here');
-        expect(text).toContain('It told you once since');
+        expect(screen.findByTestId('number-check.happened')).toBeNull();
+        expect(screen.findByTestId('number-check.facts')).not.toBeNull();
     } finally { await screen.unmount(); }
 }, 60_000);

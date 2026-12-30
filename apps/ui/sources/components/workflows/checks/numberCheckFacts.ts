@@ -12,7 +12,7 @@ const isPast = (reading: MetricCheckReading) => reading.state === 'crossed' || r
 
 /** What the kept looks of a check add up to. A look that couldn't read counts for neither side; one that kept no number still counts as a look. */
 export function readNumberCheckFacts(readings: readonly MetricCheckReading[], limit: MetricCheckLimit | null) {
-    let told = 0;
+    const toldFrom: number[] = [];
     let past = false;
     let sum = 0;
     let counted = 0;
@@ -33,7 +33,7 @@ export function readNumberCheckFacts(readings: readonly MetricCheckReading[], li
         }
         if (reading.state === 'source_not_reachable' || reading.state === 'not_enough_data') continue;
         // It tells once when the number passes the limit, and again only after it was good.
-        if (isPast(reading) && !past) told += 1;
+        if (isPast(reading) && !past) toldFrom.push(from);
         past = isPast(reading);
     }
     const ordered = [...points.values()].sort((a, b) => a.periodStart - b.periodStart);
@@ -42,7 +42,8 @@ export function readNumberCheckFacts(readings: readonly MetricCheckReading[], li
         ...(limit && limit.direction !== 'either' ? { limit: { side: limit.direction, value: limit.value } } : {}),
     };
     return {
-        told, past, curve,
+        /** How often it told, and about which periods. */
+        told: toldFrom.length, toldFrom, past, curve,
         /** The newest look past the limit, and the same numbers as the small line of its notice draws them. */
         lastPast, series: { series: { periods: ordered.map(point => ({ period: { from: point.periodStart, to: point.periodEnd }, value: point.value })) } },
         // No finer than the numbers it is made of: orders have no half.

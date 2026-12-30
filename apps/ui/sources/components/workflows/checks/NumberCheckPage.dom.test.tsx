@@ -13,6 +13,7 @@ vi.mock('react-native', async () => {
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@/utils/web/radixCjs', async () => (await import('@/dev/testkit/mocks/radixCjs')).createRadixCjsRealModule());
 
+const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { ViewCheckSpecimen } = await import('@/components/dev/viewCheck/ViewCheckSpecimen');
 
 let close: (() => Promise<void>) | null = null;
@@ -22,11 +23,19 @@ async function openPage(scene: string) {
     const container = document.createElement('div');
     document.body.append(container);
     const root = createRoot(container);
-    await act(async () => root.render(<ViewCheckSpecimen scene={scene} name="Orders" />));
+    // The phone's header loads its Account button on demand, and that one reads who is signed in.
+    await act(async () => root.render(<InjectedAuthProvider credentials={null}><ViewCheckSpecimen scene={scene} name="Orders" /></InjectedAuthProvider>));
     close = async () => { await act(async () => root.unmount()); container.remove(); };
     const find = (id: string) => container.querySelector<HTMLElement>(`[data-testid="${id}"]`);
-    await vi.waitFor(async () => { await act(async () => {}); expect(find('number-check.page')).not.toBeNull(); }, { timeout: 15_000 });
-    return { find, text: (id: string) => find(id)?.textContent ?? null };
+    const shown = (id: string) => vi.waitFor(async () => { await act(async () => {}); expect(find(id), id).not.toBeNull(); }, { timeout: 15_000 });
+    await shown('number-check.page');
+    return { find, shown, text: (id: string) => find(id)?.textContent ?? null,
+        press: async (id: string) => { await act(async () => find(id)!.click()); },
+        type: async (id: string, value: string) => { await act(async () => {
+            const field = find(id) as HTMLInputElement;
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, value);
+            field.dispatchEvent(new Event('input', { bubbles: true }));
+        }); } };
 }
 
 it('says that a quiet check has nothing to tell, and when it looks again', async () => {
@@ -35,6 +44,7 @@ it('says that a quiet check has nothing to tell, and when it looks again', async
     expect(page.find('number-check.past')).toBeNull();
     expect(page.text('number-check.facts')).toContain('Not yet');
     expect(page.text('number-check.limit')).toContain('Falls below');
+    expect(page.text('number-check.results')).toMatch(/Passing.*Today, /u);
 });
 
 it('leads with the day it went past its limit, and counts that as one telling', async () => {
@@ -43,6 +53,38 @@ it('leads with the day it went past its limit, and counts that as one telling', 
     expect(page.text('number-check.facts')).toContain('41');
     expect(page.text('number-check.facts')).toContain('Once');
     expect(page.find('number-check.chart')).not.toBeNull();
+    // The notice has said it: no second line repeats it over the chart.
+    expect(page.find('number-check.happened')).toBeNull();
+});
+
+it('opens one row at a time in place, and asks for the approval a new limit needs', async () => {
+    const page = await openPage('page-quiet');
+    expect(page.find('number-check.limit.field')).toBeNull();
+    await page.press('number-check.again');
+    await page.shown('view-check.worse.switch');
+    await page.press('number-check.limit');
+    await page.shown('number-check.limit.field');
+    expect(page.find('number-check.limit')?.getAttribute('aria-expanded')).toBe('true');
+    expect(page.find('number-check.again')?.getAttribute('aria-expanded')).toBe('false');
+    expect(page.find('number-check.submit')).toBeNull();
+    await page.type('number-check.limit.field', '45');
+    expect(page.text('number-check.limit')).toContain('45');
+    expect(page.text('number-check.asks')).toContain('Until then it’s 50');
+    expect(page.text('number-check.submit')).toBe('Approve and save');
+    await page.type('number-check.limit.field', '');
+    expect(page.find('number-check.submit')?.getAttribute('aria-disabled')).toBe('true');
+    // Cancel brings back what is saved.
+    await page.press('number-check.cancel');
+    expect(page.text('number-check.limit')).toContain('50');
+    expect(page.find('number-check.submit')).toBeNull();
+});
+
+it('says in the browser that this check is changed in the App, and saves nothing', async () => {
+    const page = await openPage('page-browser');
+    await page.press('number-check.limit');
+    expect(page.text('number-check.status')).toContain('desktop or phone app');
+    await page.type('number-check.limit.field', '45');
+    expect(page.find('number-check.submit')?.getAttribute('aria-disabled')).toBe('true');
 });
 
 it('draws no chart and no results before the first look, and only what it knows of a check written elsewhere', async () => {
@@ -54,6 +96,8 @@ it('draws no chart and no results before the first look, and only what it knows 
     const elsewhere = await openPage('page-elsewhere');
     expect(elsewhere.find('number-check.limit')).not.toBeNull();
     expect(elsewhere.find('number-check.how-long')).toBeNull();
+    await elsewhere.press('number-check.limit');
+    expect(elsewhere.find('number-check.limit.field')).toBeNull();
 });
 
 it('says until when it is paused, offers to go on, and no longer names a next look', async () => {

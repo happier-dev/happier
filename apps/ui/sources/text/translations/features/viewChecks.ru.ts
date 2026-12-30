@@ -116,4 +116,6 @@ export const viewChecks = createViewCheckTranslations({
     sealedNumbers: 'Ваш аккаунт зашифрован. Ваш Home хранит, было ли число за пределом, но не само число.',
     firstLookAt: ({ day, time }) => day === null ? `Первая проверка в ${time}.` : `Первая проверка ${day} в ${time}.`,
     lastLookAt: ({ time }) => `Последняя проверка: ${time}.`,
+    limitMark: ({ side, limit }) => `${side === 'above' ? 'Выше' : 'Ниже'} ${limit}`,
+    savedCounts: 'Сохранено. Действует со следующей проверки.',
 });

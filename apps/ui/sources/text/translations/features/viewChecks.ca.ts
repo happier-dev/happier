@@ -114,4 +114,6 @@ export const viewChecks = createViewCheckTranslations({
     sealedNumbers: 'El teu compte està xifrat. El teu Home desa si el nombre ha passat el límit, però no el nombre.',
     firstLookAt: ({ day, time }) => day === null ? `Mira per primera vegada a les ${time}.` : `Mira per primera vegada ${day} a les ${time}.`,
     lastLookAt: ({ time }) => `Última comprovació: ${time}.`,
+    limitMark: ({ side, limit }) => `${side === 'above' ? 'Per sobre de' : 'Per sota de'} ${limit}`,
+    savedCounts: 'Desat. Compta a partir de la pròxima comprovació.',
 });

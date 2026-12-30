@@ -34,26 +34,25 @@ import { usePrivateBrokerAvailable } from '@/sync/domains/plans/accountPlanResou
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useAutomation } from '@/sync/domains/state/storage';
 import { readListedHostedDataViewDelivery } from '@/sync/domains/workflows/hostedDataViewDeliveryBroker';
-import { addWorkflowTrigger, removeWorkflowTrigger, updateWorkflowTrigger } from '@/sync/domains/workflows/workflowTriggerActions';
+import { addWorkflowTrigger, removeWorkflowTrigger } from '@/sync/domains/workflows/workflowTriggerActions';
 import { useActiveServerAccountScopeLifetime, useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { readInstalledBrokerClient } from '@/sync/runtime/installedBrokerClient';
-import { sync } from '@/sync/sync';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
 import { CheckCareFields } from './CheckCareFields';
 import { CheckLimitChart, CheckMessageCurve, CHECK_PLOT_HEIGHT_PHONE_PX, CHECK_PLOT_HEIGHT_PX } from './CheckLimitChart';
 import { checkSentenceText, CheckSentence } from './CheckSentence';
 import { CheckSendTo } from './CheckSendTo';
-import { CheckSettings } from './CheckSettings';
+import { CheckSettings, checkLooksText } from './CheckSettings';
 import { formatCheckDays, formatCheckNumber, formatCheckPeriod } from './checkFormat';
 import type { MetricCheckIdentity } from './monitoringMetricChecks';
 import { useCheckPreview, type CheckPreviewRead } from './useCheckPreview';
-import { readHomeCheckChange, useHomeCheckSave, useOpenedHomeCheck } from './useHomeCheck';
-import { AT_ONCE, buildCheckMessage, buildHomeCheckWrite, buildViewCheckWrite, defaultCheckSchedule, homeCheckSchedule, isCheckOn, NO_CHECK_DAYS, readCheckDays, readCheckGaps, readCheckUnit, readViewChecks, renderCheckMessage,
-    suggestCheckLimit, suggestSecondLimit, type CheckCare, type CheckDays, type CheckSide, type ViewCheckMissing, type ViewCheckRecord, type ViewCheckValue } from './viewCheck';
+import { checkMessageWith, defaultCheckTexts, useCheckEdit, type WindowCheckRecord } from './useCheckEdit';
+import { useOpenedHomeCheck } from './useHomeCheck';
+import { buildHomeCheckWrite, isCheckOn, NO_CHECK_DAYS, readCheckDays, readCheckGaps, readCheckUnit, readViewChecks, renderCheckMessage,
+    suggestSecondLimit, type CheckCare, type CheckDays, type CheckSide, type ViewCheckRecord } from './viewCheck';
 
 type ViewCheckSelection = Readonly<MetricCheckIdentity & { accountLifetime: ServerAccountScopeLifetime }>;
 export type ExistingViewCheckSheetEntry = Readonly<ViewCheckSelection & { artifactId: string; name?: string }>;
@@ -64,10 +63,8 @@ type ViewCheckSheetProps = Readonly<{
     name?: string;
     existing?: ViewCheckSelection;
 }>;
-type WindowRecord = Extract<ViewCheckRecord, { kind: 'window' }>;
 
 const ACCOUNT_INLINE = { scope: 'account_inline' } as const;
-const MISSING = { limit: 'viewChecks.needsLimit', machine: 'viewChecks.needsMachine', schedule: 'viewChecks.needsSchedule', second_limit: 'viewChecks.secondLimitCloser' } as const satisfies Record<Exclude<ViewCheckMissing, 'too_often'>, string>;
 /** Below this many numbers, "it would have told you never" would say more than is known. */
 const FEWEST_TELLING_PERIODS = 3;
 
@@ -105,7 +102,7 @@ function ViewCheckSheet(props: ViewCheckSheetProps & CustomModalInjectedProps) {
     // null: not chosen yet; 'new': another check; otherwise the chosen one.
     const [chosen, choose] = React.useState<string | null>(null);
     // What the window opened with stands while the person edits it, whatever a later list read brings.
-    const opened = React.useRef<WindowRecord | 'new' | null>(null);
+    const opened = React.useRef<WindowCheckRecord | 'new' | null>(null);
     const routed = React.useRef(false);
     const router = useRouter();
     const only = records.length === 1 ? records[0]! : null;
@@ -181,31 +178,9 @@ function CheckBellGlyph() {
     return <Icon name="bell" size={18} color={theme.colors.text.secondary} />;
 }
 
-function defaultTexts(name: string, side: CheckSide, limit: number | null) {
-    const shown = limit === null ? '…' : formatCheckNumber(limit);
-    return { title: limit === null ? name : t('viewChecks.defaultTitle', { name, side, limit: shown }), words: t('viewChecks.messageWords', { side, limit: shown }).replace('….', '…') };
-}
-
-/** The number leads the message; the words after it are the person's to change. */
-const messageOf = (words: string) => buildCheckMessage(value => t('viewChecks.message', { value, words }), t('viewChecks.value'));
-
-/** A check's message as it arrives, with the number it was about; its usual words unless somebody wrote others. */
-export function checkMessageOf(own: ViewCheckValue['message'] | null, rule: Readonly<{ side: CheckSide; limit: string }> , value: string): string {
-    return renderCheckMessage(own ?? messageOf(t('viewChecks.messageWords', rule)), value);
-}
-
-/** Only what somebody wrote: words that just repeat the rule follow it. A message of another shape stays as it is until it is replaced. */
-function readOwnTexts(name: string, { side, limit, title, message }: ViewCheckValue) {
-    const usual = defaultTexts(name, side, limit);
-    const { text } = message.document;
-    const lead = messageOf('').document.text;
-    const words = text.startsWith(lead) ? text.slice(lead.length) : null;
-    return { title: title === usual.title ? null : title, words: words === usual.words ? null : words, kept: words === null ? message : null };
-}
-
 type CheckWindowProps = Pick<ViewCheckSheetProps, 'artifactId' | 'existing'> & CustomModalInjectedProps & Readonly<{
     name: string;
-    record: WindowRecord | null;
+    record: WindowCheckRecord | null;
     lifetime: ServerAccountScopeLifetime | null;
     onNew?: () => void;
 }>;
@@ -233,34 +208,13 @@ export function CheckForm(props: CheckWindowProps & Readonly<{
     const gutter = useFlowSheetGutterPx();
     const router = useRouter();
     const phone = useDeviceType() === 'phone';
-    const stored = record?.value ?? null;
-    const [side, setSide] = React.useState<CheckSide>(stored?.side ?? 'below');
-    // undefined: nobody chose a limit yet, so the window suggests one from the numbers.
-    const [chosenLimit, setLimit] = React.useState<number | null | undefined>(stored?.limit);
+    const { source } = read;
     const periods = read.kind === 'ready' ? read.preview.series.periods : null;
-    const suggested = React.useMemo(() => periods ? suggestCheckLimit(periods, side) : null, [periods, side]);
-    const limit = chosenLimit === undefined ? suggested : chosenLimit;
-    const texts = React.useMemo(() => defaultTexts(name, side, limit), [name, side, limit]);
-    const [own, setOwn] = React.useState<ReturnType<typeof readOwnTexts>>(() => record?.looker === 'computer' ? readOwnTexts(name, record.value) : { title: null, words: null, kept: null });
-    const [sendTo, setSendTo] = React.useState(record?.looker === 'computer' ? record.value.sendTo : []);
-    const [care, setCare] = React.useState(stored?.care ?? AT_ONCE);
-    const [chosenWhen, setWhen] = React.useState(stored?.when ?? null);
-    const source = read.source;
-    const defaultWhen = React.useMemo(() => defaultCheckSchedule(source?.granularity ?? 'day'), [source?.granularity]);
-    const machineId = read.machineId ?? (record?.looker === 'computer' ? record.machineId : null);
-    const machineName = useServerScopedMachineLabel(lifetime?.scope.serverId, machineId) ?? t('viewChecks.thisComputer');
-    // The Home tells the phone and the Inbox itself; another place to send to is only reached from a computer.
-    const homeCanLook = read.homeCanLook && sendTo.length === 0;
-    const [computerInstead, setComputerInstead] = React.useState(false);
-    // A saved check stays with who looks for it.
-    const home = record ? record.looker === 'home' : homeCanLook && !(computerInstead && machineId !== null);
-    const ownWhen = chosenWhen ?? defaultWhen;
-    const when = React.useMemo(() => home ? homeCheckSchedule(ownWhen) : ownWhen, [home, ownWhen]);
-    const [enabled, setEnabled] = React.useState(record ? isCheckOn(record.set) : true);
-    const [status, setStatus] = React.useState<string | null>(null);
-    const [pending, setPending] = React.useState<'save' | 'stop' | 'undo' | null>(null);
-    const [stopped, setStopped] = React.useState(false);
     const accountLifetime = props.existing?.accountLifetime;
+    const { side, limit, texts, own, setOwn, sendTo, setSendTo, care, when, home, homeCanLook, computerInstead, setComputerInstead, machineId, enabled, setEnabled, value, byComputer, built,
+        asks, locked, status, pending, act, save, addHome, onSideChange, onCareChange, onLimitChange, onSecondLimitChange, ...edit } = useCheckEdit({ artifactId, name, record, lifetime, accountLifetime, read, periods, canApprove });
+    const machineName = useServerScopedMachineLabel(lifetime?.scope.serverId, machineId) ?? t('viewChecks.thisComputer');
+    const [stopped, setStopped] = React.useState(false);
     const channels = useNotifyMeChannelOptions(true, accountLifetime);
     const channelOptions = channels.result?.kind === 'ready' ? channels.result.options : [];
     // Every check tells the phone and the Inbox; the chosen places come on top.
@@ -271,63 +225,14 @@ export function CheckForm(props: CheckWindowProps & Readonly<{
     // An addressed set's Run status need not be in the active Home's Automation projection.
     const confirmStop = accountLifetime !== undefined || lastRunAt !== null;
 
-    const value = React.useMemo<ViewCheckValue>(() => ({ side, limit, title: own.title?.trim() ? own.title : texts.title,
-        message: own.kept ?? messageOf(own.words?.trim() ? own.words : texts.words), sendTo, when, care }), [side, limit, own, texts, sendTo, when, care]);
-    const byComputer = React.useMemo(() => source ? buildViewCheckWrite(source, value, machineId) : null, [source, value, machineId]);
-    const byHome = React.useMemo(() => home && (source || record) ? buildHomeCheckWrite({ side, limit, when, care }) : null, [home, source, record, side, limit, when, care]);
-    const built = home ? byHome : byComputer;
-    const { add: addHome, change: changeHome } = useHomeCheckSave(artifactId, lifetime);
-    const homeRecord = record?.looker === 'home' ? record : null;
-    const changes = homeRecord && byHome?.ready ? readHomeCheckChange(homeRecord, byHome, enabled) : null;
-    // What the Home does is what the person approved, and the old rule counts until they approve the new one.
-    const asks = !changes?.needsApproval ? null : !changes.rule || !changes.on || !enabled ? t('viewChecks.approve')
-        : homeRecord?.value.limit != null && homeRecord.value.limit !== limit ? t('viewChecks.approveLimit', { limit: formatCheckNumber(homeRecord.value.limit) }) : t('viewChecks.approveRule');
-    const locked = homeRecord !== null && !canApprove;
     const days = React.useMemo(() => read.kind === 'ready' && limit !== null ? readCheckDays(read.preview, side, limit, care) : NO_CHECK_DAYS, [read, side, limit, care]);
     const { told } = days;
     const unit = readCheckUnit(source?.granularity ?? 'day');
     const row = care.readings > 1 ? t('viewChecks.rowWords', { count: care.readings, unit }) : null;
     const daily = source === null || source.granularity === 'day' || source.granularity === 'week'
         || (typeof source.granularity === 'number' && source.granularity >= 86_400_000);
-    const missing = read.kind === 'no_numbers' ? t('viewChecks.noNumbers') : built && !built.ready && built.missing !== 'too_often' ? t(MISSING[built.missing]) : null;
-    const edit = React.useCallback(<Args extends readonly unknown[]>(set: (...args: Args) => void) => (...args: Args) => { setStatus(null); set(...args); }, []);
-    const onSideChange = React.useMemo(() => edit(setSide), [edit]);
-    const onCareChange = React.useMemo(() => edit(setCare), [edit]);
-    const onLimitChange = React.useMemo(() => edit((next: number | null) => setLimit(next)), [edit]);
-    const onSecondLimitChange = React.useMemo(() => edit((secondLimit: number) => setCare(current => ({ ...current, secondLimit }))), [edit]);
-
-    const act = React.useCallback(async (kind: 'save' | 'stop' | 'undo', run: () => Promise<unknown>, fallback: string) => {
-        setPending(kind);
-        setStatus(null);
-        try {
-            // Saying no to the review is no failure: the window stays as it is.
-            if (await run() === false) return false;
-            if (!accountLifetime) fireAndForget(sync.refreshAutomations());
-            return true;
-        } catch (error) {
-            setStatus(resolveWorkflowProblemPresentation(error).message || fallback);
-            return false;
-        } finally {
-            setPending(null);
-        }
-    }, [accountLifetime]);
-    const save = React.useCallback(async () => {
-        if (byHome?.ready) {
-            if (await act('save', () => homeRecord ? changeHome(homeRecord, byHome, enabled) : addHome(byHome, name), t('viewChecks.saveFailed'))) onClose();
-            return;
-        }
-        if (home || !byComputer?.ready) return;
-        const { write } = byComputer;
-        const done = await act('save', () => {
-            // A saved name can't follow a later limit, so it is the View's alone.
-            if (!record) return addWorkflowTrigger({ ...write, display: deriveAutomationDefinitionDisplayV1({ title: name }) }, { accountLifetime });
-            const { enabled: _enabled, ...trigger } = write.trigger;
-            return updateWorkflowTrigger({ automationId: record.set.automationId, triggerId: record.triggerId, expectedRevision: record.set.revision,
-                patch: { target: write.target, project: write.project, trigger, enabled, executionTarget: write.executionTarget,
-                    inputs: write.inputs } }, { accountLifetime });
-        }, t('viewChecks.saveFailed'));
-        if (done) onClose();
-    }, [home, byHome, byComputer, homeRecord, addHome, changeHome, act, record, name, enabled, onClose, accountLifetime]);
+    const missing = read.kind === 'no_numbers' ? t('viewChecks.noNumbers') : edit.missing;
+    const submit = React.useCallback(async () => { if (await save()) onClose(); }, [save, onClose]);
     const stop = React.useCallback(async () => {
         if (!record) return;
         // One that has already looked keeps a history that a new one would not have, so it asks first.
@@ -373,10 +278,7 @@ export function CheckForm(props: CheckWindowProps & Readonly<{
             title: <CheckSentence testID="view-check" name={name} side={side} limit={limit} row={row} onSideChange={onSideChange} onLimitChange={onLimitChange} />,
             footer: <ModalCardFooterActions cancel={{ onPress: onClose }} phoneCancel status={line} statusTestID="view-check.status"
                 lead={line ? undefined : record ? <View style={styles.lead}>
-                    {asks ? <View style={styles.where}>
-                        <Icon name="shield-check" size={14} color={theme.colors.text.secondary} />
-                        <Text testID="view-check.asks" variant="meta" style={[styles.quiet, styles.whereWords]}>{asks}</Text>
-                    </View> : null}
+                    {asks ? <CheckAsks testID="view-check.asks" text={asks} /> : null}
                     <TextLinkButton testID="view-check.stop" size="meta" label={t('viewChecks.stop')} onPress={() => { void stop(); }} />
                 </View>
                     : <View style={styles.where}>
@@ -384,18 +286,17 @@ export function CheckForm(props: CheckWindowProps & Readonly<{
                         <Text testID="view-check.where" variant="meta" numberOfLines={1} style={[styles.quiet, styles.whereWords]}>{where}</Text>
                     </View>} note={null}>
                 <RoundButton testID="view-check.submit" title={t(asks ? 'viewChecks.approveSave' : record ? 'common.save' : 'viewChecks.start')} disabled={!built?.ready || locked || pending !== null}
-                    accessibilityHint={missing ?? undefined} loading={pending === 'save'} onPress={save} />
+                    accessibilityHint={missing ?? undefined} loading={pending === 'save'} onPress={submit} />
             </ModalCardFooterActions> });
     }, [setChrome, stopped, name, status, pending, undo, onClose, read.kind, built, missing, locked, asks, side, limit, row, onSideChange, onLimitChange, record, stop, where,
-        save, styles, theme]);
+        submit, styles, theme]);
 
     if (stopped) return null;
     // The Home writes the usual words; it keeps the name the check was made with. A sealed notice carries no number and no curve.
     const bare = home && sealed;
     const notice = !home ? value : bare ? { title: t('viewChecks.homeSealed'), message: null }
-        : { title: defaultTexts(record?.set.name ?? name, side, limit).title, message: messageOf(texts.words) };
+        : { title: defaultCheckTexts(record?.set.name ?? name, side, limit).title, message: checkMessageWith(texts.words) };
     const example = told.at(-1) ?? (limit === null ? undefined : periods?.at(-1));
-    const trigger = buildTriggerDefinition({ when, enabled: true, sessionId: null });
     /** The Home reaches only the phone and the Inbox; every other place needs a computer. */
     const sendsFurther = !home || (!record && machineId !== null);
     return <CorePluginUiPresentationScope><ListPresentationProvider value="page" pageInsets="contained" sectionRhythm="column">
@@ -437,13 +338,11 @@ export function CheckForm(props: CheckWindowProps & Readonly<{
                     }} /> : null}
                 </View>
                 <View>
-                    <CheckSettings when={when} onWhenChange={next => setWhen(home ? { ...next, timezone: ownWhen.timezone } : next)} home={home}
+                    <CheckSettings when={when} onWhenChange={edit.onWhenChange} home={home}
                         tooOften={built?.ready === false && built.missing === 'too_often'}
                         instead={!record && homeCanLook && machineId !== null ? { computer: machineName, onChange: next => setComputerInstead(!next) } : null}
                         care={care} onCareChange={onCareChange} side={side} limit={limit} unit={unit}
-                        looks={joinHappierFacts(trigger ? [formatTriggerSummary(trigger), ...(home && when.everyMs === undefined ? [when.timezone] : [])].join('\u00a0') : null,
-                            // Who looks goes to the next line as a whole.
-                            home ? t('viewChecks.homeLooks').replaceAll(' ', '\u00a0') : machineId ? t('viewChecks.computerLooks', { computer: machineName }) : null)}
+                        looks={checkLooksText(when, home, machineId ? machineName : null)}
                         counted={periods?.some(period => period.sampleCount !== undefined) === true}
                         secondStart={limit === null ? null : suggestSecondLimit(periods ?? [], side, limit)}
                         enabled={record ? enabled : null} onEnabledChange={setEnabled}
@@ -453,6 +352,16 @@ export function CheckForm(props: CheckWindowProps & Readonly<{
             </>}
         </View>
     </ListPresentationProvider></CorePluginUiPresentationScope>;
+}
+
+/** What a save is about to ask the person. */
+export function CheckAsks(props: Readonly<{ testID: string; text: string }>) {
+    const { theme } = useUnistyles();
+    const styles = stylesheet;
+    return <View style={styles.where}>
+        <Icon name="shield-check" size={14} color={theme.colors.text.secondary} />
+        <Text testID={props.testID} variant="meta" style={[styles.quiet, styles.whereWords]}>{props.text}</Text>
+    </View>;
 }
 
 /** The chart with its limit and the one sentence it comes down to. Its room stays the same while the numbers are read. */

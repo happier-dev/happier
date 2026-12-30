@@ -114,4 +114,6 @@ export const viewChecks = createViewCheckTranslations({
     sealedNumbers: 'Ton compte est chiffré. Ton Home garde si le nombre a dépassé ta limite, mais pas le nombre.',
     firstLookAt: ({ day, time }) => day === null ? `Il regarde pour la première fois à ${time}.` : `Il regarde pour la première fois ${day} à ${time}.`,
     lastLookAt: ({ time }) => `Dernière vérification : ${time}.`,
+    limitMark: ({ side, limit }) => `${side === 'above' ? 'Au-dessus de' : 'En dessous de'} ${limit}`,
+    savedCounts: 'Enregistré. Cela compte à partir de la prochaine vérification.',
 });

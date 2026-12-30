@@ -37,6 +37,7 @@ import { useWorkflowTriggerSets } from '@/components/workflows/triggers/useWorkf
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { readListedHostedDataViewDelivery } from '@/sync/domains/workflows/hostedDataViewDeliveryBroker';
+import { readInstalledBrokerClient } from '@/sync/runtime/installedBrokerClient';
 import { useActiveServerAccountScopeLifetime, useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
@@ -45,14 +46,16 @@ import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
 import { CheckMessageCurve } from './CheckLimitChart';
 import { CheckSendTo } from './CheckSendTo';
-import { CheckToldChart } from './CheckToldChart';
+import { CheckLooksChart } from './CheckToldChart';
 import { formatCheckNumber } from './checkFormat';
+import { CheckTells } from './CheckTells';
 import { findMonitoringMetricCheck, monitoringMetricCheckActions, useMonitoringMetricCheckHistory, useMonitoringMetricChecks, type MetricCheckReading, type MetricCheckRow } from './monitoringMetricChecks';
 import { readNumberCheckDays, readNumberCheckFacts } from './numberCheckFacts';
+import { checkMessageOf } from './useCheckEdit';
 import { useOpenedHomeCheck } from './useHomeCheck';
 import { NUMBER_CHECK_LOOKS, useNumberCheckLooks } from './useNumberCheckLooks';
 import { readCheckedViewId, readViewChecks, type CheckUnit, type ViewCheckRecord } from './viewCheck';
-import { CheckMessagePreview, checkMessageOf } from './ViewCheckSheet';
+import { CheckMessagePreview } from './ViewCheckSheet';
 
 const m = 'projects.deployments.monitoring' as const;
 const n = `${m}.metric` as const;
@@ -62,7 +65,7 @@ const RESULTS_MORE = 10;
 const DAY_MS = 86_400_000;
 /** The narrowest column a fact reads in at title size on one line, as on every check's page. */
 const FACT_MIN_WIDTH_PX = 128;
-const TONE_RANK = { unobserved: 0, up: 1, degraded: 2, down: 3 } as const;
+const TONE_RANK = { unobserved: 0, unknownOnly: 1, up: 2, degraded: 3, down: 4 } as const satisfies Record<ServiceCheckBarCell['tone'], number>;
 const ACCOUNT_CHECKS = { scope: 'account_all' } as const;
 const NO_READINGS: readonly MetricCheckReading[] = Object.freeze([]);
 
@@ -120,17 +123,20 @@ function SavedNumberCheck(props: Readonly<{ metric: MetricCheckRow; lifetime: Se
     return <MetricCheckActionsContext.Provider value={actions}>
         <NumberCheckDetail row={row} looks={looks} record={record} sealed={sealed} viewTitle={viewId ? viewTitle ?? metricCheckTitle(named) : null} looker={machine}
             channelOptions={channels.result?.kind === 'ready' ? channels.result.options : []}
+            change={viewId ? { artifactId: viewId, lifetime, canApprove: readInstalledBrokerClient() !== null } : null}
             onOpenView={viewId ? () => router.push(artifactViewRoute(viewId, { serverId })) : null}
             onOpenWorkflow={() => router.push(resolveTriggerEditorHref({ automationId, triggerId, serverId }))} />
     </MetricCheckActionsContext.Provider>;
 }
 
-/** The page itself, on facts somebody else read. Changing the check happens in the window it was made in. */
+/** The page itself, on facts somebody else read. A check its window can show is changed here in place, as there. */
 export function NumberCheckDetail(props: Readonly<{
     row: MetricCheckListRow;
     looks: Pick<ReturnType<typeof useNumberCheckLooks>, 'loaded' | 'complete' | 'reading' | 'failed' | 'read'>;
     /** What the window can show of it; null where the check was written elsewhere or can't be opened here. */
     record: ViewCheckRecord | null;
+    /** Where changing it in place is saved; null where only its own editor can. */
+    change: Pick<React.ComponentProps<typeof CheckTells>, 'artifactId' | 'lifetime' | 'canApprove'> | null;
     /** An encrypted Account's Home: its message names no number. */
     sealed: boolean;
     viewTitle: string | null;
@@ -145,6 +151,8 @@ export function NumberCheckDetail(props: Readonly<{
     const { metric, readings } = row;
     const styles = stylesheet;
     const nowMs = props.nowMs ?? Date.now();
+    /** A result of today says so: its clock time alone would name no day. */
+    const lookedAt = (at: number) => [...(new Date(at).toDateString() === new Date(nowMs).toDateString() ? [t(`${m}.today`)] : []), formatServiceCheckMoment(at, nowMs)].join(', ');
     const phone = useDeviceType() === 'phone';
     const rowActions = useMetricCheckRowActions(row);
     const [shown, setShown] = React.useState(RESULTS_FIRST);
@@ -169,15 +177,17 @@ export function NumberCheckDetail(props: Readonly<{
     const last = readings.at(-1);
     const { kind } = metric.state;
     const past = kind === 'crossed' || kind === 'crossed_second_limit';
+    const unread = kind === 'source_not_reachable';
     const paused = kind === 'paused';
     const stopped = kind === 'stopped';
     const waiting = looks.loaded && last === undefined && kind === 'unavailable';
     const kept = readRule(props.record, facts.unit);
     const since = facts.since === null ? null : formatDay(facts.since);
     const nextLookAt = metric.nextLookAt ?? null;
-    const again = !paused && !stopped && nextLookAt !== null && nextLookAt > nowMs ? looksNext(nextLookAt, nowMs, last === undefined) : null;
+    const again = !past && !unread && !paused && !stopped && nextLookAt !== null && nextLookAt > nowMs ? looksNext(nextLookAt, nowMs, last === undefined) : null;
     const pausedUntil = metricCheckPausedUntil(metric);
-    const happened = paused && last ? [`${pausedUntil ?? word(metric.state)}.`, t('viewChecks.lastLookAt', { time: formatServiceCheckMoment(last.at, nowMs) })].join(' ')
+    // Past its limit or unread, the notice above says what there is to say.
+    const happened = past || unread ? null : paused && last ? [`${pausedUntil ?? word(metric.state)}.`, t('viewChecks.lastLookAt', { time: formatServiceCheckMoment(last.at, nowMs) })].join(' ')
         : since === null ? null : facts.told > 0 ? t('viewChecks.toldSince', { count: facts.told, since })
         : t('viewChecks.quietFor', { count: facts.looks, unit: facts.unit, since });
     // Until older looks are read, the first bar is only the first one shown.
@@ -185,7 +195,7 @@ export function NumberCheckDetail(props: Readonly<{
         : readings.length >= NUMBER_CHECK_LOOKS ? t('viewChecks.checksAgo', { count: NUMBER_CHECK_LOOKS }) : looks.complete && since ? t('viewChecks.firstLook', { date: since }) : since ?? '';
     const lastBar = waiting ? t(`${m}.waiting`) : !looks.loaded ? '' : word(last ? { kind: last.state } : metric.state);
     const strip = [
-        { key: 'latest', label: title, value: listed.valueText ?? '—', ...(sided ? { detail: t('viewChecks.latestLimit', sided) } : facts.sealed ? { detail: t(`${n}.notHere`) } : {}), ...(past ? { tone: 'attention' as const } : {}) },
+        { key: 'latest', label: title, value: listed.valueText ?? '—', ...(sided ? { detail: t('viewChecks.latestLimit', sided) } : facts.sealed ? { detail: t(`${n}.notHere`) } : {}) },
         { key: 'average', label: t(`${m}.average`), value: facts.counted.average === null ? '—' : numberText(facts.counted.average),
             ...(facts.counted.count > 0 ? { detail: t(`${m}.averageDetail`, { count: facts.counted.count }) } : {}) },
         { key: 'told', label: t('viewChecks.toldYou'), value: looks.loaded ? t('viewChecks.toldCount', { count: facts.told }) : '—', ...(since ? { detail: t('viewChecks.since', { date: since }) } : {}) },
@@ -204,7 +214,7 @@ export function NumberCheckDetail(props: Readonly<{
     const pausedRow = React.useRef<View>(null);
     const menu = <PageHeaderMenu triggerTestID="number-check.menu" actions={[
         { id: 'workflow', testID: 'number-check.menu.workflow', title: t('viewChecks.openWorkflow'), onSelect: props.onOpenWorkflow },
-        ...(rowActions.secondaryActions ?? []).map(({ id, label, subtitle, disabled, destructive }) => ({ id, testID: `number-check.menu.${id}`, title: label, subtitle, disabled, destructive,
+        ...(rowActions.secondaryActions ?? []).map(({ id, label, subtitle, disabled, destructive }) => ({ id, testID: `number-check.menu.${id}`, title: label, subtitle: typeof subtitle === 'function' ? subtitle() : subtitle, disabled, destructive,
             onSelect: (intent?: PageHeaderMenuIntent) => { rowActions.onSecondaryAction?.(id, { anchorRef: intent?.anchor?.kind === 'view' ? intent.anchor.ref : undefined }); } })),
     ]} />;
     const meta = (text: string, testID?: string) => <Text testID={testID} variant="meta" style={styles.quiet}>{text}</Text>;
@@ -212,13 +222,13 @@ export function NumberCheckDetail(props: Readonly<{
         <MainScreenHeader testID="number-check.header" title={title} alwaysShowTitle leading={<PageHeaderMarkIcon name="pulse" />}
             description={sided ? t('viewChecks.tellsYou', { name: title, ...sided, row: kept?.row ?? null }) : metricCheckByline(row)}
             actions={menu} />
-        {paused || stopped ? <AttentionBanner testID={`number-check.${kind}`} tone="neutral" iconName={paused ? 'pause-circle' : 'stop-circle'}
+        {paused || stopped ? <PageNotice testID={`number-check.${kind}`} tone="neutral" iconName={paused ? 'pause-circle' : 'stop-circle'}
             title={(paused ? pausedUntil : null) ?? word(metric.state)} description={t(paused ? 'viewChecks.pausedLine' : 'viewChecks.stoppedForGood')}
             action={goOn ? { testID: 'number-check.go-on', label: t(paused ? 'viewChecks.goOnNow' : `${n}.startAgain`), loading: rowActions.busy, onPress: () => goOn() } : null} /> : null}
-        {past && last ? <AttentionBanner testID="number-check.past" tone={kind === 'crossed_second_limit' ? 'danger' : 'warning'}
+        {past && last ? <PageNotice testID="number-check.past" iconName="warning-circle" tone={kind === 'crossed_second_limit' ? 'danger' : 'warning'}
             title={sided ? t('viewChecks.pastOn', { ...sided, day: formatWithCachedDateTimeFormatter(last.at, undefined, { weekday: 'long' }) }) : word(metric.state)}
             description={sided ? t('viewChecks.messageWords', sided) : metricCheckByline(row)} />
-            : kind === 'source_not_reachable' ? <AttentionBanner testID="number-check.unread" tone="warning" title={word(metric.state)} description={metricCheckByline(row)} /> : null}
+            : unread ? <PageNotice testID="number-check.unread" iconName="warning-circle" tone="warning" title={word(metric.state)} description={metricCheckByline(row)} /> : null}
         <ItemGroup surface="none" testID="number-check.recent"><View style={styles.bars}>
             <ServiceCheckBars cells={bars.map(cell)} slots={NUMBER_CHECK_LOOKS} size="full" label={t(`${m}.columnRecent`, { count: NUMBER_CHECK_LOOKS })} decorative={false} testID="number-check.bars" />
             <View style={styles.caption}>{meta(firstBar)}
@@ -227,11 +237,11 @@ export function NumberCheckDetail(props: Readonly<{
         <ItemGroup surface="none" testID="number-check.facts"><View style={styles.aligned} onLayout={event => setFactsWidth(Math.round(event.nativeEvent.layout.width))}>
             <FactStrip facts={strip} layout="columns" scale="headline" narrow={factsWidth !== null && factsWidth < strip.length * FACT_MIN_WIDTH_PX} />
         </View></ItemGroup>
-        {looks.loaded && (facts.curve || happened || again) ? <ItemGroup surface="none" title={title} action={facts.unit !== 'reading' ? meta(t('viewChecks.each', { unit: facts.unit })) : undefined} testID="number-check.numbers">
+        {looks.loaded && (facts.curve || happened || again || facts.sealed) ? <ItemGroup surface="none" title={title} action={facts.unit !== 'reading' ? meta(t('viewChecks.each', { unit: facts.unit })) : undefined} testID="number-check.numbers">
             <View style={styles.numbers}>
                 {happened || again ? <Text testID="number-check.happened" variant="meta" style={styles.quiet}>{[happened, again].filter(Boolean).join(' ')}</Text> : null}
                 {facts.sealed ? <Text testID="number-check.sealed" variant="meta" style={styles.quiet}>{t('viewChecks.sealedNumbers')}</Text> : null}
-                {facts.curve ? <CheckToldChart testID="number-check.chart" name={title} curve={facts.curve} phone={phone} onPress={props.onOpenView ?? props.onOpenWorkflow} /> : null}
+                {facts.curve ? <CheckLooksChart testID="number-check.chart" name={title} curve={facts.curve} told={facts.toldFrom} phone={phone} onPress={props.onOpenView ?? props.onOpenWorkflow} /> : null}
             </View>
         </ItemGroup> : null}
         {looks.loaded && daysKnown ? <ItemGroup surface="none" title={t('projects.deployments.services.lastDays')} testID="number-check.days"
@@ -246,7 +256,7 @@ export function NumberCheckDetail(props: Readonly<{
         {readings.length > 0 ? <ItemGroup title={t('projects.deployments.services.recentResults')} description={t('projects.deployments.services.recentResultsBody')} testID="number-check.results">
             {[...readings].reverse().slice(0, shown).map((reading, index, page) => {
                 const state = metricCheckState({ ...metric, state: { kind: reading.state } });
-                return <Item key={reading.at} testID={`number-check.result.${reading.at}`} mode="info" wrapDetail subtitle={formatServiceCheckMoment(reading.at, nowMs)} {...(index === page.length - 1 ? { showDivider: false } : {})}
+                return <Item key={reading.at} testID={`number-check.result.${reading.at}`} mode="info" wrapDetail subtitle={lookedAt(reading.at)} {...(index === page.length - 1 ? { showDivider: false } : {})}
                     title={<InlineStatus tone={state?.tone === 'warning' || state?.tone === 'danger' ? state.tone : 'secondary'} label={state?.label ?? serviceCheckStatusWord('up')} />}
                     detail={reading.value.kind === 'available' ? numberText(reading.value.value) : undefined} />;
             })}
@@ -259,14 +269,15 @@ export function NumberCheckDetail(props: Readonly<{
             {looks.failed ? <SurfaceStateCard testID="number-check.older-failed" size="line" kind="error" title={t('viewChecks.loadFailed')} action={{ label: t('common.retry'), onPress: () => void looks.read(shown) }} /> : null}
         </ItemGroup> : null}
         {stopped ? null : <>
-        <ItemGroup title={t('viewChecks.tells')} testID="number-check.tells">
+        {props.record?.kind === 'window' && props.change ? <CheckTells {...props.change} record={props.record} name={props.viewTitle ?? title} unit={facts.unit} unitText={unitText}
+            looker={props.looker} periods={facts.series.series.periods} /> : <ItemGroup title={t('viewChecks.tells')} testID="number-check.tells">
             <Item testID="number-check.limit" title={sided ? t('viewChecks.crosses', { side: sided.side }) : t('viewChecks.limit')} detail={limit ? numberText(limit.value) : t(`${n}.notHere`)} {...pressable} />
             {kept ? <Item testID="number-check.how-long" title={t('viewChecks.howLong')} detail={kept.howLong} {...pressable} /> : null}
             <Item testID="number-check.looks" title={t('viewChecks.looks')} detail={looksWhen ?? undefined} wrapDetail {...pressable} />
             {facts.unit !== 'reading' ? <Item testID="number-check.counted" title={t('viewChecks.counted')} detail={t('viewChecks.countedValue', { unit: facts.unit })} {...pressable} /> : null}
             {kept && kept.atLeast !== null ? <Item testID="number-check.at-least" title={t('viewChecks.atLeast')} detail={formatCheckNumber(kept.atLeast)} {...pressable} /> : null}
             {kept ? <Item testID="number-check.again" title={t('viewChecks.again')} detail={t('viewChecks.againValue', { worse: kept.worse })} wrapDetail {...pressable} /> : null}
-        </ItemGroup>
+        </ItemGroup>}
         <ItemGroup surface="none" title={t('workflows.triggers.section.title')} description={t('workflows.triggers.section.healthCheckInfo')} testID="number-check.then"><View style={styles.then}>
             <Text variant="body" emphasis="semiBold" style={styles.thenTitle}>{t('viewChecks.then')}</Text>
             <View style={phone ? styles.stack : styles.beside}>
@@ -291,6 +302,11 @@ export function NumberCheckDetail(props: Readonly<{
         </>}
     </ItemList></CorePluginUiPresentationScope>;
 }
+
+/** A notice as wide as the page's own column, where the bars and the numbers stand. */
+const PageNotice = (props: React.ComponentProps<typeof AttentionBanner>) => <ItemGroup surface="none"><View style={stylesheet.aligned}>
+    <AttentionBanner {...props} placement="inline" />
+</View></ItemGroup>;
 
 /** What the window knows of the check beyond its limit. */
 function readRule(saved: ViewCheckRecord | null, unit: CheckUnit) {
