@@ -151,8 +151,8 @@ function GoalCard({ state }: Readonly<{ state: (typeof STATES)[number] }>) {
       onComplete={noop}
       onClear={noop}
       standing={{ standing: state.standing, othersHere: state.others === true, starting: false, error: state.error ?? null, onStart: noop, onSetAgain: noop, onOpenRun: noop }}
-      conditions={state.conditions ? { items: state.conditions === 'stuck' ? STUCK : state.conditions === 'person' ? PERSON : CONDITIONS, past: state.conditions === 'past' ? PAST : [], drafts, onDraftsChange: setDrafts, onReset: noop, onLeaveOut: noop, onAnswer: noop }
-        : state.id === 'none' ? { items: [], past: [], drafts: [], onDraftsChange: noop, onReset: noop } : null}
+      conditions={state.conditions ? { items: state.conditions === 'stuck' ? STUCK : state.conditions === 'person' ? PERSON : CONDITIONS, past: state.conditions === 'past' ? PAST : [], ready: true, drafts, onDraftsChange: setDrafts, onReset: noop, onLeaveOut: noop, onAnswer: noop }
+        : state.id === 'none' ? { items: [], past: [], ready: true, drafts: [], onDraftsChange: noop, onReset: noop } : null}
       continuation={{ nativeGoalOwner: state.native === true, agentLabel: 'Claude', keepGoing }}
     />
   );
