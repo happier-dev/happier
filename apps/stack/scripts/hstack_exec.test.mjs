@@ -118,6 +118,17 @@ test('with --repo a command keeps its folder inside that checkout, and starts at
     [join(repo, 'packages/b'), join(repo, 'packages/a'), repo, repo]);
 });
 
+// It fails only here with the `cat` of uutils, not with that of GNU.
+test('both outputs in one file lose nothing', { skip }, t => {
+  const { base, repo, env, launcher: path } = checkout(t);
+  const both = join(base, 'both');
+  const { status } = spawnSync('bash', ['-c', `"${path}" --target=w -- sh -c 'seq 1000000 1300000 & seq 2000000 2100000 >&2; wait' >"${both}" 2>&1`], { cwd: repo, env, timeout: 120_000 });
+  assert.equal(status, 0);
+  // A line of one can stand within a line of the other, so what counts is the bytes.
+  const digits = readFileSync(both, 'utf8').replace(/^\[hstack-exec\].*\n/gmu, '').length;
+  assert.equal(digits, (300001 + 100001) * 8);
+});
+
 // ssh makes its error output non-blocking. Shared with ours, as in `2>&1`, a slow reader would end the run's output.
 test('a slow reader of both streams together gets all of the output', { skip }, t => {
   const { base, repo, env, launcher: path } = checkout(t);

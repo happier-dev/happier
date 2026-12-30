@@ -854,16 +854,22 @@ prelude() {
 connect() {
   rm -f "$own/in" "$own/out" "$own/err"; mkfifo "$own/in" "$own/out" "$own/err"
   # ssh makes its error output non-blocking. Shared with ours, as in 2>&1, a slow reader would end the output of the run.
-  cat <"$own/err" >&2 7>&- & errors=$!
-  ssh -F "$ssh_config" -o BatchMode=yes -o ControlPath=none -o ServerAliveInterval=15 -o ServerAliveCountMax=20 "$host" bash <"$own/in" >"$own/out" 2>"$own/err" 7>&- & session=$!
+  # Both outputs in one file get one writer: the copy programs of newer Linux systems move whole pages without locking the
+  # place in the file, so two of them wrote over each other, and up to a third of the lines were lost.
+  exec 6>&2; writer=
+  if [ -f /dev/stdout ] && [ /dev/stdout -ef /dev/stderr ]; then
+    rm -f "$own/both"; mkfifo "$own/both"; cat <"$own/both" 6>&- 7>&- & writer=$!; exec 6>"$own/both"
+  fi
+  cat <"$own/err" >&6 6>&- 7>&- & errors=$!
+  ssh -F "$ssh_config" -o BatchMode=yes -o ControlPath=none -o ServerAliveInterval=15 -o ServerAliveCountMax=20 "$host" bash <"$own/in" >"$own/out" 2>"$own/err" 6>&- 7>&- & session=$!
   exec 3>"$own/in" 4<"$own/out"
   {
     prelude
     for one in $env_names; do printf 'export %s=%q\n' "$one" "${!one}"; done
     printf 'serve'; printf ' %q' "$id" "$folder" "${#target}" "$size" "${places#-}" "$insist" "$@"; echo
   } >&3
-  read -r answer <&4 || { wait "$session"; status=$?; wait "$errors"; [ "$status" != 255 ] || say "no connection to $name"; return 0; }
-  if [ "$answer" = full ]; then exec 3>&- 4<&-; return 1; fi
+  read -r answer <&4 || { wait "$session"; status=$?; exec 6>&-; wait "$errors" $writer; [ "$status" != 255 ] || say "no connection to $name"; return 0; }
+  if [ "$answer" = full ]; then exec 3>&- 4<&- 6>&-; return 1; fi
   # Those behind wait for this mark to be let go.
   [ -z "$turn" ] || { rm -f "$turn"; exec 7>&-; }
   say "running on $name"
@@ -893,10 +899,10 @@ connect() {
     { wc -c <"$own/contents"; cat "$own/contents"; } >&3
   fi
   rm -rf "$own/objects" "$own/contents"
-  cat <&4 3>&- & output=$!
-  exec 4<&-
+  if [ -n "$writer" ]; then cat <&4 >&6 3>&- 6>&- & else cat <&4 3>&- 6>&- & fi; output=$!
+  exec 4<&- 6>&-
   wait "$session"; status=$?
-  wait "$output" "$errors"
+  wait "$output" "$errors" $writer
   if [ "$status" = 255 ]; then
     say "lost the connection to $name; this is not the result of the command. The run there is stopped, start it again"
     status=75
