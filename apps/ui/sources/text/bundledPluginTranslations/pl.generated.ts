@@ -12098,7 +12098,6 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.job.outsidePhases": "Żaden etap",
   "plugins.triage.tasks.job.partOf": "Część {job}",
   "plugins.triage.tasks.job.partSeen": "Widzisz zadania, które ci udostępniono.",
-  "plugins.triage.tasks.job.path": "Należy do",
   "plugins.triage.tasks.job.phase": "Etap",
   "plugins.triage.tasks.job.phaseDone": "Wszystkie zadania są gotowe",
   "plugins.triage.tasks.job.phaseEmpty": "Jeszcze nic tu nie ma",

@@ -12096,7 +12096,6 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.job.outsidePhases": "不属于任何阶段",
   "plugins.triage.tasks.job.partOf": "属于 {job}",
   "plugins.triage.tasks.job.partSeen": "你看到的是与你共享的任务。",
-  "plugins.triage.tasks.job.path": "位于",
   "plugins.triage.tasks.job.phase": "阶段",
   "plugins.triage.tasks.job.phaseDone": "其中的任务都已完成",
   "plugins.triage.tasks.job.phaseEmpty": "里面还没有内容",

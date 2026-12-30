@@ -12108,7 +12108,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.job.outsidePhases'
     | 'plugins.triage.tasks.job.partOf'
     | 'plugins.triage.tasks.job.partSeen'
-    | 'plugins.triage.tasks.job.path'
     | 'plugins.triage.tasks.job.phase'
     | 'plugins.triage.tasks.job.phaseDone'
     | 'plugins.triage.tasks.job.phaseEmpty'
@@ -24682,7 +24681,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.job.outsidePhases",
   "plugins.triage.tasks.job.partOf",
   "plugins.triage.tasks.job.partSeen",
-  "plugins.triage.tasks.job.path",
   "plugins.triage.tasks.job.phase",
   "plugins.triage.tasks.job.phaseDone",
   "plugins.triage.tasks.job.phaseEmpty",
