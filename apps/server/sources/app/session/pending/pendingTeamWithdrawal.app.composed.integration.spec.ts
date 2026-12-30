@@ -24,6 +24,8 @@ import { auth } from '@/app/auth/auth';
 import { initializeServerIdentityCache, getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { registerTeamCredentialProviderBrokerRoutes } from '@/app/teams/credentials/providerBrokerRoutes';
+import { setTeamCredentialAudienceInTx } from '@/app/teams/credentials/resourceAudience';
+import { deleteTeamCredentialResourceInTx } from '@/app/teams/credentials/resourceDelete';
 import { updateTeamCredentialResourceInTx } from '@/app/teams/credentials/resourceUpdate';
 import { inTx } from '@/storage/inTx';
 import { createPlannedSessionTeamCredentialFixture, TEST_TEAM_AUTHENTICATION } from '@/app/teams/credentials/sessionBinding.testkit';
@@ -36,6 +38,7 @@ import { providerBrokerApplicationFailureHeaders } from '../../../../../cli/src/
 import { createSessionBrokerHttpObserver } from '../../../../../cli/src/providers/broker/sessionBrokerHttpObservation';
 import { createSessionBrokerApplicationEvidence } from '../../../../../cli/src/providers/broker/sessionBrokerApplicationEvidence';
 import { presentSessionRuntimeIssue, presentSessionTeamCredentialBindingRejection } from '../../../../../ui/sources/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { presentSessionTeamCredentialDenial } from '../../../../../ui/sources/components/sessions/presentation/sessionTeamCredentialDenialPresentation';
 import { ApiSessionClient } from '../../../../../cli/src/api/session/sessionClient';
 import { runWithServerHttpBaseUrl } from '../../../../../cli/src/api/client/serverHttpBaseUrl';
 import { createSessionSocketTransport } from '../../../../../cli/src/api/session/connection/createSessionSocketTransport';
@@ -66,9 +69,11 @@ afterAll(async () => { await harness?.close(); });
 
 it.each([
     'before dispatch',
-    'after native acceptance with a Brokered share',
     'after native acceptance with a Direct share',
     'with a paused Brokered share',
+    'with the Brokered grant removed before send',
+    'with the Brokered grant removed after dispatch',
+    'with the Brokered share deleted before send',
 ] as const)('shows withdrawal %s through CLI, Home, and App', async phase => {
     const serverId = await getOrCreateServerIdentityId();
     const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
@@ -85,7 +90,7 @@ it.each([
     await db.session.update({ where: { id: sessionId }, data: { runtimeMachineTarget: {
         ...binding, homeId: serverId, installationId: machine.installationId,
     } } });
-    const { team, resource, custodian } = await createPlannedSessionTeamCredentialFixture('personal_allowed');
+    const { team, resource, custodian, creatorMembership } = await createPlannedSessionTeamCredentialFixture('personal_allowed');
     const mode = phase === 'after native acceptance with a Direct share' ? 'direct' : 'brokered';
     if (mode === 'direct') {
         await db.teamCredentialResource.update({ where: { id: resource.id }, data: { disclosureCeiling: 'direct_allowed' } });
@@ -95,6 +100,30 @@ it.each([
     await db.sessionTeamCredentialBinding.create({ data: { sessionId, slotKind: `provider_model:${mode}`,
         slotKey: Buffer.from(encodeSessionTeamCredentialSlotKeyV1({ kind: 'provider_model' })),
         resourceId: resource.id, resourceRevision: resource.revision } });
+    const paused = phase === 'with a paused Brokered share';
+    const grantRemovedBeforeSend = phase === 'with the Brokered grant removed before send';
+    const grantRemovedAfterDispatch = phase === 'with the Brokered grant removed after dispatch';
+    const shareDeleted = phase === 'with the Brokered share deleted before send';
+    const blockedBeforeDispatch = phase === 'before dispatch' || grantRemovedBeforeSend;
+    const brokerRefusal = paused ? 'access_removed' : grantRemovedAfterDispatch || shareDeleted ? 'resource_forbidden' : null;
+    const removeGrant = async () => {
+        expect(await inTx(tx => setTeamCredentialAudienceInTx(tx, {
+            actorAccountId: custodian.id,
+            authentication: TEST_TEAM_AUTHENTICATION,
+            input: {
+                resourceId: resource.id, expectedRevision: resource.revision,
+                allMembersAllowedRoutes: null, groupGrants: [],
+                memberGrants: [{ teamMembershipId: creatorMembership.id, allowedRoutes: ['brokered'] }],
+            },
+        }))).toMatchObject({ ok: true });
+    };
+    if (grantRemovedBeforeSend) await removeGrant();
+    if (shareDeleted) {
+        expect(await inTx(tx => deleteTeamCredentialResourceInTx(tx, {
+            actorAccountId: custodian.id, authentication: TEST_TEAM_AUTHENTICATION,
+            resourceId: resource.id, expectedRevision: resource.revision,
+        }))).toEqual({ ok: true });
+    }
     const localId = 'original-request';
     expect(await enqueuePendingMessage({ actorUserId: owner.id, sessionId, authentication, localId,
         messageRole: 'user', requestedAction: { v: 1, kind: 'send_now' },
@@ -140,7 +169,7 @@ it.each([
                 expect(await client.claimCurrentSessionPublisherAuthorityForStartup(AbortSignal.timeout(10_000)))
                     .toMatchObject({ status: 'claimed' });
                 await client.updateRuntimeActivityProjection({ runtimeActivityState: 'idle', runtimeActivityActiveCount: 0 });
-                if (phase === 'with a paused Brokered share') {
+                if (paused) {
                     expect(await inTx(tx => updateTeamCredentialResourceInTx(tx, {
                         actorAccountId: custodian.id,
                         authentication: TEST_TEAM_AUTHENTICATION,
@@ -151,17 +180,18 @@ it.each([
                 const claim = await client.materializeNextPendingMessageSafely({
                     deliveryTiming: 'after_foreground_ready', reconcileWhenEmpty: 'skip',
                 });
-                if (phase === 'before dispatch') {
+                if (blockedBeforeDispatch) {
                     expect(claim).toMatchObject({ type: 'no_pending' });
                     expect(delivered).toEqual([]);
                 } else {
                     expect(claim).toMatchObject({ type: 'materialized', localId });
                     expect(delivered).toEqual([localId]);
                     client.markPendingProviderInputDispatched([localId]);
-                    if (phase !== 'with a paused Brokered share') await withdraw();
+                    if (grantRemovedAfterDispatch) await removeGrant();
+                    if (mode === 'direct') await withdraw();
                     const settled = client.observeProviderInputSettlement({ kind: 'accepted', localId, userMessageSeq: null,
                         providerTurnId: turnId, providerDeliveryKind: 'newTurn', acceptedAtMs: Date.now() });
-                    if (phase === 'with a paused Brokered share') {
+                    if (brokerRefusal) {
                         const open = async (resourceId: string) => {
                             const response = await fetch(origin + PROVIDER_BROKER_OPEN_HTTP_PATH_V1, {
                                 method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' },
@@ -192,8 +222,8 @@ it.each([
                         const unknown = await open(randomUUID());
                         expect(unknown).toEqual({ ok: false, reasonCode: 'resource_forbidden' });
                         const refusal = await open(resource.id);
-                        expect.soft(refusal).toMatchObject({ ok: false, reasonCode: 'access_removed' });
-                        if (refusal.ok) throw new Error('A paused share was admitted');
+                        expect(refusal).toEqual({ ok: false, reasonCode: brokerRefusal });
+                        if (refusal.ok) throw new Error('An unavailable share was admitted');
                         const observe = createSessionBrokerHttpObserver({ sessionId, resourceId: resource.id,
                             beginRequest: () => evidence.beginRequest() });
                         const carrierRequest = { connectionId: 'native', requestId: 'request' };
@@ -223,22 +253,28 @@ it.each([
                     return response;
                 } });
             const pending = storage.getState().sessionPending[sessionId]?.messages.find(row => row.localId === localId);
-            if (phase === 'with a paused Brokered share') {
+            if (brokerRefusal) {
                 expect.soft(pending).toBeUndefined();
                 const accepted = await db.sessionMessage.findFirst({ where: { sessionId, localId } });
                 expect.soft(accepted).toMatchObject({ acceptedTurnId: turnId });
                 const turn = await db.sessionTurn.findUnique({ where: { sessionId_turnId: { sessionId, turnId } } });
                 expect(turn).toMatchObject({ status: 'failed' });
                 const issue = SessionRuntimeIssueV1Schema.parse(JSON.parse(turn?.lastRuntimeIssueJson ?? 'null'));
-                expect(presentSessionRuntimeIssue(issue)).toMatchObject({
-                    recoveryAction: 'choose_model', summary: presentSessionTeamCredentialBindingRejection('access_removed'),
-                });
+                expect(issue).toMatchObject({ source: 'team_credential', teamCredential: { reasonCode: brokerRefusal } });
+                if (paused) {
+                    expect(presentSessionRuntimeIssue(issue)).toMatchObject({
+                        recoveryAction: 'choose_model', summary: presentSessionTeamCredentialBindingRejection('access_removed'),
+                    });
+                } else {
+                    expect(presentSessionTeamCredentialDenial({ issue, resolveResourceDisplayName: () => null }))
+                        .toMatchObject({ kind: 'team-credential-denied', action: 'choose-model' });
+                }
                 return;
             }
             expect(pending).toMatchObject({ pendingDeliveryStatus: 'blocked', pendingDeliveryBlockedReason: 'team_access_removed' });
             if (!pending) throw new Error('Pending receipt did not reach the App');
             expect(getPendingDeliveryBlockedReasonPresentation(pending)).toMatchObject({
-                statusLabelKey: phase === 'before dispatch' ? 'session.askRecord.notSent'
+                statusLabelKey: blockedBeforeDispatch ? 'session.askRecord.notSent'
                     : 'session.pendingMessages.deliveryBlockedReasons.deliveryOutcomeUncertain',
                 labelKey: 'session.pendingMessages.deliveryBlockedReasons.teamAccessRemoved',
             });

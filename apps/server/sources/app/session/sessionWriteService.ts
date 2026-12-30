@@ -3466,9 +3466,10 @@ async function resolveSessionTurnTeamCredentialWitnessInTx(params: Readonly<{
         deliveryMode: binding.deliveryMode,
         authentication: params.authentication,
     });
-    // A native Agent can take the input before the broker refuses a paused share.
+    // A native Agent can take the input before the broker refuses a withdrawn share.
     // Publish that receipt and its failed answer; the broker still owns provider access.
-    if (!admission.ok && !(binding.deliveryMode === "brokered" && admission.reason === "disabled")) {
+    if (!admission.ok && !(binding.deliveryMode === "brokered"
+        && (admission.reason === "disabled" || admission.reason === "access_removed"))) {
         throw new SessionTurnTeamCredentialBindingCurrentnessError(admission.reason, {
             stage: "binding_validation", deliveryMode: binding.deliveryMode,
         });

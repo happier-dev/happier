@@ -28,12 +28,15 @@ describe('Session turn outbox → real HTTP admission', () => {
         reloadConfiguration();
     });
 
-    it('preserves the Team withdrawal refusal through HTTP and awaited Turn publication', async () => {
+    it('preserves the Direct Team withdrawal refusal through HTTP and awaited Turn publication', async () => {
         const f = await createPlannedSessionTeamCredentialFixture('personal_allowed');
+        await db.teamCredentialResource.update({ where: { id: f.resource.id }, data: { disclosureCeiling: 'direct_allowed' } });
+        await db.teamCredentialMemberGrant.updateMany({ where: { resourceId: f.resource.id, teamMembershipId: f.creatorMembership.id },
+            data: { deliveryMode: 'direct' } });
         const session = await db.session.create({ data: { accountId: f.creator.id, tag: randomUUID(),
             encryptionMode: 'plain', metadata: '{}', active: true } });
         await db.sessionTeamCredentialBinding.create({ data: { sessionId: session.id,
-            slotKind: 'provider_model:brokered', slotKey: Buffer.from(encodeSessionTeamCredentialSlotKeyV1({ kind: 'provider_model' })),
+            slotKind: 'provider_model:direct', slotKey: Buffer.from(encodeSessionTeamCredentialSlotKeyV1({ kind: 'provider_model' })),
             resourceId: f.resource.id, resourceRevision: f.resource.revision } });
         const app = createAuthenticatedTestApp();
         app.addHook('onRequest', async (request: FastifyRequest) => { request.headers['x-test-user-id'] = f.creator.id; });
@@ -49,7 +52,7 @@ describe('Session turn outbox → real HTTP admission', () => {
             await outbox.awaitReady();
             await begin('admitted-turn', 100);
             await db.teamCredentialMemberGrant.deleteMany({ where: { resourceId: f.resource.id, teamMembershipId: f.creatorMembership.id } });
-            // Withdrawal stops the next admission, while already admitted work finishes.
+            // The admitted Turn can finish. A new Direct Turn must pass the binding check.
             await outbox.enqueueSessionTurnMutation({ v: 1, sessionId: session.id, turnId: 'admitted-turn',
                 action: 'complete', mutationId: 'complete-admitted', observedAt: 200 });
             await outbox.flush('flush');
@@ -61,7 +64,7 @@ describe('Session turn outbox → real HTTP admission', () => {
                 failureReason: 'permission_denied', providerErrorCode: 'access_removed',
             } });
             expect(await db.sessionTurn.count({ where: { sessionId: session.id, turnId: 'withdrawn-turn' } })).toBe(0);
-            await db.teamCredentialMemberGrant.create({ data: { resourceId: f.resource.id, teamMembershipId: f.creatorMembership.id, deliveryMode: 'brokered' } });
+            await db.teamCredentialMemberGrant.create({ data: { resourceId: f.resource.id, teamMembershipId: f.creatorMembership.id, deliveryMode: 'direct' } });
             await begin('fresh-turn-after-regrant', 1794531279625);
             expect(await db.sessionTurn.count({ where: { sessionId: session.id, turnId: 'fresh-turn-after-regrant' } })).toBe(1);
         } finally { await outbox.close(); await app.close(); }

@@ -3155,7 +3155,7 @@ handoff. After access returns, a new input can proceed under the current grant.
 In 0.3 development, Home's new-Turn credential-binding refusal retains its code
 and reason through socket and HTTP publication. The CLI publication owner exposes
 that refusal as a typed runtime failure cause. If Home refuses Turn publication
-after native acceptance because a Team grant was withdrawn, Pending records
+after native acceptance because a Direct Team grant was withdrawn, Pending records
 `team_access_removed`. Native acceptance leaves the provider effect uncertain.
 Sending the same input ID again returns `session_input_turn_outcome_unknown`.
 Confirmed **Send as new** archives the original and enqueues a new input ID.
@@ -3164,11 +3164,12 @@ Pending until delivery settles. The runner wakes the next input after releasing
 local custody and reopens the runtime through the existing binding admission
 after the typed Team refusal. Fresh input can advance after access returns.
 
-For a paused Brokered share, the Agent can accept the message before Home's
-broker denies the provider request. The broker identifies withdrawal for the
-Session's exact saved selection, and Home records the accepted input and failed
-Turn. The Session offers **Choose another model**. The input clears Pending
-because the Agent accepted it.
+When the Agent accepts a message on the Session's saved Brokered selection
+and Home's broker refuses a paused or withdrawn share, Home records the
+accepted input and failed Turn. The input clears Pending, and the Session
+offers another model. A removed recipient gets the same generic broker refusal
+as an unknown share. If the grant is removed before Pending claims the input,
+the input stays in Pending as **Not sent**.
 
 Home checks an admitted Run through its existing daemon attestation on the next
 request. It has no Run-end publication to the broker custodian: Home does not
