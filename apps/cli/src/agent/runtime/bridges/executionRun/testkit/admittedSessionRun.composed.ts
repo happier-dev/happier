@@ -47,6 +47,7 @@ import { writeSessionMarker, hashProcessCommand, updateSessionMarkerAgentRuntime
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import * as processIdentity from '@/daemon/processIdentity';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
+import { artifactListResponse } from '@/testkit/http/artifactHome';
 import { createDaemonControlApp } from '@/daemon/controlServer';
 import { CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES } from '@/daemon/connectedServices/runs/materializeContract';
 import type { CatalogAgentId } from '@/agent/catalog/types';
@@ -317,7 +318,8 @@ const createTestAgentPlugin = (skills: boolean, options?: Omit<AdmittedSessionRu
           // This external SDK leaf emits observations only; it has no workspace effects.
           workspaceWrites: 'deny',
           executionRunContext: { versions: [1] } },
-          ...(options?.tools ? { tools: { delivery: 'native_mcp' as const } } : {}),
+          ...(options?.tools ? { tools: { delivery: 'native_mcp' as const } }
+            : options?.nativeParentTurn ? { tools: { delivery: 'native_extension' as const } } : {}),
           ...(options?.nativeSandboxAvailable ? { nativeSandbox: { off: true } } : {}), skills: {
             delivery: skills ? 'session_dir' : 'none', nativeDisable: 'unsupported', liveReload: 'unsupported',
           } },
@@ -800,7 +802,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     else {
       // Fresh host Agent-start admission reads real Account Role sources before
       // supplying the child context.
-      home.get('/v1/artifacts', async () => skillsScenario ? artifacts : []);
+      home.get('/v1/artifacts', async request => artifactListResponse(request.url, skillsScenario ? artifacts : []));
       if (skillsScenario) home.get<{ Params: { id: string } }>('/v1/artifacts/:id', async request =>
         artifacts.find(artifact => artifact.id === request.params.id));
     }
@@ -890,9 +892,15 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   const createDaemon = () => createDaemonControlApp({
     ...(skillStore ? { skillStore } : {}),
     getChildren: () => tracked, machineId: attribution.machineId, controlToken,
+    // This runner lives in the test process, so its retained marker stays in memory.
+    ...(options?.nativeParentTurn ? { recordAgentRuntimeDaemonServiceAdmission: async child => tracked.includes(child) } : {}),
     agentRuntimeDaemonServices: { ...(options?.tools ? { authorizeExecutionRunAction: async () => true } : {}), dispatch: async (request, context) => {
       if (request.operation.kind === 'action.execute' && options?.tools) return { ok: true as const, result: { kind: 'action.execution' as const,
         requestId: request.operation.requestId, outcome: await options.tools.executeAccountAction(request.operation) } };
+      if (options?.nativeParentTurn && request.operation.kind === 'turn.admission.authorize') {
+        const { authorizeRunnerAgentTurnAdmission } = await import('@/daemon/agentRuntime/runnerAgentTurnAdmission');
+        return await authorizeRunnerAgentTurnAdmission({ retainedAgent: context.retainedAgent, witness: request.operation.witness });
+      }
       if (request.operation.kind === 'session.open.attest') {
         const tracked = context.trackedSession;
         const attestation = tracked && await recordTrackedRunnerAgentSessionOpenAttestation({ tracked,
@@ -1004,6 +1012,14 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     spawnSession: async () => { throw new Error('Unexpected child spawn'); },
     requestShutdown: () => undefined, onHappySessionWebhook: () => undefined,
     ...(options?.readBroughtAgents ? { readBroughtAgentsForExecutionRun: options.readBroughtAgents } : {}),
+    ...(options?.nativeParentTurn ? { readAppliedSessionConnectedServices: ({ sessionId, runnerPid, agentId }) => {
+      // The fixture vendor opens without a Connected Account. Keep the host's
+      // applied-selection read on the real authenticated daemon route.
+      const currentParent = agentId === backendId
+        && tracked.some(child => child.happySessionId === sessionId && child.pid === runnerPid);
+      return currentParent ? { status: 'applied', connectedServices: { v: 2, bindingsByServiceId: {} } }
+        : { status: 'unavailable' };
+    } } : {}),
     // The real home preparation; the fixture stands in only for the daemon's identity lookup.
     materializeConnectedServicesForExecutionRun: async input => {
       if (!input.requesterHome && !options?.connectedAccounts) return { ok: false, errorCode: CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.unavailable };
@@ -1410,6 +1426,19 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
       snapshot: accountSettings, pluginRuntimeRegistryLease: admittedFixture.lease,
       ...(options.nativeParentTurn ? {
         nativeParentSelection: true,
+        async authorizeNativeParentTurn(witness, { signal }) {
+          const [{ dispatchCurrentAgentRuntimeDaemonServiceRequest }, { projectAgentRuntimeDaemonServiceTurnWitnessV1 }] = await Promise.all([
+            import('@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient'),
+            import('@/agent/runtime/session/process/agentRuntimeDaemonServiceTurnWitness'),
+          ]);
+          const response = await dispatchCurrentAgentRuntimeDaemonServiceRequest({ timeoutMs: null, signal, admitsTurn: true,
+            authority: { ...configuration, path, sessionId: session.sessionId, runner, retainedAgent: binding },
+            createRequest: capability => ({ v: 1, context: { token: capability, sessionId: session.sessionId },
+              operation: { kind: 'turn.admission.authorize', requestId: witness.inputId,
+                witness: projectAgentRuntimeDaemonServiceTurnWitnessV1(witness) } }) });
+          expect(response).toMatchObject({ ok: true, result: { kind: 'turn.admission', status: 'admitted' } });
+          return { status: 'admitted' };
+        },
         backendTarget: { kind: 'agent' as const, identity: agentIdentity },
         agentConfig: { flavor: 'fixture-lead', policyAgentId: backendId,
           backendDisplayName: 'Fixture lead', providerName: 'Fixture lead', uiLogPrefix: '[Fixture lead]',
@@ -1437,13 +1466,6 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
         transformAgentRequest: async ({ payload }) => payload,
       } } : {}) });
     runningParent = parent;
-    if (options.nativeParentTurn) {
-      const { registerHappierSessionAgentToolRpc } = await import('@/mcp/sessionAgentToolRpc');
-      registerHappierSessionAgentToolRpc(parent.mcpSession, {
-        authorityScope: 'session', sessionCredentials: credentials, happierToolsEnabled: true,
-        pluginRuntimeRegistryLease: admittedFixture.lease, accountSettings: accountSettings.settings,
-      });
-    }
     stopParentRuntime = async () => {
       try {
         if (options.nativeParentTurn && parent.mcpSession.getActiveTurnAdmissionWitness?.()) {

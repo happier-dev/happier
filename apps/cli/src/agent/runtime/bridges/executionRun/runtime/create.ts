@@ -48,6 +48,7 @@ import { configuration } from '@/configuration';
 import { ConnectedServicesDefaultUnavailableError } from '@/session/services/spawnConnectedServicesDefaults';
 import { readExecutionRunBroughtAgents } from '@/daemon/controlClient';
 import { isSignedInOnAnotherAccountsMachine } from '@/daemon/sessionEncryption/ownMachineAccountKeys';
+import { isCustodianMachineAdmission } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { REQUESTER_SESSION_CREDENTIAL_FILE_ENV } from '@/daemon/sessionEncryption/requesterSessionCustody';
 import { AgentProviderRequirementsV1Schema } from '@happier-dev/protocol/providers/compatibility/v1';
 import { readStoredCredentials } from '@/persistence';
@@ -58,6 +59,7 @@ import { picksAgentSignIn, prepareAgentLaunchEnvironment, resolveNativeAgentLaun
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { assertBackendEnabledByAccountSettings } from '@/settings/backendEnabled';
 import { readLaunchSecretReferenceOverlayEnvironment } from '@/settings/secrets/secretReferenceOverlay';
+import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { createProviderRedactionLease } from '@/providers/spawn/redaction';
 import { registerSessionTranscriptSecret } from '@/api/session/client/transport/transcriptSecretRedaction';
 import type { ResolveManagedProviderPurposeBindingIntent } from '@/providers/managed/resolvePurposeBindingSnapshot';
@@ -135,7 +137,11 @@ function resolveExecutionRunCompatBackendTarget(
     };
 }
 
-async function isSignedInOnAnotherPersonsComputer(): Promise<boolean> {
+async function isSignedInOnAnotherPersonsComputer(account?: SavedSecretOperationContextV1): Promise<boolean> {
+    if (account?.machineAdmission) return !isCustodianMachineAdmission(account.machineAdmission);
+    if (account?.credentials.requesterSessionCredentialScope?.requesterSession) {
+        return isSignedInOnAnotherAccountsMachine(account.credentials);
+    }
     const signIn = await readStoredCredentials();
     // Unreadable private custody does not say whose computer this is, so nothing of its owner is used.
     return signIn ? isSignedInOnAnotherAccountsMachine(signIn)
@@ -248,11 +254,13 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 providerLaunch: opts.providerLaunch });
             const trace = <T>(phase: Parameters<typeof traceRunPreparationPhase>[1], work: () => T | Promise<T>) =>
                 traceRunPreparationPhase(opts.runId, phase, signal, work);
-            // Another person's own Agent comes from their Account. The same id in the computer owner's list is a different program.
-            const forAnotherPerson = opts.scope === 'detached' && opts.launchAuthority === 'requester';
-            // The daemon keeps the one sent for a Run in a guest's Session. Without one the Session's own sign-in decides.
-            const ownAgentId = (opts.runnerAgentTarget ?? opts.agentTarget)?.definitionId;
-            const sent = ownAgentId && opts.runId && opts.scope === 'session_owned' && await isSignedInOnAnotherPersonsComputer()
+            const detachedRequester = opts.scope === 'detached' && opts.launchAuthority === 'requester';
+            const ownAgentId = opts.runnerAgentTarget?.definitionId ?? opts.agentTarget?.definitionId;
+            const admittedAccount = ownAgentId ? opts.resolveAccountSettingsSnapshot?.readOperationContext?.() ?? undefined : undefined;
+            const guestSession = ownAgentId && opts.scope === 'session_owned'
+                && await isSignedInOnAnotherPersonsComputer(admittedAccount);
+            // The daemon retains the Agent a guest sent for this Run. Otherwise use the admitted Account's catalog.
+            const sent = guestSession && ownAgentId && opts.runId
                 ? await readExecutionRunBroughtAgents({ runId: opts.runId, runnerPid: process.pid, definitionId: ownAgentId,
                     ...(opts.controllerOccurrenceId ? { controllerOccurrenceId: opts.controllerOccurrenceId } : {}) }, signal) : null;
             if (sent && !('brought' in sent)) {
@@ -260,14 +268,15 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 throw new ExecutionRunConnectedServicesError(sent.errorMessage ?? sent.error ?? 'The own Agent sent for this Run could not be read',
                     sent.errorCode, sent.uxDiagnostic, sent.failureCause);
             }
-            const broughtAgents = forAnotherPerson ? opts.broughtAgents : sent?.brought;
+            const broughtAgents = detachedRequester ? opts.broughtAgents : sent?.brought;
+            const requesterCatalog = detachedRequester || guestSession;
             const readBroughtAgent = (agentTarget: AgentExecutionTargetV1 | undefined) =>
                 selectRunOwnAgentV1(broughtAgents?.agents, agentTarget);
             const resolveEngine = (backendId: string, agentTarget?: AgentExecutionTargetV1) => {
                 const brought = readBroughtAgent(agentTarget);
                 const suppliedAcpDefinition = brought && broughtAgents ? { definition: brought.definition, accountId: broughtAgents.accountId } : undefined;
-                const definitionAccount = forAnotherPerson ? opts.resolveAccountSettingsSnapshot?.readOperationContext?.() ?? undefined : undefined;
-                if (forAnotherPerson && agentTarget?.definitionId && !definitionAccount && !suppliedAcpDefinition) {
+                const definitionAccount = requesterCatalog && agentTarget?.definitionId ? admittedAccount : undefined;
+                if (requesterCatalog && agentTarget?.definitionId && !definitionAccount && !suppliedAcpDefinition) {
                     throw new AcpCatalogUnavailableError('encryption-material-unavailable');
                 }
                 if (!opts.engineRegistry) return resolveBackendEngineAdapterResolution(backendId, {

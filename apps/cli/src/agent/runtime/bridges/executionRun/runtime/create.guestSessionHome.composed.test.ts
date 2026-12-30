@@ -23,13 +23,14 @@ import { configuration } from '@/configuration';
 import { resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn } from '@/daemon/connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn';
 import { createExecutionRunRequesterHomePreparer } from '@/daemon/connectedServices/runs/requesterHome';
 import { REQUESTER_SESSION_CREDENTIAL_FILE_ENV, REQUESTER_SESSION_ID_ENV } from '@/daemon/sessionEncryption/requesterSessionCustody';
-import { createRequesterSessionCredentialCustody } from '@/daemon/sessionEncryption/requesterSessionCredentials';
+import { createRequesterSessionCredentialCustody, readRequesterSessionCredentialsForChild } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { AcpCatalogDefinitionV1Schema } from '@happier-dev/protocol/acp/catalog/catalogSchemasV1';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { ProviderBoundModelRefSchema } from '@happier-dev/protocol/providers';
 import { resolveAccountSettingsScopeKeyForAccount } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { ExecutionRunHostBridge } from '../ExecutionRunHostBridge';
 import { buildLaunchEnvironment } from '../nativeAgentExecutionRun';
 import { createExecutionRunRuntime } from './create';
@@ -84,6 +85,15 @@ async function provisionRun(input: RunInput) {
     credentials: { token: `header.${Buffer.from(JSON.stringify({ sub: 'guest' })).toString('base64url')}.signature`, encryption: null },
     homeServerIdentityId: 'srv_home',
     machineAdmission: { custodianAccountId: input.computerOwner, role: 'use', encryptionMode: input.encryptionMode ?? 'plain' } });
+  const environment = { ...process.env,
+    ...Object.fromEntries(AGENTS.map(([, home]) => [home, undefined])), HOME: '/computer-owner', CHOSEN_BY_THE_PERSON: 'dummy-value',
+    [REQUESTER_SESSION_ID_ENV]: sessionId, [REQUESTER_SESSION_CREDENTIAL_FILE_ENV]: custody.path };
+  const credentials = input.ownAgent ? await runInHostedSessionScope({ environment },
+    () => readRequesterSessionCredentialsForChild(custody.path)) : null;
+  if (input.ownAgent && !credentials) throw new Error('Requester custody was not opened');
+  const catalogAccount = credentials ? createInvocationSavedSecretOperationContextV1({
+    credentials, snapshot: null, serverHttpBaseUrl: configuration.serverUrl, isCurrent: async () => true,
+  }) : undefined;
   const stopped = new Error('Stopped at the Agent boundary');
   let launch: ReturnType<typeof buildLaunchEnvironment> | undefined;
   let chosenProvider: ExecutionRunProviderLaunchRequest | undefined;
@@ -96,7 +106,10 @@ async function provisionRun(input: RunInput) {
     } } }, executionSurfaces: {}, diagnostics: [] };
   const options = { cwd: configuration.happyHomeDir,
     runId: `run-${sessionId}`, backendId: agentId, permissionMode: 'default',
-    ...(input.ownAgent ? { backendTarget: { kind: 'configuredAcpBackend' as const, backendId: 'mine' } } : {}),
+    ...(catalogAccount ? {
+      backendTarget: { kind: 'configuredAcpBackend' as const, backendId: 'mine' },
+      resolveAccountSettingsSnapshot: Object.assign(async () => null, { readOperationContext: () => catalogAccount }),
+    } : {}),
     ...(input.ownProvider ? { backendTarget: { kind: 'builtInAgent' as const, agentId }, modelSelection: ProviderBoundModelRefSchema.parse({
       agentTargetKey: `agent:happier.agent.${agentId}/${agentId}`, providerConnectionId: 'pc_own', modelId: 'own-model' }),
       resolveAccountSettingsSnapshot: Object.assign(async () => null, { admittedAccountScopeKey: resolveAccountSettingsScopeKeyForAccount('guest') }),
@@ -134,10 +147,8 @@ async function provisionRun(input: RunInput) {
       status: 'running', startedAtMs: 1, executionAuthorization, admittedAccountId: accountId, resumeHandle: null });
     return manager['createExecutionRunRuntime'](options);
   })();
-  const failure: unknown = await runInHostedSessionScope({ environment: { ...process.env,
-    ...Object.fromEntries(AGENTS.map(([, home]) => [home, undefined])), HOME: '/computer-owner', CHOSEN_BY_THE_PERSON: 'dummy-value',
-    [REQUESTER_SESSION_ID_ENV]: sessionId, [REQUESTER_SESSION_CREDENTIAL_FILE_ENV]: custody.path } },
-  async () => await run.provisionRuntime().then(() => null, (error: unknown) => error));
+  const failure: unknown = await runInHostedSessionScope({ environment },
+    () => run.provisionRuntime().then(() => null, (error: unknown) => error));
   return { failure, stopped, launch, chosenProvider, suppliedAgents };
 }
 

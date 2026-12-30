@@ -1,4 +1,5 @@
 import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import nacl from 'tweetnacl';
@@ -6,14 +7,20 @@ import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/proto
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { resolveSocketRpcSameAccountSessionAuthorizationV1 } from '@happier-dev/protocol/rpc/socketSessionAuthorization';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
-import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { buildBackendTargetKeyV2, readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { buildRunScopedExecutionPermissionRequestId } from '@happier-dev/protocol/execution/runs/runPrimitives';
-import { SessionCapabilitySelectionV1Schema } from '@happier-dev/protocol';
+import { ExecutionRunStartResponseSchema, SessionCapabilitySelectionV1Schema } from '@happier-dev/protocol';
+import { EXECUTION_RUN_START_ACTION_ID_V1, SUBAGENTS_DELEGATE_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { applySessionCrewRowEditV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
+import { SessionSetupBodyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSetupBodyV1';
 import { reconcileRetainedExecutionRunRecord, retainExecutionRunState, readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
 import { indexAgentRoutingIdsByContributionIdentity, readAgentRoutingIdForContributionIdentity } from '@/plugins/projection/registry/agentRoutingIdentity';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
+import { REQUESTER_SESSION_CREDENTIAL_FILE_ENV } from '@/daemon/sessionEncryption/requesterSessionCustody';
+import { readStoredCredentials, writeCredentialsTokenOnly } from '@/persistence';
 import { createNativeSessionBoundary } from './testkit/nativeSessionContext';
 import { registerOwnPresets } from './testkit/presetHome';
 import { runRequesterAttributionCase } from './testkit/admittedSessionRun.composed';
@@ -156,6 +163,116 @@ it('starts the guest\'s Review and other Runs on somebody else\'s computer, and 
       status: 'failed', error: { code: 'own_agent_unavailable_on_machine', inputDispatch: 'not_attempted' } });
   } });
 });
+
+it.each([
+  { member: 'with a Preset', withPreset: true, actionId: EXECUTION_RUN_START_ACTION_ID_V1 },
+  { member: 'without a Preset', withPreset: false, actionId: EXECUTION_RUN_START_ACTION_ID_V1 },
+  { member: 'through delegation', withPreset: false, actionId: SUBAGENTS_DELEGATE_START_ACTION_ID_V1 },
+])('runs the guest lead’s named Crew member $member with the requester’s configured ACP command', { timeout: 120_000 },
+  async ({ withPreset, actionId }) => {
+    const rowId = 'inspect';
+    const presetId = 'inspector-preset';
+    const definitionId = 'same-agent-id';
+    const instructions = 'Identify the changed functions.';
+    const backendTarget = { kind: 'agent', identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, definitionId } as const;
+    const ownerToken = `header.${Buffer.from(JSON.stringify({ sub: computerOwnerAccountId, session: 'installed-terminal' })).toString('base64url')}.signature`;
+    const crew = applySessionCrewRowEditV1({}, 'admitted-session', { kind: 'upsert', row: {
+      rowId, as: 'subagent', label: 'Inspector', job: 'Inspect the change.',
+      setup: withPreset ? { kind: 'preset', presetId, presetName: 'Inspector Preset' }
+        : { kind: 'custom', setup: SessionSetupBodyV1Schema.parse({}) },
+    } });
+    const makeCatalog = (directory: string, accountId: string) => {
+      const script = writeAcpTestAgentScript({ dir: directory, fileName: `${accountId}.mjs`, source: `
+        import { appendFileSync } from 'node:fs';
+        import { createInterface } from 'node:readline';
+        for await (const line of createInterface({ input: process.stdin })) {
+          const request = JSON.parse(line);
+          if (request.id === undefined) continue;
+          const send = message => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\\n');
+          if (request.method === 'session/prompt') {
+            appendFileSync(${JSON.stringify(join(directory, 'crew-prompts.jsonl'))}, JSON.stringify({
+              accountId: ${JSON.stringify(accountId)}, presetValue: process.env.CREW_TEST_VALUE ?? null,
+              prompt: request.params.prompt,
+            }) + '\\n');
+            send({ method: 'session/update', params: { sessionId: 'inspector', update: {
+              sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '{"summary":"Checked.","deliverables":[]}' } } } });
+          }
+          send({ id: request.id, result: request.method === 'initialize'
+            ? { protocolVersion: 1, authMethods: [] } : request.method === 'session/new' ? { sessionId: 'inspector' }
+            : request.method === 'session/prompt' ? { stopReason: 'end_turn' } : {} });
+        }` });
+      return AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{ id: definitionId, name: definitionId, title: accountId,
+        launch: { kind: 'command', command: process.execPath, args: [script] }, env: {}, createdAt: 1, updatedAt: 1,
+        capabilities: { supportsLoadSession: false, supportsModes: 'no', supportsModels: 'unknown',
+          supportsConfigOptions: 'unknown', promptImageSupport: 'no' } }] });
+    };
+    let installedCatalog: ReturnType<typeof makeCatalog>;
+    await runRequesterAttributionCase('protected child', false, {
+      parentRuntime: true, nativeParentTurn: true, computerOwnerAccountId, agentNativeHome: true,
+      runtimePluginIds: ['happier.agent.custom-acp'], parentMetadata: { ...crew, machineId: 'admitted-machine' },
+      async readBroughtAgents() {
+        // With no device-supplied definition, a read of the ambient catalog would see the installed sign-in.
+        vi.stubEnv(REQUESTER_SESSION_CREDENTIAL_FILE_ENV, undefined);
+        expect((await readStoredCredentials())?.token).toBe(ownerToken);
+        return { brought: null };
+      },
+      acpCatalog(directory) {
+        installedCatalog = makeCatalog(directory, computerOwnerAccountId);
+        return makeCatalog(directory, 'bob');
+      },
+      acceptsHomeRequest: request => request.headers.authorization === `Bearer ${ownerToken}`
+        && (request.url === ACP_CATALOG_ROWS_ROUTE_V1 || request.url.startsWith('/v1/account/encryption') || request.url === '/v2/account/settings'),
+      registerHomeRoutes(home) {
+        registerOwnPresets(presetId, 'CREW_TEST_VALUE')(home);
+        home.addHook('preValidation', async (request, reply) => {
+          if (request.url === ACP_CATALOG_ROWS_ROUTE_V1 && request.headers.authorization === `Bearer ${ownerToken}`) {
+            return reply.send({ status: 'present', revision: 1, content: { t: 'plain', v: installedCatalog } });
+          }
+        });
+      },
+      async run(fixture) {
+        const { sessionId } = fixture.session;
+        const { accountId } = fixture.requesterWorkAttributionV1;
+        expect(accountId).not.toBe(computerOwnerAccountId);
+        await fixture.submitLeadPrompt('Ask the Inspector to inspect.');
+        const credentialFile = process.env[REQUESTER_SESSION_CREDENTIAL_FILE_ENV];
+        await writeCredentialsTokenOnly({ token: ownerToken });
+        const runInput = { sessionId, crewRowId: rowId, instructions, permissionMode: 'read_only',
+          retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' };
+        const delegate = actionId === SUBAGENTS_DELEGATE_START_ACTION_ID_V1;
+        try {
+          const started = await fixture.rpc.invokeLocal(SESSION_RPC_METHODS.SESSION_AGENT_TOOL_CALL_V1, {
+            toolName: 'action_execute', toolCallId: crypto.randomUUID(),
+            args: { actionId, input: delegate ? { ...runInput, backendTargetKeys: [buildBackendTargetKeyV2(backendTarget)] }
+              : { ...runInput, intent: 'delegate', backendTarget } },
+          });
+          expect(started, JSON.stringify({ started, home: fixture.readHomeBoundary(), daemon: fixture.daemonObservations }))
+            .toMatchObject({ ok: true, result: delegate ? { results: [{ ok: true, result: { runId: expect.any(String) } }] }
+              : { runId: expect.any(String) } });
+          const payload = (started as { result: unknown }).result;
+          const { runId } = ExecutionRunStartResponseSchema.parse(delegate ? (payload as { results: [{ result: unknown }] }).results[0].result : payload);
+          const retained = await vi.waitFor(async () => {
+            const record = await readRetainedExecutionRunRecord(runId);
+            expect(['succeeded', 'failed']).toContain(record?.state.status);
+            return record;
+          }, { timeout: 20_000 });
+          expect(retained, JSON.stringify(retained?.state.error)).toMatchObject({ state: {
+            status: 'succeeded',
+            launch: { actionRequestAttributionV1: { requester: { accountId } },
+              launchOrigin: { kind: 'session', sessionId, crewRowId: rowId } },
+            ...(withPreset ? { launchProfileId: presetId } : {}),
+          } });
+          const prompts = (await readFile(join(fixture.directory, 'crew-prompts.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+          expect(prompts).toEqual([{
+            accountId, presetValue: withPreset ? `${accountId}-value` : null, prompt: expect.any(Array),
+          }]);
+          expect(JSON.stringify(prompts[0].prompt)).toContain(instructions);
+        } finally {
+          vi.stubEnv(REQUESTER_SESSION_CREDENTIAL_FILE_ENV, credentialFile);
+        }
+      },
+    });
+  });
 
 it.each(['own Preset', 'older brought environment'] as const)(
   'reopens the guest’s kept Run in their own Session after restarting the daemon (%s)', async launch => {

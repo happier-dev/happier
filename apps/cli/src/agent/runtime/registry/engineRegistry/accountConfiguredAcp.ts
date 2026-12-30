@@ -69,6 +69,9 @@ async function readAccountAcpDefinition(
   definitionId: string,
   savedSecretOperationContext?: SavedSecretOperationContextV1,
 ): Promise<ConfiguredAcpDefinitionSource> {
+  if (savedSecretOperationContext?.accountMaterialWithheld) {
+    throw new AcpCatalogUnavailableError('encryption-material-unavailable');
+  }
   const readSnapshot = () => savedSecretOperationContext ? savedSecretOperationContext.readSnapshot() : getActiveAccountSettingsSnapshot();
   let accountSnapshot = readSnapshot();
   if (!accountSnapshot?.scopeKey || accountSnapshot.source === 'none') throw new AcpCatalogUnavailableError('account-settings-unavailable');

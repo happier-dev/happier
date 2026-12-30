@@ -34,6 +34,7 @@ export async function startMcpRequesterParent(input: Readonly<{
   pluginRuntimeRegistryLease: HostSessionRuntimeConfig['pluginRuntimeRegistryLease'];
   backendTarget?: HostSessionRuntimeRunOptions['backendTarget'];
   nativeParentSelection?: boolean;
+  authorizeNativeParentTurn?: Parameters<typeof createNativeAgentRuntimeSessionPlan>[0]['authorizeNewTurn'];
   foregroundRunnerBootstrap?: Readonly<{ agentId: string; bootstrapFilePath: string; authorityFilePath: string }>;
 
   agentConfig?: Pick<HostSessionRuntimeConfig, 'flavor' | 'policyAgentId' | 'backendDisplayName' | 'providerName'
@@ -131,6 +132,7 @@ export async function startMcpRequesterParent(input: Readonly<{
     // Only the external provider SDK is substituted. Production native admission,
     // publications, witness projection, and replacement remain on their owners.
     runtime: { sessions: { open: openSdkSession } },
+    ...(input.authorizeNativeParentTurn ? { authorizeNewTurn: input.authorizeNativeParentTurn } : {}),
   }) : null;
   const vendor: RuntimeTurnOperations & { setOnPromptDeliveryOutcome(): void;
     readAppliedTeamCredentialModel?: () => null;
