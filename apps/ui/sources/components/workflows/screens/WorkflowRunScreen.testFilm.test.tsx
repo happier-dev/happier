@@ -108,7 +108,7 @@ const kept = (...starts: readonly number[]): WorkflowInvocationFilmV1 => ({ stat
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
 
 /** The Home's stored Run and its file: the external system. Every parser, key and decision above it is the shipped one. */
-async function openHome(rows: readonly Row[], options: Readonly<{ mode?: 'plain' | 'e2ee'; damaged?: true; definition?: WorkflowDefinitionV1 }> = {}) {
+async function openHome(rows: readonly Row[], options: Readonly<{ mode?: 'plain' | 'e2ee'; damaged?: true; definition?: WorkflowDefinitionV1; indexedTimingOnly?: true }> = {}) {
     const mode = options.mode ?? 'plain';
     const definition = options.definition ?? suite;
     const secret = new Uint8Array(32).fill(24);
@@ -135,10 +135,12 @@ async function openHome(rows: readonly Row[], options: Readonly<{ mode?: 'plain'
     const time = (seconds: number) => new Date(Date.parse('2026-09-08T10:00:00.000Z') + seconds * 1000).toISOString();
     const stored = rows.map((row, position) => {
         const index = createWorkflowInvocationIndexFixture({ id: row.id, runId: RUN, lifecycle: row.lifecycle, parentRecordId: row.parent,
-            sequence: String(position), memberOrdinal: String(row.parent === null ? 0 : position) });
+            sequence: String(position), memberOrdinal: String(row.parent === null ? 0 : position),
+            ...(row.at === undefined ? {} : { createdAt: time(row.at), updatedAt: time(row.at + 1) }) });
         const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', logicalInvocationRecordId: row.id, attempt: index.attempt, blockKind: row.kind,
             invocationPath: { blockId: row.block, scope: row.inside ? [{ kind: 'workflow', blockId: row.inside }] : [] },
-            ...(row.at === undefined ? {} : { timing: { startedAt: time(row.at), finishedAt: time(row.at + 1) },
+            ...(row.at === undefined ? {} : {
+                ...(options.indexedTimingOnly ? {} : { timing: { startedAt: time(row.at), finishedAt: time(row.at + 1) } }),
                 execution: { kind: 'action', actionId: 'browser.automation.click', actionRequestId: `request-${row.id}`, localInputId: `input-${row.id}`, input: {} } }),
             ...(row.lifecycle === 'failed' && row.at !== undefined ? { reason: { code: 'action_failed', message: 'It did not answer.' } } : {}) });
         return { index, parentRevision: run.revision,
@@ -250,6 +252,18 @@ it.each(['plain', 'e2ee'] as const)('shows the film of a failed test from a %s R
 
     await close();
     expect(screen.findHostByTestId(STAGE)).toBeNull();
+});
+
+it('seeks to steps recorded with index timestamps only', async () => {
+    const opened = await openHome(suiteRows(kept(3, 14, 33)), { indexedTimingOnly: true });
+
+    await opened.select(SAVE);
+    await showStage(opened);
+    await vi.waitFor(() => expect(video.time).toBe(31));
+
+    await opened.select(OPEN);
+    await showStage(opened);
+    await vi.waitFor(() => expect(video.time).toBe(12));
 });
 
 it('fetches no film while only the list of tests is shown', async () => {

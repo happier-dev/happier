@@ -73,9 +73,12 @@ export function readWorkflowTestFilmSteps(input: Readonly<{
     const chapters = groupBy(input.film.chapters, (chapter) => chapter.actionId);
     const steps = groupBy(rowsUnder(input.place.scopeId, input.invocations).flatMap((row): FilmedStep[] => {
         const progress = input.progressById.get(row.id);
-        if (progress?.execution?.kind !== 'action' || progress.timing === undefined) return [];
-        const startMs = Date.parse(progress.timing.startedAt);
-        return [{ row, actionId: progress.execution.actionId, startMs, endMs: Date.parse(progress.timing.finishedAt ?? progress.timing.startedAt) }];
+        if (progress?.execution?.kind !== 'action') return [];
+        // Action progress can omit timing. Its index still bounds when it was carried out.
+        const { timing } = progress;
+        const startMs = Date.parse(timing?.startedAt ?? row.createdAt);
+        const endMs = Date.parse(timing ? timing.finishedAt ?? timing.startedAt : row.updatedAt);
+        return [{ row, actionId: progress.execution.actionId, startMs, endMs }];
     }), (step) => step.actionId);
     const matched = new Map<string, Chapter>();
     for (const [actionId, shown] of chapters) {
