@@ -3728,8 +3728,11 @@ describe('hosted Studio parity', () => {
         const version1 = () => history.querySelector<HTMLButtonElement>('button[data-version="1"]')!;
         expect(version1().querySelector('time')?.dateTime).toBe('2026-12-24T12:05:00.000Z');
         expect(version1().querySelector('time')?.textContent).toContain('Dec 24, 2026');
-        expect(version1().textContent).toContain('Saved by Bob');
+        // The list knows whose Account saved it; only opening it says whether an Agent did.
+        expect(version1().textContent).toContain('Bob');
+        expect(version1().textContent).not.toContain('Saved by');
         await act(async () => version1().click());
+        expect(version1().textContent).toContain('Saved by Bob');
         expect(version1().getAttribute('aria-checked')).toBe('true');
         expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.read, { ref, revision: prior }, expect.anything());
         const canvas = host.querySelector('[aria-label="Design canvas"]')!;
