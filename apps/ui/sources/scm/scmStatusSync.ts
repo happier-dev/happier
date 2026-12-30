@@ -35,9 +35,7 @@ import { resolveWorkspaceTargetForSessionFromState } from '@/sync/domains/sessio
 import { tryBuildWorkspaceCacheKey, type WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import { watchMachineScmWorkspaceChanges } from '@/sync/ops/scm/machineScmWorkspaceWatch';
 import type { PresentedAutoRefreshReadSource } from '@/utils/runtime/presentedAutoRefresh';
-import { subscribeMachineRpcRecovery } from '@/sync/runtime/orchestration/serverScopedRpc/subscribeMachineRpcRecovery';
-import { captureActiveServerAccountScopeLifetime, selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
-import { readCurrentServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
+import { captureMachineWatchAccount, subscribeMachineWatchRecovery } from '@/sync/ops/scm/subscribeMachineWatchRecovery';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { retainManagedMachineInventory, type ManagedMachineInventoryEntry } from '@/components/settings/machines/managed/useManagedMachineInventory';
 import type { ScmWorkspaceWatchUnavailable, ScmStatusSnapshotRequest } from '@happier-dev/protocol/scm';
@@ -56,7 +54,6 @@ import {
 } from './refresh/scmEntriesDemand';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
-import { subscribeMachineUpdates } from '@/sync/store/domains/machines';
 import { resolveSessionScmScopeFromState } from '@/sync/store/domains/managedSessionScmScope';
 import { subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
@@ -115,30 +112,12 @@ export class ScmStatusSync {
             onRecoveryWatchPending: (pending: boolean) => projectManager.setWorkspaceScmRecoveryInFlight(workspace, pending),
         } : {}), ...(workspace ? {
             subscribeRecovery: (recover: () => void) => {
-                const active = captureActiveServerAccountScopeLifetime();
-                const account = active && selectActiveServerAccountScopeForServer(active.scope, workspace.serverId)
-                    ? active : readCurrentServerCredentialAccountScopeLifetime(workspace.serverId);
-                const readRunningRuntime = () => {
-                    const row = resolveServerScopedMachine(storage.getState(), workspace.serverId, workspace.machineId);
-                    return row?.daemonState?.status === 'running'
-                        && (!managedWorkspace || row.installationId === managedWorkspace.controller.installationId)
-                        ? row.daemonState.runtimeId : undefined;
-                };
-                let runningRuntime = readRunningRuntime();
-                const stopReconnect = subscribeMachineRpcRecovery({ machineId: workspace.machineId, serverId: workspace.serverId,
-                    expectedAccountId: account?.scope.accountId }, recover);
-                // Presence can reconnect before the replacement controller registers its RPCs.
-                // Its ready daemon-state publication can resume a watch left pending or refused on that edge.
-                const stopReady = subscribeMachineUpdates((serverId, machineIds) => {
-                    if (!machineIds.includes(workspace.machineId) || !areServerProfileIdentifiersEquivalent(workspace.serverId, serverId)
-                        || !account?.isCurrent()) return;
-                    const nextRuntime = readRunningRuntime();
-                    if (!nextRuntime || nextRuntime === runningRuntime) return;
-                    runningRuntime = nextRuntime;
-                    if (!this.autoRefresh.hasReadyWatch(projectKey)) recover();
-                });
+                const account = captureMachineWatchAccount(workspace.serverId);
+                const stopRecovery = subscribeMachineWatchRecovery({ machineId: workspace.machineId, serverId: workspace.serverId, account,
+                    ...(managedWorkspace ? { installationId: managedWorkspace.controller.installationId } : {}),
+                    hasReadyWatch: () => this.autoRefresh.hasReadyWatch(projectKey) }, recover);
                 const stopPower = managedWorkspace ? this.subscribeManagedPowerRecovery(workspace, projectKey, account, recover) : undefined;
-                return () => { stopReconnect(); stopReady(); stopPower?.(); };
+                return () => { stopRecovery(); stopPower?.(); };
             },
         } : {}), ...(workspace && snapshot?.repo.isRepo && snapshot.repo.rootPath ? {
             watch: (callbacks: ScmAutoRefreshWatchCallbacks) => {

@@ -60,7 +60,7 @@ export function OfficeChangeCard({ review, head, notes = [], onPrevious, onNext,
     const newText = shown(delta.afterText, delta.after);
     const follows = change.consequences[0];
     const line = <p className="office-card-line">
-        <span>{head ?? delta.name ?? officePlaceWords(copy, delta.place)}</span>
+        {head ? <b>{head}</b> : <span>{delta.name ?? officePlaceWords(copy, delta.place)}</span>}
         {head ? null : <>
             {' '}{oldText ? <s aria-label={copy('officePage.was', { value: oldText })}>{oldText}</s> : null}{' '}
             <b>{newText || copy('officePage.empty')}</b>

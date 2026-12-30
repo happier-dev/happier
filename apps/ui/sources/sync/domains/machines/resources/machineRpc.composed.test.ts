@@ -451,6 +451,69 @@ it('keeps SCM workspace observation parked, delivers changes and native failure 
     });
 });
 
+it('keeps following a workspace after its daemon was replaced and reports the change it may have missed', async () => {
+    const { followMachineScmWorkspaceChanges } = await import('@/sync/ops/scm/machineScmWorkspaceWatch');
+    await withMachineHome(async home => {
+        const method = 'scm.workspace.watch.v1';
+        const onChange = vi.fn();
+        const ready = async (call: MachineCall) => {
+            const params = call.params as { observationOnly?: true; sinceRevision?: number };
+            if (call.method === method && !params.observationOnly && params.sinceRevision === undefined) await call.reply({ status: 'ready', revision: 1 });
+        };
+        let daemonStateVersion = 1;
+        const publishDaemon = (runtimeId: string) => publishMachineInventoryForTest({ serverId: home.serverId, accountId: 'owner' }, [createMachineFixture({
+            id: 'shared-machine', active: true, activeAt: Date.now(), storageMode: 'plain', daemonState: { status: 'running', runtimeId }, daemonStateVersion: ++daemonStateVersion,
+        })]);
+        await publishDaemon('daemon-one');
+        home.setAnswer(ready);
+        const stop = followMachineScmWorkspaceChanges('shared-machine', { serverId: home.serverId, directory: '/workspace', onChange });
+        try {
+            await vi.waitFor(() => expect(home.calls.filter(call => call.method === method)).toHaveLength(3));
+            expect(onChange).not.toHaveBeenCalled();
+
+            home.setAnswer(async call => { if (call.method === method) call.refuse(RPC_ERROR_CODES.METHOD_NOT_FOUND); });
+            home.calls.find(call => (call.params as { observationOnly?: true }).observationOnly)!.refuse(RPC_ERROR_CODES.METHOD_NOT_FOUND);
+            await vi.waitFor(() => expect(home.cancellations).toHaveLength(1));
+            home.calls.length = 0;
+            home.setAnswer(ready);
+            await publishDaemon('daemon-two');
+            await vi.waitFor(() => expect(onChange).toHaveBeenCalledTimes(1));
+
+            await vi.waitFor(() => expect(home.calls.filter(call => call.method === method)).toHaveLength(3));
+            await home.calls.find(call => (call.params as { sinceRevision?: number }).sinceRevision === 1)!.reply({ status: 'changed', revision: 2 });
+            await vi.waitFor(() => expect(onChange).toHaveBeenCalledTimes(2));
+
+            // A second reconnect while the watch still stands replaces it: its two open requests end, one watch remains.
+            await vi.waitFor(() => expect(home.calls.filter(call => call.method === method)).toHaveLength(4));
+            home.calls.length = 0;
+            home.cancellations.length = 0;
+            clearMachineRequestReachabilityForMachine({ serverId: home.serverId, accountId: 'owner' }, 'shared-machine');
+            await vi.waitFor(() => expect(onChange).toHaveBeenCalledTimes(3));
+            await vi.waitFor(() => expect(home.cancellations).toHaveLength(2));
+            await vi.waitFor(() => expect(home.calls.filter(call => call.method === method)).toHaveLength(3));
+            vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+            await vi.advanceTimersByTimeAsync(60_000);
+            vi.useRealTimers();
+            expect(home.calls.filter(call => call.method === method)).toHaveLength(3);
+            expect(onChange).toHaveBeenCalledTimes(3);
+
+            // A Home restarts, the daemon stays: the reconnect comes before its RPCs, and its next state says it is ready.
+            home.setAnswer(async call => { if (call.method === method) call.refuse(RPC_ERROR_CODES.METHOD_NOT_AVAILABLE); });
+            home.calls.length = 0;
+            clearMachineRequestReachabilityForMachine({ serverId: home.serverId, accountId: 'owner' }, 'shared-machine');
+            await vi.waitFor(() => expect(home.calls.filter(call => call.method === method)).toHaveLength(2));
+            await flushHookEffects();
+            home.setAnswer(ready);
+            await publishDaemon('daemon-two');
+            await vi.waitFor(() => expect(onChange).toHaveBeenCalledTimes(4));
+        } finally { stop(); }
+        home.calls.length = 0;
+        await publishDaemon('daemon-three');
+        await flushHookEffects();
+        expect(home.calls.filter(call => call.method === method)).toHaveLength(0);
+    });
+});
+
 it('scoped detail snapshots and parks through the bound Machine route', async () => {
     await withMachineHome(async home => {
         const key = { serverId: home.serverId, accountId: 'owner', machineId: 'shared-machine', scope: 'happier' as const, view: 'tree' as const };

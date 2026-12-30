@@ -6,6 +6,8 @@
     display: flex; flex-direction: column; height: 100dvh; min-height: 0; background: var(--o-canvas); color: var(--o-text);
     font: 13px/18px var(--happier-plugin-text-body-family, system-ui), system-ui, sans-serif; -webkit-font-smoothing: antialiased;
 }
+/* What stands over the page is white in light, as the App's own bars and cards are. */
+.office-page[data-theme=light] { --o-float: var(--happier-plugin-color-surface); }
 .office-page p { margin: 0; }
 .office-parts { flex: none; display: flex; gap: 4px; padding: 6px 14px 8px; border-bottom: 1px solid var(--o-line); overflow-x: auto; scrollbar-width: none; }
 .office-part {
@@ -78,6 +80,7 @@
 .office-card-place:hover { background: var(--o-control); box-shadow: 0 0 0 4px var(--o-control); }
 .office-card-place:focus-visible { outline: 2px solid var(--happier-plugin-color-focus); outline-offset: 3px; }
 .office-card-line { font-size: 15px; line-height: 21px; letter-spacing: -.15px; font-variant-numeric: tabular-nums; }
+.office-card-line > b:first-child { font-weight: 600; }
 .office-card-line s { color: var(--o-muted); text-decoration-thickness: 1.5px; }
 .office-card small { display: block; font-size: 12px; line-height: 17px; color: var(--o-quiet); font-variant-numeric: tabular-nums; }
 .office-card .office-card-count { display: flex; align-items: center; justify-content: center; gap: 4px; }

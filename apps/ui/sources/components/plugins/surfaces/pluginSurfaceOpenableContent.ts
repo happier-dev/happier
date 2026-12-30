@@ -49,7 +49,7 @@ import {
     workspaceWriteFile,
     type WorkspaceFileSystemTarget,
 } from '@/sync/ops/workspaceFileSystem';
-import { watchMachineScmWorkspaceChanges } from '@/sync/ops/scm/machineScmWorkspaceWatch';
+import { followMachineScmWorkspaceChanges } from '@/sync/ops/scm/machineScmWorkspaceWatch';
 import { classifyTransferFailure, readTransferFailureCode, type TransferFinalizeRecoveryContinuation } from '@/sync/domains/transfers/runtime/transferRuntime';
 import type { WorkspaceFileUploadFinalizeResponse } from '@/sync/domains/transfers/runtime/transferRuntime/families/workspaceFileTransfers';
 
@@ -706,10 +706,9 @@ export function createWorkspaceFileOpenableContentBinding(input: Readonly<{
     const target = input.target;
     const serverId = target.kind === 'managed' ? undefined : target.serverId;
     const watch = target.kind !== 'managed' && serverId
-        ? (listener: () => void) => watchMachineScmWorkspaceChanges(target.machineId, {
+        ? (listener: () => void) => followMachineScmWorkspaceChanges(target.machineId, {
             serverId, directory: target.rootPath, onChange: listener,
-            onUnavailable: () => {},
-        }).dispose : undefined;
+        }) : undefined;
     return Object.freeze({
         ref,
         workspaceFile: Object.freeze({ target: input.target, path: filePath }),

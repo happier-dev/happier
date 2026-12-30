@@ -5,6 +5,7 @@ import { ScmWorkspaceWatchResponseSchema, type ScmWorkspaceWatchRequest, type Sc
 
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { readMachineDaemonRpcFailureEnvelope } from '@/sync/domains/machines/machineDaemonRpcErrors';
+import { captureMachineWatchAccount, subscribeMachineWatchRecovery } from './subscribeMachineWatchRecovery';
 
 export type MachineScmWorkspaceWatch = Readonly<{ dispose(): void }>;
 
@@ -78,4 +79,26 @@ export function watchMachineScmWorkspaceChanges(machineId: string, options: Read
     };
     void pump();
     return Object.freeze({ dispose });
+}
+
+/** Reports changes for as long as it is shown. After a lost connection it watches again and reports once, because a change may have been missed. */
+export function followMachineScmWorkspaceChanges(machineId: string, options: Readonly<{
+    serverId: string;
+    directory: string;
+    onChange(): void;
+}>): () => void {
+    let watch: MachineScmWorkspaceWatch | undefined;
+    /** Ready, or still being answered: nothing to open again. */
+    let standing = false;
+    const open = (missedChanges: boolean) => {
+        watch?.dispose();
+        standing = true;
+        watch = watchMachineScmWorkspaceChanges(machineId, { ...options,
+            onReady: () => { if (missedChanges) options.onChange(); },
+            onUnavailable: () => { standing = false; } });
+    };
+    open(false);
+    const stopRecovery = subscribeMachineWatchRecovery({ machineId, serverId: options.serverId,
+        account: captureMachineWatchAccount(options.serverId), hasReadyWatch: () => standing }, () => { open(true); });
+    return () => { stopRecovery(); watch?.dispose(); };
 }
