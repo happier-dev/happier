@@ -264,7 +264,9 @@ function resolveSessionStartupFailureCause(
     if (code === SPAWN_SESSION_ERROR_CODES.SESSION_DIRECTORY_MISSING) return t('errors.workspaceFolderMissing');
     if (code === SPAWN_SESSION_ERROR_CODES.BACKEND_DISABLED) return t('session.startFailure.cause.backend_disabled');
     if (code === 'broker_unavailable') {
-        if (failureCause?.actionCause?.errorCode === 'initiator_endpoint_missing') {
+        // Either the Home has no address for the Agent's computer yet, or that computer lacks the direct connection.
+        if (failureCause?.actionCause?.errorCode === 'initiator_endpoint_missing'
+            || failureCause?.actionCause?.errorCode === 'native_runtime_absent') {
             return t('teams.credentials.errors.brokerInitiatorUnavailable');
         }
         // The Home just reached the broker, so it isn't away; the two computers found no way to each other.

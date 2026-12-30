@@ -1000,12 +1000,12 @@ describe('closed startup-failure recovery copy', () => {
         }
     });
 
-    it('directs the person to the Session Machine when Home reports a missing initiator endpoint', async () => {
+    it.each(['initiator_endpoint_missing', 'native_runtime_absent'])('directs the person to the Session Machine for %s', async errorCode => {
         const code = 'broker_unavailable';
         const failureCause = { phase: 'authentication' as const, failureReason: 'unknown' as const, actionCause: {
             phase: 'providers.team_credential.broker_admission',
             errorClass: 'Error' as const,
-            errorCode: 'initiator_endpoint_missing',
+            errorCode,
             httpStatus: null,
         } };
         for (const language of SUPPORTED_LANGUAGE_CODES) {
