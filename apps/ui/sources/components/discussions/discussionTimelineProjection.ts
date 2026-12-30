@@ -5,6 +5,7 @@ import {
   readDiscussionMentionedParticipantIdsV1,
   readDiscussionMessageExpressionV1,
   readDiscussionMessagePartsV1,
+  readDiscussionReturnedTask,
 } from '@happier-dev/protocol/discussions/content';
 import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussions/actions';
 import type { DiscussionAnchorV1 } from '@happier-dev/protocol/discussions/replyTargets';
@@ -456,10 +457,11 @@ export function resolveDiscussionMessageSpeakerLabel(
 ): string {
   const producer = message.producerV1;
   if (producer?.kind === 'agent') {
-    return (
-      labels.session(producer.sessionId) ??
-      t('session.collaboration.discussion.heldParticipant')
-    );
+    const session = labels.session(producer.sessionId);
+    // A Task's result was posted by a person: who can't see the Session behind it reads that person's name.
+    if (session !== null || !readDiscussionReturnedTask(message)) {
+      return session ?? t('session.collaboration.discussion.heldParticipant');
+    }
   }
   if (producer?.kind === 'workflow') {
     return labels.workflowRun(producer.runId) ?? t('workflows.run.untitled');

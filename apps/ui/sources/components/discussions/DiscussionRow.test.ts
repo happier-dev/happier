@@ -1,5 +1,7 @@
 import * as React from 'react';
 import type { DiscussionOpenedSummaryV1 } from '@happier-dev/protocol/discussions/actions';
+import { DiscussionMessageContentV1Schema } from '@happier-dev/protocol/discussions/content';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { HAPPIER_COLLECTION_ROW_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -393,6 +395,18 @@ describe('DiscussionRow summary line (lab T2-L)', () => {
         expect(subtitle).toContain('Yes, 03:00 holds.');
         expect(subtitle).not.toContain('heldParticipant');
         expect(subtitle).not.toContain('Session participant');
+    });
+
+    it('previews a Task result by its words, without the Task it came from', async () => {
+        const base = discussionFixture();
+        const screen = await renderScreen(React.createElement(DiscussionRow, { viewerAccountId: 'viewer', serverId: 'home', onOpenDiscussion: () => undefined,
+            geometry: 'column', attentionReason: null, attentionType: null, discussion: { ...base, unreadCount: 0, latestMessage: { ...base.latestMessage,
+            producerV1: { v: 1, kind: 'agent', sessionId: 'unseen-session' } as never,
+            content: DiscussionMessageContentV1Schema.parse({ v: 1, parts: [
+                { t: 'triage_entry', entry: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('task-1', 'owner') } },
+                { t: 'text', text: 'Find the reason' }, { t: 'text', text: '\n\nIt is the delivery price.' }] }) } } }));
+        expect(screen.getTextContent()).toContain('It is the delivery price.');
+        expect(screen.getTextContent()).not.toContain('Find the reason');
     });
 
     it('shows a stored Agent mention without a Session title and keeps it neutral during capture', async () => {

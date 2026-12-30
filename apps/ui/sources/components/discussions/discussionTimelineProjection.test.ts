@@ -221,6 +221,18 @@ describe('resolveDiscussionMessageSpeakerLabel', () => {
             workflowRun: (runId) => runId === 'run-release' ? 'Release review' : null,
         })).toBe('Release review');
     });
+
+    it('names the person who posted a Task result to a reader who cannot see its Session', () => {
+        const message = { ...person, producerV1: { v: 1 as const, kind: 'agent' as const, sessionId: 'private-session', runId: 'run-agent' },
+            content: DiscussionMessageContentV1Schema.parse({ v: 1, parts: [
+                { t: 'triage_entry', entry: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('task-1', 'owner') } },
+                { t: 'text', text: 'Find the reason' }, { t: 'text', text: '\n\nIt is the delivery price.' }] }) };
+        const labels = { session: () => null, workflowRun: () => null };
+        expect(resolveDiscussionMessageSpeakerLabel(message, labels)).toBe('QA owner');
+        expect(resolveDiscussionMessageSpeakerLabel(message, { ...labels, session: () => 'Sales check' })).toBe('Sales check');
+        expect(resolveDiscussionMessageSpeakerLabel({ ...message, content: { v: 1, parts: [{ t: 'text', text: 'Yes.' }] } }, labels))
+            .toBe('Session participant');
+    });
 });
 
 describe('public link guest', () => {

@@ -2,6 +2,7 @@ import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
 
 import type { DiscussionOpenedSummaryV1 } from '@happier-dev/protocol/discussions/actions';
+import { readDiscussionReturnedTask, readDiscussionReturnedTaskWords } from '@happier-dev/protocol/discussions/content';
 import { Avatar } from '@/components/ui/avatar/Avatar';
 import { AvatarStack } from '@/components/ui/avatar/AvatarStack';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
@@ -91,7 +92,7 @@ function isLatestSpeakerViewer({ latestMessage }: DiscussionOpenedSummaryV1, vie
 /** Who wrote last; null for an Agent this device can't name, whose words then stand alone instead of behind a kind word. */
 function readLatestSpeakerName(discussion: DiscussionOpenedSummaryV1, sessionName: (sessionId: string) => string | null = () => null): string | null {
     const producer = discussion.latestMessage.producerV1;
-    if (producer?.kind === 'agent' && sessionName(producer.sessionId) === null) return null;
+    if (producer?.kind === 'agent' && sessionName(producer.sessionId) === null && !readDiscussionReturnedTask(discussion.latestMessage)) return null;
     return resolveDiscussionMessageSpeakerLabel(discussion.latestMessage, {
         session: sessionName,
         workflowRun: () => null,
@@ -129,7 +130,8 @@ export function readLatestPreview(discussion: DiscussionOpenedSummaryV1, viewerA
         return actor ? resolveAccountActorName(actor, actor.accountId === viewerAccountId) : null;
     };
     const quoted = readDiscussionQuotedAnswer(discussion.anchor, discussion.latestMessage);
-    const text = readDiscussionMessagePreview(quoted?.remark ?? content, { account: accountName, session: sessionName, isSessionVisible });
+    const shown = 'parts' in content && readDiscussionReturnedTask(discussion.latestMessage) ? readDiscussionReturnedTaskWords(content) : content;
+    const text = readDiscussionMessagePreview(quoted?.remark ?? shown, { account: accountName, session: sessionName, isSessionVisible });
     if (text === null) return null;
     const author = quoted && !quoted.remark
         ? sessionName?.(quoted.sessionId) ?? null
