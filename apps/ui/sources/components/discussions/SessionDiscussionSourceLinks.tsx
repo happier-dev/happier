@@ -72,10 +72,13 @@ export function SessionDiscussionSourceLinksProvider(
   const discussions = useDiscussionActiveListSnapshot(repository, sessionId)?.items;
   React.useEffect(() => {
     if (!repository) return;
+    const abort = new AbortController();
     const unmount = repository.mount({ anchorSessionId: sessionId });
-    if (repository.getListSnapshot(sessionId).lists.active.status === 'idle')
-      void repository.refreshAnchoredList(sessionId, 'active');
-    return unmount;
+    void repository.loadCompleteList('active', abort.signal, sessionId);
+    return () => {
+      abort.abort();
+      unmount();
+    };
   }, [repository, sessionId]);
   const value = React.useMemo<SourceMarkers | null>(() => {
     if (!address || !discussions) return null;
