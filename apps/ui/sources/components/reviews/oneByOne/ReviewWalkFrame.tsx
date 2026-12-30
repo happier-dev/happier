@@ -87,7 +87,7 @@ export function ReviewWalkFrame(props: React.PropsWithChildren<Readonly<{
                     {undo}
                 </View>
             </>}
-            {props.above ? <View style={[narrow ? styles.aboveNarrow : styles.column, styles.above]}>{props.above}</View> : null}
+            {props.above ? <View style={[narrow ? styles.aboveNarrow : styles.column, narrow && chromeShowsTitle ? styles.aboveUnderBar : null, styles.above]}>{props.above}</View> : null}
             <WalkBars bars={props.bars} narrow={narrow} />
             <View style={[styles.deck, narrow ? styles.deckNarrow : [styles.column, { height: cardHeight }]]}>
                 <ReviewWalkDeck cardKey={props.cardKey} wentBy={props.wentBy} more={props.more} swipe={swipe}>{props.children}</ReviewWalkDeck>
@@ -188,6 +188,7 @@ const styles = StyleSheet.create((theme) => ({
     fillCurrent: { width: '50%', backgroundColor: theme.colors.text.primary, opacity: 0.55 },
     fillOpen: { width: 0 },
     above: { gap: theme.space.s8, paddingBottom: theme.space.s8 },
+    aboveUnderBar: { paddingTop: theme.space.s8 },
     aboveNarrow: { paddingHorizontal: theme.space.s12 },
     // The next card's edge shows in the room under the pile.
     deck: { minHeight: 0, paddingBottom: theme.space.s14 },
