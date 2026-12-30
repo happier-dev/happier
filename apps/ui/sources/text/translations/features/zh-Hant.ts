@@ -18727,6 +18727,7 @@ const sessionEmbeddedTranslations = { 'zh-Hant': translated({
         respondInSession: '開啟工作階段以回覆。',
         regionLabel: ({ title }) => `工作階段：${title}`,
         newChatWelcome: '我們要做什麼？',
+        startRefused: '無法在這裡開始這個聊天。請聯絡這個網站的負責人。',
         stoppedByPerson: '有人停止了這個聊天。對方需要恢復聊天，你才能傳送訊息。',
         messageWaits: '現在沒有人可以回覆。你的訊息正在等待。',
         nobodyCanAnswer: '現在沒有人可以回覆。你仍然可以傳送訊息，訊息會等待處理。',

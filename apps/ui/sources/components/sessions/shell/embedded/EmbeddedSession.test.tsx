@@ -26,6 +26,8 @@ import { ToolView } from '@/components/tools/shell/views/ToolView';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { SessionView } from '../SessionView';
 import { EmbeddedSessionNewChat } from './EmbeddedSessionNewChat';
+import { EmbedSessionCreationFailure } from '@/embed/runtime/creationFailure';
+import { Modal } from '@/modal';
 import type { EmbeddedSessionNewChatTarget } from './embeddedSessionTarget';
 import { getSessionComposerDraftSnapshot, resetSessionDraftRepositoryForTests } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { SessionChat, SessionComposer, SessionProvider, SessionTranscript } from '@happier-dev/plugin-ui';
@@ -79,6 +81,9 @@ vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
     return createTextModuleMock({ translate: (key) => key });
 });
+// The frame's own address: only a visitor's window is under /embed/.
+const frame = vi.hoisted(() => ({ isEmbed: false }));
+vi.mock('@/embed/isEmbedWindowContext', () => ({ isEmbedWindowContext: () => frame.isEmbed }));
 vi.mock('@/modal', async () => {
     const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
     return createModalModuleMock().module;
@@ -162,6 +167,7 @@ beforeEach(async () => {
     }) }, sessionMessages: { s1: createSessionMessagesFixture({ isLoaded: true }) } });
 });
 afterEach(async () => {
+    frame.isEmbed = false;
     standardCleanup();
     await account?.dispose();
     resetSessionDraftRepositoryForTests();
@@ -408,6 +414,50 @@ describe('EmbeddedSessionProvider', () => {
         await vi.waitFor(() => expect(sent).toEqual([expect.objectContaining({ executionTarget: { serverId: draftScope.serverId, machineId: 'machine-1' },
             modelSelection: expect.objectContaining({ ref: model }) })]));
         live = false;
+    });
+
+    it.each([
+        { code: 'credential_scope_denied', isEmbed: true, says: 'session.embedded.startRefused' },
+        { code: 'permission_denied', isEmbed: true, says: 'errors.permissionDenied' },
+        { code: 'target_unavailable', isEmbed: true, says: 'common.requestFailed' },
+        { code: 'credential_scope_denied', isEmbed: false, says: null },
+    ])('says why a new chat refused with $code did not start (visitor: $isEmbed)', async ({ code, isEmbed, says }) => {
+        frame.isEmbed = isEmbed;
+        vi.mocked(Modal.alert).mockClear();
+        const draftScope = { serverId: 'https://spawn-only.example', accountId: 'account-1' };
+        const agentTargetKey = 'agent:happier.agent.opencode/opencode';
+        const model = { agentTargetKey, providerConnectionId: null, modelId: 'fixture-model' };
+        const { admitEmbedCreationRequester } = await import('@/sync/domains/scope/serverCredentialAccountScope');
+        let live = true;
+        admitEmbedCreationRequester({ ...draftScope, credentials: { token: 'visitor-token' }, isCurrent: () => live,
+            onRetire: () => ({ dispose: () => {} }) });
+        const screen = await renderScreen(host(<EmbeddedSessionNewChat
+            target={{ kind: 'new', creation: { draftId: '00000000-0000-4000-8000-000000000005', draftScope, machineId: 'machine-1',
+                agentTargetKey, allowedModels: [model], modelCatalog: { nativeModels: [{ value: 'fixture-model', label: 'Fixture model', description: '' }], providerProjection: null } },
+                onCreate: async () => { throw new EmbedSessionCreationFailure({ ok: false, errorCode: code,
+                    error: 'The owner\'s own explanation', requestId: 'request-494' }); }, onPresented: () => {} }}
+            serverId={draftScope.serverId} onCreated={() => {}}
+        />));
+        try {
+            await vi.waitFor(() => expect(screen.tree.findHostByTestId('new-session-composer-input')).not.toBeNull(), { timeout: 15_000 });
+            await act(async () => { screen.tree.changeTextByTestId('new-session-composer-input', 'A visitor asks'); });
+            await vi.waitFor(() => expect(screen.tree.findHostByTestId('new-session-composer-send')?.props.disabled).toBeFalsy());
+            await screen.pressByTestIdAsync('new-session-composer-send');
+            await vi.waitFor(() => expect(screen.findByTestId('new-session-start-failure-details')).not.toBeNull());
+            const shown = screen.getTextContent();
+            if (says) expect(shown).toContain(says);
+            if (says !== 'session.embedded.startRefused') expect(shown).not.toContain('session.embedded.startRefused');
+            expect(shown).not.toContain('The owner\'s own explanation');
+            expect(shown).not.toContain(code);
+            expect(screen.tree.findHostByTestId('new-session-composer-input')?.props.value).toBe('A visitor asks');
+            await screen.pressByTestIdAsync('new-session-start-failure-details');
+            const details = String(vi.mocked(Modal.alert).mock.calls.at(-1)?.[1]);
+            expect(details).toContain(code);
+            expect(details).toContain('request-494');
+        } finally {
+            live = false;
+            await screen.unmount();
+        }
     });
 
     it('hides the new chat model picker live without losing the first Send', async () => {

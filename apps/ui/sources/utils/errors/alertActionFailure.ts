@@ -68,6 +68,8 @@ type ActionFailureAlert = Readonly<{
     outcomeUnknownReason?: string;
     code: string | null;
     requestId?: string | null;
+    /** A refused start: an Embed's visitor reads who can help, for a refusal only the site's settings can lift. */
+    startsSession?: true;
     context?: ActionFailureContext;
     failureCause?: ActionFailureCauseV1;
     recovery?: Readonly<{ label: string; onPress: () => void }>;
@@ -91,7 +93,9 @@ export function describeVisitorRefusal(code: unknown): string | null {
  */
 export function readableActionFailure(failure: ActionFailureAlert): ActionFailureAlert {
     if (!isEmbedWindowContext()) return failure;
-    return { reason: describeVisitorRefusal(failure.code) ?? t('common.requestFailed'), code: failure.code, requestId: failure.requestId,
+    const refusal = failure.startsSession && failure.code === 'credential_scope_denied'
+        ? t('session.embedded.startRefused') : describeVisitorRefusal(failure.code);
+    return { reason: refusal ?? t('common.requestFailed'), code: failure.code, requestId: failure.requestId,
         context: failure.context, failureCause: failure.failureCause };
 }
 

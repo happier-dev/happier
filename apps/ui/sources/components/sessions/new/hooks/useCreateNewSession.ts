@@ -3597,7 +3597,7 @@ export function useCreateNewSession(params: Readonly<{
                         const failure = { ...startFailureTitle(actionResult.errorCode), reason: resolveSessionSpawnNewActionFailureMessage(actionResult, 'details', machine && {
                             accessClass: machine.accessClass, displayName: readDisplayedMachineName(machine),
                         }),
-                            code: actionResult.errorCode, requestId: actionResult.requestId,
+                            code: actionResult.errorCode, requestId: actionResult.requestId, startsSession: true as const,
                             failureCause: actionResult.failureCause, context: spawnFailureContext,
                         };
                         if (offersOwnAccount) alertActionFailure(failure, launchDialogs.alert);

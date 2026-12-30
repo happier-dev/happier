@@ -18706,6 +18706,7 @@ const sessionEmbeddedTranslations = { 'zh-Hans': translated({
         respondInSession: '打开会话以回复。',
         regionLabel: ({ title }) => `会话：${title}`,
         newChatWelcome: '我们要做什么？',
+        startRefused: '无法在此处开始此聊天。请联系此网站的负责人。',
         stoppedByPerson: '有人停止了此聊天。对方需要恢复聊天，你才能发送消息。',
         messageWaits: '现在没有人可以回复。你的消息正在等待。',
         nobodyCanAnswer: '现在没有人可以回复。你仍然可以发送消息，消息会等待处理。',

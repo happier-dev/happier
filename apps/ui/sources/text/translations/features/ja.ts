@@ -18766,6 +18766,7 @@ const sessionEmbeddedTranslations = { ja: translated({
         respondInSession: '応答するにはセッションを開いてください。',
         regionLabel: ({ title }) => `セッション: ${title}`,
         newChatWelcome: '何に取り組みましょうか？',
+        startRefused: 'このチャットはここでは開始できません。このサイトの運営者にお問い合わせください。',
         stoppedByPerson: 'このチャットは誰かが停止しました。メッセージを送信するには、その人が再開する必要があります。',
         messageWaits: '現在、応答できる人がいません。メッセージは待機中です。',
         nobodyCanAnswer: '現在、応答できる人がいません。メッセージは送信でき、そのまま待機します。',

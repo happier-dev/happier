@@ -18817,6 +18817,7 @@ const sessionEmbeddedTranslations = { ca: translated({
         respondInSession: 'Obre la sessió per respondre.',
         regionLabel: ({ title }) => `Sessió: ${title}`,
         newChatWelcome: 'En què treballem?',
+        startRefused: 'Aquest xat no es pot iniciar aquí. Pregunta-ho a la persona que gestiona aquest lloc web.',
         stoppedByPerson: 'Algú ha aturat aquest xat. Cal que el reprengui perquè puguis enviar un missatge.',
         messageWaits: 'Ara mateix ningú pot respondre. El teu missatge està en espera.',
         nobodyCanAnswer: 'Ara mateix ningú pot respondre. Pots escriure igualment i el teu missatge esperarà.',

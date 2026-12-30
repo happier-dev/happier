@@ -18825,6 +18825,7 @@ const sessionEmbeddedTranslations = { it: translated({
         respondInSession: 'Apri la sessione per rispondere.',
         regionLabel: ({ title }) => `Sessione: ${title}`,
         newChatWelcome: 'Su cosa lavoriamo?',
+        startRefused: 'Questa chat non può essere avviata qui. Rivolgiti alla persona che gestisce questo sito.',
         stoppedByPerson: 'Qualcuno ha interrotto questa chat. Deve riprenderla prima che tu possa inviare un messaggio.',
         messageWaits: 'Al momento nessuno può rispondere. Il tuo messaggio è in attesa.',
         nobodyCanAnswer: 'Al momento nessuno può rispondere. Puoi scrivere comunque, il tuo messaggio resterà in attesa.',
