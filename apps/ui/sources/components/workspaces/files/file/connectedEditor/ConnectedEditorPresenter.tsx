@@ -18,21 +18,20 @@ export type ConnectedEditorPresenterProps = Readonly<{
     /** The file's ordinary page; `notice` belongs in its head. */
     viewer: (notice: React.ReactNode) => React.ReactNode;
     /** The same page with a refused save beside the newest version (`ConnectedEditorTwoVersions`). */
-    twoVersions: (refused: Readonly<{ recoveryId: string; editor: string; changed: boolean; stopped: boolean }>) => React.ReactNode;
+    twoVersions: (refused: Readonly<{ recoveryId: string; changed: boolean; stopped: boolean }>) => React.ReactNode;
 }>;
 
 /** A document between the file's ordinary page and the person's own editor. */
 export function ConnectedEditorPresenter(props: ConnectedEditorPresenterProps) {
     const { state } = props;
-    const [seen, setSeen] = React.useState<ConnectedEditorState | null>(null);
     const view = resolveConnectedEditorView(state);
-    const editor = ('review' in state ? state.review : null) ?? props.selected ?? { title: '', destination: '' };
     if (view.kind === 'stage') {
+        const editor = ('review' in state ? state.review : null) ?? props.selected ?? { title: '', destination: '' };
         return <ConnectedEditorStageView fileName={props.fileName} editor={editor} stage={view.stage}
             onClose={props.onClose} onLeave={props.onLeave} onFrameEvent={props.onFrameEvent} />;
     }
     if (view.kind === 'twoVersions') {
-        return <>{props.twoVersions({ recoveryId: view.recovery.id, editor: editor.title, changed: view.changed, stopped: view.stopped })}</>;
+        return <>{props.twoVersions({ recoveryId: view.recovery.id, changed: view.changed, stopped: view.stopped })}</>;
     }
-    return <>{props.viewer(view.news && seen !== state ? <ConnectedEditorNewsLine news={view.news} editor={editor.title} onTryAgain={props.onTryAgain} onDownload={props.onDownload} onSeen={() => setSeen(state)} /> : null)}</>;
+    return <>{props.viewer(view.news && <ConnectedEditorNewsLine key={view.news.kind} news={view.news} onTryAgain={props.onTryAgain} onDownload={props.onDownload} />)}</>;
 }

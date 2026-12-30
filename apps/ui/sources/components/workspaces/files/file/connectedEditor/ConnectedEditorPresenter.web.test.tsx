@@ -45,7 +45,7 @@ async function show(state: ConnectedEditorState) {
     const element = <ConnectedEditorPresenter fileName="prices.xlsx" state={state} selected={review} onClose={onClose} onLeave={() => {}}
         onFrameEvent={onFrameEvent} onTryAgain={onTryAgain} onDownload={onDownload}
         viewer={(notice) => <>{notice}<Text>the file</Text></>}
-        twoVersions={(refused) => <ConnectedEditorTwoVersions editor={refused.editor} changed={refused.changed} stopped={refused.stopped}
+        twoVersions={(refused) => <ConnectedEditorTwoVersions changed={refused.changed} stopped={refused.stopped}
             yours={<Text>{`kept ${refused.recoveryId}`}</Text>} newest={<Text>newest file</Text>} onSaveCopy={onSaveCopy} onUseNewest={onUseNewest} />} />;
     if (screen) await screen.update(element);
     else screen = await renderScreen(element, { createNodeMock: (node) => {
@@ -92,15 +92,22 @@ describe('a document in the person’s own editor', () => {
         const back = t('files.pane.page.connectedEditorSaved');
         await show(ended({ kind: 'saved', edition }));
         expect(text()).toContain(back);
-        await screen!.pressByTestIdAsync('connected-editor-seen');
-        expect(text()).not.toContain(back);
-        expect(text()).toContain('the file');
         for (const outcome of [{ kind: 'unchanged', edition }, { kind: 'stopped', edition, lastSave: 'none' }, { kind: 'stopped', edition, lastSave: 'refused' },
             { kind: 'refused', code: 'writer_unavailable' }] as const) {
             await show(ended(outcome));
             expect(text()).not.toContain(back);
             expect(text()).not.toContain(t('files.pane.page.connectedEditorStoppedSaved'));
         }
+    });
+
+    it('lets the person go on when nothing opened there, and still says when it is back', async () => {
+        await show({ kind: 'openElsewhere', review });
+        await screen!.pressByTestIdAsync('connected-editor-does-not-open');
+        expect(text()).not.toContain(t('files.pane.page.connectedEditorElsewhere'));
+        await screen!.pressByTestIdAsync('connected-editor-download');
+        expect(onDownload).toHaveBeenCalledOnce();
+        await show(ended({ kind: 'saved', edition }));
+        expect(text()).toContain(t('files.pane.page.connectedEditorSaved'));
     });
 
     it('keeps a refused file beside the newest one, whoever ended it', async () => {

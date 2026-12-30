@@ -23,17 +23,16 @@ it('keeps Download available when the File page has no connected editor', () => 
         .toEqual(['download']);
 });
 
-it('reveals the exact editor destination beside Download and waits for Open before invoking the launch', async () => {
+it('shows the file and the server it goes to, and waits for Send it and open before invoking the launch', async () => {
     const launch = vi.fn();
     const rows = buildFilePageMenuActions(fileMenu, 'page', { connectedEditors: [{
         id: 'editor-connection',
         editor: 'Office on our LAN',
-        server: 'http://office.example.test:8080/documents',
-        fileName: 'Prices.xlsx',
-        fileFacts: '24 KB',
+        server: 'https://office.example.test:8080/documents',
+        file: { name: 'Prices.xlsx', format: 'xlsx', bytes: new Uint8Array() },
         onOpen: launch,
     }] });
-    expect(rows.map(row => row.category)).toEqual(['share', 'share']);
+    expect(rows.map(row => row.title)).toEqual([t('files.repositoryTree.actions.download'), t('files.pane.page.connectedEditorOpenInYours')]);
     const [download, editor] = rows;
     expect(download?.id).toBe('download');
     expect(editor).toBeDefined();
@@ -41,9 +40,8 @@ it('reveals the exact editor destination beside Download and waits for Open befo
 
     await act(async () => { await editor!.onSelect(); });
     expect(screen.findByTestId('connected-editor-server')).toBeTruthy();
-    expect(screen.getTextContent()).toContain('http://office.example.test:8080/documents');
-    expect(screen.getTextContent()).toContain('Prices.xlsx');
-    expect(screen.getTextContent()).toContain(t('files.pane.page.connectedEditorReads', { editor: 'Office on our LAN' }));
+    expect(screen.getTextContent()).toContain('office.example.test:8080');
+    expect(screen.findByTestId('office-file-picture')?.props.accessibilityLabel).toBe('Prices.xlsx');
     expect(launch).not.toHaveBeenCalled();
 
     await screen.pressByTestIdAsync('connected-editor-cancel');
@@ -51,4 +49,15 @@ it('reveals the exact editor destination beside Download and waits for Open befo
     await act(async () => { await editor!.onSelect(); });
     await screen.pressByTestIdAsync('connected-editor-open');
     expect(launch).toHaveBeenCalledOnce();
+});
+
+it('names the connections only when there are several, above what takes the file away', () => {
+    const connection = (editor: string) => ({
+        id: editor, editor, server: 'https://office.example.test', onOpen: () => {},
+        file: { name: 'Prices.xlsx', format: 'xlsx' as const, bytes: new Uint8Array() },
+    });
+    const rows = buildFilePageMenuActions({ ...fileMenu, discardEdits: () => {} }, 'page', { connectedEditors: [connection('Studio'), connection('Shop')] });
+    const titles = rows.map(row => row.title);
+    expect(titles.filter(title => /Studio|Shop/u.test(title))).toHaveLength(2);
+    expect(rows.at(-1)?.category).toBe('change');
 });

@@ -232,7 +232,7 @@ export default {
             ['Before it leaves', 'You see the destination and say yes'],
             ['Without it', 'Everything else on this page works the same'],
           ],
-          pic: panel('Open in connected editor', 'The file leaves Happier for this server', [row({ g: 'table', title: 'Spring prices.xlsx', meta: 'Version 4' }), row({ g: 'globe', title: 'office.rye.example.com', sub: 'Run by your Team' })], `${btn('Cancel')}${btn('Open there', 'primary')}`),
+          pic: panel('Open it in your document editor?', 'The file goes to this server', [row({ g: 'table', title: 'Spring prices.xlsx', meta: 'Version 4' }), row({ g: 'globe', title: 'office.rye.example.com', sub: 'Run by your Team' })], `${btn('Not now')}${btn('Send it and open', 'primary')}`),
           cap: 'You see where the file goes before it goes.',
         },
       ],

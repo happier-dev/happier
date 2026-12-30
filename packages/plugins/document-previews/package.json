@@ -41,6 +41,11 @@
       "types": "./dist/office/officeActionIds.d.ts",
       "default": "./dist/office/officeActionIds.js"
     },
+    "./first-page": {
+      "happier-source": "./src/formats/firstPage.ts",
+      "types": "./dist/formats/firstPage.d.ts",
+      "default": "./dist/formats/firstPage.js"
+    },
     "./happier-plugin-ui/docx": "./src/ui/docx.ts",
     "./happier-plugin-ui/xlsx": "./src/ui/xlsx.ts",
     "./happier-plugin-ui/office-selection": "./src/ui/office/OfficeSelectionCutout.tsx",

@@ -40,7 +40,7 @@ export function FilePagePluginViewerHeader(
     readOpenedEdition?: () => OpenedWorkspaceFileEdition | null;
     onOpenLatest?: () => void;
     renderPage?: (chrome: Readonly<{
-      header: (editors: readonly FilePageConnectedEditorReview[]) => React.ReactNode;
+      header: (editors: readonly FilePageConnectedEditorReview[], savedInEditorAt?: number | null) => React.ReactNode;
       download: () => void;
     }>) => React.ReactNode;
   }>,
@@ -86,8 +86,8 @@ export function FilePagePluginViewerHeader(
   const fileDetails = useFilePageDetailsActions({ path: props.filePath,
     kind: viewerKind.kind, kindLabel: t(viewerKind.labelKey as never) as string,
     language: getFileLanguageFromPath(props.filePath), sizeBytes: props.sizeBytes });
-  const header = (connectedEditors: readonly FilePageConnectedEditorReview[]) => <FilePagePluginHeaderChrome
-    {...props} connectedEditors={connectedEditors} share={share} edit={requestEdit} size={size}
+  const header = (connectedEditors: readonly FilePageConnectedEditorReview[], savedInEditorAt: number | null = null) => <FilePagePluginHeaderChrome
+    {...props} connectedEditors={connectedEditors} savedInEditorAt={savedInEditorAt} share={share} edit={requestEdit} size={size}
     machineReachable={machineReachable} unavailableReason={unavailableReason} fileDetails={fileDetails} />;
   return props.renderPage
     ? <>{props.renderPage({ header, download: () => { void share.download?.(); } })}</>
@@ -96,6 +96,7 @@ export function FilePagePluginViewerHeader(
 
 function FilePagePluginHeaderChrome(props: Parameters<typeof FilePagePluginViewerHeader>[0] & Readonly<{
   connectedEditors: readonly FilePageConnectedEditorReview[];
+  savedInEditorAt: number | null;
   share: ReturnType<typeof useFilePageSharing>;
   edit: () => void;
   size: ReturnType<typeof useSurfaceStateSize>;
@@ -145,6 +146,7 @@ function FilePagePluginHeaderChrome(props: Parameters<typeof FilePagePluginViewe
           ? [formatFilePageBytes(props.sizeBytes)]
           : null
       }
+      attribution={props.savedInEditorAt === null ? null : { agentName: null, requesterName: null, updatedAt: props.savedInEditorAt, savedInEditor: true }}
       modes={[]}
       displayMode="file"
       onDisplayMode={noop}

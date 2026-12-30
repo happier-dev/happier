@@ -48,11 +48,22 @@ const BACKGROUND_CHOICES = [
     { id: 'dark', titleKey: 'files.viewer.backgroundDark' },
 ] as const;
 
-export type FilePageConnectedEditorReview = CustomModalCallerProps<ConnectedEditorDialogProps> & Readonly<{ id: string }>;
+export type FilePageConnectedEditorReview = CustomModalCallerProps<ConnectedEditorDialogProps> & Readonly<{
+    id: string;
+    /** The name the person gave the connection; it tells several apart in the menu. */
+    editor: string;
+}>;
 
 export async function showFilePageConnectedEditorReview(review: FilePageConnectedEditorReview): Promise<void> {
     const [{ Modal }, { ConnectedEditorDialog }] = await Promise.all([import('@/modal'), import('./ConnectedEditorDialog')]);
-    Modal.show({ component: ConnectedEditorDialog, props: review });
+    Modal.show({
+        component: ConnectedEditorDialog, webPlacement: 'top',
+        chrome: {
+            kind: 'card', header: 'question', phonePresentation: 'sheet', scrollHost: 'bounded', bodyScroll: 'auto',
+            dimensions: { size: 'md', width: 500 },
+        },
+        props: { file: review.file, server: review.server, onOpen: review.onOpen },
+    });
 }
 
 /**
@@ -67,9 +78,9 @@ export function buildFilePageMenuActions(context: FileMenuContext, surface: 'pag
     connectedEditors?: readonly FilePageConnectedEditorReview[];
 }> = {}): PageHeaderMenuAction[] {
     const background = extras.details?.background ?? null;
-    return resolveFileMenuItems(context, surface).flatMap((item): PageHeaderMenuAction[] => {
+    const items = resolveFileMenuItems(context, surface).flatMap((item): PageHeaderMenuAction[] => {
         if (item.id === 'background' && !background) return [];
-        const action: PageHeaderMenuAction = {
+        return [{
             id: item.id,
             title: item.title ?? t(item.titleKey),
             testID: `file-menu-${item.id}`,
@@ -90,17 +101,20 @@ export function buildFilePageMenuActions(context: FileMenuContext, surface: 'pag
                 })),
             } : {}),
             onSelect: (intent) => item.run(intent),
-        };
-        if (item.id !== 'download' || !extras.connectedEditors?.length) return [action];
-        const editorRows = extras.connectedEditors.map(({ id, ...review }): PageHeaderMenuAction => ({
-            id: `connected-editor-${id}`,
-            testID: `file-menu-connected-editor-${id}`,
-            title: t('files.pane.page.connectedEditorOpenIn', { editor: review.editor }),
-            category: item.group,
-            onSelect: () => showFilePageConnectedEditorReview(review),
-        }));
-        return [action, ...editorRows];
+        }];
     });
+    const editors = extras.connectedEditors ?? [];
+    const editorRows = editors.map((review): PageHeaderMenuAction => ({
+        id: `connected-editor-${review.id}`,
+        testID: `file-menu-connected-editor-${review.id}`,
+        title: editors.length === 1 ? t('files.pane.page.connectedEditorOpenInYours')
+            : `${t('files.pane.page.connectedEditorOpenIn', { editor: review.editor })}…`,
+        category: 'editor',
+        onSelect: () => showFilePageConnectedEditorReview(review),
+    }));
+    // The person's own editor closes the menu; only what takes work away stands under it.
+    const changes = items.findIndex(({ category }) => category === 'change');
+    return changes < 0 ? [...items, ...editorRows] : [...items.slice(0, changes), ...editorRows, ...items.slice(changes)];
 }
 
 /**
@@ -151,7 +165,7 @@ export type FilePageHeaderProps = Readonly<{
     /** Facts other owners supply for this file (P7's "3 problems"); the header owns where they sit. */
     providerFacts?: readonly DetailsTabHeaderMetaFact[] | null;
     /** Who last changed the file and when (the facts line's last fact). */
-    attribution?: Readonly<{ agentName: string | null; requesterName: string | null; updatedAt: number | null }> | null;
+    attribution?: Readonly<{ agentName: string | null; requesterName: string | null; updatedAt: number | null; savedInEditor?: boolean }> | null;
     activityFact?: React.ReactNode;
     /** The lifecycle-admitted current write replaces settled attribution, independently of Track. */
     writing?: Readonly<{ agentName: string; line: number | null }> | null;

@@ -1,118 +1,129 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
-import { FileIcon } from '@/components/ui/media/FileIcon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
-import { ModalCardFrame } from '@/modal/components/card/ModalCardFrame';
+import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
+import { useIsBottomSheet } from '@/modal/components/card/sheetDragDismiss';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import { t } from '@/text';
 
+import { OfficeFilePicture, type OfficeFile } from './OfficeFilePicture';
+import { connectedEditorHost } from './connectedEditor/connectedEditorView';
+
 export type ConnectedEditorDialogProps = CustomModalInjectedProps & Readonly<{
-    fileName: string;
-    /** The version that leaves, in one quiet line ("Changed just now · 24 KB"). */
-    fileFacts: string;
-    /** The name the person gave the connection. */
-    editor: string;
+    /** The version that leaves, exactly as this page shows it. */
+    file: OfficeFile;
     /** The approved server, without a token or credential. */
     server: string;
     onOpen: () => void;
 }>;
 
-/** Says where a readable copy of the file goes before it leaves: the file, then the server under it. */
-export function ConnectedEditorDialog(props: ConnectedEditorDialogProps) {
+/** Shows where a readable copy of the file goes before it leaves: the file itself, an arrow, the server. */
+export function ConnectedEditorDialog({ file, server, onOpen, onClose, setChrome }: ConnectedEditorDialogProps) {
     const { theme } = useUnistyles();
+    const gutter = useFlowSheetGutterPx();
+    React.useEffect(() => {
+        setChrome?.({
+            kind: 'card', header: 'question', testID: 'connected-editor-dialog',
+            title: t('files.pane.page.connectedEditorQuestion'),
+            footer: <ConnectedEditorDialogFooter onClose={onClose} onOpen={onOpen} />,
+        });
+    }, [onClose, onOpen, setChrome]);
     return (
-        <ModalCardFrame
-            testID="connected-editor-dialog"
-            title={t('files.pane.page.connectedEditorOpenIn', { editor: props.editor })}
-            subtitle={t('files.pane.page.connectedEditorDescription')}
-            onClose={props.onClose}
-            dimensions={{ width: HAPPIER_PAGE_METRICS.dialogWidthPx.default, size: 'dialog' }}
-            footer={(
-                <View style={styles.footer}>
-                    <RoundButton testID="connected-editor-cancel" display="inverted" title={t('common.cancel')} onPress={props.onClose} />
-                    <RoundButton testID="connected-editor-open" title={t('files.pane.page.connectedEditorOpen')}
-                        onPress={() => { props.onClose(); props.onOpen(); }} />
-                </View>
-            )}
-        >
-            <View style={styles.body}>
-                <View style={[styles.route, { backgroundColor: theme.colors.surface.inset }]}>
-                    <View style={styles.stop}>
-                        <View style={styles.glyph}><FileIcon fileName={props.fileName} size={20} appearance="line" /></View>
-                        <View style={styles.stopText}>
-                            <Text style={styles.name} numberOfLines={1}>{props.fileName}</Text>
-                            <Text style={styles.facts} numberOfLines={1}>{props.fileFacts}</Text>
-                        </View>
-                    </View>
-                    <View style={[styles.line, { backgroundColor: theme.colors.border.default }]} />
-                    <View style={styles.stop}>
-                        <View style={styles.glyph}><Icon name="globe" size={20} color={theme.colors.text.secondary} /></View>
-                        <View style={styles.stopText}>
-                            <Text style={styles.name} numberOfLines={1}>{props.editor}</Text>
-                            <Text testID="connected-editor-server" style={styles.facts}>{props.server}</Text>
-                        </View>
-                    </View>
-                </View>
-                <Text style={styles.reads}>{t('files.pane.page.connectedEditorReads', { editor: props.editor })}</Text>
+        <View style={[styles.route, { paddingHorizontal: gutter }]}>
+            <OfficeFilePicture file={file} />
+            <Icon name="arrow-right" size={20} color={theme.colors.text.tertiary} />
+            <View style={styles.server}>
+                <Icon name="hard-drives" size={30} color={theme.colors.text.secondary} />
+                <Text testID="connected-editor-server" style={styles.address}>{connectedEditorHost(server)}</Text>
             </View>
-        </ModalCardFrame>
+        </View>
+    );
+}
+
+function ConnectedEditorDialogFooter(props: Readonly<{ onClose: () => void; onOpen: () => void }>) {
+    const { theme } = useUnistyles();
+    const sheet = useIsBottomSheet();
+    const promise = (
+        <View style={styles.promise}>
+            <Icon name="shield-check" size={16} color={theme.colors.text.secondary} />
+            <Text style={styles.promiseText}>{t('files.pane.page.connectedEditorGoesThere')}</Text>
+        </View>
+    );
+    const notNow = <RoundButton testID="connected-editor-cancel" display="secondary" title={t('connectedServicesSettings.notNow')} onPress={props.onClose} />;
+    const send = <RoundButton testID="connected-editor-open" title={t('files.pane.page.connectedEditorSend')}
+        onPress={() => { props.onClose(); props.onOpen(); }} />;
+    // The shared footer has no sentence beside two actions, and stacks a pair on a phone; here both answers weigh the same.
+    if (!sheet) return <View style={styles.footer}>{promise}{notNow}{send}</View>;
+    return (
+        <View style={styles.sheetFooter}>
+            {promise}
+            <View style={styles.answers}>
+                <View style={styles.answer}>{notNow}</View>
+                <View style={styles.answer}>{send}</View>
+            </View>
+        </View>
     );
 }
 
 const styles = StyleSheet.create((theme) => ({
-    body: {
-        paddingHorizontal: theme.space.s16,
-        paddingTop: theme.space.s4,
-        gap: theme.space.s12,
-    },
     route: {
-        paddingHorizontal: theme.space.s16,
-        paddingVertical: theme.space.s12,
-        borderRadius: HAPPIER_PAGE_METRICS.sheetRadiusPx,
-    },
-    stop: {
         flexDirection: 'row',
         alignItems: 'center',
-        gap: theme.space.s12,
+        justifyContent: 'center',
+        gap: theme.space.s14,
+        paddingTop: theme.space.s10,
+        paddingBottom: theme.space.s16,
     },
-    glyph: {
-        width: theme.space.s20,
-        alignItems: 'center',
-    },
-    stopText: {
-        flex: 1,
+    server: {
+        flexShrink: 1,
         minWidth: 0,
-        gap: theme.space.s2,
+        minHeight: 100,
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: theme.space.s10,
+        paddingHorizontal: theme.space.s14,
+        paddingVertical: theme.space.s12,
+        borderRadius: theme.borderRadius.lg,
+        borderWidth: 1,
+        borderColor: theme.colors.border.default,
     },
-    /** Joins the file to the server: the copy goes down this line. */
-    line: {
-        width: 1,
-        height: theme.space.s16,
-        marginLeft: theme.space.s10,
-        marginVertical: theme.space.s4,
-    },
-    name: {
-        ...Typography.variant('body', 'medium'),
+    address: {
+        ...Typography.variant('meta', 'semiBold'),
         color: theme.colors.text.primary,
-    },
-    facts: {
-        ...Typography.variant('meta'),
-        color: theme.colors.text.secondary,
-    },
-    reads: {
-        ...Typography.variant('body'),
-        color: theme.colors.text.secondary,
+        textAlign: 'center',
     },
     footer: {
         flexDirection: 'row',
         alignItems: 'center',
-        justifyContent: 'flex-end',
         gap: theme.space.s8,
+    },
+    promise: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: theme.space.s8,
+        flexGrow: 1,
+        flexShrink: 1,
+        minWidth: 0,
+    },
+    promiseText: {
+        ...Typography.variant('meta'),
+        flexShrink: 1,
+        color: theme.colors.text.secondary,
+    },
+    sheetFooter: {
+        gap: theme.space.s12,
+    },
+    answers: {
+        flexDirection: 'row',
+        gap: theme.space.s8,
+    },
+    answer: {
+        flex: 1,
+        minWidth: 0,
     },
 }));

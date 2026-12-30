@@ -23,18 +23,17 @@ const STOPPED = {
 /** What happened to the document in the person's editor, in the notice slot of the file's ordinary head. */
 export function ConnectedEditorNewsLine(props: Readonly<{
     news: ConnectedEditorNews;
-    editor: string;
     onTryAgain: () => void;
     onDownload: () => void;
-    /** Takes the saved line away; it needs nothing from the person. */
-    onSeen: () => void;
 }>) {
-    const { news, editor } = props;
+    const { news } = props;
+    /** The person says nothing opened there. What they save there later still comes back. */
+    const [doesNotOpen, setDoesNotOpen] = React.useState(false);
     const download: SurfaceFreshnessAction = { label: t('files.repositoryTree.actions.download'), onPress: props.onDownload, testID: 'connected-editor-download' };
     const tryAgain: SurfaceFreshnessAction = { label: t('common.retry'), onPress: props.onTryAgain, testID: 'connected-editor-try-again' };
     const unchanged = t('files.pane.page.connectedEditorUnchanged');
     if (news.kind === 'notOpened') {
-        const what = news.why === 'https' ? t(NOT_OPENED.https) : t(NOT_OPENED[news.why], { editor });
+        const what = t(NOT_OPENED[news.why]);
         const why = news.why === 'unreachable' ? ` ${t('files.pane.page.connectedEditorUnreachableWhy')}` : '';
         return <SurfaceFreshnessLine testID={`connected-editor-${news.why}`} tone="warning" emphasis={what} reason={`${what}${why} ${unchanged}`}
             actions={news.why === 'format' || news.why === 'macro' ? [download] : [tryAgain, download]} />;
@@ -44,13 +43,18 @@ export function ConnectedEditorNewsLine(props: Readonly<{
         return <SurfaceFreshnessLine testID="connected-editor-refused" tone="warning" emphasis={what} reason={what} />;
     }
     if (news.kind === 'stopped') {
-        const what = t('files.pane.page.connectedEditorStopped', { editor });
+        const what = t('files.pane.page.connectedEditorStopped');
         return <SurfaceFreshnessLine testID={`connected-editor-stopped-${news.lastSave}`} tone="warning" emphasis={what}
             reason={`${what} ${t(STOPPED[news.lastSave])}`} />;
     }
-    const elsewhere = news.kind === 'elsewhere';
-    const what = elsewhere ? t('files.pane.page.connectedEditorElsewhere', { editor }) : t('files.pane.page.connectedEditorSaved');
-    return <SurfaceFreshnessLine testID={`connected-editor-${news.kind}`} glyph={elsewhere ? 'globe' : 'check-circle'} emphasis={what}
-        reason={`${what} ${elsewhere ? t('files.pane.page.connectedEditorElsewhereMore') : t('files.pane.page.connectedEditorSavedMore', { editor })}`}
-        action={elsewhere ? undefined : { label: t('common.close'), onPress: props.onSeen, testID: 'connected-editor-seen' }} />;
+    if (news.kind === 'saved') {
+        const what = t('files.pane.page.connectedEditorSaved');
+        return <SurfaceFreshnessLine testID="connected-editor-saved" glyph="check-circle" emphasis={what}
+            reason={`${what} ${t('files.pane.page.connectedEditorSavedMore')}`} />;
+    }
+    if (doesNotOpen) return <SurfaceFreshnessLine testID="connected-editor-go-on" glyph="folder-open" reason={t('files.pane.page.connectedEditorGoOn')} action={download} />;
+    const what = t('files.pane.page.connectedEditorElsewhere');
+    return <SurfaceFreshnessLine testID="connected-editor-elsewhere" glyph="folder-open" emphasis={what}
+        reason={`${what} ${t('files.pane.page.connectedEditorElsewhereMore')}`}
+        action={{ label: t('files.pane.page.connectedEditorDoesNotOpen'), onPress: () => setDoesNotOpen(true), testID: 'connected-editor-does-not-open' }} />;
 }

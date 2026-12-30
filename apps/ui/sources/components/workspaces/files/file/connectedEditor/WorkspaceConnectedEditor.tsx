@@ -20,7 +20,6 @@ import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { desktopHostKind } from '@/utils/platform/desktopHost';
 
 import { showFilePageConnectedEditorReview, type FilePageConnectedEditorReview } from '../FilePageHeader';
-import { formatFilePageBytes } from '../FilePageStates';
 import { useConnectedOfficeEditor, type ConnectedOfficeEditorSelection } from '../useConnectedOfficeEditor';
 import { ConnectedEditorPresenter } from './ConnectedEditorPresenter';
 import { ConnectedEditorTwoVersions } from './ConnectedEditorTwoVersions';
@@ -51,7 +50,7 @@ export function WorkspaceConnectedEditor(props: Readonly<{
     filePath: string;
     render: PluginDetailsFilePageRender;
     chrome: Readonly<{
-        header: (editors: readonly FilePageConnectedEditorReview[]) => React.ReactNode;
+        header: (editors: readonly FilePageConnectedEditorReview[], savedInEditorAt?: number | null) => React.ReactNode;
         download: () => void;
     }>;
     onLeave?: () => void;
@@ -59,7 +58,8 @@ export function WorkspaceConnectedEditor(props: Readonly<{
     const { binding, chrome, filePath, host, render, scope } = props;
     const fileName = filePath.split(/[\\/]/u).at(-1) ?? filePath;
     const kind = deriveWorkspaceFileOpenableContentKind(fileName);
-    const enabled = Boolean(binding.save && OFFICE_EDITOR_FORMATS.some(format => kind.extension === `.${format}`));
+    const format = OFFICE_EDITOR_FORMATS.find(candidate => kind.extension === `.${candidate}`);
+    const enabled = Boolean(binding.save && format);
     const active = useActiveServerAccountScopeLifetime(enabled);
     const requester = active && areServerAccountScopesEqual(active.scope, { serverId: scope.serverId, accountId: active.scope.accountId }) ? active : null;
     const sessionId = host.targetKind === 'session' ? props.sessionId : null;
@@ -97,24 +97,25 @@ export function WorkspaceConnectedEditor(props: Readonly<{
     const pendingPointer = pointer && pointer.id !== recover.resolvedRecoveryId ? pointer : undefined;
     const draftId = recovery?.draft.id;
     const draftRef = React.useMemo(() => ({ kind: 'workspaceFile' as const, handle: `workspace_${randomUUID()}` }), [draftId]);
-    const fileFacts = opened ? formatFilePageBytes(opened.bytes.byteLength) : '';
     // A save's terminal result may arrive before the restored ordinary viewer reads the new bytes.
     const writesSaved = terminal?.outcome.kind === 'saved' || (terminal?.outcome.kind === 'stopped' && terminal.outcome.lastSave === 'saved');
     const waitingForEdition = writesSaved && currentReview?.initialDigest === edition?.sha256
         && terminal?.outcome.edition.sha256 !== edition?.sha256;
+    const showsSaved = writesSaved && edition !== null && terminal?.outcome.edition?.sha256 === edition.sha256;
+    const savedAt = React.useMemo(() => showsSaved ? Date.now() : null, [showsSaved, terminal]);
 
-    const reviews: readonly FilePageConnectedEditorReview[] = source && origin && opened && edition && !waitingForEdition && !pendingPointer && !recovery
+    const reviews: readonly FilePageConnectedEditorReview[] = source && origin && opened && edition && format && !waitingForEdition && !pendingPointer && !recovery
         && editor.state.kind !== 'openElsewhere' && editor.state.kind !== 'cancelling' ? choices.map(choice => ({
-            id: JSON.stringify([choice.selection, choice.destination]), fileName, fileFacts, editor: choice.label, server: choice.destination,
+            id: JSON.stringify([choice.selection, choice.destination]), file: { name: fileName, format, bytes: opened.bytes }, editor: choice.label, server: choice.destination,
             onOpen: () => {
                 const connection = { selection: choice.selection, title: choice.label, destination: choice.destination };
                 setReviewed({ requester, connection, initialDigest: edition.sha256 });
                 void editor.open(connection);
             },
         })) : [];
-    const ordinary = (notice: React.ReactNode) => render.frame(<>{chrome.header(reviews)}{notice}</>, render.viewer(undefined, String(viewerEpoch)));
-    const recoveryNotice = recover.error && <ConnectedEditorNewsLine news={{ kind: 'notSaved' }} editor=""
-        onTryAgain={() => {}} onDownload={chrome.download} onSeen={() => {}} />;
+    const ordinary = (notice: React.ReactNode) => render.frame(<>{chrome.header(reviews, savedAt)}{notice}</>, render.viewer(undefined, String(viewerEpoch)));
+    const recoveryNotice = recover.error && <ConnectedEditorNewsLine news={{ kind: 'notSaved' }}
+        onTryAgain={() => {}} onDownload={chrome.download} />;
     const persistedReview = recovery?.draft.review;
     const recovered = recovery && (editor.state.kind === 'idle' || editor.state.kind === 'ended') ? {
         kind: 'ended' as const,
@@ -136,7 +137,7 @@ export function WorkspaceConnectedEditor(props: Readonly<{
         }}
         onDownload={chrome.download}
         viewer={notice => ordinary(notice ?? recoveryNotice)}
-        twoVersions={({ editor: editorTitle, changed, stopped }) => {
+        twoVersions={({ changed, stopped }) => {
             if (!recovery || !source) return ordinary(recoveryNotice);
             const { bytesBase64 } = recovery.draft;
             const sizeBytes = readCanonicalPaddedBase64DecodedLength(bytesBase64);
@@ -150,7 +151,7 @@ export function WorkspaceConnectedEditor(props: Readonly<{
                         : { status: 'ready', revision, content: { kind: 'base64', base64: bytesBase64 } },
             };
             return render.frame(<>{chrome.header([])}{recoveryNotice}</>,
-                <ConnectedEditorTwoVersions editor={editorTitle} changed={changed} stopped={stopped}
+                <ConnectedEditorTwoVersions changed={changed} stopped={stopped}
                     yours={render.viewer({ binding: draft, launchInput: { ref: draftRef, workspaceFile: source, readOnlySnapshot: true } }, draftRef.handle)}
                     newest={render.viewer(undefined, String(viewerEpoch))}
                     onSaveCopy={recover.saveCopy} onUseNewest={recover.useNewest} />);

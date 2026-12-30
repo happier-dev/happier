@@ -13,7 +13,6 @@ const BESIDE_MIN_WIDTH_PX = 640;
 
 /** A save that was refused: the person's whole file beside the newest one, each with its own answer. */
 export function ConnectedEditorTwoVersions(props: Readonly<{
-    editor: string;
     /** Somebody else saved first; otherwise the save itself was refused. */
     changed: boolean;
     /** The editor went away with it, instead of the person closing it. */
@@ -29,7 +28,7 @@ export function ConnectedEditorTwoVersions(props: Readonly<{
     const [busy, setBusy] = React.useState<'copy' | 'newest' | null>(null);
     const run = (which: 'copy' | 'newest', work: () => Promise<void>) => () => { setBusy(which); void work().finally(() => setBusy(null)); };
     const beside = width !== null && width >= BESIDE_MIN_WIDTH_PX;
-    const what = props.stopped ? t('files.pane.page.connectedEditorStopped', { editor: props.editor })
+    const what = props.stopped ? t('files.pane.page.connectedEditorStopped')
         : t(props.changed ? 'files.pane.page.connectedEditorChanged' : 'files.pane.page.connectedEditorRefused');
     const file = (which: 'yours' | 'newest', from: string | null, answer: React.ReactNode, view: React.ReactNode) => (
         <View testID={`connected-editor-${which}`} style={[styles.file, which === 'newest' && (beside ? styles.right : styles.under), { borderColor: theme.colors.border.default }]}>
@@ -48,7 +47,7 @@ export function ConnectedEditorTwoVersions(props: Readonly<{
             <SurfaceFreshnessLine testID="connected-editor-not-saved" tone="warning" emphasis={what}
                 reason={[what, props.stopped ? t('files.pane.page.connectedEditorStoppedRefused') : '', t('files.pane.page.connectedEditorNotSaved')].filter(Boolean).join(' ')} />
             <View style={[styles.files, beside && styles.beside]}>
-                {file('yours', t('files.pane.page.connectedEditorFrom', { editor: props.editor }),
+                {file('yours', t('files.pane.page.connectedEditorFrom'),
                     <ToolbarButton testID="connected-editor-save-copy" tone="primary" label={t('files.pane.page.connectedEditorSaveCopy')} busy={busy === 'copy'} disabled={busy !== null} onPress={run('copy', props.onSaveCopy)} />, props.yours)}
                 {file('newest', null,
                     <ToolbarButton testID="connected-editor-use-newest" label={t('files.pane.page.connectedEditorUseNewest')} busy={busy === 'newest'} disabled={busy !== null} onPress={run('newest', props.onUseNewest)} />, props.newest)}

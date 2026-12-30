@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
-import { FilePageHeader } from '@/components/workspaces/files/file/FilePageHeader';
+import { FilePageHeader, showFilePageConnectedEditorReview } from '@/components/workspaces/files/file/FilePageHeader';
 import { ConnectedEditorNewsLine } from '@/components/workspaces/files/file/connectedEditor/ConnectedEditorNewsLine';
 import { ConnectedEditorStageView } from '@/components/workspaces/files/file/connectedEditor/ConnectedEditorStageView';
 import { ConnectedEditorTwoVersions } from '@/components/workspaces/files/file/connectedEditor/ConnectedEditorTwoVersions';
@@ -28,13 +28,22 @@ const NEWS: Readonly<Record<string, ConnectedEditorNews>> = {
     stoppedNone: { kind: 'stopped', lastSave: 'none' },
     stoppedSaved: { kind: 'stopped', lastSave: 'saved' },
 };
-export const CONNECTED_EDITOR_SPECIMEN_STATES = [...Object.keys(STAGES), ...Object.keys(NEWS), 'unchanged', 'changed', 'refused', 'stoppedRefused'] as const;
+export const CONNECTED_EDITOR_SPECIMEN_STATES = [...Object.keys(STAGES), ...Object.keys(NEWS), 'review', 'unchanged', 'changed', 'refused', 'stoppedRefused'] as const;
 
 const noop = () => {};
 const settle = async () => {};
 
 /** Dev-only `/dev/connected-editor?state=…`: a document while the person's own editor has it, and how it comes back. */
 export function ConnectedEditorSpecimen(props: Readonly<{ state: string }>) {
+    const [openedAt] = React.useState(() => Date.now());
+    React.useEffect(() => {
+        if (props.state !== 'review') return;
+        // The workbook stands in for the opened file; the picture is drawn from its bytes.
+        void fetch('/dev-connected-editor.xlsx').then(response => response.arrayBuffer()).then(bytes => showFilePageConnectedEditorReview({
+            id: 'studio', editor: EDITOR.title, server: EDITOR.destination, onOpen: noop,
+            file: { name: FILE, format: 'xlsx', bytes: new Uint8Array(bytes) },
+        }));
+    }, [props.state]);
     const stage = STAGES[props.state];
     if (stage) {
         return <ConnectedEditorStageView fileName={FILE} editor={EDITOR} stage={stage} onClose={noop} onLeave={noop} onFrameEvent={noop} />;
@@ -45,7 +54,8 @@ export function ConnectedEditorSpecimen(props: Readonly<{ state: string }>) {
         <View style={styles.page}>
             <FilePageHeader
                 fileName={FILE} filePath={`shop/suppliers/${FILE}`} summaryFacts={['24 KB']} modes={[]}
-                notice={news ? <ConnectedEditorNewsLine news={news} editor={EDITOR.title} onTryAgain={noop} onDownload={noop} onSeen={noop} /> : null}
+                attribution={props.state === 'saved' ? { agentName: null, requesterName: null, updatedAt: openedAt, savedInEditor: true } : null}
+                notice={news ? <ConnectedEditorNewsLine news={news} onTryAgain={noop} onDownload={noop} /> : null}
                 displayMode="file" onDisplayMode={noop} find={null} edit={null} menuActions={[]} diffMode="pending" onDiffMode={noop}
                 hasPendingDelta={false} hasIncludedDelta={false} scmWriteEnabled={false} includeExcludeEnabled={false}
                 virtualSelectionEnabled={false} isSelectedForCommit={false} lineSelectionEnabled={false} selectedLineCount={0}
@@ -53,7 +63,7 @@ export function ConnectedEditorSpecimen(props: Readonly<{ state: string }>) {
                 onApplySelectedLines={noop} onClearSelection={noop} fileEditorEnabled
             />
             {two ? (
-                <ConnectedEditorTwoVersions editor={EDITOR.title} changed={props.state === 'changed'} stopped={props.state === 'stoppedRefused'}
+                <ConnectedEditorTwoVersions changed={props.state === 'changed'} stopped={props.state === 'stoppedRefused'}
                     yours={<Prices raku="€18" />} newest={<Prices raku="€16" porcelain="€21" />} onSaveCopy={settle} onUseNewest={settle} />
             ) : <Prices raku={props.state === 'saved' ? '€18' : '€16'} />}
         </View>

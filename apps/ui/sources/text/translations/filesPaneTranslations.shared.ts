@@ -166,34 +166,39 @@ export type FilesPaneTranslations = Readonly<{
         artifactSourceChanged: string;
         artifactOpenLatest: string;
         connectedEditorOpenIn: (params: Readonly<{ editor: string }>) => string;
-        connectedEditorDescription: string;
-        connectedEditorReads: (params: Readonly<{ editor: string }>) => string;
-        connectedEditorOpen: string;
+        connectedEditorOpenInYours: string;
+        connectedEditorQuestion: string;
+        connectedEditorGoesThere: string;
+        connectedEditorSend: string;
         connectedEditorFrame: (params: Readonly<{ name: string; editor: string }>) => string;
         connectedEditorOpening: (params: Readonly<{ editor: string }>) => string;
         connectedEditorSaving: string;
         connectedEditorSavingLeave: string;
         connectedEditorUnchanged: string;
-        connectedEditorUnreachable: (params: Readonly<{ editor: string }>) => string;
+        connectedEditorUnreachable: string;
         connectedEditorUnreachableWhy: string;
-        connectedEditorCannotLoad: (params: Readonly<{ editor: string }>) => string;
-        connectedEditorFormat: (params: Readonly<{ editor: string }>) => string;
-        connectedEditorConnection: (params: Readonly<{ editor: string }>) => string;
-        connectedEditorStopped: (params: Readonly<{ editor: string }>) => string;
+        connectedEditorCannotLoad: string;
+        connectedEditorFormat: string;
+        connectedEditorConnection: string;
+        connectedEditorMacro: string;
+        connectedEditorStopped: string;
         connectedEditorStoppedSaved: string;
         connectedEditorStoppedNone: string;
         connectedEditorStoppedRefused: string;
-        connectedEditorMacro: (params: Readonly<{ editor: string }>) => string;
-        connectedEditorElsewhere: (params: Readonly<{ editor: string }>) => string;
+        connectedEditorElsewhere: string;
         connectedEditorElsewhereMore: string;
+        connectedEditorDoesNotOpen: string;
+        connectedEditorGoOn: string;
         connectedEditorSaved: string;
-        connectedEditorSavedMore: (params: Readonly<{ editor: string }>) => string;
+        connectedEditorSavedMore: string;
+        connectedEditorSavedJustNow: string;
+        connectedEditorSavedAge: (params: Readonly<{ age: string }>) => string;
         connectedEditorChanged: string;
         connectedEditorRefused: string;
         connectedEditorNotSaved: string;
         connectedEditorYours: string;
         connectedEditorNewest: string;
-        connectedEditorFrom: (params: Readonly<{ editor: string }>) => string;
+        connectedEditorFrom: string;
         connectedEditorSaveCopy: string;
         connectedEditorUseNewest: string;
         fromMachine: (params: Readonly<{ machine: string }>) => string;
@@ -430,34 +435,39 @@ export const filesPaneTranslationsEnglish = { en: {
             artifactSourceChanged: "This file changed after you opened it, so nothing was shared. Open the newest version, then share it.",
             artifactOpenLatest: "Open newest version",
             connectedEditorOpenIn: ({ editor }) => "Open in " + editor,
-            connectedEditorDescription: "Your file goes to this server so you can edit it there. What you save comes back here.",
-            connectedEditorReads: ({ editor }) => editor + " can read this file while it is open.",
-            connectedEditorOpen: "Open",
+            connectedEditorOpenInYours: "Open in your document editor…",
+            connectedEditorQuestion: "Open it in your document editor?",
+            connectedEditorGoesThere: "This one file goes there, and comes back when you save.",
+            connectedEditorSend: "Send it and open",
             connectedEditorFrame: ({ name, editor }) => name + ", open in " + editor,
             connectedEditorOpening: ({ editor }) => "Opening in " + editor + "…",
             connectedEditorSaving: "Saving your last changes…",
             connectedEditorSavingLeave: "You can leave this page. Saving goes on without it.",
             connectedEditorUnchanged: "Your file is unchanged.",
-            connectedEditorUnreachable: ({ editor }) => editor + " can’t reach this computer.",
+            connectedEditorUnreachable: "Your document editor can’t reach this computer.",
             connectedEditorUnreachableWhy: "Both have to be on the same private network.",
-            connectedEditorCannotLoad: ({ editor }) => editor + " couldn’t open this file.",
-            connectedEditorFormat: ({ editor }) => editor + " can’t open this kind of file.",
-            connectedEditorConnection: ({ editor }) => editor + " can’t be used right now.",
-            connectedEditorMacro: ({ editor }) => "This file has macros, so " + editor + " can’t open it.",
-            connectedEditorStopped: ({ editor }) => editor + " stopped.",
+            connectedEditorCannotLoad: "Your document editor couldn’t open this file.",
+            connectedEditorFormat: "Your document editor can’t open this kind of file.",
+            connectedEditorConnection: "Your document editor can’t be used right now.",
+            connectedEditorMacro: "This file has macros, so your document editor can’t open it.",
+            connectedEditorStopped: "Your document editor stopped.",
             connectedEditorStoppedSaved: "Your last save is here. Anything you typed after it may be missing.",
             connectedEditorStoppedNone: "Nothing was saved there, so your file is unchanged.",
             connectedEditorStoppedRefused: "Your last changes couldn’t be saved here.",
-            connectedEditorElsewhere: ({ editor }) => "Open in " + editor + ".",
+            connectedEditorElsewhere: "Open in your document editor.",
             connectedEditorElsewhereMore: "What you save there comes back here.",
-            connectedEditorSaved: "Saved.",
-            connectedEditorSavedMore: ({ editor }) => "What you changed in " + editor + " is here now.",
+            connectedEditorDoesNotOpen: "It doesn’t open",
+            connectedEditorGoOn: "You can go on here or download it.",
+            connectedEditorSaved: "It’s back.",
+            connectedEditorSavedMore: "What you saved there is here now.",
+            connectedEditorSavedJustNow: "Saved in your editor, just now",
+            connectedEditorSavedAge: ({ age }) => "Saved in your editor, " + age,
             connectedEditorChanged: "This file changed while you were editing.",
             connectedEditorRefused: "Your version couldn’t be saved here.",
             connectedEditorNotSaved: "Nothing is lost: here are both.",
             connectedEditorYours: "Your version",
             connectedEditorNewest: "Newest version",
-            connectedEditorFrom: ({ editor }) => "From " + editor,
+            connectedEditorFrom: "From your document editor",
             connectedEditorSaveCopy: "Save as a copy",
             connectedEditorUseNewest: "Use this, drop mine",
             fromMachine: ({ machine }) => "from " + machine,
