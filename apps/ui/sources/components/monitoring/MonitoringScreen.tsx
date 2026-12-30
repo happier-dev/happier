@@ -28,6 +28,7 @@ import {
 } from '@/components/store/inventory/managedOperationalInventory';
 import type { ManagedInventorySectionsState } from '@/components/store/inventory/ManagedInventorySections';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
+import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { ICON_SIZE, Icon } from '@/components/ui/icons/Icon';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -39,6 +40,7 @@ import { Text } from '@/components/ui/text/Text';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { t } from '@/text';
+import { useDeviceType } from '@/utils/platform/responsive';
 
 import { useProjectSourceNames } from '@/components/projects/sources/useProjectSources';
 import { monitoringMetricCheckActions, useMonitoringMetricCheckHistory, useMonitoringMetricChecks } from '@/components/workflows/checks/monitoringMetricChecks';
@@ -370,6 +372,7 @@ function MonitoringBand(
   }>,
 ) {
   const { theme } = useUnistyles();
+  const phone = useDeviceType() === 'phone';
   const { summary, numbers, needYou } = props;
   const passing = summary.passing + numbers.passing;
   const parts = [
@@ -448,8 +451,10 @@ function MonitoringBand(
       style={{
         flexDirection: 'row',
         alignItems: 'center',
-        flexWrap: 'wrap',
         gap: theme.space.s16,
+        // The headline has air of its own between the title and the table (Agents at Work story 9).
+        paddingTop: phone ? 0 : theme.space.s8,
+        paddingBottom: theme.space.s8,
       }}
     >
       <View
@@ -460,8 +465,10 @@ function MonitoringBand(
           flexWrap: 'wrap',
           columnGap: theme.space.s24,
           rowGap: theme.space.s4,
-          flexGrow: 1,
-          flexShrink: 1,
+          // Words stand under the title; the counts take a second line before List | Cards leaves its place.
+          paddingLeft: PAGE_LIST_METRICS.headingOpticalInsetPx,
+          flex: 1,
+          minWidth: 0,
         }}
       >
         {parts.map((part, index) => (

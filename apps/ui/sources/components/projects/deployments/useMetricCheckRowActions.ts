@@ -1,13 +1,14 @@
 import * as React from 'react';
 import type { CollectionRowActions } from '@happier-dev/plugin-ui';
 
+import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import type { MetricCheckRow } from '@/components/workflows/checks/monitoringMetricChecks';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 
-import { MetricCheckActionsContext, metricCheckTitle, type MetricCheckListRow, type MetricCheckRowActions } from './metricCheckRows';
+import { MetricCheckActionsContext, metricCheckPausedUntil, metricCheckTitle, type MetricCheckListRow, type MetricCheckRowActions } from './metricCheckRows';
 import { showPauseMetricCheckSheet } from './PauseMetricCheckSheet';
 
 const n = 'projects.deployments.monitoring.metric' as const;
@@ -22,7 +23,7 @@ export async function openMetricCheckRow(actions: MetricCheckRowActions | null, 
   }
 }
 
-/** The menu of a check of a number: pause it until a day, let it go on, or stop it, with Undo. Somebody else's has none. */
+/** The menu of a check of a number: pause it until a day, let it go on, change it, or stop it, with Undo. Somebody else's has none. */
 export function useMetricCheckRowActions(row: MetricCheckListRow | null): CollectionRowActions {
   const actions = React.useContext(MetricCheckActionsContext);
   const [busy, setBusy] = React.useState(false);
@@ -51,16 +52,22 @@ export function useMetricCheckRowActions(row: MetricCheckListRow | null): Collec
   };
   const { kind } = metric.state;
   const { pause } = actions;
+  const pausedUntil = metricCheckPausedUntil(metric);
   return {
     busy,
     secondaryActions: [
-      kind === 'paused' ? { id: 'resume', label: t(`${n}.goOn`), disabled: busy }
+      kind === 'paused' ? { id: 'resume', label: t(`${n}.goOn`), disabled: busy, ...(pausedUntil ? { subtitle: pausedUntil } : {}) }
         : kind === 'stopped' ? { id: 'resume', label: t(`${n}.startAgain`), disabled: busy }
           : pause ? { id: 'pause', label: t(`${n}.pauseUntil`), disabled: busy } : null,
-      kind === 'stopped' ? null : { id: 'stop', label: t(`${n}.stop`), destructive: true, disabled: busy },
+      kind === 'stopped' ? null : { id: 'change', label: t(`${n}.change`), disabled: busy },
+      kind === 'stopped' ? null : { id: 'stop', label: t(`${n}.stop`), disabled: busy,
+        ...(row.readings.length > 0 ? { subtitle: t(`${n}.stopKept`) } : {}) },
     ].filter((action) => action !== null),
-    onSecondaryAction: (id) => {
-      if (id === 'pause' && pause) showPauseMetricCheckSheet({ name, onPause: (until) => pause(metric, until) });
+    secondaryActionsSheet: { title: name },
+    onSecondaryAction: (id, selection) => {
+      if (id === 'pause' && pause) showPauseMetricCheckSheet({ onPause: (until) => pause(metric, until),
+        anchor: resolvePressTriggerAnchor({ currentTarget: selection?.anchorRef?.current }) });
+      else if (id === 'change') void openMetricCheckRow(actions, metric);
       else if (id === 'resume') void attempt(t(`${n}.startFailed`), () => actions.resume(metric));
       else void attempt(t(`${n}.stopFailed`), stop);
     },

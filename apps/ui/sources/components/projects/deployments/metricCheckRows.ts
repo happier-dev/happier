@@ -1,12 +1,12 @@
 import * as React from 'react';
 
-import { formatSessionAttentionReminderDateTime } from '@/components/reminders/laterMenu/sessionAttentionReminderAction';
 import type { MetricCheckLimit, MetricCheckReading, MetricCheckReadingState, MetricCheckRow } from '@/components/workflows/checks/monitoringMetricChecks';
 import { formatCheckNumber } from '@/components/workflows/checks/checkFormat';
 import { describeKnownWorkflowRunFailure } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { formatTriggerSummary } from '@/components/workflows/triggers/formatTriggerSummary';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 import { formatServiceCheckMoment } from './formatServiceCheckMoment';
 import { SERVICE_CHECK_ROW_BARS, type ServiceCheckListFacts, type ServiceCheckStatus } from './serviceCheckPresentation';
@@ -84,7 +84,7 @@ function pastLimitText(metric: MetricCheckRow): string | null {
 }
 
 /** The state in words, with its tone; a check that is fine says nothing. */
-export function metricCheckState(metric: MetricCheckRow): Readonly<{ tone: 'warning' | 'danger' | 'muted' | null; label: string }> | null {
+export function metricCheckState(metric: MetricCheckRow): Readonly<{ tone: 'warning' | 'danger' | null; label: string }> | null {
   switch (metric.state.kind) {
     case 'fine': return null;
     case 'crossed': return { tone: 'warning', label: pastLimitText(metric) ?? t(`${n}.pastLimit`) };
@@ -93,9 +93,18 @@ export function metricCheckState(metric: MetricCheckRow): Readonly<{ tone: 'warn
     case 'not_enough_data': return { tone: null, label: t(`${n}.tooFew`) };
     case 'not_looked_yet': return { tone: null, label: t('projects.deployments.monitoring.waiting') };
     case 'unavailable': return { tone: null, label: t(`${n}.notHere`) };
-    case 'paused': return { tone: 'muted', label: t('projects.deployments.services.paused') };
-    case 'stopped': return { tone: 'muted', label: t(`${n}.stopped`) };
+    case 'paused': return { tone: null, label: t('projects.deployments.services.paused') };
+    case 'stopped': return { tone: null, label: t(`${n}.stopped`) };
   }
+}
+
+/** Nobody looks: the person paused or stopped it, so what it says of itself is what it would look for. */
+export const metricCheckRests = ({ state }: MetricCheckRow): boolean => state.kind === 'paused' || state.kind === 'stopped';
+
+/** The day a paused check goes on, for its menu; null while it isn't paused until one. */
+export function metricCheckPausedUntil({ state }: MetricCheckRow): string | null {
+  return state.kind !== 'paused' || state.until === null ? null : t(`${n}.pausedUntil`, {
+    time: formatWithCachedDateTimeFormatter(new Date(state.until), undefined, { weekday: 'short', day: 'numeric', month: 'long' }) });
 }
 
 /** When the present crossing began, when the last looks reach back to a normal one. */
@@ -126,8 +135,8 @@ function daysWithinLimit(readings: readonly MetricCheckReading[], nowMs = Date.n
   return days.size === 0 ? null : Math.round([...days.values()].filter(Boolean).length / days.size * 100);
 }
 
-/** Line 2: why it can't be read, since when it is past its limit, until when it is paused, else its limit and how often it looks. */
-export function metricCheckByline(row: MetricCheckListRow, nowMs = Date.now()): string {
+/** Line 2: why it can't be read, since when it is past its limit, else its limit and how often it looks. */
+export function metricCheckByline(row: MetricCheckListRow): string {
   const { metric } = row;
   const { state, lastReadingAt } = metric;
   // The state beside it already names the limit it is past, and one that can't be read isn't about its limit.
@@ -136,14 +145,13 @@ export function metricCheckByline(row: MetricCheckListRow, nowMs = Date.now()): 
   const since = isCrossed(state.kind) ? crossedSince(row.readings) : null;
   const readAt = lastReadingAt === null ? null : formatServiceCheckMoment(lastReadingAt);
   const parts = [
-    state.kind === 'paused' && state.until !== null ? t(`${n}.until`, { time: formatSessionAttentionReminderDateTime(state.until, nowMs) }) : null,
     (reason ? describeKnownWorkflowRunFailure(reason)?.message : null)
       ?? (state.kind === 'source_not_reachable' && readAt ? t(`${n}.lastRead`, { time: readAt }) : null),
     state.kind === 'unavailable' && !limit ? t(`${n}.notHereWhy`) : null,
     limit ? limitText(limit) : null,
     since !== null ? t(`${n}.since`, { time: formatServiceCheckMoment(since) })
       : isCrossed(state.kind) && readAt ? t('projects.deployments.monitoring.checkedAt', { time: readAt }) : null,
-    state.kind === 'fine' || (state.kind === 'unavailable' && limit) || state.kind === 'not_looked_yet' || state.kind === 'not_enough_data' ? formatTriggerSummary(metric.trigger) : null,
+    state.kind === 'fine' || metricCheckRests(metric) || (state.kind === 'unavailable' && limit) || state.kind === 'not_looked_yet' || state.kind === 'not_enough_data' ? formatTriggerSummary(metric.trigger) : null,
     metric.canChange ? null
       : metric.setUpBy ? t('projects.deployments.monitoring.setUpBy', { name: metric.setUpBy }) : t(`${n}.somebodyElse`),
   ];

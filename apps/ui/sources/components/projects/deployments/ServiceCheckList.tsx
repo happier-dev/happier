@@ -31,7 +31,7 @@ import {
 import { ServiceCheckBars, type ServiceCheckBarCell } from './ServiceCheckBars';
 import { ServiceCheckDetail, useServiceCheckMeta } from './ServiceCheckDetail';
 import { ServiceCheckResponseTrend, serviceCheckHasResponseTrend } from './ServiceCheckResponseTrend';
-import { MetricCheckActionsContext, metricCheckByline, metricCheckListFacts, metricCheckState, metricCheckSummary, type MetricCheckListRow } from './metricCheckRows';
+import { MetricCheckActionsContext, metricCheckByline, metricCheckListFacts, metricCheckRests, metricCheckState, metricCheckSummary, type MetricCheckListRow } from './metricCheckRows';
 import { openMetricCheckRow, useMetricCheckRowActions } from './useMetricCheckRowActions';
 import { SharedServiceCheckDetail, sharedServiceCheckMeta } from './SharedServiceCheckDetail';
 import { serviceCheckRowHref, type ServiceCheckRow } from './sharedServiceChecks';
@@ -159,7 +159,7 @@ function useCheckRowActions(row: ListedRow): CollectionRowActions {
   if (row.kind === 'metricCheck') {
     const { onSecondaryAction } = metricActions;
     if (!onSecondaryAction) return metricActions;
-    return { ...metricActions, onSecondaryAction: (id: string) => { onActed?.(row); onSecondaryAction(id); } };
+    return { ...metricActions, onSecondaryAction: (...pressed: Parameters<typeof onSecondaryAction>) => { onActed?.(row); onSecondaryAction(...pressed); } };
   }
   if (!saved) return NO_ROW_ACTIONS;
   return {
@@ -358,6 +358,8 @@ function ServiceCheckListBody(
       // A host or path: one line, ending in an ellipsis, never broken mid-word (the full title is the row's label).
       // A name (a named Key flow, a saved name) wraps as a name.
       titleIdentifier: (row) => factsOf(row).titleIdentifier,
+      // A number's check is named by the person, often in a whole phrase: it keeps to its line (Agents at Work story 9).
+      titleTruncates: (row) => row.kind === 'metricCheck',
       // Its target arrives with its definition: until then the title's place holds the loading bar, never the saved
       // automation's name it would then flip from.
       titlePending: (row) => (settling && row.kind !== 'metricCheck') || (row.kind !== 'metricCheck' && row.definitionFacts.kind === 'loading'),
@@ -689,9 +691,7 @@ const CheckState = React.memo(function CheckState(
       : <Status tone={said.tone} label={said.label} presentation="inline" />;
   }
   if (!serviceCheckEnabled(props.row))
-    return (
-      <Status tone="muted" label={t(`${k}.paused`)} presentation="inline" />
-    );
+    return quiet(t(`${k}.paused`));
   if (stale) return quiet(checkStaleStateLabel(props.facts));
   const tone = serviceCheckStatusTone(props.facts.status);
   if (tone)
@@ -746,6 +746,8 @@ const MetricCheckByline = React.memo(function MetricCheckByline(
   if (columns || speaks) return line(words);
   // A fine one shows what an address's row shows there: its looks and its figures.
   const figures = [serviceCheckUptimeText(facts.uptimePercent), facts.valueText].filter(Boolean).join(' · ');
+  // Nobody looks at a paused or stopped one: it says so and what it would look for, not its old looks.
+  if (metricCheckRests(row.metric)) return line([quietState, words].filter(Boolean).join(' · '));
   const fineAlone = row.metric.state.kind === 'fine' && row.metric.canChange && row.readings.length > 0;
   return (
     <View style={{ gap: theme.space.s4, minWidth: 0, flexShrink: 1 }}>

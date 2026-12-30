@@ -6,11 +6,11 @@ import type { WorkflowMetricNoticeCurveV1 } from '@happier-dev/protocol/workflow
 import { HAPPIER_WORK_PAGE_ROW_METRICS } from '@happier-dev/plugin-ui/presentation';
 
 import { showPauseMetricCheckSheet } from '@/components/projects/deployments/PauseMetricCheckSheet';
-import { metricCheckTitle } from '@/components/projects/deployments/metricCheckRows';
 import { openMetricCheckRow } from '@/components/projects/deployments/useMetricCheckRowActions';
 import { SurfaceCard } from '@/components/ui/cards/SurfaceCard';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
+import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { CheckToldChart, isToldPastLimit } from '@/components/workflows/checks/CheckToldChart';
 import { monitoringMetricCheckActions, projectMonitoringMetricChecks } from '@/components/workflows/checks/monitoringMetricChecks';
@@ -123,7 +123,7 @@ export const InboxNumberNotice = React.memo(function InboxNumberNotice(props: Re
         {check && kind === 'paused' ? <RoundButton testID={`${testID}.resume`} size="small" display="inverted" title={t(`${n}.goOn`)}
           loading={resuming} onPress={resume} />
           : check && pause && kind !== 'stopped' ? <RoundButton testID={`${testID}.pause`} size="small" display="inverted" title={t(`${n}.pause`)}
-            onPress={() => showPauseMetricCheckSheet({ name: metricCheckTitle(check.metric), onPause: (until) => pause(check.metric, until) })} /> : null}
+            onPress={(event) => showPauseMetricCheckSheet({ onPause: (until) => pause(check.metric, until), anchor: resolvePressTriggerAnchor(event) })} /> : null}
         {askable ? <RoundButton testID={`${testID}.ask`} size="small" title={t(`${n}.askWhy`)} disabled={!binding} loading={asking !== null} onPress={ask} />
           : <RoundButton testID={`${testID}.open`} size="small" title={t(`${n}.openIt`)} onPress={onOpen} />}
       </View>

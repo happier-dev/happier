@@ -11,6 +11,7 @@ const rpc = createProviderSettingsHarness({ machines: [] });
 installProviderSettingsRpcBoundary(rpc);
 const account = createProviderSettingsAccountHarness();
 await loadSyncSingletonForTests();
+const { WorkflowActionError } = await import('@/sync/domains/workflows/workflowActionError');
 const { MetricChecksSpecimen } = await import('@/components/dev/deployments/MetricChecksSpecimen');
 
 afterEach(async () => {
@@ -19,7 +20,7 @@ afterEach(async () => {
   rpc.reset();
 });
 
-type Menu = Readonly<{ secondaryActions: readonly Readonly<{ id: string }>[]; onSecondaryAction: (id: string) => void }>;
+type Menu = Readonly<{ secondaryActions: readonly Readonly<{ id: string; subtitle?: string }>[]; onSecondaryAction: (id: string) => void }>;
 const rowId = (name: string) => `monitoring.metric.row.automation-${name}.trigger-1`;
 
 it('puts a crossed number first, offers a menu only for the person’s own checks, and moves a stopped one to Stopped', async () => {
@@ -33,8 +34,11 @@ it('puts a crossed number first, offers a menu only for the person’s own check
   };
   order('Money paid back this week', 'littlekiln.example');
   order('littlekiln.example', 'Baskets that are bought');
-  expect(menu('baskets')?.secondaryActions.map(({ id }) => id)).toEqual(['pause', 'stop']);
-  expect(menu('orders')?.secondaryActions.map(({ id }) => id)).toEqual(['resume', 'stop']);
+  expect(menu('baskets')?.secondaryActions.map(({ id }) => id)).toEqual(['pause', 'change', 'stop']);
+  expect(menu('baskets')?.secondaryActions.at(-1)?.subtitle).toBe('What it saw is kept');
+  expect(menu('orders')?.secondaryActions.map(({ id }) => id)).toEqual(['resume', 'change', 'stop']);
+  // Until when it is paused stands where it can go on, not in its row.
+  expect(menu('orders')?.secondaryActions[0]?.subtitle).toMatch(/^Paused until \S/);
   expect(menu('packed')).toBeUndefined();
   await act(async () => menu('baskets')!.onSecondaryAction('stop'));
   expect(menu('baskets')?.secondaryActions.map(({ id }) => id)).toEqual(['resume']);
@@ -59,4 +63,31 @@ it('counts as needing the person exactly the checks under Needs you, and shows w
   expect(row('baskets')).toContain('100%');
   expect(row('signups')).toMatch(/Below\s50/);
   expect(row('ads')).toContain('Can’t be read');
+  expect(row('orders')).toMatch(/Above\s25/);
+  expect(row('orders')).toContain('Paused');
+  expect(row('orders')).not.toContain('Until');
+}, 60_000);
+
+it('pauses at once for the morning that is pressed, and says why when it could not', async () => {
+  const { PauseMetricCheckSheet } = await import('@/components/projects/deployments/PauseMetricCheckSheet');
+  const asked: number[] = [];
+  let refuse = true;
+  let closed = 0;
+  const screen = await renderScreen(<PauseMetricCheckSheet onClose={() => { closed += 1; }} onPause={async (until) => {
+    asked.push(until);
+    if (refuse) throw new WorkflowActionError({ rawCode: 'home_unreachable', message: 'You’re offline. Nothing was changed.' });
+  }} />);
+  const press = async () => { await act(async () => { screen.root.findAll((node) => node.props.testID === 'pause-check.tomorrow'
+    && typeof node.props.onPress === 'function')[0]!.props.onPress(); }); };
+  await press();
+  expect(closed).toBe(0);
+  const reason = () => screen.root.findAll((node) => node.props.testID === 'pause-check.status')[0]?.props.children as string | undefined;
+  expect(reason()).toMatch(/\S/);
+  refuse = false;
+  await press();
+  expect(closed).toBe(1);
+  const tomorrow = new Date();
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  tomorrow.setHours(9, 0, 0, 0);
+  expect(asked).toEqual([tomorrow.getTime(), tomorrow.getTime()]);
 }, 60_000);

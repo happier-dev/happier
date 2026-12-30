@@ -12,9 +12,9 @@ import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionErro
 
 /**
  * Dev-only specimen of the numbers in Monitoring (Agents at Work story 9): the real page, table, menu and filter over
- * fixture checks. `?who=numbers&state=mixed|fine|loading|unavailable|none|refused`, `?view=list|cards`.
+ * fixture checks. `?who=numbers&state=mixed|story|fine|loading|unavailable|none|refused`, `?view=list|cards`.
  */
-export const METRIC_CHECK_STATES = ['mixed', 'fine', 'loading', 'unavailable', 'none', 'refused'] as const;
+export const METRIC_CHECK_STATES = ['mixed', 'story', 'fine', 'loading', 'unavailable', 'none', 'refused'] as const;
 export type MetricChecksState = typeof METRIC_CHECK_STATES[number];
 
 const DAY = 86_400_000;
@@ -55,10 +55,17 @@ const FINE = [
   checkSpecimen('baskets', 'Baskets that are bought', BASKETS, [{ value: 50, direction: 'below' }, { value: 42, direction: 'below' }]),
   checkSpecimen('seconds', 'Product page, seconds to open', SECONDS, [{ value: 1.8, direction: 'above' }]),
 ];
+const ADS = checkSpecimen('ads', 'Money spent on ads', [21, 19, 24, 22, 18, 20, 23, 21, 22, 19, 24, 22, 20, 21, null, null], [{ value: 30, direction: 'above' }]);
+/** The approved picture's own morning: one that can't be read, and two that are fine. */
+const STORY = [
+  ADS,
+  checkSpecimen('baskets', 'Baskets that are bought', BASKETS.slice(9), [{ value: 50, direction: 'below' }]),
+  checkSpecimen('messages', 'Messages without an answer', BASKETS.slice(9).map(() => 0), [{ value: 4, direction: 'above' }]),
+];
 const MIXED = [
   checkSpecimen('signups', 'Newsletter signups', [...BASKETS.slice(4, 26), 55, 52, 47, 44], [{ value: 50, direction: 'below' }, { value: 42, direction: 'below' }]),
   checkSpecimen('refunds', 'Money paid back this week', [120, 90, 140, 110, 95, 130, 180, 240, 1240], [{ value: 300, direction: 'above' }, { value: 1000, direction: 'above' }], { projectId: 'office' }),
-  checkSpecimen('ads', 'Money spent on ads', [21, 19, 24, 22, 18, 20, 23, 21, 22, 19, 24, 22, 20, 21, null, null], [{ value: 30, direction: 'above' }]),
+  ADS,
   ...FINE,
   checkSpecimen('orders', 'Orders waiting to be packed', ORDERS, [{ value: 25, direction: 'above' }], { state: { kind: 'paused', until: MORNING + 3 * DAY + 3_600_000 } }),
   checkSpecimen('returns', 'Parcels that came back', [], [{ value: 5, direction: 'above' }]),
@@ -84,7 +91,7 @@ export function MetricChecksSpecimen(props: Readonly<{ state: MetricChecksState;
   const { state } = props;
   const [view, setView] = React.useState<MonitoringView>(props.view === 'cards' ? 'grid' : 'list');
   const [changed, setChanged] = React.useState<ReadonlyMap<string, MetricCheckRow['state'] | null>>(new Map());
-  const source = state === 'mixed' || state === 'refused' ? MIXED : state === 'fine' ? FINE : [];
+  const source = state === 'mixed' || state === 'refused' ? MIXED : state === 'story' ? STORY : state === 'fine' ? FINE : [];
   const metrics = React.useMemo(() => source.flatMap(({ row }) => {
     const next = changed.get(row.key);
     return next === null ? [] : [next === undefined ? row : { ...row, state: next }];
