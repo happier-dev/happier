@@ -305,6 +305,27 @@ describe('a person’s Plan & usage', () => {
     ]);
   });
 
+  it('re-reads the payer and closes the plan sheet when the result could not be confirmed', async () => {
+    const reviewed = { ...polarPerson(), polarSubscriptionId: 'sub-reviewed' };
+    const home = await addHome({ person: reviewed, plans: { body: homePlansFixture({ planIds: ['plus', 'pro'] }) } });
+    const screen = await renderWithBilling(home);
+    await openSheet(screen, 'home-billing-person-set-plan', 'home-billing-set-plan-body');
+    await press(screen, 'home-billing-set-plan-plan:plus');
+    harness.answer(home, PLAN_SET_PATH, { status: 409, body: { error: 'plan_change_unconfirmed' } });
+    harness.answer(home, PERSON_PATH, { body: { ...reviewed,
+      effective: { ...reviewed.effective, planId: 'plus' },
+      providerPlans: [{ ...reviewed.providerPlans[0], planId: 'plus' }],
+    } });
+    await pressPrimary(screen);
+
+    await waitForHomeGovernance(() => expect(hasTestId(screen, 'home-billing-set-plan-body')).toBe(false));
+    await waitForHomeGovernance(() => expect(screen.tree.root.findByProps({
+      testID: 'home-billing-person-plan',
+    }).props.title).toContain('Plus'));
+    expect(harness.requestsFor(PLAN_SET_PATH)).toHaveLength(1);
+    expect(harness.requestsFor(PERSON_PATH)).toHaveLength(2);
+  });
+
   it('does not offer to switch the current annual-only Polar tier to monthly', async () => {
     const catalogue = homePlansFixture({ planIds: ['plus', 'pro'] });
     const home = await addHome({
@@ -439,6 +460,9 @@ describe('a person’s Plan & usage', () => {
     }).props.subtitle as string;
     expect(subtitle).toContain(t('homeGovernance.billing.person.unverified'));
     expect(subtitle).not.toContain(t('homeGovernance.billing.person.noPayer'));
+    for (const testID of ['home-billing-person-set-plan', 'home-billing-person-cancel']) {
+      expect(screen.tree.root.findByProps({ testID }).props.disabled).toBe(true);
+    }
   });
 });
 

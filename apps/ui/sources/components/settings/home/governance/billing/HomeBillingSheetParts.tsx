@@ -87,8 +87,8 @@ export function useHomeBillingWrite(
         }
         if (isActionApprovalDeclinedErrorCode(outcome.failure.code)) return null;
         const notice = homeGovernanceFailureNotice(outcome.failure, { effect: 'write' });
-        if (outcome.failure.code === 'home_billing_plan_changed') {
-          // The sheet is about a plan that is gone: the page behind it reads the present one.
+        if (outcome.failure.code === 'home_billing_plan_changed' || outcome.failure.code === 'plan_change_unconfirmed') {
+          // The reviewed payer may have changed. Re-read it outside the sheet.
           subject.onChanged();
           onClose();
           void Modal.alertAsync(notice.title, notice.body);

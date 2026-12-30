@@ -21,11 +21,11 @@ import { readKnownVoicePackOrderIdsByAccount, reconcileVoicePackOrdersInTx } fro
 
 import { recoverPendingPolarAddOnChanges } from "./polarAddOnChange";
 import { finishAddOnChangesSeenInBillingSnapshotInTx, type ObservedAlwaysOnAddOnChanges } from "./polarAddOnSnapshot";
-import type { PolarClient, PolarOrder, PolarSubscription } from "./polarClient";
+import { PolarRequestError, type PolarClient, type PolarOrder, type PolarSubscription } from "./polarClient";
 import { hasCompletedPolarCheckoutSubscription, findAccountPolarCheckoutOrder, isPolarOrderOfCustomer, provePolarCustomer, type PaidPolarCheckout } from "./polarCheckoutReceipt";
 import { isMonthlySubscription, readLiveBackupVaultTier, readPolarAccountPlanFacts, readPolarSubscriptionPayment, resolvePolarBillingProductKind, POLAR_SUPPORTER_PRODUCT_KIND } from './polarProductFacts';
 import { applySupporterPurchaseFactsInTx, isSupporterCode, shouldClearSupporterRingAfterGrantLossInTx, transferSupporterRecordInTx, type SupporterPurchaseFacts } from "./supporterRecords";
-import type { RevenueCatClient, RevenueCatSubscriber, RevenueCatSupporterRefund } from "./revenueCatClient";
+import { RevenueCatRequestError, type RevenueCatClient, type RevenueCatSubscriber, type RevenueCatSupporterRefund } from "./revenueCatClient";
 import { hasRevenueCatPurchaseReceiptInTx, recordVerifiedPolarOrdersInTx } from './revenueLedger';
 import {
     earnCustomerReferralRewardInTx,
@@ -40,7 +40,7 @@ import { isOccupyingPolarSubscription, type SubscriberTerm } from "./subscriberI
 import { latestDate, settleTransferredSubscriberPeriodInTx } from "./subscriberPeriods";
 import { acceptBillingReconcileEpochInTx, clearBillingReconcileEpochInTx, issueBillingReconcileEpochInTx, supersedeBillingReconcileEpochInTx } from "./reconcileEpoch";
 import { clearRevenueCatSupporterRefundsInTx, readRevenueCatSupporterRefundsInTx, rememberRevenueCatSupporterRefundInTx } from "./revenueCatSupporterRefunds";
-import { providerPlanProjectionSelect, readProviderPlanCandidatesInTx, readTeamGraceInTx, rememberTeamGraceInTx, writeProviderPlanCandidatesInTx,
+import { markProviderPlanCandidatesUnverifiedInTx, providerPlanProjectionSelect, readProviderPlanCandidatesInTx, readTeamGraceInTx, rememberTeamGraceInTx, writeProviderPlanCandidatesInTx,
     type QueueProviderFacts, type QueueProviderHealth } from "./providerPlanCandidates";
 
 /** A quantity is usable only on live subscriptions for the operator's exact product. */
@@ -95,6 +95,8 @@ type ReconcileBillingDeps = Readonly<{
     paidOrder?: PolarPaidOrderNotice;
     /** Grant writes and start/expiry sweeps use verified persisted facts, without provider HTTP. */
     localOnly?: boolean;
+    /** A failed readback after an unconfirmed mutation invalidates the displayed payer facts. */
+    markUnverifiedOnProviderError?: boolean;
     recoverAlwaysOnAddOns?: (snapshot: ObservedAlwaysOnAddOnChanges) => Promise<void>;
     onVerifiedYearlyRenewalReadback?: (accountId: string, subscriptions: readonly PolarSubscription[], config: PlansConfigV1) => Promise<void>;
 }>;
@@ -454,7 +456,18 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
         return { issuedEpochByRef: epochs, observedChanges };
     }, { isolationLevel: "Serializable" });
     // Never call Polar while holding the Always-On capacity DB lock.
-    const snapshots = await Promise.all([read(first), ...rest.map(read)]);
+    const snapshots = await Promise.all([read(first), ...rest.map(read)]).catch(async (error: unknown) => {
+        if (deps.markUnverifiedOnProviderError && isAccountIdForStorageKey(first)
+            && (error instanceof PolarRequestError || error instanceof RevenueCatRequestError)) {
+            await inTx(async tx => {
+                const epoch = issuedEpochByRef.get(first) ?? 0;
+                if (await acceptBillingReconcileEpochInTx(tx, first, epoch)) {
+                    await markProviderPlanCandidatesUnverifiedInTx(tx, first);
+                }
+            }, { isolationLevel: "Serializable" });
+        }
+        throw error;
+    });
     const derive = async (tx: Tx, snapshot: Awaited<ReturnType<typeof read>>, readTransferRefunds: boolean) => {
         const { id, polar, subscriber } = snapshot;
         const supporterProduct = subscriber?.entitlements.supporter?.product_identifier;

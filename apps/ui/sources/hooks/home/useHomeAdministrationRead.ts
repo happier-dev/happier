@@ -25,8 +25,11 @@ export function useHomeAdministrationRead<T>(
     const refresh = React.useCallback(() => {
         if (resource && target) void resource.refresh(target).catch(() => {});
     }, [resource, target]);
+    const invalidate = React.useCallback(() => {
+        if (resource && target) void resource.invalidate(target).catch(() => {});
+    }, [resource, target]);
     const adopt = React.useCallback((data: T) => {
         if (resource && target) resource.adopt(target, data);
     }, [resource, target]);
-    return { snapshot, refresh, adopt };
+    return { snapshot, refresh, invalidate, adopt };
 }

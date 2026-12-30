@@ -390,6 +390,15 @@ export async function writeProviderPlanCandidatesInTx(tx: Tx, accountId: string,
     return candidatesIn(previous?.value) !== candidatesIn(value);
 }
 
+/** Keep the paid floor while withholding verification until a provider read succeeds. */
+export async function markProviderPlanCandidatesUnverifiedInTx(tx: Tx, accountId: string): Promise<void> {
+    const key = keyFor(accountId);
+    const row = await tx.simpleCache.findUnique({ where: { key }, select: { value: true } });
+    const snapshot = parseProviderPlanSnapshot(row?.value);
+    if (!snapshot?.verified) return;
+    await tx.simpleCache.update({ where: { key }, data: { value: JSON.stringify({ ...snapshot, verified: false }) } });
+}
+
 type ProviderQueueFactsProjection = Readonly<{
     state: "verified" | "recovery_needed"; polar: QueueProviderHealth | null; revenueCat: QueueProviderHealth | null;
     hasCandidate: boolean; duplicateSubscriptions: boolean;

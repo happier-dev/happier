@@ -6,7 +6,7 @@ import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDoma
 import { isServerFeatureEnabledForRequest } from '@/app/features/catalog/serverFeatureGate';
 import { adjustHomeBillingCreditsInTx, applyHomeBillingBulk, grantHomeBillingResetInTx, listHomeBillingPeopleInTx, listHomeBillingQueueInTx, prepareHomeBillingPlanCancellationInTx, prepareHomeBillingPlanSetInTx, previewHomeBillingBulkInTx, readHomeBillingPersonInTx } from '@/app/home/governance/homeGovernanceService';
 import { cancelPolarAccountPlanSubscription, changePolarAccountPlanSubscription } from '@/app/billing/accountPlanSubscription';
-import { createPolarClient, PolarRequestError } from '@/app/billing/polarClient';
+import { createPolarClient, PolarChangeUnconfirmedError, PolarRequestError } from '@/app/billing/polarClient';
 import { createRevenueCatClient, RevenueCatRequestError } from '@/app/billing/revenueCatClient';
 import { readBillingConfig } from '@/app/billing/readBillingConfig';
 import { readPlansConfig } from '@/app/plans/plansConfig';
@@ -32,10 +32,10 @@ async function reconcileHomePolarBilling(accountId: string, { billingConfig, env
     billingConfig: ReturnType<typeof readBillingConfig>;
     env: NodeJS.ProcessEnv;
     polar: ReturnType<typeof createPolarClient>;
-}>): Promise<boolean> {
+}>, markUnverifiedOnProviderError = false): Promise<boolean> {
     try {
         const revenueCat = billingConfig.revenueCat ? createRevenueCatClient(billingConfig.revenueCat.secret) : null;
-        const reconciled = await reconcileBillingForRef(accountId, { env, polar, revenueCat });
+        const reconciled = await reconcileBillingForRef(accountId, { env, polar, revenueCat, markUnverifiedOnProviderError });
         return reconciled.providerRecoveryNeeded === true;
     } catch (error) {
         if (!(error instanceof PolarRequestError || error instanceof RevenueCatRequestError)) throw error;
@@ -285,23 +285,28 @@ export function registerHomeBillingRoutes(app: Fastify): void {
                 return await reply.code(503).send({ error: 'home_billing_provider_unavailable' as const });
             }
             const polar = createPolarClient(polarConfig);
+            const reconcile = (markUnverifiedOnProviderError = false) =>
+                reconcileHomePolarBilling(accountId, { billingConfig, env, polar }, markUnverifiedOnProviderError);
+            const readback = (markUnverifiedOnProviderError = false) => reconcile(markUnverifiedOnProviderError).catch((error: unknown) => {
+                request.log.error({ errorType: error instanceof Error ? error.name : 'Error' }, 'Home billing read deferred');
+            });
             let mutation: Awaited<ReturnType<typeof changePolarAccountPlanSubscription>>;
             try {
                 mutation = await changePolarAccountPlanSubscription(polar, accountId, config.config, productId, env,
                     { effectiveAt, reviewedSource: request.body.reviewedSource, mayRenew: true });
             } catch (error) {
+                if (error instanceof PolarChangeUnconfirmedError) {
+                    await readback(true);
+                    return await reply.code(409).send({ error: 'plan_change_unconfirmed' as const });
+                }
                 if (error instanceof PolarRequestError) {
                     const refusal = polarMutationError(error);
                     return await reply.code(refusal.statusCode).send(refusal.body);
                 }
                 throw error;
             }
-            const reconcile = () => reconcileHomePolarBilling(accountId, { billingConfig, env, polar });
             if (mutation.status === 'plan_changed' || mutation.status === 'none') {
-                // The client reopens the billing review from the stored projection.
-                await reconcile().catch((error: unknown) => {
-                    request.log.error({ errorType: error instanceof Error ? error.name : 'Error' }, 'Home billing read deferred');
-                });
+                await readback();
                 return await reply.code(409).send({ error: 'home_billing_plan_changed' as const });
             }
             if (mutation.status !== 'changed' && mutation.status !== 'unchanged') {

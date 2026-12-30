@@ -182,6 +182,12 @@ export function homeGovernanceFailureNotice(
             body: t('homeGovernance.person.publicProfileReclaimChangedBody'),
         });
     }
+    if (failure.code === 'plan_change_unconfirmed') {
+        return Object.freeze({
+            title: t('homeGovernance.errorOutcomeUnknownTitle'),
+            body: t('homeGovernance.billing.sheets.providerRecoveryNeeded'),
+        });
+    }
     if (effect === 'write' && failure.kind === 'outcome_unknown'
         && (failure.code === null || isActionOutcomeUnknownErrorCodeV1(failure.code))) {
         return Object.freeze({

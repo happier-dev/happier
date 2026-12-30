@@ -61,6 +61,7 @@ export const HomeGovernanceErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   'home_billing_provider_managed',
   /** The person's Polar subscription is not the one the request names; nothing was canceled. Read the person again. */
   'home_billing_plan_changed',
+  'plan_change_unconfirmed',
   'home_billing_operation_unsupported',
   'home_billing_invalid_plan',
   'home_billing_invalid_meter',
@@ -202,6 +203,7 @@ const HOME_GOVERNANCE_ERROR_HTTP_STATUS = {
   home_account_inactive: 409,
   home_billing_provider_managed: 409,
   home_billing_plan_changed: 409,
+  plan_change_unconfirmed: 409,
   home_billing_operation_unsupported: 409,
   home_billing_batch_conflict: 409,
   home_billing_credit_conflict: 409,
