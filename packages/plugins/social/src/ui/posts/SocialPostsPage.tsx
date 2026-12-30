@@ -54,6 +54,7 @@ import {
 import {
   PublishedPostDetail,
   QueuedPostDetail,
+  SocialDetailScroll,
   type SocialNetworkMark,
   type SocialPostIntents,
 } from './PostDetail.js';
@@ -561,8 +562,7 @@ function QueueTab(props: TabProps): ReactElement {
       }}
       renderDetail={() => {
         const post = detailPost;
-        return !post ? null : <QueuedPostDetail
-          key={post.id}
+        return !post ? null : <SocialDetailScroll key={post.id}><QueuedPostDetail
           post={post}
           published={published}
           clock={clock}
@@ -570,7 +570,7 @@ function QueueTab(props: TabProps): ReactElement {
           mark={networkMark}
           narrow={props.narrow}
           agentEdit={published ? undefined : props.renderScheduledContext?.(post)}
-        />;
+        /></SocialDetailScroll>;
       }}
       empty={
         <SurfaceState
@@ -784,14 +784,9 @@ function PublishedTab(props: TabProps): ReactElement {
       renderDetail={(key) => {
         const post = byKey.get(String(key));
         return post === undefined ? null : (
-          <PublishedPostDetail
-            key={post.recordId}
-            post={post}
-            clock={clock}
-            intents={intents}
-            mark={networkMark}
-            narrow={props.narrow}
-          />
+          <SocialDetailScroll key={post.recordId}>
+            <PublishedPostDetail post={post} clock={clock} intents={intents} mark={networkMark} narrow={props.narrow} />
+          </SocialDetailScroll>
         );
       }}
       empty={
@@ -836,7 +831,7 @@ function CalendarTab(props: TabProps): ReactElement {
   const currentQueued = open?.kind === 'queued' ? props.queue.find(post => post.id === open.postId) : undefined;
   const published = open && !currentQueued ? props.published.find(post => post.recordId === open.postId) : undefined;
   const queued = currentQueued ?? (published ? selection?.queued : undefined);
-  return (
+  const page = (
     <Stack gap="large">
       <SocialCalendar
         accounts={props.accounts}
@@ -870,6 +865,8 @@ function CalendarTab(props: TabProps): ReactElement {
       ) : null}
     </Stack>
   );
+  // Wider, the month grid keeps the page's whole width, which a scroll area would hold to the reading column.
+  return props.narrow ? <SocialDetailScroll>{page}</SocialDetailScroll> : page;
 }
 
 type ReplyEntry = Readonly<{ reply: SocialReply; post: SocialPublishedPost }>;
@@ -978,7 +975,7 @@ function RepliesTab(props: TabProps): ReactElement {
     />
   ) : null;
   return (
-    <Stack gap="medium">
+    <Stack gap="medium" grow style={{ minHeight: 0 }}>
       <Collection
         model={model}
         anatomy={anatomy}
@@ -1004,15 +1001,16 @@ function RepliesTab(props: TabProps): ReactElement {
         renderDetail={(key) => {
           const entry = byKey.get(String(key));
           return entry === undefined ? null : (
-            <PublishedPostDetail
-              key={entry.post.recordId}
-              post={entry.post}
-              replyPostId={entry.reply.postId}
-              clock={clock}
-              intents={intents}
-              mark={networkMark}
-              narrow={props.narrow}
-            />
+            <SocialDetailScroll key={entry.post.recordId}>
+              <PublishedPostDetail
+                post={entry.post}
+                replyPostId={entry.reply.postId}
+                clock={clock}
+                intents={intents}
+                mark={networkMark}
+                narrow={props.narrow}
+              />
+            </SocialDetailScroll>
           );
         }}
         empty={readFailures.length === 0 ? (
@@ -1277,6 +1275,7 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
         onValueChange={onTab}
         ariaLabel={t('plugins.social.tabs', 'Posts')}
         sharedPanel={panel}
+        layout="fill"
         testID="social.tabs"
       >
         <Tabs.Item

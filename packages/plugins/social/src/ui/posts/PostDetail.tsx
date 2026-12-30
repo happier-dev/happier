@@ -6,10 +6,12 @@ import {
   ContentInset,
   DetailsPaneFooter,
   FactStrip,
+  HAPPIER_PAGE_METRICS,
   Heading,
   Item,
   ItemGroup,
   Row,
+  ScrollArea,
   Select,
   Stack,
   Text,
@@ -498,6 +500,11 @@ export function ReplyRow(
       testID={`social.reply.${reply.id}`}
     />
   );
+}
+
+/** An opened detail scrolls on its own, and ends clear of its buttons: a thread is often longer than the page. */
+export function SocialDetailScroll(props: Readonly<{ children: ReactNode }>): ReactElement {
+  return <ScrollArea contentContainerStyle={{ paddingBottom: HAPPIER_PAGE_METRICS.groupSeparatorGapPx }}>{props.children}</ScrollArea>;
 }
 
 /** A published post: four quiet numbers, the thread as it went out, and what came back. */

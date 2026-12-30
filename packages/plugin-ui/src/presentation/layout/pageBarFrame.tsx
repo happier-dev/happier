@@ -2,6 +2,8 @@ import {
   Fragment,
   createContext,
   useContext,
+  useId,
+  useLayoutEffect,
   useState,
   useSyncExternalStore,
   type ReactElement,
@@ -86,6 +88,31 @@ function FrameBars({
       ))}
     </>
   );
+}
+
+const HappierScrollOutletContext = createContext<HappierPageBarFrame | null>(null);
+
+/**
+ * @internal The place beside a page's outermost scroll area for what is written inside its content but must not scroll
+ * with it: a pushed detail covers the visible page there, and a detail's footer ends it.
+ */
+export function HappierScrollOutletProvider(props: Readonly<{ children?: ReactNode }>): ReactElement {
+  const [store] = useState(createFrameStore);
+  return (
+    <>
+      <HappierScrollOutletContext.Provider value={store}>{props.children}</HappierScrollOutletContext.Provider>
+      <FrameBars store={store} />
+    </>
+  );
+}
+
+/** @internal Draws `node` beside the scroll area its author stands in. `false` outside one: draw it in place. */
+export function useHappierScrollOutlet(node: ReactNode): boolean {
+  const outlet = useContext(HappierScrollOutletContext);
+  const id = useId();
+  useLayoutEffect(() => { outlet?.setPortalNode(id, node); });
+  useLayoutEffect(() => () => { outlet?.removePortalNode(id); }, [id, outlet]);
+  return outlet !== null;
 }
 
 /** The nearest page bar frame, or null outside one (a dialog, a side panel): the bar then stays where it is authored. */

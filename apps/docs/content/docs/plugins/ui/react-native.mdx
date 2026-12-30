@@ -2709,6 +2709,9 @@ A `Collection` detail is pushed by the Collection itself, so it draws that same
 footer through `DetailsPaneFooter`: when `renderDetail` receives `pushed: true`,
 end the detail's own full-height column with
 `<DetailsPaneFooter>{primary}</DetailsPaneFooter>` after the part that scrolls.
+On a page that is one `ScrollArea` (the list scrolls with its header), end the detail
+the same way: Happier draws the footer at the end of that area, so it stays in reach.
+A `DetailsPane` opened there covers the visible page and scrolls on its own.
 Beside the list or in the host's details pane `pushed` is `false`: draw no footer
 and keep the primary in the details header's `actions`.
 

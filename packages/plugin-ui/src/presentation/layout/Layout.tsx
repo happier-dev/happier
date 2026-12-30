@@ -30,6 +30,7 @@ import {
   type HappierRetainedScrollInternal,
 } from '../../presentationHost/scrollActivity.js';
 import { useHappierPageChrome } from './pageChrome.js';
+import { HappierScrollOutletProvider } from './pageBarFrame.js';
 import { HappierColumnEdgeContext, useHappierColumnEdgePx } from './columnEdge.js';
 import { HAPPIER_PAGE_METRICS } from './pageMetrics.js';
 import { HappierScrollHeadContextInternal, type HappierScrollHeadClaim } from './scrollHead.js';
@@ -369,7 +370,7 @@ export function HappierScrollArea({
       {edgePx === 0 ? node : <HappierColumnEdgeContext.Provider value={edgePx}>{node}</HappierColumnEdgeContext.Provider>}
     </View>
   );
-  return (
+  const area = (
     <PluginUiPopoverScrollSourceProvider scrollSourceRef={scrollSourceRef}>
       <PluginUiScrollActivityProvider tracker={tracker}>
       <HappierScrollAreaNestedContext.Provider value={true}>
@@ -456,4 +457,5 @@ export function HappierScrollArea({
       </PluginUiScrollActivityProvider>
     </PluginUiPopoverScrollSourceProvider>
   );
+  return nested || scrollProps.horizontal === true ? area : <HappierScrollOutletProvider>{area}</HappierScrollOutletProvider>;
 }

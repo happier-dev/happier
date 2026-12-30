@@ -22,7 +22,8 @@ import { usePluginTheme, usePluginTranslation } from './PluginUiProvider.js';
 import { usePluginUiSurfaceBridge } from './surfaceBridge.js';
 import { useCollectionDetailHeadingBindingInternal } from './Focus.js';
 import { HappierColumnEdgeContext, useHappierColumnEdgePx } from '../presentation/layout/columnEdge.js';
-import { HappierPageBarFrameProvider } from '../presentation/layout/pageBarFrame.js';
+import { HappierPageBarFrameProvider, useHappierScrollOutlet } from '../presentation/layout/pageBarFrame.js';
+import { HappierScrollArea } from '../presentation/layout/Layout.js';
 import { HappierContentInset, HappierContentInsetPaddingContext } from '../presentation/layout/ContentInset.js';
 import { HappierTextActionEdgeContext } from '../presentation/interaction/textActionEdge.js';
 import { useHappierPageChromeInternal, HappierDetailPlaceContext, type HappierDetailPlaceItem, type HappierPageChromeInternal } from '../presentation/layout/pageChrome.js';
@@ -164,7 +165,18 @@ export function DetailsPane(props: DetailsPaneProps): ReactElement | null {
     );
   }
   if (!props.open) return null;
-  return <PushedDetail {...props} />;
+  return <PushedDetailInPage {...props} />;
+}
+
+/**
+ * A page that is one scroll area hands its pushed detail to the outlet beside that area: inside the content it would be
+ * as tall as the page's content and scroll away with it. The page scrolled for the detail there, so here it scrolls itself.
+ */
+function PushedDetailInPage(props: DetailsPaneProps): ReactElement | null {
+  const handedOver = useHappierScrollOutlet(
+    <PushedDetail {...props}><HappierScrollArea>{props.children}</HappierScrollArea></PushedDetail>,
+  );
+  return handedOver ? null : <PushedDetail {...props} />;
 }
 
 /** The detail as the page: over the page's content, on the page's ground, a back control, the title and the actions. */
@@ -496,9 +508,14 @@ export function PushedDetailHeader(props: Readonly<Pick<DetailsPaneProps, 'title
  *
  * `DetailsPane` draws it for its `footer`. A `Collection` detail places it itself as the last child of its own
  * full-height column when `renderDetail` receives `pushed: true`; the story above it scrolls and the footer stays.
+ * Written inside the content of a page's scroll area it stands at the end of that area instead of scrolling away.
  * Draw it only while pushed: beside the page the primary lives in the details pane's header actions.
  */
-export function DetailsPaneFooter(props: Readonly<{ children: ReactNode; testID?: string | undefined }>): ReactElement {
+export function DetailsPaneFooter(props: Readonly<{ children: ReactNode; testID?: string | undefined }>): ReactElement | null {
+  return useHappierScrollOutlet(<DetailsPaneFooterBand {...props} />) ? null : <DetailsPaneFooterBand {...props} />;
+}
+
+function DetailsPaneFooterBand(props: Readonly<{ children: ReactNode; testID?: string | undefined }>): ReactElement {
   const theme = usePluginTheme();
   const palette = useOptionalHappierUiPalette(theme) ?? resolveHappierUiPalette(theme);
   const materialColor = useHappierMaterialColorResolver();

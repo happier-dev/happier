@@ -19,7 +19,7 @@ import {
   type SocialPublishedPost,
   type SocialQueuedPost,
 } from '../model.js';
-import type { SocialNetworkMark } from './PostDetail.js';
+import { SocialDetailScroll, type SocialNetworkMark } from './PostDetail.js';
 import {
   accountTitle,
   compactNumber,
@@ -387,9 +387,9 @@ export function SocialCampaigns(props: SocialCampaignsProps): ReactElement {
             intents={props.intents}
           />
         );
-        return props.intents.renderMeasured
+        return <SocialDetailScroll key={campaign.tag}>{props.intents.renderMeasured
           ? props.intents.renderMeasured(campaign, detail)
-          : detail(campaign);
+          : detail(campaign)}</SocialDetailScroll>;
       }}
       empty={
         <SurfaceState

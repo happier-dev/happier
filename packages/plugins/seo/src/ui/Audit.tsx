@@ -17,6 +17,7 @@ import {
   ContentInset,
   DataTable,
   DetailsPaneFooter,
+  HAPPIER_PAGE_METRICS,
   Icon,
   IconButton,
   Item,
@@ -250,7 +251,7 @@ function IssueDetailBody(
   const text = usePluginTranslation();
   const { issue, detail } = props;
   return (
-    <Stack gap="large" testID="seo-issue-detail">
+    <Stack gap="large" testID="seo-issue-detail" style={{ paddingBottom: HAPPIER_PAGE_METRICS.groupSeparatorGapPx }}>
       {issue.reason ? <Text variant="body" tone="secondary" value={issue.reason} /> : null}
       {detail.share ? (
         <SharePreview share={detail.share} pages={issue.pages.length} />
