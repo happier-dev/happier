@@ -3,6 +3,7 @@ import * as zMini from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { ArtifactBodySavedByV1Schema, ArtifactSavedByV1Schema, type ArtifactSavedByV1 } from './artifactSavedByV1.js';
+import { ReturnedCheckV1Schema, type ReturnedCheckV1 } from './artifactReturnedV1.js';
 import { ArtifactCreateIdV1Schema } from './artifactIdV1.js';
 import { ArtifactRecipientKeyEnvelopesV1Schema } from './artifactAccessV1.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
@@ -45,8 +46,21 @@ export const ArtifactRevisionProvenanceV1Schema = lazyZodSchema(() => z.strictOb
   skillCreator: z.optional(ArtifactSavedByV1Schema),
   source: z.optional(ArtifactWorkspaceSourceV1Schema),
   restoredFromBodyVersion: z.optional(z.number().check(z.int(), z.positive(), z.int())),
+  /** What this version's maker checked, in their words. Naming checks again for the same version replaces all of them. */
+  checks: z.optional(z.strictObject({
+    by: ArtifactSavedByV1Schema,
+    at: z.int().check(z.nonnegative()),
+    items: z.array(ReturnedCheckV1Schema),
+  })),
 }));
 export type ArtifactRevisionProvenanceV1 = z.infer<typeof ArtifactRevisionProvenanceV1Schema>;
+/** `by` is the admitted caller, never something the input says. */
+export function recordArtifactVersionChecksV1(provenance: ArtifactRevisionProvenanceV1, checks: readonly ReturnedCheckV1[] | undefined,
+  by: ArtifactSavedByV1 | null | undefined, at: number): ArtifactRevisionProvenanceV1 {
+  if (checks === undefined || !by) return provenance;
+  const { checks: _earlier, ...version } = provenance;
+  return checks.length ? { ...version, checks: { by, at, items: [...checks] } } : version;
+}
 /** Separate owner/grant envelope, bound to the exact Artifact body revision. */
 export const ArtifactPrivateRevisionMetadataV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1), artifactId: preservedBoundedNfcString(191, 'Artifact ids'),

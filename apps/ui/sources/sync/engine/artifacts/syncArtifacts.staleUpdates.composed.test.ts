@@ -6,6 +6,7 @@ import { sealArtifactPrivateRevisionMetadata } from '@/sync/domains/artifacts/ac
 import { decodeBase64 } from '@/encryption/base64'
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1'
 import tweetnacl from 'tweetnacl'
+import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent'
 import { buildNewArtifactUpdate, buildUpdateArtifactUpdate } from '../../../../../server/sources/app/events/artifactEventPayloadBuilders'
 const key = new Uint8Array(32).fill(1)
 const codec = new ArtifactEncryption(key)
@@ -68,6 +69,27 @@ describe('applySocketArtifactUpdate stale guards', () => {
             getExistingArtifact: () => loaded ?? undefined, updateArtifact: value => { loaded = value },
             invalidateArtifactsSync: () => { throw new Error('Readable event must apply without refresh') }, log: { log: () => {} } })
         expect(loaded).toMatchObject({ body: 'Second', bodyVersion: 2, provenance: nextActor, isDecrypted: true })
+    })
+
+    it('shows what was checked on the version it has, and never carries it to the next version', async () => {
+        const checked = { savedBy: { kind: 'person' as const, accountId: 'owner' },
+            checks: { by: { kind: 'agent' as const, accountId: 'owner', sessionId: 's' }, at: 5, items: [{ name: 'Links', outcome: 'failed' as const }] } }
+        let loaded = buildArtifact({ storageMode: 'plain', provenance: { savedBy: checked.savedBy } })
+        const receive = async (header: { version: number }, provenanceOf: number, body?: { version: number }) => {
+            const sealed = body ? undefined : await sealArtifactPrivateRevisionMetadata({ mode: 'plain', artifactId: 'a1', bodyVersion: provenanceOf, provenance: checked })
+            loaded = await applySocketArtifactUpdate({ existingArtifact: loaded, createdAt: 9, dataEncryptionKey: null, provenance: sealed,
+                header: { ...header, value: encodePlainArtifactStoredContent({ title: 'new' }) },
+                body: body && { ...body, value: encodePlainArtifactStoredContent({ body: 'next' }) } })
+        }
+        // Its next version has not arrived here: what was checked on that one is not said of this one.
+        await receive({ version: 11 }, 21)
+        expect(loaded).toMatchObject({ headerVersion: 11, bodyVersion: 20, provenance: { savedBy: checked.savedBy }, isDecrypted: true })
+        expect(loaded.provenance).not.toHaveProperty('checks')
+        await receive({ version: 12 }, 20)
+        expect(loaded).toMatchObject({ headerVersion: 12, bodyVersion: 20, provenance: checked })
+        await receive({ version: 13 }, 0, { version: 21 })
+        expect(loaded).toMatchObject({ bodyVersion: 21, body: 'next' })
+        expect(loaded.provenance?.checks).toBeUndefined()
     })
 
     it('returns existing artifact unchanged when both updates are stale', async () => {

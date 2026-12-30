@@ -539,7 +539,7 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                     } else if (readArtifactReturnedV1(header)?.by.kind === 'account') {
                         throw forbidden();
                     }
-                    return await createDocument({ artifactId: args.artifactId, owner: args.owner, header, body, savedBy, signal });
+                    return await createDocument({ artifactId: args.artifactId, owner: args.owner, header, body, checks: args.checks, savedBy, signal });
                 }
                 case 'artifact.get': {
                     const args = ArtifactActionInputSchemasV1[actionId].parse(input);
@@ -651,7 +651,7 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                     }
                     const { savedBy, authorityCeiling } = artifactWriteAttributionFromActionContextV1(attributionContext, body !== undefined);
                     const result = await account.updateArtifactDocument({
-                        artifactId: args.artifactId, expectedRevision: args.expectedRevision, header: args.header, body, savedBy, signal,
+                        artifactId: args.artifactId, expectedRevision: args.expectedRevision, header: args.header, body, checks: args.checks, savedBy, signal,
                         restoredFromBodyVersion: 'restoredFromBodyVersion' in args ? args.restoredFromBodyVersion : undefined,
                         ...(crewMutation ? { crewMutation } : {}),
                         authorityCeiling, onBinaryCommitted,
@@ -696,7 +696,7 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                         ? context.artifactBinaryTransfer?.readOpenedWorkspaceFile?.() : undefined;
                     const source = await readWorkspaceFile(context, args.path, signal, args.workspace, args.entrypoint, openedBytes);
                     const content = prepareArtifactWorkspaceFileV1({ ...source, input: args });
-                    return await createDocument({ header: content.header, body: content.binary ?? content.body, source: content.source, savedBy: artifactSavedByFromActionContextV1(attributionContext), signal });
+                    return await createDocument({ header: content.header, body: content.binary ?? content.body, source: content.source, checks: args.checks, savedBy: artifactSavedByFromActionContextV1(attributionContext), signal });
                 }
                 case 'artifact.public_link.comments.list':
                 case 'artifact.public_link.comments.set_hidden':

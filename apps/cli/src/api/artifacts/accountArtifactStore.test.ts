@@ -3936,7 +3936,7 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
     homeNamesItself();
     const store = createAccountArtifactStore({ credentials: { token: 'token', encryption: deviceCustody(memberSecret) }, getAccountEncryptionMode: async () => 'e2ee' });
     expect(await store.update({ artifactId: team.id, expectedRevision: { headerVersion: 1, bodyVersion: 1 }, header: { title: 'Sealed guide' }, body: 'new',
-      savedBy: { kind: 'person', accountId: 'member' } })).toMatchObject({ ok: true });
+      checks: [{ name: 'Links', outcome: 'passed' }], savedBy: { kind: 'person', accountId: 'member' } })).toMatchObject({ ok: true });
     const [[, write]] = mockPost.mock.calls;
     expect(decryptWithDataKey(decodeBase64(write.body), dataKey)).toEqual({
       body: 'new', savedBy: { kind: 'person', accountId: 'member' },

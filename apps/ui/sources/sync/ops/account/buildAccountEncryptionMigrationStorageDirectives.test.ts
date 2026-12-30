@@ -1065,8 +1065,10 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
             revision: { headerVersion: 1, bodyVersion: 3 }, metadata: { title: '  Shared  ' } };
         const expectedWorkflowHeader = { kind: workflowHeader.kind, definitionId: artifactId, metadata: { title: 'Shared' } };
         const source = { sessionId: 'source-session', runId: 'source-run', machineId: 'source-machine', path: 'private/workspace.txt', sha: 'a'.repeat(64) };
-        const retainedProvenance = { savedBy: { kind: 'agent' as const, accountId: 'account-a', sessionId: 'historic-session' }, source, restoredFromBodyVersion: 1 };
-        const headProvenance = { savedBy: { kind: 'person' as const, accountId: 'account-a' }, source };
+        const retainedProvenance = { savedBy: { kind: 'agent' as const, accountId: 'account-a', sessionId: 'historic-session' }, source, restoredFromBodyVersion: 1,
+            checks: { by: { kind: 'agent' as const, accountId: 'account-a', sessionId: 'historic-session' }, at: 4, items: [{ name: 'Links', outcome: 'failed' as const }] } };
+        const headProvenance = { savedBy: { kind: 'person' as const, accountId: 'account-a' }, source,
+            checks: { by: { kind: 'person' as const, accountId: 'account-a' }, at: 5, items: [{ name: 'Opened on a phone', outcome: 'passed' as const }] } };
         expect(workflowDefinitionArtifactSharingAdapterV1.canShare({ artifactId, header: workflowHeader,
             revision: workflowHeader.revision })).toBe(true);
         const rows = [{ id: artifactId, ownership: { kind: 'ordinary' as const }, publicAudience: 'none' as const, header: encodePlainArtifactStoredContent(workflowHeader),

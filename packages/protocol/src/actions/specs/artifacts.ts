@@ -104,6 +104,9 @@ export const ARTIFACT_ACTION_COPY = {
 /** Where and in which format an Agent finds the file; a person reads the shorter sentence above. */
 const ARTIFACT_EXPORT_AGENT_DESCRIPTION = 'Save the latest or a selected retained version into the invoking session’s workspace or on the answering client. Client text downloads use Markdown, HTML, or the document’s source code extension. Portable Role and Profile documents save on the answering client. Existing workspace files are preserved unless overwrite is approved.';
 
+/** An Agent names its checks when it saves; a person has no field for them. */
+const MAKER_CHECKS_AGENT_NOTE = 'Say in checks what you really tested on this version, each with its outcome.';
+
 const ARTIFACT_SORT_LABELS = {
   updated_desc: 'Recently updated', created_desc: 'Recently created', title_asc: 'Title', size_desc: 'Largest first',
 } satisfies Record<ArtifactListSortV1, string>;
@@ -180,7 +183,9 @@ export const ARTIFACT_ACTION_SPECS: readonly (PreNormalizedActionSpec & Readonly
     ...(id === 'artifact.public_link.comments.reply' || id === 'artifact.public_link.comments.set_hidden'
       ? { approvalPolicy: { uiConfirmation: 'direct' as const, mountedHostedUiDirect: true as const } } : {}),
     title: ARTIFACT_ACTION_COPY[id][0], ...ARTIFACT_ACTION_COPY[id][2],
-    description: id === 'artifact.export' ? ARTIFACT_EXPORT_AGENT_DESCRIPTION : ARTIFACT_ACTION_COPY[id][1],
+    description: id === 'artifact.export' ? ARTIFACT_EXPORT_AGENT_DESCRIPTION
+      : id === 'artifact.create' || id === 'artifact.update' || id === 'artifact.publish_from_file'
+        ? `${ARTIFACT_ACTION_COPY[id][1]} ${MAKER_CHECKS_AGENT_NOTE}` : ARTIFACT_ACTION_COPY[id][1],
     safety: read ? 'safe' : 'danger', sideEffectClass: read || id === 'artifact.public_link.list' ? 'read' : 'write',
     // Every document lies in the executing Account. A copy saved to the Session's files or to the App changes none; it is refused where `artifact.get` is.
     changesAccount: !read && id !== 'artifact.public_link.list' && id !== 'artifact.export',

@@ -14,6 +14,7 @@ import { useActiveServerAccountScope, useStorage } from '@/sync/domains/state/st
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { ResultPicture, type ResultPictureEntry, type ResultPictureSize } from './ResultPicture';
+import { describeResultChecks } from './ResultChecks';
 import { presentReturnedResult } from './returnedResult';
 
 export type WhatCameBackItem = Readonly<{
@@ -115,9 +116,12 @@ function ReturnedResultRow({ item, serverId, divided, layout, pictures, origin }
     const audience = useReturnedResultAudience(layout === 'sheet' ? entry : null);
     // Things that came back on their own are first versions, until a newer one came back.
     const versionInLine = layout === 'cards' && version !== undefined && version > 1 ? t('artifacts.browser.history.version', { n: version }) : null;
+    // What its maker checked says more than what kind of thing it is.
+    const checked = unavailable || problem ? null : describeResultChecks('checks' in reference ? reference.checks : undefined);
     return <ResultRow testID={item.testID} icon={icon} entry={entry} plain={!kept && reference.kind !== 'workspace_file'} pictures={pictures} title={title} divided={divided} problem={Boolean(problem)}
         version={layout === 'sheet' ? version : undefined}
-        fact={unavailable ? t('common.unavailable') : problem ?? joinHappierFacts(versionInLine, audience ?? fact, origin)} open={press && open ? { label: open, onPress: press } : undefined} />;
+        checked={checked}
+        fact={unavailable ? t('common.unavailable') : problem ?? joinHappierFacts(versionInLine, checked ? null : audience ?? fact, origin)} open={press && open ? { label: open, onPress: press } : undefined} />;
 }
 
 /** The bordered sheet rows of results stand on. */
@@ -143,6 +147,8 @@ export function ResultRow(props: Readonly<{
     print?: boolean;
     title: string;
     fact?: string | null;
+    /** What was checked on it leads its line, which then stays one line. */
+    checked?: ReturnType<typeof describeResultChecks>;
     version?: number;
     /** One more line, drawn by the place that shows it. */
     below?: React.ReactNode;
@@ -155,7 +161,7 @@ export function ResultRow(props: Readonly<{
 }>) {
     const { theme } = useUnistyles();
     const phone = useDeviceType() === 'phone';
-    const { testID, title, fact, problem, open } = props;
+    const { testID, title, fact, checked, problem, open } = props;
     const version = props.version === undefined ? null : t('artifacts.browser.history.version', { n: props.version });
     const versionWords = version ? <Text testID={`${testID}:version`} variant="meta" style={[styles.fact, styles.version]}>{version}</Text> : null;
     const content = <>
@@ -163,7 +169,11 @@ export function ResultRow(props: Readonly<{
             size={props.pictures ?? 'regular'} sheet={(!props.plain || Boolean(props.livePage)) && !problem} print={props.print} problem={problem} />
         <View style={styles.words}>
             <Text variant="label" emphasis="semiBold" style={styles.title}>{title}</Text>
-            {fact ? <Text testID={problem ? `${testID}:problem` : `${testID}:fact`} variant="body" style={styles.fact}>{fact}</Text> : null}
+            {checked ? <Text testID={`${testID}:checks`} variant="body" numberOfLines={1} style={styles.fact}>
+                {checked.map(({ words, failed }, index) => <React.Fragment key={index}>
+                    {index > 0 ? ' · ' : null}{failed ? <Text variant="body" style={styles.failed}>{words}</Text> : words}
+                </React.Fragment>)}{fact ? ` · ${fact}` : null}
+            </Text> : fact ? <Text testID={problem ? `${testID}:problem` : `${testID}:fact`} variant="body" style={styles.fact}>{fact}</Text> : null}
             {phone ? versionWords : null}
             {props.below}
         </View>
@@ -173,7 +183,7 @@ export function ResultRow(props: Readonly<{
     const rule = props.divided ? styles.divided : null;
     if (!open) return <View testID={testID} style={[styles.row, rule]}>{content}</View>;
     return <HappierPressable testID={testID} accessibilityRole="link"
-        accessibilityLabel={[title, fact, version, open.label].filter(Boolean).join('. ')} onPress={open.onPress}
+        accessibilityLabel={[title, ...(checked ?? []).map(({ words }) => words), fact, version, open.label].filter(Boolean).join('. ')} onPress={open.onPress}
         style={({ hovered, pressed }) => [styles.row, rule, pressed ? styles.pressed : hovered ? styles.hovered : null]}>
         {content}
     </HappierPressable>;
@@ -207,5 +217,6 @@ const styles = StyleSheet.create((theme) => ({
     words: { flex: 1, minWidth: 0 },
     title: { color: theme.colors.text.primary },
     fact: { color: theme.colors.text.secondary },
+    failed: { color: theme.colors.state.danger.textForeground },
     version: { flexShrink: 0, fontVariant: ['tabular-nums'] },
 }));

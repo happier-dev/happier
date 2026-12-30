@@ -5,6 +5,7 @@ import type { CliMachineActionCall } from './machineTransport';
 import type { CliProjectAdmission } from './projectAdmission';
 import type { CliActionDepsParams } from './types';
 import { createTargetedActionRpcRequestV1 } from '@happier-dev/protocol/actions/actionRpcTransport';
+import { artifactSavedByFromActionContextV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { createArtifactAccessActionsV1 } from '@happier-dev/protocol/actions/executor/artifactAccessActions';
 import { createWidgetSurfaceArtifactPortV1, readWidgetSurfaceArtifactV1, WIDGET_SURFACE_ARTIFACT_KIND_V1, WidgetAreaMutationErrorV1 } from '@happier-dev/protocol/widgets/widgetSurfaceArtifactV1';
 import type { CliWidgetActionDeps } from './widgets';
@@ -59,7 +60,7 @@ export function createCliArtifactsActionDeps(
     projectHomeAdmission: CliProjectAdmission['projectHomeAdmission'];
   }>,
 ): Pick<ActionExecutorDeps, 'allocateLibraryArtifactId' | 'artifactAction' | 'artifactAccessAction' | 'sharedArtifactFolderAction'> & {
-  recordArtifactReturn: (input: Parameters<AccountArtifactStore['recordReturn']>[0], context: ActionExecutorContext) => Promise<unknown>;
+  recordArtifactReturn: (input: Omit<Parameters<AccountArtifactStore['recordReturn']>[0], 'savedBy'>, context: ActionExecutorContext) => Promise<unknown>;
 } {
   const resolveArtifactCaller = async (caller: ActionExecutorContext, actionId: ArtifactHostActionInvocationV1['actionId'], isReturnedFile = false) => {
     const callerContext = artifactCallerContext(caller);
@@ -112,7 +113,7 @@ export function createCliArtifactsActionDeps(
     recordArtifactReturn: async (input, context) => {
       const admitted = await resolveArtifactCaller(context, ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1, true);
       if (!admitted.ok) return admitted;
-      const record = () => admitted.store.recordReturn(input);
+      const record = () => admitted.store.recordReturn({ ...input, savedBy: artifactSavedByFromActionContextV1(admitted.context) });
       return params.serverHttpBaseUrl ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, record) : record();
     },
     allocateLibraryArtifactId: async (context, source) => {

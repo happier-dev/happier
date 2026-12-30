@@ -148,10 +148,11 @@ function readableRawArtifactHeader(artifact: DecryptedArtifact | null): Readonly
 }
 
 const artifactAccessProjectionSchema = pick(ArtifactHttpReadV1Schema, { ownerAccountId: true, owner: true, access: true, canManageGrants: true, canDelete: true });
-type ArtifactCreateOperation = Readonly<{ creationSource?: string; artifactId?: string; idScope?: ArtifactIdScopeV1; owner?: ArtifactOwnerV1; header: Readonly<Record<string, unknown>>; body: ArtifactBodyInput; savedBy?: ArtifactSavedByV1 | null; source?: ArtifactWorkspaceSourceV1; memoryDecisionSource?: CoordinationMessageRefV1; reviewMetadata?: ReviewMetadataWriteV1; signal?: AbortSignal }>;
+type ArtifactCreateOperation = Readonly<{ creationSource?: string; artifactId?: string; idScope?: ArtifactIdScopeV1; owner?: ArtifactOwnerV1; header: Readonly<Record<string, unknown>>; body: ArtifactBodyInput; savedBy?: ArtifactSavedByV1 | null; source?: ArtifactWorkspaceSourceV1; checks?: Parameters<typeof updateArtifactWithHeaderViaApi>[0]['checks']; memoryDecisionSource?: CoordinationMessageRefV1; reviewMetadata?: ReviewMetadataWriteV1; signal?: AbortSignal }>;
 type ArtifactUpdateOperation = Omit<Parameters<WorkflowDefinitionArtifactOperations['update']>[0], 'body' | 'savedBy'> & Readonly<{
     body?: ArtifactBodyInput;
     savedBy?: ArtifactSavedByV1 | null;
+    checks?: Parameters<typeof updateArtifactWithHeaderViaApi>[0]['checks'];
     restoredFromBodyVersion?: number;
     reviewMetadata?: ReviewMetadataWriteV1;
     authorityCeiling?: Parameters<typeof updateArtifactWithHeaderViaApi>[0]['authorityCeiling'];
@@ -1175,10 +1176,10 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                     ...(page.hasUnclassified === undefined ? {} : { hasUnclassified: page.hasUnclassified }),
                     ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}) };
         };
-        const createArtifactDocument = async ({ creationSource, artifactId, idScope, owner, header, body, savedBy, source, memoryDecisionSource, reviewMetadata, signal: operationSignal }: ArtifactCreateOperation) => {
+        const createArtifactDocument = async ({ creationSource, artifactId, idScope, owner, header, body, savedBy, source, checks, memoryDecisionSource, reviewMetadata, signal: operationSignal }: ArtifactCreateOperation) => {
             assertCurrent();
             const { artifact: created } = await createArtifactWithHeaderResultViaApi({ ...await artifactParams(), creationSource, artifactId, idScope, owner, signal: operationSignal ?? signal,
-                header, body, source, memoryDecisionSource, reviewMetadata, savedBy: savedBy === undefined ? { kind: 'person', accountId } : savedBy,
+                header, body, source, checks, memoryDecisionSource, reviewMetadata, savedBy: savedBy === undefined ? { kind: 'person', accountId } : savedBy,
                 addArtifact: (artifact) => {
                     if (canPublish()) storage.getState().addArtifact(artifact);
                 },
@@ -1187,7 +1188,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             return { artifactId: created.id, artifact: created,
                 revision: { headerVersion: created.headerVersion, bodyVersion: created.bodyVersion } };
         };
-        const updateArtifactDocument = async ({ artifactId, expectedRevision, header, body, savedBy, restoredFromBodyVersion, memoryDecisionSource, reviewMetadata, authorityCeiling, approvalProfileRulesChange, submitUpdate, crewMutation, onBinaryCommitted, signal: operationSignal }: ArtifactUpdateOperation,
+        const updateArtifactDocument = async ({ artifactId, expectedRevision, header, body, savedBy, checks, restoredFromBodyVersion, memoryDecisionSource, reviewMetadata, authorityCeiling, approvalProfileRulesChange, submitUpdate, crewMutation, onBinaryCommitted, signal: operationSignal }: ArtifactUpdateOperation,
             admittedArtifact?: DecryptedArtifact) => {
                 // The caller validated its change against an exact read, which published this row. While
                 // the scoped store still holds that revision it is the write's basis; the CAS fences it.
@@ -1206,7 +1207,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 const publication: { artifact?: DecryptedArtifact; approvalProfileConnectionsNeedUpdate?: boolean } = {};
                 try {
                     await updateArtifactWithHeaderViaApi({ ...await artifactParams(), artifactId, expectedRevision, signal: operationSignal ?? signal,
-                        header: prepared.header, body, restoredFromBodyVersion, memoryDecisionSource, reviewMetadata, authorityCeiling, approvalProfileRulesChange, submitUpdate, savedBy: savedBy === undefined ? { kind: 'person', accountId } : savedBy, basis: current,
+                        header: prepared.header, body, checks, restoredFromBodyVersion, memoryDecisionSource, reviewMetadata, authorityCeiling, approvalProfileRulesChange, submitUpdate, savedBy: savedBy === undefined ? { kind: 'person', accountId } : savedBy, basis: current,
                         retry: onBinaryCommitted ? 'none' : undefined,
                         getArtifact: (id) => canPublish() ? storage.getState().artifacts[id] : undefined,
                         updateArtifact: (artifact, acknowledgement) => {

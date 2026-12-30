@@ -39,7 +39,7 @@ function buildDelegateGuidanceBlock(hasSession: boolean): string {
     '  "deliverables": [{ "id": "string", "title": "string", "details": "string (optional)" }]',
     '}',
     'When available, add evidence references in an optional `evidence` array: check_outcome (name, outcome passed/failed/skipped), pull_request (url), screenshot (artifactId), or preview_url (url). Add optional `deviations` and `nextStep` strings. Do not include evidence bodies.',
-    ...(hasSession ? ['List returned files as workspace_file evidence with a relative path and optional title.'] : []),
+    ...(hasSession ? ['List returned files as workspace_file evidence with a relative path, an optional title and checks (name, outcome) for what you really tested on it.'] : []),
   ].join('\n');
 }
 

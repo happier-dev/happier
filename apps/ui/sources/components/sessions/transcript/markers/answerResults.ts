@@ -3,6 +3,7 @@ import {
   ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1,
 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { ReturnedCheckV1Schema } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import type { WorkerDeliverableReferenceV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 
 import type { TranscriptRowShellItem } from '@/components/sessions/transcript/measurement/transcriptRowShellSignature';
@@ -27,6 +28,8 @@ function readSaved(message: Extract<Message, { kind: 'tool-call' }>, actionId: S
   const title = words(said.title);
   const mime = words(said.mime);
   const sourcePath = isRecord(input) && actionId === ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1 ? words(input.path) : undefined;
+  const checks = isRecord(input) && Array.isArray(input.checks)
+    ? input.checks.flatMap(check => ReturnedCheckV1Schema.safeParse(check).data ?? []) : [];
   for (const candidate of readHappierActionToolResultCandidates(tool.result, tool.input)) {
     const output = isRecord(candidate) && candidate.ok === true && 'result' in candidate ? candidate.result : candidate;
     const saved = ArtifactActionOutputSchemasV1[actionId].safeParse(output);
@@ -36,6 +39,8 @@ function readSaved(message: Extract<Message, { kind: 'tool-call' }>, actionId: S
       result: {
         kind: 'artifact', artifactId: saved.data.artifactId, bodyVersion: saved.data.revision.bodyVersion,
         ...(title ? { title } : {}), ...(mime ? { mime } : {}), ...(sourcePath ? { sourcePath } : {}),
+        // Always named, so what was checked on an earlier version never stands beside a later one.
+        checks,
       },
     };
   }

@@ -3,6 +3,13 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 
 const id = z.string().check(z.minLength(1));
 
+/** One check its maker ran on a result, in the maker's own words. It never means that somebody else looked at it. */
+export const ReturnedCheckV1Schema = lazyZodSchema(() => z.strictObject({
+  name: z.string().check(z.trim(), z.minLength(1)),
+  outcome: z.enum(['passed', 'failed', 'skipped']),
+}));
+export type ReturnedCheckV1 = z.infer<typeof ReturnedCheckV1Schema>;
+
 /**
  * Identifies who kept the entry and when. It lives in the Artifact's private
  * header, so it is sealed and opened with the entry itself.

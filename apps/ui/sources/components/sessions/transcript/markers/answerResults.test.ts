@@ -53,6 +53,17 @@ describe('placeAnswerResults', () => {
         expect(rows.find(row => row.kind === 'transcript-marker')).toMatchObject({ marker: { results: [{ title: 'Letter, shorter' }] } });
     });
 
+    it('says what was checked on the version it shows, never what was checked on an earlier one', () => {
+        const checks = [{ name: 'Links', outcome: 'failed' }, { name: 'Broken row' }];
+        const saved = (seq: number, actionId: string, bodyVersion: number, extra: object) => call(seq, 'mcp__happier__action_execute',
+            { actionId, input: { artifactId: 'letter', header: { title: 'Letter' }, body: 'Hi', ...extra } }, kept('letter', bodyVersion));
+        const checksOf = (messages: readonly Message[]) => rowsOf(messages).flatMap(row => row.kind === 'transcript-marker' && row.marker.type === 'results'
+            ? row.marker.results.map(result => result.checks ?? []) : []);
+        const first = [user(1), saved(2, 'artifact.create', 1, { checks })];
+        expect(checksOf([...first, agent(3)])).toEqual([[{ name: 'Links', outcome: 'failed' }]]);
+        expect(checksOf([...first, saved(3, 'artifact.update', 2, {}), agent(4)])).toEqual([[]]);
+    });
+
     it('still shows them when the person hides the steps, and keeps every row as it is when nothing was made', () => {
         expect(shape(rowsOf([user(1), agent(2), publish(3, 'page', 'a.html'), agent(4)], 'hidden'))).toEqual(['m1', 'm2', ['page@1'], 'm4']);
         expect(shape(rowsOf([user(1), publish(2, 'page', 'a.html', 'running')])).filter(Array.isArray)).toEqual([]);

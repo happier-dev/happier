@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { basename, isAbsolute, join, relative, sep } from 'node:path';
 import { assembleArtifactHtmlBundleV1, isArtifactHtmlBundleEntrypointV1, prepareArtifactWorkspaceFileV1 } from '@happier-dev/protocol/artifacts/artifactWorkspaceFileV1';
 import type { ArtifactSavedByV1 } from '@happier-dev/protocol';
-import { ARTIFACT_RETURNED_BODY_VERSION_V1, type ArtifactReturnPublicationV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
+import { ARTIFACT_RETURNED_BODY_VERSION_V1, type ArtifactReturnPublicationV1, type ReturnedCheckV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { UiSurfaceCapabilityRequestV1 } from '@happier-dev/protocol/plugins/contributions/ui/hostedHtmlCapabilitiesV1';
 import { configuration } from '@/configuration';
@@ -230,13 +230,13 @@ export async function publishArtifactFromWorkspaceFile(params: Readonly<{
   store: ReturnType<typeof createAccountArtifactStore>;
   caller: ArtifactWorkspaceCaller;
   input: Readonly<{ path: string; entrypoint?: string; title?: string; mime?: string; kind?: string;
-    requestedCapabilities?: UiSurfaceCapabilityRequestV1; expectedSha256?: string }>;
+    checks?: readonly ReturnedCheckV1[]; requestedCapabilities?: UiSurfaceCapabilityRequestV1; expectedSha256?: string }>;
   savedBy?: ArtifactSavedByV1;
   returnPublication?: ArtifactReturnPublicationV1;
   signal?: AbortSignal;
 }>) {
   const { returnPublication, store } = params;
-  const options = { savedBy: params.savedBy, ...(params.signal ? { signal: params.signal } : {}) };
+  const options = { savedBy: params.savedBy, checks: params.input.checks, ...(params.signal ? { signal: params.signal } : {}) };
   // The same output of the same report is one entry, even if its file changed, was renamed or is gone. Home could test
   // guesses against the id of a sealed entry, so the file's name isn't part of it.
   let artifactId: string | undefined;

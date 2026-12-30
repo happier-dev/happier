@@ -11,6 +11,11 @@ describe('private skill record attribution', () => {
     expect(preserveSkillCreatorV1({ header, isCreate: false, currentProvenance })).toEqual(currentProvenance);
     expect(preserveSkillCreatorV1({ header, isCreate: false, currentProvenance: { savedBy: editor } })).toBeUndefined();
   });
+  it('never says of a new version without an author what was checked on the one before', () => {
+    const checks = { by: creator, at: 1, items: [{ name: 'Links', outcome: 'passed' as const }] };
+    expect(preserveSkillCreatorV1({ header, isCreate: false, currentProvenance: { savedBy: editor, skillCreator: creator, checks } }))
+      .toEqual({ savedBy: editor, skillCreator: creator });
+  });
   it('keeps legacy absence after an edit rather than claiming the later writer created it', () => {
     expect(preserveSkillCreatorV1({ header, isCreate: false, currentProvenance: { savedBy: creator },
       provenance: { savedBy: editor } })).toEqual({ savedBy: editor });

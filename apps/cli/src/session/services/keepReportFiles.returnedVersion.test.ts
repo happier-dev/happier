@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import axios from 'axios';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { readArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
+import { readArtifactReturnedV1, type ReturnedCheckV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { createWorkflowDefinitionActions } from '@happier-dev/protocol/actions/executor/workflowDefinitions';
 import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
@@ -100,17 +100,17 @@ describe('existing entries listed in a worker report', () => {
   });
   afterEach(async () => { vi.restoreAllMocks(); await rm(directory, { recursive: true, force: true }); });
 
-  const publish = async ({ latest = 2, returned = true, projectKey = 'shop' }: {
-    latest?: number; returned?: boolean; projectKey?: string | null;
+  const publish = async ({ latest = 2, returned = true, projectKey = 'shop', savedBy }: {
+    savedBy?: { kind: 'person'; accountId: string }; latest?: number; returned?: boolean; projectKey?: string | null;
   } = {}) => {
     const owner = store();
     const authored = { title: 'Person’s title', ...(projectKey ? { projectKey } : {}), note: { source: 'workspace' }, ...(returned ? { returned: legacyReturn } : {}) };
-    const created = await owner.create({ header: authored, body: 'version 1' });
+    const created = await owner.create({ header: authored, body: 'version 1', savedBy });
     const id = created.artifactId;
     for (let version = 2; version <= latest; version++) {
       const previous = await reopen(id);
       if (!previous?.header) throw new Error('Test setup could not open the entry');
-      expect(await owner.update({ artifactId: id, header: previous.header, body: `version ${version}`,
+      expect(await owner.update({ artifactId: id, header: previous.header, body: `version ${version}`, savedBy,
         expectedRevision: previous.revision })).toMatchObject({ ok: true });
     }
     const original = await reopen(id);
@@ -119,11 +119,11 @@ describe('existing entries listed in a worker report', () => {
     return { id, original };
   };
 
-  const post = async (id: string, version?: number, { worker = sessionId, requester = accountId, sessionProject, signal }: {
-    worker?: string; requester?: string; sessionProject?: string; signal?: AbortSignal;
+  const post = async (id: string, version?: number, { worker = sessionId, requester = accountId, sessionProject, signal, checks }: {
+    checks?: ReturnedCheckV1[]; worker?: string; requester?: string; sessionProject?: string; signal?: AbortSignal;
   } = {}) => {
     const item = { kind: 'artifact' as const, artifactId: id, ...(version === undefined ? {} : { bodyVersion: version }),
-      title: 'Report title', mime: 'text/plain', sourcePath: 'notes.txt' };
+      title: 'Report title', mime: 'text/plain', sourcePath: 'notes.txt', ...(checks ? { checks } : {}) };
     const committed: SessionUpdatePostInputV1[] = [];
     const deps = createCliActionDeps({
       token, credentials: credentials(), sessionId: worker, mode: 'plain', ctx: null,
@@ -171,6 +171,49 @@ describe('existing entries listed in a worker report', () => {
     await post(id, 1, { worker: 'late-worker' });
     expect(attempted).toHaveLength(1);
     expect((await reopen(id))?.header).toEqual(opened?.header);
+  });
+
+  const links = { name: 'Every link opens', outcome: 'failed' } as const;
+  const phone = { name: 'Opened on a phone', outcome: 'passed' } as const;
+  const savedBy = { kind: 'person', accountId } as const;
+
+  it.each(['plain', 'e2ee'] as const)('keeps what a report says was checked with that %s version alone, and the newest report wins', async encryption => {
+    mode = encryption;
+    const { id, original } = await publish({ latest: 1, savedBy });
+    await post(id, 1, { checks: [links] });
+    await post(id, 1, { checks: [phone] });
+    const checked = await reopen(id);
+    expect(checked?.revision.bodyVersion).toBe(1);
+    // The rest of what is known about the version stays as it was.
+    expect(checked?.provenance).toEqual({ ...original.provenance,
+      checks: { by: { kind: 'agent', accountId, sessionId }, at: expect.any(Number), items: [phone] } });
+    // Whoever opens the document by a link gets its header: nothing of it says what was checked.
+    expect(JSON.stringify(checked?.header)).not.toContain(phone.name);
+
+    const next = await store().update({ artifactId: id, header: checked!.header!, body: 'version 2', savedBy, expectedRevision: checked!.revision });
+    expect(next).toMatchObject({ ok: true });
+    expect((await reopen(id))?.provenance).not.toHaveProperty('checks');
+  });
+
+  it('writes nothing about a version somebody has replaced meanwhile, and still keeps the report', async () => {
+    const { id, original } = await publish({ savedBy });
+    beforeWrite = async () => {
+      expect(await store().update({ artifactId: id, header: original.header!, body: 'version 3', savedBy,
+        expectedRevision: original.revision })).toMatchObject({ ok: true });
+    };
+    await post(id, 2, { checks: [links] });
+    const opened = await reopen(id);
+    expect(opened).toMatchObject({ body: 'version 3', revision: { bodyVersion: 3 } });
+    expect(opened?.provenance).not.toHaveProperty('checks');
+    expect(attempted.at(-1)).not.toHaveProperty('provenance');
+  });
+
+  it('leaves a colleague’s document and a foreign requester’s checks alone', async () => {
+    const { id } = await publish();
+    const before = home.rows.get(id);
+    await post(id, 2, { requester: 'different-account', checks: [links] });
+    expect(home.rows.get(id)).toEqual(before);
+    expect(attempted).toEqual([]);
   });
 
   it('creates a record for an entry that has never been returned', async () => {

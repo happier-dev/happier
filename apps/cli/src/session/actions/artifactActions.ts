@@ -149,7 +149,7 @@ export function createCliArtifactActions(params: Readonly<{
             content = 'uploadPath' in input ? await readUpload(args.context, input, signal) : { body: input.body };
           }
           const { savedBy } = artifactWriteAttributionFromActionContextV1(args.context, true);
-          return await params.store.create({ artifactId: input.artifactId, ...(input.owner ? { owner: input.owner } : {}), header: input.header, ...content, savedBy, ...(signal ? { signal } : {}),
+          return await params.store.create({ artifactId: input.artifactId, ...(input.owner ? { owner: input.owner } : {}), header: input.header, checks: input.checks, ...content, savedBy, ...(signal ? { signal } : {}),
             ...(effectAuthorization ? { authorizationHeaders: effectAuthorization(args.context, args.actionId) } : {}) });
         }
         case 'artifact.get': {
@@ -266,7 +266,7 @@ export function createCliArtifactActions(params: Readonly<{
             content = { body: input.body };
           }
           const { savedBy, authorityCeiling } = artifactWriteAttributionFromActionContextV1(args.context, content !== undefined);
-          const result = await params.store.update({ artifactId: input.artifactId, header: input.header,
+          const result = await params.store.update({ artifactId: input.artifactId, header: input.header, checks: input.checks,
             expectedRevision: input.expectedRevision, ...content, savedBy, ...(signal ? { signal } : {}),
             restoredFromBodyVersion: 'restoredFromBodyVersion' in input ? input.restoredFromBodyVersion : undefined,
             authorityCeiling,

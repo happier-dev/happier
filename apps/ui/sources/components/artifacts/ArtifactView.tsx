@@ -21,6 +21,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { formatRelativeTime, formatRelativeTimeShort, formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
+import { ResultChecks } from '@/components/results/ResultChecks';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { PaneLoadingFallback } from '@/components/ui/panels/PaneLoadingFallback';
 import { Text } from '@/components/ui/text/Text';
@@ -400,6 +401,8 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
             <ArtifactActions {...actions} presentation="result" />
         </View>}
         <ArtifactResultFacts {...facts} earlier={earlier !== null} openThreadList={openThreadList} />
+        {openedVersion === undefined ? null : <ResultChecks checks={artifact.provenance?.checks} bodyVersion={openedVersion}
+            serverId={fileSourceServerId} readerAccountId={activeFileSourceScope?.accountId ?? null} />}
         <ArtifactMadeBy {...facts} />
     </>;
     if (props.presentation === 'pane') {

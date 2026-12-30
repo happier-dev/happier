@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 import type { SessionUpdatePostOutputV1, WorkerDeliverableReferenceV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
-import type { ArtifactReturnedV1, ArtifactReturnPublicationV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
+import type { ArtifactReturnedV1, ArtifactReturnPublicationV1, ReturnedCheckV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { configuration } from '@/configuration';
@@ -17,6 +17,8 @@ type ListedArtifact = Extract<WorkerDeliverableReferenceV1, { kind: 'artifact' }
 function isVersionedArtifact(item: WorkerDeliverableReferenceV1): item is ListedArtifact {
   return item.kind === 'artifact' && item.bodyVersion !== undefined;
 }
+
+const checked = ({ checks }: Pick<ListedArtifact, 'checks'>) => checks?.length ? { checks } : {};
 
 type WorkspaceFile = Extract<WorkerDeliverableReferenceV1, { kind: 'workspace_file' }>;
 type FileNotKept = NonNullable<SessionUpdatePostOutputV1['filesNotKept']>[number];
@@ -38,9 +40,9 @@ export async function keepReportFiles<Report extends Readonly<{ deliverables?: r
   /** Ends publication while allowing the host to commit the completed report. */
   publicationSignal?: AbortSignal;
   /** `artifact.publish_from_file` of the host that commits the report, in the requester's own context. */
-  publish: (file: Readonly<{ path: string; title?: string }>, returnPublication: ArtifactReturnPublicationV1,
+  publish: (file: Readonly<{ path: string; title?: string; checks?: ReturnedCheckV1[] }>, returnPublication: ArtifactReturnPublicationV1,
     signal?: AbortSignal) => Promise<unknown>;
-  recordReturn: (input: Readonly<{ artifactId: string; bodyVersion: number; returned: ArtifactReturnedV1; projectKey?: string; signal: AbortSignal }>) => Promise<unknown>;
+  recordReturn: (input: Readonly<{ artifactId: string; bodyVersion: number; returned: ArtifactReturnedV1; checks?: readonly ReturnedCheckV1[]; projectKey?: string; signal: AbortSignal }>) => Promise<unknown>;
 }>): Promise<Readonly<{ report: Report; eventId?: string; filesNotKept?: FileNotKept[] }>> {
   const { report } = params;
   const { deliverables } = report;
@@ -56,7 +58,7 @@ export async function keepReportFiles<Report extends Readonly<{ deliverables?: r
     let kept: unknown;
     try {
       publication?.throwIfAborted();
-      kept = await raceWithAbort(params.publish({ path: file.path, ...(file.title ? { title: file.title } : {}) },
+      kept = await raceWithAbort(params.publish({ path: file.path, ...(file.title ? { title: file.title } : {}), ...checked(file) },
         returnPublication, publication), publication);
     } catch (error) {
       signal?.throwIfAborted();
@@ -77,16 +79,16 @@ export async function keepReportFiles<Report extends Readonly<{ deliverables?: r
     }
     const { artifactId, revision, mime } = kept as Readonly<{ artifactId: string; revision: Readonly<{ bodyVersion: number }>; mime?: string }>;
     return { reference: { kind: 'artifact', artifactId, bodyVersion: revision.bodyVersion,
-      ...(file.title ? { title: file.title } : {}), ...(mime ? { mime } : {}), sourcePath: file.path } };
+      ...(file.title ? { title: file.title } : {}), ...checked(file), ...(mime ? { mime } : {}), sourcePath: file.path } };
   };
   const project = params.projectKey ? { projectKey: params.projectKey } : {};
-  const record = async ({ artifactId, bodyVersion }: ListedArtifact) => {
+  const record = async ({ artifactId, bodyVersion, ...item }: ListedArtifact) => {
     let code: string | undefined;
     const timeout = AbortSignal.timeout(configuration.sessionControlHttpTimeoutMs);
     const recordSignal = publication ? AbortSignal.any([publication, timeout]) : timeout;
     try {
       recordSignal.throwIfAborted();
-      const result = await raceWithAbort(params.recordReturn({ artifactId, bodyVersion, returned, ...project, signal: recordSignal }), recordSignal);
+      const result = await raceWithAbort(params.recordReturn({ artifactId, bodyVersion, returned, ...checked(item), ...project, signal: recordSignal }), recordSignal);
       signal?.throwIfAborted();
       code = readActionFailureEnvelope(result)?.errorCode;
     } catch (error) {

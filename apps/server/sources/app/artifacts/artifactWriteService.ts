@@ -1564,6 +1564,13 @@ type ArtifactReviewWorkflowLink = Omit<Parameters<typeof linkReviewWorkflowRunIn
     revision: Readonly<{ headerVersion: number; bodyVersion: number }>;
 }>;
 
+/** Private details come with a new body, or with a header saved for one exact version: then they are that version's. */
+function admitsProvenanceWrite(params: Readonly<{ body?: unknown; header?: unknown; expectedRevision?: unknown;
+    provenance?: Uint8Array; provenanceDataEncryptionKey?: Uint8Array }>): boolean {
+    if (params.body || (params.provenance === undefined && params.provenanceDataEncryptionKey === undefined)) return true;
+    return Boolean(params.header && params.expectedRevision) && params.provenanceDataEncryptionKey === undefined;
+}
+
 export async function updateArtifact(params: {
     reviewWorkflowLink?: ArtifactReviewWorkflowLink;
     expectedRevision?: Readonly<{ headerVersion: number; bodyVersion: number }>;
@@ -1597,7 +1604,7 @@ export async function updateArtifact(params: {
         return { ok: false, error: "invalid-params" };
     }
     if (params.blob !== undefined && !body) return { ok: false, error: "invalid-params" };
-    if ((params.provenance !== undefined || params.provenanceDataEncryptionKey !== undefined) && !body) return { ok: false, error: "invalid-params" };
+    if (!admitsProvenanceWrite(params)) return { ok: false, error: "invalid-params" };
     if (header && (!(header.bytes instanceof Uint8Array) || typeof header.expectedVersion !== "number")) {
         return { ok: false, error: "invalid-params" };
     }
@@ -2036,7 +2043,7 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
     const decisionFailure = await admitArtifactMemoryDecisionInTx(tx, { ...params, actorAccountId: params.actorUserId,
         destinationAdapter: artifactContextStorageAdapter });
     if (decisionFailure) return { ok: false, error: decisionFailure };
-    if ((params.provenance !== undefined || params.provenanceDataEncryptionKey !== undefined) && !params.body) return { ok: false, error: "invalid-params" };
+    if (!admitsProvenanceWrite(params)) return { ok: false, error: "invalid-params" };
 
     if (!artifactUpdateMatchesStoredMode({
         dataEncryptionKey: current.dataEncryptionKey,
@@ -2163,7 +2170,7 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
         }))) return { ok: false, error: 'invalid-params' };
     if (!artifactProvenanceMatchesAccountMode({ mode,
         artifactId: current.id, bodyVersion: params.body ? params.body.expectedVersion + 1 : current.bodyVersion,
-        provenance: params.body ? params.provenance : null, provenanceDataEncryptionKey,
+        provenance: params.provenance ?? null, provenanceDataEncryptionKey,
         accountRecipientAdmitted: initializesProtectedProvenance || current.provenanceDataEncryptionKey !== null,
     })) return { ok: false, error: "invalid-params" };
 
@@ -2217,12 +2224,14 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
         updateData.headerVersion = params.header.expectedVersion + 1;
         headerUpdate = { bytes: params.header.bytes, version: params.header.expectedVersion + 1 };
     }
-    if (params.body) {
+    if (params.body || params.provenance) {
         const storedProvenance = params.provenance == null ? null : mode === "plain"
             ? storePlainArtifactDbBytes({ owner, artifactId: current.id, field: "provenance", content: params.provenance })
             : params.provenance;
         if (params.provenance && !storedProvenance) return { ok: false, error: "invalid-params" };
         updateData.provenance = storedProvenance ? Buffer.from(storedProvenance) : null;
+    }
+    if (params.body) {
         if (params.provenanceDataEncryptionKey) updateData.provenanceDataEncryptionKey = Buffer.from(params.provenanceDataEncryptionKey);
         if (params.restoredBlobId === undefined && !await admitArtifactBlobWriteInTx(tx, {
             artifactId: current.id, mode, body: params.body.bytes,
@@ -2266,7 +2275,7 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
             currentHeaderBytes: current.header.byteLength, currentBodyBytes: current.body.byteLength, pinnedBodyVersions,
             displacedRevision: params.body ? { bodyVersion: current.bodyVersion, savedAtMs: current.updatedAt.getTime() } : undefined,
             currentProvenanceBytes: current.provenance?.byteLength ?? 0,
-            nextProvenanceBytes: (params.body ? updateData.provenance : current.provenance)?.byteLength ?? 0,
+            nextProvenanceBytes: (updateData.provenance === undefined ? current.provenance : updateData.provenance)?.byteLength ?? 0,
             currentBlobId: current.currentBlobId, nextBlobId: params.body ? updateData.currentBlobId : current.currentBlobId,
             candidateBlobBytes: params.preparedBlob?.candidate ? Number(params.preparedBlob.row.storedSizeBytes) : 0 }) }, env);
     if (projection?.quota) return { ok: false, ...projection.quota };

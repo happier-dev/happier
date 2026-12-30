@@ -118,6 +118,16 @@ describe('files a worker lists in its report', () => {
     expect(textOf(first.artifactId)).toEqual({ body: 'first' });
   });
 
+  it('are saved with what the worker checked on them', async () => {
+    await writeFile(join(folder, 'sale.html'), '<h1>Sale</h1>');
+    const checks = [{ name: 'Opened on a phone', outcome: 'passed' as const }, { name: 'Links', outcome: 'failed' as const }];
+    await post([{ ...file('sale.html'), checks }, { ...file('gone.csv'), checks }]);
+    expect(committed[0]?.report.deliverables).toMatchObject([{ kind: 'artifact', bodyVersion: 1, checks }, { kind: 'workspace_file', checks, notKept: {} }]);
+    expect(decodePlainArtifactStoredContent(String(home.rows.get(entryOf().artifactId)?.provenance))).toMatchObject({ bodyVersion: 1,
+      provenance: { checks: { by: { kind: 'agent', sessionId }, items: checks } } });
+    expect(home.writes).toHaveBeenCalledTimes(1);
+  });
+
   it('are not taken as kept when the entry belongs to somebody who shared it', async () => {
     await writeFile(join(folder, 'notes.txt'), 'first');
     await post([file('notes.txt')]);

@@ -12,6 +12,7 @@ import {
   WorkflowRunIdV1Schema,
 } from '../../workflows/workflowIdsV1.js';
 import { WorkflowRunStateV1Schema } from '../../workflows/workflowRunStateV1.js';
+import { ReturnedCheckV1Schema } from '../../artifacts/artifactReturnedV1.js';
 import { ExecutionRunIdSchema, SessionIdSchema } from '../idsV1.js';
 import { SessionRuntimeIssueV1Schema } from '../control/runtimeIssueV1.js';
 import type { FollowEventV1 } from '../follow/sessionFollowPolicyV1.js';
@@ -37,6 +38,8 @@ const KeptDeliverableFields = {
   mime: z.optional(z.string().check(z.minLength(1))),
   sourcePath: z.optional(z.string().check(z.minLength(1))),
 };
+/** What the worker checked on this one thing. */
+const DeliverableChecks = z.optional(z.array(ReturnedCheckV1Schema));
 const WorkerReportNote = z.optional(z.string().check(z.maxLength(EXECUTION_RUN_COMPLETION_SUMMARY_MAX_LENGTH)));
 
 /** Paths are portable workspace-relative wire paths, not arbitrary machine paths. */
@@ -48,14 +51,14 @@ export const WorkerDeliverableReferenceV1Schema = lazyZodSchema(() => z.discrimi
       && !path.startsWith('~') && !/^[a-zA-Z]:/.test(path)
       && path.split('/').every(part => part !== '' && part !== '.' && part !== '..'))),
     title: KeptDeliverableFields.title,
+    checks: DeliverableChecks,
     /** Set by the host when the file could not be kept: the owner's own code. The path is then all there is. */
     notKept: z.optional(z.strictObject({ code: z.string().check(z.minLength(1)) })),
   }),
   // The containing report supplies the Home. A ref cannot select a foreign Account.
-  z.strictObject({ kind: z.literal('artifact'), artifactId: asProtocolZod(ArtifactReferenceId), ...KeptDeliverableFields }),
+  z.strictObject({ kind: z.literal('artifact'), artifactId: asProtocolZod(ArtifactReferenceId), ...KeptDeliverableFields, checks: DeliverableChecks }),
   z.strictObject({ kind: z.literal('screenshot'), artifactId: asProtocolZod(ArtifactReferenceId), ...KeptDeliverableFields }),
-  z.strictObject({ kind: z.literal('check_outcome'), name: z.string().check(z.trim(), z.minLength(1)),
-    outcome: z.enum(['passed', 'failed', 'skipped']) }),
+  z.strictObject({ kind: z.literal('check_outcome'), ...ReturnedCheckV1Schema.shape }),
   z.strictObject({ kind: z.literal('pull_request'), url: BrowserHttpUrlV1Schema }),
   z.strictObject({ kind: z.literal('preview_url'), url: BrowserHttpUrlV1Schema }),
 ]));

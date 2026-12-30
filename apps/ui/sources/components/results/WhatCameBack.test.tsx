@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createSessionFixture, pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
 import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
+import type { WorkerDeliverableReferenceV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { t } from '@/text';
 import { WhatCameBack } from './WhatCameBack';
@@ -57,6 +58,22 @@ describe('WhatCameBack', () => {
         expect(facts[1]).toContain('Weekend work');
     });
 
+    it('says what was checked instead of what it is, a failed check first and never by its name alone', async () => {
+        const reference = { kind: 'artifact', artifactId: 'sale', bodyVersion: 2, title: 'Sale page', mime: 'text/html', checks: [
+            { name: 'Opened on a phone', outcome: 'passed' }, { name: 'Print version', outcome: 'skipped' }, { name: 'Every link opens', outcome: 'failed' }] } as const;
+        const row = async (item: WorkerDeliverableReferenceV1) => await renderScreen(<WhatCameBack serverId="home" items={[{ key: 'sale', testID: 'result', reference: item, onOpen: () => true }]} />);
+        const checked = await row({ ...reference, checks: [...reference.checks] });
+        const words = checked.getTextContent(checked.findByTestId('result:checks')!);
+        expect(words).toMatch(/Every link opens.*Opened on a phone.*Print version/u);
+        expect(words).toContain(t('sessionWork.cameBack.checks.failed', { name: 'Every link opens' }));
+        expect(words).toContain(t('sessionWork.cameBack.checks.skipped', { name: 'Print version' }));
+        expect(checked.findByTestId('result:fact')).toBeNull();
+
+        const unchecked = await row({ ...reference, checks: [] });
+        expect(unchecked.findByTestId('result:checks')).toBeNull();
+        expect(unchecked.getTextContent(unchecked.findByTestId('result:fact')!)).toContain(t('sessionWork.cameBack.kind.page'));
+    });
+
     it('names the version a report returned, and draws a small picture from the words this device already holds', async () => {
         const { storage } = await import('@/sync/domains/state/storageStore');
         scope = await activateStorageAccountScope({ serverId: 'home', accountId: 'owner' });
@@ -95,6 +112,9 @@ describe('WhatCameBack', () => {
         expect(says(overview)).toBe(kind);
         // Another Home's result of the same id: this row says nothing about it.
         expect(says(otherHome)).toBe(kind);
+        // What was checked stands in that place where there is any (lab agents-at-work, story 2 "One answer, four results").
+        const checked = await renderScreen(<WhatCameBack serverId="home" items={[{ ...items[0]!, reference: { ...items[0]!.reference, checks: [{ name: 'Links work', outcome: 'passed' }] } }]} />);
+        expect(checked.getTextContent(checked.findByTestId('result:checks')!)).toBe('Links work');
         await hold();
         expect(says(chat)).toBe(kind);
     });
