@@ -4,6 +4,7 @@ import { buildInboxSessionPresentation } from '@/activity/presentation/buildInbo
 import { buildInboxWorkGroups } from '@/activity/presentation/buildInboxWorkGroups';
 import { buildActivityOverviewFromSource } from '@/activity/source/buildActivityOverviewFromSource';
 import { InboxContent, InboxContentList } from '@/components/inbox/InboxContent';
+import { InboxCauseDetail } from '@/components/inbox/sharedCause/InboxCauseDetail';
 import { buildInboxItems, type InboxItem } from '@/components/inbox/inboxItems';
 import { createAccountNoticeArtifactFixture } from '@/dev/testkit/fixtures/usageNoticeFixtures';
 import { resolveInboxItemPageRoute } from '@/components/inbox/inboxItemFocus';
@@ -261,7 +262,7 @@ function buildModel(scene: InboxStatesSpecimenScene): InboxModel {
 }
 
 export function InboxStatesSpecimen(
-  props: Readonly<{ scene: InboxStatesSpecimenScene }>,
+  props: Readonly<{ scene: InboxStatesSpecimenScene; /** A shared cause's own detail instead of the list it stands in. */ detail?: boolean }>,
 ) {
   const accountCause = props.scene === 'accountCause' || props.scene === 'accountCauseSignedIn';
   const accountCauses = useAccountCauseFixture(accountCause ? props.scene === 'accountCause' ? 'signedOut' : 'signedIn' : null);
@@ -270,6 +271,7 @@ export function InboxStatesSpecimen(
   const machineCause = props.scene === 'machineCause' || props.scene === 'machineCauseRepaired';
   useMachineCauseNames(machineCause);
   const needsYou = props.scene === 'questions' || props.scene === 'questionsOldest' || SIGN_IN_SCENES.includes(props.scene);
+  if (props.detail && model.sharedCauses[0]) return <InboxCauseDetail cause={model.sharedCauses[0]} />;
   // The question scenes are read as the Inbox page draws them: its rows in the page's own sheets.
   if (machineCause || accountCause || props.scene === 'questions' || props.scene === 'questionsOldest') {
     return <InboxContentList testID="inbox-states.list" pageColumn="wide" model={model} presentation="screen" view="needs_you" header={null} />;

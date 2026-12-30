@@ -886,7 +886,8 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         publishMachine(false);
         const screen = await renderModel();
         try {
-            expect(model?.sharedCauses).toMatchObject([{ kind: 'machine', serverId, machineId, standing: 'blocked', idleCount: 2 }]);
+            expect(model?.sharedCauses).toMatchObject([{ kind: 'machine', serverId, machineId, standing: 'blocked' }]);
+            expect(model?.sharedCauses?.[0]).toMatchObject({ idle: { length: 2 } });
             await vi.waitFor(() => expect(model?.items.find(item => item.focus.id === withPermission.id)?.view).toBe('needs_you'));
             expect(standings()).toEqual({ [first.id]: 'waiting', [loaded.id]: 'waiting', [withPermission.id]: 'needs_you' });
             // The computer's row speaks for the workers it holds up; none of them says it is stalled besides.

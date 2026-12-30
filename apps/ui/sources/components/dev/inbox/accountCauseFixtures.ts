@@ -34,7 +34,7 @@ export function useAccountCauseFixture(scene: 'signedOut' | 'signedIn' | null): 
             status, kind: 'oauth', authenticationModeId: 'oauth', configurationReady: true, configurationRevision: null, displayName: 'Studio work', scopes: [],
         }] });
         const rows = Object.fromEntries(Object.entries(SESSIONS).map(([id, name]) => [id, buildSessionListRenderableFromSession(
-            createSessionFixture({ id, serverId, encryptionMode: 'plain', metadata: { path: '/shop', host: 'workshop', name } }))]));
+            createSessionFixture({ id, serverId, encryptionMode: 'plain', metadata: { path: '/shop', host: 'workshop', name, flavor: 'claude' } }))]));
         storage.setState(state => ({
             profile: { ...state.profile, connectedAccountsV4: [...withoutSpecimen(state.profile.connectedAccountsV4), ...connectedAccountsV4] },
             sessionListRowsByServerId: { ...state.sessionListRowsByServerId, [serverId]: { ...state.sessionListRowsByServerId[serverId], ...rows } },

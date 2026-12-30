@@ -42,6 +42,8 @@ export function readInboxView(raw: string | string[] | undefined): InboxItemView
 export type InboxItemFocus = Readonly<{ serverId: string; id: string } & (
     | { kind: 'session'; jumpSeq?: number }
     | { kind: 'approval' | 'notice' }
+    /** One computer or signed-out account that holds up several Sessions, by its cause key. */
+    | { kind: 'cause' }
     | { kind: 'managed_machine' }
     | { kind: 'workflow_run'; invocationId?: string; invocationAttempt?: string }
     | { kind: 'execution_run'; sessionId: string; machineId?: never }
@@ -85,6 +87,9 @@ export const INBOX_ITEM_DETAIL_REGISTRY = {
         route: (focus: InboxItemFocus) => `/inbox/approvals/${encodeURIComponent(focus.id)}${focus.serverId ? `?serverId=${encodeURIComponent(focus.serverId)}` : ''}` },
     notice: { prefix: 'notice:', detail: 'notice', openLabel: 'common.open',
         route: (focus: InboxItemFocus, context?: InboxItemDetailContext) => resolveInboxNoticePageRoute(focus.id, context?.notice, focus.serverId) },
+    // It stands for its Sessions and has no page elsewhere: a phone pushes the same detail the wide pane shows.
+    cause: { prefix: 'cause:', detail: 'cause', openLabel: 'common.open',
+        route: (focus: InboxItemFocus) => `/inbox?item=${encodeURIComponent(`cause:${encodeURIComponent(focus.serverId)}:${encodeURIComponent(focus.id)}`)}` },
     automation_run: { prefix: 'automation:', detail: 'page', openLabel: 'inbox.work.groups.openRun',
         route: (focus: InboxItemFocus) => focus.kind === 'automation_run'
             ? createWorkflowRunRoute({ kind: 'occurrence', automationId: focus.automationId, runId: focus.id }, focus.serverId) : '/inbox' },

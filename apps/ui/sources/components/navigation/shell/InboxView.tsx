@@ -234,7 +234,7 @@ const InboxKeyboardNavigation = React.memo(function InboxKeyboardNavigation(prop
 /**
  * Where the list is the whole page (a phone, or a window too narrow for the detail beside it), the
  * selected item opens its own page. A notice that points nowhere is its own content, so the Inbox is
- * its page: the notice replaces the list, and Back returns to it (lab P4 phone notice).
+ * its page: the notice replaces the list, and Back returns to it (lab P4 phone notice). So is a shared cause.
  */
 function FocusedItemPage(props: Readonly<{ focus: InboxItemFocus | null; list: React.ReactNode; close: () => void }>) {
     const model = useInboxModel();
@@ -243,7 +243,7 @@ function FocusedItemPage(props: Readonly<{ focus: InboxItemFocus | null; list: R
         ?? model.openUsageNotices.find(entry => entry.artifact.id === focus.id)?.header ?? null : null;
     const hostsNotice = focus?.kind === 'notice' && (notice !== null || !model.isLoading)
         && resolveInboxNoticeOwnPageRoute(notice, focus.serverId) === null;
-    if (focus && hostsNotice) {
+    if (focus && (hostsNotice || focus.kind === 'cause')) {
         return (
             <React.Suspense fallback={<PaneLoadingFallback />}>
                 <InboxItemDetail focus={focus} onClose={props.close} />

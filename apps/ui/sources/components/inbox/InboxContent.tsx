@@ -302,7 +302,8 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
         props.onBeforeNavigate?.();
         router.push(route as never);
     }, [props.onBeforeNavigate, router]);
-    const openCaused = React.useCallback((focus: InboxItemFocus) => {
+    const openCause = React.useCallback((cause: InboxModel['sharedCauses'][number]) => {
+        const focus = { kind: 'cause', serverId: cause.serverId, id: cause.key } as const;
         if (props.onSelectItem) props.onSelectItem(focus);
         else navigate(resolveInboxItemPageRoute(focus));
     }, [props.onSelectItem, navigate]);
@@ -722,11 +723,16 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
             )}
             {view === 'needs_you' ? (
                 <>
-                    {/* One repair for several workers comes before what each of them asks. */}
+                    {/* What holds up several workers comes before what each of them asks. */}
                     {model.sharedCauses.length > 0 ? (
-                        <InboxSection testID="inbox.causes" surface={sectionSurface}>
+                        <InboxSection testID="inbox.causes" surface={sectionSurface}
+                            // One "Blocked" on the page: beside other blocked work its rows name themselves.
+                            title={needsYouSections.some(section => section.type === 'blocked') ? undefined : t('inbox.work.types.blocked')}
+                            leading={page ? <Icon name={GROUP_MARKS.blocked} size={16} color={theme.colors.text.secondary} /> : undefined}
+                            meta={page ? <Text style={styles.count}>{model.sharedCauses.length}</Text> : undefined}>
                             {model.sharedCauses.map((cause, index) => {
-                                const row = { wide: page && wide, navigate, onOpenItem: openCaused,
+                                const row = { wide: page && wide, onOpen: () => openCause(cause),
+                                    selected: props.focusedItem?.kind === 'cause' && props.focusedItem.id === cause.key,
                                     showDivider: index < model.sharedCauses.length - 1 };
                                 return cause.kind === 'machine' ? <InboxMachineCauseRow key={cause.key} cause={cause} {...row} />
                                     : <InboxAccountCauseRow key={cause.key} cause={cause} {...row} />;

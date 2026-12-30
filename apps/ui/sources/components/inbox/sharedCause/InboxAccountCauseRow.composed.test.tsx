@@ -21,9 +21,11 @@ import { storage } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 
 import { InboxAccountCauseRow } from './InboxAccountCauseRow';
+import { InboxCauseDetail } from './InboxCauseDetail';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ pathname: () => '/inbox' }).module);
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -81,7 +83,8 @@ it('signs one account in once and gives it back to each Session it stopped, keep
         affected: sessions.map(({ session, groupId }) => ({ itemKey: session.id, standing: resumed.includes(session.id) ? 'resumed' : session.id === 'emails' ? 'needs_you' : 'waiting', turnId: `${session.id}-turn`, groupId,
             held: !resumed.includes(session.id),
             address: { kind: 'session', serverId, id: session.id }, titleSource: { serverId, sessionId: session.id } })) });
-    const row = (resumed: readonly string[] = []) => <InboxAccountCauseRow cause={cause(resumed)} wide navigate={() => {}} onOpenItem={() => {}} />;
+    // The list keeps the row beside its open detail: what is pressed in one shows in the other.
+    const row = (resumed: readonly string[] = []) => <><InboxAccountCauseRow cause={cause(resumed)} wide onOpen={() => {}} /><InboxCauseDetail cause={cause(resumed)} /></>;
     try {
         storage.getState().applySessions(sessions.map(({ session }) => session));
         const screen = await renderScreen(row(), { wrapper: ({ children }) => <InjectedAuthProvider credentials={null}>{children}</InjectedAuthProvider> });

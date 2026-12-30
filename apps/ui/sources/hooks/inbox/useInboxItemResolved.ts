@@ -98,6 +98,9 @@ export function useInboxItemResolved(
         case 'automation_run':
             // Automation rows are Updates at their canonical Inbox projection.
             return false;
+        case 'cause':
+            // It leaves the Inbox by itself once nobody is held up; nobody answers it.
+            return false;
         case 'managed_machine':
             // Withdrawing a deadline is not a recorded answer to the selected Machine.
             return false;

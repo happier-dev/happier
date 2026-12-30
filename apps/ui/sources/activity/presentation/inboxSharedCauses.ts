@@ -27,7 +27,9 @@ export type InboxMachineCause = Readonly<{
     sinceMs: number | null;
     standing: 'blocked' | 'repaired';
     repairedAtMs: number | null;
-    idleCount: number | null;
+    /** All of the viewer's Sessions on it, and those that had nothing under way when it went away. */
+    workerCount: number;
+    idle: readonly SessionAddress[];
     affected: readonly AffectedSession[];
 }>;
 /** One signed-out connected account that ended the latest Turn of several Sessions. */
@@ -174,14 +176,14 @@ export function projectInboxSharedCauses(
         const priorStanding = new Map(sameOutage ? before.row.affected.map(entry =>
             [sessionAddressKey({ serverId, sessionId: entry.address.id }), entry.standing] as const) : []);
         const sinceMs = sameOutage ? before.row.sinceMs : machine.sinceMs;
-        let idleCount = 0;
+        const idle: SessionAddress[] = [];
         const byWorker = new Map<string, AffectedSession>();
         for (const worker of workers) {
             const addressKey = sessionAddressKey(worker.address);
             const turnId = interrupted.get(addressKey);
             if (!turnId) {
                 if (worker.candidate.awareness.operational.primary === 'ready' || !worker.turnId
-                    && !hasIndependentRequest(worker)) idleCount++;
+                    && !hasIndependentRequest(worker)) idle.push(worker.address);
                 continue;
             }
             byWorker.set(addressKey, {
@@ -195,7 +197,8 @@ export function projectInboxSharedCauses(
         const affected = [...interrupted.keys()].flatMap(addressKey => byWorker.get(addressKey) ?? []);
         if (!affected.length) return;
         const row = { key, kind: 'machine' as const, serverId, machineId, sinceMs,
-            standing: blocked ? 'blocked' as const : 'repaired' as const, repairedAtMs, idleCount, affected };
+            standing: blocked ? 'blocked' as const : 'repaired' as const, repairedAtMs,
+            workerCount: workers.length, idle, affected };
         outages.set(key, { row, interrupted });
         rows.push(row);
     });
