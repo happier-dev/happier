@@ -437,6 +437,8 @@ trim_cache() { # mark bytes folders...
   touch "$mark"
   (find "$@" -type f -printf '%A@ %s %p\n' | sort -rn | awk -v most="$bytes" '{ sum += $2 } sum > most + 0 { sub(/^[^ ]+ [^ ]+ /, ""); print }' \
     | tr '\n' '\0' | nice xargs -0r rm -f
+    # Emptied folders of earlier lockfiles: each stays as large as its list of files once was.
+    find "$@" -maxdepth 1 -type d -name '*-*' -mmin +60 -exec sh -c '[ "$(ls -A "$1")" != _metadata.json ] || rmdir "$1/_metadata.json" "$1"' - {} \;
     nice find "$@" -type f -exec chmod u+rw {} +) </dev/null >/dev/null 2>&1 &
 }
 
