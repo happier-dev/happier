@@ -762,7 +762,7 @@ function hasValidSelectionLabels(options: readonly Readonly<{ label: string }>[]
     && new Set(options.map(({ label }) => label.toLocaleLowerCase())).size === options.length;
 }
 
-const UPPER_BLOCK_RULE = /^\s*▔+\s*$/u;
+const UPPER_BLOCK_RULE = /^\s*\u2594+\s*$/u;
 
 /**
  * Rows that can title the menu starting at `menuStart`. Claude draws a dialog under a rule, so rows above
@@ -807,7 +807,7 @@ function readFocusedSelectionBlocks(lines: readonly string[]): SelectionBlock[] 
     // A clipped trust chooser can also lose its footer, with focus at any column.
     const newerPrompt = below.some((row) => FOCUSED_SELECTION_LINE.test(row) || COMPOSER_LINE.test(row));
     const footerless = !newerPrompt && (
-      isWorkspaceTrustSelection(options) || (glyphColumn > 0 && !block.some((row) => /[│|]/u.test(row)))
+      isWorkspaceTrustSelection(options) || (glyphColumn > 0 && !block.some((row) => /[\u2502|]/u.test(row)))
     );
     if (!SELECTION_CONFIRM_HINT.test(below.find((row) => row.trim()) ?? '') && !footerless) continue;
     candidates.push({
