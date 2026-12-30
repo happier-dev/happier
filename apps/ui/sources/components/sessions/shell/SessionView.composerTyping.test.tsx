@@ -739,8 +739,12 @@ describe('SessionView composer typing', () => {
     storage.getState().applyMachines([{ ...storage.getState().machines.m1!,
       managedMachineRef: { homeId: managedMachine.homeId, managedId: managedMachine.id } }], false,
     { sourceServerId: runtime.serverId });
-    storage.getState().applyPendingMessages('s1', [{ id: 'launch', localId: 'first-turn',
-      text: 'Build this', createdAt: 1, updatedAt: 1, rawRecord: {}, source: 'local_outbound', pendingLaunch: { state: 'starting' } }]);
+    const { projectLaunchingNewSessionFirstTurn } = await import('@/components/sessions/new/navigation/presentCreatedNewSession');
+    const { accountScope } = runtime;
+    if (!accountScope) throw new Error('Expected the launching Account');
+    projectLaunchingNewSessionFirstTurn({
+      sessionId: 's1', localId: 'first-turn', text: 'Build this', authorScope: accountScope,
+    });
     let composer: SessionComposerModel | null = null;
     const renderComposer: SessionComposerRenderer = model => { composer = model;
       return <>{model.content}{model.managedRun?.kind === 'run' ? model.managedRun.mark : null}</>; };
@@ -755,7 +759,7 @@ describe('SessionView composer typing', () => {
       ] } };
     try {
       await renderer.act(async () => actionOperationStore.mergeSnapshots({ serverId: runtime.serverId, snapshots: [snapshot] }));
-      await vi.waitFor(() => expect(composer?.managedRun).toMatchObject({ kind: 'run', rowId: 'launch',
+      await vi.waitFor(() => expect(composer?.managedRun).toMatchObject({ kind: 'run', rowId: 'first-turn',
         steps: [{ id: 'create', state: 'succeeded', durationMs: 4000 }, { id: 'install', state: 'running' },
           { id: 'setup', state: 'pending' }, { id: 'ready', state: 'pending' }] }));
       expect(findAgentInput(screen).props.statusBadges).toEqual(expect.arrayContaining([
@@ -773,7 +777,7 @@ describe('SessionView composer typing', () => {
         domainRef: { ...snapshot.domainRef, firstTurnLocalId: 'first-turn' },
         ...(state === 'failed' ? { error: { errorCode: 'managed_start_refused', error: 'refused' } } : {}) }] }));
       if (state === 'succeeded') {
-        await vi.waitFor(() => expect(composer?.managedRun).toMatchObject({ kind: 'ready', rowId: 'launch' }));
+        await vi.waitFor(() => expect(composer?.managedRun).toMatchObject({ kind: 'ready', rowId: 'first-turn' }));
         return;
       }
       await vi.waitFor(() => expect(composer?.managedRun).toMatchObject({ kind: 'run',
@@ -797,7 +801,7 @@ describe('SessionView composer typing', () => {
       expect(readNewSessionDraftFromRepository({ scope: runtime.accountScope!, draftId: route.params.draftId }))
         .toMatchObject({ input: 'Build this' });
       expect(storage.getState().sessionPending.s1?.messages).toEqual(expect.arrayContaining([
-        expect.objectContaining({ id: 'launch', text: 'Build this' }),
+        expect.objectContaining({ id: 'first-turn', text: 'Build this' }),
       ]));
     } finally {
       await screen.unmount();
