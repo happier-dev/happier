@@ -12,6 +12,7 @@ import {
   SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_EVENT_V1,
   SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_V1,
   SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1,
+  type SessionTranscriptObservationV1,
 } from '@happier-dev/protocol';
 
 import { OutgoingMessageQueue } from '@/backends/claude/utils/OutgoingMessageQueue';
@@ -1773,6 +1774,90 @@ describe('ApiSessionClient durable mutation outbox', () => {
 
     expect(deliveredEvents).not.toContain('session-turn-mutation');
     await client.close();
+  });
+
+  it.each([
+    { order: 'file-first', connected: false, writes: 1 },
+    { order: 'file-first', connected: true, writes: 2 },
+    { order: 'live-first', connected: true, writes: 1 },
+    { order: 'same-batch', connected: true, writes: 1 },
+    { order: 'live-with-journal-write-failure', connected: false, writes: 1 },
+  ] as const)('preserves the live Claude sidechain result ($order, connected: $connected)', async ({ order, connected, writes }) => {
+    vi.mocked(axios.post).mockRejectedValue(new Error('server offline'));
+    const observed: SessionTranscriptObservationV1[] = [];
+    const socket = createApiSessionSocketStub({
+      connected,
+      emitWithAck: (event, payload) => {
+        if (event === SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_EVENT_V1) {
+          return { ok: true, capability: SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_V1 };
+        }
+        if (event === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1) {
+          const row = payload as SessionTranscriptObservationV1;
+          const previous = observed.find(({ localId }) => localId === row.localId);
+          observed.push(row);
+          if (previous && previous.createdAt !== row.createdAt) return { ok: false, error: 'invalid_observation' };
+          return { ok: true, status: 'observed', id: row.localId, localId: row.localId, seq: 1, didWrite: !previous, ingestedAt: 1 };
+        }
+        return { v: 1 };
+      },
+    });
+    sessionSocketStub = socket;
+    userSocketStub = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: true } });
+    const { ApiSessionClient } = await import('./sessionClient');
+    const sessionId = `s-claude-sidechain-${order}-${connected}`;
+    const client = new ApiSessionClient('tok', createPlainSessionFixture({ id: sessionId }));
+    const queue = new OutgoingMessageQueue(rows => client.enqueueClaudeTranscriptMessages(rows));
+    const identity = { type: 'user' as const, uuid: 'subagent-read', isSidechain: true, sidechainId: 'parent-agent' };
+    const toolResult = { type: 'tool_result', tool_use_id: 'read-tool', content: 'file contents' };
+    const fileRow = { ...identity, message: { role: 'user', content: [toolResult] } };
+    const permissions = { date: 1_000, result: 'approved' };
+    const liveRow = { ...identity, message: { role: 'user', content: [{ ...toolResult, permissions }] } };
+    try {
+      if (order === 'file-first') {
+        queue.enqueue(fileRow, { meta: { importedFrom: 'claude-subagent-file' }, sidechainSource: 'archive' });
+        await queue.flush();
+        if (connected) {
+          await client.flush();
+          expect(observed).toHaveLength(1);
+          await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(observed[0].createdAt));
+        }
+      }
+      if (order === 'live-with-journal-write-failure') {
+        const { paths } = await createRuntimePersistenceContext(sessionId);
+        const rename = fsBoundary.rename;
+        const disk = vi.spyOn(fsBoundary, 'rename').mockImplementation(async (from, to) => {
+          if (to === paths.queuePath) throw Object.assign(new Error('journal temporarily unavailable'), { code: 'EIO' });
+          await rename(from, to);
+        });
+        try {
+          await expect(client.enqueueClaudeTranscriptMessages([{ message: liveRow, sidechainSource: 'live' }])).rejects.toThrow('journal temporarily unavailable');
+        } finally {
+          disk.mockRestore();
+        }
+      } else {
+        queue.enqueue(liveRow, { sidechainSource: 'live' });
+        if (order !== 'same-batch') await queue.flush();
+      }
+      queue.enqueue(fileRow, { meta: { importedFrom: 'claude-taskoutput' }, sidechainSource: 'archive' });
+      await queue.flush();
+      if (!connected) {
+        expect(await readPersistedOutboxMutations(sessionId)).toHaveLength(1);
+        expect(observed).toEqual([]);
+        socket.connected = true;
+      }
+      await client.flush();
+      expect(observed).toHaveLength(writes);
+      expect(observed.at(-1)).toMatchObject({ content: { t: 'plain', v: { content: { data: {
+        message: { content: [{ type: 'tool_result', tool_use_id: 'read-tool', permissions }] },
+      } } } } });
+      if (writes === 2) {
+        expect(observed[1].createdAt).toBe(observed[0].createdAt);
+        expect(observed[1].updatedAt).toBeGreaterThan(observed[0].updatedAt);
+      }
+    } finally {
+      queue.destroy();
+      await client.close();
+    }
   });
 
   it('retains streamed and native Claude rows in observation order across a disconnected relay', async () => {

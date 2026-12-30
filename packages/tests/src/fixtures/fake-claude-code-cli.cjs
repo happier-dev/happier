@@ -1148,6 +1148,8 @@ async function runSdkStreamUntilEof() {
         { type: 'tool_result', tool_use_id: taskToolUseId, content: `agentId: ${agentId}` },
       ]);
 
+      const childResultUuid = `u_child_result_${turn}`;
+      const childToolResult = { type: 'tool_result', tool_use_id: `tool_child_${turn}`, content: 'archived child result' };
       const jsonl = [
         // Prompt root (string content) should be filtered out by Happier to avoid duplicate synthetic roots.
         {
@@ -1178,6 +1180,15 @@ async function runSdkStreamUntilEof() {
           agentId,
           message: { role: 'assistant', content: [{ type: 'text', text: `FAKE_TASKOUTPUT_SIDECHAIN_OK_${turn}` }] },
         },
+        {
+          type: 'user',
+          uuid: childResultUuid,
+          timestamp: new Date().toISOString(),
+          sessionId,
+          isSidechain: true,
+          agentId,
+          message: { role: 'user', content: [childToolResult] },
+        },
       ]
         .map((l) => JSON.stringify(l))
         .join('\n')
@@ -1190,6 +1201,11 @@ async function runSdkStreamUntilEof() {
       emitSdk(assistant);
       emitSdk(taskToolResult);
       emitSdk(taskOutputToolResult);
+      emitSdk({
+        ...createUserMessage([{ ...childToolResult, content: 'live child result' }]),
+        uuid: childResultUuid,
+        parent_tool_use_id: taskToolUseId,
+      });
       emitSdk(createResultSuccess());
       continue;
     }

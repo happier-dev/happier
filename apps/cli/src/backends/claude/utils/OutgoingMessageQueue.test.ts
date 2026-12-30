@@ -23,59 +23,6 @@ describe('OutgoingMessageQueue', () => {
     );
   });
 
-  it('admits a sub-agent row once when the live stream and the sub-agent file both report it', async () => {
-    vi.useFakeTimers();
-    const admitted: string[] = [];
-    const queue = new OutgoingMessageQueue((rows) => {
-      for (const { message, meta } of rows) admitted.push(`${String(message.uuid)}:${String(meta?.importedFrom ?? 'stream')}`);
-    });
-    const row = (uuid: string, sidechainId: string) => ({
-      type: 'assistant' as const, uuid, isSidechain: true, sidechainId, message: { role: 'assistant' as const, content: 'x' },
-    });
-    const fromFile = { meta: { importedFrom: 'claude-subagent-file' } };
-
-    // Both copies wait in the queue together.
-    queue.enqueue(row('same-batch', 'toolu_1'));
-    queue.enqueue(row('same-batch', 'toolu_1'), fromFile);
-    await vi.runAllTimersAsync();
-    // The file is read long after the stream reported the row.
-    queue.enqueue(row('stream-first', 'toolu_1'));
-    await vi.runAllTimersAsync();
-    queue.enqueue(row('stream-first', 'toolu_1'), fromFile);
-    await vi.runAllTimersAsync();
-    // The file reader wins the race against the stream.
-    queue.enqueue(row('file-first', 'toolu_1'), fromFile);
-    await vi.runAllTimersAsync();
-    queue.enqueue(row('file-first', 'toolu_1'));
-    // Another sub-agent's row is a different row.
-    queue.enqueue(row('file-first', 'toolu_2'));
-    await vi.runAllTimersAsync();
-
-    expect(admitted).toEqual([
-      'same-batch:stream',
-      'stream-first:stream',
-      'file-first:claude-subagent-file',
-      'file-first:stream',
-    ]);
-  });
-
-  it('admits the second copy of a sub-agent row when the first copy was not admitted', async () => {
-    vi.useFakeTimers();
-    const admit = vi.fn(async () => {}).mockRejectedValueOnce(new Error('journal unavailable'));
-    const queue = new OutgoingMessageQueue(admit);
-    const row = {
-      type: 'assistant' as const, uuid: 'retried', isSidechain: true, sidechainId: 'toolu_1',
-      message: { role: 'assistant' as const, content: 'x' },
-    };
-
-    queue.enqueue(row);
-    await vi.runAllTimersAsync();
-    queue.enqueue(row, { meta: { importedFrom: 'claude-subagent-file' } });
-    await vi.runAllTimersAsync();
-
-    expect(admit).toHaveBeenCalledTimes(2);
-  });
-
   it('does not finish a turn flush until every released message is admitted', async () => {
     let releaseCommit!: () => void;
     const commit = new Promise<void>((resolve) => {

@@ -121,7 +121,7 @@ describe('core e2e: Claude TaskOutput sidechains are imported with sidechainId +
     server = null;
   });
 
-  it('imports TaskOutput JSONL messages into the Task sidechain and tags them as imported', async () => {
+  it('imports TaskOutput-only rows and uses the live result for an overlapping child row', async () => {
     const testDir = run.testDir('claude-taskoutput-sidechains');
     const startedAt = new Date().toISOString();
     const fakeLog = resolve(join(testDir, 'fake-claude.jsonl'));
@@ -250,7 +250,12 @@ describe('core e2e: Claude TaskOutput sidechains are imported with sidechainId +
             return taskToolUseIds.has(sidechainId);
           });
 
-          return hasImportedSidechain;
+          return hasImportedSidechain && plaintext.some((msg) => {
+            const data = extractOutputData(msg);
+            const content = asArray(asRecord(data?.message)?.content);
+            return data?.uuid === 'u_child_result_1'
+              && content?.some((block) => asRecord(block)?.content === 'live child result');
+          });
         },
         { timeoutMs: 15_000, intervalMs: 250 },
       );
@@ -268,6 +273,14 @@ describe('core e2e: Claude TaskOutput sidechains are imported with sidechainId +
           return [];
         }
       });
+
+      const childResults = allPlaintext.map(extractOutputData).filter((data) => data?.uuid === 'u_child_result_1');
+      expect(childResults).toEqual([expect.objectContaining({
+        sidechainId: 'tool_task_1',
+        message: expect.objectContaining({ content: [expect.objectContaining({
+          type: 'tool_result', tool_use_id: 'tool_child_1', content: 'live child result',
+        })] }),
+      })]);
 
       const taskOutputToolUseIds = collectToolUseIds(allPlaintext, 'TaskOutput');
       expect(taskOutputToolUseIds.size).toBeGreaterThan(0);

@@ -9,31 +9,15 @@ import { AsyncLock } from '@/utils/lock';
 import { logger } from '@/ui/logger';
 import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLog';
 import type { ClaudeTranscriptObservation } from '@/api/session/sessionClientPort';
-import { LruSet } from '@/utils/collections/lru';
-import { readNonBlankOpaqueIdentifier } from '@/utils/opaqueIdentifiers';
 import type { RawJSONLines } from '../types';
-import { buildClaudeJsonlMessageKey } from './claudeJsonlMessageKey';
-
-/** Bounds memory in long sessions; the two copies of a row arrive within one sub-agent's run. */
-const MAX_REMEMBERED_SIDECHAIN_ROWS = 20_000;
 
 type QueueItem = { id: number; released: boolean } & (
     | { kind: 'observation'; observation: ClaudeTranscriptObservation; toolCallIds?: string[] }
     | { kind: 'ordered_task'; run: () => Promise<void> }
 );
 
-function readSidechainRowKey(message: RawJSONLines): string | null {
-    return readNonBlankOpaqueIdentifier(message.sidechainId) ? buildClaudeJsonlMessageKey(message) : null;
-}
-
 export class OutgoingMessageQueue {
     private queue: QueueItem[] = [];
-    /**
-     * Claude streams a sub-agent's rows and also writes them to the sub-agent's file, and both are
-     * collected here. The server refuses the second copy, because each one carries its own
-     * observation time, and the session then reports a row that could not be saved.
-     */
-    private readonly admittedSidechainRows = new LruSet(MAX_REMEMBERED_SIDECHAIN_ROWS);
     private nextId = 1;
     private lock = new AsyncLock();
     private processTimer?: NodeJS.Timeout;
@@ -53,6 +37,7 @@ export class OutgoingMessageQueue {
         toolCallIds?: string[],
         releaseToolCallIds?: string[],
         meta?: Record<string, unknown>,
+        sidechainSource?: ClaudeTranscriptObservation['sidechainSource'],
     }) {
         void this.lock.inLock(async () => {
             if (options?.releaseToolCallIds && options.releaseToolCallIds.length > 0) {
@@ -74,7 +59,11 @@ export class OutgoingMessageQueue {
             const item: QueueItem = {
                 id: this.nextId++,
                 kind: 'observation',
-                observation: { message, meta: options?.meta },
+                observation: {
+                    message,
+                    meta: options?.meta,
+                    ...(options?.sidechainSource ? { sidechainSource: options.sidechainSource } : {}),
+                },
                 toolCallIds: options?.toolCallIds,
                 released: !options?.delay,
             };
@@ -182,23 +171,14 @@ export class OutgoingMessageQueue {
                 continue;
             }
             const ready: ClaudeTranscriptObservation[] = [];
-            const sidechainRows = new Set<string>();
             let count = 0;
             for (const candidate of this.queue) {
                 if (!candidate.released || candidate.kind !== 'observation') break;
                 count += 1;
-                const { message } = candidate.observation;
-                if (message.type === 'system') continue;
-                const sidechainRow = readSidechainRowKey(message);
-                if (sidechainRow) {
-                    if (sidechainRows.has(sidechainRow) || this.admittedSidechainRows.has(sidechainRow)) continue;
-                    sidechainRows.add(sidechainRow);
-                }
-                ready.push(candidate.observation);
+                if (candidate.observation.message.type !== 'system') ready.push(candidate.observation);
             }
             try {
                 if (ready.length > 0) await this.admit(ready);
-                for (const sidechainRow of sidechainRows) this.admittedSidechainRows.add(sidechainRow);
             } catch (error) {
                 logger.warnFile('[OutgoingMessageQueue] Failed to admit Claude transcript observations', {
                     count: ready.length, error: serializeAxiosErrorForLog(error),

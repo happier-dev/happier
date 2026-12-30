@@ -800,7 +800,7 @@ export async function claudeRemoteLauncher(
     const taskOutputCollector = new ClaudeRemoteTaskOutputCollector();
     const subagentFileCollector = new ClaudeRemoteSubagentFileCollector({
         emitImported: (body, meta) => {
-            messageQueue.enqueue(body, { meta });
+            messageQueue.enqueue(body, { meta, sidechainSource: 'archive' });
         },
         // Imported subagent JSONL is presentation/recovery data, not a live typed
         // provider lifecycle producer. Runtime Activity is observed upstream.
@@ -1231,11 +1231,14 @@ export async function claudeRemoteLauncher(
             }
 
             // Queue all other messages immediately (no delay)
-            messageQueue.enqueue(logMessage, releaseIds.length > 0 ? { releaseToolCallIds: releaseIds } : undefined);
+            messageQueue.enqueue(logMessage, {
+                sidechainSource: 'live',
+                releaseToolCallIds: releaseIds.length > 0 ? releaseIds : undefined,
+            });
         }
 
         for (const imported of taskOutputIngest.imported) {
-            messageQueue.enqueue(imported.body, { meta: imported.meta });
+            messageQueue.enqueue(imported.body, { meta: imported.meta, sidechainSource: 'archive' });
         }
 
         // Insert a fake message to start the sidechain
@@ -1667,7 +1670,7 @@ export async function claudeRemoteLauncher(
                     logPrefix: '[remote]',
                     acceptedPromptEchoWindowMs: configuration.claudeUnifiedTerminalAcceptedPromptEchoWindowMs,
                     onMessage: (message) => {
-                        messageQueue.enqueue(message);
+                        messageQueue.enqueue(message, { sidechainSource: 'live' });
                     },
                     onReady: (context) => {
                         readyHandler(context);

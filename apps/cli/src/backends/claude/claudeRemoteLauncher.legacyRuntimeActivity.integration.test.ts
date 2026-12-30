@@ -34,6 +34,7 @@ import { waitForProcessExit } from '@/testkit/process/spawn';
 import type { ACPMessageData, ACPProvider } from '@/api/session/sessionMessageTypes';
 import { buildClaudeJsonlMessageKey } from './utils/claudeJsonlMessageKey';
 import { createSessionScanner } from './utils/sessionScanner';
+import type { ClaudeTranscriptObservation } from '@/api/session/sessionClientPort';
 import { readClaudeUserMessageText } from './utils/readClaudeUserMessageText';
 
 const mockQuery = vi.hoisted(() => vi.fn());
@@ -1037,7 +1038,7 @@ describe.sequential('claudeRemoteLauncher legacy Runtime Activity subscriber', (
     }
   });
 
-  it('admits a sub-agent row once when Claude streams it and also writes it to the sub-agent file', async () => {
+  it('routes live and imported sub-agent rows to the same transcript admission', async () => {
     const { session } = createHarness(undefined, { providerSessionId: null });
     const root = await mkdtemp(join(tmpdir(), 'happier-claude-subagent-rows-'));
     const subagentFile = join(root, 'agent-a1.jsonl');
@@ -1046,12 +1047,12 @@ describe.sequential('claudeRemoteLauncher legacy Runtime Activity subscriber', (
     });
     await writeFile(subagentFile, [subagentRow('streamed-row', 'Reading'), subagentRow('file-only-row', 'Done')]
       .map((row) => `${JSON.stringify({ ...row, isSidechain: true, agentId: 'a1', sessionId: 'claude-current' })}\n`).join(''));
-    const admitted: string[] = [];
+    const observations: ClaudeTranscriptObservation[] = [];
     Object.assign(session.client, {
       getStoredContentEncryptionContext: () => ({ mode: 'plain' }),
       upsertSessionSystemRecord: async () => {},
-      enqueueClaudeTranscriptMessages: async (observations: readonly { message: { uuid?: unknown } }[]) => {
-        for (const { message } of observations) admitted.push(String(message.uuid));
+      enqueueClaudeTranscriptMessages: async (batch: readonly ClaudeTranscriptObservation[]) => {
+        observations.push(...batch);
       },
     });
     const finishQuery = createDeferred<void>();
@@ -1073,8 +1074,11 @@ describe.sequential('claudeRemoteLauncher legacy Runtime Activity subscriber', (
     const termination = new AbortController();
     const launcher = claudeRemoteLauncher(session, { signal: termination.signal });
     try {
-      await vi.waitFor(() => expect(admitted).toContain('file-only-row'), { timeout: 30_000 });
-      expect(admitted.filter((uuid) => uuid === 'streamed-row')).toHaveLength(1);
+      await vi.waitFor(() => expect(observations).toEqual(expect.arrayContaining([
+        expect.objectContaining({ message: expect.objectContaining({ uuid: 'file-only-row', sidechainId: 'toolu_agent' }), sidechainSource: 'archive' }),
+        expect.objectContaining({ message: expect.objectContaining({ uuid: 'streamed-row', sidechainId: 'toolu_agent' }), sidechainSource: 'archive' }),
+        expect.objectContaining({ message: expect.objectContaining({ uuid: 'streamed-row', sidechainId: 'toolu_agent' }), sidechainSource: 'live' }),
+      ])), { timeout: 30_000 });
     } finally {
       finishQuery.resolve(undefined);
       termination.abort('test-finished');

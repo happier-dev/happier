@@ -3049,6 +3049,11 @@ On restart the journal replays through the same write path. In development sourc
 observation matches the stored row's identity, provenance, and source creation time,
 the relay acknowledges an older revision as already covered by the newer row.
 The acknowledgement leaves the stored row and participant cursors as they are.
+For remote Claude child transcripts, TaskOutput and child JSONL imports fill gaps
+in the live stream. During its lifetime, the session client admits both sources
+under the same native row identity and preserves the first source creation time
+for later live updates. Once the journal holds a row, subsequent archive copies
+are skipped even while a failed journal save awaits retry.
 Retryable failures remain in the journal. If a failure persists through the existing
 attempt threshold and blocks later writes, the session client posts a delay notice.
 When a delivery pass commits quarantined authoritative mutations, the client posts

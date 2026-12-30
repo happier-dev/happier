@@ -616,6 +616,8 @@ function createSessionSocketNotReadyError(params: Readonly<{
     return error;
 }
 
+type ClaudeSidechainRowAdmission = { createdAt: number; retained: boolean };
+
 export class ApiSessionClient extends EventEmitter {
     private static readonly STARTUP_MESSAGE_CATCH_UP_RETRY_DELAYS_MS = [250, 1_000, 2_500] as const;
 
@@ -669,6 +671,8 @@ export class ApiSessionClient extends EventEmitter {
     private readonly pendingMaterializedLocalIds = new Set<string>();
     private readonly committedLocalIdsAwaitingEcho = new Set<string>();
     private readonly pendingClaudeJsonlConsumedKeysByLocalId = new Map<string, string>();
+    // Live and archived remote child rows share the first source creation time for this client.
+    private readonly claudeSidechainRows = new Map<string, ClaudeSidechainRowAdmission>();
     private readonly pendingQueueMaterializedLocalIds = new Set<string>();
     private readonly canonicalPendingDeliveryByLocalId = new Map<string, Readonly<{
         state: PendingMaterializationDeliveryState;
@@ -4270,11 +4274,20 @@ export class ApiSessionClient extends EventEmitter {
             details: { count: observations.length },
         }, async () => {
             const admitted = [];
+            const sidechainAdmissions = new Set<ClaudeSidechainRowAdmission>();
             const preparationErrors: unknown[] = [];
-            for (const { message, meta } of observations) {
+            for (const { message, meta, sidechainSource } of observations) {
                 try {
-                    if (isToolTraceEnabled()) recordClaudeToolTraceEvents({ sessionId: this.sessionId, body: message });
                     const localId = requireExactCommitLocalId(buildClaudeJsonlLocalId(message));
+                    const isKeyedSidechainRow = sidechainSource !== undefined
+                        && readNonBlankOpaqueIdentifier(message.sidechainId) !== null
+                        && extractClaudeJsonlMessageKeyFromLocalId(localId) !== null;
+                    let sidechainRow = isKeyedSidechainRow ? this.claudeSidechainRows.get(localId) : undefined;
+                    // Files fill gaps. A later live observation may enrich an imported row, but
+                    // an archived copy cannot replace live data such as permission details.
+                    if (sidechainSource === 'archive' && sidechainRow && (sidechainRow.retained || sidechainAdmissions.has(sidechainRow))) continue;
+
+                    if (isToolTraceEnabled()) recordClaudeToolTraceEvents({ sessionId: this.sessionId, body: message });
                     const { body, content, sidechainId } = await this.prepareClaudeSessionMessage(message, meta);
                     const text = turnToken ? extractTurnAssistantTextFromSessionContent(content) : null;
                     const observeCommit = this.createClaudeTranscriptCommitObserver(body);
@@ -4290,18 +4303,27 @@ export class ApiSessionClient extends EventEmitter {
                             localId,
                             sidechainId,
                             messageRole: resolveClaudeSessionMessageRole(message),
-                            createdAt: observedAt,
+                            createdAt: sidechainRow?.createdAt ?? observedAt,
                             updatedAt: observedAt,
                             provenance: { kind: 'non_dependent', source: sidechainId ? 'sidechain' : 'external' },
                         }),
                         ...(observeCommit ? { observeCommitSignal: this.sessionClosedAbortController.signal } : {}),
                     });
+                    if (isKeyedSidechainRow) {
+                        if (!sidechainRow) {
+                            sidechainRow = { createdAt: observedAt, retained: false };
+                            this.claudeSidechainRows.set(localId, sidechainRow);
+                        }
+                        sidechainAdmissions.add(sidechainRow);
+                    }
                 } catch (error) {
                     preparationErrors.push(error);
                 }
             }
 
-            const commits = await this.sessionMutationOutbox.enqueueLiveTranscriptMessages(admitted);
+            const commits = await this.sessionMutationOutbox.enqueueLiveTranscriptMessages(admitted, () => {
+                for (const row of sidechainAdmissions) row.retained = true;
+            });
             if (!commits) throw new Error('Claude transcript observations did not reach durable custody');
             for (const [index, commit] of commits.entries()) {
                 const { localId, sidechainId, text, observeCommit } = admitted[index];

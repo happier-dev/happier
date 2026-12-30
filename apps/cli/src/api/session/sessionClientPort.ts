@@ -83,7 +83,12 @@ export type SessionUserMessageDeliveryInfo = Readonly<{
 }>;
 
 export type RecoveredClaudeTranscriptMessage = Readonly<{ message: RawJSONLines; observedAt: number }>;
-export type ClaudeTranscriptObservation = Readonly<{ message: RawJSONLines; meta?: Record<string, unknown> }>;
+export type ClaudeTranscriptObservation = Readonly<{
+  message: RawJSONLines;
+  meta?: Record<string, unknown>;
+  /** Remote child transcript sources can observe the same native row. */
+  sidechainSource?: 'live' | 'archive';
+}>;
 
 export interface SessionClientPort {
   sessionId: string;
