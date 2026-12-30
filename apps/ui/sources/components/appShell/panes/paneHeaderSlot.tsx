@@ -81,6 +81,8 @@ export type PaneHeaderSlotContent = Readonly<{
         onBack: () => void;
         /** It stands over the tab and is closed with an X at the end of the band, instead of Back at its start. */
         closes?: boolean;
+        /** Back is its glyph alone; its accessible name and tooltip still say the tab it returns to (lab r3 `tab-detail`). */
+        backGlyphOnly?: boolean;
     }>;
 }>;
 
@@ -111,7 +113,7 @@ function sameContent(left: PaneHeaderSlotContent | null, right: PaneHeaderSlotCo
     if (!left || !right) return false;
     return left.action === right.action && left.menuActions === right.menuActions && left.immersive === right.immersive
         && left.subpage?.title === right.subpage?.title && left.subpage?.onBack === right.subpage?.onBack
-        && left.subpage?.closes === right.subpage?.closes
+        && left.subpage?.closes === right.subpage?.closes && left.subpage?.backGlyphOnly === right.subpage?.backGlyphOnly
         && sameLine(left.line, right.line);
 }
 

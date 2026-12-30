@@ -326,6 +326,8 @@ export type PaneHeaderProps = PaneHeaderContent & Readonly<{
      * (storage-view lab scene 5 A, "‹ Details"). Without it Back is the glyph alone.
      */
     backLabel?: string;
+    /** Draws `backLabel` as the glyph's accessible name and tooltip only. */
+    backGlyphOnly?: boolean;
     /**
      * A phone screen's navigation band (calm-shell `cshead.H1p`): Back to the previous screen leads it,
      * and with `includeTopInset` the band also clears the status bar.
@@ -474,7 +476,7 @@ export const PaneHeader = React.memo(function PaneHeader(props: PaneHeaderProps)
                     onPress={props.navigation.onBack}
                 />
             ) : null}
-            {props.onBack && props.backLabel ? (
+            {props.onBack && props.backLabel && !props.backGlyphOnly ? (
                 // Where Back returns reads as its own word: a step apart from the sub-view's name after it.
                 <View style={styles.labelledBack}>
                     <DefaultBackButton
@@ -489,8 +491,8 @@ export const PaneHeader = React.memo(function PaneHeader(props: PaneHeaderProps)
                 <IconButton
                     testID={`${testID}.back`}
                     iconName="caret-left"
-                    accessibilityLabel={t('panes.mainColumn.backToTranscript')}
-                    tooltip={t('panes.mainColumn.backToTranscript')}
+                    accessibilityLabel={props.backLabel ?? t('panes.mainColumn.backToTranscript')}
+                    tooltip={props.backLabel ?? t('panes.mainColumn.backToTranscript')}
                     variant="plain"
                     interactiveTargetEdgesPx={{ trailing: theme.space.s2 / 2 }}
                     onPress={props.onBack}

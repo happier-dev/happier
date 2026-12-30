@@ -63,6 +63,7 @@ export function RightSidebarPaneHeader(props: Readonly<{
             mainRestoreChip={showMainChip}
             onBack={closes ? undefined : subpage?.onBack ?? props.onBack}
             backLabel={subpage && !closes ? tabTitle : undefined}
+            backGlyphOnly={subpage?.backGlyphOnly}
             leading={props.leading}
             title={title}
             line={line}

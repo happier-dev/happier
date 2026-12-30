@@ -15,7 +15,9 @@ import {
   formatMachineBytes,
   type MachineVitalsTimeline,
 } from '@/components/machines/vitals/machineVitalsPresentation';
+import { formatMachineDuration } from '@/components/machines/durationWords';
 import { VitalsHistoryChart } from '@/components/machines/vitals/VitalsHistoryChart';
+import { useVitalsTileRoom, VitalsTileRoomContext } from '@/components/machines/vitals/VitalsSheet';
 import {
   formatVitalsPercent,
   vitalsAreaWash,
@@ -25,13 +27,12 @@ import { usageSignatureAccent } from '@/components/settings/usage/usageAccent';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
-import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { ItemGroup, ItemGroupDefaultSurfaceProvider } from '@/components/ui/lists/ItemGroup';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
-import { formatRelativeTimeShort } from '@/utils/time/formatShortRelativeTime';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
 
 import {
@@ -41,6 +42,8 @@ import {
 import { describeProcessTitle } from './processOwnerIdentity';
 
 const HOUR_MS = 60 * 60 * 1000;
+/** The height of one history in the single column (lab r3 `tab-detail`). */
+const COLUMN_CHART_HEIGHT_PX = 40;
 /** Two side-by-side columns need about two readable measures. */
 const TWO_COLUMN_MIN_WIDTH_PX = 640;
 
@@ -81,6 +84,8 @@ function buildTimeline(
  * A process's detail in place, under its row (lab `rp` D; pushed on a phone, Dp): the command as delivered
  * (redacted on the machine), who started it, how Happier knows it belongs here in the four kinds of
  * evidence, its memory and CPU for the last hour on 0-based scales, and the facts that are always true.
+ * Below two columns (a Session's Resources pane, a phone) it is one quiet column (lab r3 `tab-detail`): the
+ * plain command with its button beneath, then sections apart by space, bare charts and ruled facts.
  */
 export const ProcessDetail = React.memo(function ProcessDetail(
   props: ProcessDetailInput,
@@ -105,20 +110,20 @@ export const ProcessDetail = React.memo(function ProcessDetail(
     <View
       testID={`machine-processes-detail-${row.ref}`}
       accessibilityLabel={t('machineProcesses.detail.label', { name })}
-      style={styles.root}
+      style={[styles.root, wide ? null : styles.rootColumn]}
       onLayout={onLayout}
     >
-      <View style={styles.head}>
+      <View style={wide ? styles.head : styles.headColumn}>
         {row.command ? (
           <Text
             selectable
-            style={styles.command}
+            style={[styles.command, wide ? styles.commandBox : null]}
             testID="machine-processes-detail-command"
           >
             {row.command}
           </Text>
         ) : null}
-        <View style={styles.headActions}>
+        <View style={wide ? [styles.headActions, styles.headActionsEnd] : styles.headActions}>
           {row.command && props.onCopyCommand ? (
             <RoundButton
               size="small"
@@ -139,7 +144,7 @@ export const ProcessDetail = React.memo(function ProcessDetail(
       </View>
       {props.ownerTitle || parents.length > 0 ? (
         <View style={styles.chain} accessibilityRole="text">
-          <Text style={styles.key}>
+          <Text style={wide ? styles.key : styles.label}>
             {t('machineProcesses.detail.startedBy')}
           </Text>
           {props.ownerTitle ? (
@@ -173,7 +178,7 @@ export const ProcessDetail = React.memo(function ProcessDetail(
       <View style={[styles.columns, wide ? styles.columnsWide : null]}>
         <View style={[styles.column, wide ? styles.columnWide : null]}>
           <View style={styles.keyRow}>
-            <Text style={styles.key}>
+            <Text style={wide ? styles.key : styles.heading}>
               {t('machineProcesses.detail.howHappierKnows')}
             </Text>
             <ProcessOwnershipPill level={row.level} />
@@ -207,7 +212,7 @@ export const ProcessDetail = React.memo(function ProcessDetail(
                   style={
                     entry.state === 'met'
                       ? styles.evidenceTitle
-                      : styles.evidenceTitleQuiet
+                      : [styles.evidenceTitle, styles.evidenceTitleQuiet]
                   }
                 >
                   {t(`machineProcesses.detail.evidence.${entry.kind}`)}
@@ -234,8 +239,10 @@ export const ProcessDetail = React.memo(function ProcessDetail(
             row={row}
             samples={props.samples}
             machineName={props.machineName}
+            wide={wide}
           />
           {/* The facts that are always true, in the one label/value anatomy the kill dialog uses. */}
+          <ItemGroupDefaultSurfaceProvider value={wide ? 'sheet' : 'flat'}>
           <ItemGroup header="none" rows="facts">
             {row.ports && row.ports.length > 0 ? (
               <Item
@@ -271,7 +278,7 @@ export const ProcessDetail = React.memo(function ProcessDetail(
               density="compact"
               detail={t('machineProcesses.kill.runningSince', {
                 time: formatAsOfTime(row.startedAtMs),
-                duration: formatRelativeTimeShort(row.startedAtMs, Date.now()),
+                duration: formatMachineDuration(Math.max(0, Date.now() - row.startedAtMs)),
               })}
             />
             <Item
@@ -290,6 +297,7 @@ export const ProcessDetail = React.memo(function ProcessDetail(
               }
             />
           </ItemGroup>
+          </ItemGroupDefaultSurfaceProvider>
           {props.ceiling ? <ItemGroup title={t('machineProcesses.ceiling.title')} description={t('machineProcesses.ceiling.scopeHelp')}>
             <Item mode="info" title={t('machineProcesses.tiles.memory')} detail={t('machineProcesses.ceiling.usage', {
               used: props.ceiling.usedBytes === undefined ? '—' : formatMachineBytes(props.ceiling.usedBytes, 'memory'),
@@ -305,17 +313,25 @@ export const ProcessDetail = React.memo(function ProcessDetail(
   );
 });
 
-/** Memory and CPU for the last hour through the vitals chart owner; CPU on a fixed 0–100 % of the machine. */
+/**
+ * Memory and CPU for the last hour through the vitals chart owner. In two columns CPU stands on a fixed 0–100 % of the
+ * machine beside its labelled scale; the single column draws bare curves, each on its own highest reading from 0, its
+ * present value above it.
+ */
 function ProcessHistory(
   props: Readonly<{
     row: ProcessRowV1;
     samples: readonly ProcessSampleV1[] | undefined;
     machineName: string;
+    wide: boolean;
   }>,
 ) {
+  const { wide } = props;
+  const room = useVitalsTileRoom();
+  const bareRoom = React.useMemo(() => ({ ...room, chart: 'spark' as const, fill: true }), [room]);
   const language = usePreferredLanguage();
   const { theme } = useUnistyles();
-  const accent = usageSignatureAccent(theme);
+  const accent = wide ? usageSignatureAccent(theme) : theme.colors.text.primary;
   const samples = props.samples ?? [];
   const nowMs =
     samples.length > 0 ? samples[samples.length - 1]!.capturedAtMs : Date.now();
@@ -331,7 +347,8 @@ function ProcessHistory(
       1,
       ...samples.map((sample) => sample.memoryBytes ?? 0),
       props.row.memoryBytes ?? 0,
-    ) * 1.25;
+    ) * (wide ? 1.25 : 1);
+  const cpuMax = Math.max(1, ...samples.map((sample) => sample.cpuPercent ?? 0), props.row.cpuPercent ?? 0);
   const memorySeries = React.useMemo(
     (): readonly HappierSeries[] => [
       {
@@ -354,6 +371,7 @@ function ProcessHistory(
         id: 'cpu',
         label: t('machineProcesses.columns.cpu'),
         color: accent,
+        ...(wide ? {} : { fillOpacity: vitalsAreaWash(theme.dark) }),
         points: samples.map((sample) => ({
           id: String(sample.capturedAtMs),
           x: sample.capturedAtMs,
@@ -361,13 +379,36 @@ function ProcessHistory(
         })),
       },
     ],
-    [language, accent, samples],
+    [language, accent, samples, theme.dark, wide],
   );
   const axis = [
     t('machineProcesses.detail.hourAgo'),
     t('machineProcesses.detail.now'),
   ] as const;
   const formatMemory = (value: number) => formatMachineBytes(value, 'memory');
+  if (!wide) {
+    const memoryNow = props.row.memoryBytes === null ? '—' : formatMemory(props.row.memoryBytes);
+    const cpuNow = props.row.cpuPercent === undefined ? '—' : `${formatVitalsPercent(props.row.cpuPercent)}%`;
+    const drawn = samples.length > 1;
+    return (
+      <VitalsTileRoomContext.Provider value={bareRoom}>
+        <View style={styles.historyColumn}>
+          <HistoryReading label={memoryKind} value={memoryNow} axis={drawn ? axis : null}
+            note={drawn ? null : t('machineProcesses.detail.noHistory')}>
+            {drawn ? <VitalsHistoryChart label={memoryKind} timeline={timeline} series={memorySeries} variant="area"
+              domain={{ min: 0, max: memoryMax }} scaleTicks={[]} axis={axis} format={formatMemory} freshness="live" live
+              testID="machine-processes-detail-memory" /> : null}
+          </HistoryReading>
+          <HistoryReading label={t('machineProcesses.columns.cpu')} value={cpuNow} axis={drawn ? axis : null}
+            note={t('machineProcesses.detail.cpuOf', { machine: props.machineName })}>
+            {drawn ? <VitalsHistoryChart label={t('machineProcesses.columns.cpu')} timeline={timeline} series={cpuSeries} variant="area"
+              domain={{ min: 0, max: cpuMax }} scaleTicks={[]} axis={axis} format={(value) => `${formatVitalsPercent(value)}%`}
+              freshness="live" live testID="machine-processes-detail-cpu" /> : null}
+          </HistoryReading>
+        </View>
+      </VitalsTileRoomContext.Provider>
+    );
+  }
   return (
     <View style={styles.history}>
       <View style={styles.keyRow}>
@@ -433,10 +474,39 @@ function ProcessHistory(
   );
 }
 
+/** One bare history of the single column: its name and present value on one line, the curve, and one line under it. */
+function HistoryReading(props: Readonly<{
+  label: string;
+  value: string;
+  axis: readonly [string, string] | null;
+  note: string | null;
+  children?: React.ReactNode;
+}>) {
+  return (
+    <View style={styles.reading}>
+      <View style={styles.readingHead}>
+        <Text style={[styles.label, styles.readingLabel]}>{props.label}</Text>
+        <Text style={styles.readingValue}>{props.value}</Text>
+      </View>
+      {props.axis ? <View style={styles.readingChart}>{props.children}</View> : null}
+      {props.axis || props.note ? (
+        <View style={styles.readingAxis}>
+          {props.axis ? <Text style={styles.caption}>{props.axis[0]}</Text> : null}
+          {props.note ? <Text style={[styles.caption, styles.readingNote]}>{props.note}</Text> : null}
+          {props.axis ? <Text style={styles.caption}>{props.axis[1]}</Text> : null}
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
 const styles = StyleSheet.create((theme) => ({
   root: {
     gap: 14,
     paddingVertical: theme.space.s12,
+  },
+  rootColumn: {
+    gap: theme.space.s20,
   },
   head: {
     flexDirection: 'row',
@@ -444,9 +514,15 @@ const styles = StyleSheet.create((theme) => ({
     flexWrap: 'wrap',
     gap: theme.space.s12,
   },
+  headColumn: {
+    alignItems: 'flex-start',
+    gap: theme.space.s10,
+  },
   headActions: {
     flexDirection: 'row',
     gap: theme.space.s8,
+  },
+  headActionsEnd: {
     marginLeft: 'auto',
   },
   command: {
@@ -454,15 +530,17 @@ const styles = StyleSheet.create((theme) => ({
     ...Typography.variant('meta'),
     fontFamily: Typography.mono().fontFamily,
     color: theme.colors.text.primary,
-    backgroundColor: theme.colors.surface.inset,
-    borderRadius: theme.borderRadius.md,
-    paddingHorizontal: theme.space.s10,
-    paddingVertical: theme.space.s6,
     flexShrink: 1,
     minWidth: 0,
     maxWidth: '100%',
     // A path or hash in a command has no break opportunity; without this it runs past the page's right gutter.
     ...(Platform.OS === 'web' ? ({ overflowWrap: 'anywhere' } as const) : {}),
+  },
+  commandBox: {
+    backgroundColor: theme.colors.surface.inset,
+    borderRadius: theme.borderRadius.md,
+    paddingHorizontal: theme.space.s10,
+    paddingVertical: theme.space.s6,
   },
   chain: {
     flexDirection: 'row',
@@ -503,6 +581,15 @@ const styles = StyleSheet.create((theme) => ({
     ...Typography.default('medium'),
     color: theme.colors.text.secondary,
   },
+  // The single column's section heading, and the quiet name before a value.
+  heading: {
+    ...Typography.default('semiBold'),
+    color: theme.colors.text.primary,
+  },
+  label: {
+    ...Typography.variant('meta'),
+    color: theme.colors.text.secondary,
+  },
   value: {
     ...Typography.variant('meta'),
     ...Typography.tabular(),
@@ -519,11 +606,10 @@ const styles = StyleSheet.create((theme) => ({
     gap: 1,
   },
   evidenceTitle: {
-    ...Typography.default(),
+    ...Typography.default('medium'),
     color: theme.colors.text.primary,
   },
   evidenceTitleQuiet: {
-    ...Typography.default(),
     color: theme.colors.text.secondary,
   },
   quiet: {
@@ -537,6 +623,43 @@ const styles = StyleSheet.create((theme) => ({
   },
   history: {
     gap: theme.space.s8,
+  },
+  historyColumn: {
+    gap: theme.space.s16,
+  },
+  reading: {
+    gap: theme.space.s4,
+  },
+  readingHead: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    gap: theme.space.s12,
+  },
+  readingLabel: {
+    flex: 1,
+    minWidth: 0,
+  },
+  readingValue: {
+    ...Typography.variant('meta'),
+    ...Typography.tabular(),
+    ...Typography.default('semiBold'),
+    color: theme.colors.text.primary,
+  },
+  readingChart: {
+    height: COLUMN_CHART_HEIGHT_PX,
+  },
+  readingAxis: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    gap: theme.space.s8,
+  },
+  readingNote: {
+    flexShrink: 1,
+    minWidth: 0,
+  },
+  caption: {
+    ...Typography.variant('micro'),
+    color: theme.colors.text.tertiary,
   },
   inline: {
     flexDirection: 'row',

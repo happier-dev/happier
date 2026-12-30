@@ -62,4 +62,13 @@ describe('PaneHeader band', () => {
     const back = await layoutHitArea(() => screen.findByTestId('back'), { width: 28, height: 28 });
     expect(back.insets.right).toBeLessThanOrEqual(1);
   });
+
+  it('keeps the name of where a glyph-only Back returns for assistive technology, and draws no words for it', async () => {
+    const onBack = vi.fn();
+    const screen = await renderScreen(<PaneHeader testID="header" title="vitest" onBack={onBack} backLabel="Resources" backGlyphOnly />);
+    expect(screen.findByTestId('header.back')!.props.accessibilityLabel).toBe('Resources');
+    expect(screen.getTextContent()).not.toContain('Resources');
+    await screen.pressByTestIdAsync('header.back');
+    expect(onBack).toHaveBeenCalledTimes(1);
+  });
 });

@@ -314,7 +314,7 @@ export const SessionResourcesBody = React.memo(function SessionResourcesBody(pro
   }, [connection, detail, language, live, machineName, onRetry, processCount, selected, theme.colors, unavailable]);
   const selectedIdentity = selected ? describeProcessListIdentity(selected.row) : null;
   const processTitle = selectedIdentity?.title ?? null;
-  usePaneHeaderSlotContent({ line, ...(ref && !page ? { subpage: { title: processTitle ?? t('machineProcesses.phone.back'), onBack: back } } : {}) });
+  usePaneHeaderSlotContent({ line, ...(ref && !page ? { subpage: { title: processTitle ?? t('machineProcesses.phone.back'), onBack: back, backGlyphOnly: true } } : {}) });
 
   const pageFacts = page ? <View style={styles.pageFacts}><PaneHeaderLineView line={line} testID="session-resources-facts" /></View> : null;
   const head = page && !ref ? (
