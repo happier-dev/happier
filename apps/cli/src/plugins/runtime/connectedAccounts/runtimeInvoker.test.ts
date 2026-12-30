@@ -1382,7 +1382,7 @@ describe('connected-account runtime invoker', () => {
             expect(now).toBe(3_000);
             expect(settle).toHaveBeenCalledWith(expect.objectContaining({
                 completionObservation: { snapshot: completionObservation, acquiredAtMs: 1_000 },
-            }));
+            }), expect.objectContaining({ status: 'ready' }));
         }
         await expect(attempts.read({ attemptId: 'attempt-1' })).resolves.toEqual(response);
         await expect(attempts.reconcile({ attemptId: 'attempt-1' })).resolves.toEqual(response);
