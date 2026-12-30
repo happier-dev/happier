@@ -141,6 +141,8 @@ export type ReviewDetailViewProps = Readonly<{
   /** The Changes tab retains its comparison and controls after its first visit. */
   changes?: React.ReactNode;
   tabs: readonly ReviewDetailTab[];
+  /** What belongs to the open tab, at the end of the tabs' line. */
+  tabsTrailing?: React.ReactNode;
   activeTab: ReviewDetailTabId;
   onSelectTab: (tab: ReviewDetailTabId) => void;
   /** The active tab's body: only the opened tab is mounted. */
@@ -216,7 +218,7 @@ export function ReviewDetailView(
         ) : null}
         <>
           {props.submit ?? null}
-          <ReviewDetailTabsLine tabs={tabs} activeTab={props.activeTab} onSelectTab={props.onSelectTab} />
+          <ReviewDetailTabsLine tabs={tabs} activeTab={props.activeTab} onSelectTab={props.onSelectTab} trailing={props.tabsTrailing} />
           {/* Changes owns an inner code/index scroller. Its viewport is this physical page's viewport,
               never the wrapped code's content height; the page's heading can still scroll above it. */}
           <RetainedPanelSurface isActive={props.activeTab === 'changes'} mode="content" hiddenMode="activity">
@@ -290,10 +292,11 @@ function ReviewDetailTabsLine(props: Readonly<{
   tabs: readonly SegmentedTab<ReviewDetailTabId>[];
   activeTab: ReviewDetailTabId;
   onSelectTab: (tab: ReviewDetailTabId) => void;
+  trailing?: React.ReactNode;
 }>) {
   return (
     <View style={styles.tabs}>
-      <SegmentedTabBar<ReviewDetailTabId>
+      <View style={styles.tabBar}><SegmentedTabBar<ReviewDetailTabId>
         tabs={props.tabs}
         activeTabId={props.activeTab}
         onSelectTab={props.onSelectTab}
@@ -301,7 +304,8 @@ function ReviewDetailTabsLine(props: Readonly<{
         segmentSizing="content"
         testIDPrefix="review-detail:tabs"
         overflow={{ label: t('common.more') }}
-      />
+      /></View>
+      {props.trailing}
     </View>
   );
 }
@@ -579,5 +583,6 @@ const styles = StyleSheet.create((theme) => ({
     participantQuiet: { color: theme.colors.text.secondary },
     participantPending: { height: PARTICIPANT_LINE_HEIGHT, justifyContent: 'center' },
     tabs: { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.colors.border.default, paddingBottom: theme.space.s8,
-        marginHorizontal: CONTENT_INSET_PX },
+        marginHorizontal: CONTENT_INSET_PX, flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
+    tabBar: { flex: 1, minWidth: 0 },
 }));

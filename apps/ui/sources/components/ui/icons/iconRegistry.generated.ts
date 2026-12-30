@@ -88,6 +88,7 @@ import { CoffeeIcon } from 'phosphor-react-native/src/icons/Coffee';
 import { CommandIcon } from 'phosphor-react-native/src/icons/Command';
 import { ControlIcon } from 'phosphor-react-native/src/icons/Control';
 import { CopyIcon } from 'phosphor-react-native/src/icons/Copy';
+import { CornersOutIcon } from 'phosphor-react-native/src/icons/CornersOut';
 import { CpuIcon } from 'phosphor-react-native/src/icons/Cpu';
 import { CreditCardIcon } from 'phosphor-react-native/src/icons/CreditCard';
 import { CropIcon } from 'phosphor-react-native/src/icons/Crop';
@@ -383,6 +384,7 @@ export const ICON_REGISTRY = {
     get 'command'() { return CommandIcon; },
     get 'control'() { return ControlIcon; },
     get 'copy'() { return CopyIcon; },
+    get 'corners-out'() { return CornersOutIcon; },
     get 'cpu'() { return CpuIcon; },
     get 'credit-card'() { return CreditCardIcon; },
     get 'crop'() { return CropIcon; },

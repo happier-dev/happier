@@ -241,6 +241,10 @@ export type ReviewWalkthroughTranslations = {
           showInQa: string;
           noRecording: string;
           partialRecording: (params: Readonly<{ time: string }>) => string;
+          playbackSpeed: (params: Readonly<{ speed: number }>) => string;
+          skipIdle: string;
+          idleSkipped: (params: Readonly<{ duration: string }>) => string;
+          watchUpTo: (params: Readonly<{ time: string }>) => string;
           recordingFailed: string;
           browser: string;
           simulator: string;
@@ -737,6 +741,10 @@ export const en: ReviewWalkthroughTranslations = {
           showInQa: 'See it in QA',
           noRecording: 'There is no recording',
           partialRecording: ({ time }) => `The recording stops at ${time}. Later steps have results only.`,
+          playbackSpeed: ({ speed }) => `Playback speed, ${speed}×`,
+          skipIdle: 'Skip idle',
+          idleSkipped: ({ duration }) => `${duration} idle, skipped`,
+          watchUpTo: ({ time }) => `Watch up to ${time}`,
           recordingFailed: 'The recording couldn’t be opened',
           browser: 'Browser',
           simulator: 'Simulator',

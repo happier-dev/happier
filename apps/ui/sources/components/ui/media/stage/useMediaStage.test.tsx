@@ -105,7 +105,7 @@ describe('canonical media stage opener', () => {
             // The player (a media element boundary) hands the stage its transport once it is mounted.
             let release: (frame: { uri: string; width: number; height: number; timeSeconds: number }) => void = () => {};
             let reads = 0;
-            const controls = { seekTo: () => {}, playback: { play: () => {}, pause: () => {}, readTime: () => 18, subscribe: () => () => {} },
+            const controls = { seekTo: () => {}, playback: { play: () => {}, pause: () => {}, readTime: () => 18, setRate: () => {}, subscribe: () => () => {} },
                 readFrame: () => { reads += 1; return new Promise<{ uri: string; width: number; height: number; timeSeconds: number }>(resolve => { release = resolve; }); } };
             const player = screen.find(node => node.props.testID === 'media-stage-video' && typeof node.props.props?.onVideoControls === 'function');
             await act(async () => { player.props.props.onVideoControls(controls); });

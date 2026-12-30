@@ -16,6 +16,8 @@ export type TryItTester = Readonly<{
   rowId: string;
   name: string;
   agentId: AgentId | null;
+  /** The model it ran on; null when its run doesn't say. */
+  model: string | null;
   finishedAt: number | null;
   report: ReviewTryItReportV1;
 }>;
@@ -136,9 +138,12 @@ export function readTryItSelection(testers: readonly TryItTester[], expectations
   return null;
 }
 
-/** Where the screen opens on its own: at what needs a person first. */
+/** What a person can clear at once comes before what has to be fixed. */
+const OPENING_ORDER: readonly ReviewTryItVerdictV1[] = ['could_not_do', 'failed', 'not_run', 'passed'];
+
+/** Where the screen opens on its own: at what waits for a person. The outline keeps its own order. */
 export function firstTryItSelection(expectations: readonly TryItExpectation[]): TryItSelection | null {
-  for (const verdict of TRY_IT_VERDICT_ORDER) {
+  for (const verdict of OPENING_ORDER) {
     const expectation = expectations.find(item => item.verdict === verdict);
     if (expectation) return selectTryItExpectation(expectation);
   }
@@ -170,6 +175,23 @@ export function readTryItRecordingEnd(report: ReviewTryItReportV1, step: ReviewT
   const later = report.steps.slice(report.steps.indexOf(step));
   if (later.some(item => readTryItMoment(report, item)?.recording.recordingId === recording.recordingId)) return null;
   return readTryItDuration(recording);
+}
+
+/** A stretch of a recording where nothing was tried. */
+export type TryItIdle = Readonly<{ fromMs: number; toMs: number }>;
+
+/** Shorter pauses are the app answering; leaving them out would cost its rhythm and save nothing (lab: 9 s stays, 12 s is idle). */
+const IDLE_MIN_MS = 10_000;
+
+/** The time between the end of one step and the start of the next. */
+export function readTryItIdle(recording: ReviewTryItRecordingV1): readonly TryItIdle[] {
+  const idle: TryItIdle[] = [];
+  let doneMs: number | null = null;
+  for (const { startOffsetMs, endOffsetMs } of [...recording.chapters].sort((a, b) => a.startOffsetMs - b.startOffsetMs)) {
+    if (doneMs !== null && startOffsetMs - doneMs >= IDLE_MIN_MS) idle.push({ fromMs: doneMs, toMs: startOffsetMs });
+    doneMs = Math.max(doneMs ?? 0, endOffsetMs);
+  }
+  return idle;
 }
 
 export function readTryItDuration(recording: ReviewTryItRecordingV1): number {

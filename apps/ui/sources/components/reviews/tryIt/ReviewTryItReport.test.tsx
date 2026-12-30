@@ -12,13 +12,18 @@ import { KeyboardShortcutProvider } from '@/keyboard/KeyboardShortcutProvider';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { storage } from '@/sync/domains/state/storage';
 import { t } from '@/text';
+import { formatRunDuration } from '@/components/projects/projectSetup/projectScriptPresentation';
 
-const video = vi.hoisted(() => ({ time: 0, playing: false, uris: [] as string[], files: [] as string[], mounts: 0,
+const video = vi.hoisted(() => ({ time: 0, playing: false, uris: [] as string[], files: [] as string[], mounts: 0, rate: 1,
   /** Addresses this device can't decode. */
   undecodable: new Set<string>() }));
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+vi.mock('@/components/ui/popover/Popover', async importOriginal =>
+  (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal<typeof import('@/components/ui/popover/Popover')>));
 // The decoder is the platform's.
+// The big view closes after its way back has landed.
+vi.mock('react-native-reanimated', async () => (await import('@/dev/testkit/mocks/reanimated')).createReanimatedModuleMock({ settleTimingCallbacks: true, reactiveReactions: true }));
 vi.mock('expo-video', async () => {
   const React = await import('react');
   return {
@@ -29,6 +34,7 @@ vi.mock('expo-video', async () => {
       return {
         status: video.undecodable.has(uri) ? 'error' : 'readyToPlay', duration: 192,
         get currentTime() { return video.time; }, set currentTime(value: number) { video.time = value; },
+        get playbackRate() { return video.rate; }, set playbackRate(value: number) { video.rate = value; },
         play: () => { video.playing = true; }, pause: () => { video.playing = false; },
         addListener: () => ({ remove: () => {} }),
       };
@@ -66,14 +72,15 @@ vi.mock('@/sync/domains/transfers/runtime/transferRuntime', async importOriginal
   },
 }));
 
+const { createPagePinnedBarSlot, PagePinnedBarHost, PagePinnedBarSlotContext } = await import('@/components/ui/layout/PagePinnedBarSlot');
 const { ReviewTryItReport } = await import('./ReviewTryItReport');
 const { projectTryItExpectations } = await import('./tryItReport');
 type Props = React.ComponentProps<typeof ReviewTryItReport>;
 
 const lifetime = { scope: { serverId: 'home', accountId: 'alice' }, isCurrent: () => true, onRetire: () => ({ dispose: () => {} }) } as unknown as ServerAccountScopeLifetime;
-const tester = (rowId: string, name: string, report: ReviewTryItReportV1): Props['testers'][number] => ({ rowId, name, agentId: null, finishedAt: 1, report });
+const tester = (rowId: string, name: string, report: ReviewTryItReportV1): Props['testers'][number] => ({ rowId, name, agentId: null, model: null, finishedAt: 1, report });
 const props = (testers: Props['testers'], overrides: Partial<Props> = {}): Props => ({
-  testers, findings: [], focus: null, isActive: true, lifetime, code: null,
+  title: 'Add saved filters', testers, findings: [], focus: null, isActive: true, lifetime, code: null,
   onDecide: vi.fn(), onOpenFinding: vi.fn(), onClose: vi.fn(), ...overrides,
 });
 /** The browser's own layout: the stage gets its width. */
@@ -86,7 +93,7 @@ const isSelected = (screen: Awaited<ReturnType<typeof renderScreen>>, step: stri
 };
 
 beforeEach(() => {
-  video.time = 0; video.playing = false; video.uris = []; video.files = []; video.mounts = 0; video.undecodable.clear();
+  video.time = 0; video.playing = false; video.uris = []; video.files = []; video.mounts = 0; video.rate = 1; video.undecodable.clear();
   let nextUrl = 0;
   vi.stubGlobal('URL', class extends URL {
     static createObjectURL() { return `blob:test-${++nextUrl}`; }
@@ -185,18 +192,94 @@ it('stands at the end of a recording that stopped before the step, not at its st
   expect(video.playing).toBe(false);
 });
 
-it('opens the recording full screen at the moment on screen', async () => {
-  const show = vi.spyOn(Modal, 'show').mockReturnValue('stage');
+it('grows into a big view that has the recording at the same moment, and gives it back on closing', async () => {
+  let shown!: { component: React.ComponentType<Record<string, unknown>>; props: Record<string, unknown>; onDismissRequest: (reason: 'shared') => boolean };
+  const show = vi.spyOn(Modal, 'show').mockImplementation(config => { shown = config as unknown as typeof shown; return 'big'; });
+  const hide = vi.spyOn(Modal, 'hide').mockImplementation(() => {});
+  setReducedMotionPreferenceOverride(true);
   try {
-    const screen = await renderScreen(<ReviewTryItReport {...props([tester('qa', 'QA', buildReviewTryItReportFixture())])} />);
+    let setBig!: (big: boolean) => void;
+    const report = props([tester('qa', 'QA', buildReviewTryItReportFixture())]);
+    function Page() {
+      const [big, set] = React.useState(false);
+      setBig = set;
+      const Big = big ? shown.component : null;
+      return <><ReviewTryItReport {...report} />{Big ? <Big {...shown.props} onClose={() => {}} /> : null}</>;
+    }
+    const screen = await renderScreen(<Page />);
     await layout(screen);
     await vi.waitFor(() => expect(video.time).toBe(124));
     await screen.pressByTestIdAsync('review-try-it:play');
     await screen.pressByTestIdAsync('review-try-it:full-screen');
+    await vi.waitFor(() => expect(show).toHaveBeenCalledOnce());
     expect(video.playing).toBe(false);
-    expect(show.mock.calls[0]?.[0]).toMatchObject({ props: { items: [{ kind: 'video', startSeconds: 124,
-      fileName: expect.stringMatching(/\.mp4$/), source: { source: { kind: 'resource' }, cacheKey: 'recording-1:desktop' } }] } });
-  } finally { show.mockRestore(); }
+    expect(shown.chrome).toMatchObject({ title: 'Add saved filters' });
+    await act(async () => { setBig(true); });
+    // Both cards draw the one state: the second step row belongs to the big view.
+    const rows = () => screen.findAll(node => node.props.testID === 'review-try-it:step:rename-2' && typeof node.props.onPress === 'function');
+    const inBig = rows().at(-1)!;
+    await act(async () => { inBig.props.onPress(); });
+    expect(isSelected(screen, 'rename-2')).toBe(true);
+    // Escape is the big view's own way back, never the page's.
+    expect(shown.onDismissRequest('shared')).toBe(false);
+    expect(report.onClose).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(hide).toHaveBeenCalledWith('big'));
+  } finally { show.mockRestore(); hide.mockRestore(); }
+});
+
+it('passes over the time nothing was tried, says so, and plays it when asked to', async () => {
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal('requestAnimationFrame', (run: FrameRequestCallback) => frames.push(run));
+  vi.stubGlobal('cancelAnimationFrame', () => { frames.length = 0; });
+  const tick = (seconds: number) => act(async () => { video.time = seconds; for (const run of frames.splice(0)) run(0); });
+  const screen = await renderScreen(<ReviewTryItReport {...props([tester('qa', 'QA', buildReviewTryItReportFixture())])} />);
+  await layout(screen);
+  await vi.waitFor(() => expect(video.time).toBe(124));
+  // Between "Type" (1:10) and "Press Enter", which began at 1:48.
+  expect(screen.findAllByTestId('review-try-it:idle-skipped')).not.toHaveLength(0);
+  expect(screen.getTextContent()).toContain(t('reviewWalkthrough.detail.tryIt.idleSkipped', { duration: formatRunDuration(38_000) }));
+  await screen.pressByTestIdAsync('review-try-it:play');
+  await tick(69);
+  expect(video.time).toBe(69);
+  await tick(70.1);
+  expect(video.time).toBe(108);
+  await screen.pressByTestIdAsync('review-try-it:skip-idle');
+  expect(screen.findHostByTestId('review-try-it:idle-skipped')).toBeNull();
+  await tick(71);
+  expect(video.time).toBe(71);
+  // A pressed step plays whole, also into a pause.
+  await screen.pressByTestIdAsync('review-try-it:skip-idle');
+  await screen.pressByTestIdAsync('review-try-it:step:rename-3');
+  await tick(71);
+  expect(video.time).toBe(71);
+});
+
+it('changes the speed, and keeps it for the next recording', async () => {
+  const screen = await renderScreen(<ReviewTryItReport {...props([
+    tester('qa', 'QA', buildReviewTryItReportFixture({ recordingId: 'first' })), tester('codex', 'Codex', buildReviewTryItReportFixture({ recordingId: 'second' })),
+  ])} />);
+  await layout(screen);
+  await vi.waitFor(() => expect(video.time).toBe(124));
+  await screen.pressByTestIdAsync('review-try-it:speed');
+  expect(video.rate).toBe(1.5);
+  video.rate = 1;
+  await screen.pressByTestIdAsync('review-try-it:tester:codex');
+  await vi.waitFor(() => expect(video.uris).toHaveLength(2));
+  await vi.waitFor(() => expect(video.rate).toBe(1.5));
+  await screen.pressByTestIdAsync('review-try-it:speed');
+  await screen.pressByTestIdAsync('review-try-it:speed');
+  expect(video.rate).toBe(1);
+});
+
+it('offers what was recorded before the step on screen, from its start', async () => {
+  const screen = await renderScreen(<ReviewTryItReport {...props([tester('qa', 'QA', buildReviewTryItReportFixture({ recording: 'partial' }))])} />);
+  await layout(screen);
+  await vi.waitFor(() => expect(video.time).toBe(72));
+  expect(screen.findHostByTestId('review-try-it:play')).toBeNull();
+  await screen.pressByTestIdAsync('review-try-it:watch');
+  expect(video.time).toBe(0);
+  expect(video.playing).toBe(true);
+  expect(screen.findHostByTestId('review-try-it:play')).not.toBeNull();
 });
 
 it('says once on top, and quietly at each step, what is only the tester’s word', async () => {
@@ -212,11 +295,11 @@ it('says once on top, and quietly at each step, what is only the tester’s word
 
 it('marks a failure nobody but the tester checked, and nothing that wasn’t carried out or comes from an older report', async () => {
   const told = await renderScreen(<ReviewTryItReport {...props([tester('qa', 'QA', buildReviewTryItReportFixture({ story: 'blocked', recording: 'unavailable', checked: [] }))])} />);
-  expect(isSelected(told, 'rename-4')).toBe(true);
-  expect(told.findHostByTestId('review-try-it:only-told')).not.toBeNull();
-  await told.pressByTestIdAsync('review-try-it:expectation:share');
   expect(isSelected(told, 'share-2')).toBe(true);
   expect(told.findHostByTestId('review-try-it:only-told')).toBeNull();
+  await told.pressByTestIdAsync('review-try-it:expectation:rename');
+  expect(isSelected(told, 'rename-4')).toBe(true);
+  expect(told.findHostByTestId('review-try-it:only-told')).not.toBeNull();
   await told.unmount();
   const older = await renderScreen(<ReviewTryItReport {...props([tester('qa', 'QA', buildReviewTryItReportFixture({ story: 'passed', recording: 'unavailable' }))])} />);
   expect(older.getTextContent()).toContain(t('reviewWalkthrough.detail.tryIt.leadPassed', { names: 'QA' }));
@@ -254,6 +337,41 @@ it('leads from a failed step to its finding and its decision', async () => {
   expect(onOpenFinding).toHaveBeenCalledWith('finding');
   await screen.pressByTestIdAsync('review-try-it:decision:accept');
   expect(onDecide).toHaveBeenCalledWith('finding', 'accept');
+});
+
+it('opens at what a person can clear before what has to be fixed, and keeps failures first in the outline', async () => {
+  const screen = await renderScreen(<ReviewTryItReport {...props([tester('qa', 'QA', buildReviewTryItReportFixture({ story: 'blocked' }))])} />);
+  await layout(screen);
+  await vi.waitFor(() => expect(video.time).toBe(172));
+  expect(isSelected(screen, 'share-2')).toBe(true);
+  expect(screen.findByTestId('review-try-it:lead')!.props.children).toContain('Shared filters show for teammates');
+  const groups = screen.findByTestId('review-try-it:outline')!.findAll(node => typeof node.props.testID === 'string' && node.props.testID.startsWith('review-try-it:group:'));
+  expect(groups[0]!.props.testID).toBe('review-try-it:group:failed');
+});
+
+it('holds a phone’s decision in the page’s bottom bar, with the step’s other actions behind its menu and nothing twice', async () => {
+  const onDecide = vi.fn();
+  const onOpenFinding = vi.fn();
+  const slot = createPagePinnedBarSlot();
+  const step = { reviewId: 'review', roundOrdinal: 1, reviewerId: 'qa', scenarioId: 'rename', stepId: 'rename-4', targetId: 'desktop', occurrence: 1, attempt: 1 };
+  const screen = await renderScreen(<PagePinnedBarSlotContext.Provider value={slot}>
+    <ReviewTryItReport {...props([tester('qa', 'QA', buildReviewTryItReportFixture())], { onDecide, onOpenFinding, onKeepTest: vi.fn(),
+      findings: [{ rowId: 'finding', title: 'Renaming shows everything', decision: 'undecided', decidable: true, steps: [step] }] })} />
+    <PagePinnedBarHost slot={slot} testID="bar" />
+  </PagePinnedBarSlotContext.Provider>);
+  const inPanel = (id: string) => screen.findByTestId('review-try-it:step-panel')!.findAll(node => node.props.testID === id);
+  for (const id of ['review-try-it:decision:accept', 'review-try-it:open-finding', 'review-try-it:keep-test']) expect(inPanel(id)).toHaveLength(0);
+  expect(screen.findByTestId('bar')!.findAll(node => node.props.testID === 'review-try-it:decision:accept')).not.toHaveLength(0);
+  await screen.pressByTestIdAsync('review-try-it:decision:accept');
+  expect(onDecide).toHaveBeenCalledWith('finding', 'accept');
+  await screen.pressByTestIdAsync('review-try-it:more');
+  expect(screen.findHostByTestId('review-try-it:keep-test')).not.toBeNull();
+  await screen.pressByTestIdAsync('review-try-it:open-finding');
+  await vi.waitFor(() => expect(onOpenFinding).toHaveBeenCalledWith('finding'));
+  // A step with nothing to decide leaves the bottom to the page.
+  await screen.pressByTestIdAsync('review-try-it:expectation:save');
+  expect(screen.findHostByTestId('bar')).toBeNull();
+  expect(inPanel('review-try-it:keep-test')).not.toHaveLength(0);
 });
 
 it('moves through steps and time with the keys, opens the finding and closes', async () => {

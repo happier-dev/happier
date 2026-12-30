@@ -121,6 +121,7 @@ import Folder02Icon from '@hugeicons/core-free-icons/Folder02Icon';
 import FolderAddIcon from '@hugeicons/core-free-icons/FolderAddIcon';
 import FolderOpenIcon from '@hugeicons/core-free-icons/FolderOpenIcon';
 import FootprintsIcon from '@hugeicons/core-free-icons/FootprintsIcon';
+import FullScreenIcon from '@hugeicons/core-free-icons/FullScreenIcon';
 import FullSignalIcon from '@hugeicons/core-free-icons/FullSignalIcon';
 import GameController01Icon from '@hugeicons/core-free-icons/GameController01Icon';
 import Gif01Icon from '@hugeicons/core-free-icons/Gif01Icon';
@@ -371,6 +372,7 @@ export const HUGE_ICON_REGISTRY = {
     get 'command'() { return CommandIcon; },
     get 'control'() { return ArrowUp01Icon; },
     get 'copy'() { return Copy01Icon; },
+    get 'corners-out'() { return FullScreenIcon; },
     get 'cpu'() { return CpuIcon; },
     get 'credit-card'() { return CreditCardIcon; },
     get 'crop'() { return CropIcon; },

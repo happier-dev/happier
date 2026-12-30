@@ -1,24 +1,38 @@
 import { createRecordingClock, type RecordingClock } from '@/components/screenCapture/recording/recordingClock';
 import type { MediaPlayerVideoControls } from '@/components/workspaces/files/file/videoFrameAccess.types';
 
+import type { TryItIdle } from './tryItReport';
+
 /** A pressed step plays from just before it to just after, then stands. */
 const SNIPPET_LEAD_MS = 2_000;
 const SNIPPET_TAIL_MS = 3_000;
+const SPEEDS = [1, 1.5, 2] as const;
+
+/** How the person watches. Nothing of it changes the recording. */
+export type TryItViewing = Readonly<{ playing: boolean; speed: number; skipsIdle: boolean }>;
 
 export type TryItPlayback = Readonly<{
   /** The playhead. Only the controls that draw it follow it. */
   clock: RecordingClock;
-  subscribePlaying: (listener: () => void) => () => void;
-  isPlaying: () => boolean;
+  subscribe: (listener: () => void) => () => void;
+  read: () => TryItViewing;
   /** The person moves through the recording freely, so the step under the playhead becomes the current one. */
   isFollowing: () => boolean;
-  /** The mounted player, or null when it leaves. */
-  attach: (controls: MediaPlayerVideoControls | null) => void;
+  /** The player the person looks at. */
+  attach: (controls: MediaPlayerVideoControls) => void;
+  /** That player leaves; one that already gave its place away changes nothing. */
+  detach: (controls: MediaPlayerVideoControls) => void;
+  /** The picture on screen, for the way into and out of the big view. */
+  readFrame: () => Promise<Readonly<{ uri: string; width: number; height: number }> | null>;
+  /** The stretches of the recording on screen where nothing was tried. */
+  setIdle: (idle: readonly TryItIdle[]) => void;
   /** Stand at a step's moment, or play it. A recording that is still on its way opens standing there. */
   open: (momentMs: number, options: Readonly<{ play: boolean }>) => void;
   seek: (timeMs: number) => void;
   toggle: () => void;
   pause: () => void;
+  nextSpeed: () => void;
+  toggleSkipIdle: () => void;
 }>;
 
 /** One report's transport: what the player, the track, the outline and the keys all drive. */
@@ -27,53 +41,69 @@ export function createTryItPlayback(): TryItPlayback {
   const listeners = new Set<() => void>();
   let controls: MediaPlayerVideoControls | null = null;
   let unsubscribe: (() => void) | undefined;
-  let playing = false;
+  let viewing: TryItViewing = { playing: false, speed: SPEEDS[0], skipsIdle: true };
+  let idle: readonly TryItIdle[] = [];
   let following = false;
   let stopAtMs: number | null = null;
+  /** Where a skip lands; the player still reports the time before it until it got there. */
+  let landingMs: number | null = null;
   let frame: number | null = null;
 
-  const setPlaying = (next: boolean) => {
-    if (next === playing) return;
-    playing = next;
+  const change = (next: Partial<TryItViewing>) => {
+    viewing = { ...viewing, ...next };
     for (const listener of listeners) listener();
   };
+  const setPlaying = (playing: boolean) => { if (playing !== viewing.playing) change({ playing }); };
   const cancelFrame = () => { if (frame !== null) cancelAnimationFrame(frame); frame = null; };
   const follow = () => {
     cancelFrame();
     frame = requestAnimationFrame(() => {
       frame = null;
-      if (!playing || !controls?.playback) return;
+      if (!viewing.playing || !controls?.playback) return;
       const timeMs = controls.playback.readTime() * 1000;
       if (stopAtMs !== null && timeMs >= stopAtMs) { controls.playback.pause(); return; }
-      clock.write(timeMs);
+      if (landingMs !== null && timeMs >= landingMs) landingMs = null;
+      if (landingMs === null) {
+        // A pressed step plays whole, to what it led to.
+        const skipped = viewing.skipsIdle && stopAtMs === null ? idle.find(part => timeMs >= part.fromMs && timeMs < part.toMs) : undefined;
+        if (skipped) { move(skipped.toMs); landingMs = skipped.toMs; } else clock.write(timeMs);
+      }
       follow();
     });
   };
   const move = (timeMs: number) => {
     const next = Math.max(0, timeMs);
+    landingMs = null;
     clock.write(next);
     controls?.seekTo(next / 1000);
   };
   const pause = () => controls?.playback?.pause();
+  const leave = () => {
+    unsubscribe?.();
+    unsubscribe = undefined;
+    cancelFrame();
+    setPlaying(false);
+    controls = null;
+  };
 
   return {
     clock,
-    subscribePlaying: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
-    isPlaying: () => playing,
+    subscribe: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+    read: () => viewing,
     isFollowing: () => following,
     attach: next => {
-      unsubscribe?.();
-      unsubscribe = undefined;
-      cancelFrame();
-      setPlaying(false);
+      leave();
       controls = next;
-      if (!next) return;
       next.seekTo(clock.read() / 1000);
+      next.playback?.setRate(viewing.speed);
       unsubscribe = next.playback?.subscribe(isPlaying => {
         setPlaying(isPlaying);
         if (isPlaying) follow(); else cancelFrame();
       });
     },
+    detach: left => { if (left === controls) leave(); },
+    readFrame: async () => controls?.readFrame().catch(() => null) ?? null,
+    setIdle: next => { idle = next; },
     open: (momentMs, { play }) => {
       following = false;
       if (!play || !controls?.playback) { stopAtMs = null; pause(); move(momentMs); return; }
@@ -84,11 +114,17 @@ export function createTryItPlayback(): TryItPlayback {
     seek: timeMs => { following = true; stopAtMs = null; move(timeMs); },
     toggle: () => {
       if (!controls?.playback) return;
-      if (playing) { pause(); return; }
+      if (viewing.playing) { pause(); return; }
       following = true;
       stopAtMs = null;
       controls.playback.play();
     },
     pause,
+    nextSpeed: () => {
+      const speed = SPEEDS[(SPEEDS.findIndex(item => item === viewing.speed) + 1) % SPEEDS.length]!;
+      controls?.playback?.setRate(speed);
+      change({ speed });
+    },
+    toggleSkipIdle: () => change({ skipsIdle: !viewing.skipsIdle }),
   };
 }

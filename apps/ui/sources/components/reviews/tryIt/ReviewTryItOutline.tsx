@@ -4,6 +4,8 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierPressable, joinHappierFacts, type HappierPressableStyleState } from '@happier-dev/plugin-ui/presentation';
 import type { ReviewTryItStepResultV1, ReviewTryItVerdictV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 
+import { formatRunDuration } from '@/components/projects/projectSetup/projectScriptPresentation';
+import { Icon } from '@/components/ui/icons/Icon';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Text } from '@/components/ui/text/Text';
@@ -11,7 +13,8 @@ import { formatPlaybackTime } from '@/components/workspaces/files/file/filePageM
 import { withVideoFrameSource } from '@/components/workspaces/files/file/videoFrameAccess';
 import { t } from '@/text';
 
-import { readTryItMoment, sameTryItStep, TRY_IT_VERDICT_ORDER, tryItDisagrees, tryItKeyStep, type TryItExpectation, type TryItResult } from './tryItReport';
+import type { TryItPlayback } from './tryItPlayback';
+import { readTryItMoment, sameTryItStep, TRY_IT_VERDICT_ORDER, tryItDisagrees, tryItKeyStep, type TryItExpectation, type TryItIdle, type TryItResult } from './tryItReport';
 import { TryItVerdictGlyph, tryItVerdictInk } from './tryItVerdict';
 
 /** Lab `q-tw`: a picture of the moment beside its expectation. */
@@ -52,25 +55,8 @@ export function useTryItPictures(uri: string | null, timesKey: string): Readonly
 }
 const NO_PICTURES: ReadonlyMap<number, string> = new Map();
 
-/** What was tried and where the person stands: expectations, what needs them first; the open one shows its steps. */
-export const ReviewTryItOutline = React.memo(function ReviewTryItOutline(props: Readonly<{
-  expectations: readonly TryItExpectation[];
-  /** The tester whose recording is on screen. */
-  reviewerId: string;
-  openKey: string;
-  step: ReviewTryItStepResultV1;
-  /** The recording on screen, for the pictures; only moments of this one are pictured. */
-  recordingId: string | null;
-  mediaUri: string | null;
-  onSelectExpectation: (key: string) => void;
-  onSelectStep: (step: ReviewTryItStepResultV1) => void;
-  onSelectAttempt: (attempt: number) => void;
-  /** The outline stands under the recording, where a finger presses its rows. */
-  stacked: boolean;
-  /** The outline scrolls on its own, so the current step is brought into view. */
-  reveals: boolean;
-}>) {
-  const { expectations, openKey, recordingId, reviewerId } = props;
+/** The moment each expectation is pictured at, and those pictures: read once, however many outlines draw them. */
+export function useTryItOutlinePictures(expectations: readonly TryItExpectation[], reviewerId: string, recordingId: string | null, mediaUri: string | null) {
   const times = React.useMemo(() => {
     const byKey = new Map<string, number>();
     for (const expectation of expectations) {
@@ -80,7 +66,32 @@ export const ReviewTryItOutline = React.memo(function ReviewTryItOutline(props: 
     }
     return byKey;
   }, [expectations, recordingId, reviewerId]);
-  const pictures = useTryItPictures(props.mediaUri, React.useMemo(() => [...new Set(times.values())].sort((a, b) => a - b).join(','), [times]));
+  const pictures = useTryItPictures(mediaUri, React.useMemo(() => [...new Set(times.values())].sort((a, b) => a - b).join(','), [times]));
+  return React.useMemo(() => ({ times, pictures, pictured: mediaUri !== null }), [mediaUri, pictures, times]);
+}
+
+/** What was tried and where the person stands: expectations, what needs them first; the open one shows its steps. */
+export const ReviewTryItOutline = React.memo(function ReviewTryItOutline(props: Readonly<{
+  expectations: readonly TryItExpectation[];
+  /** The tester whose recording is on screen. */
+  reviewerId: string;
+  openKey: string;
+  step: ReviewTryItStepResultV1;
+  pictures: ReturnType<typeof useTryItOutlinePictures>;
+  /** The recording on screen, and where nothing was tried in it. */
+  recordingId: string | null;
+  idle: readonly TryItIdle[];
+  playback: TryItPlayback;
+  onSelectExpectation: (key: string) => void;
+  onSelectStep: (step: ReviewTryItStepResultV1) => void;
+  onSelectAttempt: (attempt: number) => void;
+  /** The outline stands under the recording, where a finger presses its rows. */
+  stacked: boolean;
+  /** The outline scrolls on its own, so the current step is brought into view. */
+  reveals: boolean;
+}>) {
+  const { expectations, openKey, reviewerId } = props;
+  const { pictured, pictures, times } = props.pictures;
   return <View style={styles.outline} testID="review-try-it:outline">
     {TRY_IT_VERDICT_ORDER.map(verdict => {
       const group = expectations.filter(expectation => expectation.verdict === verdict);
@@ -91,9 +102,9 @@ export const ReviewTryItOutline = React.memo(function ReviewTryItOutline(props: 
           const timeMs = times.get(expectation.key);
           return <React.Fragment key={expectation.key}>
             <ExpectationRow expectation={expectation} open={open} timeMs={timeMs} picture={timeMs === undefined ? undefined : pictures.get(timeMs)}
-              pictured={props.mediaUri !== null} stacked={props.stacked} onPress={props.onSelectExpectation} />
+              pictured={pictured} stacked={props.stacked} onPress={props.onSelectExpectation} />
             {open ? <Steps expectation={expectation} reviewerId={reviewerId} step={props.step} onSelectStep={props.onSelectStep}
-              onSelectAttempt={props.onSelectAttempt} stacked={props.stacked} reveals={props.reveals} /> : null}
+              onSelectAttempt={props.onSelectAttempt} recordingId={props.recordingId} idle={props.idle} playback={props.playback} stacked={props.stacked} reveals={props.reveals} /> : null}
           </React.Fragment>;
         })}
       </View>;
@@ -129,18 +140,35 @@ const ExpectationRow = React.memo(function ExpectationRow(props: Readonly<{
 function Steps(props: Readonly<{
   expectation: TryItExpectation; reviewerId: string; step: ReviewTryItStepResultV1;
   onSelectStep: (step: ReviewTryItStepResultV1) => void; onSelectAttempt: (attempt: number) => void;
+  recordingId: string | null; idle: readonly TryItIdle[]; playback: TryItPlayback;
   stacked: boolean; reveals: boolean;
 }>) {
   const result = props.expectation.results.find(item => item.tester.rowId === props.reviewerId);
   const attempt = props.step.attempt;
   const steps = React.useMemo(() => result ? attempt === result.attempts.at(-1) ? result.steps : readAttempt(result, attempt) : [], [attempt, result]);
+  const skipsIdle = React.useSyncExternalStore(props.playback.subscribe, () => props.playback.read().skipsIdle, () => true);
   if (!result) return null;
   return <View style={styles.steps}>
     {result.attempts.length > 1 ? <View style={styles.attempts}><SegmentedTabBar role="radiogroup" compact segmentSizing="content" testIDPrefix="review-try-it:attempt"
       accessibilityLabel={tryItExpectationTitle(props.expectation)} activeTabId={String(attempt)} onSelectTab={id => props.onSelectAttempt(Number(id))}
       tabs={result.attempts.map(number => ({ id: String(number), label: t('reviewWalkthrough.detail.tryIt.attempt', { number }) }))} /></View> : null}
-    {steps.map(step => <StepRow key={`${step.stepId}:${step.occurrence}`} step={step} current={sameTryItStep(step, props.step)}
-      atMs={readTryItMoment(result.tester.report, step)?.atMs} stacked={props.stacked} reveals={props.reveals} onPress={props.onSelectStep} />)}
+    {steps.map((step, index) => {
+      const moment = readTryItMoment(result.tester.report, step);
+      const skipped = index > 0 && skipsIdle && moment?.recording.recordingId === props.recordingId ? props.idle.find(part => part.toMs === moment.startMs) : undefined;
+      return <React.Fragment key={`${step.stepId}:${step.occurrence}`}>
+        {skipped ? <IdleLine idle={skipped} stacked={props.stacked} /> : null}
+        <StepRow step={step} current={sameTryItStep(step, props.step)} atMs={moment?.atMs} stacked={props.stacked} reveals={props.reveals} onPress={props.onSelectStep} />
+      </React.Fragment>;
+    })}
+  </View>;
+}
+
+/** Lab `q-cut`: playing passes over this stretch; the recording keeps it. */
+function IdleLine(props: Readonly<{ idle: TryItIdle; stacked: boolean }>) {
+  const { theme } = useUnistyles();
+  return <View style={[styles.idle, props.stacked ? styles.idleStacked : null]} testID="review-try-it:idle-skipped">
+    <Icon name="scissors" size={11} color={theme.colors.text.tertiary} />
+    <Text variant="meta" style={styles.time}>{t('reviewWalkthrough.detail.tryIt.idleSkipped', { duration: formatRunDuration(props.idle.toMs - props.idle.fromMs) })}</Text>
   </View>;
 }
 
@@ -191,12 +219,14 @@ const styles = StyleSheet.create(theme => ({
   quiet: { color: theme.colors.text.secondary },
   time: { color: theme.colors.text.tertiary, fontVariant: ['tabular-nums'], lineHeight: 20 },
   steps: { paddingBottom: theme.space.s8 },
+  idle: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6, paddingLeft: GLYPH_COLUMN + theme.space.s20, paddingRight: theme.space.s10, paddingVertical: 1 },
+  idleStacked: { paddingVertical: 5 },
   attempts: { paddingLeft: GLYPH_COLUMN + theme.space.s20, paddingBottom: theme.space.s4 },
   dot: { width: 6, height: 6, borderRadius: 3 },
   dotFailed: { backgroundColor: theme.colors.state.danger.foreground },
   dotBlocked: { backgroundColor: theme.colors.state.attention.foreground },
   picture: { ...PICTURE, borderRadius: theme.borderRadius.sm, overflow: 'hidden', backgroundColor: theme.colors.surface.inset,
     borderWidth: StyleSheet.hairlineWidth, borderColor: theme.colors.border.default },
-  pictureTime: { position: 'absolute', right: 3, bottom: 3, paddingHorizontal: theme.space.s4, borderRadius: theme.borderRadius.sm, overflow: 'hidden',
+  pictureTime: { position: 'absolute', right: 3, bottom: 3, paddingHorizontal: theme.space.s4, borderRadius: 4, overflow: 'hidden',
     color: theme.colors.overlay.foreground, backgroundColor: theme.colors.overlay.scrim, fontVariant: ['tabular-nums'] },
 }));

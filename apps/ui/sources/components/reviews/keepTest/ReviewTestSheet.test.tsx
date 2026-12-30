@@ -85,7 +85,7 @@ const REPORT: ReviewTryItReportV1 = { v: 1, targets: [{ targetId: 'desktop', kin
     step('sign-in', 'sign-in-1', 'Enter the password', [{ requestId: 'secret', actionId: 'browser.automation.secret.fill', status: 'succeeded' }]),
     step('sign-in', 'sign-in-2', 'Press Sign in', [act_('tap', { locator: 'text=Sign in' }), sees('Invoices')]),
   ] };
-const TESTER: TryItTester = { rowId: 'qa', name: 'QA', agentId: 'claude', finishedAt: 1, report: REPORT };
+const TESTER: TryItTester = { rowId: 'qa', name: 'QA', agentId: 'claude', model: null, finishedAt: 1, report: REPORT };
 
 const digest = 'a'.repeat(64);
 const savedAnswer = (input: Record<string, unknown>) => ({ ok: true, result: { workflow: input.workflow, path: String(input.workflow).slice('repo:'.length), digest, consent: 'trusted' } });

@@ -82,7 +82,7 @@ const withoutKeys = (report: ReviewTryItReportV1): ReviewTryItReportV1 => ({ ...
   return { ...step, actions: actions.length > 0 ? actions : [check('main', 'Big dining')] };
 }) });
 const testers = (options: Parameters<typeof buildReviewTryItReportFixture>[0], change: (report: ReviewTryItReportV1) => ReviewTryItReportV1 = report => report): readonly TryItTester[] =>
-  [{ rowId: 'qa', name: 'QA', agentId: 'claude', finishedAt: Date.now() - 180_000, report: change(withActions(buildReviewTryItReportFixture(options))) }];
+  [{ rowId: 'qa', name: 'QA', agentId: 'claude', model: null, finishedAt: Date.now() - 180_000, report: change(withActions(buildReviewTryItReportFixture(options))) }];
 const onSimulator = (report: ReviewTryItReportV1): ReviewTryItReportV1 => ({ ...report, targets: report.targets.map(target => ({ ...target, kind: 'simulator' })) });
 
 type Answer = 'saved' | 'pending' | Refusal;

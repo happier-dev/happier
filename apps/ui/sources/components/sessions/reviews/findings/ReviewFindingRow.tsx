@@ -67,6 +67,8 @@ export const ReviewFindingDecisionControl = React.memo(function ReviewFindingDec
     testIDPrefix: string;
     decision: ReviewFindingDecision | 'undecided';
     disabled: boolean;
+    /** A phone's bottom bar: the answers share its width at a finger's height. */
+    fill?: boolean;
     onDecide: (decision: ReviewFindingDecision) => void;
 }>) {
     const language = usePreferredLanguage();
@@ -78,8 +80,8 @@ export const ReviewFindingDecisionControl = React.memo(function ReviewFindingDec
             activeTabId={props.decision as ReviewFindingDecision}
             onSelectTab={props.onDecide}
             disabled={props.disabled}
-            compact
-            segmentSizing="content"
+            compact={!props.fill}
+            segmentSizing={props.fill ? 'equal-or-label' : 'content'}
             accessibilityLabel={t('runPage.review.triageLabel')}
             testIDPrefix={props.testIDPrefix}
         />

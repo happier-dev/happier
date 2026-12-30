@@ -18,7 +18,7 @@ async function mountedEditor(write: (next: RecordingDocument) => Promise<void>) 
     const setPlaying = (next: boolean) => { playing = next; for (const listener of listeners) listener(next); };
     const controls: MediaPlayerVideoControls = {
         playback: {
-            play: () => setPlaying(true), pause: () => setPlaying(false), readTime: () => timeSeconds,
+            play: () => setPlaying(true), pause: () => setPlaying(false), readTime: () => timeSeconds, setRate: () => {},
             subscribe: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
         },
         seekTo: (time) => { timeSeconds = time; },

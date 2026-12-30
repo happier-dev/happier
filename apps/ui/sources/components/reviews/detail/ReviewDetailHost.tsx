@@ -120,6 +120,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemGroupRowPositionBoundary } from '@/components/ui/lists/ItemGroupRowPosition';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
+import { createPagePinnedBarSlot, PagePinnedBarHost, PagePinnedBarSlotContext } from '@/components/ui/layout/PagePinnedBarSlot';
 import { PageHeader, type PageHeaderPrimaryAction } from '@/components/ui/layout/PageHeader';
 import type { PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -149,6 +150,7 @@ import { formatMoment } from '@/utils/datetime/formatMoment';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { ReviewTryItFindingLink } from '../tryIt/ReviewTryItFindingLink';
 import { readTryItStepRouteParam } from '../tryIt/tryItStepRoute';
+import { ReviewTryItShortcuts } from '../tryIt/ReviewTryItShortcuts';
 import { readFindingTryItSteps, useReviewTryIt } from '../tryIt/useReviewTryIt';
 import { ReviewPagePluginContent } from '../plugins/ReviewPluginContent';
 import type { PluginReviewPageSelection } from '@/components/plugins/pages/pluginPageRoute';
@@ -1080,6 +1082,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   // A phone pushes an opened finding as its own page (lab `detail-finding-390`: back to the Review, "High · 3 of 6");
   // wider layouts open it in place. On the pushed page the row stays open, and Back is the way out.
   const phone = useDeviceType() === 'phone';
+  const [pinnedBar] = React.useState(createPagePinnedBarSlot);
   const pushedFindingId = phone && props.focusThreadId && findingById.has(props.focusThreadId) ? props.focusThreadId : null;
   const [handledFindingReveal, setHandledFindingReveal] = React.useState<{ key: string }>();
   const linkedFindingReveal = React.useMemo(() => {
@@ -1606,6 +1609,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
         : { ...group, action: <TextLinkButton size="meta" testID="review-detail:people:share" label={t('artifacts.browser.actions.share')}
           onPress={() => { void operations.share(); }} /> }) }) : rounds;
     return (
+    <PagePinnedBarSlotContext.Provider value={phone ? pinnedBar : null}>
     <View style={{ flex: 1 }}>
     {canEdit && scope && activeTab === 'findings' && openFinding != null
       ? <ReviewFindingTaskProjectionDemand scope={scope} /> : null}
@@ -1709,12 +1713,13 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       ) : null}
       </React.Suspense>}
       tabs={tabs}
+      tabsTrailing={activeTab === 'qa' && !phone ? <ReviewTryItShortcuts testID="review-try-it:shortcuts" /> : null}
       activeTab={activeTab}
       onSelectTab={tab => { void viewCommands.invoke('review.detail.tab', { tab }); }}
     >
       {activeTab === 'findings' ? findingsBody : null}
       {activeTab === 'qa' && round ? <React.Suspense fallback={<ReviewFindingsLoading />}>
-        <ReviewTryItReport key={round.ordinal} testers={tryIt.testers} findings={tryIt.findings}
+        <ReviewTryItReport key={round.ordinal} title={record.title || t('detailsSurface.review.title')} testers={tryIt.testers} findings={tryIt.findings}
           focus={focusedStep?.roundOrdinal === round.ordinal ? focusedStep : null} isActive={presented} lifetime={binding} code={tryItCode}
           onDecide={findings.onDecide} onOpenFinding={openTryItFinding} onClose={closeTryIt}
           onKeepTest={binding ? keepTest : undefined} onKeepAll={binding ? keepAllTests : undefined} />
@@ -1736,11 +1741,13 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       </React.Suspense> : null}
     </ReviewDetailView>
     {activeTab === 'findings' ? bulkBar : null}
+    {phone ? <PagePinnedBarHost slot={pinnedBar} testID="review-detail:pinned-bar" /> : null}
     {implementationComposer}
     {presented && binding && record && round && runningWorkflowRunId && round.reviewerIds.length > 0
       ? <ReviewRunReviewerSteps key={runningWorkflowRunId} runId={runningWorkflowRunId} reviewId={record.reviewId} round={round}
         lifetime={binding} onSteps={setReviewerSteps} onRuns={setReviewerRuns} /> : null}
     </View>
+    </PagePinnedBarSlotContext.Provider>
     ); }}</ReviewArtifactPageContent>
   );
 }

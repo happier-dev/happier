@@ -1,26 +1,30 @@
 import * as React from 'react';
-import { View, type AccessibilityActionEvent, type GestureResponderEvent, type LayoutChangeEvent } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
-import type { ReviewTryItRecordingV1, ReviewTryItTargetV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
+import { Platform, View, type AccessibilityActionEvent, type GestureResponderEvent, type LayoutChangeEvent } from 'react-native';
+import Svg, { Path } from 'react-native-svg';
+import { ScopedTheme, StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { HappierPressable, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
+import type { ReviewTryItRecordingV1, ReviewTryItTargetV1, ReviewTryItVerdictV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 
 import { useRecordingClockSeconds, type RecordingClock } from '@/components/screenCapture/recording/recordingClock';
 import { IconButton } from '@/components/ui/buttons/IconButton';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
-import { useMediaStage } from '@/components/ui/media/stage/useMediaStage';
+import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { useFilePreviewSource, type FilePreviewSource, type UseFilePreviewSourceInput } from '@/components/ui/media/useFilePreviewSource';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { formatPlaybackTime } from '@/components/workspaces/files/file/filePageMediaFacts';
 import { HeldVideoPlayer } from '@/components/workspaces/files/file/HeldVideoPlayer';
+import type { MediaPlayerVideoControls } from '@/components/workspaces/files/file/videoFrameAccess.types';
 import { useMediaPlaybackLifecycle } from '@/components/workspaces/files/file/useMediaPlaybackLifecycle';
 import { Typography } from '@/constants/Typography';
-import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { readReviewRecordingFile } from '@/sync/api/session/readReviewRecordingFile';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
+import { usePresentationWindowDimensions } from '@/utils/platform/responsive';
 
 import type { TryItPlayback } from './tryItPlayback';
+import { readTryItDuration, type TryItIdle } from './tryItReport';
 
 /** Lab `q-card`: the stage's own geometry; nothing else on the surface shares these lengths. */
 const STAGE_RATIO = 0.625;
@@ -39,9 +43,11 @@ const PLAY_SIZE = 30;
 const TRACK_HEIGHT = 8;
 const KNOB_SIZE = 16;
 const NUDGE_MS = 5_000;
+/** Lab `idle`: thin diagonal strokes inside the track. */
+const HATCH = { inset: 2, stroke: 2, step: 7 } as const;
 
 /** One expectation's part of the recording, and where it broke. */
-export type TryItTrackPart = Readonly<{ key: string; startMs: number; endMs: number; failed: boolean; breakMs: number | null }>;
+export type TryItTrackPart = Readonly<{ key: string; startMs: number; endMs: number; verdict: ReviewTryItVerdictV1; breakMs: number | null }>;
 
 /** A tester's recording, read from the computer that keeps its Session; `null` media was never kept. */
 export function useTryItRecordingMedia(recording: ReviewTryItRecordingV1 | null, lifetime: ServerAccountScopeLifetime | null, enabled: boolean) {
@@ -74,9 +80,18 @@ export const ReviewTryItPlayer = React.memo(function ReviewTryItPlayer(props: Re
   media: ReturnType<typeof useTryItRecordingMedia>;
   playback: TryItPlayback;
   parts: readonly TryItTrackPart[];
+  idle: readonly TryItIdle[];
   isActive: boolean;
+  /** This is the player the person looks at: it drives the playhead. The other one stands behind it. */
+  leads: boolean;
+  /** Where a recording that stopped early ends, while the step on screen comes after it. */
+  endedAtMs: number | null;
+  narrow: boolean;
+  maxStageHeight?: number;
+  screenRef?: React.Ref<View>;
+  onExpand?: () => void;
 }>) {
-  const { media, playback, recording, target } = props;
+  const { endedAtMs, media, playback, recording, target } = props;
   const [stageWidth, setStageWidth] = React.useState(0);
   // What the player says holds for the clip it said it of, not for the next tester's.
   const [undecodable, setUndecodable] = React.useState<string | null>(null);
@@ -88,39 +103,50 @@ export const ReviewTryItPlayer = React.memo(function ReviewTryItPlayer(props: Re
   const compact = stageWidth < COMPACT_STAGE_MAX_WIDTH;
   const padding = compact ? COMPACT_STAGE_PADDING : STAGE_PADDING;
   const barHeight = target?.kind === 'simulator' ? 0 : compact ? COMPACT_FRAME_BAR_HEIGHT : FRAME_BAR_HEIGHT;
-  const stageHeight = Math.round(stageWidth * (viewport.width < viewport.height ? PORTRAIT_STAGE_RATIO : STAGE_RATIO));
+  const stageHeight = Math.min(props.maxStageHeight ?? Infinity, Math.round(stageWidth * (viewport.width < viewport.height ? PORTRAIT_STAGE_RATIO : STAGE_RATIO)));
   const width = Math.max(0, Math.floor(Math.min(stageWidth - padding * 2,
     (stageHeight - padding * 2 - barHeight) * (viewport.width / viewport.height))));
   const height = Math.floor(width * (viewport.height / viewport.width));
-  const stage = useMediaStage();
-  const openFullScreen = useEventCallback(() => {
-    playback.pause();
-    stage.open([{ kind: 'video', title: props.title, fileName: `${props.title}.${media.source.mimeType === 'video/webm' ? 'webm' : 'mp4'}`, source: media.source, startSeconds: playback.clock.read() / 1000 }]);
-  });
   const durationMs = recording.durationMs ?? (measured?.uri === media.uri ? measured?.durationMs : undefined) ?? Math.max(0, ...recording.chapters.map(chapter => chapter.endOffsetMs));
+  // Asked to be watched, the part that was recorded gets the controls; the next step past its end takes them again.
+  const [watched, setWatched] = React.useState<number | null>(null);
+  if (watched !== null && endedAtMs === null) setWatched(null);
+  const disabled = failed || !media.uri;
   return <>
     <View style={[styles.stage, { height: stageHeight }]} onLayout={measure} testID="review-try-it:stage">
       {width > 0 ? <View style={[styles.frame, target?.kind === 'simulator' ? styles.phone : null, { width, height: height + barHeight }]}>
         {barHeight > 0 ? <FrameBar height={barHeight} compact={compact} target={target} address={props.address} upright={viewport.width < viewport.height} showSize={width >= FRAME_SIZE_MIN_WIDTH} /> : null}
-        <View style={styles.screen}>
+        <View ref={props.screenRef} collapsable={false} style={styles.screen}>
           {failed ? <SurfaceStateCard kind="error" size="line" testID="review-try-it:recording-failed" title={t('reviewWalkthrough.detail.tryIt.recordingFailed')}
             action={{ label: t('common.retry'), onPress: () => { setUndecodable(null); media.retry(); } }} />
-            : media.uri ? <TryItVideo key={media.uri} uri={media.uri} title={props.title} playback={playback} isActive={lifecycle.enabled}
+            : media.uri ? <TryItVideo key={media.uri} uri={media.uri} title={props.title} playback={playback} isActive={lifecycle.enabled} leads={props.leads}
               onError={setUndecodable} onDuration={setMeasured} />
               : <SurfaceStateCard kind="loading" size="line" title={t('common.loading')} />}
         </View>
       </View> : null}
     </View>
-    <Controls playback={playback} durationMs={durationMs} parts={props.parts} disabled={failed || !media.uri} onFullScreen={openFullScreen} />
+    {endedAtMs !== null && watched !== endedAtMs ? <View style={[styles.ended, props.narrow ? styles.endedNarrow : null]}>
+      <View style={props.narrow ? styles.endedWordsNarrow : styles.endedWords}><SurfaceStateCard kind="warning" size="line" testID="review-try-it:partial-recording"
+        title={t('reviewWalkthrough.detail.tryIt.partialRecording', { time: formatPlaybackTime(endedAtMs / 1000) })} /></View>
+      <RoundButton size="small" display="secondary" testID="review-try-it:watch" disabled={disabled}
+        leading={<Icon name="play" weight="fill" size={12} />} title={t('reviewWalkthrough.detail.tryIt.watchUpTo', { time: formatPlaybackTime(endedAtMs / 1000) })}
+        onPress={() => { setWatched(endedAtMs); playback.seek(0); playback.toggle(); }} />
+    </View> : <Controls playback={playback} durationMs={durationMs} parts={props.parts} idle={props.idle} disabled={disabled} narrow={props.narrow} compact={compact} onExpand={props.onExpand} />}
   </>;
 });
 
-function TryItVideo(props: Readonly<{ uri: string; title: string; playback: TryItPlayback; isActive: boolean; onError: (uri: string) => void; onDuration: (measured: Readonly<{ uri: string; durationMs: number }>) => void }>) {
-  const { onDuration, onError, playback, uri } = props;
+function TryItVideo(props: Readonly<{ uri: string; title: string; playback: TryItPlayback; isActive: boolean; leads: boolean; onError: (uri: string) => void; onDuration: (measured: Readonly<{ uri: string; durationMs: number }>) => void }>) {
+  const { leads, onDuration, onError, playback, uri } = props;
+  const [controls, setControls] = React.useState<MediaPlayerVideoControls | null>(null);
+  React.useLayoutEffect(() => {
+    if (!controls || !leads) return;
+    playback.attach(controls);
+    return () => playback.detach(controls);
+  }, [controls, leads, playback]);
   // Where the person already stands when the recording arrives; the player opens there, not at its first frame.
   const [initialTimeSeconds] = React.useState(() => playback.clock.read() / 1000);
   return <HeldVideoPlayer uri={props.uri} title={props.title} chrome="none" isActive={props.isActive} initialTimeSeconds={initialTimeSeconds}
-    onVideoControls={playback.attach} onError={React.useCallback(() => onError(uri), [onError, uri])}
+    onVideoControls={setControls} onError={React.useCallback(() => onError(uri), [onError, uri])}
     onMediaInfo={React.useCallback((info: Readonly<{ durationSeconds: number }>) => onDuration({ uri, durationMs: info.durationSeconds * 1000 }), [onDuration, uri])} />;
 }
 
@@ -137,26 +163,75 @@ function FrameBar(props: Readonly<{ height: number; compact: boolean; target: Re
   </View>;
 }
 
-/** "Browser · 1440 px", or the name the round gave it. */
-export function tryItTargetLabel(target: ReviewTryItTargetV1): string {
-  return target.label ?? joinHappierFacts(t(`reviewWalkthrough.detail.tryIt.${target.kind}`),
-    target.viewport ? t('reviewWalkthrough.detail.tryIt.width', { width: target.viewport.width }) : null);
+/** "Browser · 1440 px", or the name the round gave it. As a fact of its own it reads as one phrase: "Browser, 1440 px". */
+export function tryItTargetLabel(target: ReviewTryItTargetV1, form: 'facts' | 'phrase' = 'facts'): string {
+  const kind = t(`reviewWalkthrough.detail.tryIt.${target.kind}`);
+  const width = target.viewport ? t('reviewWalkthrough.detail.tryIt.width', { width: target.viewport.width }) : null;
+  return target.label ?? (form === 'phrase' && width ? `${kind}, ${width}` : joinHappierFacts(kind, width));
 }
 
-const Controls = React.memo(function Controls(props: Readonly<{ playback: TryItPlayback; durationMs: number; parts: readonly TryItTrackPart[]; disabled: boolean; onFullScreen: () => void }>) {
+/** Lab `q-land`: where its parts stand on the turned screen. */
+const TURNED = { controlsInset: 92, controlsBottom: 14, controlsHeight: 44, captionTop: 14, closeLeft: 8, closeTop: 12, closeSize: 34 } as const;
+
+/** Lab `player/expanded` on a phone: only the recording, turned sideways to fill the screen. Steps and decisions stay on the report. */
+export function ReviewTryItTurnedPlayer(props: Readonly<{
+  recording: ReviewTryItRecordingV1; viewport: ReviewTryItTargetV1['viewport'] | undefined; media: ReturnType<typeof useTryItRecordingMedia>; playback: TryItPlayback;
+  parts: readonly TryItTrackPart[]; isActive: boolean; leads: boolean; title: string; caption: string; screenRef: React.Ref<View>; onClose: () => void;
+}>) {
+  const { media } = props;
+  const window = usePresentationWindowDimensions();
+  const viewport = props.viewport ?? DEFAULT_VIEWPORT;
+  // A phone already held sideways, and a recording that is upright itself, need no turn.
+  const turned = window.width < window.height && viewport.width > viewport.height;
+  const room = turned ? { width: window.height, height: window.width } : window;
+  const width = Math.floor(Math.min(room.width, room.height * (viewport.width / viewport.height)));
+  const height = Math.floor(width * (viewport.height / viewport.width));
+  return <ScopedTheme name="dark"><View style={[StyleSheet.absoluteFill, styles.turned]}>
+    <View style={[styles.turnedRoom, room, turned ? { transform: [{ rotate: '90deg' }] } : null]}>
+      <View ref={props.screenRef} collapsable={false} style={{ width, height }}>
+        {media.uri ? <TryItVideo uri={media.uri} title={props.title} playback={props.playback} isActive={props.isActive} leads={props.leads} onError={ignore} onDuration={ignore} /> : null}
+      </View>
+      <View style={styles.turnedCaption} pointerEvents="none"><Text variant="body" numberOfLines={1} style={styles.turnedWords}>{props.caption}</Text></View>
+      <View style={styles.turnedClose}><IconButton variant="plain" size={TURNED.closeSize} iconName="x" testID="review-try-it:big:close" accessibilityLabel={t('common.close')} onPress={props.onClose} /></View>
+      <View style={styles.turnedControls}><Controls playback={props.playback} durationMs={readTryItDuration(props.recording)} parts={props.parts} idle={NO_IDLE} disabled={!media.uri} narrow compact turned={turned} /></View>
+    </View>
+  </View></ScopedTheme>;
+}
+const NO_IDLE: readonly TryItIdle[] = [];
+const ignore = () => {};
+
+const Controls = React.memo(function Controls(props: Readonly<{ playback: TryItPlayback; durationMs: number; parts: readonly TryItTrackPart[]; idle: readonly TryItIdle[];
+  disabled: boolean; narrow: boolean; compact: boolean; turned?: boolean; onExpand?: () => void }>) {
   const { playback } = props;
   const { theme } = useUnistyles();
-  const playing = React.useSyncExternalStore(playback.subscribePlaying, playback.isPlaying, playback.isPlaying);
+  const { playing, skipsIdle, speed } = React.useSyncExternalStore(playback.subscribe, playback.read, playback.read);
   return <View style={styles.controls}>
     <IconButton fill="primary" size={PLAY_SIZE} testID="review-try-it:play" disabled={props.disabled} onPress={playback.toggle}
       icon={<Icon name={playing ? 'pause' : 'play'} weight="fill" size={12} color={theme.colors.button.primary.tint} />}
       accessibilityLabel={playing ? t('files.viewer.pause') : t('files.viewer.play')} />
     <Readout clock={playback.clock} durationMs={props.durationMs} />
-    <Track playback={playback} durationMs={props.durationMs} parts={props.parts} />
-    <IconButton variant="plain" size={PLAY_SIZE} testID="review-try-it:full-screen" disabled={props.disabled} onPress={props.onFullScreen} iconName="arrows-out"
-      accessibilityLabel={t('files.viewer.viewFullScreen')} />
+    <Track playback={playback} durationMs={props.durationMs} parts={props.parts} idle={props.idle} turned={props.turned} />
+    {props.compact ? null : <ViewingControl testID="review-try-it:speed" label={`${speed}×`} accessibilityLabel={t('reviewWalkthrough.detail.tryIt.playbackSpeed', { speed })}
+      disabled={props.disabled} on onPress={playback.nextSpeed} />}
+    {props.narrow || props.idle.length === 0 ? null : <ViewingControl testID="review-try-it:skip-idle" label={t('reviewWalkthrough.detail.tryIt.skipIdle')} scissors
+      disabled={props.disabled} on={skipsIdle} checked={skipsIdle} onPress={playback.toggleSkipIdle} />}
+    {props.onExpand ? <IconButton variant="plain" size={PLAY_SIZE} testID="review-try-it:full-screen" disabled={props.disabled} onPress={props.onExpand} iconName="corners-out"
+      accessibilityLabel={t('files.viewer.viewFullScreen')} /> : null}
   </View>;
 });
+
+/** Lab `sp1`, `skip`: how the recording is watched, in words on the controls' line. */
+function ViewingControl(props: Readonly<{ testID: string; label: string; accessibilityLabel?: string; scissors?: boolean; disabled: boolean; on: boolean; checked?: boolean; onPress: () => void }>) {
+  const { theme } = useUnistyles();
+  const ink = props.on ? theme.colors.text.secondary : theme.colors.text.tertiary;
+  return <HappierPressable testID={props.testID} disabled={props.disabled} accessibilityLabel={props.accessibilityLabel ?? props.label}
+    {...(props.checked === undefined ? {} : { accessibilityRole: 'switch' as const, checked: props.checked })} onPress={props.onPress}
+    style={state => [styles.viewing, props.disabled ? styles.viewingOff : state.hovered || state.pressed ? styles.viewingHovered : null,
+      focusRingStyle({ focused: state.focused, color: theme.colors.border.focus })]}>
+    {props.scissors ? <Icon name="scissors" size={13} color={ink} /> : null}
+    <Text variant="meta" emphasis="medium" style={{ color: ink }}>{props.label}</Text>
+  </HappierPressable>;
+}
 
 function Readout(props: Readonly<{ clock: RecordingClock; durationMs: number }>) {
   const seconds = useRecordingClockSeconds(props.clock);
@@ -167,13 +242,15 @@ function Readout(props: Readonly<{ clock: RecordingClock; durationMs: number }>)
 }
 
 /** The whole recording, one part per expectation. Dragging it moves the playhead under the finger. */
-function Track(props: Readonly<{ playback: TryItPlayback; durationMs: number; parts: readonly TryItTrackPart[] }>) {
+function Track(props: Readonly<{ playback: TryItPlayback; durationMs: number; parts: readonly TryItTrackPart[]; idle: readonly TryItIdle[]; turned?: boolean }>) {
   const { playback, durationMs } = props;
   const [width, setWidth] = React.useState(0);
   const seconds = useRecordingClockSeconds(playback.clock);
   const span = Math.max(1, durationMs);
   const scrub = (event: GestureResponderEvent) => {
-    if (width > 0) playback.seek(Math.max(0, Math.min(1, event.nativeEvent.locationX / width)) * span);
+    // The browser places a finger in the window's directions, not in the turned track's own.
+    const along = props.turned && Platform.OS === 'web' ? event.nativeEvent.locationY : event.nativeEvent.locationX;
+    if (width > 0) playback.seek(Math.max(0, Math.min(1, along / width)) * span);
   };
   return <View style={styles.track} testID="review-try-it:track" onLayout={event => setWidth(event.nativeEvent.layout.width)}
     accessible accessibilityRole="adjustable" accessibilityLabel={t('files.viewer.playbackPosition')}
@@ -181,13 +258,22 @@ function Track(props: Readonly<{ playback: TryItPlayback; durationMs: number; pa
     accessibilityActions={TRACK_ACTIONS} onAccessibilityAction={(event: AccessibilityActionEvent) => nudgeTryIt(playback, durationMs, event.nativeEvent.actionName === 'increment' ? 1 : -1)}
     onStartShouldSetResponder={() => true} onResponderTerminationRequest={() => false} onResponderGrant={scrub} onResponderMove={scrub}>
     <View pointerEvents="none" style={styles.rail}>
-      {props.parts.map(part => <View key={part.key} style={[styles.part, part.failed ? styles.partFailed : null,
+      {props.parts.map(part => <View key={part.key} style={[styles.part, part.verdict === 'failed' ? styles.partFailed : part.verdict === 'could_not_do' ? styles.partBlocked : null,
         { left: `${(part.startMs / span) * 100}%`, width: `${(Math.max(0, part.endMs - part.startMs) / span) * 100}%` }]} />)}
+      {width > 0 ? props.idle.map(part => <View key={part.fromMs} style={[styles.idle, { left: `${(part.fromMs / span) * 100}%` }]}>
+        <Hatch width={((part.toMs - part.fromMs) / span) * width} /></View>) : null}
     </View>
     {props.parts.map(part => part.breakMs === null ? null : <View key={part.key} pointerEvents="none"
       style={[styles.tick, { left: `${(part.breakMs / span) * 100}%` }]} />)}
     <Playhead clock={playback.clock} span={span} width={width} />
   </View>;
+}
+
+function Hatch(props: Readonly<{ width: number }>) {
+  const { theme } = useUnistyles();
+  const height = TRACK_HEIGHT - HATCH.inset * 2;
+  const strokes = Array.from({ length: Math.ceil((props.width + height) / HATCH.step) }, (_, index) => `M${index * HATCH.step - height} ${height}l${height} ${-height}`).join('');
+  return <Svg width={props.width} height={height}><Path d={strokes} stroke={theme.colors.text.primary} strokeOpacity={0.18} strokeWidth={HATCH.stroke} /></Svg>;
 }
 
 /** Follows the clock on its own, one pixel at a time. */
@@ -227,9 +313,27 @@ const styles = StyleSheet.create(theme => ({
   timeNow: { color: theme.colors.text.primary, fontVariant: ['tabular-nums'] },
   track: { flex: 1, minWidth: 0, height: CONTROLS_HEIGHT, justifyContent: 'center', cursor: 'pointer' },
   rail: { height: TRACK_HEIGHT, borderRadius: TRACK_HEIGHT / 2, overflow: 'hidden', backgroundColor: theme.colors.surface.inset },
-  part: { position: 'absolute', top: 0, bottom: 0, backgroundColor: theme.colors.text.tertiary, opacity: 0.6,
+  part: { position: 'absolute', top: 0, bottom: 0, borderRadius: 2, backgroundColor: theme.colors.text.primary, opacity: 0.26,
     borderRightWidth: 1, borderRightColor: theme.colors.surface.base },
-  partFailed: { backgroundColor: theme.colors.state.danger.foreground, opacity: 0.45 },
+  partFailed: { backgroundColor: theme.colors.state.danger.foreground, opacity: 0.38 },
+  partBlocked: { backgroundColor: theme.colors.state.attention.foreground, opacity: 0.45 },
+  idle: { position: 'absolute', top: HATCH.inset, bottom: HATCH.inset, borderRadius: 2, overflow: 'hidden' },
+  viewing: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4, paddingHorizontal: theme.space.s4, paddingVertical: theme.space.s4,
+    marginHorizontal: -theme.space.s4, borderRadius: theme.borderRadius.sm },
+  viewingHovered: { backgroundColor: theme.colors.surface.hover },
+  turned: { backgroundColor: theme.colors.overlay.stageImmersive, alignItems: 'center', justifyContent: 'center' },
+  turnedRoom: { flexShrink: 0, alignItems: 'center', justifyContent: 'center' },
+  turnedCaption: { position: 'absolute', left: TURNED.controlsInset, top: TURNED.captionTop, maxWidth: '60%', paddingHorizontal: theme.space.s10, paddingVertical: theme.space.s4,
+    borderRadius: theme.borderRadius.md, backgroundColor: theme.colors.overlay.stageImmersive, opacity: 0.86 },
+  turnedWords: { color: theme.colors.overlay.foreground },
+  turnedClose: { position: 'absolute', left: TURNED.closeLeft, top: TURNED.closeTop, borderRadius: TURNED.closeSize / 2, backgroundColor: theme.colors.surface.elevated },
+  turnedControls: { position: 'absolute', left: TURNED.controlsInset, right: TURNED.controlsInset, bottom: TURNED.controlsBottom, height: TURNED.controlsHeight,
+    justifyContent: 'center', borderRadius: 13, overflow: 'hidden', backgroundColor: theme.colors.surface.elevated },
+  viewingOff: { opacity: 0.5 },
+  ended: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, paddingRight: theme.space.s16 },
+  endedWords: { flex: 1, minWidth: 0 },
+  endedNarrow: { flexDirection: 'column', alignItems: 'flex-start', paddingVertical: theme.space.s10, paddingHorizontal: theme.space.s16 },
+  endedWordsNarrow: { alignSelf: 'stretch', marginHorizontal: -theme.space.s16 },
   tick: { position: 'absolute', width: 2, height: KNOB_SIZE, borderRadius: 1, backgroundColor: theme.colors.state.danger.foreground },
   knob: { position: 'absolute', left: 0, width: KNOB_SIZE, height: KNOB_SIZE, borderRadius: KNOB_SIZE / 2,
     borderWidth: 2, borderColor: theme.colors.text.primary, backgroundColor: theme.colors.surface.base },

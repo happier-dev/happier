@@ -1,13 +1,14 @@
 import type { ReviewTryItReportV1, ReviewTryItStepResultV1, ReviewTryItVerdictV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 
-type Tried = Readonly<{ title: string; at: number; verdict?: ReviewTryItVerdictV1; expected?: string; observed?: string; reason?: string }>;
+/** `from`: when the step began, where it isn't right before its result. */
+type Tried = Readonly<{ title: string; at: number; from?: number; verdict?: ReviewTryItVerdictV1; expected?: string; observed?: string; reason?: string }>;
 type Expectation = Readonly<{ id: string; title: string; steps: readonly Tried[] }>;
 
 const RENAME: Expectation = { id: 'rename', title: 'Renaming keeps the filter’s results', steps: [
-  { title: 'Open “Big dining”', at: 53, expected: 'Its 6 transactions', observed: '6 transactions, with both filter chips' },
+  { title: 'Open “Big dining”', at: 53, from: 48, expected: 'Its 6 transactions', observed: '6 transactions, with both filter chips' },
   { title: 'Click Rename in its menu', at: 62, expected: 'The name turns into a field', observed: 'The name turns into a field' },
   { title: 'Type “Dinners out”', at: 70, expected: 'The field takes the new name', observed: 'The field takes the new name' },
-  { title: 'Press Enter', at: 124, verdict: 'failed', expected: 'The renamed filter still shows its 6 transactions', observed: 'All 1,284 transactions. Both filter chips are gone.' },
+  { title: 'Press Enter', at: 124, from: 108, verdict: 'failed', expected: 'The renamed filter still shows its 6 transactions', observed: 'All 1,284 transactions. Both filter chips are gone.' },
   { title: 'Reload the page', at: 132, verdict: 'failed', expected: 'Still 6 transactions', observed: 'Still all 1,284' },
 ] };
 const RENAME_WORKS: Expectation = { ...RENAME, steps: RENAME.steps.map(({ verdict: _verdict, ...step }, index) =>
@@ -15,19 +16,19 @@ const RENAME_WORKS: Expectation = { ...RENAME, steps: RENAME.steps.map(({ verdic
 const SAVE: Expectation = { id: 'save', title: 'Saving a filter shows it in the sidebar', steps: [
   { title: 'Open Transactions', at: 6, observed: 'All 1,284 transactions' },
   { title: 'Add two filters', at: 11, observed: '6 matches' },
-  { title: 'Press Save filter', at: 24, observed: 'A name field opens' },
-  { title: 'Type “Big dining” and save', at: 36, observed: '“Big dining” is listed with its 6 transactions' },
+  { title: 'Press Save filter', at: 24, from: 16, observed: 'A name field opens' },
+  { title: 'Type “Big dining” and save', at: 36, from: 26, observed: '“Big dining” is listed with its 6 transactions' },
 ] };
 const DELETE: Expectation = { id: 'delete', title: 'Deleting asks for confirmation', steps: [
-  { title: 'Click Delete in its menu', at: 145, observed: 'A dialog names the filter' },
+  { title: 'Click Delete in its menu', at: 145, from: 136, observed: 'A dialog names the filter' },
   { title: 'Press Cancel', at: 149, observed: 'The filter is still there' },
 ] };
 const PHONE: Expectation = { id: 'narrow', title: 'Works at 375 px', steps: [
-  { title: 'Make the window 375 px wide', at: 166, observed: 'The sidebar becomes a menu' },
+  { title: 'Make the window 375 px wide', at: 166, from: 154, observed: 'The sidebar becomes a menu' },
   { title: 'Open the saved filter', at: 172, observed: '6 transactions, one per row' },
 ] };
 const SHARE: Expectation = { id: 'share', title: 'Shared filters show for teammates', steps: [
-  { title: 'Share “Dinners out” with Mika', at: 166, observed: 'Mika is listed' },
+  { title: 'Share “Dinners out” with Mika', at: 166, from: 154, observed: 'Mika is listed' },
   { title: 'Sign in as Mika', at: 172, verdict: 'could_not_do', expected: 'Mika sees “Dinners out” in her sidebar', reason: 'There is no sign-in for Mika, so it stopped here.' },
 ] };
 const EXPORT: Expectation = { id: 'export', title: 'The export keeps the filter', steps: [
@@ -64,7 +65,7 @@ export function buildReviewTryItReportFixture(options: Readonly<{
     ...(recording === 'unavailable' ? {} : { sessionId: 'tester-session', durationMs: lastSecond * 1000,
       mediaRef: { refKind: 'sessionMedia' as const, mediaId: `${recordingId}:${targetId}`, mediaKind: 'video' as const, mimeType: 'video/mp4', sizeBytes: 1_200_000 } }),
     chapters: list.flatMap(expectation => expectation.steps.flatMap((step, index) => recorded(step) ? [{ v: 1 as const, chapterId: chapterId(targetId, expectation, index),
-      startOffsetMs: Math.max(0, step.at - 2) * 1000, endOffsetMs: step.at * 1000, actionKind: 'click',
+      startOffsetMs: Math.max(0, step.from ?? step.at - 2) * 1000, endOffsetMs: step.at * 1000, actionKind: 'click',
       status: 'succeeded' as const, requesterClass: 'agent' as const, diagnosticsRefs: [] }] : [])),
   });
   const phoneExpectations = [SAVE, RENAME_WORKS];

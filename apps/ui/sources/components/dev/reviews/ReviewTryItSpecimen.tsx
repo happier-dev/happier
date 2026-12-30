@@ -1,15 +1,19 @@
 import * as React from 'react';
+import { View } from 'react-native';
 
 import { ReviewDetailView, type ReviewDetailTabId } from '@/components/reviews/detail/ReviewDetailView';
 import { ReviewTryItReport, type ReviewTryItReportProps } from '@/components/reviews/tryIt/ReviewTryItReport';
+import { ReviewTryItShortcuts } from '@/components/reviews/tryIt/ReviewTryItShortcuts';
 import { countTryIt, projectTryItExpectations, type TryItTester } from '@/components/reviews/tryIt/tryItReport';
+import { createPagePinnedBarSlot, PagePinnedBarHost, PagePinnedBarSlotContext } from '@/components/ui/layout/PagePinnedBarSlot';
 import { buildReviewTryItReportFixture } from '@/dev/testkit/fixtures/reviewTryIt';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { useDeviceType } from '@/utils/platform/responsive';
 
 const NOW = Date.now();
 const LIFETIME: ServerAccountScopeLifetime = { scope: { serverId: 'dev-specimen', accountId: 'dev-specimen' }, isCurrent: () => true, onRetire: () => ({ dispose: () => {} }) };
 const tester = (rowId: string, name: string, options: Parameters<typeof buildReviewTryItReportFixture>[0], agentId: TryItTester['agentId'] = null): TryItTester =>
-  ({ rowId, name, agentId, finishedAt: NOW - 180_000, report: buildReviewTryItReportFixture(options) });
+  ({ rowId, name, agentId, model: 'Claude Sonnet 5', finishedAt: NOW - 180_000, report: buildReviewTryItReportFixture(options) });
 const SCENES: Readonly<Record<string, readonly TryItTester[]>> = {
   'qa-failed': [tester('qa', 'QA', {})],
   'qa-passed': [tester('qa', 'QA', { story: 'passed' })],
@@ -28,18 +32,22 @@ const CODE = { label: 'This session’s changes', commit: '9c1e4b2' } as const;
 /** Dev-only: the Review page's QA tab (QA lab `report`) on the lab's Ledger story. Its recordings are on no computer. */
 export function ReviewTryItSpecimen(props: Readonly<{ scene: string }>) {
   const testers = SCENES[props.scene] ?? SCENES['qa-failed']!;
+  const phone = useDeviceType() === 'phone';
+  const [pinnedBar] = React.useState(createPagePinnedBarSlot);
   const [tab, setTab] = React.useState<ReviewDetailTabId>('qa');
   const [decision, setDecision] = React.useState<ReviewTryItReportProps['findings'][number]['decision']>('undecided');
   const counts = React.useMemo(() => countTryIt(projectTryItExpectations(testers)), [testers]);
   const findings = React.useMemo((): ReviewTryItReportProps['findings'] => counts.failed === 0 ? [] : [{ rowId: 'finding',
     title: 'Renaming a saved filter shows all 1,284 transactions instead of its 6.', decision, decidable: true, steps: [ref('rename', 'rename-4')] }], [counts.failed, decision]);
-  return <ReviewDetailView title="Add saved filters" primaryAction={null} meta={META} menu={NO_MENU} glance={{ sentence: '3 findings need a decision', tone: 'attention', facts: [] }}
+  return <PagePinnedBarSlotContext.Provider value={phone ? pinnedBar : null}><View style={{ flex: 1 }}><ReviewDetailView title="Add saved filters" primaryAction={null} meta={META} menu={NO_MENU} glance={{ sentence: '3 findings need a decision', tone: 'attention', facts: [] }}
     quality={null} rounds={NO_ROUNDS} selectedRound={1} onSelectRound={noop} submit={null} qualityReviewerCount={0}
     tabs={[{ id: 'findings' }, { id: 'qa', count: counts.failed + counts.could_not_do || null }, { id: 'changes' }, { id: 'runs', count: 3 }, { id: 'activity' }]}
-    activeTab={tab} onSelectTab={setTab}>
-    {tab === 'qa' ? <ReviewTryItReport testers={testers} findings={findings} focus={null} isActive lifetime={LIFETIME}
+    activeTab={tab} onSelectTab={setTab} tabsTrailing={tab === 'qa' && !phone ? <ReviewTryItShortcuts testID="review-try-it:shortcuts" /> : null}>
+    {tab === 'qa' ? <ReviewTryItReport title="Add saved filters" testers={testers} findings={findings} focus={null} isActive lifetime={LIFETIME}
       code={CODE} onDecide={(_id, next) => setDecision(next)} onOpenFinding={() => setTab('findings')} onClose={() => setTab('findings')} onKeepTest={noop} onKeepAll={noop} /> : null}
-  </ReviewDetailView>;
+  </ReviewDetailView>
+    {phone ? <PagePinnedBarHost slot={pinnedBar} testID="review-detail:pinned-bar" /> : null}
+  </View></PagePinnedBarSlotContext.Provider>;
 }
 
 const noop = () => undefined;
