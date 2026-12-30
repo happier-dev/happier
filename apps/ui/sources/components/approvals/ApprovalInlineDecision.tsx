@@ -170,7 +170,7 @@ export function ApprovalInlineDecisionBar(props: Readonly<{
 }
 
 const styles = StyleSheet.create((theme) => ({
-  line: { flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between', gap: theme.space.s12 },
+  line: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: theme.space.s12 },
   stacked: { gap: theme.space.s10 },
   lost: { color: theme.colors.state.danger.foreground },
 }));
