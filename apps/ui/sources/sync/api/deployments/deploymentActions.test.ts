@@ -2136,7 +2136,7 @@ it('tears down a person’s own UI Environment under Account Ask after confirmat
 });
 
 it.each(['catalog Create', 'Deploy after reinstall'] as const)(
-    'returns the approved %s outcome as uncertain when its response is lost before operation publication', async scenario => {
+    'preserves uncertainty for approved %s when observation ends without an operation', async scenario => {
         const create = scenario === 'catalog Create';
         const actionId = create ? 'deployments.environments.create' : 'deployments.deploy';
         const writer = requireAccount();
@@ -2180,7 +2180,8 @@ it.each(['catalog Create', 'Deploy after reinstall'] as const)(
                 method: `${machineId}:${ACTION_OPERATION_RPC_METHODS_V2.list}`,
                 params: { requestIdentity: { actionId, requestId: retainedRequestId } },
             })));
-            await vi.waitFor(() => expect(result).toMatchObject({ ok: false, errorCode: 'outcome_unknown' }));
+            if (!create) controller.abort();
+            await expect(run).resolves.toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
             expect(homes.requestsFor(`/v1/actions/${actionId}`)).toHaveLength(1);
             expect(homes.artifacts(serverId).list()).toHaveLength(0);
         } finally {
@@ -2189,7 +2190,7 @@ it.each(['catalog Create', 'Deploy after reinstall'] as const)(
         }
     });
 
-it.each(['template applied', 'template partial', 'template reviewed partial', 'template front door', 'deploy front door', 'database start after reconnect front door', 'restore after reconnect front door', 'restore terminal update during lost read front door', 'restore missing after lookup front door', 'restore front door', 'restore failure front door', 'backup terminal update during lost read front door', 'backup verification front door'] as const)(
+it.each(['template applied', 'template partial', 'template reviewed partial', 'template front door', 'deploy after reconnect front door', 'database start after reconnect front door', 'restore after reconnect front door', 'restore terminal update during lost read front door', 'restore missing after lookup front door', 'restore front door', 'restore failure front door', 'backup terminal update during lost read front door', 'backup verification front door'] as const)(
     'recovers a lost native Action response from its retained result (%s)', async scenario => {
     const writer = requireAccount();
     const detail = createDeploymentEnvironmentDetailV1();

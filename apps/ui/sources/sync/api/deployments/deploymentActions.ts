@@ -25,7 +25,7 @@ import { DeploymentObservationGetInputV1Schema, DeploymentEnvironmentListInputV1
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { DEPLOYMENT_HOSTED_VARIABLES_READ_HTTP_TRANSPORT_V1, DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, DeploymentTargetCheckResultV1Schema, DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1, DeploymentTargetLinksListResultV1Schema, readDeploymentActionOperationRequestIdV1, isDeploymentEnvironmentPlacementActionV1, resolveDeploymentEnvironmentExecutionPlacementV1, resolveDeploymentPreviewExecutionMachineIdV1, isDeploymentCatalogCreateApplyV1, isDeploymentPreviewActionOperationBypassV1, DeploymentEnvironmentGetResultV1Schema, DeploymentReceiptGetResultV1Schema, DeploymentCancelInputV1Schema, DeploymentCancelTransitionInputV1Schema, DeploymentHostedDeployAdmissionInputV1Schema, DeploymentHostedRollbackAdmissionInputV1Schema, canRecordDeploymentStopWithoutControllerV1, DeploymentEnvironmentCreatePreviewV1Schema, DeploymentTargetLinkStorageInputV1Schema, type DeploymentActionInputV1, type DeploymentActionOutputV1, type DeploymentEnvironmentCreateInputV1, type DeploymentEnvironmentCreateIntentInputV1, type DeploymentHostedTargetLinkInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { DEPLOYMENT_OBSERVATION_GET_ACTION_ID_V1, DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, DEPLOYMENT_BACKUP_VERIFY_ACTION_ID_V1, DEPLOYMENT_CANCEL_ACTION_ID_V1, DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1, DEPLOYMENT_DATA_SIZE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1, DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1, DEPLOYMENT_PUBLISH_PREPARE_ACTION_ID_V1, DEPLOYMENT_SUGGESTIONS_CATALOG_ACTION_ID_V1, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1, DEPLOYMENT_TARGET_LINK_ACTION_ID_V1, isDeploymentActionIdV1, isDeploymentReadActionIdV1, isDeploymentTargetLinkActionIdV1, type DeploymentTransportActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_OBSERVATION_GET_ACTION_ID_V1, DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, DEPLOYMENT_BACKUP_VERIFY_ACTION_ID_V1, DEPLOYMENT_CANCEL_ACTION_ID_V1, DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1, DEPLOYMENT_DATA_SIZE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1, DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1, DEPLOYMENT_PUBLISH_PREPARE_ACTION_ID_V1, DEPLOYMENT_SUGGESTIONS_CATALOG_ACTION_ID_V1, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1, DEPLOYMENT_TARGET_LINK_ACTION_ID_V1, isDeploymentActionIdV1, isDeploymentReadActionIdV1, isDeploymentRolloutActionIdV1, isDeploymentTargetLinkActionIdV1, type DeploymentTransportActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { createDeploymentApprovalScopeResolverV1 } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
 import { DeploymentHostedBindingsSetStorageInputV1Schema, DeploymentHostedBrokerVariablesReadInputV1Schema,
     DeploymentEnvironmentUpdateStorageInputV1Schema, type DeploymentHostedBindingsSetStorageInputV1, type DeploymentEnvironmentUpdateStorageInputV1 } from '@happier-dev/protocol/deployments/deploymentStorageInputsV1';
@@ -42,8 +42,9 @@ import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/s
 import { getActionSpec, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
 import { admitPresentUserConfirmationV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
-import { executeOriginalAccountMachineAction } from '@/sync/api/externalActionAccountTransport';
+import { executeOriginalAccountMachineAction, projectPortableActionHomeInput } from '@/sync/api/externalActionAccountTransport';
 import { SERVER_UNREACHABLE_ERROR_CODE } from '@/sync/runtime/connectivity/transientConnectivityErrors';
+import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { requestHomeDomain } from '@/sync/api/home/homeServerActionTransport';
 import { homeDomainActionFailureFromDomainFailure, homeDomainFailureCode } from '@/sync/api/home/homeDomainActions';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -235,14 +236,25 @@ export async function recoverUiDeploymentActionResult(params: Readonly<{
     const isCreate = actionId === DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1;
     if (!spec.operation || isDeploymentPreviewActionOperationBypassV1(actionId, input)
         || (isCreate && !isDeploymentCatalogCreateApplyV1(input))) return execution;
+    const isRollout = isDeploymentRolloutActionIdV1(actionId);
+    if (isRollout && execution.effectAttempted === false) return execution;
+    const wireInput = isRollout ? projectPortableActionHomeInput(input, account) : input;
+    const rollout = isRollout ? DeploymentActionInputSchemasV1[actionId].safeParse(wireInput) : undefined;
+    const environmentId = rollout?.success ? rollout.data.environmentId : undefined;
     try {
         const operation = await withActionAccountRequestSignal(account, context.signal, signal => observeActionOperationByRequestId({
             serverId: account.serverId, accountId: account.accountId, machineId, signal,
-            requestIdentity: { actionId, requestId: readDeploymentActionOperationRequestIdV1(actionId, input) ?? requestId },
-            // A Team rollback can run on a Machine the requester cannot reach through direct RPC.
-            ...(actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1 ? { requesterScopedLookup: true } : {}),
-            // The reply can be lost before an operation is published. An empty lookup leaves recovery with the caller.
-            waitForPublication: false,
+            requestIdentity: { actionId, requestId: readDeploymentActionOperationRequestIdV1(actionId, wireInput) ?? requestId },
+            // A lost reply can precede publication, and a Team controller can be outside the requester's direct RPC scope.
+            ...(isRollout ? { requesterScopedLookup: true } : {}),
+            waitForPublication: isRollout,
+            ...(environmentId === undefined ? {} : {
+                // A shared controller's operation snapshots belong to the controller Account.
+                // Home receipt completion wakes the requester's exact read without borrowing that scope.
+                subscribeToPublication: wake => subscribeHomeAccountChange(event => {
+                    if (event.deploymentReceiptCompletions?.some(receipt => receipt.environmentId === environmentId)) wake();
+                }, { serverIds: [account.serverId], includeCatchUpPending: true }),
+            }),
         }));
         account.assertCurrent();
         if (!operation) return execution;

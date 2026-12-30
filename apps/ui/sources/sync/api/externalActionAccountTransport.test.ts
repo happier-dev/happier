@@ -6978,35 +6978,55 @@ describe('captured Account Action response decoding', () => {
         expect(JSON.stringify(result)).not.toContain('Failed to fetch');
     });
 
-    it('recovers a Team rollback refusal from the requester operation when its response is lost', async () => {
+    it.each(['deploy', 'promote', 'rollback', 'wizard'] as const)('recovers a Team %s result published after the first lookup', async kind => {
         if (!account) throw new Error('Expected captured Account');
         const captured = account;
         const { recoverUiDeploymentActionResult } = await import('./deployments/deploymentActions');
         const { readDeploymentActionOperationRequestIdV1 } = await import('@happier-dev/protocol/deployments/deploymentActionsV1');
-        const { DEPLOYMENT_ROLLBACK_ACTION_ID_V1 } = await import('@happier-dev/protocol/deployments/deploymentActionIdsV1');
+        const { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_PROMOTE_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1 } =
+            await import('@happier-dev/protocol/deployments/deploymentActionIdsV1');
+        const { publishHomeAccountChange, publishHomeAccountChangeWake } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const { buildDeploymentAccountChangeV1 } = await import('@happier-dev/protocol/deployments/deploymentActionsV1');
+        const { buildDeploymentReceiptCompletionWakeV1 } = await import('@happier-dev/protocol/plugins/events/hostReferencesV1');
         const { ACTION_OPERATION_LIST_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/operations/actionIdsV1');
-        const actionId = DEPLOYMENT_ROLLBACK_ACTION_ID_V1;
+        const actionId = kind === 'rollback' ? DEPLOYMENT_ROLLBACK_ACTION_ID_V1
+            : kind === 'promote' ? DEPLOYMENT_PROMOTE_ACTION_ID_V1 : DEPLOYMENT_DEPLOY_ACTION_ID_V1;
         const machineId = 'team-controller';
-        const requestId = 'team-rollback-press';
-        const operationId = 'admitted-team-rollback';
+        const requestId = `team-${kind}-press`;
+        const operationId = `admitted-team-${kind}`;
         const route = `/v1/actions/${actionId}`;
-        const rollback = { ...binding, actionId, requestId, target: { kind: 'machine', machineId } } as const;
-        const input = { serverId: rollback.serverIdentityId, environmentId: 'env', deploymentId: 'old', requestKey: 'native-request' };
-        const requestIdentity = { actionId, requestId: readDeploymentActionOperationRequestIdV1(actionId, input) ?? requestId };
+        const rollout = { ...binding, actionId, requestId, target: { kind: 'machine', machineId } } as const;
+        const environment = { serverId: rollout.serverIdentityId, environmentId: 'env' };
+        const native = { ...environment, requestKey: 'native-request' };
+        const input = kind === 'rollback' ? { ...native, deploymentId: 'old' }
+            : kind === 'promote' ? { ...native, sourceEnvironmentId: 'staging', sourceDeploymentId: 'old', artifact: 'image' }
+            : kind === 'wizard' ? { ...environment, targetLinkId: 'target' }
+            : { ...native, targetLinkId: 'target', sha: 'a'.repeat(40) };
+        const nativeRequestId = readDeploymentActionOperationRequestIdV1(actionId, input);
+        if (kind === 'wizard') expect(nativeRequestId).toBeUndefined();
+        else expect(nativeRequestId).toEqual(expect.any(String));
+        const requestIdentity = { actionId, requestId: nativeRequestId ?? requestId };
         const failure = { errorCode: 'private_scope_unenforceable', error: 'private_scope_unenforceable' };
         const scope = { accountId: captured.accountId, machineId };
-        const terminal = { version: 1, revision: 2, operationId, ...requestIdentity, scope, state: 'failed',
-            title: 'Roll back', createdAt: 1, startedAt: 2, settledAt: 3, cancellation: 'unsupported', error: failure };
+        const receipt = { ok: true, environmentId: 'env', revision: 2, deploymentId: 'receipt',
+            deploymentRevision: 3, state: 'succeeded' };
+        const terminal = { version: 1, revision: 2, operationId, ...requestIdentity, scope,
+            title: 'Rollout', createdAt: 1, startedAt: 2, settledAt: 3, cancellation: 'unsupported',
+            ...(kind === 'rollback' ? { state: 'failed', error: failure } : { state: 'succeeded', result: receipt }) };
+        const firstRead = createDeferred<'empty'>();
+        let published = false;
         const list = vi.fn((request: unknown) => {
             expect(request).toMatchObject({ machineId, requestIdentity });
-            return { items: [terminal], nextCursor: null };
+            if (published) return { items: [terminal], nextCursor: null };
+            firstRead.resolve('empty');
+            return { items: [], nextCursor: null };
         });
         await answerExternalActionAccountForHome(homes, serverId, { actionId: ACTION_OPERATION_LIST_ACTION_ID_V1,
             machineId, tokenEpoch: 0, requesterInvocation: 'none', execute: list });
         await answerExternalActionAccountForHome(homes, serverId, { actionId: ACTION_OPERATION_GET_ACTION_ID_V1,
             machineId, tokenEpoch: 0, requesterInvocation: 'none', execute: () => ({ kind: 'found', operation: terminal }) });
         homes.answer(serverId, route, { dispatchThenFail: true });
-        const execution = await executeOriginalAccountActionTransport({ account: captured, accountMode: 'plain', binding: rollback, input });
+        const execution = await executeOriginalAccountActionTransport({ account: captured, accountMode: 'plain', binding: rollout, input });
         expect(execution).toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
         const socketBoundary = installDisconnectedServerSocketBoundary(socket => {
             configureConnectedServerSocketBoundary(socket);
@@ -7017,10 +7037,23 @@ describe('captured Account Action response decoding', () => {
         const controller = new AbortController();
         onTestFinished(() => controller.abort());
         try {
-            const result = await recoverUiDeploymentActionResult({ account: captured, actionId, input, machineId, requestId,
+            const recovery = recoverUiDeploymentActionResult({ account: captured, actionId, input, machineId, requestId,
                 context: { signal: controller.signal }, execution });
-            expect(result).toMatchObject({ ok: false, ...failure });
-            expect(list).toHaveBeenCalledTimes(1);
+            await expect(Promise.race([firstRead.promise, recovery])).resolves.toBe('empty');
+            published = true;
+            if (kind === 'wizard') {
+                const change = buildDeploymentAccountChangeV1({ environmentId: receipt.environmentId,
+                    deploymentId: receipt.deploymentId, revision: receipt.deploymentRevision, projectSourceId: 'source' });
+                const completed = buildDeploymentReceiptCompletionWakeV1(receipt.environmentId, receipt.deploymentId,
+                    { revision: receipt.deploymentRevision, state: 'succeeded', occurredAt: 4 });
+                publishHomeAccountChangeWake(serverId,
+                    { t: 'account-change', changeKinds: ['account'], entityIds: [change.entityId, completed] }, 'catch-up-pending');
+            } else {
+                publishHomeAccountChange(serverId, undefined, { source: 'connected' });
+            }
+            await expect(recovery).resolves.toMatchObject(kind === 'rollback'
+                ? { ok: false, ...failure } : { ok: true, result: receipt });
+            expect(list).toHaveBeenCalledTimes(2);
             expect(homes.requestsFor(route)).toHaveLength(1);
         } finally {
             socketBoundary.dispose();

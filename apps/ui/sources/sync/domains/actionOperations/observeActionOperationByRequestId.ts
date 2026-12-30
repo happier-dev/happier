@@ -28,6 +28,8 @@ type RequestObservation = Readonly<{
     requesterScopedLookup?: true;
     /** Keep following an issued request after its exact lookup returns no operation. */
     waitForPublication?: boolean;
+    /** A domain may publish its own request change when the controller cannot push to this Account. */
+    subscribeToPublication?: (wake: () => void) => () => void;
     operationId?: never;
     actionId?: never;
 }>;
@@ -165,7 +167,13 @@ export function observeActionOperation(input: OperationObservation & (
         // Subscription immediately publishes a retained result when one exists.
         if (finished) { releaseObservation(); return; }
         releases.push(releaseObservation);
-        releases.push(subscribeMachineRpcRecovery({ ...input, expectedAccountId: input.accountId }, () => { void read(); }));
-        if (!reading && !finished) void read();
+        const wake = () => { void read(); };
+        releases.push(subscribeMachineRpcRecovery({ ...input, expectedAccountId: input.accountId }, wake));
+        const releasePublication = input.requestIdentity && input.subscribeToPublication?.(wake);
+        if (releasePublication) {
+            if (finished) releasePublication();
+            else releases.push(releasePublication);
+        }
+        if (!reading && !finished) wake();
     });
 }
