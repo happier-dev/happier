@@ -198,20 +198,24 @@ it('History offers no repair while a cloud computer wakes by itself, and reads a
 const undoSkipPath = '/v3/automations/runs/date-1/undo-skip';
 
 /** Skips the waiting date in History, as the App's one notice stands over it. */
-async function skipInHistory(monday: number) {
-    runs = [queuedDate(monday)];
+async function skipInHistory(monday: number, says = 'This one is left out', scheduled?: Readonly<{ scheduleExpr: string; nextRunAt: number; botId?: string }>) {
+    const scope = scheduled?.botId ? { automationScopeSessionId: scheduled.botId } : {};
+    runs = [queuedDate(monday, scope)];
     await publishMachines(machine('shop', 'Shop computer', false), machine('studio', 'Studio Mac', true));
     home.answer(serverId, route, { select: async input => {
         if ((input as { operation?: string }).operation === 'cancel') {
-            runs = [{ ...queuedDate(monday, { state: 'cancelled', revision: 6, availability: { cancel: false }, finishedAt: new Date().toISOString() }), wasTaken: false }];
+            runs = [{ ...queuedDate(monday, { ...scope, state: 'cancelled', revision: 6, availability: { cancel: false }, finishedAt: new Date().toISOString() }), wasTaken: false }];
             return { body: { intent: 'cancelled' } };
         }
         return { body: { runs, acceptedEnvelopesByRunId: {}, keyCensusByRunId: {}, rootProgressByRunId: {} } };
     } });
     const screen = await renderScreen(<><WorkflowTriggerRunHistory automationId="report" triggerId={triggerId} triggerName="Monthly report" /><PresentationNoticeHost /></>);
     await waitForHomeGovernance(() => expect(screen.findHostByTestId('waiting-occurrence:date-1:skip')).not.toBeNull());
+    if (scheduled) await act(async () => { storage.setState({ workflowTriggerSetsById: { report: { automationId: 'report', revision: 1, enabled: true, health: 'available',
+        triggers: [{ kind: 'schedule', id: triggerId, revision: 1, enabled: true, nextRunAt: scheduled.nextRunAt,
+            schedule: { kind: 'cron', scheduleExpr: scheduled.scheduleExpr, everyMs: null, timezone: 'UTC' } }] } } as never }); });
     await screen.pressByTestIdAsync('waiting-occurrence:date-1:skip');
-    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('This one is left out'));
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(says));
     expect(screen.getTextContent()).toContain('Skipped');
     expect(screen.findHostByTestId('waiting-occurrence:date-1')).toBeNull();
     return screen;
@@ -233,6 +237,20 @@ it('a skipped date is left out with Undo, which brings its row back as it was', 
     expect(screen.getTextContent()).toContain(`Waiting since ${weekday(monday)}`);
     expect(screen.getTextContent()).not.toContain('Skipped');
     expect(screen.getTextContent()).not.toContain('This one is left out');
+});
+
+it('a skipped date of a monthly report is named by the month it was about', async () => {
+    const monday = Date.now() - 2 * DAY;
+    const due = new Date(monday);
+    const about = new Date(Date.UTC(due.getUTCFullYear(), due.getUTCMonth() - 1, 1)).toLocaleDateString('en', { month: 'long', timeZone: 'UTC' });
+    await skipInHistory(monday, `${about} is left out`, { scheduleExpr: '0 9 * * 1#1', nextRunAt: Date.now() + 20 * DAY });
+});
+
+it('a skipped date of a Bot says when its next one is', async () => {
+    const tomorrow = new Date();
+    tomorrow.setDate(tomorrow.getDate() + 1);
+    tomorrow.setHours(8, 0, 0, 0);
+    await skipInHistory(Date.now() - 2 * DAY, 'Skipped. The next one is tomorrow at ', { scheduleExpr: '0 8 * * *', nextRunAt: tomorrow.getTime(), botId: 'bot' });
 });
 
 it.each([

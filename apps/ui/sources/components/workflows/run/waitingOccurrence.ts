@@ -1,7 +1,11 @@
 import { WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { HAPPIER_CLOCK_TIME_FORMAT } from '@happier-dev/plugin-ui/presentation';
+import { previousCalendarMonth, resolveAutomationCronTimezone } from '@happier-dev/protocol/automations/automationSchedule';
 
 import type { MachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
+import { formatMonthName, parseCalendarSchedule, parseSimpleSchedule } from '@/components/workflows/triggers/triggerSchedule';
 import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
@@ -90,4 +94,37 @@ export function isSkippedScheduleDate(
     return summary.state === 'cancelled' && readScheduleDate(summary) !== null
         && (summary.wasTaken === false
             || (summary.wasTaken === undefined && useLegacyStepProgress && !summary.stepProgressCurrentness));
+}
+
+/**
+ * What the App says once a date was left out: a Bot's names the next one, a monthly report's names its month. Without the
+ * schedule's own facts it is simply "this one".
+ */
+export function describeSkippedOccurrence(
+    summary: Pick<OccurrenceSummary, 'origin' | 'automationScopeSessionId'>, saved: WorkflowTriggerSetV1 | undefined, nowMs = Date.now(),
+): string {
+    const cause = summary.origin.kind === 'automation' ? summary.origin.cause : undefined;
+    const trigger = cause?.kind === 'trigger' ? saved?.triggers.find(row => row.id === cause.triggerId) : undefined;
+    const scheduledFor = readScheduleDate(summary);
+    if (trigger?.kind !== 'schedule' || scheduledFor === null) return t('workflows.waiting.leftOut');
+    if (!worksWithoutAChat(summary)) {
+        return trigger.nextRunAt !== null && trigger.nextRunAt > nowMs
+            ? describeNextDate(trigger.nextRunAt, nowMs) : t('workflows.waiting.leftOut');
+    }
+    const { schedule } = trigger;
+    const monthly = schedule.kind === 'cron' && (parseSimpleSchedule(schedule.scheduleExpr)?.repeat === 'monthlyWeekday'
+        || parseCalendarSchedule(schedule.scheduleExpr)?.repeat === 'monthly');
+    // The month before the date, as a scheduled report's own input takes it.
+    const month = monthly ? previousCalendarMonth(scheduledFor, resolveAutomationCronTimezone(schedule.timezone)) : undefined;
+    return month ? t('workflows.waiting.leftOutMonth', { month: formatMonthName(Number(month.startDate.slice(5, 7))) }) : t('workflows.waiting.leftOut');
+}
+
+function describeNextDate(nextMs: number, nowMs: number): string {
+    const next = new Date(nextMs);
+    const time = formatWithCachedDateTimeFormatter(next, undefined, HAPPIER_CLOCK_TIME_FORMAT);
+    const day = (at: Date) => Date.UTC(at.getFullYear(), at.getMonth(), at.getDate());
+    const days = Math.round((day(next) - day(new Date(nowMs))) / DAY_MS);
+    if (days === 0) return t('workflows.waiting.skippedNextToday', { time });
+    if (days === 1) return t('workflows.waiting.skippedNextTomorrow', { time });
+    return t('workflows.waiting.skippedNextOn', { time, date: formatWithCachedDateTimeFormatter(next, undefined, { weekday: 'long', day: 'numeric', month: 'long' }) });
 }

@@ -98,11 +98,14 @@ describe('PresentationNoticeHost', () => {
             await React.act(async () => { control.props.onFocus({}); });
             await React.act(async () => { control.props.onHoverIn({}); });
             await React.act(async () => { control.props.onHoverOut(); });
-            await React.act(async () => { await vi.advanceTimersByTimeAsync(4_000); });
+            await React.act(async () => { await vi.advanceTimersByTimeAsync(9_000); });
             expect(readPresentationNotice()?.key).toBe('saved');
 
+            // Taking something back stays offered for longer than a plain notice stands.
             await React.act(async () => { control.props.onBlur(); });
-            await React.act(async () => { await vi.advanceTimersByTimeAsync(4_000); });
+            await React.act(async () => { await vi.advanceTimersByTimeAsync(8_000); });
+            expect(readPresentationNotice()?.key).toBe('saved');
+            await React.act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
             expect(readPresentationNotice()).toBeNull();
         } finally {
             vi.useRealTimers();

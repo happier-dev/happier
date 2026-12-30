@@ -298,7 +298,7 @@ function NoticeCard({ notice, leaving }: Readonly<{ notice: PresentationNotice; 
 
     React.useEffect(() => {
         if (leaving || !shouldSchedulePresentationNoticeRetirement(notice, controlEngaged)) return;
-        const timeout = setTimeout(() => retirePresentationNotice(notice.key), 4_000);
+        const timeout = setTimeout(() => retirePresentationNotice(notice.key), notice.undo ? 9_000 : 4_000);
         return () => clearTimeout(timeout);
     }, [notice, controlEngaged, leaving]);
 

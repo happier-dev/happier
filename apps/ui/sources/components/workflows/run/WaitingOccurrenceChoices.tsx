@@ -41,6 +41,10 @@ export const WaitingOccurrenceChoices = React.memo(function WaitingOccurrenceCho
     // The revision whose choice was taken: the pushed Run brings the next one and with it fresh choices.
     const [taken, setTaken] = React.useState<Readonly<{ revision: number; choice: 'move' | 'skip' }> | null>(null);
     const [problem, setProblem] = React.useState<string | null>(null);
+    // One read for the Account, shared by every row; the skip only looks at what it holds by then.
+    const automationId = summary.origin.kind === 'automation' ? summary.origin.automationId : '';
+    const automationIds = React.useMemo(() => automationId ? [automationId] : [], [automationId]);
+    const saved = useHeldWorkflowTriggerSets(automationIds, accountLifetime).get(automationId);
     const busy = taken?.revision === summary.revision ? taken.choice : null;
     const take = async (choice: 'move' | 'skip', act: () => Promise<boolean>) => {
         setProblem(null);
@@ -62,7 +66,7 @@ export const WaitingOccurrenceChoices = React.memo(function WaitingOccurrenceCho
         void take('skip', async () => {
             const settled = await executeOccurrenceRunAction('workflow.run.cancel',
                 { runId: summary.id, expectedRevision: summary.revision }, accountLifetime);
-            if (settled && accountLifetime) fireAndForget(offerSkippedOccurrenceUndo(summary.id, accountLifetime),
+            if (settled && accountLifetime) fireAndForget(offerSkippedOccurrenceUndo(summary.id, saved, accountLifetime),
                 { tag: 'WaitingOccurrenceChoices.offerUndo' });
             return settled;
         });
@@ -74,7 +78,7 @@ export const WaitingOccurrenceChoices = React.memo(function WaitingOccurrenceCho
                 items={NO_ITEMS} onSelect={ignoreItem} matchTriggerWidth={false} minWidth={MENU_WIDTH_PX}
                 popoverPhonePresentation="sheet" popoverAccessibilityLabel={t('workflows.waiting.runThisOneOn')}
                 renderContent={({ maxHeight }) => <OtherMachines maxHeight={maxHeight} testID={testID} serverId={props.serverId} accountLifetime={accountLifetime}
-                    automationId={summary.origin.kind === 'automation' ? summary.origin.automationId : ''}
+                    automationId={automationId}
                     // A computer that gave the date back can take it again once the Project is there.
                     leftOutMachineId={summary.state === 'queued' ? summary.machineId : null} onSelect={move} />}
                 trigger={({ toggle }) => <ToolbarButton testID={`${testID}:move`} label={t('workflows.waiting.runSomewhereElse')}

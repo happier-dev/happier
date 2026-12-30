@@ -1,4 +1,5 @@
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { resolveSkipUndoProblem } from '@/components/workflows/presentation/workflowProblemPresentation';
@@ -10,7 +11,7 @@ import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { executeOccurrenceRunAction } from './occurrenceRunActions';
-import { isSkippedScheduleDate } from './waitingOccurrence';
+import { describeSkippedOccurrence, isSkippedScheduleDate } from './waitingOccurrence';
 
 async function readCurrentDate(runId: string, lifetime: ServerAccountScopeLifetime): Promise<WorkflowRunSummaryV1 | null> {
     await refreshWorkflowRunById(runId, { accountLifetime: lifetime, fence: lifetime });
@@ -18,7 +19,9 @@ async function readCurrentDate(runId: string, lifetime: ServerAccountScopeLifeti
 }
 
 /** Says that a date was left out, with Undo. Silent when a computer took it first: its row then says what happened. */
-export async function offerSkippedOccurrenceUndo(runId: string, lifetime: ServerAccountScopeLifetime): Promise<void> {
+export async function offerSkippedOccurrenceUndo(
+    runId: string, saved: WorkflowTriggerSetV1 | undefined, lifetime: ServerAccountScopeLifetime,
+): Promise<void> {
     // The Home counts the skip as a change of its own, and only its Run says that nothing took the date before it.
     const skipped = await readCurrentDate(runId, lifetime);
     if (!skipped || !isSkippedScheduleDate(skipped) || !lifetime.isCurrent()) return;
@@ -26,7 +29,7 @@ export async function offerSkippedOccurrenceUndo(runId: string, lifetime: Server
     publishPresentationNotice({
         key,
         severity: 'info',
-        message: t('workflows.waiting.leftOut'),
+        message: describeSkippedOccurrence(skipped, saved),
         undo: {
             label: t('common.undo'),
             run: () => fireAndForget(undoSkip(key, skipped, lifetime), { tag: 'skippedOccurrenceUndo.undo' }),
