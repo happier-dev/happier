@@ -56,10 +56,31 @@ export function readWorkItemTaskHref(pluginId: string, page: NonNullable<PluginW
 
 function readTaskPause(taskId: string, state: string | undefined, readiness: TodoReadinessV1 | undefined, accountId: string): Pick<WorkPieceSource, 'pause' | 'pauseReason' | 'pausedByMe'> {
     if (state !== 'backlog' && state !== 'unstarted') return {};
+    return readTaskHold(taskId, readiness, accountId);
+}
+
+/** Whether new work waits for this very Task. A hold of the Task above it is that Task's own to allow: then neither. */
+function readTaskHold(taskId: string, readiness: TodoReadinessV1 | undefined, accountId: string): Pick<WorkPieceSource, 'pause' | 'pauseReason' | 'pausedByMe'> {
     if (readiness?.ready !== false || readiness.reason !== 'on_hold') return { pause: 'open' };
     if (readiness.taskId !== taskId) return {};
     const { by, reason } = readiness.hold;
     return { pause: 'held', ...(reason ? { pauseReason: reason } : {}), ...(by.kind === 'person' && by.accountId === accountId ? { pausedByMe: true } : {}) };
+}
+
+export type SavedJobPause = Readonly<{ address: TaskResourceAddressV1; title: string }> & ReturnType<typeof readTaskHold>;
+const NO_JOB_PAUSES: readonly SavedJobPause[] = Object.freeze([]);
+
+/** The saved jobs this chat leads that still have work, and whether their new work is held. Only their owner reads who leads them. */
+export function readSavedJobPauses(taskItems: PresentedSessionTaskItems | null | undefined): readonly SavedJobPause[] {
+    if (!taskItems || taskItems.items.linkedRefs.length === 0) return NO_JOB_PAUSES;
+    const { items: { items, linkedRefs }, scope, sessionId } = taskItems;
+    return linkedRefs.flatMap((ref): SavedJobPause[] => {
+        const item = items.get(buildWorkBoardItemKeyV1(ref));
+        const task = item?.task;
+        if (!task || task.savedTaskHandover?.leadSessionId !== sessionId || (task.readiness?.ready === false && task.readiness.reason === 'task_terminal')) return [];
+        const pause = readTaskHold(task.address.taskId, task.readiness, scope.accountId);
+        return pause.pause === undefined ? [] : [{ address: task.address, title: item.title, ...pause }];
+    });
 }
 
 /** Task facts shared by the Work view and a fresh list read for Save as tasks. */

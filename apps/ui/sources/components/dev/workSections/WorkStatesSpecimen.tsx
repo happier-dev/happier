@@ -15,6 +15,11 @@ import { WorkItemRow } from '@/components/sessions/work/WorkItemRow';
 import { WorkSection } from '@/components/sessions/work/WorkSection';
 import { SessionWorkSourcesProvider, type SessionWorkSources } from '@/components/sessions/work/sessionWorkSources';
 import { projectSessionWorkMap } from '@/components/sessions/work/workMapProducer';
+import { SessionWorkProgress } from '@/components/sessions/work/SessionWorkProgress';
+import { useWorkJobPause } from '@/components/sessions/work/useWorkJobPause';
+import { PaneHeader } from '@/components/appShell/panes/PaneHeader';
+import { PaneHeaderActions } from '@/components/appShell/panes/PaneHeaderActions';
+import { buildWorkBoardItemKeyV1 } from '@happier-dev/protocol/boards/workBoardV1';
 import {
   groupWorkByState,
   projectWork,
@@ -130,6 +135,27 @@ const pausedJob = projectWork({
 });
 const pausedSources = { sessionId: 'coordinator', serverId: 'specimen', projection: pausedJob,
   operationBinding: { scope: { serverId: 'specimen', accountId: 'nora' }, isCurrent: () => true } } as unknown as SessionWorkSources;
+/** The same job saved as Tasks and led by this chat, with its new work open or held (the Work menu after Save as tasks). */
+const savedJobSources = (hold: object | null): SessionWorkSources => {
+  const ref = { kind: 'task', pluginId: 'happier.triage', qualifiedId: { serverId: 'specimen', id: 'job' } } as const;
+  const readiness = hold ? { ready: false, reason: 'on_hold', taskId: 'job', hold } : { ready: false, reason: 'task_group' };
+  return { ...pausedSources, taskItems: { sessionId: 'coordinator', scope: { serverId: 'specimen', accountId: 'nora' }, items: { linkedRefs: [ref],
+    items: new Map([[buildWorkBoardItemKeyV1(ref), { title: 'Gift cards', task: { address: { ownerAccountId: 'nora', taskId: 'job' }, readiness,
+      savedTaskHandover: { leadSessionId: 'coordinator', expectedVersion: 1 } } }]]) } } as unknown as SessionWorkSources['taskItems'] };
+};
+const openJob = savedJobSources(null);
+const heldJob = savedJobSources({ at: 1, by: { kind: 'person', accountId: 'nora' }, reason: 'Until Sam has read it' });
+function SavedJobHead(props: Readonly<{ id: string; sources: SessionWorkSources }>) {
+  const { action, line } = useWorkJobPause(props.sources);
+  return (
+    <View testID={`specimen-work-job-${props.id}`}>
+      <PaneHeader size="large" title="Work" actions={<PaneHeaderActions title="Work" testID={`specimen-work-job-menu-${props.id}`}
+        published={{ line: { segments: [] }, menuActions: action ? [action] : [] }} />} />
+      <SessionWorkProgress projection={props.sources.projection} crew={false} rowKeys={null} />
+      {line}
+    </View>
+  );
+}
 const groups = groupWorkByState(projection);
 const map = projectSessionWorkMap({
   managerSessionId: 'coordinator',
@@ -255,6 +281,8 @@ function WorkPane(props: Readonly<{ wide?: boolean }>) {
     <View style={[styles.pane, props.wide ? styles.paneWide : null]}>
       <View style={styles.paneBody}>
         <TopRows />
+        <SavedJobHead id="open" sources={openJob} />
+        <SavedJobHead id="held" sources={heldJob} />
         <SessionWorkSourcesProvider value={pausedSources}>
           <WorkSection testID="specimen-work-paused" title="Paused" count={1} countMode="quiet">
             {pausedJob.sessions.map((item) => <WorkItemRow key={item.key} item={item} onOpen={noop} />)}
