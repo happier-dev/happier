@@ -41,8 +41,9 @@ import { bindHomeDomainActionHttpRequestV1, type HomeDomainActionIdV1 } from '@h
 import { SESSION_CAPABILITIES_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/sessionCapabilitiesActionIdsV1';
 import { EPHEMERAL_RUNNER_UNMATERIALIZED_MACHINE_ID_V1 } from '@happier-dev/protocol/ephemeralRunner/runnerMcpMaterial';
 import {
-    SHARED_SAVED_SECRET_ACTION_PATHS_V1, SharedSavedSecretPromoteOutputV1Schema,
+    SHARED_SAVED_SECRET_ACTION_PATHS_V1, SharedHostedCredentialListOutputV1Schema, SharedSavedSecretPromoteOutputV1Schema,
 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionIdsV1';
 import { prepareSavedSecretResourceUpdateContentV1, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
@@ -2726,7 +2727,13 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 const shutdown = () => closing ??= closeHost();
                 closePublisherHost = shutdown;
                 onTestFinished(async () => {
-                    try { await shutdown(); } finally { await server.close(); }
+                    try {
+                        await shutdown();
+                    } finally {
+                        // startSocket installs this branch's adapter in the shared test router.
+                        if (!publisherHost) eventRouter.clearIo();
+                        await server.close();
+                    }
                 });
                 registerExternalActionRoutes(targetApp, { dispatch: publisherHost
                     ? createExternalActionDaemonDispatcher({ io: new Server() }) : targetApp.forwardExternalActionToMachine });
@@ -2776,6 +2783,28 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION },
                 },
             });
+            const refreshRetainedCloudCopy = async (credentialRevision: typeof connected.credentialRevision) => {
+                const listed = await targetApp.inject({
+                    method: 'POST', url: SHARED_SAVED_SECRET_ACTION_PATHS_V1[SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1],
+                    headers: startHeaders, payload: { ref, purpose: cloudConsent.purpose },
+                });
+                expect(listed.statusCode, listed.body).toBe(200);
+                const { resources } = SharedHostedCredentialListOutputV1Schema.parse(listed.json());
+                expect(resources).toEqual([expect.objectContaining({ resourceId, source: 'qualified_connected_account' })]);
+                const [permission] = resources;
+                if (!permission) throw new Error('Expected the retained Cursor Cloud permission');
+                const updated = await targetApp.inject({
+                    method: 'POST', url: SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.update'], headers: startHeaders,
+                    payload: {
+                        resourceId, expectedRevision: permission.revision, displayName: 'Cursor Cloud', kind: 'token', toMode: 'plain',
+                        storedContent: { t: 'plain', v: { ...storedContent.v, cloudSessionCredential: {
+                            credentialRevision, values: { apiKey: rotatedVendorCanary },
+                        } } },
+                        termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION },
+                    },
+                });
+                expect(updated.statusCode, updated.body).toBe(200);
+            };
             const replaceEncryptedCursorKey = (credentialRevision: typeof connected.credentialRevision, account: NonNullable<typeof rotated>) =>
                 mutateQualifiedConnectedServiceCredential({
                     accountId: owner.id, ref, expectedCredentialRevision: credentialRevision,
@@ -3171,10 +3200,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 await vi.waitFor(() => expect(vendorRequests).toContain(firstRun + '/stream'), { timeout: 30_000 });
                 const replacement = await replaceEncryptedCursorKey(encrypted.credentialRevision, rotated);
                 if (replacement.status !== 'written') throw new Error(`Fixture could not replace the key: ${replacement.status}`);
-                const granted = await save({ t: 'plain', v: { ...storedContent.v, cloudSessionCredential: {
-                    credentialRevision: replacement.credentialRevision, values: { apiKey: rotatedVendorCanary },
-                } } }, randomUUID());
-                expect(granted.statusCode, granted.body).toBe(200);
+                await refreshRetainedCloudCopy(replacement.credentialRevision);
                 replacementSaved = true;
                 lateReplyAvailable = true;
                 expect(firstCursorStreamSignal?.aborted).toBe(false);
@@ -4426,10 +4452,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     } }] });
                 }, { timeout: 10_000 });
                 expect(vendorRequests).toHaveLength(callsBeforeRefusal);
-                const granted = await save({ t: 'plain', v: { ...storedContent.v, cloudSessionCredential: {
-                    credentialRevision: replacement.credentialRevision, values: { apiKey: rotatedVendorCanary },
-                } } }, randomUUID());
-                expect(granted.statusCode, granted.body).toBe(200);
+                await refreshRetainedCloudCopy(replacement.credentialRevision);
                 expect(vendorSubmissions).toHaveLength(1);
                 const resend = await targetApp.inject({ method: 'PATCH', url: `${pendingUrl}/${localId}/action`,
                     headers: startHeaders, payload: { requestedAction: { v: 1, kind: 'send_now' } } });
