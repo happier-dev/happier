@@ -22,10 +22,11 @@ export function useCrewMarkIds(
     roles: readonly RoleCatalogEntry[],
     /** The presets that are open here. */
     presets: readonly AiLaunchProfile[] = NO_PRESETS,
+    { loadInventory = true }: Readonly<{ loadInventory?: boolean }> = {},
 ) {
     const catalog = useRoleEngineCatalog();
     const { entries } = catalog;
-    const defaultAgentId = useDefaultRoleEngineEntry(catalog)?.agentCatalogEntry.agentId ?? null;
+    const defaultAgentId = useDefaultRoleEngineEntry({ ...catalog, loadInventory })?.agentCatalogEntry.agentId ?? null;
     return React.useMemo(() => {
         const ids = new Map(entries.map(entry => [entry.backendTargetKey, entry.agentCatalogEntry.agentId]));
         const engines = new Map(roles.filter(entry => entry.role.enabled)

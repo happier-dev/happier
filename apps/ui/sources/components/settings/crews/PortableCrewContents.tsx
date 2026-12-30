@@ -30,10 +30,10 @@ export function crewCopyRosterNames(copy: PortableCrewV1): string {
 }
 
 /** A copy carries its own Roles and presets, named by their place in it. Its rows read those, never the Account's. */
-function useCrewCopyRoster(copy: PortableCrewV1) {
+function useCrewCopyRoster(copy: PortableCrewV1, loadInventory = true) {
     const roles = React.useMemo(() => readCrewCopyRoles(copy), [copy]);
     const rows = React.useMemo(() => projectCrewRows(copy.crew), [copy]);
-    const markId = useCrewMarkIds(roles, copy.presets);
+    const markId = useCrewMarkIds(roles, copy.presets, { loadInventory });
     return { roles, rows, agentIdForRow: (row: CrewRowV1, starters: readonly CrewRowV1[]) =>
         markId(buildCrewRosterMarkV1(row), starters.map(buildCrewRosterMarkV1), copy.crew.lead === undefined) };
 }
@@ -42,7 +42,8 @@ function useCrewCopyRoster(copy: PortableCrewV1) {
 export function CrewCopyMark({ copy, size, presentation }: Readonly<{
     copy: PortableCrewV1; size: number; presentation?: 'slot' | 'stack';
 }>) {
-    const { rows, agentIdForRow } = useCrewCopyRoster(copy);
+    // The preview glyph uses known Agents. The opened Crew owns its inventory demand.
+    const { rows, agentIdForRow } = useCrewCopyRoster(copy, false);
     return <CrewMark icon={copy.crew.icon} size={size} presentation={presentation}
         agentIds={rows.ordered.map(({ row }) => agentIdForRow(row, crewRowStarters(rows, row)))} />;
 }

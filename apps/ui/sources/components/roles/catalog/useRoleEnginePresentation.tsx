@@ -135,20 +135,21 @@ export function useRoleEngineCatalog(serverId?: string | null, accountScope?: Se
 type RoleEngineDefaultsInput = Pick<ReturnType<typeof useRoleEngineCatalog>, 'entries' | 'ready' | 'scope'> & Readonly<{
     enabled?: boolean;
     machineId?: string | null;
+    loadInventory?: boolean;
 }>;
 
 export function useDefaultRoleEngineEntry(input: RoleEngineDefaultsInput): ResolvedBackendCatalogEntry | null {
     return useRoleEngineDefaults(input).entry;
 }
 
-export function useRoleEngineDefaults({ entries, ready, scope, enabled = true, machineId }: RoleEngineDefaultsInput) {
+export function useRoleEngineDefaults({ entries, ready, scope, enabled = true, machineId, loadInventory = true }: RoleEngineDefaultsInput) {
     const { lastUsedAgent, lastUsedBackendTarget } = useLastUsedBackendSelection();
     const purposeBindings = useConnectedAccountCatalog('purposes', scope).value;
     const purposeTargets = React.useMemo(() => readPurposeDefaultTargets(entries, purposeBindings), [entries, purposeBindings]);
     const builtInDefault = enabled && purposeTargets.length === 0 && !lastUsedAgent && !lastUsedBackendTarget;
     const preferredPlacement = usePreferredAuthoringPlacement({ scope, directory: null,
         ...(builtInDefault && machineId === undefined ? {} : { machineId: null }) });
-    const preferredAgents = useMachineAgents({ serverId: scope?.serverId, machineId: preferredPlacement.machineId }).agents;
+    const preferredAgents = useMachineAgents({ serverId: scope?.serverId, machineId: preferredPlacement.machineId, load: loadInventory }).agents;
     // For a chosen placement, read the held inventory only. The chooser owns loading it.
     const chosenAgents = useObservedMachineAgents({ serverId: scope?.serverId, machineId: enabled ? machineId : null }).agents;
     const observedAgents = machineId === undefined ? preferredAgents : chosenAgents;
