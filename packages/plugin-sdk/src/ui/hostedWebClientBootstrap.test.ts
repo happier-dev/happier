@@ -3,8 +3,10 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import type {
     PluginHostedWebAccountDataBridgeOperationV1,
     PluginUiHostApiWireEnvelopeV1,
+    PluginUiHostMethodV1,
     PluginUiHostApiWireIdentityV1,
 } from '@happier-dev/protocol/plugins/ui';
+import { isPluginUiHostApiVersionCompatibleWithVersionV1, resolvePluginUiHostApiVersionV1 } from '@happier-dev/protocol/plugins/ui';
 import { PluginHostedWebBridgeEnvelopeV1Schema } from '@happier-dev/protocol/plugins/ui/hostedWebBridge';
 import { PLUGIN_UI_HOST_API_VERSION_V1, PluginUiHostApiWireEnvelopeV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 
@@ -14,6 +16,7 @@ import {
     readHostedWebAccountDataTransport,
     type HostedWebPluginUiClientRealm,
 } from './hostedWebClientBootstrap.js';
+import * as artifactClient from './client.js';
 import { createSurfaceContextFixture } from './surfaceContext.fixture.js';
 import { isRecord } from '../identity.js';
 
@@ -303,6 +306,87 @@ describe('hosted-web UI client bootstrap', () => {
         expect(harness.posted).toHaveLength(9);
     });
 
+    it.each(['1.13.0', '1.14.0'] as const)('negotiates the Office file head independently of its artifact wrapper on host %s', async hostVersion => {
+        const harness = createRealm('', 'about:srcdoc');
+        const { hostPort } = installDocumentChannel(harness.realm);
+        const surface = createSurfaceContextFixture();
+        const withHead = hostVersion === '1.14.0';
+        const negotiated: string[] = [];
+        const written: unknown[] = [];
+        let pressSubscriptionId: string | undefined;
+        const methods: PluginUiHostMethodV1[] = ['context'];
+        let sequence = 2;
+        hostPort.onmessage = ({ data }) => queueMicrotask(() => {
+            const envelope = PluginHostedWebBridgeEnvelopeV1Schema.parse(data);
+            if (envelope.kind !== 'hostApi') return;
+            const wire = PluginUiHostApiWireEnvelopeV1Schema.parse(envelope.payload);
+            const reply = (payload: PluginUiHostApiWireEnvelopeV1) => hostPort.postMessage({
+                version: 1, sequence: ++sequence, requestSequence: envelope.sequence, identity, kind: 'result', payload,
+            });
+            if (wire.kind === 'negotiate') {
+                const apiVersion = withHead
+                    ? resolvePluginUiHostApiVersionV1(wire.apiRange)
+                    : isPluginUiHostApiVersionCompatibleWithVersionV1(hostVersion, wire.apiRange) ? hostVersion : null;
+                if (apiVersion === null) {
+                    reply({ wireVersion: 1, identity, kind: 'disconnected', reason: 'incompatible_api_version' });
+                    return;
+                }
+                negotiated.push(apiVersion);
+                reply({ wireVersion: 1, identity, kind: 'negotiated', apiVersion,
+                    methods: apiVersion === '1.14.0' ? [...methods, 'setHead', 'onHeadPress'] : methods });
+            } else if (wire.kind === 'request' && wire.method === 'context') {
+                reply({ wireVersion: 1, identity, kind: 'result', requestId: wire.requestId, method: 'context',
+                    result: { surface, activity: { active: true } } });
+            } else if (wire.kind === 'request' && wire.method === 'setHead') {
+                written.push(wire.payload);
+                reply({ wireVersion: 1, identity, kind: 'result', requestId: wire.requestId, method: 'setHead' });
+            } else if (wire.kind === 'subscribe' && wire.method === 'onHeadPress') {
+                pressSubscriptionId = wire.subscriptionId;
+                reply({ wireVersion: 1, identity, kind: 'result', requestId: wire.requestId, method: 'onHeadPress' });
+            } else if (wire.kind === 'disposeHostResource' && wire.subscriptionId === pressSubscriptionId) {
+                pressSubscriptionId = undefined;
+            }
+        });
+        Object.defineProperty(harness.realm, '__HAPPIER_UI_FRAME_BOOTSTRAP_V1__', {
+            value: { identity, frameOrigin: 'null', hostOrigin: 'https://host.test' },
+        });
+        vi.stubGlobal('window', harness.realm);
+        onTestFinished(() => vi.unstubAllGlobals());
+        expect(installHostedWebPluginUiHostApiClientBootstrap(harness.realm)).toBe(true);
+        hostPort.postMessage(readyAcknowledgementMessage());
+        hostPort.postMessage(bootstrapMessage({ origin: 'null', payload: {
+            ...bootstrapMessage().payload, authorPlugin: { id: 'com.acme.fixture', version: '1.0.0' },
+        } }));
+        const wrapper = await artifactClient.createPluginUiRenderContext();
+        expect(wrapper.hostApi.setHead).toBeUndefined();
+        expect(wrapper.hostApi.onHeadPress).toBeUndefined();
+
+        const office = await authoredClient.createPluginUiRenderContext({ preferFileHead: true });
+        expect(office.surface).toEqual(surface);
+        expect(negotiated).toEqual(['1.13.0', hostVersion]);
+        if (!withHead) {
+            expect(office.hostApi.setHead).toBeUndefined();
+            expect(office.hostApi.onHeadPress).toBeUndefined();
+            return;
+        }
+
+        const { setHead, onHeadPress } = office.hostApi;
+        if (!setHead || !onHeadPress) throw new Error('The installed file header methods are missing');
+        const press = vi.fn();
+        const subscription = await onHeadPress(press);
+        await setHead({ mode: 'view', menu: [{ id: 'editor', label: 'Editor' }] });
+        await setHead(null);
+        expect(written).toEqual([{ head: { mode: 'view', menu: [{ id: 'editor', label: 'Editor' }] } }, { head: null }]);
+        if (!pressSubscriptionId) throw new Error('No file press subscription was established');
+        hostPort.postMessage({ version: 1, direction: 'hostToFrame', sequence: ++sequence, identity, kind: 'hostApi',
+            payload: { wireVersion: 1, identity, kind: 'subscription', subscriptionId: pressSubscriptionId,
+                event: { press: 'menu', id: 'editor' } },
+        });
+        expect(press).toHaveBeenCalledWith({ press: 'menu', id: 'editor' });
+        subscription.dispose();
+        await vi.waitFor(() => expect(pressSubscriptionId).toBeUndefined());
+    });
+
     it.each([false, true])('shares one guest lifecycle across independent SDK copies (Account Data: %s)', async (accountData) => {
         // The realm and ports model browser boundaries; both SDK module graphs
         // and the public RenderContext factory execute their real logic.
@@ -331,7 +415,7 @@ describe('hosted-web UI client bootstrap', () => {
             wireMessages.push(wire);
             if (wire.kind === 'negotiate') hostPort.postMessage({
                 version: 1, sequence: envelope.sequence, requestSequence: envelope.sequence, identity, kind: 'result',
-                payload: { wireVersion: 1, identity, kind: 'negotiated', apiVersion: PLUGIN_UI_HOST_API_VERSION_V1, methods: ['context', 'watchContext'],  },
+                payload: { wireVersion: 1, identity, kind: 'negotiated', apiVersion: '1.13.0', methods: ['context', 'watchContext'],  },
             });
             if (wire.kind === 'request' && wire.method === 'context') hostPort.postMessage({
                 version: 1, direction: 'hostToFrame', sequence: envelope.sequence, identity, kind: 'hostApi',

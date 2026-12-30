@@ -113,7 +113,9 @@ export function WorkspaceConnectedEditor(props: Readonly<{
                 void editor.open(connection);
             },
         })) : [];
-    const ordinary = (notice: React.ReactNode) => render.frame(<>{chrome.header(reviews, savedAt)}{notice}</>, render.viewer(undefined, String(viewerEpoch)));
+    const ordinary = (notice: React.ReactNode) => render.frame(
+        <>{chrome.header(reviews, savedAt)}{notice}</>, render.viewer(undefined, String(viewerEpoch), true),
+    );
     const recoveryNotice = recover.error && <ConnectedEditorNewsLine news={{ kind: 'notSaved' }}
         onTryAgain={() => {}} onDownload={chrome.download} />;
     const persistedReview = recovery?.draft.review;

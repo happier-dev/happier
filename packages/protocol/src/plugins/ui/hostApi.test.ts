@@ -201,6 +201,16 @@ describe('plugin UI initial host-method vocabulary closure', () => {
     expect(isPluginUiHostMethodSupportedInVersionV1(picker, '1.3.0')).toBe(true);
   });
 
+  it('keeps file head methods on the opted-in generation and leaves the prior generation readable', () => {
+    expect(resolvePluginUiHostApiVersionV1('^1.13.0')).toBe('1.13.0');
+    expect(resolvePluginUiHostApiVersionV1('1.14.0 || 1.13.0')).toBe('1.14.0');
+    for (const name of ['setHead', 'onHeadPress']) {
+      const method = PluginUiHostMethodV1Schema.parse(name);
+      expect(isPluginUiHostMethodSupportedInVersionV1(method, '1.13.0')).toBe(false);
+      expect(isPluginUiHostMethodSupportedInVersionV1(method, '1.14.0')).toBe(true);
+    }
+  });
+
   it('owns strict diagnostic and utility-effect request grammars at the Host API boundary', () => {
     expect(PluginUiHostApiDiagnosticV1Schema.safeParse({
       code: 'plugin.ui.ready',

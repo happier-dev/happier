@@ -536,13 +536,13 @@ function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
         const connectedOffice = office && selected.match.selector !== 'relativePath';
         const renderPage = (activityFact?: React.ReactNode) => (
             <FilePagePluginViewerHeader scope={scope} filePath={filePath} fileRootPath={fileRootPath} sizeBytes={sizeBytes}
-            activityFact={activityFact}
+            activityFact={activityFact} head={render.head}
             renderPage={chrome => connectedOffice && binding && host ? <WorkspaceConnectedEditor
                 key={context.details.tab.key}
                 binding={binding} scope={scope} host={host} sessionId={props.sessionId}
                 workspaceRefId={props.workspaceRefId} filePath={filePath} render={render} chrome={chrome}
                 onLeave={context.details.callbacks.closeTab ? () => context.details.callbacks.closeTab?.(context.details.tab.key) : undefined} />
-                : render.frame(chrome.header([]), render.viewer())}
+                : render.frame(chrome.header([]), render.viewer(undefined, undefined, true))}
             sessionId={props.sessionId} workspaceRefId={props.workspaceRefId} targetKind={host?.targetKind}
             onRevealInFilesTree={onRevealInFilesTree}
             readOpenedEdition={binding?.readOpenedEdition}

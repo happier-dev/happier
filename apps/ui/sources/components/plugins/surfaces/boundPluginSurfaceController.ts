@@ -26,6 +26,7 @@ import { createPluginSurfaceMachineDisplayNameHandler } from './pluginSurfaceMac
 import { createPluginUiResourceStore, type PluginUiResourceStore } from '@happier-dev/plugin-ui/advanced';
 import { createPluginDeclaredResourceStore, resolveMountedPluginResourceContext } from './PluginContextualResourceStoreProvider';
 import { createPluginSurfaceHostReadStore } from './pluginSurfaceHostReadStore';
+import type { PluginSurfaceHostedFileHead } from './pluginSurfaceHostedFileHead';
 import { getAccountPluginHostReadEntry, awaitAccountPluginOperationRequestSnapshot } from './accountPluginHostReadResources';
 import { createPluginSurfaceApprovalResultStore } from './pluginSurfaceApprovalResultStore';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
@@ -465,6 +466,8 @@ export type BoundPluginSurfaceBinding = Readonly<{
     watchResource?: Partial<PluginSurfaceResourceWatchTransport>;
     /** The selected workspace-file viewer's exact opaque host binding. */
     openableContent?: PluginSurfaceOpenableContentBinding;
+    /** Header chrome supplied by the File page hosting this viewer. */
+    fileHead?: PluginSurfaceHostedFileHead;
     /** The selected path viewer's private file handoff for Action-backed editing. */
     openableWorkspaceFile?: PluginSurfaceOpenableWorkspaceFile;
     /** Exact semantic handlers supplied by this physical mount's canonical owner. */
@@ -913,6 +916,8 @@ function omitControllerOwnedHostApiHandlers(
         watchLiveStream: _ignoredLiveStream,
         watchPresence: _ignoredPresence,
         actionControl: _ignoredActionControl,
+        setHead: _ignoredSetHead,
+        onHeadPress: _ignoredOnHeadPress,
         ...retained
     } = handlers;
     return retained;
@@ -1079,6 +1084,13 @@ export function createBoundPluginSurfaceController(input: Readonly<{
         });
     }
 
+    const fileHead = opaqueOpenableContent && input.facts.rendererKind === 'hostedWeb'
+        ? binding?.fileHead?.bind(isCurrent, isInteractionCurrent) : undefined;
+    if (fileHead) {
+        viewerMethods.add('setHead');
+        viewerMethods.add('onHeadPress');
+    }
+
     // Semantic mount handlers are derived only after this controller owns the
     // exact Account/parent/retirement predicate.
     let mountedHandlerFactory = binding?.createMountedHostApiHandlers;
@@ -1210,6 +1222,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
         ...(mountedHandlerBundle?.currentUiContext ? { publishCurrentUiContext, watchCurrentUiAction } : {}),
         ...(openSideChat ? { openSideChat } : {}),
         ...(openConnectedAccounts ? { openConnectedAccounts } : {}),
+        ...fileHead?.handlers,
     });
     const disposeMountedBundle = () => {
         // Retire the exact current-UI record before arbitrary mounted
@@ -1219,6 +1232,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
         mountedHandlerBundle?.dispose?.();
     };
     const disposeMountedHostApiHandlers = () => {
+        fileHead?.dispose();
         disposeMountedBundle();
         binding?.disposeMountedHostApiHandlers?.();
     };
@@ -2446,6 +2460,7 @@ export function useBoundPluginSurfaceController(input: Readonly<{
             binding?.readResource,
             binding?.watchResource,
             binding?.openableContent,
+            binding?.fileHead,
             facts.openableContentRequiredHostMethods?.join(','),
             binding?.mountedHostApiHandlers,
             binding?.disposeMountedHostApiHandlers,

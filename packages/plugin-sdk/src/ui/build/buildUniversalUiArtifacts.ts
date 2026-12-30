@@ -4,7 +4,7 @@ import type { BuildOptions, BuildResult, OutputFile } from 'esbuild';
 
 import { ARTIFACT_HTML_WORKER_MODULE_URL_BANNER_V1, ARTIFACT_HTML_WORKER_MODULE_URL_NAME_V1 } from '@happier-dev/protocol/artifacts/artifactHtmlWorkerScriptV1';
 import { PLUGIN_UI_ARTIFACT_GRAMMAR_VERSION_V2, PluginUiArtifactsManifestV2Schema } from '@happier-dev/protocol/plugins/ui/uiArtifactsManifest';
-import { PLUGIN_UI_HOST_API_VERSION_V1 } from '@happier-dev/protocol/plugins/ui/hostApiDefinition';
+import { PLUGIN_UI_HOST_API_HOSTED_BASELINE_RANGE_V1 } from '@happier-dev/protocol/plugins/ui/hostApiDefinition';
 import { computePluginUiArtifactFileSetSha256DigestV1, computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
 
 import type { PluginUiArtifactsManifestV2 } from '../hostedWebRuntime.js';
@@ -329,7 +329,7 @@ export async function buildUniversalPluginUiArtifacts(
             builtWith: Object.freeze({ bundler: 'esbuild' as const, version: artifact.esbuildVersion }),
             // Hosts admit the artifact only when they provide every module it left external.
             executable: Object.freeze({ exports: artifact.exports, hostModules: artifact.externalSpecifiers }),
-            hostUiApiRange: `^${PLUGIN_UI_HOST_API_VERSION_V1}`,
+            hostUiApiRange: PLUGIN_UI_HOST_API_HOSTED_BASELINE_RANGE_V1,
         });
     });
     for (const artifact of stagedHostedStatic) {
@@ -345,7 +345,7 @@ export async function buildUniversalPluginUiArtifacts(
             files,
             digest: computePluginUiArtifactFileSetSha256DigestV1(artifact.files),
             builtWith: Object.freeze({ staging: 'staticDirectory' as const }),
-            hostUiApiRange: `^${PLUGIN_UI_HOST_API_VERSION_V1}`,
+            hostUiApiRange: PLUGIN_UI_HOST_API_HOSTED_BASELINE_RANGE_V1,
         }));
     }
     const manifest = PluginUiArtifactsManifestV2Schema.parse({

@@ -15,6 +15,8 @@ export type {
 import type { ActionExecutionOptions } from '../actions/service.js';
 import type { ActionContract } from '../actions/contracts.js';
 import type { FileDownloadResultV1 } from '../protocol/fileDownload.js';
+export type HostedFileHead = import('@happier-dev/protocol/plugins/ui/client').PluginUiHostedFileHeadV1;
+export type HostedFileHeadPress = import('@happier-dev/protocol/plugins/ui/client').PluginUiHostedFileHeadPressV1;
 /** Contributed Action and input only; the host holds the receiving destination. */
 export type DownloadFileRequest = import('@happier-dev/protocol/plugins/ui/client').PluginUiDownloadFileRequestV1;
 /** A source-neutral seed for the incumbent Automation Event editor. */
@@ -780,6 +782,10 @@ export interface PluginUiHostApi {
      * retirement clears private state immediately. Unsupported outside a page.
      */
     setUnsavedChanges(isDirty: boolean, options?: PluginCancellationOptions): Promise<void>;
+    /** Publish or clear this mounted file's header. Available together with onHeadPress. */
+    setHead?(head: HostedFileHead | null, options?: PluginCancellationOptions): Promise<void>;
+    /** Observe user presses on this mounted file's own header. */
+    onHeadPress?(listener: (press: HostedFileHeadPress) => void, options?: PluginCancellationOptions): Promise<Disposable>;
     /**
      * Ordinary plugin-local feedback, delegated to Happier's own presentation
      * owner (§3.4). It is not an approval bypass and does not change ActionSpec

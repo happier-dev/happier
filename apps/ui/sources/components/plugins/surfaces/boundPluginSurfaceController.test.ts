@@ -4527,6 +4527,44 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         }
     });
 
+    it('validates the hosted File head and delivers presses only to the mounted page', async () => {
+        const { createPluginSurfaceHostedFileHead } = await import('./pluginSurfaceHostedFileHead');
+        const fileHead = createPluginSurfaceHostedFileHead();
+        const viewer = createBoundPluginSurfaceController({
+            facts: { ...FACTS, rendererKind: 'hostedWeb' },
+            binding: {
+                fileHead,
+                openableContent: {
+                    ref: { kind: 'workspaceFile', handle: 'opened_file' },
+                    stat: async () => ({ status: 'unsupported' as const }),
+                    read: async () => ({ status: 'unsupported' as const }),
+                },
+            },
+        });
+        onTestFinished(() => viewer.dispose());
+        expect(viewer.installedMethods).toEqual(expect.arrayContaining(['setHead', 'onHeadPress']));
+        const head = { mode: 'view', edit: true, find: true };
+        await viewer.hostApi.handleRequest(request('setHead', { head }));
+        await viewer.hostApi.handleRequest(request('setHead', { head: { ...head, menu: [{ id: 'preview', label: { html: '<b>Preview</b>' } }] } }));
+        await viewer.hostApi.handleRequest(request('setHead', { head: { mode: 'unknown' } }));
+        expect(fileHead.read()).toEqual(head);
+
+        const publish = vi.fn();
+        const retain = vi.fn<(release: () => void) => void>();
+        await viewer.hostApi.handleRequest(request('onHeadPress', {}), { headPressSubscription: { publish, retain } });
+        fileHead.press({ press: 'edit' });
+        expect(publish.mock.calls).toEqual([[{ press: 'edit' }]]);
+        const release = retain.mock.lastCall?.[0];
+        expect(release).toBeTypeOf('function');
+        release?.();
+        expect(fileHead.read()).toBeNull();
+        fileHead.press({ press: 'find' });
+        expect(publish).toHaveBeenCalledTimes(1);
+        await viewer.hostApi.handleRequest(request('setHead', { head: { mode: 'editing', unsaved: true } }));
+        viewer.dispose();
+        expect(fileHead.read()).toBeNull();
+    });
+
     it.each((documentPreviewsManifest.contributes?.ui?.renderers ?? []).flatMap(renderer => renderer.kind === 'hostedWeb'
         ? (documentPreviewsManifest.contributes?.ui?.views ?? []).filter(view => view.renderer === renderer.id).map(view => ({
             view: view.id, kind: view.target.kind === 'app' ? 'artifact' as const : 'workspaceFile' as const,

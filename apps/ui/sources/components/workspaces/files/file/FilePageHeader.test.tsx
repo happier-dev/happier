@@ -1247,3 +1247,34 @@ describe('FilePageHeader', () => {
     expect(find.drawn).toEqual(drawn);
   });
 });
+
+describe('hosted File header commands', () => {
+  it('places hosted file commands and notices after Download and all connected editors', async () => {
+    const { buildFilePageMenuActions } = await import('./FilePageHeader');
+    const press = vi.fn();
+    const rows = buildFilePageMenuActions({
+      machineReachable: true, unavailableReason: '', hasCachedContent: false, platform: 'web',
+      download: () => {}, discardEdits: () => {},
+    }, 'page', {
+      connectedEditors: [
+        { id: 'one', editor: 'One', file: { name: 'letter.docx', format: 'docx', bytes: new Uint8Array() }, server: '', onOpen: () => {} },
+        { id: 'two', editor: 'Two', file: { name: 'letter.docx', format: 'docx', bytes: new Uint8Array() }, server: '', onOpen: () => {} },
+      ],
+      hostedHead: { head: { mode: 'view', menu: [
+        { id: 'copy', label: 'Copy with tracked changes', detail: 'Keep the original' },
+        { id: 'export', label: 'Making a copy', busy: true },
+        { id: 'gone', label: 'Earlier copy is gone', note: true },
+      ] }, press },
+    });
+    expect(rows.map(({ id }) => id)).toEqual([
+      'download', 'connected-editor-one', 'connected-editor-two', 'hosted-file-copy', 'hosted-file-export', 'hosted-file-gone', 'discardEdits',
+    ]);
+    expect(rows[3]).toMatchObject({ subtitle: 'Keep the original' });
+    expect(rows[4]).toMatchObject({ disabled: true, loading: true });
+    expect(rows[5]).toMatchObject({ disabled: true });
+    rows[3]?.onSelect();
+    rows[4]?.onSelect();
+    rows[5]?.onSelect();
+    expect(press.mock.calls).toEqual([[{ press: 'menu', id: 'copy' }]]);
+  });
+});

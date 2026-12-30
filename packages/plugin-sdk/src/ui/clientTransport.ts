@@ -20,7 +20,7 @@ import { ComposerContentHandleV1Schema, ComposerContentInspectWireResultV1Schema
 import { AttachOpenableContentToSessionResultV1Schema, OpenableContentReadResultV1Schema, OpenableContentSaveResultV1Schema, OpenableContentStatResultV1Schema } from '@happier-dev/protocol/plugins/openableContent';
 import type { PluginUiHostApiWireEnvelopeV1, PluginUiHostApiWireIdentityV1, PluginUiHostMethodV1 as ProtocolPluginUiHostMethodV1, PluginUiSelectActionInputResultV1, PluginUiTargetedContributionOperationV1 } from '@happier-dev/protocol/plugins/ui/client';
 import { qualifyPluginContributionReferenceV1 } from '@happier-dev/protocol/plugins/contribution-identity';
-import { PluginUiSetUnsavedChangesRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
+import { PluginUiHostedFileHeadPressV1Schema, PluginUiSetHeadRequestV1Schema, PluginUiSetUnsavedChangesRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import { PluginUiSetPageNavigationRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import { PluginUiActionControlRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import { createPluginUiActionControlBinding } from '@happier-dev/cli-common/plugins/ui';
@@ -29,7 +29,7 @@ import { PluginError } from '../errors.js';
 import { PluginUiHostApiClientError } from './clientError.js';
 export { PluginUiHostApiClientError };
 import { projectNativeJsonValueForTransport } from '../protocol/strictJsonValue.js';
-import { resolvePluginUiHostApiVersionV1, isPluginUiHostMethodSupportedInVersionV1, PluginUiHostApiWireIdentityV1Schema } from '@happier-dev/protocol/plugins/ui/client';
+import { isPluginUiHostApiNegotiatedVersionV1, isPluginUiHostMethodSupportedInVersionV1, PluginUiHostApiWireIdentityV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import { PLUGIN_UI_BROWSE_MEDIA_RESULT_SCHEMAS_V1, PluginUiBrowseMediaRequestV1Schema, type PluginUiBrowseMediaRequestV1, type PluginUiBrowseMediaResultV1 } from '@happier-dev/protocol/plugins/contributions/media-source';
 import { PluginUiOpenSideChatRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import { PluginUiOpenPageMachinePickerRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
@@ -456,7 +456,6 @@ export async function createPluginUiHostApiClientFromTransport(
     let terminalError: PluginUiHostApiClientError | undefined;
     let negotiated: { version: PluginUiHostApiVersion; methodSet: ReadonlySet<string> } | undefined;
     const requestedApiRange = options.apiRange ?? PLUGIN_UI_HOST_API_COMPATIBLE_RANGE_V1;
-    const expectedApiVersion = resolvePluginUiHostApiVersionV1(requestedApiRange);
     let negotiationTimeout: ReturnType<typeof setTimeout> | undefined;
     let resolveNegotiation!: () => void;
     let rejectNegotiation!: (error: PluginUiHostApiClientError) => void;
@@ -539,7 +538,7 @@ export async function createPluginUiHostApiClientFromTransport(
                 disconnect('invalid_negotiation');
                 return;
             }
-            if (message.apiVersion !== expectedApiVersion) {
+            if (!isPluginUiHostApiNegotiatedVersionV1(message.apiVersion, requestedApiRange)) {
                 disconnect('incompatible_api_version');
                 return;
             }
@@ -1560,6 +1559,21 @@ export async function createPluginUiHostApiClientFromTransport(
             if (!payload.success) throw new PluginUiHostApiClientError('invalid_payload', 'Unsaved changes must be a boolean.');
             await request('setUnsavedChanges', payload.data, options?.signal);
         },
+        ...(advertises('setHead') && advertises('onHeadPress') ? {
+            setHead: async (head, options) => {
+                const payload = PluginUiSetHeadRequestV1Schema.safeParse({ head });
+                if (!payload.success) throw new PluginUiHostApiClientError('invalid_payload', 'File head is invalid.');
+                await request('setHead', projectNativeJsonValueForTransport(payload.data), options?.signal);
+            },
+            onHeadPress: async (listener, options) => {
+                const subscription = await subscribe('onHeadPress', undefined, event => {
+                    const press = PluginUiHostedFileHeadPressV1Schema.safeParse(event);
+                    if (!press.success) throw new PluginUiHostApiClientError('invalid_payload', 'File head press is invalid.');
+                    listener(press.data);
+                }, options?.signal);
+                return { dispose: subscription.dispose };
+            },
+        } satisfies Pick<PluginUiHostApi, 'setHead' | 'onHeadPress'> : {}),
         admitAction: async (action, input, options) => {
             const payload = PluginUiExecuteActionRequestV1Schema.safeParse({ action, ...(input === undefined ? {} : { input }) });
             if (!payload.success) throw new PluginUiHostApiClientError('invalid_payload', 'Action admission input is invalid.');

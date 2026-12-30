@@ -778,6 +778,8 @@ const hostMethodPolicies = {
     openDeployment: 'openDeployment',
     replacePageLocation: 'replacePageLocation',
     setUnsavedChanges: 'setUnsavedChanges',
+    setHead: 'unavailable',
+    onHeadPress: 'unavailable',
     deviceState: 'deviceState',
     pickWorkspaceFile: 'pickWorkspaceFile',
     setPageNavigation: 'setPageNavigation',
@@ -1974,6 +1976,9 @@ async function createPluginUiTestkitInternal<TSurface>(
                 if (!request.success) throw fixtureError('invalid_payload', 'updateEntityDragDrop payload is invalid.');
                 return PluginUiUpdateEntityDragDropResultV1Schema.parse(await handlers.updateEntityDragDrop({ request: request.data, signal }));
             }
+            case 'setHead':
+            case 'onHeadPress':
+                throw fixtureError('unsupported_method', 'File head is unavailable on this fixture.');
             case 'attachOpenableContentToSession':
                 throw fixtureError('unsupported_method', 'attachOpenableContentToSession is not installed.');
             case 'proposeAnswer':

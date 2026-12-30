@@ -17,12 +17,15 @@ import { useFileViewCommands } from './useFileViewCommands';
 import type { FileViewActionOwner } from '@/sync/ops/actions/scopeActionFamily';
 import type { OpenedWorkspaceFileEdition } from '@/components/plugins/surfaces/pluginSurfaceOpenableContent';
 
+import type { PluginSurfaceHostedFileHead } from '@/components/plugins/surfaces/pluginSurfaceHostedFileHead';
+
 const noop = () => {};
+const watchNothing = () => noop;
+const readNoHead = () => null;
 
 /**
- * The File page header while a plugin viewer owns the body (P3 §3.9, gap 18): the same header, mode-less —
- * name, breadcrumb, facts and `⋯` — with no view segment and no Find (both act on the built-in body). Edit
- * stays for text and opens the built-in editor, so nothing is lost behind a plugin viewer.
+ * The File page header while a plugin viewer owns the body. The hosted page can supply its commands;
+ * otherwise the existing text-file Edit opens the built-in editor.
  */
 export function FilePagePluginViewerHeader(
   props: Readonly<{
@@ -34,6 +37,7 @@ export function FilePagePluginViewerHeader(
     workspaceRefId?: string | null;
     targetKind?: 'session' | 'project';
     activityFact?: React.ReactNode;
+    head?: PluginSurfaceHostedFileHead;
     /** Text files: leave the viewer for the built-in editor. */
     onEdit?: () => void;
     onRevealInFilesTree?: (path: string) => void;
@@ -105,6 +109,8 @@ function FilePagePluginHeaderChrome(props: Parameters<typeof FilePagePluginViewe
   fileDetails: ReturnType<typeof useFilePageDetailsActions>;
 }>) {
   const { share, size, machineReachable, unavailableReason, fileDetails } = props;
+  const head = React.useSyncExternalStore(props.head?.subscribe ?? watchNothing, props.head?.read ?? readNoHead, readNoHead);
+  const hostedHead = head && props.head ? { head, press: props.head.press } : undefined;
   const menuActions = useRetainedMenuActions(buildFilePageMenuActions(
     {
       machineReachable,
@@ -132,7 +138,7 @@ function FilePagePluginHeaderChrome(props: Parameters<typeof FilePagePluginViewe
       originalFile: share.originalFile,
     },
     size === 'phone' ? 'phone' : 'page',
-    { details: fileDetails, downloadBusy: share.busy, connectedEditors: props.connectedEditors },
+    { details: fileDetails, downloadBusy: share.busy, hostedHead, connectedEditors: props.connectedEditors },
   ));
   const fileName = props.filePath.split('/').pop() ?? props.filePath;
   return (
@@ -152,6 +158,7 @@ function FilePagePluginHeaderChrome(props: Parameters<typeof FilePagePluginViewe
       onDisplayMode={noop}
       find={null}
       edit={props.onEdit ? { kind: 'edit', onPress: props.edit } : null}
+      hostedHead={hostedHead}
       menuActions={menuActions}
       diffMode="pending"
       onDiffMode={noop}

@@ -30,6 +30,7 @@ import { PluginPageColumnEdges, pluginPageContentFrameStyle } from '@/components
 import { FloatingChromeClearedFrame } from '@/components/ui/layout/FloatingChromeClearedFrame';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import type { BoundPluginSurfaceBinding } from '@/components/plugins/surfaces/boundPluginSurfaceController';
+import { createPluginSurfaceHostedFileHead, type PluginSurfaceHostedFileHead } from '@/components/plugins/surfaces/pluginSurfaceHostedFileHead';
 import { readPluginSurfaceFileViewerHostPurpose } from '@/components/plugins/surfaces/pluginSurfaceOpenableContent';
 import {
     isSamePluginSurfaceLaunchAuthority,
@@ -138,7 +139,8 @@ type DetailsFilePageBody = NonNullable<BoundPluginSurfaceBinding['openableConten
 
 /** The parts a host page places around, or beside, the viewer it opened. */
 export type PluginDetailsFilePageRender = Readonly<{
-    viewer: (edition?: Readonly<{ binding: DetailsFilePageBody; launchInput: PluginUiLaunchInputV1 }>, key?: string) => React.ReactNode;
+    viewer: (edition?: Readonly<{ binding: DetailsFilePageBody; launchInput: PluginUiLaunchInputV1 }>, key?: string, withFileHead?: boolean) => React.ReactNode;
+    head?: PluginSurfaceHostedFileHead;
     frame: (header: React.ReactNode, body: React.ReactNode) => React.ReactNode;
 }>;
 
@@ -1392,6 +1394,10 @@ function PluginDetailsDestinationSurfaceMount(props: Readonly<{
         openSurface,
         ...((launched || restoredTask) && closeTab ? { closeOwnTab: () => closeTab(tabKey) } : {}),
     }), [closeTab, launchBinding, launched, openSurface, restoredTask, tabKey]);
+    const fileHead = React.useMemo(() => launch?.renderFrame && launch.binding?.openableContent
+        ? createPluginSurfaceHostedFileHead() : undefined, [launch]);
+    const fileHeadBinding = React.useMemo(() => fileHead && surfaceBinding
+        ? { ...surfaceBinding, fileHead } : surfaceBinding, [fileHead, surfaceBinding]);
     const deviceType = useDeviceType();
     // Resolve current authority and the exact private handoff before granting
     // the File host's phone placement. A durable tab/input is not that custody.
@@ -1491,7 +1497,7 @@ function PluginDetailsDestinationSurfaceMount(props: Readonly<{
     // A Details tab is a plugin page beside the Session: its body takes the App page's column, so the plugin's
     // toolbars, sheets and editors stand on the page edge its header already keeps. As there, the plugin owns its
     // scrolling, so the body stops above a phone's floating tab bar.
-    const viewer: PluginDetailsFilePageRender['viewer'] = (edition, key) => (
+    const viewer: PluginDetailsFilePageRender['viewer'] = (edition, key, withFileHead) => (
         <PluginSurfaceFocusEligibilityProvider active>
             <FloatingChromeClearedFrame style={pluginPageContentFrameStyle}>
             <PluginPageColumnEdges>
@@ -1502,7 +1508,7 @@ function PluginDetailsDestinationSurfaceMount(props: Readonly<{
                 projectionInteractionEnabled={props.mount.projectionPhase === 'current'
                     && props.mount.projectionInteractionEnabled === true}
                 key={key}
-                binding={edition ? { openableContent: edition.binding } : surfaceBinding}
+                binding={edition ? { openableContent: edition.binding } : withFileHead ? fileHeadBinding : surfaceBinding}
                 launchInput={edition?.launchInput ?? launch?.input}
                 mountInstanceKey={edition ? undefined : resource.instanceKey}
                 subPath={undefined}
@@ -1517,7 +1523,7 @@ function PluginDetailsDestinationSurfaceMount(props: Readonly<{
     if (launch?.renderFrame) {
         let page: React.ReactNode = null;
         try {
-            page = launch.renderFrame(context, { viewer, frame });
+            page = launch.renderFrame(context, { viewer, frame, head: fileHead });
         } catch {
             // The viewer remains available if its optional host chrome fails.
         }

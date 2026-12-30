@@ -57,6 +57,10 @@ export type PluginSurfaceHostApiRequestOptions = Readonly<{
         publish: () => void;
         retain: (release: () => void) => void;
     }>;
+    headPressSubscription?: Readonly<{
+        publish: (press: import('@happier-dev/protocol/plugins/ui').PluginUiHostedFileHeadPressV1) => void;
+        retain: (release: () => void) => void;
+    }>;
     presenceSubscription?: Readonly<{
         publish: (snapshot: import('@happier-dev/protocol/plugins/ui').PluginUiPresenceSnapshotV1) => void;
         retain: (release: () => void) => void;

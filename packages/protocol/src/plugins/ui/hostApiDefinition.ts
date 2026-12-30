@@ -13,13 +13,17 @@ import { z } from '../../zodRuntimePolicy.js';
  * Semantic API generations are independent of wire epoch 1 and package SemVer.
  * Installed 1.0 SDKs have a closed method enum and require an exact 1.0 reply.
  */
-export const PLUGIN_UI_HOST_API_VERSIONS_V1 = Object.freeze(['1.0.0', '1.1.0', '1.2.0', '1.3.0', '1.4.0', '1.5.0', '1.6.0', '1.7.0', '1.8.0', '1.9.0', '1.10.0', '1.11.0', '1.12.0', '1.13.0'] as const);
+const HOST_API_GENERATION_1_13 = '1.13.0';
+export const PLUGIN_UI_HOST_API_FILE_HEAD_VERSION_V1 = '1.14.0';
+export const PLUGIN_UI_HOST_API_VERSIONS_V1 = Object.freeze(['1.0.0', '1.1.0', '1.2.0', '1.3.0', '1.4.0', '1.5.0', '1.6.0', '1.7.0', '1.8.0', '1.9.0', '1.10.0', '1.11.0', '1.12.0', HOST_API_GENERATION_1_13, PLUGIN_UI_HOST_API_FILE_HEAD_VERSION_V1] as const);
 /** The pre-negotiation bootstrap carries no methods and retains its base shape. */
 export const PLUGIN_UI_HOST_API_BASE_VERSION_V1 = PLUGIN_UI_HOST_API_VERSIONS_V1[0];
-export const PLUGIN_UI_HOST_API_VERSION_V1 = PLUGIN_UI_HOST_API_VERSIONS_V1[13];
+export const PLUGIN_UI_HOST_API_VERSION_V1 = PLUGIN_UI_HOST_API_VERSIONS_V1[14];
 
 /** The default compatibility request is derived from the one semantic version. */
 export const PLUGIN_UI_HOST_API_COMPATIBLE_RANGE_V1 = `^${PLUGIN_UI_HOST_API_VERSION_V1}` as const;
+export const PLUGIN_UI_HOST_API_HOSTED_BASELINE_RANGE_V1 = `^${HOST_API_GENERATION_1_13}` as const;
+export const PLUGIN_UI_HOST_API_FILE_HEAD_RANGE_V1 = `${PLUGIN_UI_HOST_API_FILE_HEAD_VERSION_V1} || ${HOST_API_GENERATION_1_13}` as const;
 
 /**
  * The sole producer-backed host-method vocabulary (SDK-EU-28).
@@ -44,7 +48,7 @@ const HOST_METHOD_INTRODUCTION_VERSION = Object.freeze({
   statOpenableContent: '1.0.0',
   readOpenableContent: '1.0.0',
   saveOpenableContent: '1.12.0',
-  attachOpenableContentToSession: '1.13.0',
+  attachOpenableContentToSession: HOST_API_GENERATION_1_13,
   watchOpenableContent: '1.12.0',
   watchResource: '1.0.0',
   openSurface: '1.0.0',
@@ -56,6 +60,8 @@ const HOST_METHOD_INTRODUCTION_VERSION = Object.freeze({
   replacePageLocation: '1.0.0',
   setPageNavigation: '1.1.0',
   setUnsavedChanges: '1.0.0',
+  setHead: PLUGIN_UI_HOST_API_FILE_HEAD_VERSION_V1,
+  onHeadPress: PLUGIN_UI_HOST_API_FILE_HEAD_VERSION_V1,
   deviceState: '1.2.0',
   notify: '1.0.0',
   confirm: '1.0.0',
@@ -70,7 +76,7 @@ const HOST_METHOD_INTRODUCTION_VERSION = Object.freeze({
   resolveExpression: '1.6.0',
   suggestExpressions: '1.10.0',
   quickReactions: '1.11.0',
-  [QUESTION_PAGE_PROPOSAL_METHOD]: '1.13.0',
+  [QUESTION_PAGE_PROPOSAL_METHOD]: HOST_API_GENERATION_1_13,
   browseMedia: '1.9.0',
   openPageMachinePicker: '1.9.0',
   pageBack: '1.9.0',
@@ -202,6 +208,7 @@ export const PLUGIN_UI_HOST_SUBSCRIPTION_METHODS_V1 = Object.freeze([
   'watchResource',
   'watchComposer',
   'watchOpenableContent',
+  'onHeadPress',
   'acquireComposerInputLock',
   'watchSession',
   'watchLiveStream',

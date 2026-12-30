@@ -196,7 +196,7 @@ export type { PluginUiIconTokenV1 } from './publicContract.js';
 export type { InboxItemAttentionTypeV1 } from '../ui.js';
 export type { PluginUiToneV1 } from '../ui.js';
 export type { PluginUiAttachmentToneV1 } from '../ui.js';
-export type { PluginUiHostApi } from './hostApi.js';
+export type { HostedFileHead, HostedFileHeadPress, PluginUiHostApi } from './hostApi.js';
 export type {
     PluginUiActionControlEventV1,
     PluginUiActionControlRequestV1,

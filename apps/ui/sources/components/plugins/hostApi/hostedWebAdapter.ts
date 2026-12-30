@@ -29,6 +29,7 @@ import {
     type ComposerRefV1,
     type PluginHostedWebBridgeResponseEnvelopeV1,
     type PluginUiCurrentUiActionResultV1,
+    type PluginUiHostedFileHeadPressV1,
     type PluginUiHostApiErrorCodeV1,
     type PluginUiHostApiErrorPayloadV1,
     type PluginUiHostApiRequestMethodV1,
@@ -147,6 +148,7 @@ const HOSTED_WEB_PRODUCED_SUBSCRIPTION_METHODS = new Set<PluginUiHostMethodV1>(
         'acquireComposerInputLock',
         'watchSession',
         'watchOpenableContent',
+        'onHeadPress',
         'watchLiveStream',
         'watchPresence',
         'watchEntityDragDrop',
@@ -161,6 +163,7 @@ const HOSTED_WEB_HOST_RESOURCE_SUBSCRIPTION_METHODS = new Set<PluginUiHostMethod
         'acquireComposerInputLock',
         'watchSession',
         'watchOpenableContent',
+        'onHeadPress',
         'watchLiveStream',
         'watchPresence',
         'watchEntityDragDrop',
@@ -782,10 +785,9 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
                 if (!hasMountedRequestHandler) {
                     return canonicalRequestError(envelope, message, 'unavailable');
                 }
-                // Openable Content uses subscription callbacks for its wire identity
-                // and keeps its strict ref payload intact. In-band subscriptions
-                // take their identity from the envelope after the guest payload.
-                const requestPayload = message.method === 'watchOpenableContent'
+                // Callback-owned subscriptions keep the guest payload intact.
+                // In-band subscriptions get their identity from the envelope.
+                const requestPayload = message.method === 'watchOpenableContent' || message.method === 'onHeadPress'
                     ? message.payload
                     : {
                         ...(message.payload && typeof message.payload === 'object' && !Array.isArray(message.payload)
@@ -794,6 +796,16 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
                         subscriptionId: message.subscriptionId,
                     };
                 hostResourceSubscriptions.set(message.subscriptionId, 'pending');
+                const retainMountedSubscription = (release: () => void) => {
+                    const state = hostResourceState(message.subscriptionId);
+                    if (disposed || !isCurrent() || !isPublishableHostResourceState(state)) { release(); return; }
+                    hostResourceSubscriptions.set(message.subscriptionId, { state, release });
+                };
+                const publishMountedSubscription = (event: PluginUiJsonValueV1) => {
+                    if (disposed || !isCurrent() || !isPublishableHostResourceState(hostResourceState(message.subscriptionId))) return;
+                    pushToFrame({ wireVersion: PLUGIN_UI_HOST_API_WIRE_VERSION_V1, kind: 'subscription', identity: binding.identity,
+                        subscriptionId: message.subscriptionId, event });
+                };
                 const cancellation = new AbortController();
                 canonicalPending.set(message.requestId, cancellation);
                 const response = await settleMountedRequest({
@@ -823,33 +835,16 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
                         },
                     } } } : {}),
                     ...(message.method === 'watchCurrentUiAction' ? { options: { currentUiActionSubscription: {
-                        retain: (release: () => void) => {
-                            const state = hostResourceState(message.subscriptionId);
-                            if (disposed || !isCurrent() || !isPublishableHostResourceState(state)) { release(); return; }
-                            hostResourceSubscriptions.set(message.subscriptionId, { state, release });
-                        },
-                        publish: (event: PluginUiCurrentUiActionResultV1) => {
-                            if (disposed || !isCurrent() || !isPublishableHostResourceState(hostResourceState(message.subscriptionId))) return;
-                            pushToFrame({
-                                wireVersion: PLUGIN_UI_HOST_API_WIRE_VERSION_V1,
-                                kind: 'subscription',
-                                identity: binding.identity,
-                                subscriptionId: message.subscriptionId,
-                                event,
-                            });
-                        },
+                        retain: retainMountedSubscription,
+                        publish: (event: PluginUiCurrentUiActionResultV1) => publishMountedSubscription(event),
                     } } } : {}),
                     ...(message.method === 'watchOpenableContent' ? { options: { openableContentSubscription: {
-                        retain: (release: () => void) => {
-                            const state = hostResourceState(message.subscriptionId);
-                            if (disposed || !isCurrent() || !isPublishableHostResourceState(state)) { release(); return; }
-                            hostResourceSubscriptions.set(message.subscriptionId, { state, release });
-                        },
-                        publish: () => {
-                            if (disposed || !isCurrent() || !isPublishableHostResourceState(hostResourceState(message.subscriptionId))) return;
-                            pushToFrame({ wireVersion: PLUGIN_UI_HOST_API_WIRE_VERSION_V1, kind: 'subscription', identity: binding.identity,
-                                subscriptionId: message.subscriptionId, event: 'invalidated' });
-                        },
+                        retain: retainMountedSubscription,
+                        publish: () => publishMountedSubscription('invalidated'),
+                    } } } : {}),
+                    ...(message.method === 'onHeadPress' ? { options: { headPressSubscription: {
+                        retain: retainMountedSubscription,
+                        publish: (event: PluginUiHostedFileHeadPressV1) => publishMountedSubscription(event),
                     } } } : {}),
                     ...(message.method === 'watchEntityDragDrop' ? { options: { entityDragDropSubscription: {
                         retain: (release: () => void) => { hostResourceSubscriptions.set(message.subscriptionId, { state: 'pending', release }); },

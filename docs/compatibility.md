@@ -14913,6 +14913,14 @@ mounts. Older hosts still serve `statOpenableContent` and `readOpenableContent`.
 The bundled Office renderer and the App use matching builds for the mount's
 composer chooser command, `mentionInComposer`.
 
+In unreleased 0.3, the Plugin UI Host API 1.14 adds `setHead` and
+`onHeadPress` for installed hosted file viewers with a mounted file header.
+Office requests this generation with a 1.13 fallback. On a 1.13 host, or a
+mount without the header binding, Office keeps its own controls. Ordinary
+hosted page factories and rebuilt UI artifacts retain their 1.13 default
+range. Header presses use the mounted Host API subscription transport and
+wire epoch 1.
+
 In unreleased 0.3, bundled machine provisioner reconciliation by correlation
 accepts the same optional `finiteRun: true` as acquisition. The Broker passes
 this fact with the paid deadline. E2B pauses a retained computer at that deadline

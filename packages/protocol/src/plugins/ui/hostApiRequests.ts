@@ -676,6 +676,36 @@ export const PluginUiSetUnsavedChangesRequestV1Schema = lazyZodSchema(() => z.st
 }));
 export type PluginUiSetUnsavedChangesRequestV1 = z.infer<typeof PluginUiSetUnsavedChangesRequestV1Schema>;
 
+const PluginUiHostedFileHeadMenuItemV1Schema = lazyZodSchema(() => z.readonly(z.strictObject({
+  id: z.string(),
+  label: z.string(),
+  detail: z.optional(z.string()),
+  busy: z.optional(z.boolean()),
+  note: z.optional(z.boolean()),
+})));
+
+/** The current mounted file's presentation projection. */
+export const PluginUiHostedFileHeadV1Schema = lazyZodSchema(() => z.readonly(z.strictObject({
+  mode: z.enum(['view', 'editing', 'saving', 'asks']),
+  edit: z.optional(z.boolean()),
+  find: z.optional(z.boolean()),
+  unsaved: z.optional(z.boolean()),
+  menu: z.optional(z.readonly(z.array(PluginUiHostedFileHeadMenuItemV1Schema))),
+})));
+export type PluginUiHostedFileHeadV1 = z.infer<typeof PluginUiHostedFileHeadV1Schema>;
+
+/** Host presses carry intent for the current mounted file. */
+export const PluginUiHostedFileHeadPressV1Schema = lazyZodSchema(() => z.union([
+  z.readonly(z.strictObject({ press: z.enum(['edit', 'cancel', 'save', 'find']) })),
+  z.readonly(z.strictObject({ press: z.literal('menu'), id: z.string() })),
+]));
+export type PluginUiHostedFileHeadPressV1 = z.infer<typeof PluginUiHostedFileHeadPressV1Schema>;
+
+export const PluginUiSetHeadRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  head: z.nullable(PluginUiHostedFileHeadV1Schema),
+}));
+export type PluginUiSetHeadRequestV1 = z.infer<typeof PluginUiSetHeadRequestV1Schema>;
+
 /** Action dispatch is distinct from navigation and has no destination arm. */
 export const PluginUiExecuteActionRequestV1Schema = lazyZodSchema(() => z.strictObject({
   action: PluginUiMountedActionReferenceV1Schema,
