@@ -241,6 +241,8 @@ export interface PendingMessage extends TranscriptAccountActorMetadata {
      * retry of the original Message identity after rejection or an unconfirmed outcome.
      */
     pendingLaunch?: Readonly<{ state: 'starting' }> | (Readonly<{
+        /** The originating send can recover its first message after its surface closes. */
+        sourceKey?: string;
         /** The failed Home first turn owns these exact occurrences in the Session draft. */
         homePictures?: Readonly<{ draftIds: readonly string[]; uploadIds?: readonly string[] }>;
     }> & (Readonly<{ state: 'unresolved' }>

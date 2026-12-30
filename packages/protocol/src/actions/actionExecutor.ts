@@ -58,7 +58,7 @@ import { buildApprovalOriginFailure } from '../approvals/approvalStaleReason.js'
 import type { StampedStartV1 } from '../account/settings/admitAgentStartV1.js';
 import { APPROVAL_RESULT_LOCAL_ID_PREFIX, isApprovalRequestV2InFlightStatus } from '../approvals/approvalRequestV1.js';
 import { isPluginActionInvokeConfirmationV1 } from './invocationAuthority.js';
-import { ACTION_INVOKE_ACTION_ID_V1, AUTOMATION_EVENT_ADMIT_ACTION_ID_V1, isApprovalRequestObservationActionIdV1, isCurrentUiContextActionId, isSessionMessageApprovalActionV1, isWorkspaceSyncRelationshipWriteActionId, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_INPUT_HANDOFF_ACTION_ID_V1, WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1, WORKFLOW_RUN_GET_ACTION_ID_V1, WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1 } from './actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, AUTOMATION_EVENT_ADMIT_ACTION_ID_V1, isApprovalRequestObservationActionIdV1, isCurrentUiContextActionId, isSessionMessageApprovalActionV1, isReviewApplySessionMessageEffectV1, isWorkspaceSyncRelationshipWriteActionId, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_INPUT_HANDOFF_ACTION_ID_V1, WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1, WORKFLOW_RUN_GET_ACTION_ID_V1, WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1 } from './actionIds.js';
 import { isContributedActionRoot } from '../plugins/actions/qualifiedActionId.js';
 import { isProjectSourceActionIdV1, PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1, PROJECT_SOURCE_UPDATE_ACTION_ID_V1 } from './specs/projectSourcesActionIdsV1.js';
 import { FILESYSTEM_BROWSER_ACTION_IDS_V1 } from './filesystemActionIdsV1.js';
@@ -6087,7 +6087,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       ? resolveBaseApprovalRouting({ ...ctx, actionCaller: { ...ctx.actionCaller, stepSavedByOwner: undefined,
         authenticatedStarterPolicySurface: undefined } }) : approvalRouting;
     if (actionId === 'review.apply' && unansweredByStart.required
-      && options?.approvalReplay !== true && !ctx.approvedActionReplay) {
+      && options?.approvalReplay !== true && !ctx.approvedActionReplay && !hasOwn(readRecord(parsed.data), 'text')) {
       const { sessionId: _sessionId, ...apply } = readRecord(parsed.data);
       if (typeof apply.reviewId === 'string') {
         const input = { ...apply, destination: 'prompt' };
@@ -6738,6 +6738,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           ...(admittedReviewedChild && ctx.hostReviewedChild ? { originalPort: ctx.hostReviewedChild } : {}),
           execute: (childInput, childContext, childActionId) => {
             if (starter) childContext = projectStarterChildContext(starter, childActionId, childInput, childContext);
+            if (isReviewApplySessionMessageEffectV1(actionId, childActionId)) {
+              childContext = { ...childContext, retainReviewSessionMessageForRetry: true };
+            }
             if (projectSetup && childActionId === PROJECT_SETUP_SET_CHILD_ACTION_IDS_V1.inspect) {
               childContext = { ...childContext, externalActionTarget: { kind: 'machine', machineId: projectSetup.workspace.machineId } };
             }

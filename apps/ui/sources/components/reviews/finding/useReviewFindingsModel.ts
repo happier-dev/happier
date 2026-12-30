@@ -6,19 +6,27 @@ import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executo
 import { TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from '@happier-dev/triage-protocol/v1';
 
 import { readReviewRunActionPayload } from '@happier-dev/protocol/actions/executor/executionRuns';
-import { REVIEW_FOLLOW_UP_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { REVIEW_APPLY_ACTION_ID_V1, REVIEW_FOLLOW_UP_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ReviewFollowUpFailureCodeSchema } from '@happier-dev/protocol/execution/runs/index';
 import { isExecutionRunActive } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import type { ReviewFindingsV2 } from '@happier-dev/protocol/messages/structured/reviewFindingsV2';
 import type { ReviewQuestion } from '@happier-dev/protocol/reviews/ReviewQuestion';
+import type { PluginUiNewSessionSeedV1 } from '@happier-dev/protocol/plugins/ui';
 import { isReviewFindingFixedV1, readReviewFindingFixCommitV1, type ReviewTriageStatus } from '@happier-dev/protocol/reviews/reviewTriageStatus';
 import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
-import { ReviewFindingsApplyResultV1Schema } from '@happier-dev/protocol/reviews/reviewApplyV1';
+import { REVIEW_APPLY_FINDINGS_CHANGED_V1, ReviewApplyFindingsChangedDetailsV1Schema,
+    ReviewFindingsApplyResultV1Schema } from '@happier-dev/protocol/reviews/reviewApplyV1';
+import { projectSessionSpawnNewActionResultV1, projectSessionSpawnNewRefusalFailureV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { readSessionComposerMessageAdmission } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SESSION_INPUT_PENDING_CODE } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionSendMessage';
 import { isReviewFindingFoundAgainReplyV1, projectReviewFindingRoundStatusV1, readReviewFindingRevisedBodyV1, reviewFindingFoundAgainReasonV1,
     type ReviewFindingRoundContextV1 } from '@happier-dev/protocol/reviews/comments/findingIdentity';
 
+import { findPendingNewSessionFirstTurnBySource, projectSettledNewSessionFirstTurn } from '@/components/sessions/new/navigation/presentCreatedNewSession';
+import { isAnotherAccountsUnsentMessage, isRetryableNewSessionFirstTurn, type RetryableNewSessionFirstTurn } from '@/components/sessions/pending/pendingMessageVisualState';
+import { resendNewSessionFirstTurn } from '@/components/sessions/pending/resendNewSessionFirstTurn';
+import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
+import { joinPendingSessionSpawn } from '@/sync/ops/actions/sessionSpawnNewAction';
 import { selectSessionRunActionOwner } from '@/components/sessions/shell/sessionViewStableSession';
 import { createReviewCommentReplyMutationId, readOwnReviewFindingDecisionUndo } from '@/sync/domains/reviews/comments/reviewRunComments';
 import { useStorage } from '@/sync/domains/state/storage';
@@ -117,11 +125,14 @@ function isPersonsReply(entry: ReviewFindingThreadEntryView): boolean {
     return entry.kind === 'comment' && entry.comment.author.kind === 'user';
 }
 
+type ReviewApplyDestination = { kind: 'session'; sessionId: string } | { kind: 'newSession' };
+type SendReviewApply = Readonly<{ text: string; rowIds: readonly string[]; destination: ReviewApplyDestination }>;
+
 type PreparedReviewApply = Extract<ReturnType<typeof ReviewFindingsApplyResultV1Schema.parse>, { status: 'prepared' }>;
 
 /** Where the reviewed code is, when this person can start a Session there; otherwise the draft keeps its usual place. */
 function reviewedPlacementSeed(scope: ServerAccountScope, workspace: ReviewCommentV1['workspace'],
-    capture: ReviewFindingRoundContextV1['comparisonCapture']) {
+    capture: ReviewFindingRoundContextV1['comparisonCapture']): Pick<PluginUiNewSessionSeedV1, 'placement'> {
     // Findings from several folders open in the one the shown round captured.
     const folder = workspace ?? (capture ? { machineId: capture.target.machineId, path: capture.input.cwd } : null);
     const machine = folder?.path ? resolveServerScopedMachine(getStorage().getState(), scope.serverId, folder.machineId) : null;
@@ -274,9 +285,21 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
     /** The Runs answering each finding's last question; `ended` once all of them are over and nothing arrived. */
     const [answeringByRowId, setAnsweringByRowId] = React.useState<Readonly<Record<string, Readonly<{ runs: readonly AnsweringRun[]; ended: boolean }>>>>({});
     const [replyToQuestion, setReplyToQuestion] = React.useState<Readonly<{ member: Member; question: ReviewQuestion }> | null>(null);
+    const preparedDraft = React.useRef<Readonly<{
+        accountLifetime: ServerAccountScopeLifetime; reviewId: string; selection: string;
+        commentIds: readonly string[];
+        titlesByCommentId: ReadonlyMap<string, string>;
+        placement: PluginUiNewSessionSeedV1['placement'];
+    }> | null>(null);
     const [errorState, setError] = React.useState<string | ActionExecuteFailure | null>(null);
     const failure = typeof errorState === 'object' ? errorState : null;
-    const error = typeof errorState === 'string' ? errorState
+    const changed = failure?.errorCode === REVIEW_APPLY_FINDINGS_CHANGED_V1
+        ? ReviewApplyFindingsChangedDetailsV1Schema.safeParse(failure.details).data : undefined;
+    const draftTitles = preparedDraft.current?.accountLifetime === accountLifetime && preparedDraft.current?.reviewId === reviewId
+        ? preparedDraft.current?.titlesByCommentId : undefined;
+    const error = changed ? [t('session.reviewFindings.errors.applyAcceptedFailed'),
+        ...changed.commentIds.map(id => draftTitles?.get(id) ?? rootById.get(id)?.finding?.title ?? id)].join('\n')
+        : typeof errorState === 'string' ? errorState
         : errorState ? resolveActionExecutionErrorMessage(errorState, t('runPage.review.couldNotSaveChoice')) : null;
     const recordFailure = React.useCallback((cause: unknown, fallback = t('runPage.review.couldNotSaveChoice')) => {
         const failure = readActionFailureEnvelope(cause) ?? readActionFailureEnvelope(cause instanceof Error ? cause.cause : null);
@@ -284,9 +307,11 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         return failure;
     }, []);
     const [isApplying, setIsApplying] = React.useState(false);
-    const [pendingApply, setPendingApply] = React.useState<Readonly<{
-        accountLifetime: ServerAccountScopeLifetime; sessionId: string; localIds: readonly string[];
-    }> | null>(null);
+    const sendingReview = React.useRef(false);
+    const [pendingApply, setPendingApply] = React.useState<(Readonly<{
+        accountLifetime: ServerAccountScopeLifetime; sessionId: string;
+    }> & ({ kind: 'outbox'; localIds: readonly string[] }
+        | { kind: 'firstTurn'; localId: string })) | null>(null);
     const threadEntriesByRowId = React.useMemo(() => {
         const entriesByRowId = new Map<string, ReviewFindingThreadEntryView[]>();
         if (record) {
@@ -528,6 +553,10 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         : [...new Set(rowIds.flatMap(id => rootById.has(id) ? [id]
             : rowById.get(id)?.sources.flatMap(source => source.comment ? [source.comment.id] : []) ?? []))],
     [rootById, rowById, selectedCommentIds]);
+    const requestedCommentIds = React.useCallback((rowIds: readonly string[]) => [...new Set(rowIds.flatMap(rowId => {
+        const ids = commentIdsForRows([rowId]);
+        return ids?.length ? ids : [rowId];
+    }))], [commentIdsForRows]);
     const eligibleForImplementation = React.useCallback((rowIds?: readonly string[]) => {
         const picked = rowIds && new Set(rowIds);
         return acceptedRows.flatMap(row => {
@@ -551,7 +580,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             const remaining = pending.map(row => row.localId).filter(localId => localIds.includes(localId));
             if (!accountLifetime.isCurrent()) return null;
             if (remaining.length > 0) {
-                setPendingApply({ accountLifetime, sessionId, localIds: remaining });
+                setPendingApply({ kind: 'outbox', accountLifetime, sessionId, localIds: remaining });
                 recordFailure({ ok: false, errorCode: SESSION_INPUT_PENDING_CODE, error: SESSION_INPUT_PENDING_CODE },
                     t('session.reviewFindings.errors.applyAcceptedFailed'));
                 return null;
@@ -580,13 +609,49 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         }
     }, [accountLifetime, followUpExecution.isCurrent, implementationSelection, isApplying, recordFailure, retryApply]);
 
-    const implementFixes = React.useCallback(async (sessionId: string | null, rowIds?: readonly string[]): Promise<boolean> => {
-        const commentIds = commentIdsForRows(rowIds);
-        const capturedLifetime = accountLifetime;
+    const retryFirstTurn = React.useCallback(async ({ sessionId, localId }: Readonly<{
+        sessionId: string;
+        localId: string;
+    }>): Promise<string | null> => {
+        if (!accountLifetime?.isCurrent() || !canActRef.current || isApplying) return null;
+        setIsApplying(true);
+        setError(null);
+        try {
+            const readFirstTurn = () => getStorage().getState().sessionPending[sessionId]?.messages
+                .find((message): message is RetryableNewSessionFirstTurn =>
+                    message.localId === localId && isRetryableNewSessionFirstTurn(message)
+                    && !isAnotherAccountsUnsentMessage(message, accountLifetime.scope));
+            const message = readFirstTurn();
+            if (message) {
+                await resendNewSessionFirstTurn({ sessionId, scope: accountLifetime.scope, message,
+                    executor: { execute: (actionId, input, caller = { surface: 'ui' }) =>
+                        followUpExecution.executeForCaller(actionId, input, caller) } });
+                if (!accountLifetime.isCurrent()) return null;
+                if (readFirstTurn()) {
+                    setPendingApply({ kind: 'firstTurn', accountLifetime, sessionId, localId });
+                    return null;
+                }
+            }
+            setPendingApply(current => current?.kind === 'firstTurn' && current.sessionId === sessionId
+                && current.localId === localId ? null : current);
+            return sessionId;
+        } catch (error) {
+            if (followUpExecution.isCurrent()) recordFailure(error, t('session.reviewFindings.errors.applyAcceptedFailed'));
+            return null;
+        } finally {
+            setIsApplying(false);
+        }
+    }, [accountLifetime, followUpExecution.executeForCaller, followUpExecution.isCurrent, isApplying, recordFailure]);
+
+    const implementFixes = React.useCallback(async (sessionId: string | null, rowIds?: readonly string[],
+        edited?: Readonly<{ text: string; commentIds: readonly string[] }>): Promise<boolean> => {
         if (!sessionId) return false;
-        const retried = await retryForSelection(sessionId, rowIds);
+        const retried = await retryForSelection(sessionId, rowIds, edited?.text);
         if (retried !== null) return retried;
-        if (!canActRef.current || !scope || !capturedLifetime?.isCurrent() || hasPendingDecisions || acceptedCount === 0) return false;
+        const commentIds = edited?.commentIds ?? commentIdsForRows(rowIds);
+        const capturedLifetime = accountLifetime;
+        if (!canActRef.current || !scope || !capturedLifetime?.isCurrent() || hasPendingDecisions
+            || (!edited && acceptedCount === 0)) return false;
         setError(null);
         setIsApplying(true);
         try {
@@ -594,9 +659,10 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             let results: readonly unknown[];
             const reviewIds = reviewId ? [reviewId] : [...new Set(members.flatMap(member => [...member.commentByFindingId.values()]
                 .map(comment => comment.reviewId).filter((reviewId): reviewId is string => Boolean(reviewId))))];
+            if (edited && reviewIds.length !== 1) return false;
             if (reviewIds.length > 0) {
                 results = await Promise.all(reviewIds.map(reviewId => followUpExecution.executeValue('review.apply',
-                    { sessionId, reviewId, ...(commentIds === undefined ? {} : { commentIds }) }, operation)));
+                    { sessionId, reviewId, ...(commentIds === undefined ? {} : { commentIds }), ...(edited ? { text: edited.text } : {}) }, operation)));
             } else {
                 // Legacy unbound runs have no Review resource yet; retain their admitted
                 // run-scoped input until the producer materializes a Review identity.
@@ -623,7 +689,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             const localIds = admissions.flatMap(admission => admission.kind === 'unaccepted'
                 && admission.receipt?.status === 'outcomeUnknown' && admission.code === SESSION_INPUT_PENDING_CODE
                 ? [admission.receipt.localId] : []);
-            if (localIds.length > 0) setPendingApply({ accountLifetime: capturedLifetime, sessionId, localIds });
+            if (localIds.length > 0) setPendingApply({ kind: 'outbox', accountLifetime: capturedLifetime, sessionId, localIds });
             const unaccepted = admissions.find(admission => admission.kind === 'unaccepted');
             if (!unaccepted) return messages.length > 0;
             recordFailure({ ok: false, errorCode: unaccepted.code, error: unaccepted.code, details: unaccepted.receipt },
@@ -666,6 +732,111 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         }
     }, [acceptedCount, accountLifetime, followUpExecution.executeValue, followUpExecution.isCurrent,
         hasPendingDecisions, recordFailure, reviewId, scope, commentIdsForRows]);
+
+    const prepareDraft = React.useCallback((rowIds?: readonly string[]) => withPreparedApply('draft', rowIds, (result, lifetime) => {
+        const draft = buildReviewApplyDraft(result, lifetime.scope, roundCapture);
+        const requestedRows = rowIds ?? eligibleForImplementation().map(row => row.rowId);
+        if (reviewId) {
+            const titlesByCommentId = new Map<string, string>();
+            for (const rowId of requestedRows) {
+                const title = rootById.get(rowId)?.finding?.title ?? rowById.get(rowId)?.finding.title;
+                if (title) for (const commentId of commentIdsForRows([rowId]) ?? []) titlesByCommentId.set(commentId, title);
+            }
+            preparedDraft.current = {
+                accountLifetime: lifetime, reviewId, selection: implementationSelection(requestedRows),
+                commentIds: requestedCommentIds(requestedRows), titlesByCommentId, placement: draft.seed.placement,
+            };
+        }
+        return draft;
+    }), [commentIdsForRows, eligibleForImplementation, implementationSelection, requestedCommentIds, reviewId, rootById, roundCapture, rowById, withPreparedApply]);
+
+    const openStartedSession = React.useCallback((sessionId: string) => {
+        // Presentation cannot change the settlement of a first input already accepted by the Session.
+        fireAndForget(followUpExecution.execute(SESSION_OPEN_ACTION_ID_V1, { sessionId }), { tag: 'useReviewFindingsModel.openStartedSession' });
+    }, [followUpExecution.execute]);
+
+    const sendInNewSession = React.useCallback(async (text: string, rowIds: readonly string[], commentIds: readonly string[],
+        previewed?: Pick<NonNullable<typeof preparedDraft.current>, 'placement'>): Promise<boolean> => {
+        const lifetime = accountLifetime;
+        if (!canActRef.current || !reviewId || !lifetime?.isCurrent() || hasPendingDecisions) return false;
+        const seedPlacement = previewed ? previewed.placement : (await prepareDraft(rowIds))?.seed.placement;
+        if (!lifetime.isCurrent() || !canActRef.current) return false;
+        const placement = seedPlacement?.kind === 'exactTarget' ? seedPlacement : undefined;
+        const executionTarget = placement && { serverId: placement.serverId, machineId: placement.machineId };
+        const sourceKey = JSON.stringify([REVIEW_APPLY_ACTION_ID_V1, implementationSelection(rowIds),
+            placement ? [placement.serverId, placement.machineId, placement.directory] : null]);
+        const pending = findPendingNewSessionFirstTurnBySource({ sourceKey, text, authorScope: lifetime.scope });
+        if (pending) {
+            const sessionId = await retryFirstTurn(pending);
+            if (sessionId) openStartedSession(sessionId);
+            return sessionId !== null;
+        }
+        setError(null);
+        setIsApplying(true);
+        try {
+            const result = ReviewFindingsApplyResultV1Schema.parse(await followUpExecution.executeValue('review.apply', {
+                reviewId, commentIds, destination: 'newSession', text,
+                ...(executionTarget ? { executionTarget, directory: placement?.directory } : {}),
+            }));
+            if (result.status !== 'spawned' || !lifetime.isCurrent()) return false;
+            let spawn = result.spawn;
+            if (spawn.type === 'pending' && spawn.operation) {
+                const settled = await joinPendingSessionSpawn({
+                    spawn, operation: spawn.operation,
+                    executionTarget: executionTarget ?? { serverId: lifetime.scope.serverId, machineId: spawn.operation.machineId },
+                    execute: followUpExecution.executeForCaller,
+                    context: { expectedAccountId: lifetime.scope.accountId, signal: followUpExecution.getSignal() },
+                });
+                requireActionSuccess(settled);
+                spawn = projectSessionSpawnNewActionResultV1(settled.result);
+            }
+            if (!lifetime.isCurrent()) return false;
+            if (spawn.type !== 'success') {
+                const failure = spawn.type === 'error' ? projectSessionSpawnNewRefusalFailureV1(spawn)
+                    : { ok: false, errorCode: 'action_outcome_unknown', error: 'action_outcome_unknown', details: spawn };
+                recordFailure(failure, t('session.reviewFindings.errors.applyAcceptedFailed'));
+                return false;
+            }
+            const { sessionId, initialInput } = spawn;
+            if (initialInput.status === 'outcomeUnknown') {
+                projectSettledNewSessionFirstTurn({
+                    sessionId, text, authorScope: lifetime.scope, localId: initialInput.localId, sourceKey,
+                }, initialInput);
+                setPendingApply({ kind: 'firstTurn', accountLifetime: lifetime, sessionId, localId: initialInput.localId });
+            }
+            if (initialInput.status === 'outcomeUnknown' || initialInput.status === 'rejected') {
+                recordFailure({ ok: false, errorCode: initialInput.code, error: initialInput.code, details: initialInput },
+                    t('session.reviewFindings.errors.applyAcceptedFailed'));
+                return false;
+            }
+            if (initialInput.status === 'notRequested') return false;
+            openStartedSession(sessionId);
+            return true;
+        } catch (error) {
+            if (followUpExecution.isCurrent()) recordFailure(error, t('session.reviewFindings.errors.applyAcceptedFailed'));
+            return false;
+        } finally {
+            setIsApplying(false);
+        }
+    }, [accountLifetime, followUpExecution.executeForCaller, followUpExecution.executeValue, followUpExecution.getSignal,
+        followUpExecution.isCurrent, hasPendingDecisions, implementationSelection, openStartedSession, prepareDraft, recordFailure, retryFirstTurn, reviewId]);
+
+    const send = React.useCallback(async ({ text, rowIds, destination }: SendReviewApply): Promise<boolean> => {
+        if (isApplying || sendingReview.current) return false;
+        sendingReview.current = true;
+        try {
+            const selection = implementationSelection(rowIds);
+            const draft = preparedDraft.current;
+            const previewed = draft && draft.accountLifetime === accountLifetime && draft.reviewId === reviewId && draft.selection === selection
+                ? draft : undefined;
+            // Keep the entire original draft selection. An unavailable row still reaches the Review as an explicit refusal.
+            const commentIds = previewed?.commentIds ?? requestedCommentIds(rowIds);
+            if (destination.kind === 'session') return await implementFixes(destination.sessionId, rowIds, { text, commentIds });
+            return await sendInNewSession(text, rowIds, commentIds, previewed);
+        } finally {
+            sendingReview.current = false;
+        }
+    }, [accountLifetime, implementationSelection, implementFixes, isApplying, requestedCommentIds, reviewId, sendInNewSession]);
 
     const applyPreparedPrompt = React.useCallback(async (destination: 'newSession' | 'clipboard', rowIds?: readonly string[]) =>
         (await withPreparedApply(destination === 'newSession' ? 'draft' : 'prompt', rowIds, async (result, lifetime, webWrite) => {
@@ -848,14 +1019,16 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             eligible: eligibleForImplementation,
             run: () => { fireAndForget(implementFixes(sessionId), { tag: 'useReviewFindingsModel.implementFixes' }); },
             runInSession: (sessionId: string, rowIds?: readonly string[]) => implementFixes(sessionId, rowIds),
-            retryForSelection,
             retryInSession: pendingApply && pendingApply.accountLifetime === accountLifetime
-                ? () => retryApply(pendingApply.sessionId, pendingApply.localIds) : null,
+                ? pendingApply.kind === 'firstTurn' ? () => retryFirstTurn(pendingApply) : () => retryApply(pendingApply.sessionId, pendingApply.localIds)
+                : null,
             runInNewSession: (rowIds?: readonly string[]) => applyPreparedPrompt('newSession', rowIds),
             copyPrompt: (rowIds?: readonly string[]) => applyPreparedPrompt('clipboard', rowIds),
-            prepareDraft: (rowIds?: readonly string[]) => withPreparedApply('draft', rowIds,
-                (result, lifetime) => buildReviewApplyDraft(result, lifetime.scope, roundCapture)),
+            prepareDraft,
+            send,
+            retryForSelection,
             busy: isApplying,
+            decisionsPending: hasPendingDecisions,
             disabled: !sessionId || acceptedCount === 0 || hasPendingDecisions || isApplying,
             destinationDisabled: acceptedCount === 0 || hasPendingDecisions || isApplying,
         },

@@ -4,7 +4,7 @@ import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1 } from '@happier-dev/protocol/
 import { deriveSessionCreationTagV1, PRESENT_USER_SESSION_CREATION_NAMESPACE } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
 import { actionOperationPresentationCoordinator } from '@/components/inbox/actionOperations/actionOperationPresentationRuntime';
-import { getSessionInputFailureLabelKey } from '@/components/sessions/pending/pendingMessageVisualState';
+import { getSessionInputFailureLabelKey, isAnotherAccountsUnsentMessage, isRetryableNewSessionFirstTurn } from '@/components/sessions/pending/pendingMessageVisualState';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { t } from '@/text';
 import { hasSessionInputAtHome, readConflictingSessionMessageArrival } from '@/sync/api/session/sessionMessageInvocationApi';
@@ -163,6 +163,7 @@ export async function confirmNewSessionFirstTurn(params: Readonly<{
 export function projectSettledNewSessionFirstTurn(
     params: NewSessionFirstTurnProjection & Readonly<{
         authorScope: ServerAccountScope;
+        sourceKey?: string;
         homePictures?: Extract<PendingMessage['pendingLaunch'], { state: 'unresolved' }>['homePictures'];
     }>,
     result: SessionSpawnNewInitialInputDispositionV1 | null,
@@ -185,6 +186,7 @@ export function projectSettledNewSessionFirstTurn(
         },
     }, {
         ...(refusalLabel ? { state: 'failed', draftId: null, message: t(refusalLabel) } : { state: 'unresolved' }),
+        ...(params.sourceKey === undefined ? {} : { sourceKey: params.sourceKey }),
         ...(params.homePictures ? { homePictures: params.homePictures } : {}),
     });
 }
@@ -201,11 +203,31 @@ export function settleNewSessionFirstTurnLaunch(params: Readonly<{
     const row = storage.getState().sessionPending[params.sessionId]?.messages
         .find(message => message.localId === params.localId && message.pendingLaunch !== undefined);
     if (!row?.pendingLaunch) return;
-    const homePictures = row.pendingLaunch.state === 'starting' ? undefined : row.pendingLaunch.homePictures;
+    const previous = row.pendingLaunch.state === 'starting' ? undefined : row.pendingLaunch;
     storage.getState().upsertPendingMessage(params.sessionId, {
         ...row,
-        pendingLaunch: { ...(homePictures ? { homePictures } : {}), ...params.settlement },
+        pendingLaunch: {
+            ...(previous?.homePictures ? { homePictures: previous.homePictures } : {}),
+            ...(previous?.sourceKey === undefined ? {} : { sourceKey: previous.sourceKey }),
+            ...params.settlement,
+        },
     });
+}
+
+/** Find the original Session for an unresolved send from a source that has reopened. */
+export function findPendingNewSessionFirstTurnBySource(params: Readonly<{
+    sourceKey: string;
+    text: string;
+    authorScope: ServerAccountScope;
+}>): Readonly<{ sessionId: string; localId: string }> | null {
+    for (const [sessionId, bucket] of Object.entries(storage.getState().sessionPending)) {
+        const message = bucket.messages.find(row => isRetryableNewSessionFirstTurn(row)
+            && row.pendingLaunch.state === 'unresolved'
+            && row.pendingLaunch.sourceKey === params.sourceKey && row.text === params.text
+            && !isAnotherAccountsUnsentMessage(row, params.authorScope));
+        if (message?.localId) return { sessionId, localId: message.localId };
+    }
+    return null;
 }
 
 /** The launch handed its first input to another owner (for example the Session's own composer draft). */

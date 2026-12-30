@@ -725,6 +725,6 @@ function ReviewWalkScene({ scene }: Readonly<{ scene: string }>) {
     }}
     onDecide={(id, decision) => decide([id], decision)} onDecideMany={async (ids, decision) => { decide(ids, decision); return { failed: [] }; }}
     onUndo={async id => { decide([id], 'undecided'); return true; }} onOpenFinding={() => undefined} onDone={() => undefined}
-    acceptedRowIds={rows.filter(row => row.decision === 'accept').map(row => row.rowId)} sendBlocked={false} sending={false} onElsewhere={() => undefined}
-    prepare={async () => ({ text: WALK_MESSAGE, findingsApart: true, folder, start: async () => undefined })} />;
+    acceptedRowIds={rows.filter(row => row.decision === 'accept').map(row => row.rowId)} sendBlocked={false} sending={false}
+    prepare={async () => ({ text: WALK_MESSAGE, folder, start: async () => undefined, elsewhere: async () => undefined })} />;
 }

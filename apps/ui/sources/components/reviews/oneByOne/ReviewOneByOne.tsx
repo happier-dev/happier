@@ -39,11 +39,10 @@ export type ReviewWalkRow = ReviewWalkFinding & Readonly<{ reviewers: readonly R
 /** The one message the chosen findings go out in, as its owner prepared it. */
 export type ReviewWalkMessage = Readonly<{
     text: string;
-    /** The findings travel as cards beside the text, so the text itself names none of them. */
-    findingsApart: boolean;
     /** Where the fixes are made; `null` when no computer here has the reviewed folder. */
     folder: string | null;
     start: (text: string) => Promise<void>;
+    elsewhere: (text: string) => Promise<void>;
 }>;
 
 type Props = Readonly<{
@@ -71,8 +70,6 @@ type Props = Readonly<{
     sendBlocked: boolean;
     sending: boolean;
     prepare: (rowIds: readonly string[]) => Promise<ReviewWalkMessage | null>;
-    /** The existing choice of where the fixes go (a running Session, a new one, one per folder). */
-    onElsewhere: () => void;
     notice?: React.ReactNode;
     /** Why the last choice or message didn't get through. */
     failure?: React.ReactNode;
@@ -165,6 +162,7 @@ export function ReviewOneByOne(props: Props): React.ReactElement {
                 : stillOpen.length > 0 ? t('reviewOneByOne.stillOpen', { count: stillOpen.length }) : t('reviewOneByOne.allDecided');
 
     const message = useWalkMessage(props, step.kind === 'send');
+    const sendRows = message.rows ?? acceptedRowIds.flatMap(id => byId.get(id) ?? []);
     const askable = shown ? props.askable(shown.rowId) : null;
     const talking = shown ? asking === shown.rowId || props.talking(shown.rowId) : false;
     const ask = (rowId: string) => {
@@ -203,8 +201,8 @@ export function ReviewOneByOne(props: Props): React.ReactElement {
                 answer('accept', count === 1 ? reviewFindingDecisionLabel('accept') : t('reviewOneByOne.fixAll', { count }), () => decideMany(groups.small, 'accept', 'send')),
             ];
         }
-        return acceptedRowIds.length > 0 ? [answer('send', t('reviewOneByOne.send', { count: acceptedRowIds.length }), message.start, { primary: true,
-            disabled: !message.ready || message.text.trim() === '' || props.sendBlocked, busy: props.sending || message.starting })]
+        return sendRows.length > 0 ? [answer('send', t('reviewOneByOne.send', { count: sendRows.length }), message.start, { primary: true,
+            disabled: message.disabled, busy: props.sending || message.starting })]
             : [answer('done', t('common.done'), props.onDone, { primary: true })];
     })();
     // Only one finding's own answers have letters: what decides several at once is pressed.
@@ -245,9 +243,9 @@ export function ReviewOneByOne(props: Props): React.ReactElement {
                                 onPress={() => props.onOpenFinding(row.rowId)} />)}
                         </ItemGroup>
                     ) : (
-                        <SendCard rows={acceptedRowIds.flatMap(id => byId.get(id) ?? [])} message={message} left={rows.filter(row => walk.has(row.rowId) && row.decision === 'reject').length}
+                        <SendCard rows={sendRows} message={message} left={rows.filter(row => walk.has(row.rowId) && row.decision === 'reject').length}
                             later={rows.filter(row => walk.has(row.rowId) && row.decision === 'defer' && !open(row)).length} stillOpen={stillOpen.length}
-                            onGoThrough={firstOpen ? () => setStepKey(firstOpen.key) : undefined} onElsewhere={props.onElsewhere} elsewhereDisabled={props.sendBlocked}
+                            onGoThrough={firstOpen ? () => setStepKey(firstOpen.key) : undefined}
                             onOpen={rowId => cards.some(row => row.rowId === rowId) ? setStepKey(`finding:${rowId}`) : props.onOpenFinding(rowId)} />
                     )}
                 </OneByOne>
@@ -319,7 +317,7 @@ function StopCard(props: Readonly<{ blockers: readonly ReviewWalkRow[]; should: 
 function SendCard(props: Readonly<{
     rows: readonly ReviewWalkRow[]; message: ReturnType<typeof useWalkMessage>;
     left: number; later: number; stillOpen: number; onGoThrough?: () => void;
-    onElsewhere: () => void; elsewhereDisabled: boolean; onOpen: (rowId: string) => void;
+    onOpen: (rowId: string) => void;
 }>) {
     const { message, rows } = props;
     const rest = joinHappierFacts(props.left > 0 ? t('reviewOneByOne.stays', { count: props.left }) : null,
@@ -341,9 +339,8 @@ function SendCard(props: Readonly<{
                         <Text variant="label">{message.folder ? t('reviewOneByOne.fixesIn', { folder: resolveWorkspaceDisplayNameFromPath(message.folder) }) : t('reviewOneByOne.fixesAnywhere')}</Text>
                         {message.folder ? <Text variant="meta" numberOfLines={1} style={styles.quiet}>{message.folder}</Text> : null}
                     </View>
-                    {/* An existing Session takes the findings as they are, so a changed message keeps to a new one. */}
-                    {message.edited ? null : <View><TextLinkButton testID="review-one:elsewhere" size="meta" label={t('reviewOneByOne.elsewhere')}
-                        disabled={props.elsewhereDisabled} onPress={props.onElsewhere} /></View>}
+                    <View><TextLinkButton testID="review-one:elsewhere" size="meta" label={t('reviewOneByOne.elsewhere')}
+                        disabled={message.disabled} onPress={() => { void message.elsewhere(); }} /></View>
                 </View>
             </> : null}
             {rest ? <View style={styles.rest}>
@@ -355,34 +352,38 @@ function SendCard(props: Readonly<{
 }
 
 /** The message for exactly the chosen findings: prepared once per set, and the person's own words kept with it. */
-function useWalkMessage(props: Pick<Props, 'acceptedRowIds' | 'sendBlocked' | 'prepare'>, wanted: boolean) {
-    const key = props.acceptedRowIds.join('\n');
+function useWalkMessage(props: Pick<Props, 'rows' | 'acceptedRowIds' | 'sendBlocked' | 'prepare'>, wanted: boolean) {
+    const { rows, acceptedRowIds, prepare, sendBlocked } = props;
+    const key = acceptedRowIds.join('\n');
     const asked = React.useRef<string | null>(null);
-    const [prepared, setPrepared] = React.useState<Readonly<{ key: string; message: ReviewWalkMessage | null }> | null>(null);
-    const [edit, setEdit] = React.useState<Readonly<{ key: string; text: string }> | null>(null);
+    const [prepared, setPrepared] = React.useState<Readonly<{
+        key: string; message: ReviewWalkMessage | null; rows: readonly ReviewWalkRow[];
+    }> | null>(null);
+    const [edit, setEdit] = React.useState<string | null>(null);
     const [starting, setStarting] = React.useState(false);
-    const { acceptedRowIds, prepare, sendBlocked } = props;
     React.useEffect(() => {
-        // Preparing itself blocks sending for a moment, so one set asks once and its answer is never dropped for that.
-        if (!wanted || key === '' || sendBlocked || asked.current === key) return;
+        // An edited message keeps its original findings even when decisions arrive while it is open.
+        if (!wanted || key === '' || sendBlocked || asked.current === key || edit !== null) return;
         asked.current = key;
-        void prepare(acceptedRowIds).then(message => { if (asked.current === key) setPrepared({ key, message }); });
-    }, [acceptedRowIds, key, prepare, prepared, sendBlocked, wanted]);
-    const current = prepared?.key === key ? prepared : null;
+        const chosen = rows.filter(row => acceptedRowIds.includes(row.rowId));
+        void prepare(acceptedRowIds).then(message => { if (asked.current === key) setPrepared({ key, message, rows: chosen }); });
+    }, [acceptedRowIds, edit, key, prepare, prepared, rows, sendBlocked, wanted]);
+    const current = prepared?.key === key || edit !== null ? prepared : null;
     const message = current?.message ?? null;
-    // Words that name no finding fit every set; a text that lists them belongs to its own.
-    const editKey = message?.findingsApart ? '' : key;
-    const own = edit?.key === editKey ? edit.text : null;
+    const text = edit ?? message?.text ?? '';
+    const disabled = !message || text.trim() === '' || sendBlocked || starting;
+    const send = async (destination: 'start' | 'elsewhere') => {
+        if (disabled) return;
+        setStarting(true);
+        await message[destination](text).finally(() => setStarting(false));
+    };
     return {
         ready: message !== null, failed: current !== null && message === null, folder: message?.folder ?? null,
-        text: own ?? message?.text ?? '', edited: own !== null && own !== message?.text, starting,
-        edit: (text: string) => setEdit({ key: editKey, text }),
+        rows: current?.rows, text, disabled, starting,
+        edit: (text: string) => setEdit(text === message?.text ? null : text),
         retry: () => { asked.current = null; setPrepared(null); },
-        start: async () => {
-            if (!message) return;
-            setStarting(true);
-            await message.start(own ?? message.text).finally(() => setStarting(false));
-        },
+        start: () => send('start'),
+        elsewhere: () => send('elsewhere'),
     };
 }
 

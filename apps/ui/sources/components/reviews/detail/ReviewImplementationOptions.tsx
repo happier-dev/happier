@@ -48,11 +48,12 @@ export function presentReviewImplementationDestination(input: Omit<OptionProps, 
     serverId: string;
     title: string;
     sessionCandidates?: readonly ActionSessionAddressV1[];
+    sessionOnly?: boolean;
 }>) {
-    let options: ImplementationOptions = { perFolder: false, checkFix: input.initialCheckFix };
+    let options: ImplementationOptions = { perFolder: false, checkFix: !input.sessionOnly && input.initialCheckFix };
     const picker = presentSessionAddressSelection(input.serverId, undefined, {
         excludedSessionId: '', capability: 'submitAgentInput', allowNewSession: true, title: input.title,
-        newSessionContent: <ReviewImplementationOptions source={input.source} folderCount={input.folderCount}
+        newSessionContent: input.sessionOnly ? undefined : <ReviewImplementationOptions source={input.source} folderCount={input.folderCount}
             initialCheckFix={input.initialCheckFix} onChange={(changed) => { options = changed; }} />,
     }, input.sessionCandidates);
     return {

@@ -3153,9 +3153,15 @@ epoch, capability gate or earlier-development adapter is added.
 ## Selected Review findings (unreleased 0.3)
 
 Unreleased 0.3 bound `review.apply` requests accept optional `commentIds` for
-both Session delivery and prompt preparation. Omission keeps all accepted
-findings; an empty selection applies none. Selection still uses the current
-canonical semantic-group acceptance decision. The existing closed
+Session delivery and prompt preparation. Omission keeps all accepted findings,
+and an empty selection applies none. The current semantic-group acceptance
+decision applies at dispatch, including after approval. Edited sends require
+`text` and the draft's explicit `commentIds`. If any of those findings became
+ineligible, the Action refuses the whole send with
+`review_apply_findings_changed` and the affected comment IDs. The `newSession`
+destination passes edited text as the native creation Action's initial input and
+returns its spawn receipt.
+The existing closed
 `reviews.comments.bulkTransition` request accepts the single-transition
 `reviewTriageStatus` field, including same-state decision annotations under the
 existing CAS and history owner. Matching Protocol, SDK, CLI, server and UI

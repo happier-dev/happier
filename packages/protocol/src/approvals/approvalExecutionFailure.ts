@@ -5,7 +5,7 @@ import type { ActionExecuteFailure } from '../actions/actionExecutionResult.js';
 import { ApprovalRequestConflictFailureDetailsV1Schema, ActionFailureCauseV1Schema, AccountActionHttpFailureDetailsV1Schema, ClientActionFailureDetailsV1Schema, ClientActionRpcFailureCodeV1Schema } from '../actions/actionExecutionResult.js';
 import * as z from '../zodRuntimePolicy.js';
 import { getActionSpec, resolveActionExecutionPlacementForInput } from '../actions/actionSpecs.js';
-import { ActionIdSchema, SESSION_MESSAGE_SEND_ACTION_ID_V1, WorkflowActionIdV1Schema, isPluginDevLoopActionIdV1, type ActionId } from '../actions/actionIds.js';
+import { ActionIdSchema, REVIEW_APPLY_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, WorkflowActionIdV1Schema, isPluginDevLoopActionIdV1, type ActionId } from '../actions/actionIds.js';
 import { SessionInputAdmissionResultV1Schema } from '../sessions/messages/sessionInputAdmission.js';
 import { SESSION_INPUT_TARGET_UNAVAILABLE_MESSAGE } from '../sessions/messages/sessionInputAdmissionRejectionV1.js';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '../machines/managed/actionIdsV1.js';
@@ -57,6 +57,8 @@ import { MachineReachabilityConfigureInputV1Schema, MachineReachabilityConfigure
   MachineReachabilityBusyFailureDetailsV1Schema } from '../machines/reachability/actionsV1.js';
 import { ProjectWorkerActionOutputSchemasV1 } from '../actions/specs/projectWorkers.js';
 import { ActionOperationCancelV1ResponseSchema, ManagedNativeFailureDetailsV1Schema, FiniteCommandFailureDetailsV1Schema } from '../actions/operations/v1.js';
+import { REVIEW_APPLY_FINDINGS_CHANGED_V1, ReviewApplyFindingsChangedDetailsV1Schema,
+  ReviewFindingsApplyInputV1Schema } from '../reviews/reviewApplyV1.js';
 import { ApprovalStaleFailureDetailsSchema, buildApprovalOriginFailure } from './approvalStaleReason.js';
 import { isPluginErrorData } from '../plugins/errors.js';
 import { AgentRuntimeJsonValueV1Schema } from '../runtime/agentSessionV1.js';
@@ -122,6 +124,15 @@ function parseStrictApprovalFailure(input: Readonly<{
   }>;
   failure: ActionExecuteFailure;
 }>, storedRead = false, admittedReceipt = false): ActionExecuteFailure | null {
+  if (input.request.actionId === REVIEW_APPLY_ACTION_ID_V1 && input.failure.errorCode === REVIEW_APPLY_FINDINGS_CHANGED_V1) {
+    const details = ReviewApplyFindingsChangedDetailsV1Schema.safeParse(input.failure.details);
+    if (!details.success) return null;
+    if (admittedReceipt) return { ...input.failure, details: details.data };
+    const args = ReviewFindingsApplyInputV1Schema.safeParse(input.request.actionArgs);
+    const requestedIds = args.success && 'text' in args.data ? new Set(args.data.commentIds) : null;
+    return requestedIds && details.data.commentIds.every(id => requestedIds.has(id))
+      ? { ...input.failure, details: details.data } : null;
+  }
   // A start refusal keeps which start check refused, for direct and nested starts alike.
   const startRefusal = input.failure.errorCode === 'target_unavailable'
     ? readActionStartTargetUnavailableDetailsV1(input.failure.details) : undefined;

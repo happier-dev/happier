@@ -82,7 +82,6 @@ import { filterReviewChangesComments, reviewChangesCommentEngineIds } from './re
 import { ReviewEarlierOpenFindings } from './ReviewEarlierOpenFindings';
 import { ReviewOneByOne, type ReviewWalkMessage } from '@/components/reviews/oneByOne/ReviewOneByOne';
 import { reviewWalkRowIds } from '@/components/reviews/oneByOne/reviewWalk';
-import { openSessionAuthoringAction } from '@/sync/ops/actions/sessionAuthoringActions';
 import { ReviewFindingsList, ReviewFindingsLoading, type ReviewFindingsRowSelection } from './ReviewFindingsList';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
@@ -851,6 +850,9 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     action={retryApply ? { testID: 'review-detail:implement-retry', label: t('common.retry'), onPress: () => {
       void retryApply().then(sessionId => { if (sessionId && scope) router.push(buildScopedSessionRouteHref({ sessionId, serverId: scope.serverId }) as never); });
     } } : undefined} /> : null;
+  const findingsApprovalNotice = findings.approval.approvalPending && findings.approval.approvalId && scope
+    ? <ActionApprovalPendingNotice testID="review-detail:approval" message={t('approvals.title')}
+        onOpenApproval={() => router.push(`/inbox/approvals/${encodeURIComponent(findings.approval.approvalId!)}?serverId=${encodeURIComponent(scope.serverId)}`)} /> : null;
   const findingById = React.useMemo(() => new Map(findings.rows.map(row => [row.rowId, row])), [findings.rows]);
   const commentById = React.useMemo(() => new Map(comments.comments.map(comment => [comment.id, comment])), [comments.comments]);
   const tryIt = useReviewTryIt({ outcomes: round?.reviewerOutcomes, reviewers: selectedRoundProjection?.reviewers, rows: findings.rows, commentById });
@@ -944,7 +946,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const implementationComposer = useWorkflowRunComposerModal({
     open: implementation.composerProps !== null, props: implementation.composerProps, accountLifetime: binding, waitForStart: true,
   });
-  const implementRows = React.useCallback(async (selected?: readonly string[]) => {
+  const implementRows = React.useCallback(async (selected?: readonly string[], editedText?: string) => {
     if (!scope) return;
     const eligible = findings.implement.eligible(selected);
     const count = eligible.length;
@@ -955,8 +957,19 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     const picker = presentReviewImplementationDestination({
       serverId: scope.serverId, title: t('runPage.review.implementFixes', { count }),
       source: capture?.input.source, folderCount: folders.length, initialCheckFix: readLastReviewCheckFix(scope),
+      sessionOnly: editedText !== undefined,
     });
     const destination = await picker.result;
+    if (editedText !== undefined) {
+      if (!destination || !selected) return;
+      const target = destination.kind === 'existingSession'
+        ? { kind: 'session' as const, sessionId: destination.sessionId }
+        : { kind: 'newSession' as const };
+      if (await findings.implement.send({ text: editedText, rowIds: selected, destination: target }) && target.kind === 'session') {
+        router.push(buildScopedSessionRouteHref({ sessionId: target.sessionId, serverId: scope.serverId }) as never);
+      }
+      return;
+    }
     if (destination?.kind === 'existingSession') {
       // The Agent now works, and asks its questions, in that Session: open it, as New session already does.
       if (await findings.implement.runInSession(destination.sessionId, selected)) {
@@ -991,15 +1004,15 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   }, [implementRows, selectionStore]);
   const prepareWalkMessage = React.useCallback(async (rowIds: readonly string[]): Promise<ReviewWalkMessage | null> => {
     const draft = await findings.implement.prepareDraft(rowIds);
-    if (!draft || !binding) return null;
-    const { seed } = draft;
-    const placement = 'placement' in seed ? seed.placement : undefined;
+    if (!draft) return null;
+    const placement = draft.seed.placement;
     return {
-      text: seed.prompt ?? draft.prompt, findingsApart: 'forgeEvidence' in seed && seed.forgeEvidence !== undefined,
+      text: draft.prompt,
       folder: placement?.kind === 'exactTarget' ? placement.directory ?? null : null,
-      start: async text => { await openSessionAuthoringAction({ seed: { ...seed, prompt: text } }, binding); },
+      start: async text => { await findings.implement.send({ text, rowIds, destination: { kind: 'newSession' } }); },
+      elsewhere: text => implementRows(rowIds, text),
     };
-  }, [binding, findings.implement.prepareDraft]);
+  }, [findings.implement.prepareDraft, findings.implement.send, implementRows]);
   // A phone pushes an opened finding as its own page (lab `detail-finding-390`: back to the Review, "High · 3 of 6");
   // wider layouts open it in place. On the pushed page the row stays open, and Back is the way out.
   const phone = useDeviceType() === 'phone';
@@ -1221,14 +1234,14 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     const acceptedRowIds = findings.implement.eligible().map(row => row.rowId);
     return <>
       <ReviewOneByOne key={selectionKey} title={walkTitle} round={lastOrdinal > 1 ? t('reviewWalkthrough.detail.round', { round: selectedRound }) : undefined}
-        rows={findings.rows} onShow={setOpenFinding} notice={homeNotice} failure={findingsErrorNotice}
+        rows={findings.rows} onShow={setOpenFinding} notice={<>{homeNotice}{findingsApprovalNotice}</>} failure={findingsErrorNotice}
         onDecide={findings.onDecide} onDecideMany={findings.onDecideMany} onUndo={findings.onUndoDecision}
         onOpenFinding={openDuplicateFinding} onDone={leave}
         askable={rowId => { const row = findingById.get(rowId); const followUp = row ? conversationOf(row).followUp : null; return followUp === null ? null : true; }}
         talking={rowId => (findingById.get(rowId)?.threadEntries.length ?? 0) > 0 || findings.pendingQuestionByRowId[rowId] !== undefined}
         findingFacts={rowId => { const row = findingById.get(rowId); return row ? findingFacts(row) : []; }}
         acceptedRowIds={acceptedRowIds} prepare={prepareWalkMessage}
-        sendBlocked={findings.implement.destinationDisabled || retryApply !== null} sending={findings.implement.busy} onElsewhere={() => { void implementRows(acceptedRowIds); }}
+        sendBlocked={findings.implement.busy || findings.implement.decisionsPending || retryApply !== null} sending={findings.implement.busy}
         renderFinding={(rowId, asking) => {
           const row = findingById.get(rowId);
           if (!row) return null;
@@ -1416,9 +1429,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
         </ItemGroup>) : null}
         {findings.followUp.available ? followUpDock : null}
         {findingsErrorNotice}
-        {findings.approval.approvalPending && findings.approval.approvalId && scope ? <ActionApprovalPendingNotice
-          testID="review-detail:approval" message={t('approvals.title')}
-          onOpenApproval={() => router.push(`/inbox/approvals/${encodeURIComponent(findings.approval.approvalId!)}?serverId=${encodeURIComponent(scope.serverId)}`)} /> : null}
+        {findingsApprovalNotice}
       </>
   );
   if (embedded) {

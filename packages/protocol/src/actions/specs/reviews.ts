@@ -8,7 +8,7 @@ import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { selectTeamCredentialSourcesForApproval } from './teamCredentialApproval.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
-import { ReviewFindingsApplyInputV1Schema, ReviewFindingsApplyResultV1Schema } from '../../reviews/reviewApplyV1.js';
+import { describeEditedReviewApplyChild, ReviewFindingsApplyInputV1Schema, ReviewFindingsApplyResultV1Schema } from '../../reviews/reviewApplyV1.js';
 import { reviewStartCompletion, reviewWalkthroughCompletion } from './executionRunCompletion.js';
 import { ReviewEngineIdSchema, ReviewStartInputFieldsSchema, ReviewStartInputSchema } from '../../reviews/reviewStart.js';
 import { ReviewEngineProfileSelectionSchema, ReviewEngineScopeSchema } from '../../reviews/reviewEngines.js';
@@ -373,12 +373,19 @@ function createReviewActionSpecs(): readonly [
   } satisfies PreNormalizedActionSpec,
   {
     id: 'review.apply', executionPlacement: 'session', approval: { result: 'optional', flow: 'deferred' },
+    hostReviewedChildren: input => {
+      const child = describeEditedReviewApplyChild(ReviewFindingsApplyInputV1Schema.parse(input));
+      return child ? [child] : [];
+    },
     executionPlacements: ['session', 'account'],
     executionPlacementForInput: input => readRecord(input).destination === undefined ? 'session' : 'account',
     title: 'Apply accepted review findings',
     sideEffectClass: 'external', changesAccount: false,
     safety: 'safe',
-    approvalPolicy: { agentDefaultForInput: input => readRecord(input).sessionId !== undefined },
+    approvalPolicy: { agentDefaultForInput: input => {
+      const apply = readRecord(input);
+      return apply.sessionId !== undefined || apply.destination === 'newSession';
+    } },
     placements: [],
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
     bindings: { mcpToolName: 'review_apply', voiceClientToolName: 'review_apply' },

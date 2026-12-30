@@ -13,7 +13,9 @@ import { publishesReviewDecisionV1, type ReviewCommentV1 } from '../../../review
 import { reviewCommentFindingScopeV1 } from '../../../reviews/comments/findingIdentity.js';
 import { reviewTriageNeedsDecisionV1 } from '../../../reviews/reviewTriageStatus.js';
 import { ReviewGetResponseV1Schema } from '../../../reviews/reviewListV1.js';
+import { describeEditedReviewApplyChild, REVIEW_APPLY_FINDINGS_CHANGED_V1 } from '../../../reviews/reviewApplyV1.js';
 import { readActionFailureEnvelope } from '../actionFailureEnvelope.js';
+import { isDeferredApprovalResult } from '../resultProjection.js';
 import { normalizeActionExecutorThrownError } from '../normalizeActionExecutorThrownError.js';
 import { ReviewCommentGetResponseV1Schema } from '../../../reviews/comments/actions.js';
 import { buildAcceptedReviewFindingsForVerifyV1, buildReviewFindingsForgeEvidenceV1, buildReviewFindingsFixInstructionsV1, renderReviewFindingsForVerifyV1 } from '../../../reviews/reviewFindingsApplyInputV1.js';
@@ -30,7 +32,7 @@ import { tryNormalizeExecutionBackendOptionValue, readReviewNarratorOptions } fr
 import { resolveReviewNarratorPolicy, reviewScopeForInput } from '../../../reviews/reviewEngines.js';
 import { bytesToHex, randomBytes } from '@noble/hashes/utils.js';
 import { readExecutionRunStartRunCreation, withExecutionRunStartFailureDetails } from '../../../execution/runs/responseSchemas.js';
-import { REVIEW_IMPORT_ACTION_ID_V1, REVIEW_PUBLICATION_PREVIEW_ACTION_ID_V1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, isReviewNarrationActionIdV1, type ActionId } from '../../actionIds.js';
+import { REVIEW_IMPORT_ACTION_ID_V1, REVIEW_PUBLICATION_PREVIEW_ACTION_ID_V1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, isReviewNarrationActionIdV1, type ActionId } from '../../actionIds.js';
 import { REVIEW_HUMAN_ACTION_IDS_V1 } from '../../actionIdsReviewHumanV1.js';
 import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } from '../types.js';
 import { isOwnWorkflowStepV1, readInitiatingActionCallerV1 } from '../../invocationAuthority.js';
@@ -334,6 +336,13 @@ export async function dispatchReviewDispatch1(inv: Pick<CoreInvocation, 'actionI
                 ...(comment.runId ? { runId: comment.runId } : {}) },
             }] })) : apply.reviews;
           const findings = buildAcceptedReviewFindingsForVerifyV1(reviews, comments, 'reviewId' in apply ? apply.commentIds : undefined);
+          if ('text' in apply) {
+            // Edited text can name every finding in the original draft. A partial selection cannot safely deliver it.
+            const eligibleIds = new Set(findings.flatMap(finding => finding.comment ? [finding.comment.id] : []));
+            const commentIds = [...new Set(apply.commentIds)].filter(id => !eligibleIds.has(id));
+            if (commentIds.length > 0) return { ok: false, errorCode: REVIEW_APPLY_FINDINGS_CHANGED_V1,
+              error: REVIEW_APPLY_FINDINGS_CHANGED_V1, details: { commentIds }, effectAttempted: false };
+          }
           let linkFailure: ReturnType<typeof projectActionFailureCauseV1> | undefined;
           if ('linkImplementation' in apply && apply.linkImplementation === true) {
             if (ctx.actionCaller?.kind !== 'workflowRun') {
@@ -358,6 +367,27 @@ export async function dispatchReviewDispatch1(inv: Pick<CoreInvocation, 'actionI
             return { ok: false, errorCode: 'review_comment_encryption_material_unavailable', error: 'review_comment_encryption_material_unavailable' };
           }
           ctx.signal?.throwIfAborted();
+          // A Workflow start admits the fixer before dispatching its first step.
+          if ('sessionId' in apply && ctx.actionCaller?.kind !== 'workflowRun' && deps.readReviewFixSessionWorkspaceWrites) {
+            const sessionId = normalizeId(apply.sessionId);
+            if (!sessionId) return { ok: false, errorCode: 'session_context_unavailable', error: 'session_context_unavailable', effectAttempted: false };
+            const serverId = ctx.sessionTargetsV1?.targets[0]?.serverId ?? ctx.expectedSessionAddress?.serverId
+              ?? resolveServerIdForSession(deps, ctx, sessionId);
+            const policy = await deps.readReviewFixSessionWorkspaceWrites({ sessionId, serverId }, ctx);
+            ctx.signal?.throwIfAborted();
+            if (!policy.ok) return policy;
+            const refusal = readReviewFixWorkspaceWriteRefusalV1(policy.result);
+            if (refusal) return { ok: false, errorCode: refusal.code, error: refusal.message, effectAttempted: false };
+          }
+          if ('text' in apply) {
+            const child = describeEditedReviewApplyChild(apply);
+            if (!child || !ctx.hostReviewedChild) {
+              return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable', effectAttempted: false };
+            }
+            const result = await ctx.hostReviewedChild.invoke(child);
+            return child.action !== SESSION_SPAWN_NEW_ACTION_ID_V1 || !result.ok || isDeferredApprovalResult(result)
+              ? result : { ok: true, result: { status: 'spawned', spawn: result.result } };
+          }
           const checkFix = 'checkFix' in apply && apply.checkFix === true;
           const prompt = `${buildReviewFindingsFixInstructionsV1(checkFix)}\n\n${renderReviewFindingsForVerifyV1(findings)}`;
           if ('destination' in apply) {
@@ -370,18 +400,6 @@ export async function dispatchReviewDispatch1(inv: Pick<CoreInvocation, 'actionI
                 ...(workspace && others.every(other => other?.machineId === workspace.machineId && other.path === workspace.path)
                   ? { workspace } : {}) } : {}),
             } };
-          }
-          // A Workflow start admits the fixer before dispatching its first step.
-          if (ctx.actionCaller?.kind !== 'workflowRun' && deps.readReviewFixSessionWorkspaceWrites) {
-            const sessionId = normalizeId(apply.sessionId);
-            if (!sessionId) return { ok: false, errorCode: 'session_context_unavailable', error: 'session_context_unavailable', effectAttempted: false };
-            const serverId = ctx.sessionTargetsV1?.targets[0]?.serverId ?? ctx.expectedSessionAddress?.serverId
-              ?? resolveServerIdForSession(deps, ctx, sessionId);
-            const policy = await deps.readReviewFixSessionWorkspaceWrites({ sessionId, serverId }, ctx);
-            ctx.signal?.throwIfAborted();
-            if (!policy.ok) return policy;
-            const refusal = readReviewFixWorkspaceWriteRefusalV1(policy.result);
-            if (refusal) return { ok: false, errorCode: refusal.code, error: refusal.message, effectAttempted: false };
           }
           // Plugin delivery retains the existing host invocation identity; the message owner
           // still owns admission, local-id derivation and idempotency. Never mint a second id.

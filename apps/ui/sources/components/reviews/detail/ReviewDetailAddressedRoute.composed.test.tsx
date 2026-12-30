@@ -27,6 +27,7 @@ import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration
 
 import { artifactViewRoute, reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { t } from '@/text';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { ModalProvider, useVisibleModalKind } from '@/modal';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -542,6 +543,101 @@ it.each([false, true])('retries the same mounted Apply after a lost Computer ans
             expect(attempts[1]!.localId).not.toBe(original.localId);
             expect(attempts[1]!.message).toContain(alternative.body);
             expect([...stored.keys()]).toEqual([original.localId, attempts[1]!.localId]);
+        } finally {
+            await screen.unmount();
+        }
+    } finally {
+        await connection.dispose();
+    }
+});
+
+it.each([
+    { kind: 'existing', closes: true },
+    { kind: 'newHere', closes: true },
+    { kind: 'newElsewhere', closes: true },
+    { kind: 'existing', closes: false },
+] as const)('sends or refuses the whole edited selection in the mounted Review ($kind, closes: $closes)', async ({ kind, closes }) => {
+    const id = 'atomic-fix-review';
+    const home = await addReviewHome(id, 'alice', 'Review the work', true, Promise.resolve());
+    homes.artifacts(home.serverId).replaceStoredRow(home.artifact);
+    const features = createRootLayoutFeaturesResponse();
+    features.capabilities.session.pendingInput = { protocolVersion: 1 };
+    homes.answer(home.serverId, 'GET /v1/features', { body: features });
+    homes.answer(home.serverId, 'GET /v1/features/authenticated', { body: features });
+    homes.answer(home.serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
+    const connection = await restoreServerAccountForTest({
+        serverUrl: home.serverUrl, accountId: home.accountId, credentials: { token: home.token },
+        request: createSessionReadBatchFetchBoundary(homes.request),
+    });
+    try {
+        const machineId = 'fix-computer';
+        const target = installSessionActionFixture({ homes, storage, serverId: home.serverId, session: {
+            id: 'fix-session', ownerAccountId: home.accountId, encryptionMode: 'plain', active: false,
+            metadata: { path: '/repo', host: 'tester.local', homeDir: '/home/alice', machineId, flavor: 'codex' },
+        } });
+        const computer = createMachineFixture({ id: machineId, active: false, activeAt: Date.now(), presenceProtocolVersion: 1 });
+        await publishMachineInventoryForTest({ serverId: home.serverId, accountId: home.accountId }, [computer]);
+        const machine = createPlainMachineRowFixture({ id: machineId, accountId: home.accountId, machine: computer });
+        homes.answer(home.serverId, `GET /v1/machines/${machineId}`, { body: { machine } });
+        homes.answer(home.serverId, 'GET /v1/machines', { body: [machine] });
+        homes.answer(home.serverId, 'GET /v1/machines?includeRevoked=true', { body: [machine] });
+
+        const workflowRunId = 'review-workflow';
+        const addFinding = (name: string, fingerprint: string, body: string) => buildReviewCommentFixture({
+            id: name, reviewId: id, accountId: home.accountId, roundOrdinal: 1, findingIdentity: fingerprint.repeat(64),
+            author: { kind: 'workflow', runId: workflowRunId }, workspace: { machineId, path: '/repo' },
+            reviewTriageStatus: 'accept', body,
+            finding: { id: name, title: name, summary: body, severity: 'high', category: 'correctness', filePath: `src/${name}.ts` },
+        });
+        const done = addFinding('first-finding', 'a', 'Check the first result.');
+        const stillOpen = addFinding('second-finding', 'b', 'Check the other result.');
+        let confirming = false;
+        homes.answer(home.serverId, 'GET /v1/reviews/comments', { select: () => {
+            const first = closes && confirming
+                ? { ...done, reviewTriageStatus: 'reject' as const, serverRevision: 2 } : done;
+            return { body: { items: [first, stillOpen].map(storePlainReviewCommentFixture), cursor: null } };
+        } });
+        const pendingPath = `/v2/sessions/${target.id}/pending`;
+        homes.answer(home.serverId, `GET ${pendingPath}`, { body: { pending: [] } });
+        homes.answer(home.serverId, `POST ${pendingPath}`, { select: input => {
+            if (!input || typeof input !== 'object') throw new Error('Expected the Pending enqueue body');
+            return { body: { pending: { localId: Reflect.get(input, 'localId') }, didWrite: true,
+                requestedAction: Reflect.get(input, 'requestedAction') } };
+        } });
+        navigator.params = { id, serverId: home.serverId, oneByOne: '1' };
+        const screen = await renderScreenWithHappierUi(<ModalProvider><ReviewDetailRoute /></ModalProvider>);
+        try {
+            const editedText = 'Check both selected readers and add the regression test.';
+            const destination = kind === 'existing'
+                ? `transcript-send-to-session-option-${target.id}` : 'transcript-send-to-session-option-new-session';
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId('review-one:message')).not.toBeNull());
+            await act(async () => screen.changeTextByTestId('review-one:message', editedText));
+            if (kind === 'newHere') {
+                confirming = true;
+                await screen.pressByTestIdAsync('review-one:send');
+            } else {
+                await waitForHomeGovernance(() => expect(screen.findHostByTestId('review-one:elsewhere')).not.toBeNull());
+                await screen.pressByTestIdAsync('review-one:elsewhere');
+                await waitForHomeGovernance(() => expect(screen.findHostByTestId(destination)).not.toBeNull());
+                confirming = true;
+                await screen.pressByTestIdAsync(destination);
+            }
+            if (!closes) {
+                await waitForHomeGovernance(() => {
+                    const posts = homes.requestsFor(pendingPath).filter(request => request.method === 'POST');
+                    expect(posts).toHaveLength(1);
+                    expect(JSON.stringify(posts[0]?.input)).toContain(editedText);
+                });
+                return;
+            }
+            await waitForHomeGovernance(() => {
+                const refusal = screen.findAllByType(SurfaceStateCard).find(card =>
+                    card.props.diagnosticCode === 'review_apply_findings_changed');
+                expect(refusal).toBeDefined();
+                expect(refusal?.props.reason).toContain(done.finding?.title);
+                expect(refusal?.props.reason).not.toContain(stillOpen.finding?.title);
+            });
+            expect(homes.requestsFor(pendingPath).filter(request => request.method === 'POST')).toEqual([]);
         } finally {
             await screen.unmount();
         }

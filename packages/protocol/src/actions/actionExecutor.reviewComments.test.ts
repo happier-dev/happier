@@ -15,6 +15,7 @@ import { executeReviewCommentTransportV1, type ReviewCommentTransportContextV1 }
 import { ReviewCommentPrepareMutationRequestV1Schema, ReviewCommentCommitMutationRequestV1Schema, type ReviewCommentPreparedRecordV1 } from '../reviews/comments/mutation.js';
 import { REVIEW_COMMENT_LIST_PAGE_LIMIT_MAX_V1, ReviewCommentActionInputSchemasV1, ReviewCommentActionOutputSchemasV1, ReviewCommentClaimPublicationDispatchResponseV1Schema } from '../reviews/comments/actions.js';
 import { matchesReviewCommentListFilters } from '../reviews/comments/queries.js';
+import { buildManagedSessionDefaultsContext } from '../teams/managedDefaults.js';
 import { ActionsSettingsV1Schema } from './actionSettings.js';
 import { ReviewFindingsApplyResultV1Schema } from '../reviews/reviewApplyV1.js';
 import { createReviewRecordPortV1 } from '../reviews/reviewArtifactV1.js';
@@ -741,6 +742,210 @@ describe('createActionExecutor (review comments)', () => {
     });
     expect(sent).toHaveLength(2);
   });
+
+  it('uses the edited text for an approved Apply and refuses the whole selection if one finding closes before replay', async () => {
+    const comment = ReviewCommentV1Schema.parse({
+      v: 1, id: 'nit', accountId: 'account', reviewId: 'review', workspace: { machineId: 'machine', path: '/repo' },
+      runId: 'review-run', findingId: 'finding', findingIdentity: 'a'.repeat(64),
+      body: 'Review text', bodyVersion: 1, edits: [], flags: {}, dispositions: {}, threadId: 'nit', transitions: [],
+      anchor: { kind: 'file', filePath: 'reader.ts' }, snapshot: { kind: 'none', capturedAt: 1 },
+      author: { kind: 'workflow', runId: 'run' }, state: 'open', reviewTriageStatus: 'accept', serverRevision: 1, createdAt: 1, updatedAt: 1,
+    });
+    const other = { ...comment, id: 'other', threadId: 'other', findingId: 'other-finding',
+      findingIdentity: 'b'.repeat(64), body: 'A separate finding stays open.' };
+    let current = comment;
+    let stored: ApprovalRequest | null = null;
+    const sent: string[] = [];
+    const executor = createActionExecutor(createDeps({
+      resolveSessionReference: async ({ sessionId }) => ({ kind: 'unique', address: { serverId: 'home', sessionId: sessionId! } }),
+      readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1, actions: { 'review.apply': { approvalRequiredSurfaces: ['agent'] } } }),
+      approvalsCreate: async ({ request }) => { stored = request; return { artifactId: 'approval' }; },
+      approvalsGet: async () => stored,
+      approvalsUpdate: async ({ request }) => { stored = request; return { ok: true }; },
+      isApprovalExecutionOriginCurrent: async () => true,
+      reviewCommentAction: async () => ({ items: [current, other], cursor: null }),
+      readReviewFixSessionWorkspaceWrites: async ({ sessionId, serverId }) => {
+        expect({ serverId, sessionId }).toEqual({ serverId: 'home', sessionId: 'origin' });
+        return { ok: true, result: 'deny' };
+      },
+      sessionSendMessage: async ({ message }) => {
+        sent.push(message);
+        return { status: 'accepted', localId: 'fix' };
+      },
+    }));
+    const context = {
+      surface: 'agent', serverId: 'home', authority: 'account_automation', runtimeAccountId: 'account',
+      defaultSessionId: 'origin', actionRequestId: 'run/edited-fix/0', executionRunWorkflowRunId: 'run',
+      executionRunTargetMachineId: 'machine', workflowSessionInput: {
+        purpose: 'invocation', runId: 'run', invocationRecordId: 'edited-fix-record', workDepth: 1,
+      },
+      actionCaller: { kind: 'workflowRun', runId: 'run', authorization: {
+        principal: { kind: 'host' }, admittedPermissionCeiling: 'default',
+      }, authenticatedStarterV1: { requestRef: 'start', requester: { serverId: 'home', accountId: 'account' } } },
+    } as const;
+    const text = '  Please fix the reader and the writer, then run their integration tests.\n';
+    const input = { reviewId: 'review', sessionId: 'origin', commentIds: [comment.id, other.id], text };
+    const decide = () => executor.execute('approval.request.decide', { artifactId: 'approval', decision: 'approve' }, {
+      surface: 'cli', authority: 'present_user', serverId: 'home', runtimeAccountId: 'account',
+    });
+    await expect(executor.execute('review.apply', input, context)).resolves.toMatchObject({
+      ok: true, result: { kind: 'approval_request_created' },
+    });
+    await expect(decide()).resolves.toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+    expect(sent).toEqual([text]);
+
+    await expect(executor.execute('review.apply', input, { ...context, actionRequestId: 'run/edited-fix/1' })).resolves.toMatchObject({
+      ok: true, result: { kind: 'approval_request_created' },
+    });
+    current = { ...comment, state: 'resolved', serverRevision: 2 };
+    await expect(decide()).resolves.toMatchObject({
+      ok: true, result: { status: 'failed', execution: { ok: false, errorCode: 'review_apply_findings_changed', details: { commentIds: [comment.id] } } },
+    });
+    expect(sent).toEqual([text]);
+
+    current = comment;
+    await expect(executor.execute('review.apply', input, {
+      surface: 'ui', authority: 'present_user', serverId: 'home', runtimeAccountId: 'account',
+    })).resolves.toMatchObject({ ok: false, errorCode: 'review_fix_requires_workspace_writes', effectAttempted: false });
+    expect(sent).toEqual([text]);
+  });
+
+  it('starts on the selected computer and folder with the edited text as the first input', async () => {
+    const comment = ReviewCommentV1Schema.parse({
+      v: 1, id: 'nit', accountId: 'account', reviewId: 'review', workspace: { machineId: 'original', path: '/original' },
+      runId: 'review-run', findingId: 'finding', findingIdentity: 'a'.repeat(64),
+      body: 'Review text', bodyVersion: 1, edits: [], flags: {}, dispositions: {}, threadId: 'nit', transitions: [],
+      anchor: { kind: 'file', filePath: 'reader.ts' }, snapshot: { kind: 'none', capturedAt: 1 },
+      author: { kind: 'workflow', runId: 'run' }, state: 'open', reviewTriageStatus: 'accept', serverRevision: 1, createdAt: 1, updatedAt: 1,
+    });
+    let current = comment;
+    const target = { serverId: 'home', machineId: 'reviewed-computer' };
+    const born: Parameters<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>[0][] = [];
+    const sendToExistingSession = vi.fn(async () => ({ status: 'accepted', localId: 'unexpected' }));
+    const executor = createActionExecutor(createDeps({
+      readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }),
+      reviewCommentAction: async () => ({ items: [current], cursor: null }),
+      // The App resolves launch defaults. Distinct fallback placement exposes any dropped selection.
+      prepareSessionSpawnNewInput: async input => ({
+        input: {
+          ...input,
+          executionTarget: input.executionTarget ?? { serverId: 'home', machineId: 'default-computer' },
+          directory: input.directory ?? { kind: 'path', path: '/default' },
+          agentTarget: input.agentTarget ?? { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+        },
+        defaults: { context: buildManagedSessionDefaultsContext({}), authoredChoices: {} },
+      }),
+      sessionSpawnNew: async args => {
+        born.push(args);
+        return { type: 'success', disposition: 'created', sessionId: 'new-session', executionTarget: target,
+          organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'accepted', localId: 'first-input' } };
+      },
+      sessionSendMessage: sendToExistingSession,
+    }));
+    const text = 'Use the revised implementation plan.\n\nRun the reader test.';
+    const input = {
+      reviewId: 'review', destination: 'newSession', commentIds: [comment.id], text,
+      executionTarget: target, directory: '/previewed-path',
+    } as const;
+    const context = {
+      surface: 'ui', authority: 'present_user', serverId: 'home', runtimeAccountId: 'account', actionRequestId: 'apply',
+      serverIdentityId: 'srv_home', actionCaller: { kind: 'host' },
+    } as const;
+    const start = await executor.execute('review.apply', input, context);
+    expect(start, !start.ok ? start.errorCode : undefined).toMatchObject({
+      ok: true, result: { status: 'spawned', spawn: { type: 'success', sessionId: 'new-session',
+        initialInput: { status: 'accepted', localId: 'first-input' } } },
+    });
+    expect(born).toHaveLength(1);
+    expect(born[0]?.admittedInput).toMatchObject({
+      executionTarget: target, directory: { kind: 'path', path: '/previewed-path' },
+      initialInput: { text },
+    });
+    expect(sendToExistingSession).not.toHaveBeenCalled();
+
+    current = { ...comment, reviewTriageStatus: 'reject', serverRevision: 2 };
+    await expect(executor.execute('review.apply', input, { ...context, actionRequestId: 'apply-after-reject' })).resolves.toMatchObject({
+      ok: false, errorCode: 'review_apply_findings_changed',
+      details: { commentIds: [comment.id] }, effectAttempted: false,
+    });
+    expect(born).toHaveLength(1);
+  });
+
+  it.each(['session.spawn_new', 'session.message.send'] as const)(
+    'refuses a changed Review when deciding the Ask required by %s',
+    async childAction => {
+      const first = ReviewCommentV1Schema.parse({
+        v: 1, id: 'reader', accountId: 'account', reviewId: 'review', workspace: { machineId: 'machine', path: '/repo' },
+        runId: 'review-run', findingId: 'reader', findingIdentity: 'a'.repeat(64), body: 'Fix reader.',
+        bodyVersion: 1, edits: [], flags: {}, dispositions: {}, threadId: 'reader', transitions: [],
+        anchor: { kind: 'file', filePath: 'reader.ts' }, snapshot: { kind: 'none', capturedAt: 1 },
+        author: { kind: 'workflow', runId: 'run' }, state: 'open', reviewTriageStatus: 'accept', serverRevision: 1, createdAt: 1, updatedAt: 1,
+      });
+      const second = { ...first, id: 'writer', threadId: 'writer', findingId: 'writer',
+        findingIdentity: 'b'.repeat(64), body: 'Fix writer.' };
+      let current = first;
+      let stored: ApprovalRequest | null = null;
+      const sent: string[] = [];
+      const target = { serverId: 'home', machineId: 'machine' };
+      const executor = createActionExecutor(createDeps({
+        readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1,
+          actions: { [childAction]: { approvalRequiredSurfaces: ['cli'] } } }),
+        approvalsCreate: async ({ request }) => { stored = request; return { artifactId: 'destination-approval' }; },
+        approvalsGet: async () => stored,
+        approvalsUpdate: async ({ request }) => { stored = request; return { ok: true }; },
+        isApprovalExecutionOriginCurrent: async () => true,
+        resolveSessionReference: async ({ sessionId }) => ({ kind: 'unique', address: { serverId: 'home', sessionId: sessionId! } }),
+        reviewCommentAction: async () => ({ items: [current, second], cursor: null }),
+        prepareSessionSpawnNewInput: async input => ({
+          input: { ...input, agentTarget: input.agentTarget ?? {
+            kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' },
+          } },
+          defaults: { context: buildManagedSessionDefaultsContext({}), authoredChoices: {} },
+        }),
+        sessionSpawnNew: async ({ admittedInput }) => {
+          sent.push(admittedInput.initialInput?.text ?? '');
+          return { type: 'success', disposition: 'created', sessionId: 'new-session', executionTarget: target,
+            organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'accepted', localId: 'first-input' } };
+        },
+        sessionSendMessage: async ({ message }) => {
+          sent.push(message);
+          return { status: 'accepted', localId: 'input' };
+        },
+      }));
+      const text = 'Fix the reader and writer, then run their tests.';
+      const input = {
+        reviewId: 'review', commentIds: [first.id, second.id], text,
+        ...(childAction === 'session.spawn_new'
+          ? { destination: 'newSession', executionTarget: target, directory: '/repo' } : { sessionId: 'session' }),
+      };
+      const context = { surface: 'cli', authority: 'present_user', serverId: 'home', runtimeAccountId: 'account',
+        serverIdentityId: 'srv_home', ...(childAction === 'session.message.send' ? { defaultSessionMachineId: target.machineId } : {}),
+        actionCaller: { kind: 'host' } } as const;
+      const decide = () => executor.execute('approval.request.decide', { artifactId: 'destination-approval', decision: 'approve' }, {
+        ...context, surface: 'ui',
+      });
+      const asked = await executor.execute('review.apply', input, { ...context, actionRequestId: 'review-first' });
+      expect(sent).toEqual([]);
+      current = { ...first, state: 'resolved', serverRevision: 2 };
+      const decided = await decide();
+      expect(decided, JSON.stringify({ asked: asked.ok ? 'ok' : asked.errorCode,
+        decided: decided.ok ? 'ok' : decided.errorCode, failureCause: decided.ok ? null : decided.failureCause })).toMatchObject({
+        ok: true, result: { status: 'failed', execution: {
+          ok: false, errorCode: 'review_apply_findings_changed', details: { commentIds: [first.id] },
+        } },
+      });
+      expect(sent).toEqual([]);
+
+      expect(asked).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+
+      current = { ...first, serverRevision: 3 };
+      await expect(executor.execute('review.apply', input, { ...context, actionRequestId: 'review-second' })).resolves.toMatchObject({
+        ok: true, result: { kind: 'approval_request_created' },
+      });
+      await expect(decide()).resolves.toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+      expect(sent).toEqual([text]);
+    },
+  );
 
   it.each(['agent', 'mcp'] as const)('prepares Review fixes for %s without default approval and preserves saved Ask and read refusals', async surface => {
     const comment = ReviewCommentV1Schema.parse({
