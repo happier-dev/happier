@@ -443,9 +443,10 @@ describe('SessionView composer typing', () => {
     { placement: 'Cloud', supported: false, showsStop: false },
     { placement: 'Cloud', supported: undefined, showsStop: false },
     { placement: 'local', supported: undefined, showsStop: true },
+    { placement: 'local', supported: undefined, showsStop: true, blockedMessages: 1 },
     { placement: 'local', supported: true, showsStop: false, accessLevel: 'view' as const },
-  ])('offers composer Stop=$showsStop for a thinking $placement Session with cancellation capability $supported and access $accessLevel', async ({
-    placement, supported, showsStop, accessLevel,
+  ])('offers composer Stop=$showsStop for a thinking $placement Session with cancellation capability $supported, access $accessLevel and blocked messages $blockedMessages', async ({
+    placement, supported, showsStop, accessLevel, blockedMessages,
   }) => {
     if (placement === 'Cloud') {
       publishSessionOwnerMetadata(metadata => ({
@@ -457,6 +458,7 @@ describe('SessionView composer typing', () => {
     const activeAt = Date.now();
     storage.getState().applySessions([{
       ...current, ...(accessLevel ? { access: createSessionAccessFixture(accessLevel) } : {}), activeAt, presence: 'online', thinking: true, thinkingAt: activeAt,
+      ...(blockedMessages ? { pendingBlockedCount: blockedMessages } : {}),
       agentStateVersion: current.agentStateVersion + 1,
       agentState: AgentStateSchema.parse({
         controlledByUser: false,

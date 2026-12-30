@@ -309,7 +309,7 @@ type RoleHeld = Readonly<{ title: string; message: string; endingTurnClearsIt: b
 function RoleHeldNotice(props: Readonly<{ sessionId: string; serverId: string; held: RoleHeld }>) {
     const session = useSession(props.sessionId, props.serverId);
     const status = useSessionStatus(session ?? null, { subscribeToTranscript: false });
-    const turnRunning = status !== null && shouldShowAbortButtonForSessionState(status.state, status.actionRequiredReason);
+    const turnRunning = status !== null && shouldShowAbortButtonForSessionState(status.state, status.actionRequiredReason, status.awareness.operational.reasons);
     const [stopping, setStopping] = React.useState(false);
     const stopTurn = () => {
         setStopping(true);

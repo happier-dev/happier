@@ -337,11 +337,12 @@ export function readSessionStatusNextRefreshAtMs(session: SessionStatusSource, n
 export function shouldShowAbortButtonForSessionState(
     state: SessionAwarenessPresentationStateV1,
     actionRequiredReason?: SessionStatus['actionRequiredReason'],
+    operationalReasons?: UiSessionAwareness['operational']['reasons'],
 ): boolean {
     // Abort should only be available when there's an in-flight operation or a permission gate.
-    // Idle online sessions are represented as `waiting` today. Blocked queued input is action
-    // required with nothing running, so there is nothing to stop.
-    if (state === 'action_required') return actionRequiredReason !== 'blocked_input';
+    // Idle online sessions are represented as `waiting` today. Blocked queued input alone has
+    // nothing to stop, but an answer can run beside it.
+    if (state === 'action_required') return actionRequiredReason !== 'blocked_input' || operationalReasons?.includes('working') === true;
     return state === 'thinking' || state === 'permission_required';
 }
 

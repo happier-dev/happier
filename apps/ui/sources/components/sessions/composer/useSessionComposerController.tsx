@@ -7826,7 +7826,7 @@ export function useSessionComposerController({
     ) : null;
     // The editor mounts once this Session's draft is hydrated, so nothing typed can race its first load.
     const stopRelevant = hasComposerInput && !isReadOnly && !transcriptInteraction.processLost && (
-        shouldShowAbortButtonForSessionState(sessionStatus.state, sessionStatus.actionRequiredReason)
+        shouldShowAbortButtonForSessionState(sessionStatus.state, sessionStatus.actionRequiredReason, sessionStatus.awareness.operational.reasons)
         || (session.active && contextCompactionRunning)
     );
     const supportsStop = session.agentState?.capabilities?.explicitTurnCancellationSupported ?? !cloudSession;
