@@ -32,7 +32,8 @@ import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentReadAction
 import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { HappyError } from '@/utils/errors/errors';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
-import { QuestionSendGroup } from './QuestionSendGroup';
+import { InlineQuestionSet, QuestionSendGroup, useInlineQuestionSendGroup } from './QuestionSendGroup';
+import { PresentedQuestionRequest } from './useQuestionForm';
 import { isComposerTrayQuestion } from './askUserQuestionCardState';
 import { listPendingUserActionRequests } from '@/utils/sessions/sessionUtils';
 
@@ -2665,6 +2666,30 @@ describe('AskUserQuestionView', () => {
         } finally {
             unregister();
         }
+    });
+
+    it('sends the words typed in the message field as the answer to the one waiting question', async () => {
+        askUserQuestionSessionState.current = { agentState: { requests: {
+            toolu_1: { tool: 'AskUserQuestion', kind: 'user_action', turnId: 'turn-1', createdAt: 1, arguments: {} },
+        } } };
+        sessionAllowWithAnswers.mockResolvedValueOnce(undefined);
+        const tray: { current: ReturnType<typeof useInlineQuestionSendGroup> } = { current: null };
+        function Tray({ children }: React.PropsWithChildren) {
+            const group = useInlineQuestionSendGroup(true);
+            tray.current = group;
+            return group ? React.createElement(InlineQuestionSet, { group, single: true, onResults: () => {}, children }) : null;
+        }
+        const shown = { request: { id: 'toolu_1', turnId: 'turn-1', createdAt: 1 }, presentation: 'tray' as const };
+        await renderScreen(React.createElement(Tray, null, React.createElement(PresentedQuestionRequest.Provider, { value: shown },
+            React.createElement(AskUserQuestionView, makeToolViewProps(makeFreeformTool(), { sessionId: 's1' })))));
+        const id = tray.current?.readComposerReplyId();
+        expect(id).toBeTruthy();
+        let result: unknown;
+        await act(async () => { result = await tray.current!.sendComposerReply(id!, 'the parser'); });
+        expect(result).toBe('sent');
+        expect(sessionAllowWithAnswers).toHaveBeenCalledWith({
+            id: 'toolu_1', turnId: 'turn-1', requestCreatedAt: 1, answers: { 'Which file should I inspect?': ['the parser'] },
+        });
     });
 
     it('sends two held answers through their individual turn-qualified actions and reports each result', async () => {

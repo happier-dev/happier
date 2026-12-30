@@ -28,7 +28,7 @@ import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/
 import { matchesQuestionFormRequest, PresentedQuestionRequest, useQuestionForm, type QuestionFormState } from './useQuestionForm';
 import { ReadyQuestionEntry, useQuestionSendGroup, WaitingQuestionEntry, type GroupedQuestionResult } from './QuestionSendGroup';
 import { watchQuestionWithdrawal } from './watchQuestionWithdrawal';
-import { areAllQuestionsAnswered, buildQuestionFormAnswers, resolveFreeformAnswer } from './questionAnswers';
+import { areAllQuestionsAnswered, buildQuestionFormAnswers, editFreeformAnswer, resolveFreeformAnswer } from './questionAnswers';
 import { describeQuestionResponseFailure, readQuestionSendFailure, sendQuestionAnswer } from './sendQuestionAnswer';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';

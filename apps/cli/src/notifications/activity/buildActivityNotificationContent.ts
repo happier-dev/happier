@@ -157,7 +157,7 @@ export function buildActivityNotificationContent(
     }
     const descriptions = { finished: 'Session finished', failed_or_stopped: 'Session failed or stopped',
       stalled: 'Session stalled', update_posted: 'Session posted an update', person_wrote: 'A person wrote in the session',
-      goal_changed: 'Session goal changed', message: 'Session has a new message', needs_you: 'Session needs you' };
+      goal_changed: 'Session goal changed', message: 'Session has a new message', helper_quiet: 'A helper went quiet', needs_you: 'Session needs you' };
     return { title: descriptions[event.follow.event.kind], body: '', data: { sessionId: 'sessionId' in event ? event.sessionId : undefined,
       ...(event.follow.sourceMessage ? { activityEventLocalId: event.follow.sourceMessage.localId } : {}),
       ...(event.follow.sourceRequests?.requests.length === 1 ? { requestId: event.follow.sourceRequests.requests[0]!.requestId } : {}),

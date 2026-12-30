@@ -76,7 +76,7 @@ function workerTurnReport(
 ): 'reported' | 'unreported' | null {
     const latestTurnId = session.latestTurnId ?? session.sessionTurns?.latestTurnId;
     const turns = session.sessionTurns?.turns;
-    const latestTurn = turns?.findLast(turn => turn.turnId === latestTurnId);
+    const latestTurn = turns?.find(turn => turn.turnId === latestTurnId);
     const latestStatus = session.latestTurnStatus ?? latestTurn?.status;
     if (requestTurnId && requestTurnId === latestTurnId
         && (latestStatus === 'in_progress' || latestStatus === 'waiting')) return 'unreported';
