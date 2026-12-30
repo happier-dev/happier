@@ -68,7 +68,9 @@ describe('failed deployment migration recovery', () => {
   beforeEach(async () => { await homes.reset(); triage.runs.length = 0; triage.readGate = null; triage.editorOpens.length = 0; triage.catalogContexts.length = 0; });
   afterEach(standardCleanup);
 
-  it('shows a native cleanup warning beside the successful Receipt outcome', async () => {
+  it.each(['succeeded', 'failed'] as const)('shows the operation diagnostic beside the %s Receipt outcome', async state => {
+    const migrationFailure = { code: 'deployment_migration_failed', phase: 'activate' as const };
+    const rollbackFailureCode = 'action_forbidden';
     const { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } = await import('@happier-dev/protocol/deployments/deploymentActionIdsV1');
     const { ActionOperationSnapshotV1Schema } = await import('@happier-dev/protocol/actions/operations/v1');
     const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
@@ -80,8 +82,8 @@ describe('failed deployment migration recovery', () => {
     const machineId = 'cleanup-test-machine';
     const receipt = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({
       environmentId: environment.environment.id, actionOperationId: 'cleanup-warning-operation',
-      acceptedExecution: { v: 1, controller: { machineId, installationId: 'installation' } },
-    }) });
+      state, acceptedExecution: { v: 1, controller: { machineId, installationId: 'installation' } },
+    }), ...(state === 'failed' ? { content: { ...createDeploymentReceiptDetailV1().content, failure: migrationFailure } } : {}) });
     const controller = createDeploymentReadControllerV1({ scope: { serverId: homeId, accountId, projectSourceId: 'source-app' }, transport: {
       listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
       readEnvironment: async () => ({ ok: true, value: environment }),
@@ -89,22 +91,34 @@ describe('failed deployment migration recovery', () => {
       readReceipt: async () => ({ ok: true, value: receipt }),
     } });
     const snapshot = ActionOperationSnapshotV1Schema.parse({ version: 1, operationId: receipt.deployment.actionOperationId,
-      revision: 1, actionId: DEPLOYMENT_DEPLOY_ACTION_ID_V1, state: 'succeeded', scope: { accountId, machineId },
+      revision: 1, actionId: DEPLOYMENT_DEPLOY_ACTION_ID_V1, state, scope: { accountId, machineId },
       title: 'Deploy', createdAt: 1, startedAt: 2, settledAt: 3, cancellation: 'supported',
-      result: { ok: true, environmentId: environment.environment.id, revision: 1, deploymentId: receipt.deployment.id,
-        deploymentRevision: receipt.deployment.revision, state: 'succeeded',
-        nativeCleanupWarnings: [{ machineId, code: 'image_removal_failed' }] } });
+      ...(state === 'succeeded' ? {
+        result: { ok: true, environmentId: environment.environment.id, revision: 1, deploymentId: receipt.deployment.id,
+          deploymentRevision: receipt.deployment.revision, state, nativeCleanupWarnings: [{ machineId, code: 'image_removal_failed' }] },
+      } : {
+        error: { errorCode: migrationFailure.code, error: migrationFailure.code, details: {
+          serverId, environmentId: environment.environment.id, deploymentId: receipt.deployment.id,
+          targetLinkId: receipt.deployment.targetLinkId, failure: migrationFailure, rollbackFailureCode,
+        } },
+      }) });
     actionOperationStore.mergeSnapshots({ serverId, snapshots: [snapshot] });
     try {
       const screen = await renderScreen(<DeploymentReceiptDetail controller={controller} environmentId={environment.environment.id}
         deploymentId={receipt.deployment.id} environmentName="Production" demand={{ mounted: true, visible: true, focused: true }}
         accountId={accountId} serverId={serverId} readLogs={null} onBack={() => {}} rollback={null}
         cancel={null} deploy={null} phone={false} linkPath={null} review={{ pendingId: null, request() {}, open() {} }} onOpenReceipt={() => {}} />);
-      const banner = 'project-deployments.receipt.cleanupWarning';
-      await act(async () => { await waitForTestEvent(screen.subscribe, () => screen.findByTestId('project-deployments.receipt.outcome.succeeded'), value => value !== null); });
+      const outcome = `project-deployments.receipt.outcome.${state}`;
+      const banner = state === 'succeeded' ? 'project-deployments.receipt.cleanupWarning' : outcome;
+      await act(async () => { await waitForTestEvent(screen.subscribe, () => screen.findByTestId(outcome), value => value !== null); });
       expect(screen.findByTestId(banner)).not.toBeNull();
       await screen.pressByTestIdAsync(`${banner}.details`);
-      expect(screen.getTextContent()).toContain('image_removal_failed');
+      if (state === 'failed') {
+        expect(screen.getTextContent()).toContain(migrationFailure.code);
+        expect(screen.getTextContent()).toContain(rollbackFailureCode);
+      } else {
+        expect(screen.getTextContent()).toContain('image_removal_failed');
+      }
       await screen.unmount();
     } finally {
       controller.retire();

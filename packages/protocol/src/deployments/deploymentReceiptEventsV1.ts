@@ -148,6 +148,7 @@ export const DeploymentExecutionFailureDetailsV1Schema = lazyZodSchema(() => z.s
   logsAvailable: z.optional(z.boolean()),
   nativeCleanupWarnings: z.optional(z.array(receiptResult.DeploymentNativeCleanupWarningV1Schema)),
   cleanupFailure: z.optional(z.strictObject({ ...DeploymentReceiptFailureV1Schema.shape, phase: z.literal('cleanup') })),
+  rollbackFailureCode: z.optional(DeploymentReceiptFailureV1Schema.shape.code),
 }));
 export type DeploymentExecutionFailureDetailsV1 = z.infer<typeof DeploymentExecutionFailureDetailsV1Schema>;
 

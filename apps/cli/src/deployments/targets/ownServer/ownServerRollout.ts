@@ -43,6 +43,7 @@ function normalizeChildOutcome(outcome: OwnServerDeploymentResult): OwnServerDep
 
 export type OwnServerRolloutResult = OwnServerDeploymentResult & Readonly<{
     cleanupFailure?: NonNullable<DeploymentExecutionFailureDetailsV1['cleanupFailure']>;
+    rollbackFailureCode?: DeploymentExecutionFailureDetailsV1['rollbackFailureCode'];
 }>;
 
 export function readOwnServerRolloutMembers(link: DeploymentTargetLinkHeaderV1, servingReceipt: OwnServerDeploymentReceipt | null) {
@@ -495,16 +496,16 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
                     const recovery = await readRecovery();
                     const settled = await write('failed');
                     if (!settled.ok || settled.state !== 'failed' || !recovery.selected) return settled;
-                    if (!context.hostReviewedChild) {
-                        return { ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied' };
-                    }
-                    const rolledBack = await context.hostReviewedChild.invoke({
-                        action: DEPLOYMENT_ROLLBACK_ACTION_ID_V1, role: DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1,
-                        input: { serverId: request.input.serverId, environmentId: receipt.deployment.environmentId,
-                            deploymentId: recovery.selected.deployment.id, ...(restoreBackupId ? { restoreBackupId } : {}),
-                            requestKey: `${DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1}:${receipt.deployment.id}` },
-                    });
-                    return rolledBack.ok ? settled : rolledBack;
+                    const rolledBack = context.hostReviewedChild
+                        ? await context.hostReviewedChild.invoke({
+                            action: DEPLOYMENT_ROLLBACK_ACTION_ID_V1, role: DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1,
+                            input: { serverId: request.input.serverId, environmentId: receipt.deployment.environmentId,
+                                deploymentId: recovery.selected.deployment.id, ...(restoreBackupId ? { restoreBackupId } : {}),
+                                requestKey: `${DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1}:${receipt.deployment.id}` },
+                        })
+                        : { ok: false as const, errorCode: 'credential_scope_denied' };
+                    return { ...settled, ...(nativeCleanup ? { cleanupFailure: nativeCleanup } : {}),
+                        ...(rolledBack.ok ? {} : { rollbackFailureCode: rolledBack.errorCode }) };
                 }
                 if (!backupRecovery && !migrationRan && receipt.content.onFailure === 'rollbackAll') {
                     const recovery = await readRecovery();

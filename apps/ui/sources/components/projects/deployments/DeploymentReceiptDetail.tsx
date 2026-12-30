@@ -237,30 +237,33 @@ export const DeploymentReceiptDetail = React.memo(
     const receiptActors = React.useMemo(() => [opened?.facts.actor ?? null], [opened?.facts.actor]);
     const [actorPresentation] = useDeploymentActorPresentations({ actors: receiptActors,
       scope: props.lifetime?.scope ?? NO_ACTOR_SCOPE, accountLifetime: props.lifetime ?? null, active: props.lifetime != null });
-    const cleanupAddress = opened && props.demand.visible && props.demand.focused
+    const operationAddress = opened && props.demand.visible && props.demand.focused
       ? { serverId: props.serverId, operationId: opened.deployment.actionOperationId } : null;
-    const operationSummary = useActionOperation(cleanupAddress);
+    const operationSummary = useActionOperation(operationAddress);
     const summary = operationSummary?.snapshot;
     const scopeMatches = summary && summary.scope.accountId === props.accountId
       && summary.scope.machineId === opened?.deployment.acceptedExecution?.controller.machineId;
     // Read the owner's full settlement only for this visible Receipt. The
     // Account list deliberately omits terminal payloads.
-    const operation = useActionOperation(cleanupAddress, scopeMatches && summary
+    const operation = useActionOperation(operationAddress, scopeMatches && summary
       && (summary.state === 'succeeded' || summary.state === 'failed')
       && isDeploymentActionIdV1(summary.actionId) && summary.scope.machineId && props.lifetime
       ? { machineId: summary.scope.machineId, actionId: summary.actionId, lifetime: props.lifetime }
       : undefined);
-    const warnings = React.useMemo(() => {
-      if (!operation || !scopeMatches || !opened || !isDeploymentActionIdV1(operation.snapshot.actionId)) return [];
+    const operationSettlement = React.useMemo(() => {
+      if (!operation || !scopeMatches || !opened || !isDeploymentActionIdV1(operation.snapshot.actionId)) return null;
       const result = readActionOperationTerminalResultV1(operation.snapshot);
-      if (!result) return [];
+      if (!result) return null;
       const settlement = result.ok ? DeploymentReceiptAcceptedResultV1Schema.safeParse(result.result).data
         : DeploymentExecutionFailureDetailsV1Schema.safeParse(result.details).data;
       return settlement && 'deploymentId' in settlement && settlement.deploymentId === opened.deployment.id
-        && settlement.environmentId === props.environmentId ? settlement.nativeCleanupWarnings ?? [] : [];
+        && settlement.environmentId === props.environmentId ? settlement : null;
     }, [opened, operation, props.environmentId, scopeMatches]);
+    const warnings = operationSettlement?.nativeCleanupWarnings;
+    const rollbackFailureCode = operationSettlement && 'rollbackFailureCode' in operationSettlement
+      ? operationSettlement.rollbackFailureCode : undefined;
     const nativeCleanupWarnings = React.useMemo(
-      () => [...(opened?.facts.failure?.nativeCleanupWarnings ?? []), ...warnings],
+      () => [...(opened?.facts.failure?.nativeCleanupWarnings ?? []), ...(warnings ?? [])],
       [opened?.facts.failure?.nativeCleanupWarnings, warnings],
     );
     const machineIds = React.useMemo(
@@ -414,6 +417,7 @@ export const DeploymentReceiptDetail = React.memo(
         { machine: machineNames[content.buildMachineId ?? content.machines[0] ?? ''] ?? undefined }) : null;
     const failureCause = facts.failure?.failureCause;
     const failureCode = failureCause?.errorCode ?? facts.failure?.code;
+    const failureDetails = [failureCode, rollbackFailureCode].filter(code => code !== undefined);
     const homeStorageUnavailable = deployment.state === 'failed'
       && failureCause?.errorCode === 'database_connection_unavailable' && failureCause.httpStatus === 503;
     const nativeComposeCause = deployment.state === 'failed'
@@ -903,7 +907,7 @@ export const DeploymentReceiptDetail = React.memo(
                 moreActions={rollbackTarget || retryRollbackTo ? [rollbackCodeAction, recoveryNext].filter(action => action !== null)
                   : recoveryNext && againAction ? [{ ...againAction, testID: 'project-deployments.receipt.outcome.failed.deployAgain' }]
                   : undefined}
-                details={failureCode ? [failureCode] : undefined}
+                details={failureDetails.length ? failureDetails : undefined}
               />
             ) : deployment.state === 'succeeded' && deployment.operation === 'teardown' && content.teardown?.machines.length ? (
               // A removal leads with what it stopped, what it did to each volume and what stays (R20-D4).

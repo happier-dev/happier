@@ -7,6 +7,7 @@ import { projectSessionHandoffFailureDetails } from '@happier-dev/protocol/actio
 import { LocalServiceEstablishmentFailureV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { SessionGoalControlFailureV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import { DEPLOYMENT_TARGET_LINK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DeploymentExecutionFailureDetailsV1Schema } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { readDeploymentTemplateInstantiationPartialV1 } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
 import { mapUnknownErrorToControlError } from '@/cli/control/controlErrorMapping';
 import { logger } from '@/ui/logger';
@@ -120,6 +121,7 @@ export function formatCliActionFailureText(
     isRecord(projected.details) ? projected.details.establishmentFailure : undefined,
   );
   const exitCode = establishment.data?.exitCode;
+  const rollbackFailureCode = DeploymentExecutionFailureDetailsV1Schema.safeParse(projected.details).data?.rollbackFailureCode;
   const terminalField = (value: string) => stripVTControlCharacters(value).replace(/\p{Cc}/gu, ' ');
   const diagnostics = [
     cause && heading !== projected.code ? `Code: ${terminalField(projected.code)}` : null,
@@ -129,6 +131,7 @@ export function formatCliActionFailureText(
     cause && 'nativeErrorCode' in cause && cause.nativeErrorCode ? `Native code: ${cause.nativeErrorCode}` : null,
     reason ? `Reason: ${reason}` : null,
     exitCode !== undefined ? `Exit code ${exitCode}` : null,
+    rollbackFailureCode ? `Automatic rollback failed: ${terminalField(rollbackFailureCode)}` : null,
     ...(handoff && 'diagnostics' in handoff ? handoff.diagnostics.map(({ code, details }) =>
       `Handoff diagnostic: ${code} (${details.pathKind})`) : []),
     projected.requestId ? `requestId: ${terminalField(projected.requestId)}` : null,

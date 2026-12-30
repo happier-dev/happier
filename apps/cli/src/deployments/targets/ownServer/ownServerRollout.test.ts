@@ -86,10 +86,11 @@ it.each([
     { autoRestore: false, members: 1, baseline: true, migrationPolicy: 'rollbackCodeOnly', failure: 'machine_unavailable', restores: 0, state: 'failed' },
     { autoRestore: true, members: 1, baseline: true, migrationPolicy: 'rollbackCodeOnly', migrationFailed: true, failure: 'deployment_migration_failed', restores: 0, state: 'failed' },
     { autoRestore: false, members: 1, baseline: true, migrationPolicy: 'restoreBackupAndRollbackCode', migrationFailed: true, failure: 'deployment_migration_failed', restores: 0, state: 'failed' },
+    { autoRestore: false, members: 1, baseline: true, migrationPolicy: 'restoreBackupAndRollbackCode', migrationFailed: true, rollbackFailure: 'action_forbidden', failure: 'deployment_migration_failed', restores: 0, state: 'failed' },
     { autoRestore: false, members: 1, baseline: true, migrationPolicy: 'restoreBackupAndRollbackCode', failure: 'machine_unavailable', restores: 0, state: 'failed' },
     { autoRestore: true, members: 2, baseline: true, migrationPolicy: 'ask', failure: 'machine_unavailable', restores: 0, state: 'failed' },
     { autoRestore: true, members: 2, baseline: true, restoreBackupId: 'recorded-backup', failure: 'backup_required', restores: 0, state: 'failed' },
-] as const)('honors automatic restore=$autoRestore for $members member(s) after $failure (baseline=$baseline, server=$serverCancellation, unknownAck=$childUnknownAck, placement=$advancePlacement, bindings=$editBindings, retry=$retryAfterEnvironmentEdit, migration=$migrationPolicy, expected=$expectedDown)', async scenario => {
+] as const)('honors automatic restore=$autoRestore for $members member(s) after $failure (baseline=$baseline, server=$serverCancellation, unknownAck=$childUnknownAck, placement=$advancePlacement, bindings=$editBindings, retry=$retryAfterEnvironmentEdit, migration=$migrationPolicy, rollbackFailure=$rollbackFailure, expected=$expectedDown)', async scenario => {
     const { autoRestore, members, baseline, failure, restores, state } = scenario;
     const expectedDown = 'expectedDown' in scenario;
     const operationScope = { accountId: 'account-expected', machineId: 'controller' };
@@ -109,6 +110,8 @@ it.each([
     const retryAfterEnvironmentEdit = 'retryAfterEnvironmentEdit' in scenario && scenario.retryAfterEnvironmentEdit;
     const migrationPolicy = 'migrationPolicy' in scenario ? scenario.migrationPolicy : undefined;
     const recoverData = migrationPolicy === 'restoreBackupAndRollbackCode';
+    const rollbackAfterFailedMigration = recoverData && 'migrationFailed' in scenario;
+    const rollbackFailureCode = 'rollbackFailure' in scenario ? scenario.rollbackFailure : undefined;
     const environment = createDeploymentEnvironmentDetailV1();
     environment.content.ownServer = OwnServerEnvironmentConfigurationV1Schema.parse({ ...environment.content.ownServer,
         autoRestorePreviousRelease: autoRestore,
@@ -283,6 +286,7 @@ it.each([
             expect(receipt.deployment.state).toBe('failed');
             expect(childContext.runtimeAccountId).toBe('requester');
             recoveryRequests.push({ actionId, input });
+            if (rollbackFailureCode) return { ok: false, errorCode: rollbackFailureCode, error: rollbackFailureCode };
             return { ok: true, result: { deploymentId: 'recovery', state: 'succeeded' } };
         },
     }) } : context;
@@ -310,7 +314,7 @@ it.each([
         { ...structuredClone({ environment, link, receipt, servingReceipt: baseline ? uniform : null }),
             retainedSourceIntent: null, signal: controller.signal });
     const executed = (async () => {
-        if (!expectedDown) return retryAfterEnvironmentEdit
+        if (!expectedDown) return retryAfterEnvironmentEdit || rollbackAfterFailedMigration
             ? createOwnServerDeploymentTargetForHost(host).execute(executionRequest) : runRollout(request);
         const spec = getActionSpec('deployments.deploy');
         const runner = createActionOperationRunner({ store: operationStore,
@@ -343,8 +347,14 @@ it.each([
         expect(operationStore.get(operationScope, receipt.deployment.actionOperationId)?.state).not.toBe('running');
     }
     const outcome = await executed;
-    expect(outcome).toMatchObject('restoreBackupId' in scenario || retryAfterEnvironmentEdit
+    expect(outcome).toMatchObject('restoreBackupId' in scenario || retryAfterEnvironmentEdit || rollbackAfterFailedMigration
         ? { ok: false, errorCode: failure } : { ok: true, state });
+    if (rollbackFailureCode) {
+        expect(outcome).toMatchObject({ details: {
+            failure: { code: failure }, rollbackFailureCode,
+        } });
+        expect(outcome).not.toHaveProperty('details.cleanupFailure');
+    }
     expect(JSON.stringify(outcome)).not.toContain('private-native-error-sentinel');
     if ('serverCancellation' in scenario) {
         expect(receipt.deployment.state).toBe(state);

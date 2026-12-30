@@ -2452,6 +2452,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     logsAvailable: projectDeploymentReceiptFactsV1(settled.receipt).logs.length > 0,
                     ...(nativeCleanupWarnings.length ? { nativeCleanupWarnings } : {}),
                     ...(cleanupFailure ? { cleanupFailure } : {}),
+                    ...(result.rollbackFailureCode ? { rollbackFailureCode: result.rollbackFailureCode } : {}),
                 });
                 return { ok: false, errorCode,
                     error: `${errorCode} (${knownFailure.phase})${cleanupFailed ? '; candidate cleanup failed' : ''}`,

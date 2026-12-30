@@ -12,6 +12,20 @@ import { LOCAL_SERVICES_PRESENTATION } from '@/cli/actions/localServicesPresenta
 import { HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1 } from '@happier-dev/protocol/home/governance/accounts';
 import { HomeMtlsMappingReviewV1Schema } from '@happier-dev/protocol/home/governance/settings';
 
+it('prints the automatic rollback refusal beside the original migration failure', () => {
+  const errorCode = 'deployment_migration_failed';
+  const rollbackFailureCode = 'action_forbidden';
+  const failure = normalizeActionExecuteResult({ ok: false, errorCode, error: errorCode, details: {
+    serverId: 'home', environmentId: 'environment', targetLinkId: 'target', deploymentId: 'deployment',
+    failure: { code: errorCode, phase: 'activate' }, rollbackFailureCode,
+  } });
+  if (failure.ok) throw new Error('Expected a failed deployment');
+  expect(projectCliActionFailure(failure)).toMatchObject({ code: errorCode, details: { rollbackFailureCode } });
+  const text = formatCliActionFailureText(undefined, failure);
+  expect(text).toContain(errorCode);
+  expect(text).toContain(rollbackFailureCode);
+});
+
 it('carries the API token refusal from the Home to the terminal', () => {
   const refusal = {
     ok: false as const,
