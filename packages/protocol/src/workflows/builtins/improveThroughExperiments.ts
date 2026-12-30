@@ -1,5 +1,6 @@
 import { MACHINES_COMMAND_RUN_ACTION_ID_V1 } from '../../actions/actionIds.js';
 import { WORKFLOW_EXPERIMENT_EVALUATE_ACTION_ID_V1 } from '../workflowEffectActionIdsV1.js';
+import { WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1 } from '../workflowStartPreparationV1.js';
 import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } from '../workflowStarterOriginV1.js';
 import { WORKFLOW_EXPERIMENT_CHECK_INSTRUCTIONS, workflowExperimentCheckBlocks } from '../workflowExperimentV1.js';
 import type { WorkflowDefinitionV1, WorkflowActionLeafV1, WorkflowBlock } from '../workflowV1.js';
@@ -100,6 +101,21 @@ const comparedInputs = { conditions: result('compare-rule', ['conditions']), rep
 const candidateInputs = { rule: result('what-counts-now'), round: { kind: 'iteration', field: 'index' } as const,
   baseline: result('baseline-repeats', [], outer(1)), measurements: optional(result('repeat-measure')),
   build: optional(result('build')) };
+const stopTrying: Extract<WorkflowCondition, { kind: 'any' }> = { kind: 'any', conditions: [
+  equals(result('evaluate', ['goodEnough']), true),
+  equals(input('mode'), 'try_one_change'),
+  { kind: 'all', conditions: [
+    equals(input('boldness'), 'careful'),
+    { kind: 'compare', operator: 'gte', left: misses, right: input('strikes') },
+  ] },
+] };
+const roundAnswer = result('ask-me');
+const comparison = result('evaluate', ['comparison']);
+const comparisonReason = result('evaluate', ['comparison', 'candidates', 0, 'reason']);
+const unresolvedGuard: WorkflowCondition = { kind: 'all', conditions: [
+  exists(comparisonReason), equals(comparisonReason, 'guard_unresolved'),
+] };
+const admittedRound = (path: (string | number)[]) => result('what-counts-now', path);
 const confirmationInputs = { selection: result('select-for-confirmation', ['selection']),
   measurements: optional(result('confirmation-repeats')) };
 
@@ -121,11 +137,13 @@ export const IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1: WorkflowDefinitionV1 = {
     { name: 'now', valueType: 'json', required: false },
     { name: 'aimFor', valueType: 'string', required: false, default: '' },
     { name: 'boldness', valueType: 'string', enum: ['careful', 'big_steps', 'from_scratch'], required: false, default: 'big_steps' },
+    { name: 'afterRound', valueType: 'string', enum: ['continue', 'ask_me'], required: false, default: 'continue' },
     { name: 'repeats', valueType: 'number', required: false, default: 1 },
     { name: 'strikes', valueType: 'number', required: false, default: 3 },
     { name: 'maxTries', valueType: 'number', required: true },
     { name: 'maxElapsedMs', valueType: 'number', required: true },
     { name: 'note', valueType: 'string', required: false, default: '' },
+    { name: WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1, valueType: 'json', required: false, default: null },
   ],
   blocks: [
     { kind: 'action', id: 'compare-rule', name: 'Read the existing versions', actionId, onlyWhen: comparing,
@@ -169,13 +187,8 @@ export const IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1: WorkflowDefinitionV1 = {
         kind: 'until',
         maxIterations: { kind: 'input', name: 'maxTries' },
         maxElapsedMs: { kind: 'input', name: 'maxElapsedMs' },
-        stopWhen: { kind: 'any', conditions: [
-          equals(result('evaluate', ['goodEnough']), true),
-          equals(input('mode'), 'try_one_change'),
-          { kind: 'all', conditions: [
-            equals(input('boldness'), 'careful'),
-            { kind: 'compare', operator: 'gte', left: misses, right: input('strikes') },
-          ] },
+        stopWhen: { kind: 'any', conditions: [...stopTrying.conditions,
+          { kind: 'all', conditions: [exists(roundAnswer), equals(roundAnswer, 'finish')] },
         ] },
       },
       onlyWhen: { kind: 'all', conditions: [improving, hasBaseline] },
@@ -190,7 +203,13 @@ export const IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1: WorkflowDefinitionV1 = {
           document: document('Build one isolated candidate. Use the admitted rule, the retained best and the lessons. For a different beginning, leave the best aside and take another approach from the original base. Commit the candidate in your assigned worktree. Record the idea, change and lesson. Do not run the measurement or confirmation suite.'),
           execution: { roleId: 'builder', workspace: { ...original, baseRevision: optional(result('what-counts-now', ['baseRevision'])) },
             conversation: { kind: 'fresh' } },
-          input: [result('what-counts-now')], onFailure: { then: 'continue' },
+          input: [
+            admittedRound(['objective']), admittedRound(['conditions']), admittedRound(['aimFor']),
+            admittedRound(['goodEnough']), admittedRound(['note']), admittedRound(['beginning']),
+            optional(admittedRound(['previous', 'incumbent', 'readings', 0, 'source', 'revision'])),
+            optional(admittedRound(['previous', 'recentLessons'])), optional(admittedRound(['previous', 'olderLessons'])),
+          ],
+          onFailure: { then: 'continue' },
           result: { kind: 'json', schema: { type: 'object', required: ['idea', 'change', 'lesson'], additionalProperties: false,
             properties: { idea: { type: 'string' }, change: { type: 'string' }, lesson: { type: 'string' } } } },
         },
@@ -205,6 +224,18 @@ export const IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1: WorkflowDefinitionV1 = {
         {
           kind: 'action', id: 'evaluate', name: 'Evaluate the candidate', runWhen: 'always', actionId,
           input: { phase: literal('evaluate'), ...candidateInputs },
+        },
+        {
+          kind: 'wait', id: 'ask-me', name: 'Ask me',
+          document: document('Review the result of this round. Continue within the agreed limits or finish with the best version so far.'),
+          input: [comparison],
+          choices: [{ id: 'continue', label: 'Continue' }, { id: 'finish', label: 'Finish with the best so far' }],
+          // Only while another round can follow; otherwise there is nothing to answer.
+          onlyWhen: { kind: 'all', conditions: [
+            not(stopTrying),
+            { kind: 'compare', operator: 'lt', left: { kind: 'iteration', field: 'position' }, right: input('maxTries') },
+            { kind: 'any', conditions: [unresolvedGuard, equals(input('afterRound'), 'ask_me')] },
+          ] },
         },
       ],
     },

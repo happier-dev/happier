@@ -66,6 +66,7 @@ const readingReport = ({ value, revision, condition = latencyCondition }: Experi
 
 async function runExperimentCorrection(options: {
   inputs?: Record<string, WorkflowJsonValue>;
+  answerAfterRound?: 'continue' | 'finish';
   runId?: string;
   samples: readonly ExperimentSample[];
   baselineCommand?: { exitCode: number; stdout: string };
@@ -106,6 +107,7 @@ async function runExperimentCorrection(options: {
   const invocations: Array<{ command: string; directory?: string }> = [];
   const samples = [...options.samples];
   const agentTurns: string[] = [];
+  const builderInputs: string[] = [];
   const workspaces: unknown[] = [];
   const checked: Array<{ revision?: string; conversation?: unknown; permissionMode: unknown }> = [];
   const checks = [...options.checks ?? []];
@@ -175,7 +177,7 @@ async function runExperimentCorrection(options: {
       return { exitCode: 0, stdout: '', stderr: '', ...(command.report ? { report: readingReport(sample!) } : {}) };
     },
   });
-  const result = await createWorkflowCoordinator({
+  const coordinator = () => createWorkflowCoordinator({
     ...deps(store, async (params): Promise<WorkflowStepExecutionResult> => {
       await params.beforeInputAdmission();
       agentTurns.push(params.step.id);
@@ -194,6 +196,7 @@ async function runExperimentCorrection(options: {
           conditionId: cardCondition.id, status, reason: status === 'met' ? 'Card checkout succeeded' : 'Card checkout rejected payment',
         }] } };
       }
+      builderInputs.push(params.input.text);
       return { kind: 'completed', resultEncoding: 'typed', result: {
         idea: 'Candidate', change: 'Changed the price page', lesson: 'Price page lesson',
       } };
@@ -205,11 +208,24 @@ async function runExperimentCorrection(options: {
           project: { machineId: params.workspace.machineId, directory: params.workspace.directory } } }),
       observeRun: async () => { throw new Error('the process boundary returns settled evidence'); },
     },
-  }).run({ ...materialized.snapshot, runId });
+  });
+  const request = { ...materialized.snapshot, runId };
+  const initial = await coordinator().run(request);
+  let result = initial;
+  if (options.answerAfterRound) {
+    expect(initial.state).toBe('waiting_for_review');
+    const waiting = store.list().find(row => row.blockId === 'ask-me');
+    expect(waiting).toMatchObject({ lifecycle: 'waiting_for_review' });
+    if (!waiting) throw new Error('Expected the experiment to pause for the person');
+    expect(agentTurns).toEqual(['build']);
+    await store.commitFact({ key: waiting.key, lifecycle: 'completed', result: options.answerAfterRound,
+      review: { decision: { kind: 'use_result', requestedFromContentRevision: '0' } } });
+    result = await coordinator().run(request);
+  }
   const retained = await Promise.all(store.list().map(row => store.readInvocationBindingRow(row.recordId)));
   const projected = projectExperimentRun(createWorkflowRunSummaryFixture({ id: runId, state: 'succeeded' }),
     retained.flatMap(row => row?.progress ? [{ index: row.index, progress: row.progress }] : []));
-  return { result, projected, agentTurns, commands, invocations, workspaces, checked, retained, opened: openedRun, records: store.list() };
+  return { result, projected, agentTurns, builderInputs, commands, invocations, workspaces, checked, retained, opened: openedRun, records: store.list() };
 }
 
 describe('workflow loop outcomes', () => {
@@ -242,6 +258,20 @@ describe('workflow loop outcomes', () => {
       .resolves.toMatchObject({ state: 'succeeded' });
     expect(ran).toEqual(['judge', 'matched']);
   });
+  it.each(['continue', 'finish'] as const)('reopens an experiment parked after a round and honors %s', async (answerAfterRound) => {
+    const { result, records, agentTurns } = await runExperimentCorrection({
+      inputs: { maxTries: 2, afterRound: 'ask_me', boldness: 'careful' }, answerAfterRound,
+      samples: [{ value: 3.4, revision: originalRevision },
+        { value: 4, revision: candidateRevision }, { value: 4.1, revision: 'c'.repeat(40) }],
+    });
+    expect(result.state).toBe('succeeded');
+    expect(agentTurns).toEqual(answerAfterRound === 'continue' ? ['build', 'build'] : ['build']);
+    expect(records.filter(row => row.blockId === 'evaluate' && row.lifecycle === 'completed'))
+      .toHaveLength(answerAfterRound === 'continue' ? 2 : 1);
+    expect(records.filter(row => row.blockId === 'ask-me' && row.lifecycle === 'completed'))
+      .toEqual([expect.objectContaining({ result: answerAfterRound })]);
+  });
+
   it('keeps 1.8 s with working payments and retains 1.2 s with broken payments and its refusal', async () => {
     const { projected, commands } = await runExperimentCorrection({
       inputs: { conditions: [latencyCondition, paymentsCondition] },
@@ -376,6 +406,36 @@ describe('workflow loop outcomes', () => {
         HAPPIER_EXPERIMENT_RESET: '/checks/reset-data',
       })),
     ]);
+  });
+
+  it('gives the next builder the kept version and lessons while keeping evaluator evidence private', async () => {
+    const { builderInputs, records } = await runExperimentCorrection({
+      inputs: { boldness: 'careful', note: 'Keep card checkout as it is' },
+      samples: [{ value: 3.4, revision: originalRevision },
+        { value: 1.8, revision: candidateRevision }, { value: 2.6, revision: 'c'.repeat(40) },
+        { value: 1.8, revision: candidateRevision }],
+    });
+    expect(builderInputs).toHaveLength(2);
+    expect(builderInputs[1]).toContain(candidateRevision);
+    expect(builderInputs[1]).toContain('Price page lesson');
+    expect(builderInputs[1]).toContain('Keep card checkout as it is');
+    expect(records.filter(row => row.blockId === 'evaluate')[1]?.result).toMatchObject({
+      incumbent: { readings: [expect.objectContaining({ source: expect.objectContaining({ revision: candidateRevision }) })] },
+    });
+    expect(builderInputs[1]).not.toContain('invocationRecordId');
+  });
+
+  it('parks on a required condition the independent checker could not establish', async () => {
+    const { result, agentTurns, records } = await runExperimentCorrection({
+      inputs: { conditions: [latencyCondition, cardCondition], boldness: 'careful' },
+      checks: ['not_known'],
+      samples: [{ value: 3.4, revision: originalRevision }, { value: 1.8, revision: candidateRevision }],
+    });
+    expect(result.state).toBe('waiting_for_review');
+    expect(agentTurns).toEqual(['build', 'check-candidate']);
+    expect(records.find(row => row.blockId === 'ask-me')).toMatchObject({
+      lifecycle: 'waiting_for_review', input: { input: [{ candidates: [{ reason: 'guard_unresolved' }] }] },
+    });
   });
 
   it('forks the next candidate from the retained winning commit', async () => {

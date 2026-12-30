@@ -1,3 +1,4 @@
+import { supportsWorkflowAnotherRoundV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
 import { buildImplementReviewFindingsWorkflowV1 } from '@happier-dev/protocol/workflows/builtins/implementReviewFindings';
 import { ReviewCommentListActionRequestV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import { createReviewCommentListPredicate } from '@happier-dev/protocol/reviews/comments/queries';
@@ -1955,6 +1956,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     const snapshot = h.openRetainedSnapshot(runId);
     expect(snapshot.origin).toMatchObject({ kind: 'direct' });
     expect(snapshot.origin).not.toHaveProperty('originSessionId');
+    expect(supportsWorkflowAnotherRoundV1(snapshot.authoredDefinition)).toBe(true);
     expect(snapshot.materializedLeaves.find(leaf => leaf.blockId === 'build')).toMatchObject({
       role: { roleId: 'builder' }, selection: { agentTarget: otherAgentTarget },
     });
