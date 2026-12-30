@@ -433,6 +433,7 @@ function skippedSupersededResult(direction: MessagePageDirection): SessionMessag
 
 type SessionMessagesPagePipelineParams = {
     sessionId: string;
+    agentId?: string | null;
     purpose: MessagePagePurpose;
     page: SessionMessagesPageRequest;
     prefetchedPage?: SessionMessagesPageV1;
@@ -585,7 +586,9 @@ async function applySessionMessagesPage(
         || (session.serverId && areServerProfileIdentifiersEquivalent(session.serverId, params.serverId)))
         ? session
         : readSessionListRowForServerId(state?.sessionListRowsByServerId, params.serverId, params.sessionId);
-    const agentId = sourceSession ? readSessionRowPresentationAgentId(sourceSession) : null;
+    const agentId = params.agentId !== undefined
+        ? params.agentId
+        : sourceSession ? readSessionRowPresentationAgentId(sourceSession) : null;
     measureMessageNormalization(params.purpose, decryptedMessages.length, () => {
         for (let i = 0; i < decryptedMessages.length; i++) {
             const decrypted = decryptedMessages[i];

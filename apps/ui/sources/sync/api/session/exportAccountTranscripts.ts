@@ -1,3 +1,4 @@
+import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { getSessionStorageKind } from '@/sync/domains/session/sessionStorageKind';
 import { fetchSessionListPageCompat } from '@/sync/engine/sessions/sessionHttpCompat';
@@ -57,7 +58,7 @@ function withTranscriptExport<T>(options: ExportOptions, work: (read: {
                 if (session.encryptionMode !== 'plain' && session.encryptionMode !== 'e2ee') throw new Error('Transcript encryption unavailable');
                 const reader = resolveSessionContentReader(encryption, authority.context.targetServerId);
                 return await readTranscriptForExport({
-                    sessionId, seqs, format: options.format, includeSubagents: options.includeSubagents, encryptionMode: session.encryptionMode,
+                    sessionId, seqs, agentId: readSessionPresentationAgentId(session), format: options.format, includeSubagents: options.includeSubagents, encryptionMode: session.encryptionMode,
                     request, getSessionEncryption: (id) => reader?.getSessionEncryption(id) ?? null, shouldContinue: isCurrent,
                     signal: guard.signal,
                 });

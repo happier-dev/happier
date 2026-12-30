@@ -148,6 +148,7 @@ export function createSessionMessageMetaSchema(zod: typeof z) {
       happierHostOnboardingV1: zod.catch(zod.optional(SessionHostOnboardingPresentationV1Schema), undefined),
       ...createClaudePredecessorMessageMetaShape(zod),
       sentFrom: z.optional(createSentFromSchema(zod)),
+      phase: zod.catch(zod.optional(zod.literal('commentary')), undefined),
       /**
        * High-level origin of the message, used by agents to avoid treating
        * self-sent client traffic as a "new prompt" event.

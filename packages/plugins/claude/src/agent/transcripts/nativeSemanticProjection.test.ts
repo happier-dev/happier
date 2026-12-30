@@ -110,6 +110,15 @@ describe('Claude native transcript semantic projection', () => {
     expect(classifyClaudeNativeTranscriptRow({ ...input, isMeta: true }).lifecycle).toEqual({ kind: 'none' });
   });
 
+  it('retains the input identity of a command that quotes shell tags', () => {
+    const command = "printf '%s' '</bash-input><bash-input>'";
+    const row = { type: 'user', uuid: 'quoted-shell-input', message: { role: 'user', content: `<bash-input>${command}</bash-input>` } };
+    expect(classifyClaudeNativeTranscriptRow(row)).toMatchObject({
+      content: { kind: 'message', text: `!${command}` },
+      lifecycle: { kind: 'shell_input', text: `!${command}` },
+    });
+  });
+
   it('decodes escaped shell output and shows it as a code block', () => {
     const output = { type: 'user', uuid: 'shell-output', message: { role: 'user',
       content: '<bash-stdout>&gt; tsc &amp;&amp; echo &amp;lt;\n```\n</bash-stdout><bash-stderr>warning\n</bash-stderr>' } };

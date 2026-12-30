@@ -708,7 +708,7 @@ function normalizeParsedRawRecord(
                 content: [{ type: 'text', text, uuid: id, parentUUID: null }],
                 ...(sidechainId ? { sidechainId } : {}),
                 isSidechain: Boolean(sidechainId),
-                meta: raw.meta,
+                meta: { ...raw.meta, phase: 'commentary' },
             };
         }
         return {
@@ -1208,7 +1208,7 @@ function normalizeParsedRawRecord(
                         parentUUID: null,
                         ...(peer ? { peer } : {}),
                     }],
-                    meta: raw.meta
+                    meta: raw.content.data.phase === 'commentary' ? { ...raw.meta, phase: 'commentary' } : raw.meta,
                 } satisfies NormalizedMessage;
             }
               if (raw.content.data.type === 'tool-call') {

@@ -88,9 +88,11 @@ function createClaudeAgentMessageRaw(
     text: string,
     peer?: ClaudeNativePeerSender,
     streamMessageId?: string | null,
+    phase?: 'commentary',
 ): AgentExternalSessionTranscriptItem['raw'] | null {
     return createClaudeAgentSemanticRaw({
         type: 'message', message: text,
+        ...(phase ? { phase } : {}),
         ...(peer ? { peer } : {}),
         ...(streamMessageId ? { streamMessageId } : {}),
     });
@@ -430,10 +432,13 @@ function projectClaudeJsonlLine(params: ClaudeJsonlLineRecordParams & Readonly<{
                 withheldPart = true;
                 continue;
             }
-            const text = classification.lifecycle.kind === 'shell_output' && params.projection !== 'content_search'
+            const shellOutput = classification.lifecycle.kind === 'shell_output';
+            const text = shellOutput && params.projection !== 'content_search'
                 ? formatClaudeShellOutputMarkdown(part.text)
                 : part.text;
-            const raw = createClaudeAgentMessageRaw(text, undefined, preserveBaseIdentity ? streamMessageId : null);
+            const raw = createClaudeAgentMessageRaw(
+                text, undefined, preserveBaseIdentity ? streamMessageId : null, shellOutput ? 'commentary' : undefined,
+            );
             if (!raw) continue;
             items.push({
                 ...identity,

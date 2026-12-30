@@ -604,7 +604,7 @@ export function classifyClaudeNativeTranscriptRow(
   }
   // Claude Code 2.1.302: bash input retains the bytes after the leading `!`.
   // Display and lifecycle correlation share the same logical shell command.
-  const shellRow = readClaudeShellRow(text);
+  const shellRow = readClaudeShellRow(text, { allowRepeatedInputTags: true });
   if (shellRow?.kind === 'input') {
     return {
       ...base,
