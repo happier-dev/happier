@@ -2453,6 +2453,80 @@ it('never shows schema or runtime text for a deleted system or a file the browse
     await vi.waitFor(() => expect(moved.root.querySelector('[role=alert]')?.textContent).toBe('The Figma file could not be imported.'));
 });
 
+it('closes the Studio import sheet when the page Retry places the remaining assets', async () => {
+    const { root, context, lifetime, work, artifact, discussions, retry } = studioFixture(1440);
+    let bytes = encodeDesignPackageV1({ snapshot: JSON.stringify(work), assets: [], fontFaces: [] });
+    let head = artifact.revision;
+    const readArtifact = () => ({ ...artifact, revision: head, body: { mime: DESIGN_PACKAGE_MIME_V1,
+        blobId: 'f99bbb17-f144-49b6-9aa3-f7d8f490a0cf', sizeBytes: bytes.length, sha256: computeSha256HexDigest(bytes) } });
+    const attempts: string[][] = [];
+    function placedAssets(packageBytes: Uint8Array) {
+        const saved = DesignWorkV1Schema.parse(JSON.parse(decodeDesignPackageV1(packageBytes).snapshot));
+        return Object.values(saved.frames).flatMap(frame => Object.values(frame.layerTree.nodes)
+            .flatMap(node => node.kind === 'element' && node.tag === 'img' ? [node.attributes.alt] : []));
+    }
+    const actionContext = {
+        accountScope: context.surface.accountScope, signal: lifetime.signal,
+        services: { actions: { async execute(id: string, value: unknown, options?: ActionExecutionOptions) {
+            if (id === 'artifact.get') {
+                options?.artifactBinaryTransfer?.opened?.(artifact.artifactId, bytes);
+                return { artifact: readArtifact() };
+            }
+            if (id !== 'artifact.update') throw new Error(id);
+            const destination = ArtifactActionInputSchemasV1['artifact.update'].parse(value);
+            if (!('uploadHandle' in destination)) throw new Error('Expected the staged package');
+            const upload = options?.artifactBinaryTransfer?.consume?.(destination);
+            if (!upload) throw new Error('The Artifact owner did not receive the package');
+            attempts.push(placedAssets(upload.bytes));
+            if (attempts.length === 2) throw new PluginError({ code: 'action_failed' });
+            expect(destination.expectedRevision).toEqual(head);
+            bytes = upload.bytes;
+            head = { ...head, bodyVersion: head.bodyVersion + 1 };
+            return { artifactId: artifact.artifactId, revision: head };
+        } } },
+    } as unknown as PluginAccountActionContext;
+    await act(() => mountDesignPageFixture({
+        ...context,
+        [Symbol.for('happier.pluginUi.privateHostedWebAccountDataTransport.v1')]: {
+            kind: 'available', acquireTransport: async () => ({ request: async (operation: PluginHostedWebArtifactBinaryOperationV1) => {
+                if (operation.operation === 'artifact.blob.read') return { kind: 'data', value: encodeBase64(bytes) };
+                if (operation.operation === 'artifact.blob.release') return { kind: 'data', value: null };
+                throw new Error(operation.operation);
+            } }),
+        },
+        hostApi: { async executeAction(id: string, input: unknown) {
+            if (id === 'artifact.get') return { artifact: readArtifact() };
+            if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+            if (id === 'discussion.list') return discussions;
+            if (id === DESIGN_ACTION_IDS.edit) return designActions[id].run(input, actionContext);
+            throw new Error(id);
+        } },
+    }));
+    const panel = await openInsertPanel(root, 'uploads');
+    await act(async () => insertChoice(panel, 'Import assets').click());
+    const names = ['circle.svg', 'rect.svg', 'ellipse.svg'];
+    const files = names.map(name => {
+        const svg = `<svg viewBox="0 0 10 10"><${name.split('.')[0]}/></svg>`;
+        const file = new File([svg], name, { type: 'image/svg+xml' });
+        Object.defineProperty(file, 'arrayBuffer', { value: async () => new TextEncoder().encode(svg).buffer });
+        return file;
+    });
+    const chooser = root.querySelector<HTMLInputElement>('input[aria-label="Import assets"]')!;
+    Object.defineProperty(chooser, 'files', { value: files });
+    await act(async () => chooser.dispatchEvent(new Event('change', { bubbles: true })));
+    const sheet = () => root.querySelector('[role="dialog"][aria-label="Import assets"]');
+    const submit = [...sheet()!.querySelectorAll('button')].find(button => button.textContent === 'Import into design')!;
+    await act(async () => submit.click());
+    expect(placedAssets(bytes)).toEqual(names.slice(0, 1));
+    expect(sheet()).not.toBeNull();
+    expect(retry.hidden).toBe(false);
+
+    await act(async () => retry.click());
+    expect(attempts).toEqual([names.slice(0, 1), names.slice(0, 2), names.slice(0, 2), names]);
+    expect(placedAssets(bytes)).toEqual(names);
+    expect(sheet()).toBeNull();
+});
+
 it('retries a failed Projects read inside the Studio asset import sheet', async () => {
     const { root, context, artifact, discussions } = studioFixture(1440);
     const checkout = { serverId: 'home', workspaceId: 'workspace', machineId: 'machine', rootPath: '/repo' };

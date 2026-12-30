@@ -52,10 +52,11 @@ type Props = Readonly<{
   executeAction: DesignAssetImportExecuteAction;
   presentFailure?: PresentDesignFailure;
   onOpenPack?: OpenDesignAssetPack;
+  onImportPlaced?: () => void;
   onImport(selection: DesignAssetImportSelection, onPlaced: () => void): Promise<boolean | void>;
 }>;
 
-export function DesignAssetImportPicker({ signal, defaultMode, initialItem, executeAction, presentFailure, onOpenPack, onImport }: Props) {
+export function DesignAssetImportPicker({ signal, defaultMode, initialItem, executeAction, presentFailure, onOpenPack, onImport, onImportPlaced }: Props) {
   const fileInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement>(null);
   const pendingImport = useRef<(() => void) | undefined>(undefined);
@@ -129,10 +130,11 @@ export function DesignAssetImportPicker({ signal, defaultMode, initialItem, exec
     setBusy(true);
     setError(undefined);
     const placed = () => {
-      if (signal.aborted || pendingImport.current !== placed) return;
+      if (signal.aborted || !fileInput.current || pendingImport.current !== placed) return;
       pendingImport.current = undefined;
       setPicked(undefined);
       setError(undefined);
+      onImportPlaced?.();
     };
     pendingImport.current = placed;
     try {

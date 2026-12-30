@@ -1980,15 +1980,13 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       {props.importAssets ? <div className="dce-libsave-body">
         <DesignAssetImportPicker key={mediaReview?.item.prepared.layerTree.roots[0]} signal={props.importAssets.signal}
           defaultMode={mediaReview ? 'editable' : 'keep-original'} {...(mediaReview ? { initialItem: mediaReview.item } : {})}
-          executeAction={props.importAssets.executeAction} onOpenPack={props.importAssets.onOpenPack} onImport={async ({ items }, onPlaced) => {
-          const inserted = await placeMedia(target => props.importAssets!.onImport(items, target, onPlaced),
-            { atFrameRoot: !mediaReview, target: mediaReview?.target });
-          if (inserted) {
+          executeAction={props.importAssets.executeAction} onOpenPack={props.importAssets.onOpenPack}
+          onImport={({ items }, onPlaced) => placeMedia(target => props.importAssets!.onImport(items, target, onPlaced),
+            { atFrameRoot: !mediaReview, target: mediaReview?.target })}
+          onImportPlaced={() => {
             closeAssetImport();
-            await mediaReview?.continueDrop?.();
-          }
-          return inserted;
-        }} />
+            void mediaReview?.continueDrop?.();
+          }} />
       </div> : null}
       <DesignAssetImportFolder onImport={props.onImportRepoFolder} chooseImport={props.chooseRepoFolderImport}
         hasCheckout={props.hasRepoFolderCheckout} onClose={closeAssetImport} />
