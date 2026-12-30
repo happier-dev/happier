@@ -370,6 +370,92 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
         if (settled.ok || settled.errorCode === 'outcome_unknown') return settled;
         throw Object.assign(createActionExecuteFailureError({ ok: false, errorCode: settled.errorCode, error: settled.errorCode }), { cause: settled });
     };
+    const shouldRollbackActivation = () => !backupRecovery && receipt.content.onFailure === 'rollbackAll'
+        && !receipt.content.steps.some(step => step.id === MIGRATION_STEP && step.state !== 'skipped');
+    const failActivation = async (executed: OwnServerDeploymentResult, attempted: readonly DeploymentTargetLinkHeaderV1['members'][number][],
+        failedTarget?: DeploymentTargetLinkHeaderV1['members'][number], failure?: DeploymentReceiptFailureV1): Promise<OwnServerRolloutResult> => {
+        if (failure) {
+            const nextContent = { ...receipt.content, failure };
+            const recorded = await applyRunningWrite(await write('running', nextContent), nextContent);
+            if (!recorded.ok) return recorded;
+            if (!current()) return finishChild(recorded);
+        }
+        const details = !executed.ok ? executed.details : undefined;
+        const nativeCleanup = details && typeof details === 'object' && 'cleanupFailure' in details
+            ? DeploymentExecutionFailureDetailsV1Schema.shape.cleanupFailure.safeParse(details.cleanupFailure).data
+            : undefined;
+        let cleanupFailure: ActionExecuteFailure | undefined = nativeCleanup ? {
+            ok: false, errorCode: nativeCleanup.code, error: nativeCleanup.code,
+            ...(nativeCleanup.failureCause ? { failureCause: nativeCleanup.failureCause } : {}),
+        } : undefined;
+        // The migration runs before the serving version is touched: when it failed, there is no code to put back.
+        const migrated = receipt.content.steps.some(step => step.id === MIGRATION_STEP && step.state === 'succeeded');
+        const migrationSettled = migrated || receipt.content.steps.some(step => step.id === MIGRATION_STEP && step.state === 'failed');
+        const migrationPolicy = receipt.content.ownServer?.approvedInputBasis.ownServer?.migrationFailurePolicy;
+        const restoreBackupId = migrationPolicy === 'restoreBackupAndRollbackCode'
+            ? receipt.content.ownServer?.preMigrationBackup?.source.snapshot.snapshotId : undefined;
+        if (request.actionId !== DEPLOYMENT_ROLLBACK_ACTION_ID_V1
+            && (migrated && migrationPolicy === 'rollbackCodeOnly' || migrationSettled && restoreBackupId)) {
+            const recovery = await readRecovery();
+            const settled = await write('failed');
+            if (!settled.ok || settled.state !== 'failed' || !recovery.selected) return settled;
+            const rolledBack = context.hostReviewedChild
+                ? await context.hostReviewedChild.invoke({
+                    action: DEPLOYMENT_ROLLBACK_ACTION_ID_V1, role: DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1,
+                    input: { serverId: request.input.serverId, environmentId: receipt.deployment.environmentId,
+                        deploymentId: recovery.selected.deployment.id, ...(restoreBackupId ? { restoreBackupId } : {}),
+                        requestKey: `${DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1}:${receipt.deployment.id}` },
+                })
+                : { ok: false as const, errorCode: 'credential_scope_denied' };
+            return { ...settled, ...(nativeCleanup ? { cleanupFailure: nativeCleanup } : {}),
+                ...(rolledBack.ok ? {} : { rollbackFailureCode: rolledBack.errorCode }) };
+        }
+        if (shouldRollbackActivation()) {
+            const recovery = await readRecovery();
+            if (recovery.selected) {
+                // A single-runtime no-migration rollout honors its
+                // reviewed manual-recovery choice. Fleet rollbackAll
+                // still converges every admitted member to uniform U.
+                if (recovery.link.members.length > 1
+                    || initial.environment.content.ownServer?.autoRestorePreviousRelease !== false) {
+                    for (const currentMember of recovery.link.members) {
+                        const retained = member(currentMember.machineId);
+                        // The native receiver has already settled this member on the recovery version.
+                        if (retained?.restoration === 'succeeded' && retained.incumbentStopped === false
+                            && retained.currentDeploymentId === recovery.selected.deployment.id
+                            && retained.installationId === currentMember.installationId
+                            && retained.actionOperationId === receipt.deployment.actionOperationId) continue;
+                        const restored = await dispatch(currentMember, 'restore', recovery.selected.deployment.id);
+                        if (unresolvedTransitionWrite) return unresolvedTransitionWrite;
+                        if (!current()) return finishChild(restored);
+                    }
+                }
+            }
+            else for (const currentMember of attempted) {
+                // A failed first activation has already tried removal
+                // while it held the native generation witness.
+                if (nativeCleanup && currentMember.machineId === failedTarget?.machineId) continue;
+                const cleaned = await dispatch(currentMember, 'cleanup', receipt.deployment.id);
+                if (unresolvedTransitionWrite) return unresolvedTransitionWrite;
+                if (!cleaned.ok) cleanupFailure ??= cleaned;
+                if (!current()) return finishChild(cleaned);
+            }
+        }
+        const settled = await write('failed');
+        let reportedCleanupFailure: NonNullable<DeploymentExecutionFailureDetailsV1['cleanupFailure']> | undefined;
+        if (settled.ok && cleanupFailure) {
+            reportedCleanupFailure = {
+                code: cleanupFailure.errorCode, phase: 'cleanup',
+                ...(cleanupFailure.failureCause ? { failureCause: cleanupFailure.failureCause } : {}),
+            };
+            await settleDeploymentCleanup('rollout_candidate_cleanup', () => {
+                throw createActionExecuteFailureError(cleanupFailure);
+            }, 'deployment.rollout.cleanup');
+        }
+        const outcome = settled.ok && !executed.ok && (backupRecovery || executed.errorCode === 'plan_changed'
+            || executed.errorCode === 'effect_in_progress') ? executed : settled;
+        return reportedCleanupFailure ? { ...outcome, cleanupFailure: reportedCleanupFailure } : outcome;
+    };
     try {
         if (admitted.selected && !enrollAfterActivate) {
             for (const target of joining) {
@@ -470,88 +556,8 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
             const row = member(target.machineId);
             if (!executed.ok && executed.errorCode === 'outcome_unknown' || row?.activation === 'outcome_unknown') return await write('outcome_unknown');
             if (!executed.ok || row?.activation !== 'succeeded' || row.health === 'unhealthy' || row.health === 'unknown') {
-                if (executed.ok && !receipt.content.failure) {
-                    const nextContent = { ...receipt.content, failure: projectFailure('activate', 'deployment_health_failed') };
-                    const recorded = await applyRunningWrite(await write('running', nextContent), nextContent);
-                    if (!recorded.ok) return recorded;
-                    if (!current()) return finishChild(recorded);
-                }
-                const details = !executed.ok ? executed.details : undefined;
-                const nativeCleanup = details && typeof details === 'object' && 'cleanupFailure' in details
-                    ? DeploymentExecutionFailureDetailsV1Schema.shape.cleanupFailure.safeParse(details.cleanupFailure).data
-                    : undefined;
-                let cleanupFailure: ActionExecuteFailure | undefined = nativeCleanup ? {
-                    ok: false, errorCode: nativeCleanup.code, error: nativeCleanup.code,
-                    ...(nativeCleanup.failureCause ? { failureCause: nativeCleanup.failureCause } : {}),
-                } : undefined;
-                const migrationRan = receipt.content.steps.some(step => step.id === MIGRATION_STEP && step.state !== 'skipped');
-                // The migration runs before the serving version is touched: when it failed, there is no code to put back.
-                const migrated = receipt.content.steps.some(step => step.id === MIGRATION_STEP && step.state === 'succeeded');
-                const migrationSettled = migrated || receipt.content.steps.some(step => step.id === MIGRATION_STEP && step.state === 'failed');
-                const migrationPolicy = receipt.content.ownServer?.approvedInputBasis.ownServer?.migrationFailurePolicy;
-                const restoreBackupId = migrationPolicy === 'restoreBackupAndRollbackCode'
-                    ? receipt.content.ownServer?.preMigrationBackup?.source.snapshot.snapshotId : undefined;
-                if (request.actionId !== DEPLOYMENT_ROLLBACK_ACTION_ID_V1
-                    && (migrated && migrationPolicy === 'rollbackCodeOnly' || migrationSettled && restoreBackupId)) {
-                    const recovery = await readRecovery();
-                    const settled = await write('failed');
-                    if (!settled.ok || settled.state !== 'failed' || !recovery.selected) return settled;
-                    const rolledBack = context.hostReviewedChild
-                        ? await context.hostReviewedChild.invoke({
-                            action: DEPLOYMENT_ROLLBACK_ACTION_ID_V1, role: DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1,
-                            input: { serverId: request.input.serverId, environmentId: receipt.deployment.environmentId,
-                                deploymentId: recovery.selected.deployment.id, ...(restoreBackupId ? { restoreBackupId } : {}),
-                                requestKey: `${DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1}:${receipt.deployment.id}` },
-                        })
-                        : { ok: false as const, errorCode: 'credential_scope_denied' };
-                    return { ...settled, ...(nativeCleanup ? { cleanupFailure: nativeCleanup } : {}),
-                        ...(rolledBack.ok ? {} : { rollbackFailureCode: rolledBack.errorCode }) };
-                }
-                if (!backupRecovery && !migrationRan && receipt.content.onFailure === 'rollbackAll') {
-                    const recovery = await readRecovery();
-                    if (recovery.selected) {
-                        // A single-runtime no-migration rollout honors its
-                        // reviewed manual-recovery choice. Fleet rollbackAll
-                        // still converges every admitted member to uniform U.
-                        if (recovery.link.members.length > 1
-                            || initial.environment.content.ownServer?.autoRestorePreviousRelease !== false) {
-                            for (const currentMember of recovery.link.members) {
-                                const retained = member(currentMember.machineId);
-                                // The native receiver has already settled this member on the recovery version.
-                                if (retained?.restoration === 'succeeded' && retained.incumbentStopped === false
-                                    && retained.currentDeploymentId === recovery.selected.deployment.id
-                                    && retained.installationId === currentMember.installationId
-                                    && retained.actionOperationId === receipt.deployment.actionOperationId) continue;
-                                const restored = await dispatch(currentMember, 'restore', recovery.selected.deployment.id);
-                                if (unresolvedTransitionWrite) return unresolvedTransitionWrite;
-                                if (!current()) return finishChild(restored);
-                            }
-                        }
-                    }
-                    else for (const currentMember of attempted) {
-                        // A failed first activation has already tried removal
-                        // while it held the native generation witness.
-                        if (nativeCleanup && currentMember.machineId === target.machineId) continue;
-                        const cleaned = await dispatch(currentMember, 'cleanup', receipt.deployment.id);
-                        if (unresolvedTransitionWrite) return unresolvedTransitionWrite;
-                        if (!cleaned.ok) cleanupFailure ??= cleaned;
-                        if (!current()) return finishChild(cleaned);
-                    }
-                }
-                const settled = await write('failed');
-                let reportedCleanupFailure: NonNullable<DeploymentExecutionFailureDetailsV1['cleanupFailure']> | undefined;
-                if (settled.ok && cleanupFailure) {
-                    reportedCleanupFailure = {
-                        code: cleanupFailure.errorCode, phase: 'cleanup',
-                        ...(cleanupFailure.failureCause ? { failureCause: cleanupFailure.failureCause } : {}),
-                    };
-                    await settleDeploymentCleanup('rollout_candidate_cleanup', () => {
-                        throw createActionExecuteFailureError(cleanupFailure);
-                    }, 'deployment.rollout.cleanup');
-                }
-                const outcome = settled.ok && !executed.ok && (backupRecovery || executed.errorCode === 'plan_changed'
-                    || executed.errorCode === 'effect_in_progress') ? executed : settled;
-                return reportedCleanupFailure ? { ...outcome, cleanupFailure: reportedCleanupFailure } : outcome;
+                return await failActivation(executed, attempted, target, executed.ok && !receipt.content.failure
+                    ? projectFailure('activate', 'deployment_health_failed') : undefined);
             }
         }
         if (enrollAfterActivate) {
@@ -560,8 +566,14 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
             const enrolled = await host.enrollMemberRoutes!(request, { link: admitted.link, signal: initial.signal });
             await read();
             if (!current()) return finishChild(enrolled);
-            if (!enrolled.ok) return await write(enrolled.errorCode === 'outcome_unknown' ? 'outcome_unknown' : 'failed',
-                { ...receipt.content, failure: projectFailure('activate', enrolled.errorCode, enrolled) });
+            if (!enrolled.ok) {
+                const failure = projectFailure('activate', enrolled.errorCode, enrolled);
+                if (enrolled.errorCode === 'outcome_unknown') return await write('outcome_unknown', { ...receipt.content, failure });
+                if (!shouldRollbackActivation()) {
+                    return await write('failed', { ...receipt.content, failure });
+                }
+                return await failActivation(enrolled, attempted, undefined, failure);
+            }
         }
         // A known refused settlement is an execution failure, just like a
         // thrown native refusal. An uncertain transport outcome must retain
