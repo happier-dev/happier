@@ -153,9 +153,9 @@ describe('Action confirmations', () => {
             await expect(present({ actionId, input, preview: { summary: buildApprovalPreviewSummary(spec, input) },
                 context: { surface: 'ui', serverId } })).resolves.toBe(true);
             const [title, body, buttons] = vi.mocked(Modal.confirm).mock.calls.at(-1)!;
-            expect(title).toBe(readable ? 'Delete the phase "Legal check"?' : 'Delete this phase?');
-            expect(body).toBe(readable ? 'Its Task stays in this job.' : `Its Task stays in this job.\n\nTask: ${taskId}`);
-            expect(buttons).toMatchObject({ confirmText: 'Delete the phase', destructive: true });
+            expect(title).toBe(readable ? 'Delete Legal check?' : 'Delete this phase?');
+            expect(body).toBe(readable ? 'Its Task stays in Release the contract, directly under the job. What waits for what stays the same.' : `Its Task stays in Release the contract, directly under the job. What waits for what stays the same.\n\nTask: ${taskId}`);
+            expect(buttons).toMatchObject({ confirmText: 'Delete the phase', destructive: false });
             expect(homes.requestsFor(path).map(request => request.serverId)).toEqual([serverId]);
         } finally { account.dispose(); }
     });
@@ -174,7 +174,7 @@ describe('Action confirmations', () => {
         });
         expect(await preparePluginActionConfirmation({ isCurrent: () => true, accountScope: { serverId, accountId: 'reviewer' } },
             { action, input: { v: 1, taskId, ownerAccountId, expected } })).toEqual({
-            title: 'Delete the phase "Legal check"?', message: 'Its Task stays in this job.', confirmLabel: 'Delete the phase', destructive: true,
+            title: 'Delete Legal check?', message: 'Its Task stays in Release the contract, directly under the job. What waits for what stays the same.', confirmLabel: 'Delete the phase', destructive: false,
         });
         expect(homes.requestsFor(path).map(request => request.serverId)).toEqual([serverId]);
     });
