@@ -1,3 +1,5 @@
+import { readFile } from 'node:fs/promises';
+import { openZipEntriesV1, writeZipEntriesV1 } from '@happier-dev/protocol/archives/zipEntriesV1';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { OpenableContentSaveResultV1Schema, type OpenableContentRefV1 } from '@happier-dev/protocol/plugins/openableContent';
 import type { PluginUiSurfaceContextV1 } from '@happier-dev/protocol/plugins/ui';
@@ -395,11 +397,11 @@ it.each(['none', 'before', 'after', 'competing'] as const)('pins kept editions a
     expect(harness.rpcRequests).toEqual([]);
 });
 
-async function openTestWorkspaceFile(target: NonNullable<typeof harness>['scope']) {
+async function openTestWorkspaceFile(target: NonNullable<typeof harness>['scope'], filePath = 'selected.docx') {
     const { createWorkspaceFileOpenableContentBinding, createPluginSurfaceOpenableContentHandlers } =
         await import('@/components/plugins/surfaces/pluginSurfaceOpenableContent');
     const { createPluginSurfaceHostApi } = await import('@/components/plugins/surfaces/createPluginSurfaceHostApi');
-    const binding = createWorkspaceFileOpenableContentBinding({ target, filePath: 'selected.docx' });
+    const binding = createWorkspaceFileOpenableContentBinding({ target, filePath });
     const opened = await binding.stat();
     if (opened.status !== 'ready') throw new Error('Expected to open the selected file');
     const surfaceContext: PluginUiSurfaceContextV1 = {
@@ -485,6 +487,59 @@ it('opens the connected editor on the bytes the page saved, and on the old ones 
     expect(binding.readOpenedEdition?.()?.sha256).toBe(savedDigest);
     expect(announced).toEqual([savedDigest]);
 });
+
+async function largePricesWorkbook(edition: 'before' | 'after') {
+    const fixture = new URL(`../../../../../../packages/plugins/document-previews/test/fixtures/office/workbook-review-${edition}.xlsx`, import.meta.url);
+    const archive = await openZipEntriesV1(await readFile(fixture));
+    try {
+        const entries = await Promise.all(archive.entries.filter(entry => !entry.directory).map(async entry => {
+            const bytes = await entry.read();
+            if (entry.path !== 'xl/worksheets/sheet1.xml') return { path: entry.path, bytes };
+            // Store a real populated worksheet above the App's default inline ceiling.
+            const rows = Array.from({ length: 6000 }, (_, index) => {
+                const row = index + 11;
+                return `<row r="${row}"><c r="A${row}" t="n"><v>${row}</v></c></row>`;
+            }).join('');
+            const xml = new TextDecoder().decode(bytes)
+                .replace(/<dimension ref="[^"]+" \/>/, '<dimension ref="A1:D6010" />')
+                .replace('</sheetData>', `${rows}</sheetData>`);
+            return { path: entry.path, bytes: fileBytes(xml) };
+        }));
+        return await writeZipEntriesV1(entries);
+    } finally {
+        await archive.close();
+    }
+}
+
+it.each(['before', 'after'] as const)(
+    'stages a real Prices workbook and leaves the generic recovery window closed when finalize reply is lost %s the write',
+    async loss => {
+        const filename = 'prices.xlsx';
+        const path = `/repo/${filename}`;
+        const [original, prepared] = await Promise.all([largePricesWorkbook('before'), largePricesWorkbook('after')]);
+        const files = new Map([[path, original]]);
+        harness = await createWorkspaceFileDownloadHarness({ files });
+        const save = await openTestWorkspaceFile(harness.scope, filename);
+        harness.interruptNextUploadFinalize(loss === 'after');
+        const showModal = vi.spyOn(Modal, 'show');
+
+        const result = await save(Buffer.from(prepared).toString('base64'));
+
+        expect(harness.uploads).toHaveLength(1);
+        const upload = harness.uploads[0]!;
+        expect(upload).toMatchObject({ finalized: loss === 'after', finalizeAttempts: 1 });
+        expect(Buffer.compare(upload.bytes, prepared)).toBe(0);
+        const actual = files.get(path);
+        if (!actual) throw new Error('Expected to retain the selected Workbook');
+        expect(Buffer.compare(actual, loss === 'after' ? prepared : original)).toBe(0);
+        if (loss === 'after') {
+            expect(result).toMatchObject({ status: 'saved' });
+        } else {
+            expect(result).toEqual({ status: 'unconfirmed', current: 'original', canApplyAgain: false });
+        }
+        expect(showModal).not.toHaveBeenCalled();
+    },
+);
 
 it('reports the original after a lost finalize reply and leaves the generic window closed', async () => {
     vi.stubEnv('EXPO_PUBLIC_HAPPIER_SESSION_FILE_INLINE_MAX_BYTES', '4');
