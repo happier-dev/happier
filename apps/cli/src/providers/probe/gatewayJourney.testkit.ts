@@ -282,6 +282,7 @@ function createJourneyCodex(sessionId: string, endpoint: Readonly<{ endpointUrl:
       jobs.push(new Promise<void>(resolve => setImmediate(resolve)).then(async () => {
         let message = '';
         try {
+          await notify('turn/started', { threadId: sessionId, turn: { id: turnId, status: 'inProgress' } });
           const response = await fetch(`${endpoint.endpointUrl}/responses`, { method: 'POST',
             headers: { authorization: endpoint.renderedCredential, 'content-type': 'application/json' },
             body: JSON.stringify({ model: 'gateway-model', input: text, stream: true }), signal: controller.signal });
