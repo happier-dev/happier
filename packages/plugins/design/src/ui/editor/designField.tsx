@@ -1,4 +1,4 @@
-import { HappierValueField, type HappierValueFieldNumber } from '@happier-dev/plugin-ui/presentation';
+import { HappierValueField, type HappierValueFieldNumber } from '@happier-dev/plugin-ui/components';
 import type { ReactNode } from 'react';
 import { designTokenBinding, designTokenText } from './designWorkProjection.js';
 

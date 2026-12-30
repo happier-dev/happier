@@ -1,5 +1,5 @@
 /** The small controls the Effects and Color grading sections share: choice, switch, slider, number and effect row. */
-import type { HappierValueFieldNumber } from '@happier-dev/plugin-ui/presentation';
+import type { HappierValueFieldNumber } from '@happier-dev/plugin-ui/components';
 import type { KeyboardEvent, ReactNode } from 'react';
 import { DesignLiveRange } from './designEditorParts.js';
 import { Field } from './designField.js';

@@ -766,6 +766,7 @@ export {
 } from '../presentation/copresence/PresenceCapsule.js';
 // Live viewer input (browser, Computer and simulator viewers) and the disclosure caret authors compose.
 export { HappierLiveStreamInputLayer } from '../presentation/media/LiveStreamInputLayer.js';
+export { HappierValueField, type HappierValueFieldColors, type HappierValueFieldNumber, type HappierValueFieldProps } from '../presentation/form/ValueField.js';
 export {
   HappierDisclosureToggle,
   type HappierDisclosureCaretDensity,
