@@ -57,7 +57,7 @@ describe('Native request Inbox attention across database providers', () => {
         expect((await point())?.attention.reasons).not.toContain('user_action_required');
     });
 
-    it('asks for the open question of a Session whose process was lost, however long ago, until it is answered or archived', async () => {
+    it('asks for the open question of a Session whose process was lost, however long ago, until it is resumed or archived', async () => {
         const { id: accountId } = await db.account.create({ data: { encryptionMode: 'e2ee' } });
         const longAgo = new Date(Date.now() - 60 * 86_400_000);
         const issue = (code: string) => JSON.stringify({ v: 1, scope: 'primary_session', status: 'failed', code,
@@ -85,11 +85,26 @@ describe('Native request Inbox attention across database providers', () => {
         const asking = await db.session.create({ data: { ...lost, tag: randomUUID(), pendingUserActionRequestCount: 1 } });
         expect(await count()).toBe(1);
         expect(await reasons(asking.id)).toEqual(['user_action_required']);
+        // Nobody sends a kept answer or Dismiss before the person resumes the Session, so it goes on asking for them.
         await keepAnswer(asking.id, 1);
+        expect(await count()).toBe(1);
+        expect(await reasons(asking.id)).toEqual(['user_action_required']);
+        // The resumed runner took the words and closed the old question.
+        await db.session.update({ where: { id: asking.id }, data: { active: true, lastActiveAt: new Date(), pendingUserActionRequestCount: 0 } });
         expect(await count()).toBe(0);
         expect(await reasons(asking.id)).toEqual([]);
 
-        // Which of several requests an encrypted answer belongs to is unknown, so the Session stays until it is archived.
+        // An answer kept while the computer only seemed to be away: the process turns out to be lost, so it needs a resume too.
+        const away = await db.session.create({ data: { ...lost, tag: randomUUID(), pendingUserActionRequestCount: 1,
+            latestTurnStatus: null, lastRuntimeIssue: null } });
+        await keepAnswer(away.id, 1);
+        expect(await reasons(away.id)).toEqual([]);
+        await db.session.update({ where: { id: away.id }, data: { latestTurnStatus: 'failed', lastRuntimeIssue: issue('session_host_lost') } });
+        expect(await count()).toBe(1);
+        expect(await reasons(away.id)).toEqual(['user_action_required']);
+        await db.session.update({ where: { id: away.id }, data: { archivedAt: new Date() } });
+        expect(await count()).toBe(0);
+
         const several = await db.session.create({ data: { ...lost, tag: randomUUID(), pendingUserActionRequestCount: 1, pendingPermissionRequestCount: 1 } });
         await keepAnswer(several.id, 1);
         await keepAnswer(several.id, 2);

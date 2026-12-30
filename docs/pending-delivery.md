@@ -181,8 +181,9 @@ its requests are closed, with one exception: after a lost process
 questions, not its permissions or plans (`isQuestionAnsweredAfterResume`). It says
 there that the agent gets the answer once the Session is resumed.
 
-Home counts these requests in Needs you until they are answered or the Session is
-resumed or archived (`attachNativeRequestAttentionFactsInTx`). It stores only
+Home counts these requests in Needs you until the Session is resumed or archived,
+also after an answer or Dismiss, because nothing goes on without a resume
+(`attachNativeRequestAttentionFactsInTx`). It stores only
 their kind, so an open plan or import counts too, and with several open requests
 it can't tell which ones the kept answers belong to. When nothing is left to
 answer, the Inbox row says that the Session isn't running and offers Resume.

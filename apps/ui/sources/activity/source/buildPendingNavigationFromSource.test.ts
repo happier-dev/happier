@@ -3,6 +3,7 @@ import { publishMachineActivity } from '@/sync/domains/machines/machineActivity'
 import { createAnsweredMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
+import { resolveSessionPersonalAttentionForViewer } from '@/sync/domains/session/readState/sessionViewerAttention';
 import { buildInboxSessionPresentation } from '../presentation/buildInboxSessionPresentation';
 import { buildActivityOverviewFromSource, buildActivityOverviewSummaryFromSource } from './buildActivityOverviewFromSource';
 import { createActivityRequestMachineReachabilitySelector } from './activityRequestMachineReachability';
@@ -101,6 +102,59 @@ describe('pending navigation projection', () => {
         expect(buildInboxSessionPresentation({ overview: buildActivityOverviewFromSource({ source: project(refreshedSource, 21), nowMs: 21 }) })
             .sessionsNeedingAttention).toEqual([]);
         expect(buildActivityOverviewSummaryFromSource({ source: project(refreshedSource, 21), nowMs: 21 }).inboxNeedsYouCount).toBe(0);
+    });
+
+    it('keeps the question of a lost process in Inbox, Needs you, Next and the Session list while its computer is on', () => {
+        const base = createSessionFixture({ id: 'lost', serverId: 'home', active: false });
+        const lost = createSessionFixture({ ...base,
+            metadata: { ...base.metadata!, machineId: 'computer' },
+            latestTurnId: 'turn-lost', latestTurnStatus: 'failed',
+            lastRuntimeIssue: { v: 1, scope: 'primary_session', status: 'failed', code: 'session_host_lost', source: 'stream_error', occurredAt: 15 },
+            pendingUserActionRequestCount: 1,
+            agentState: { requests: { question: {
+                tool: 'AskUserQuestion', kind: 'user_action', arguments: {}, createdAt: 10, turnId: 'turn-lost',
+            } } },
+            viewer: {
+                latestFailureSeq: null, readState: { state: 'tracking', lastViewedSessionSeq: 0, unreadSince: null },
+                relevance: { relevant: true, reasons: ['owned_by_me'] },
+                follow: { follows: false, notificationLevel: null }, notification: { level: 'important', source: 'owner' },
+                attention: { needsAttention: true, reasons: ['user_action_required'], primary: 'user_action_required', presentation: 'full' },
+            },
+        });
+        const machine = createAnsweredMachineFixture({ id: 'computer', active: true });
+        const row = buildSessionListRenderableFromSession(lost);
+        const source: ActivityAttentionSource = { isDataReady: true, sessionsById: { lost }, activeServerId: 'home',
+            sessionListRowsByServerId: { home: { lost: row } }, ordinarySessionListMembershipByServerId: { home: ['lost'] },
+            sessionListIndexByServerId: {}, concurrentSessionListCacheByServerId: {},
+            audienceScopes: new Map([['home', { serverId: 'home', accountId: 'owner' }]]),
+        };
+        const state = { ...storage.getState(), machines: {}, machineListByServerId: { home: [machine] },
+            machineRecordsByServerId: { home: { computer: machine } } };
+        const projected = { ...source, requestMachineReachability: createActivityRequestMachineReachabilitySelector()(source, state, 20) };
+        expect.soft(buildPendingNavigationFromSource({ source: projected, nowMs: 20 })).toMatchObject([
+            { address: { serverId: 'home', sessionId: 'lost' }, waitsFor: 'input' },
+        ]);
+        expect.soft(buildActivityOverviewSummaryFromSource({ source: projected, nowMs: 20 }).inboxNeedsYouCount).toBe(1);
+        expect.soft(buildInboxSessionPresentation({ overview: buildActivityOverviewFromSource({ source: projected, nowMs: 20 }) })
+            .sessionsNeedingAttention).toHaveLength(1);
+        expect.soft(resolveSessionPersonalAttentionForViewer(row, 20).reasons).toEqual(['user_action_required']);
+
+        // A list row whose requests aren't loaded can't say what is open; the Home did.
+        const unread = createSessionFixture({ ...lost, pendingPermissionRequestCount: 0, agentState: null });
+        const unreadRow = buildSessionListRenderableFromSession(unread);
+        for (const sessionsById of [{}, { lost: unread }]) {
+            const unreadSource = { ...projected, sessionsById, sessionListRowsByServerId: { home: { lost: unreadRow } } };
+            expect.soft(buildPendingNavigationFromSource({ source: unreadSource, nowMs: 20 })).toHaveLength(1);
+            expect.soft(buildActivityOverviewSummaryFromSource({ source: unreadSource, nowMs: 20 }).inboxNeedsYouCount).toBe(1);
+        }
+
+        // Withdrawn, passed up or answered elsewhere: the count can say so before this person's own attention does.
+        const settled = createSessionFixture({ ...lost, pendingUserActionRequestCount: 0, agentState: { requests: {} } });
+        const settledRow = buildSessionListRenderableFromSession(settled);
+        const settledSource = { ...projected, sessionsById: { lost: settled }, sessionListRowsByServerId: { home: { lost: settledRow } } };
+        expect.soft(buildPendingNavigationFromSource({ source: settledSource, nowMs: 20 })).toEqual([]);
+        expect.soft(buildActivityOverviewSummaryFromSource({ source: settledSource, nowMs: 20 }).inboxNeedsYouCount).toBe(0);
+        expect(resolveSessionPersonalAttentionForViewer(settledRow, 20).reasons).toEqual([]);
     });
 
     it('clears stale Home request reasons from Inbox, Needs you and Next after an inactive Session is stopped', () => {

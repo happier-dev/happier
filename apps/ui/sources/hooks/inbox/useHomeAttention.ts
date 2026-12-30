@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { matchesPendingRequestOccurrence, pendingRequestOccurrenceFacts } from '@happier-dev/session-core/pending';
+import { shallow } from 'zustand/shallow';
 
 import { setPendingNavigationLanding } from '@/activity/source/pendingNavigationRuntime';
 import { comparePendingOccurrences, rankPendingRequest } from '@/activity/presentation/rankPendingOccurrences';
@@ -12,6 +13,8 @@ import { readSessionPresentationRequestCompletion } from '@/sync/domains/session
 import { readSessionSnooze } from '@/sync/domains/session/organization/readSessionSnooze';
 import { isQuestionForPerson } from '@/activity/presentation/questionSummary';
 import { listPendingSessionRequests } from '@/sync/domains/session/pending/listPendingSessionRequests';
+import { useStorage } from '@/sync/domains/state/storageStore';
+import { readWaitingSessionAnswer } from '@/sync/engine/pending/readWaitingSessionAnswer';
 import { useSession, useSessionListRowSelector } from '@/sync/store/hooks';
 import { readSessionRecordingVisibility, subscribeSessionRecordingVisibility } from '@/sync/store/sessionRecordingVisibility';
 import { useSetting } from '@/sync/store/settingsReadHooks';
@@ -49,16 +52,21 @@ export function useHomeAttention(presented = true): HomeAttention {
     const [held, setHeld] = React.useState<{ question: BoundHomeQuestion; answerStarted?: true } | null>(null);
     const heldQuestion = held?.question ?? null;
     const { questions, incomplete, heldDetail, standings } = useHomeAttentionCandidates(visible, heldQuestion);
+    // The Home already keeps an answer to these, so nobody is asked again: they stay in the Inbox until they are through.
+    const answered = useStorage(state => questions.filter(({ address, binding, request }) =>
+        readWaitingSessionAnswer(state.sessionPending[address.sessionId]?.messages, request, binding.scope)),
+    { sessionPending: questions.map(question => question.address.sessionId) }, shallow);
     const first = React.useMemo(() => {
         let first: BoundHomeQuestion | null = null;
         for (const question of questions) {
+            if (answered.includes(question)) continue;
             if (!first || comparePendingOccurrences(
                 { ...question.address, ...rankPendingRequest(question.request) },
                 { ...first.address, ...rankPendingRequest(first.request) }, order,
             ) < 0) first = question;
         }
         return first;
-    }, [order, questions]);
+    }, [answered, order, questions]);
     const [pending, current] = React.useMemo(() => [
         heldQuestion?.binding.isCurrent() ? heldQuestion : null,
         heldQuestion ? questions.find(question => question.binding === heldQuestion.binding

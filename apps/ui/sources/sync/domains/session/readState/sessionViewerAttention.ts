@@ -1,4 +1,4 @@
-import { isSessionHeldByPersonStop } from '@/sync/domains/session/control/sessionStopHold';
+import { isSessionHeldByPersonStop, isSessionProcessLost } from '@/sync/domains/session/control/sessionStopHold';
 import type { SessionMachineReachability } from '@/sync/domains/machines/reachability/resolveSessionMachineReachability';
 import {
     QUIET_SESSION_PERSONAL_ATTENTION_V1,
@@ -315,8 +315,11 @@ export function resolveSessionPersonalAttentionForViewer(
         const homeAttention = withOthersMessageAttention(session.viewer.attention, source?.lifecycle ?? session, session.archivedAt);
         const attention = session.viewer.readState.state === 'tracking' && readExternalSessionUnread(session, source) === true
             ? addSessionPersonalAttentionReasonV1(homeAttention, 'unread') : homeAttention;
-        const useLocalRequestFlags = (source?.lifecycle.active ?? session.active) !== false
-            || requestMachineReachability === undefined || requestMachineReachability === 'reachable';
+        const active = (source?.lifecycle.active ?? session.active) !== false;
+        // After its process was lost only the Home knows whether the Session's question is still open.
+        const processLost = !active && isSessionProcessLost(session);
+        const useLocalRequestFlags = active || (!processLost
+            && (requestMachineReachability === undefined || requestMachineReachability === 'reachable'));
         // The Session's request projection can observe settlement before private viewer attention catches up.
         const permissionCount = source ? source.pending.projected?.permissionCount
             : (session as Session).pendingPermissionRequestCount;
@@ -326,7 +329,9 @@ export function resolveSessionPersonalAttentionForViewer(
                 : derivePendingRequestFlagsFromSession(session as Session, messages, statesCache)
             : null;
         const permissionSettled = checkPermission && pending?.hasPendingPermissionRequests === false;
-        const userActionSettled = pending?.hasPendingUserActionRequests === false;
+        const userActionSettled = processLost
+            ? (source ? source.pending.projected?.userActionCount : (session as Session).pendingUserActionRequestCount) === 0
+            : pending?.hasPendingUserActionRequests === false;
         const reasons = permissionSettled || userActionSettled ? attention.reasons.filter(reason =>
             !(reason === 'permission_required' && permissionSettled)
             && !(reason === 'user_action_required' && userActionSettled)) : attention.reasons;

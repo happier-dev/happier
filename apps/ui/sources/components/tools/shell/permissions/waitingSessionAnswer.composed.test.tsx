@@ -548,6 +548,34 @@ describe('an answer the Home keeps until the computer is back', () => {
             expect(queueReads).toBe(1);
         });
 
+        it('does not ask on Home again what was answered after its process was lost, and asks the next question', async () => {
+            homeKeeps = [kept('question', 1, { approved: true, answers: { 'Which build?': ['Sideload'] } })];
+            const facts = { serverId: home.homes.a!.id, encryptionMode: 'plain' as const, viewer: VIEWER, pendingUserActionRequestCount: 1, agentStateVersion: 1 };
+            await goInactive({ ...LOST, ...facts, pendingVersion: 2 }, true, { question: QUESTION });
+            const { storage } = await import('@/sync/domains/state/storageStore');
+            const { useHomeAttention } = await import('@/hooks/inbox/useHomeAttention');
+            const { InboxSummaryProvider } = await import('@/hooks/inbox/useInboxSummary');
+            const asked: Array<string | undefined> = [];
+            function Probe() {
+                asked.push(useHomeAttention().question?.address.sessionId);
+                return null;
+            }
+            await act(async () => {
+                storage.getState().applySessions([createSessionFixture({ ...facts, id: 'asks-later', active: true,
+                    metadata: { machineId: 'cloud', path: '/work', host: 'cloud', homeDir: '/home/happier' },
+                    agentState: AgentStateSchema.parse({ requests: { later: { ...QUESTION, createdAt: 5 } } }) })]);
+                storage.setState({ isDataReady: true, ordinarySessionListMembershipByServerId: { [facts.serverId]: [SESSION_ID, 'asks-later'] } });
+                storage.getState().applySettingsLocal({ inboxShowFirst: 'oldest' });
+            });
+            await renderScreen(<InboxSummaryProvider><Probe /></InboxSummaryProvider>);
+            await vi.waitFor(async () => {
+                await settle();
+                expect(queueReads).toBe(1);
+                expect(asked).toContain(SESSION_ID);
+                expect(asked.at(-1)).toBe('asks-later');
+            });
+        });
+
         describe('in Needs you after its process was lost', () => {
             const RESUME = 'inbox.session_attention.resume';
             async function renderRow(requests: Record<string, unknown>) {
@@ -613,6 +641,9 @@ describe('an answer the Home keeps until the computer is back', () => {
                 await vi.waitFor(() => expect(done.getTextContent()).toContain(t('errors.sessionNotRunning')));
                 expect(done.findByTestId(RESUME)).not.toBeNull();
                 expect(choices(done)).toEqual([]);
+                // Only the answer goes to the agent; a dismissed question just closes.
+                expect(done.getTextContent()).toContain(t('tools.askUserQuestion.dismissed'));
+                expect(done.getTextContent().split(resumes())).toHaveLength(2);
             });
         });
 

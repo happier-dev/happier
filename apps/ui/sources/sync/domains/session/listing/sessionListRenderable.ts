@@ -5,6 +5,7 @@ import type { HomeSessionLifecycleReason } from '@happier-dev/protocol/sessions/
 import type { SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { classifySessionTupleApplyCurrentness, reconcileSessionRequestProjection, reconcileSessionTupleProjection, sessionTupleProjectionFields } from '../sessionTupleApplyCurrentness';
 import { reconcileSessionLifecycleProjection, sessionLifecycleProjectionFields } from '../sessionLifecycleProjection';
+import { isSessionProcessLost } from '../control/sessionStopHold';
 import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { readSessionExplicitStopV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { readSessionAnswersWorkerQuestionsV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
@@ -757,7 +758,10 @@ export function buildSessionListRenderableFromSession(
         pendingUserActionRequestCount: previous.hasPendingUserActionRequests ? 1 : 0,
         pendingRequestObservedAt: previous.pendingRequestObservedAt ?? null,
     } : session;
-    const pending = derivePendingRequestFlagsFromSession(pendingSession, messages, statesCache);
+    const derivedPending = derivePendingRequestFlagsFromSession(pendingSession, messages, statesCache);
+    // A list row can come without its requests; after its process was lost, the Home's count still knows of an open question.
+    const pending = session.agentState === null && isSessionProcessLost(session)
+        && (pendingSession.pendingUserActionRequestCount ?? 0) > 0 ? { ...derivedPending, hasPendingUserActionRequests: true } : derivedPending;
     const pendingRequestObservedAt = deriveLatestPendingRequestObservedAtFromSession(pendingSession, messages, statesCache);
     const { currentRequestRef, asksTopic } = (() => {
         // An opened display omits both request ledgers. Even a retained, current Agent-state

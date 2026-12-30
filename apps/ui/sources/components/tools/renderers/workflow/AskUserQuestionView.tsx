@@ -1032,7 +1032,9 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                     {questions.map((q, qIndex) => (
                         <ToolFindText key={`${q.answerKey}:${qIndex}`} messageId={messageId} blockId={`tool-question-${qIndex}-prompt`} text={q.question} style={styles.withdrawnQuestion} />
                     ))}
-                    {waitingAnswer ? <><WaitingQuestionEntry /><PermissionAnswerWaitingNotice question testIDPrefix="ask-user-question" /></> : null}
+                    {waitingAnswer ? <WaitingQuestionEntry /> : null}
+                    {/* Resuming the Session just closes a dismissed question: the agent gets no word of it. */}
+                    {waitingAnswer && !sourceInteraction.processLost ? <PermissionAnswerWaitingNotice question testIDPrefix="ask-user-question" /> : null}
                 </View>
             </ToolSectionView>
         );

@@ -32,6 +32,8 @@ export function QuestionQuickAnswer(props: Readonly<{
     phase: QuickQuestionAnswerPhase;
     /** Answered on another device while it stood here. */
     answeredElsewhere?: boolean;
+    /** Its process was lost: a kept answer waits for a resume, not for the computer. */
+    waitsForResume?: boolean;
     disabled?: boolean;
     /** Who asks and for how long, where the place around it doesn't say so (Home). */
     byline?: React.ReactNode;
@@ -49,6 +51,7 @@ export function QuestionQuickAnswer(props: Readonly<{
     const answering = phase === 'sending' || phase === 'sent' || phase === 'waiting_for_computer';
     const closed = answering || phase === 'replaced' || phase === 'not_confirmed' || props.answeredElsewhere === true;
     const outcome = props.answeredElsewhere ? `${t('tools.askUserQuestion.answered')} ${t('tools.askUserQuestion.answeredElsewhere')}`
+        : phase === 'waiting_for_computer' && props.waitsForResume ? t('session.pendingMessages.answerWaitsForResume')
         : phase in OUTCOMES ? t(`inbox.work.question.${OUTCOMES[phase as keyof typeof OUTCOMES]}`) : null;
     const words = (
         <>

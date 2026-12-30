@@ -177,7 +177,7 @@ export const InboxSessionAttentionGroupCard = React.memo(function InboxSessionAt
             {offersResume || (!statusOnly && (props.permissionRequests.length > 0 || props.userActionRequests.length > 0)) ? (
             <View testID="inbox.session_attention.requests" style={[styles.items, pageSection ? styles.pageSheetItems : props.placeInHeader ? styles.paneRowItems : null, selecting ? styles.resting : null]}>
                 {offersResume ? (
-                    <View testID="inbox.session_attention.stopped" style={styles.stoppedRow}>
+                    <View testID="inbox.session_attention.stopped" style={[styles.stoppedRow, pageSection ? styles.pageStoppedRow : null]}>
                         <Text style={styles.stoppedText}>{t(onlyResumeGoesOn ? 'errors.sessionNotRunning' : 'inbox.stoppedResumeToAnswer')}</Text>
                         <RoundButton
                             testID="inbox.session_attention.resume"
@@ -257,6 +257,8 @@ const styles = StyleSheet.create((theme) => ({
     // On the row's text column, as an inline prompt's own words are.
     quickQuestion: { paddingLeft: theme.space.s12, paddingRight: theme.space.s12, paddingBottom: theme.space.s16 },
     stoppedRow: { gap: theme.space.s8, minHeight: 44 },
+    // On the row's text column too.
+    pageStoppedRow: { paddingHorizontal: theme.space.s12 },
     stoppedText: { color: theme.colors.text.secondary, ...Typography.variant('label', 'regular') },
     resumeButton: { alignSelf: 'flex-start' },
     errorText: { color: theme.colors.status.error, ...Typography.variant('label', 'regular') },

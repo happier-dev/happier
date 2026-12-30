@@ -18,8 +18,10 @@ import {
 } from '@/components/tools/shell/permissions/permissionActionFailure';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { readSessionPresentationRequestCompletion } from '@/sync/domains/session/presentation/readSessionPresentationCompletedRequests';
+import { isSessionProcessLost } from '@/sync/domains/session/control/sessionStopHold';
 import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
 import { useStorage } from '@/sync/domains/state/storageStore';
+import { useSessionSelector } from '@/sync/store/hooks';
 import { readRetainedSessionAnswerOutcome, readWaitingSessionAnswer } from '@/sync/engine/pending/readWaitingSessionAnswer';
 
 export type QuickQuestionAnswerPhase = 'idle' | 'sending' | 'sent' | 'waiting_for_computer' | 'replaced' | 'not_confirmed' | 'failed';
@@ -56,7 +58,8 @@ export function useQuickQuestionAnswer({ serverId, sessionId, request, completio
         ? readWaitingSessionAnswer(store.sessionPending[sessionId]?.messages, request, scope) !== null : false,
     { sessionPending: request && scope ? [sessionId] : EMPTY_IDS });
     const { machineAway } = useSessionMachineAway(request ? sessionId : '', serverId);
-    useSessionPendingMessagesRead(sessionId, binding, eligible && machineAway);
+    const waitsForResume = useSessionSelector(request ? sessionId : '', serverId, session => session !== null && isSessionProcessLost(session));
+    useSessionPendingMessagesRead(sessionId, binding, machineAway || waitsForResume);
     const retainedOutcome = useStorage(store => {
         if (!scope || !request || attempt?.phase !== 'waiting_for_computer') return null;
         let completed = completion;
@@ -138,7 +141,7 @@ export function useQuickQuestionAnswer({ serverId, sessionId, request, completio
         }
     };
     return {
-        answer, phase, error: retainedOutcome && retainedOutcome !== 'applied' ? { code: retainedOutcome } : attempt?.error ?? null, check,
+        answer, phase, waitsForResume, error: retainedOutcome && retainedOutcome !== 'applied' ? { code: retainedOutcome } : attempt?.error ?? null, check,
         retry: async () => {
             if (attempt?.optionIndex != null && phase === 'failed') await answer(attempt.optionIndex);
             else if (phase === 'not_confirmed') await check();

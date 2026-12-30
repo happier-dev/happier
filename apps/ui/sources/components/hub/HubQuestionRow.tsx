@@ -33,6 +33,7 @@ export function HubQuestionRow({ question }: Readonly<{ question: NonNullable<Ho
                     summary={summary}
                     phase={question.phase}
                     answeredElsewhere={question.answeredElsewhere}
+                    waitsForResume={question.waitsForResume}
                     onOpen={question.open}
                     onAnswer={question.answer}
                     onRetry={question.retry}

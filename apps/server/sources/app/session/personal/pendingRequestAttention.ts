@@ -20,7 +20,7 @@ type OpenRequestCounts = Readonly<{
 
 export type NativeRequestAttentionFacts = Readonly<{
     unansweredNativeRequestHeldByAwayMachine?: boolean;
-    unansweredNativeRequestOfLostProcess?: boolean;
+    openQuestionOfLostProcess?: boolean;
 }>;
 
 // The retained fence can still designate the publisher after a presence timeout.
@@ -61,7 +61,7 @@ export async function attachNativeRequestAttentionFactsInTx<Row extends OpenRequ
 ): Promise<readonly Row[]> {
     const inactive = rows.filter(row => row.active === false && row.archivedAt == null && countNativeRequests(row) > 0);
     if (inactive.length === 0) return rows;
-    // Its questions still wait for the person, whose answer reaches the agent after a resume. Its permissions ended with it.
+    // Its questions still wait for the person, for an answer or then for the resume that sends it. Its permissions ended with it.
     const lost = new Set(inactive.filter(isStoredSessionProcessLost).map(row => row.id));
     const away = inactive.filter(row => !lost.has(row.id)).map(row => row.id);
     const targets = [];
@@ -100,20 +100,18 @@ export async function attachNativeRequestAttentionFactsInTx<Row extends OpenRequ
 
     // Encrypted answers cannot be matched to individual requests. Multiple kept answers may
     // all target the same request, so only a single open native request can be suppressed.
-    const answerCandidates = rows.filter(row => (held.has(row.id) || lost.has(row.id)) && countNativeRequests(row) === 1).map(row => row.id);
+    // A lost process keeps asking: nobody sends its kept answer before the person resumes the Session.
+    const answerCandidates = rows.filter(row => held.has(row.id) && countNativeRequests(row) === 1).map(row => row.id);
     for (const chunk of portableQueryChunks({ values: answerCandidates, bindingsPerValue: 1, fixedBindings: 4 })) {
         const answered = await tx.sessionPendingMessage.groupBy({
             by: ['sessionId'],
             where: { sessionId: { in: [...chunk] }, status: 'queued', targetExecutionRunId: null, ...pendingNativeAnswerWhere() },
         });
-        for (const answer of answered) {
-            held.delete(answer.sessionId);
-            lost.delete(answer.sessionId);
-        }
+        for (const answer of answered) held.delete(answer.sessionId);
     }
     return held.size === 0 && lost.size === 0 ? rows : rows.map(row => held.has(row.id)
         ? { ...row, unansweredNativeRequestHeldByAwayMachine: true }
-        : lost.has(row.id) ? { ...row, unansweredNativeRequestOfLostProcess: true } : row);
+        : lost.has(row.id) ? { ...row, openQuestionOfLostProcess: true } : row);
 }
 
 export function readLiveNativeRequestCounts(row: OpenRequestCounts & NativeRequestAttentionFacts, hasLiveFacts: boolean) {
@@ -121,6 +119,6 @@ export function readLiveNativeRequestCounts(row: OpenRequestCounts & NativeReque
         || isSessionRuntimeRunningV1({ active: row.active, presence: 'unknown' }, false));
     return {
         permission: nativeOpen ? row.pendingPermissionRequestCount ?? 0 : 0,
-        userAction: nativeOpen || (hasLiveFacts && row.unansweredNativeRequestOfLostProcess === true) ? row.pendingUserActionRequestCount ?? 0 : 0,
+        userAction: nativeOpen || (hasLiveFacts && row.openQuestionOfLostProcess === true) ? row.pendingUserActionRequestCount ?? 0 : 0,
     };
 }
