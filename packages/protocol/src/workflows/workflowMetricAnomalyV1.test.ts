@@ -3,8 +3,8 @@ import { test } from 'vitest';
 import { metricAlertScenarios, metricAlertSeriesFixture } from '../../../tests/src/testkit/metricAlertSeriesFixture.js';
 import { WorkflowAnomalyBacktestInputV1Schema } from './workflowAnomalyBacktestV1.js';
 import {
-  formatWorkflowMetricAlertPeriod, formatWorkflowThresholdNoticeBody,
-  backtestMetricAnomaly, readWorkflowMetricAlertSeries, deriveMetricSeriesRange, evaluateMetricAnomaly, evaluateWorkflowMetricSeries, planMetricAlertSeries,
+  formatWorkflowMetricAlertPeriod, formatWorkflowMetricNotice,
+  backtestMetricAnomaly, foldWorkflowMetricAlertObservations, readWorkflowMetricAlertSeries, deriveMetricSeriesRange, evaluateMetricAnomaly, evaluateWorkflowMetricSeries, planMetricAlertSeries,
 } from './workflowMetricAnomalyV1';
 import { AutomationObservationOnlyDraftV1Schema } from '../automations/automationWorkflowRecipeSchemaV2.js';
 
@@ -13,10 +13,30 @@ test.each([
   ['2026-12-23T00:00:00Z', '2026-12-30T00:00:00Z', 'period ending 2026-12-30 00:00 UTC'],
   ['2026-12-30T01:00:00Z', '2026-12-30T04:00:00Z', 'period ending 2026-12-30 04:00 UTC'],
 ])('shares the period wording for %s through %s', (from, to, label) => {
-  const period = { start: Date.parse(from), end: Date.parse(to) };
-  assert.equal(formatWorkflowMetricAlertPeriod(period.end, 13, period.start), `${label}. Observed value: 13.`);
-  assert.equal(formatWorkflowThresholdNoticeBody({ value: '41', side: 'below', limit: '50', period }),
-    `It's 41. You wanted to know below 50. P${label.slice(1)}.`);
+  assert.equal(formatWorkflowMetricAlertPeriod(Date.parse(to), 13, Date.parse(from)), `${label}. Observed value: 13.`);
+});
+
+test('a weekly notice dates the last three earlier readings by their starting days', () => {
+  const end = Date.parse('2026-12-28T00:00:00Z');
+  const week = 7 * 24 * 60 * 60 * 1_000;
+  const earlier = Array.from({ length: 8 }, (_, i) => ({
+    value: String(35 + i), periodStart: end - (8 - i) * week, periodEnd: end - (7 - i) * week,
+  }));
+  assert.deepEqual(formatWorkflowMetricNotice({
+    name: 'Orders', kind: 'threshold', latest: { value: '41', periodEnd: end + week },
+    earlier, threshold: { side: 'below', limit: '50' }, clock: 'utc',
+  }), {
+    title: 'Orders is below 50',
+    body: "It's 41. You wanted to know below 50. Also 40 on Dec 7, 41 on Dec 14, 42 on Dec 21 and 5 more.",
+  });
+});
+
+test('a computer labels same-day hours in its local time', () => {
+  const localHour = (hour: number) => new Date(2026, 11, 30, hour).getTime();
+  assert.equal(formatWorkflowMetricNotice({
+    kind: 'recovery', saved: { title: 'Orders' }, latest: { value: '66', periodEnd: localHour(8) },
+    earlier: [{ value: '44', periodEnd: localHour(7) }], clock: 'local',
+  }).body, "It's 66. It was 44 at 07:00.");
 });
 
 test.each(metricAlertScenarios)('latest preview point for $name agrees with the live decision', scenario => {
@@ -202,6 +222,26 @@ test('a slowly drifting period previews a full recorded history without searchin
   assert.ok(performance.now() - started < 5_000);
   assert.deepEqual(preview, backtestMetricAnomaly(rows.slice(-64), input, previewRange));
   assert.deepEqual(preview.at(-1)?.evaluation, evaluateMetricAnomaly(rows, input));
+});
+
+test('a later cooldown or recovery reading leads the notice from one look', () => {
+  const condition = { kind: 'threshold', seasonality: 'none', direction: 'below', threshold: 50,
+    consecutiveReadings: 1, cooldownMs: day } as const;
+  const values = [80, 44, 42, 66];
+  const periods = values.map((value, i) => ({ period: { from: i * day, to: (i + 1) * day }, value }));
+  const read = (count: number, prior: Parameters<typeof readWorkflowMetricAlertSeries>[0]['prior']) =>
+    readWorkflowMetricAlertSeries({ series: { periods: periods.slice(0, count), missingPeriods: [],
+      provenance: { queryRef: {}, completeness: { complete: true } } }, condition, now: 4 * day, prior });
+  const firstLook = read(1, null)[0]?.decision;
+  assert.equal(firstLook?.kind, 'recovery');
+  for (const [count, kind, value, earlier] of [
+    [3, 'breach', 42, [44]], [4, 'recovery', 66, [44, 42]],
+  ] as const) {
+    const result = foldWorkflowMetricAlertObservations(read(count, firstLook.state), firstLook.state);
+    assert.equal(result.kind, 'deliver');
+    assert.deepEqual(result.latestReading, { kind, value, periodFrom: (count - 1) * day, periodTo: count * day });
+    assert.deepEqual(result.earlierReadings.map(reading => reading.value), earlier);
+  }
 });
 
 test('two completed crossings count in order when they arrive with a missing day', () => {

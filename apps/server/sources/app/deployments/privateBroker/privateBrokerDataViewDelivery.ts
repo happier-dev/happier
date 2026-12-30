@@ -18,9 +18,10 @@ import { runHostedDatabaseViewEffect } from '@/app/dataViews/hostedDatabaseViewE
 import { HostedDatabaseViewDefinitionSchema } from '@/app/dataViews/hostedDatabaseViewDefinition';
 import { fitHostedTable, HOSTED_DATA_VIEW_LIMITS, type HostedDataViewEffectResult } from '@/app/dataViews/hostedDataViewEffect';
 import {
-    formatHostedDataViewAlert, hostedDataViewDigestText, projectHostedDataViewReport, renderHostedDataViewAttachment,
+    hostedDataViewDigestText, projectHostedDataViewReport, renderHostedDataViewAttachment,
     selectHostedDatabaseReportDisplay, type HostedReportDisplay,
 } from '@/app/dataViews/hostedDataViewReport';
+import { formatHostedDataViewAlert, formatHostedDataViewAlertNotice } from '@/app/dataViews/hostedDataViewAlertNotice';
 import { sendHostedDataViewTelegram } from '@/app/dataViews/hostedDataViewTelegramDelivery';
 import { hostedAnalyticsPartition } from '@/app/deployments/hostedAnalyticsPartitionReads';
 import { readHostedDatabaseNetworkPolicy } from '@/app/home/settings/hostedDatabaseNetworkPolicy';
@@ -186,35 +187,40 @@ export async function runPrivateBrokerDataViewDelivery(input: Input): Promise<
         const prior = input.previousObservation ?? null;
         const decision = foldWorkflowMetricAlertObservations(readWorkflowMetricAlertSeries({
             series: series.data, condition, prior, now: scheduledFor,
-            approvedConditionIdentity: input.permissionId, includeLimit: includeFacts === true,
+            approvedConditionIdentity: input.permissionId, includeLimit: includeFacts === true || !!telegram,
         }), prior);
-        const periodStarts = new Map(series.data.periods.map(({ period }) => [period.to, period.from]));
         const runProjection = retained && { projection: retained, rowCount };
         if (decision.kind === 'skip') {
             return { ok: true, result: { decision: 'skip', ...cleanup, ...(runProjection ? { runProjection } : {}) } };
         }
-        const { kind, state, readings } = decision;
-        const facts: NonNullable<BrokerDataViewPrivateAlertResultV1['facts']> = [];
-        if (includeFacts) {
-            for (const { kind: readingKind, value, crossedLimit, periodTo } of readings) {
-                const periodStart = periodStarts.get(periodTo);
-                const reading = { value, periodEnd: periodTo, ...(periodStart === undefined ? {} : { periodStart }) };
-                if (kind === 'deliverRecovery' && !telegram && readingKind === 'recovery') {
-                    facts.push(reading);
-                } else if (kind === 'deliver' && readingKind !== 'recovery'
-                    && crossedLimit !== undefined && Number.isFinite(crossedLimit)) {
-                    facts.push({ ...reading, limit: crossedLimit,
-                        ...(condition.kind === 'threshold' ? { direction: condition.direction } : {}) });
-                }
-            }
+        const { kind, state, readings, latestReading, earlierReadings } = decision;
+        const delivers = kind === 'deliver' || kind === 'deliverRecovery';
+        const includeHomeFacts = includeFacts === true && (kind === 'deliver' || !telegram);
+        type Fact = NonNullable<BrokerDataViewPrivateAlertResultV1['facts']>[number];
+        function toFact({ kind: readingKind, value, crossedLimit, periodTo, periodFrom }: NonNullable<typeof latestReading>): Fact | undefined {
+            const reading = { value, periodEnd: periodTo, periodStart: periodFrom };
+            if (readingKind === 'recovery') return reading;
+            if (condition.kind === 'threshold') return {
+                ...reading, limit: condition.threshold, direction: condition.direction,
+                ...(readingKind === 'severe' ? { secondLimit: condition.severeThreshold } : {}),
+            };
+            return crossedLimit !== undefined && Number.isFinite(crossedLimit) ? { ...reading, limit: crossedLimit } : undefined;
         }
+        const latest = delivers && (includeHomeFacts || telegram) && latestReading ? toFact(latestReading) : undefined;
+        const facts = latest && [...earlierReadings.map(toFact).filter(fact => fact !== undefined), latest];
         const result: BrokerDataViewPrivateAlertResultV1 = { decision: kind, observation: state, ...cleanup,
-            ...(facts.length ? { facts } : {}) };
-        if (telegram && (kind === 'deliver' || kind === 'deliverRecovery')) {
+            ...(facts && includeHomeFacts ? { facts } : {}) };
+        if (telegram && delivers) {
             if (signal.aborted) return refuse(brokerUnavailable().errorCode, cleanupCode);
-            // The Broker sends to the chat the person chose; includeFacts decides only what returns to Home.
-            const text = readings.map(reading => formatHostedDataViewAlert(reading.kind === 'recovery' ? 'deliverRecovery' : 'deliver',
-                reading.periodTo, reading.value, periodStarts.get(reading.periodTo))).join('\n');
+            // The chat is authorized independently of whether the Home may receive the facts.
+            const presentation = facts && formatHostedDataViewAlertNotice(facts);
+            let text = presentation?.body;
+            if (text === undefined) {
+                const periodStarts = new Map(series.data.periods.map(({ period }) => [period.to, period.from]));
+                text = readings.map(reading => formatHostedDataViewAlert(
+                    reading.kind === 'recovery' ? 'deliverRecovery' : 'deliver', reading.periodTo, reading.value, periodStarts.get(reading.periodTo),
+                )).join('\n');
+            }
             const receipt = await sendChannel(text);
             result.channel = receipt?.kind === 'delivered' ? { kind: 'delivered' }
                 : { kind: 'failed', code: channelFailure(receipt).errorCode };

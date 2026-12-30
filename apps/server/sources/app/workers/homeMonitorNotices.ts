@@ -1,12 +1,10 @@
 import { computeCanonicalDomainSeparatedHexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import type { BrokerDataViewPrivateAlertResultV1 } from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1';
 import type { PushTapRouteV1 } from '@happier-dev/protocol/push/pushTapRouteDataV1';
-import {
-    formatWorkflowMetricAlertPeriod, formatWorkflowRecoveryNoticeBody, formatWorkflowRecoveryNoticeTitle,
-    formatWorkflowThresholdNoticeBody, formatWorkflowThresholdNoticeTitle, workflowCheckNumberFormatOptions,
-} from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
+import { formatWorkflowRecoveryNoticeTitle } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import type { HomeMonitorDefinitionV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 
+import { formatHostedDataViewAlertNotice } from '@/app/dataViews/hostedDataViewAlertNotice';
 import { submitHomeAlert } from '@/app/activity/remoteAlerts/submitHomeAlert';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { writeAccountNotice, writeAccountNoticeInTx, writeAccountNoticeOnce } from '@/app/activity/writeAccountNotice';
@@ -62,29 +60,7 @@ export async function publishHomeDataViewCrossing({
     const noticeId = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
     const dataView = { artifactId, revision };
     const title = recovered ? formatWorkflowRecoveryNoticeTitle() : 'Your alert was reached';
-    let plainPresentation;
-    if (recovered) {
-        const body = facts?.map(({ value, periodStart, periodEnd }) => formatWorkflowRecoveryNoticeBody({
-            value: String(value),
-            ...(facts.length > 1 ? { period: { start: periodStart, end: periodEnd } } : {}),
-        })).join('\n');
-        plainPresentation = { title: formatWorkflowRecoveryNoticeTitle(plainName), body };
-    } else if (facts?.length) {
-        const readings = facts.flatMap(({ limit, ...reading }) => limit === undefined ? [] : [{
-            ...reading, limit: new Intl.NumberFormat('en', workflowCheckNumberFormatOptions(limit)).format(limit),
-        }]);
-        const first = readings[0];
-        if (first) plainPresentation = {
-            title: plainName && first.direction
-                ? formatWorkflowThresholdNoticeTitle({ name: plainName, side: first.direction, limit: first.limit })
-                : plainName || title,
-            body: readings.map(({ direction, value, limit, periodStart, periodEnd }) => direction
-                ? formatWorkflowThresholdNoticeBody({ value: String(value), side: direction, limit,
-                    ...(readings.length > 1 ? { period: { start: periodStart, end: periodEnd } } : {}),
-                })
-                : `Limit: ${limit} for ${formatWorkflowMetricAlertPeriod(periodEnd, value, periodStart)}`).join('\n'),
-        };
-    }
+    const plainPresentation = facts ? formatHostedDataViewAlertNotice(facts, plainName) : undefined;
     const notice = await writeAccountNoticeOnce({ accountId, title, logModule: 'home-monitor', plainPresentation,
         body: { v: 1, type: 'update', resolved: false,
             source: { kind: 'host', topic: 'notify_me', actionRequestId: noticeId, open: { kind: 'data_view', ...dataView } },
@@ -97,7 +73,8 @@ export async function publishHomeDataViewCrossing({
     if (notice === undefined) return 'inbox_retry';
     if (notice === null) return 'inbox_refused';
     if (notice.didWrite && await submitHomeAlert({
-        accountId, event: 'service_health', body: `${title}.`, logModule: 'home-check-alerts',
+        accountId, event: 'service_health', title: notice.plainPresentation?.title,
+        body: notice.plainPresentation?.body ?? `${title}.`, logModule: 'home-check-alerts',
         readData: async () => ({
             topic: 'notify_me', homeServerIdentityId: await getOrCreateServerIdentityId(), accountId, dataView,
         } satisfies Extract<PushTapRouteV1, { topic: 'notify_me' }>['data']),

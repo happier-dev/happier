@@ -1005,8 +1005,10 @@ selected seasonality, looking back at most 30 days plus six comparison intervals
 In 0.3 development builds, a hosted Data View alert can write a private Inbox
 entry whenever the limit is crossed, with or without a Channel. Open the entry
 or the phone alert to go to the saved View. A plaintext Account's threshold
-notice names the limit and direction and shows the measured value. When a
-check finds several crossings, each line includes its measured period in UTC.
+notice names the limit and direction and leads with the newest reading. When a
+check finds several readings, it can also show earlier readings that were past
+the limit. Hourly times use UTC on a Home and local time on your computer.
+Daily and weekly readings show the period's starting date.
 An end-to-end encrypted Account sees “Your alert was reached” in the Inbox and on
 the phone. A chosen Telegram chat shows the measured value. If the Inbox refuses the entry, a successful Channel
 delivery still counts. If neither reaches you, the Run fails and the next

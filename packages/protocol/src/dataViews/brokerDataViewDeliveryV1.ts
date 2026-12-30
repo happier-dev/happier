@@ -68,7 +68,7 @@ export const BrokerDataViewPrivateAlertResultV1Schema = lazyZodSchema(() => z.st
     observation: z.optional(WorkflowAlertConditionStateV1Schema),
     facts: z.optional(z.array(z.strictObject({
         value: z.number(), limit: z.optional(z.number()),
-        direction: z.optional(workflowThresholdPolicyShape.direction),
+        direction: z.optional(workflowThresholdPolicyShape.direction), secondLimit: z.optional(z.number()),
         periodStart: z.optional(z.number().check(z.int(), z.nonnegative())),
         periodEnd: z.number().check(z.int(), z.nonnegative()),
     })).check(z.minLength(1))),
@@ -77,12 +77,15 @@ export const BrokerDataViewPrivateAlertResultV1Schema = lazyZodSchema(() => z.st
         z.strictObject({ kind: z.literal('failed'), code: z.string() }),
     ])),
     cleanupCode: z.optional(z.string()),
-}).check(z.refine(result => (result.decision === 'skip') === (result.observation === undefined)
-    && (result.facts === undefined || result.facts.every(({ periodEnd, limit, direction }) =>
-        periodEnd <= (result.observation?.lastObservedPeriodTo ?? -1)
-        && ((result.decision === 'deliver' && limit !== undefined)
-            || (result.decision === 'deliverRecovery' && limit === undefined && direction === undefined))))
-    && (result.channel === undefined || result.decision === 'deliver' || result.decision === 'deliverRecovery'))));
+}).check(z.refine(({ decision, observation, facts, channel }) => {
+    if ((decision === 'skip') !== (observation === undefined)) return false;
+    const delivers = decision === 'deliver' || decision === 'deliverRecovery';
+    if ((facts !== undefined || channel !== undefined) && !delivers) return false;
+    return facts?.every(({ periodEnd, limit, direction, secondLimit }, index) =>
+        periodEnd <= (observation?.lastObservedPeriodTo ?? -1)
+        && (limit !== undefined || (index === facts.length - 1 && direction === undefined))
+        && (secondLimit === undefined || (limit !== undefined && direction !== undefined))) ?? true;
+})));
 export type BrokerDataViewPrivateAlertResultV1 = z.output<typeof BrokerDataViewPrivateAlertResultV1Schema>;
 
 export const BrokerDataViewDeliveryResultV1Schema = lazyZodSchema(() =>

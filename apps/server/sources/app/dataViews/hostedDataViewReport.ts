@@ -4,7 +4,6 @@ import { projectDatabaseViewChartRows, projectNativeAnalyticsBreakdownChart,
     projectNativeAnalyticsBucketChart, projectNativeAnalyticsVisitChart } from '@happier-dev/plugins-analytics-views/view-series';
 import { freezePluginDeclarativeDataNodeV1, type PluginDeclarativeDataNodeV1 } from '@happier-dev/protocol/plugins/contributions/ui/declarativeDataV1';
 import { HostedDataViewReportSnapshotV1Schema } from '@happier-dev/protocol/reports/reportSnapshotV1';
-import { formatWorkflowMetricAlertPeriod } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { z } from 'zod';
 
 import { type HostedAnalyticsViewSource } from './hostedAnalyticsViewDefinition';
@@ -22,11 +21,6 @@ export type HostedReportDisplay = Readonly<
 export function selectHostedDatabaseReportDisplay({ reportTable, series }: HostedDatabaseViewDefinition): HostedReportDisplay | undefined {
     if (reportTable === true && !series) return { kind: 'table' };
     if (series && reportTable === undefined) return { kind: 'chart', series };
-}
-
-export function formatHostedDataViewAlert(kind: 'deliverRecovery' | 'deliver', periodTo: number, value: number, periodFrom?: number) {
-    const title = kind === 'deliverRecovery' ? 'Back to normal' : 'Data View alert';
-    return `${title} for ${formatWorkflowMetricAlertPeriod(periodTo, value, periodFrom)}`;
 }
 
 export async function renderHostedDataViewAttachment(snapshot: Report) {

@@ -520,6 +520,14 @@ export function readWorkflowMetricAlertSeries(input: Readonly<{
   return observations;
 }
 
+type WorkflowMetricNoticeObservation = Readonly<{
+  kind: 'breach' | 'severe' | 'recovery';
+  periodFrom: number;
+  periodTo: number;
+  value: number;
+  crossedLimit?: number;
+}>;
+
 /** Fold one look into a single delivery, while keeping the final observation and each crossing. */
 export function foldWorkflowMetricAlertObservations(
   observations: ReturnType<typeof readWorkflowMetricAlertSeries>,
@@ -528,11 +536,21 @@ export function foldWorkflowMetricAlertObservations(
   const readings: Array<Readonly<{
     kind: 'breach' | 'severe' | 'recovery'; periodTo: number; value: number; crossedLimit?: number;
   }>> = [];
+  const earlierReadings: WorkflowMetricNoticeObservation[] = [];
+  let latestReading: WorkflowMetricNoticeObservation | undefined;
   let latest: Exclude<AlertDecision, { kind: 'skip' }> | undefined;
   let delivery: 'deliver' | 'deliverRecovery' | undefined;
   for (const { period, evaluation, decision, value } of observations) {
     if (decision.kind === 'skip') continue;
     latest = decision;
+    if (evaluation.kind === 'anomaly' || evaluation.kind === 'normal') {
+      if (latestReading && latestReading.kind !== 'recovery') earlierReadings.push(latestReading);
+      latestReading = {
+        kind: evaluation.kind === 'normal' ? 'recovery' : evaluation.severe ? 'severe' : 'breach',
+        periodFrom: period.from, periodTo: period.to, value,
+        ...(evaluation.crossedLimit === undefined ? {} : { crossedLimit: evaluation.crossedLimit }),
+      };
+    }
     if (decision.kind === 'deliver') {
       delivery = 'deliver';
       readings.push({ kind: evaluation.severe ? 'severe' : 'breach', periodTo: period.to, value,
@@ -545,7 +563,7 @@ export function foldWorkflowMetricAlertObservations(
   if (!latest) return { kind: 'skip' as const };
   // The per-period pass assumes delivery to evaluate subsequent readings. Only the sender confirms it.
   const lastDeliveredAt = prior?.conditionFingerprint === latest.state.conditionFingerprint ? prior.lastDeliveredAt : null;
-  return { kind: delivery ?? latest.kind, state: { ...latest.state, lastDeliveredAt }, readings };
+  return { kind: delivery ?? latest.kind, state: { ...latest.state, lastDeliveredAt }, readings, latestReading, earlierReadings };
 }
 
 export function formatWorkflowMetricAlertPeriodLabel(periodTo: number, periodFrom?: number): string {
@@ -573,27 +591,62 @@ export function formatWorkflowRecoveryNoticeTitle(name?: string): string {
   return `${name || 'Your alert'} is back to normal`;
 }
 
-type WorkflowNoticePeriod = Readonly<{ end: number; start?: number }>;
-
-export function formatWorkflowRecoveryNoticeBody(
-  { value, period }: { value: string; period?: WorkflowNoticePeriod },
-): string {
-  return appendWorkflowNoticePeriod(`It's ${value}.`, period);
-}
-
 export function formatWorkflowThresholdNoticeBody(
-  { value, side, limit, period }: WorkflowThresholdNoticeLimit & {
-    value: string;
-    period?: WorkflowNoticePeriod;
-  },
+  { value, side, limit }: WorkflowThresholdNoticeLimit & { value: string },
 ): string {
-  return appendWorkflowNoticePeriod(`It's ${value}. You wanted to know ${side} ${limit}.`, period);
+  return `It's ${value}. You wanted to know ${side} ${limit}.`;
 }
 
-function appendWorkflowNoticePeriod(body: string, period?: WorkflowNoticePeriod): string {
-  if (!period) return body;
-  const label = formatWorkflowMetricAlertPeriodLabel(period.end, period.start);
-  return `${body} ${label.charAt(0).toUpperCase()}${label.slice(1)}.`;
+type WorkflowNoticeReading = Readonly<{ value: string; periodEnd: number; periodStart?: number }>;
+
+export function formatWorkflowMetricNotice({
+  name, kind, latest, earlier = [], threshold, secondThreshold, clock, saved,
+}: Readonly<{
+  name?: string;
+  kind: 'threshold' | 'recovery' | 'alert';
+  latest: WorkflowNoticeReading;
+  earlier?: readonly WorkflowNoticeReading[];
+  threshold?: WorkflowThresholdNoticeLimit;
+  secondThreshold?: WorkflowThresholdNoticeLimit;
+  clock: 'local' | 'utc';
+  saved?: { title?: string; body?: string };
+}>): { title: string; body: string } {
+  const recovered = kind === 'recovery';
+  const noticeName = name || 'Your alert';
+  const hasThreshold = kind === 'threshold' && threshold !== undefined;
+  const title = recovered
+    ? saved ? (saved.title ? `Back to normal: ${saved.title}` : 'Back to normal') : formatWorkflowRecoveryNoticeTitle(name)
+    : saved?.title ?? (hasThreshold
+        ? formatWorkflowThresholdNoticeTitle({ name: noticeName, ...threshold })
+        : name || 'Your alert was reached');
+  const savedBody = earlier.length === 0 && !recovered ? saved?.body : undefined;
+  let body = savedBody ?? (hasThreshold
+    ? formatWorkflowThresholdNoticeBody({ value: latest.value, ...threshold })
+    : `It's ${latest.value}.`);
+
+  if (earlier.length) {
+    const timeZone = clock === 'utc' ? 'UTC' : undefined;
+    const date = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone });
+    const periodDate = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+    const time = new Intl.DateTimeFormat('en-US', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone });
+    const day = (instant: Date) => clock === 'utc' ? instant.toISOString().slice(0, 10) : instant.toDateString();
+    const newestDay = day(new Date(latest.periodEnd));
+    const listed = earlier.slice(-3).map(({ value, periodStart, periodEnd }) => {
+      const duration = periodStart === undefined ? 0 : periodEnd - periodStart;
+      if (periodStart !== undefined && duration >= DAY_MS && duration % DAY_MS === 0) {
+        return `${value} on ${periodDate.format(periodStart)}`;
+      }
+      const end = new Date(periodEnd);
+      const hour = time.format(end);
+      const when = day(end) !== newestDay ? `${hour} on ${date.format(end)}` : clock === 'utc' ? `${hour} UTC` : hour;
+      return `${value} at ${when}`;
+    });
+    if (earlier.length > listed.length) listed.push(`${earlier.length - listed.length} more`);
+    const summary = listed.length > 1 ? `${listed.slice(0, -1).join(', ')} and ${listed.at(-1)}` : listed[0];
+    body += recovered ? ` It was ${summary}.` : ` Also ${summary}.`;
+  }
+  if (secondThreshold && !recovered) body += ` It's also ${secondThreshold.side} ${secondThreshold.limit}.`;
+  return { title, body };
 }
 
 /** Preview a selected range against earlier complete periods in the supplied series. */

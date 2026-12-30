@@ -40,7 +40,7 @@ type AccountNoticeWithPlainPresentation = AccountNoticeInput & {
 export async function writeAccountNoticeOnce(
     input: AccountNoticeWithPlainPresentation,
     artifactId: string,
-): Promise<{ id: string; didWrite: boolean } | null> {
+): Promise<{ id: string; didWrite: boolean; plainPresentation?: AccountNoticeWithPlainPresentation['plainPresentation'] } | null> {
     return await inTx(tx => publishAccountNoticeInTx(tx, input, artifactId), { transactionClass: 'artifact-create' });
 }
 
@@ -79,7 +79,7 @@ async function publishAccountNoticeInTx(
                 ? await sealDataKeyForAccountRecipient({ recipient, purpose: 'account-notice', dataKey: key })
                 : Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64'),
         });
-        if (written.ok) return { id: artifactId, didWrite: written.didWrite };
+        if (written.ok) return { id: artifactId, didWrite: written.didWrite, plainPresentation };
         log({ module: logModule, level: 'warn', reason: written.error,
             ...(written.error === 'quota_exceeded' ? { budget: written.budget } : {}) }, 'Inbox notice skipped');
         return null;

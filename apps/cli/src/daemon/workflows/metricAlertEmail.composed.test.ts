@@ -34,7 +34,9 @@ import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportD
 import { ANALYTICS_VIEW_ACTION_IDS } from '../../../../../packages/plugins/analytics-views/src/actionIds';
 import { createRegisteredWorkbenchFixture } from '../../../../../packages/plugins/analytics-views/src/databaseWorkbench.testkit';
 import { plugin as analyticsViews } from '../../../../../packages/plugins/analytics-views/src/manifest';
-import { formatWorkflowMetricAlertPeriod } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
+import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
+import { MENTION_KIND_V1, buildMentionRefForKindV1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
+import type { WorkflowActionTextBindingV1 } from '@happier-dev/protocol/workflows/workflowActionTextV1';
 import { WorkflowRuntimeInterruption, workflowInvocationKey } from './coordinator';
 import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator } from './workflowCoordinator.testkit';
 
@@ -119,6 +121,9 @@ const alertScenarios = [
   { name: 'latest crossing uses the authored text and older readings explain the look', kind: 'details',
     observed: [[-1, 25], [0, 40], [1, 30], [2, 41], [3, 30], [4, 42], [5, 62], [6, 30], [7, 80]],
     checks: [[0], [1, 40], [2, 30], [4, 41, 30], [6, 42], [7, 30], [8, 80]] },
+  { name: 'hourly orders keep the newest value, one recovery and the authored single alert', kind: 'hourly',
+    observed: [[-1, 66], [0, 44], [1, 42], [2, 41], [3, 28], [4, 62], [5, 44], [6, 62], [7, 40], [8, 66]],
+    checks: [[0], [3, 44], [4, 28], [5, 62], [6, 44], [9, 62, 40, 66], [9]] },
   { name: 'interrupted send retains its admitted number', kind: 'retry',
     observed: [[-1, 25], [0, 40], [1, 42]], checks: [[0], [2, 40]] },
   { name: 'streak through a gap checked daily', kind: 'streak',
@@ -143,8 +148,15 @@ const deliveries = [
 ] as const;
 
 it.each(deliveries)('matches a saved question to $destination for a $mode Account: $scenario.name', async ({ scenario, mode, destination }) => {
+  // A computer writes its own local time.
+  vi.stubEnv('TZ', 'Europe/Berlin');
+  onTestFinished(() => { vi.unstubAllEnvs(); });
   const ordered = scenario.kind !== 'legacy';
-  const policy = scenario.kind === 'streak'
+  const granularity = scenario.kind === 'hourly' ? 'hour' : 'day';
+  const unit = granularity === 'hour' ? 3_600_000 : 86_400_000;
+  const policy = scenario.kind === 'hourly'
+    ? { kind: 'threshold' as const, direction: 'below' as const, threshold: 50, consecutiveReadings: 1, severeThreshold: 30 }
+    : scenario.kind === 'streak'
     ? { kind: 'threshold' as const, direction: 'above' as const, threshold: 15, consecutiveReadings: 2, minimumSampleCount: 7 }
     : scenario.kind === 'catch-up' || scenario.kind === 'details' || scenario.kind === 'retry'
       ? { kind: 'threshold' as const, direction: 'above' as const, threshold: 35, consecutiveReadings: 1, severeThreshold: 70 }
@@ -152,7 +164,6 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
       ? { kind: 'threshold' as const, direction: 'above' as const, threshold: 15, consecutiveReadings: 1, severeThreshold: 30 }
       : { kind: 'anomaly' as const, robustScoreThreshold: 3, minAbsoluteChange: 5, minPercentChange: 10 };
   const authoredMessage = 'Daily orders changed';
-  const day = 86_400_000;
   const accountId = 'metric-owner';
   const machineId = 'machine-1';
   const serverIdentityId = 'srv_metric_home';
@@ -167,14 +178,17 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
     scopeKey: email.scopeKey, notificationChannelCatalog: notificationCatalogFixture(settings).notificationChannelCatalog });
   vi.mocked(readStoredCredentials).mockResolvedValue(credentials);
 
-  // Steady orders, then a jump on the last day.
-  const jump = Date.UTC(2026, 11, 14);
+  // Use completed periods for the live Data View preview.
+  const jump = Date.UTC(2026, 11, 14, granularity === 'hour' ? 6 : 0);
   const savedQuery = { ownerAccountId: accountId, rowId: 'orders-revision-1', revision: 1 };
-  const period = (offset: number) => new Date(jump + offset * day).toISOString().slice(0, 10);
+  const period = (offset: number) => {
+    const at = new Date(jump + offset * unit).toISOString();
+    return granularity === 'hour' ? at : at.slice(0, 10);
+  };
   const visitors = (offset: number) => scenario.kind === 'streak' && offset === 0 ? null : 8;
   const [first] = scenario.observed[0];
   const workbench = await createRegisteredWorkbenchFixture([savedQuery], { queryViewers: [accountId], connectionViewers: [accountId] }, [
-    ...Array.from({ length: 60 + first }, (_, index) => ({ period: period(index - 60), total: 10 + index % 2, visitors: 8 })),
+    ...Array.from({ length: 60 + first }, (_, index) => ({ period: period(index - 60), total: (granularity === 'hour' ? 60 : 10) + index % 2, visitors: 8 })),
     ...scenario.observed.map(([offset, total]) => ({ period: period(offset), total, visitors: visitors(offset) })),
   ]);
   const views = await createPluginTestkit({ manifest: analyticsViews.manifest, module: analyticsViews });
@@ -195,23 +209,33 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
         observeAdmittedTargetedOperation: unused, executeWithExecutionOrigin: unused,
         executeAdmittedTargetedOperationWithExecutionOrigin: unused } satisfies ActionsService } });
     await invokeView(ANALYTICS_VIEW_ACTION_IDS.create, { title: 'Daily orders', source: { kind: 'database-query', savedQuery },
-      presentation: { kind: 'table', series: { periodColumn: 'period', measureColumn: 'total', countColumn: 'visitors', granularity: 'day' } } });
+      presentation: { kind: 'table', series: { periodColumn: 'period', measureColumn: 'total', countColumn: 'visitors', granularity } } });
 
     const manifest = PluginManifestV2Schema.parse(analyticsViews.manifest);
     const readSeries = projectDaemonContributedActionDefinition(manifest,
       manifest.contributes.actions.find(action => action.id === ANALYTICS_VIEW_ACTION_IDS.readSeries)!);
     const listDefinitions = () => [readSeries];
+    const producer = { blockId: 'series', scope: { kind: 'current' as const } };
+    const numberLabel = 'the number';
+    const numberRef = buildMentionRefForKindV1(MENTION_KIND_V1.workflowInput, '0');
+    const numberToken = formatInlineReferenceTokenV1({ label: numberLabel, ref: numberRef });
+    const checkMessage: WorkflowActionTextBindingV1 = {
+      kind: 'text',
+      document: { text: `Order count is ${numberToken}. The team is watching.`,
+        references: [{ kind: MENTION_KIND_V1.workflowInput, ref: numberRef, label: numberLabel, token: numberToken }] },
+      input: [{ kind: 'result', producer, path: ['periods', 'last', 'value'] }],
+    };
     const definition: WorkflowDefinitionV1 = { version: 1, inputs: [],
       defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } }, blocks: [
         { kind: 'action', id: 'series', actionId: readSeries.id, input: { viewRef: { kind: 'literal', value: viewRef },
-          range: { kind: 'metric_series_range', granularity: 'day', seasonality: 'none', previewDays: 30 } } },
+          range: { kind: 'metric_series_range', granularity, seasonality: 'none', previewDays: 30 } } },
         { kind: 'action', id: 'notice', actionId: NOTIFICATION_NOTIFY_ME_ACTION_ID,
-          input: { title: { kind: 'literal', value: 'Orders alert' }, message: { kind: 'literal', value: 'Daily orders changed' },
+          input: { title: { kind: 'literal', value: 'Orders alert' }, message: granularity === 'hour' ? checkMessage : { kind: 'literal', value: authoredMessage },
             ...(destination === 'email' ? { channelDestinations: { kind: 'literal' as const, value: [{
               channelId: email.channelId, destination: { ...email.destination,
                 newThread: { recipients: ['person@example.com'], subject: 'Happier health alert' } } }] } } : {}) },
-          onlyWhen: { series: { kind: 'result', producer: { blockId: 'series', scope: { kind: 'current' } }, path: [] },
-            seasonality: 'none', cooldownMs: 7 * day, ...policy } },
+          onlyWhen: { series: { kind: 'result', producer, path: [] },
+            seasonality: 'none', cooldownMs: 7 * 86_400_000, ...policy } },
       ] };
     const authorization = { admittedPermissionCeiling: 'default' as const, principal: { kind: 'host' as const } };
     const executionTarget = { kind: 'session' as const };
@@ -269,12 +293,12 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
       if (beforeResume) {
         await expect(run()).rejects.toThrow(WorkflowRuntimeInterruption);
         const admittedMessage = savedMessage();
-        expect(admittedMessage).toContain('Observed value: 40');
+        expect(admittedMessage).toBe("It's 42. You wanted to know above 35. Also 40 on Dec 14.");
         beforeResume();
         const result = await run();
         expect(result.state, JSON.stringify([result, store.list()])).toBe('succeeded');
         expect(savedMessage()).toBe(admittedMessage);
-        return;
+        return admittedMessage;
       }
       const result = await run();
       expect(result.state, JSON.stringify([result, store.list()])).toBe('succeeded');
@@ -284,7 +308,7 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
 
     const check = async (previewTo: number, after: number) => {
       const preview = await executor.execute(WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1, {
-        viewRef, previewTo, granularity: 'day', seasonality: 'none', ...policy,
+        viewRef, previewTo, granularity, seasonality: 'none', ...policy,
       }, { surface: 'cli', authority: 'account_automation', runtimeAccountId: accountId, serverId: serverIdentityId,
         actionCaller: { kind: 'host' }, bypassApprovals: true });
       if (!preview.ok) throw new Error(preview.errorCode);
@@ -301,15 +325,15 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
     let backfilled = false;
     let inboxCount = 0;
     for (const [index, [offset, ...expected]] of scenario.checks.entries()) {
-      const due = jump + offset * day;
+      const due = jump + offset * unit;
       if (ordered && !backfilled) {
         const points = await check(due, lastDue);
         expect(points.map(point => point.value), `preview for ${period(offset)}`).toEqual(expected);
         if (scenario.kind === 'catch-up' && offset === 3 && expected.length) {
           expect(points).toEqual([
-            { periodTo: jump + day, notice: 'breach', value: 40 },
-            { periodTo: jump + 2 * day, notice: 'severe', value: 80 },
-            { periodTo: jump + 3 * day, notice: 'recovery', value: 30 },
+            { periodTo: jump + unit, notice: 'breach', value: 40 },
+            { periodTo: jump + 2 * unit, notice: 'severe', value: 80 },
+            { periodTo: jump + 3 * unit, notice: 'recovery', value: 30 },
           ]);
         }
       }
@@ -341,34 +365,33 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
         const sent = notices[0]!;
         expect(sent).toMatchObject({ envelope: { from: email.mailbox, to: ['person@example.com'] } });
         const mail = Buffer.from(sent.mimeBase64, 'base64').toString('utf8');
-        if (scenario.kind === 'details') {
-          if (offset === 1 || offset === 8) {
-            expect(sentMessage).toBe(authoredMessage);
-          } else if (offset === 4) {
-            expect(sentMessage).toBe([
-              authoredMessage, '',
-              'Crossed the limit for period 2026-12-16. Observed value: 41.',
-              'Back to normal for period 2026-12-17. Observed value: 30.',
-            ].join('\n'));
-          } else if (offset === 6) {
-            expect(sentMessage).toBe([
-              authoredMessage, '',
-              'Crossed the limit for period 2026-12-18. Observed value: 42.',
-            ].join('\n'));
-          }
+        if (scenario.kind === 'hourly') {
+          const expectedNotice = ({
+            3: ['Orders alert', "It's 41. You wanted to know below 50. Also 44 at 08:00 and 42 at 09:00."],
+            4: ['Orders alert', "Order count is 28. The team is watching. It's also below 30."],
+            5: ['Back to normal: Orders alert', "It's 62."],
+            6: ['Orders alert', 'Order count is 44. The team is watching.'],
+            9: ['Back to normal: Orders alert', "It's 66. It was 40 at 15:00."],
+          } as Record<number, readonly [string, string]>)[offset]!;
+          expect(sentMessage).toBe(expectedNotice[1]);
+          expect(mail).toContain(`Subject: ${expectedNotice[0]}`);
+          expect(mail.replace(/=\r?\n/g, '')).toContain(expectedNotice[1]);
+        } else if (scenario.kind === 'details') {
+          if (offset === 1) expect(sentMessage).toBe(authoredMessage);
+          if (offset === 4) expect(sentMessage).toBe("It's 30. It was 41 on Dec 16.");
+          if (offset === 6) expect(sentMessage).toBe("It's 62. You wanted to know above 35. Also 42 on Dec 18.");
+          if (offset === 8) expect(sentMessage).toBe(`${authoredMessage} It's also above 70.`);
         } else if (scenario.kind === 'streak' && offset === 0) {
           expect(sentMessage).toBe(authoredMessage);
-        } else if (ordered) {
-          let previousPosition = -1;
-          for (const value of expected) {
-            const position = mail.indexOf(`Observed value: ${value}`);
-            expect(position, mail).toBeGreaterThan(previousPosition);
-            previousPosition = position;
-          }
-        }
-        if (scenario.kind === 'catch-up') {
-          for (const days of [0, 1, 2]) expect(mail).toContain(period(days));
-          expect(mail).toContain('Back to normal');
+        } else if (scenario.kind === 'streak') {
+          expect(sentMessage).toBe("It's 10.");
+        } else if (scenario.kind === 'ordered') {
+          if (offset === 1) expect(sentMessage).toBe("It's 40. You wanted to know above 15. Also 20 on Dec 13. It's also above 30.");
+          if (offset === 13) expect(sentMessage).toBe("It's 10.");
+          if (offset === 15) expect(sentMessage).toBe("It's 40. You wanted to know above 15. Also 20 on Dec 27. It's also above 30.");
+        } else if (scenario.kind === 'catch-up') {
+          expect(sentMessage).toBe("It's 30. It was 40 on Dec 14 and 80 on Dec 15.");
+          expect(mail).toContain('Subject: Back to normal: Orders alert');
           expect(alertConditionStates?.notice).toMatchObject({ lastObservedPeriodTo: due, lastDeliveredAt: expect.any(Number) });
         }
         if (!ordered) {
@@ -405,14 +428,3 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
     await workbench.dispose();
   }
 }, 120_000); // Starts Channels, Email, the Database workbench and Analytics Views for real.
-
-it('formats a whole UTC day differently from a timed metric alert period', () => {
-  const start = Date.UTC(2026, 11, 29);
-  const end = Date.UTC(2026, 11, 29, 14);
-  expect(formatWorkflowMetricAlertPeriod(Date.UTC(2026, 11, 30), 41, start))
-    .toBe('period 2026-12-29. Observed value: 41.');
-  expect(formatWorkflowMetricAlertPeriod(end, 41, start))
-    .toBe('period ending 2026-12-29 14:00 UTC. Observed value: 41.');
-  expect(formatWorkflowMetricAlertPeriod(Date.UTC(2026, 11, 30), 41))
-    .toBe('period ending 2026-12-30 00:00 UTC. Observed value: 41.');
-});

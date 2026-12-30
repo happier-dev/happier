@@ -296,7 +296,7 @@ export async function runArmedHostedDataViewAlert(input: Readonly<{
         if (decision.kind === 'recovery') return { kind: 'succeeded', alertObservation: decision.state };
         if (decision.kind === 'cooldown') return { kind: 'succeeded', deliveryOutcome: 'cooldown', alertObservation: decision.state };
         const latest = series.data.periods.at(-1)!;
-        const { formatHostedDataViewAlert } = await import('@/app/dataViews/hostedDataViewReport');
+        const { formatHostedDataViewAlert } = await import('@/app/dataViews/hostedDataViewAlertNotice');
         text = formatHostedDataViewAlert(decision.kind, decision.state.lastObservedPeriodTo, latest.value);
         observation = decision.state;
         if (alert.recoverCustody && !await retainHostedDataViewDeliveryInput({

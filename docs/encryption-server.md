@@ -300,7 +300,8 @@ calculation before signing the broker arm. On crossing, a private alert writes t
 the requester's Inbox whether or not a Channel is chosen. A Channel delivery
 requires a current Channels grant. The phone alert opens the saved View. The
 Inbox can show the measured value, limit and signed threshold direction for a
-plain Account. A notice with several crossings lists the UTC period for each.
+plain Account. A grouped notice leads with the newest reading and can include
+earlier readings that were past the limit.
 For an encrypted Account, the Inbox and phone messages are neutral. The Broker
 sends the measured value only to the chosen chat. With current
 signed approval, the Broker also returns the Telegram alert Run projection for
@@ -311,8 +312,9 @@ the crossing again.
 
 Without a chosen Telegram chat, a recovery uses the same Inbox and phone
 delivery path. The Broker returns the recovered value and period only when the
-signed alert opted into plaintext facts. The phone message is generic for both
-Account modes. With a chosen chat, the Broker delivers the recovery there.
+signed alert opted into plaintext facts. For a plain Account, the phone uses
+the same presentation as the Inbox. With a chosen chat, the Broker delivers
+the recovery there.
 
 #### Recover an unconfirmed request
 

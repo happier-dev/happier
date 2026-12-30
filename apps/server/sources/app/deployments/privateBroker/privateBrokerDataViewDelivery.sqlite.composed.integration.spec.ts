@@ -53,10 +53,6 @@ import { createBrokerTestDatabase } from './privateBroker.testFixture';
 import { sealBrokerEntrySecret } from './privateBrokerEntrySecret';
 import { createPrivateDeploymentBroker } from './privateDeploymentBroker';
 
-function utcMinute(at: number) {
-    return new Date(at).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
-}
-
 const postgresBoundary = vi.hoisted(() => ({ port: 0, calls: 0 }));
 vi.mock('node:net', async importOriginal => {
     const actual = await importOriginal<typeof import('node:net')>();
@@ -229,8 +225,8 @@ it.each([
                     { isTotal: 1, bucket: 0, events: limit * 2, actors: 0 },
                     ...Array.from({ length: 1 + Math.floor((Date.now() - healthyBucket) / hourMs) }, (_, offset) => ({
                         isTotal: 0, bucket: healthyBucket + offset * hourMs,
-                        events: (inboxOnly ? offset === 1 : offset === 4 || offset === 9)
-                            ? observedValue : offset === 11 && !inboxOnly ? severeValue : limit + 1,
+                        events: (inboxOnly ? offset === 1 : offset === 4 || offset === 9 || offset === 17)
+                            ? observedValue : !inboxOnly && (offset === 11 || offset === 20) ? severeValue : limit + 1,
                         actors: 0,
                     })),
                 ].map(row => JSON.stringify(row)).join('\n'));
@@ -252,7 +248,7 @@ it.each([
         let onPhoneAlert: (() => void) | undefined;
         const push = vi.spyOn(Expo.prototype, 'sendPushNotificationsAsync')
             .mockImplementation(async batch => batch.map(message => {
-                if (message.body === 'Your alert was reached.') {
+                if (readPushTapRouteV1(message.data)?.topic === 'notify_me') {
                     onPhoneAlert?.();
                     if (refusePhone) return { status: 'error', message: 'Unavailable', details: { error: 'MessageRateExceeded' } };
                 }
@@ -473,7 +469,10 @@ it.each([
                 } });
             }
             const analyticsEnvironment = await createAnalyticsEnvironment(accountId);
-            const analyticsStartsAt = (Math.floor(Date.now() / hourMs) + 1) * hourMs;
+            const midnight = new Date(Date.now());
+            midnight.setUTCHours(0, 0, 0, 0);
+            const analyticsStartsAt = midnight.getTime() + 36 * hourMs;
+            const analyticsDay = new Date(analyticsStartsAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
             healthyBucket = analyticsStartsAt - hourMs;
             analyticsPartition = `hosted:source:${analyticsEnvironment.projectSourceId}:${analyticsEnvironment.id}`;
             const analyticsView = { id: randomUUID(), revision: 1 };
@@ -587,13 +586,19 @@ it.each([
             const opened = await openNotice(notices[0]!);
             const dataView = { artifactId: armedAnalytics.viewArtifactId, revision: analyticsView.revision };
             const source = { kind: 'host', topic: 'notify_me', open: { kind: 'data_view', ...dataView } };
-            expect(opened.header).toMatchObject({ source, title: encryptionMode === 'plain' ? 'Orders per day is below 753,891' : 'Your alert was reached' });
+            const crossingTitle = 'Orders per day is below 753,891';
+            const crossingBody = "It's 641927. You wanted to know below 753,891.";
+            const recoveryTitle = 'Orders per day is back to normal';
+            const crossingPush = encryptionMode === 'plain'
+                ? { to: pushToken, title: crossingTitle, body: crossingBody }
+                : { to: pushToken, title: 'Happier', body: 'Your alert was reached.' };
+            expect(opened.header).toMatchObject({ source, title: encryptionMode === 'plain' ? crossingTitle : 'Your alert was reached' });
             expect(opened.body).toEqual(expect.objectContaining({ body: expect.any(String) }));
             if (typeof opened.body !== 'object' || opened.body === null || !('body' in opened.body) || typeof opened.body.body !== 'string') {
                 throw new Error('Expected the Inbox body envelope');
             }
             expect(AccountNoticeArtifactBodyV1Schema.parse(JSON.parse(opened.body.body))).toMatchObject({
-                source, ...(encryptionMode === 'plain' ? { body: "It's 641927. You wanted to know below 753,891." } : {}),
+                source, ...(encryptionMode === 'plain' ? { body: crossingBody } : {}),
             });
             if (inboxOnly) {
                 expect(fall).toMatchObject({
@@ -603,7 +608,7 @@ it.each([
                 await runDue(analyticsAutomation, fellAt + analyticsCadence, 'succeeded');
                 expect(retainedJobs.get(approval.ref.permissionId)).toMatchObject({ ok: true, result: { decision: 'skip' } });
                 expect(await inbox()).toHaveLength(1);
-                expect(phoneAlerts()).toEqual([expect.objectContaining({ to: pushToken, body: 'Your alert was reached.' })]);
+                expect(phoneAlerts()).toEqual([expect.objectContaining(crossingPush)]);
 
                 const recoveredAt = fellAt + hourMs;
                 const recoveredRun = await runDue(analyticsAutomation, recoveredAt, 'succeeded');
@@ -613,11 +618,13 @@ it.each([
                 expect(recoveredNotices).toHaveLength(1);
                 const recoveredNotice = await openNotice(recoveredNotices[0]!);
                 expect(recoveredNotice.header).toMatchObject({
-                    source, title: encryptionMode === 'plain' ? 'Orders per day is back to normal' : 'Your alert is back to normal',
+                    source, title: encryptionMode === 'plain' ? recoveryTitle : 'Your alert is back to normal',
                 });
                 expect(phoneAlerts()).toEqual([
-                    expect.objectContaining({ to: pushToken, body: 'Your alert was reached.' }),
-                    expect.objectContaining({ to: pushToken, body: 'Your alert is back to normal.' }),
+                    expect.objectContaining(crossingPush),
+                    expect.objectContaining(encryptionMode === 'plain'
+                        ? { to: pushToken, title: recoveryTitle, body: `It's ${limit + 1}.` }
+                        : { to: pushToken, title: 'Happier', body: 'Your alert is back to normal.' }),
                 ]);
                 expect(readPushTapRouteV1(phoneAlerts()[1]?.data)).toEqual({
                     topic: 'notify_me', data: { topic: 'notify_me', homeServerIdentityId: homeId, accountId, dataView },
@@ -639,7 +646,7 @@ it.each([
                 expect(telegramCalls).toBe(0);
                 return;
             }
-            expect(phoneAlerts()).toEqual([expect.objectContaining({ to: pushToken, body: 'Your alert was reached.' })]);
+            expect(phoneAlerts()).toEqual([expect.objectContaining({ to: pushToken })]);
             expect(readPushTapRouteV1(phoneAlerts()[0]?.data)).toEqual({
                 topic: 'notify_me', data: { topic: 'notify_me', homeServerIdentityId: homeId, accountId, dataView },
             });
@@ -685,20 +692,18 @@ it.each([
             } } });
             const batchNotices = (await inbox()).filter(notice => !beforeBatchNotices.includes(notice.id));
             expect(batchNotices).toHaveLength(1);
-            const batchContent = JSON.stringify(await openNotice(batchNotices[0]!));
+            const batchNotice = await openNotice(batchNotices[0]!);
             if (encryptionMode === 'plain') {
-                expect(batchContent).toContain(`It's 641927. You wanted to know below 753,891. Period ending ${utcMinute(delayedLook - 3 * hourMs)}.`);
-                expect(batchContent).not.toContain(String(limit + 1));
-                expect(batchContent).toContain(`It's 641924. You wanted to know below 641,925. Period ending ${utcMinute(delayedLook - hourMs)}.`);
-                expect(batch).toMatchObject({ result: { facts: [
-                    { value: observedValue, limit, direction: 'below', periodStart: delayedLook - 4 * hourMs, periodEnd: delayedLook - 3 * hourMs },
-                    { value: severeValue, limit: severeLimit, direction: 'below', periodStart: delayedLook - 2 * hourMs, periodEnd: delayedLook - hourMs },
-                ] } });
+                const body = `It's 753892. It was 641927 at 21:00 on ${analyticsDay} and 641924 at 23:00 on ${analyticsDay}.`;
+                expect(batchNotice.header).toMatchObject({ title: recoveryTitle, source });
+                expect(batchNotice.body).toMatchObject({ body: expect.stringContaining(body) });
+                expect(phoneAlerts().at(-1)).toMatchObject({ to: pushToken, title: recoveryTitle, body });
             } else {
                 expect(batch).not.toHaveProperty('result.facts');
-                expect(batchContent).toContain('Your alert was reached');
-                for (const secret of [observedValue, limit, severeValue, severeLimit, viewTitle]) {
-                    expect(batchContent).not.toContain(String(secret));
+                expect(batchNotice.header).toMatchObject({ title: 'Your alert was reached', source });
+                expect(phoneAlerts().at(-1)).toMatchObject({ to: pushToken, title: 'Happier', body: 'Your alert was reached.' });
+                for (const secret of [observedValue, limit, limit + 1, severeValue, severeLimit, viewTitle]) {
+                    expect(JSON.stringify(batchNotice)).not.toContain(String(secret));
                 }
             }
             const followingLook = delayedLook + analyticsCadence;
@@ -709,10 +714,26 @@ it.each([
             expect(following).not.toHaveProperty('result.facts');
             expect(await inbox()).toHaveLength(3);
             expect(analyticsReads).toBe(5);
+
+            const stillBelowAt = followingLook + analyticsCadence;
+            const priorNoticeIds = (await inbox()).map(notice => notice.id);
+            await runDue(analyticsAutomation, stillBelowAt, 'succeeded');
+            const stillBelowNotices = (await inbox()).filter(notice => !priorNoticeIds.includes(notice.id));
+            expect(stillBelowNotices).toHaveLength(1);
+            const stillBelowNotice = await openNotice(stillBelowNotices[0]!);
+            if (encryptionMode === 'plain') {
+                const body = "It's 641924. You wanted to know below 753,891. Also 641927 at 05:00 UTC. It's also below 641,925.";
+                expect(stillBelowNotice.header).toMatchObject({ title: crossingTitle, source });
+                expect(stillBelowNotice.body).toMatchObject({ body: expect.stringContaining(body) });
+                expect(phoneAlerts().at(-1)).toMatchObject({ to: pushToken, title: crossingTitle, body });
+            } else {
+                expect(stillBelowNotice.header).toMatchObject({ title: 'Your alert was reached', source });
+                expect(phoneAlerts().at(-1)).toMatchObject({ to: pushToken, title: 'Happier', body: 'Your alert was reached.' });
+            }
             expect(telegramCalls).toBe(0);
             const rotatedAuthority = { ...authority, credentials: { token, secret: encodeBase64(randomBytes(32), 'base64url') } };
             const nextAnalyticsRevision = armedAnalytics.triggers[0]!.revision + 1;
-            const nextStartsAt = followingLook + analyticsCadence;
+            const nextStartsAt = stillBelowAt + analyticsCadence;
             const { input: replacementInput, approval: replacement } = await analyticsApproval(analyticsEnvironment, {
                 replaces: approval.ref, signer: rotatedAuthority, triggerRevision: nextAnalyticsRevision, startsAt: nextStartsAt,
             });
@@ -1009,9 +1030,9 @@ it.each([
                 signal: 'active', lastObservedPeriodTo: startsAt,
             } });
             expect(outgoingAlerts).toHaveLength(1);
-            expect(outgoingAlerts[0]).toBe(`Data View alert for period ending ${utcMinute(startsAt)}. Observed value: 13.`);
-            expect(await inbox()).toHaveLength(4);
-            expect(phoneAlerts()).toHaveLength(4);
+            expect(outgoingAlerts[0]).toBe("It's 13. You wanted to know above 10.");
+            expect(await inbox()).toHaveLength(5);
+            expect(phoneAlerts()).toHaveLength(5);
             const cooled = await alertOccurrence(startsAt + hour);
             expect(cooled).toMatchObject({ decision: 'cooldown', observation: {
                 signal: 'active', lastObservedPeriodTo: startsAt + hour, lastDeliveredAt: expect.any(Number),
@@ -1022,9 +1043,9 @@ it.each([
                 signal: 'recovered', lastObservedPeriodTo: startsAt + 2 * hour, lastDeliveredAt: cooled.observation?.lastDeliveredAt,
             } });
             expect(outgoingAlerts).toHaveLength(2);
-            expect(outgoingAlerts[1]).toBe(`Back to normal for period ending ${utcMinute(startsAt + 2 * hour)}. Observed value: 2.`);
-            expect(await inbox()).toHaveLength(4);
-            expect(phoneAlerts()).toHaveLength(4);
+            expect(outgoingAlerts[1]).toBe("It's 2.");
+            expect(await inbox()).toHaveLength(5);
+            expect(phoneAlerts()).toHaveLength(5);
 
             vi.setSystemTime(baseTime);
             const privatePermissionId = randomUUID();

@@ -46,7 +46,7 @@ import { readWorkflowStepResult, resolveWorkflowCodeResultContract, storeWorkflo
 import { workflowBlockOrdinalV1, workflowBlockReferenceLabel } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import { randomUUID } from 'node:crypto';
 import { createHash } from 'node:crypto';
-import { decideWorkflowMetricAlertObservation, evaluateWorkflowMetricSeries, foldWorkflowMetricAlertObservations, formatWorkflowMetricAlertPeriod, readWorkflowMetricAlertSeries, usesOrderedWorkflowMetricAlert, type CompleteMetricPeriod } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
+import { decideWorkflowMetricAlertObservation, evaluateWorkflowMetricSeries, foldWorkflowMetricAlertObservations, formatWorkflowMetricNotice, readWorkflowMetricAlertSeries, usesOrderedWorkflowMetricAlert } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { findWorkflowResultPathProducer, resolveWorkflowResultPathTarget } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { isWorkflowSeriesCondition, selectWorkflowLoopTrailingScope } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { readWorkflowJudgedGoalRevisionV1 } from '@happier-dev/protocol/workflows/workflowSessionContextV1';
@@ -2935,10 +2935,11 @@ async function executeBlock(
   await executeBlockWithFailureHandler(block, scope, frame, context, parentKey, memberOrdinal, execute);
 }
 
+type WorkflowAlertNotice = Omit<Parameters<typeof formatWorkflowMetricNotice>[0], 'saved'>;
+
 type WorkflowAlertRecovery = Readonly<{
   observationKey: string;
   state: WorkflowAlertConditionStateV1;
-  message: string;
   destinations?: readonly HealthCheckAlertChannelV1[];
   partial: boolean;
 }>;
@@ -2981,7 +2982,7 @@ async function executeBlockBody(
   const runtime = createResolutionRuntime(context.inputs, frame, context.deps.store, context.deps.sessionContext);
   let deliveredAlert: { observationKey: string; state: WorkflowAlertConditionStateV1 } | undefined;
   let recovery: WorkflowAlertRecovery | undefined;
-  let alertDetails: string | undefined;
+  let alertNotice: WorkflowAlertNotice | undefined;
   const isSelectedTest = context.seed?.kind === 'test_step' && context.seed.classify({ blockId: block.id, scope }) === 'selected';
   if (!isSelectedTest && isWorkflowBlockUnstarted(current) && 'onlyWhen' in block && block.onlyWhen) {
     let matched: boolean;
@@ -3004,37 +3005,46 @@ async function executeBlockBody(
         const { viewId } = series.provenance;
         const view = typeof viewId === 'string' ? { viewId } : {};
         let decision: ReturnType<typeof decideWorkflowMetricAlertObservation>;
-        let recoveryReading: CompleteMetricPeriod | undefined;
         if (usesOrderedWorkflowMetricAlert(condition)) {
           const now = cause.triggerKind === 'schedule' ? cause.evidence.scheduledFor : root.acceptedAtMs;
           const folded = foldWorkflowMetricAlertObservations(readWorkflowMetricAlertSeries({
             series, condition, prior, now, ...view,
           }), prior);
           decision = folded;
-          if (folded.kind === 'deliver' &&
-            (folded.readings.length > 1 || folded.readings[0]?.periodTo !== latest?.period.to)) {
-            const periodStarts = new Map(series.periods.map(({ period }) => [period.to, period.from]));
-            alertDetails = folded.readings.map(({ kind, periodTo, value }) => {
-              const prefix = kind === 'recovery' ? 'Back to normal for'
-                : kind === 'severe' ? 'Crossed the second limit for' : 'Crossed the limit for';
-              return `${prefix} ${formatWorkflowMetricAlertPeriod(periodTo, value, periodStarts.get(periodTo))}`;
-            }).join('\n');
-          } else if (folded.kind === 'deliverRecovery') {
-            const recoveryPeriodTo = folded.readings.at(-1)?.periodTo;
-            recoveryReading = series.periods.find(({ period }) => period.to === recoveryPeriodTo);
+          const reading = folded.latestReading;
+          if ((folded.kind === 'deliver' || folded.kind === 'deliverRecovery') && reading) {
+            const toNoticeReading = ({ periodFrom, periodTo, value }: typeof reading) => ({
+              value: String(value), periodStart: periodFrom, periodEnd: periodTo,
+            });
+            const threshold = condition.kind === 'threshold'
+              ? { side: condition.direction, limit: String(condition.threshold) } : undefined;
+            alertNotice = {
+              kind: reading.kind === 'recovery' ? 'recovery' : threshold ? 'threshold' : 'alert',
+              latest: toNoticeReading(reading),
+              earlier: folded.earlierReadings.map(toNoticeReading),
+              threshold,
+              secondThreshold: condition.kind === 'threshold' && reading.kind === 'severe' && condition.severeThreshold !== undefined
+                ? { side: condition.direction, limit: String(condition.severeThreshold) } : undefined,
+              clock: 'local',
+            };
           }
         } else {
           const observation = evaluateWorkflowMetricSeries(series, condition);
           decision = decideWorkflowMetricAlertObservation({ ...observation, condition, prior, now: Date.now(), ...view });
-          recoveryReading = latest;
+          if (decision.kind === 'deliverRecovery' && latest) {
+            alertNotice = {
+              kind: 'recovery',
+              latest: { value: String(latest.value), periodStart: latest.period.from, periodEnd: latest.period.to },
+              clock: 'local',
+            };
+          }
         }
         matched = decision.kind === 'deliver' || decision.kind === 'deliverRecovery';
         if (decision.kind === 'deliver') deliveredAlert = { observationKey, state: decision.state };
         else if (decision.kind === 'deliverRecovery') {
-          if (!recoveryReading) throw new WorkflowInputResolutionError('invalid_condition');
-          recovery = { observationKey, state: decision.state, message: `Back to normal for ${formatWorkflowMetricAlertPeriod(
-            recoveryReading.period.to, recoveryReading.value, recoveryReading.period.from,
-          )}`, destinations: prior?.reachedDestinations, partial: prior?.signal === 'recovered' };
+          if (!alertNotice) throw new WorkflowInputResolutionError('invalid_condition');
+          recovery = { observationKey, state: decision.state,
+            destinations: prior?.reachedDestinations, partial: prior?.signal === 'recovered' };
         } else if (decision.kind !== 'skip') {
           await context.deps.store.commitFact({ key: root.key, lifecycle: root.lifecycle,
             alertConditionStates: { [observationKey]: decision.state } });
@@ -3119,7 +3129,7 @@ async function executeBlockBody(
   if (block.kind === 'step' || block.kind === 'action' || block.kind === 'code' || block.kind === 'wait' || block.kind === 'workflow') {
     if (block.kind === 'wait') await executeWaitBlock(block, scope, frame, context, parentKey, memberOrdinal);
     else if (block.kind === 'workflow') await executeWorkflowBlock(block, scope, frame, context, parentKey, memberOrdinal);
-    else await executePublishedLeaf(block, scope, frame, context, parentKey, memberOrdinal, supplementalInputValues, recovery, alertDetails);
+    else await executePublishedLeaf(block, scope, frame, context, parentKey, memberOrdinal, supplementalInputValues, recovery, alertNotice);
     if (block.kind === 'action' && deliveredAlert && current?.lifecycle !== 'completed') {
       const completed = await context.deps.store.readCurrent({ runId: context.runId, blockId: block.id, scope, memberOrdinal,
         ...(parentKey ? { parentKey } : {}) });
@@ -3572,7 +3582,7 @@ async function executePublishedLeaf(
   context: ExecutionContext, parentKey: string | undefined, memberOrdinal: string,
   supplementalInputValues: readonly WorkflowJsonValue[] = [],
   recovery?: WorkflowAlertRecovery,
-  alertDetails?: string,
+  alertNotice?: WorkflowAlertNotice,
 ): Promise<void> {
   if (context.seed && !context.seed.shouldExecute({ blockId: block.id, scope })) return;
   const address = { runId: context.runId, blockId: block.id, scope, memberOrdinal, ...(parentKey ? { parentKey } : {}) };
@@ -3583,7 +3593,7 @@ async function executePublishedLeaf(
       try {
         if (block.kind === 'step') await executeStepBlock(block, scope, frame, context, parentKey, memberOrdinal, supplementalInputValues);
         else if (block.kind === 'code') await executeCodeBlock(block, scope, frame, context, parentKey, memberOrdinal);
-        else await executeActionBlock(block, scope, frame, context, parentKey, memberOrdinal, recovery, alertDetails);
+        else await executeActionBlock(block, scope, frame, context, parentKey, memberOrdinal, recovery, alertNotice);
         return;
       } catch (error) {
         if (!retry || retry.maxAttempts === 1 || !(error instanceof WorkflowLeafFailure)) throw error;
@@ -4088,7 +4098,7 @@ function createActionDeadline(timeoutMs: number, parent: AbortSignal | undefined
 
 async function executeActionBlock(
   leaf: WorkflowActionLeafV1, scope: WorkflowInvocationPath['scope'], frame: Frame,
-  context: ExecutionContext, parentKey?: string, memberOrdinal = '0', recovery?: WorkflowAlertRecovery, alertDetails?: string,
+  context: ExecutionContext, parentKey?: string, memberOrdinal = '0', recovery?: WorkflowAlertRecovery, alertNotice?: WorkflowAlertNotice,
 ): Promise<WorkflowJsonValue> {
   let row = await context.deps.store.readCurrent({ runId: context.runId, blockId: leaf.id, scope, memberOrdinal,
     ...(parentKey ? { parentKey } : {}) });
@@ -4318,7 +4328,8 @@ async function executeActionBlock(
       // Several alerts can end at one place, so the notice keeps the name the person gave this one.
       const alertName = leaf.input.title?.kind === 'literal' && typeof leaf.input.title.value === 'string'
         ? leaf.input.title.value : leaf.name;
-      input = { title: alertName ? `Back to normal: ${alertName}` : 'Back to normal', message: recovery.message,
+      input = {
+        ...(alertName ? { title: alertName } : {}),
         ...(channels === undefined ? {} : { channels }),
         ...(channelDestinations === undefined ? {} : { channelDestinations }) };
       authoredFields = authoredFields.filter(([field]) => field === 'channels' || field === 'channelDestinations');
@@ -4347,6 +4358,19 @@ async function executeActionBlock(
         if (!missingValue && !missingOptionalResult) throw error;
         // An absent whole value is an omitted field; the frozen Action schema owns requiredness.
         delete input[field];
+      }
+    }
+    if (alertNotice && !heldInput) {
+      const notice = formatWorkflowMetricNotice({
+        ...alertNotice,
+        saved: {
+          title: typeof input.title === 'string' ? input.title : undefined,
+          body: typeof input.message === 'string' ? input.message : undefined,
+        },
+      });
+      if (alertNotice.kind === 'recovery' || typeof input.title === 'string') input.title = notice.title;
+      if (alertNotice.kind === 'recovery' || alertNotice.earlier?.length || typeof input.message === 'string') {
+        input.message = notice.body;
       }
     }
     const recoveryDestinations = recovery?.destinations;
@@ -4413,11 +4437,6 @@ async function executeActionBlock(
       }
     }
     if (!isWorkflowJsonObject(schema)) return await fail('invalid_input', 'failed', true);
-    if (alertDetails && !heldInput) {
-      input.message = typeof input.message === 'string' && input.message
-        ? `${input.message}\n\n${alertDetails}`
-        : alertDetails;
-    }
     if (!heldInput) input = completeActionSchemaConditionalInput(schema, projectWorkflowReadingReportInputV1(leaf, input));
     const validation = validateExecutionRunProfileResult(input, { kind: 'json', schema });
     if (!validation.ok) {
