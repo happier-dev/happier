@@ -97,12 +97,7 @@ it('relays the latest attached Run state when the link silently drops the termin
                 }) }));
             }
             const pendingRunId = path?.match(/^\/v2\/sessions\/[^/]+\/execution-runs\/([^/]+)\/pending$/)?.[1];
-            if (pendingRunId) {
-                if (request.method === 'POST') {
-                    const chunks: Buffer[] = [];
-                    for await (const chunk of request) chunks.push(Buffer.from(chunk));
-                    return response.end(JSON.stringify(pendingHome.enqueue(pendingRunId, JSON.parse(Buffer.concat(chunks).toString()))));
-                }
+            if (pendingRunId && request.method === 'GET') {
                 return response.end(JSON.stringify({
                     recipient: { kind: 'execution_run', runId: pendingRunId }, pending: pendingHome.readRows(pendingRunId),
                 }));
