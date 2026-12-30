@@ -92,7 +92,7 @@ function readGoOnSendOutcome(target: WorkGoOnTarget, result: unknown): WorkGoOnO
     if (!receipt.success) return { target, status: 'unconfirmed', code: 'invalid_action_output' };
     const sent = receipt.data;
     if ('startFailure' in sent) return { target, status: 'refused', code: 'resume_failed', reason: describeStartFailure(sent.startFailure) };
-    if (sent.status === 'accepted' || sent.status === 'alreadyAccepted' || sent.status === 'replied') return { target, status: 'done' };
+    if (!('code' in sent)) return { target, status: 'done' };
     if (sent.status === 'outcomeUnknown') return { target, status: 'unconfirmed', code: sent.code };
     return {
         target, status: 'refused', code: sent.code,
@@ -374,9 +374,10 @@ export function WorkStopsProvider(props: React.PropsWithChildren<Readonly<{
     React.useEffect(() => {
         const ended = [...latest.current].filter(([key, record]) => record.status === 'unconfirmed' && rows.get(key)?.status.state === 'stopped');
         if (ended.length === 0) return;
-        latest.current = new Map(latest.current);
-        for (const [key, record] of ended) latest.current.set(key, { ...record, status: 'done' });
-        setRecords(latest.current);
+        const next = new Map(latest.current);
+        for (const [key, record] of ended) next.set(key, { ...record, status: 'done' });
+        latest.current = next;
+        setRecords(next);
     }, [ownRecords, rows]);
     const stopAll = (keys: readonly string[]) => {
         if (!lead) return;
@@ -421,12 +422,13 @@ export function WorkStopsProvider(props: React.PropsWithChildren<Readonly<{
                 ? [{ key, item, target: { key, kind: 'session' as const, sessionId: item.open.sessionId, serverId: lead.serverId, expectedAccountId: lead.expectedAccountId } }] : [];
         });
         const settleReads = (outcomeOf: (read: typeof toRead[number]) => WorkGoOnOutcome | null) => {
-            latestGoOn.current = new Map(latestGoOn.current);
+            const next = new Map(latestGoOn.current);
             for (const read of toRead) {
                 const outcome = outcomeOf(read);
-                if (outcome) latestGoOn.current.set(read.key, outcome); else latestGoOn.current.delete(read.key);
+                if (outcome) next.set(read.key, outcome); else next.delete(read.key);
             }
-            setGoOnOutcomes(latestGoOn.current);
+            latestGoOn.current = next;
+            setGoOnOutcomes(next);
         };
         if (toRead.length > 0) {
             settleReads(({ target }) => ({ target, status: 'pending' }));
