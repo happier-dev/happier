@@ -11905,6 +11905,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `artifactId` (text, required): Notice id
 - `operation` (text): Operation
+- `reason` (text): Reason
 - `expectedRevision` (json): Displayed notice revision
 
 ## `inbox.notice.reminder.set`
@@ -33466,6 +33467,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `inputs` (json): Workflow inputs — Values keyed by declared workflow input names. Resolve input choices with action.options.resolve using a workflow consumer and the declared input name as fieldPath. Machine/workspace routing comes from Action context, not this object. Another round inherits the completed Run inputs; it never substitutes current picker defaults.
 - `executionTarget` (json): Step execution kind — Optional leaf execution kind: session or detached_run. This does not select a Machine or directory; a Session caller inherits those from its authenticated context.
 - `keepPassedTestFilms` (boolean): Keep passed test films
+- `observationComparison` (select): Observation comparison
 - `testSelection` (json): Test selection
 - `brokerRental` (json): Broker rental
 - `subject` (json): Subject
@@ -33693,6 +33695,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `project` (json): Project
 - `cloudGrowth` (json): Cloud growth
 - `lifetimeSession` (json): Lifetime session
+- `fixedReadReview` (json): Fixed read review
 - `observationOnly` (json): Observation only
 - `armingCustody` (json): Arming custody
 - `termsAcceptance` (json): Terms acceptance
@@ -33747,6 +33750,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `backupFreshness` (json): Backup freshness
 - `deploymentBackupEnvironment` (json): Deployment backup environment
 - `healthSource` (json): Health source
+- `fixedReadReview` (json): Fixed read review
 - `automationIds` (json): Automation ids
 - `lifetimeSession` (json): Lifetime session
 - `dataViewReview` (json): Data view review
@@ -33819,6 +33823,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `triggerId` (text): Trigger
 - `patch` (json, required): Changes — For a reviewed legacy conversion, include the reviewed target and project, and optionally enabled.
 - `confirmLegacyConversion` (boolean, required): Store reviewed workflow without end-to-end encryption
+- `fixedReadReview` (json): Fixed read review
 - `armingCustody` (select): Arming custody
 - `termsAcceptance` (json): Terms acceptance
 - `armingIssuer` (text): Arming issuer

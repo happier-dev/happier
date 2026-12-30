@@ -66,7 +66,12 @@ export type AppShellActionInputById = {
         artifactId: string;
         expectedRevision?: ActionDtoShape_fd53b42ff78cf321;
     } | {
-        operation: 'dismiss' | 'undo';
+        operation: 'dismiss';
+        expectedRevision: ActionDtoShape_968a7793d24a089b;
+        artifactId: string;
+        reason?: string | undefined;
+    } | {
+        operation: 'undo';
         expectedRevision: ActionDtoShape_968a7793d24a089b;
         artifactId: string;
     };
@@ -381,6 +386,18 @@ export type AppShellActionResultById = {
             expectedDuring?: undefined | {
                 kind: 'backup' | 'deploy' | 'reboot' | 'restart' | 'stop';
                 operation: ActionDtoShape_01beb5e8ed1e0a53;
+            };
+            suggestion?: undefined | {
+                itemTitle: string;
+                sessionTitle: null | string;
+                reason: {
+                    kind: 'item_blocked';
+                    sinceMs: number;
+                    statusReason: 'blocked' | 'budgetLimited' | 'interrupted' | 'usageLimited' | null;
+                } | {
+                    kind: 'item_completed';
+                    sinceMs: number;
+                };
             };
             question?: undefined | {
                 lasting: boolean;

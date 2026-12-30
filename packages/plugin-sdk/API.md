@@ -1128,6 +1128,8 @@
 | `./agents` | `buildAgentTargetKeyV2` | value | any |
 | `./agents` | `buildClaudePredecessorMessageMeta` | value | any |
 | `./agents` | `countClaudeCliOptionValues` | value | any |
+| `./agents` | `decodeClaudeShellOutput` | value | any |
+| `./agents` | `formatClaudeShellOutputMarkdown` | value | any |
 | `./agents` | `isValidClaudeRemoteAdvancedOptionsJson` | value | any |
 | `./agents` | `normalizeClaudeRemoteAdvancedOptionsJson` | value | any |
 | `./agents` | `normalizeClaudeUnifiedTerminalHost` | value | any |
@@ -1135,6 +1137,8 @@
 | `./agents` | `projectAgentCapabilitiesV2FromDefinition` | value | any |
 | `./agents` | `readClaudeAssistantModelId` | value | any |
 | `./agents` | `readClaudeSettingSourcesV2` | value | any |
+| `./agents` | `readClaudeShellOutputText` | value | any |
+| `./agents` | `readClaudeShellRow` | value | any |
 | `./agents` | `resolveModelDisplayName` | value | any |
 | `./agents/claude-argv` | `CLAUDE_CLI_DIRECTORY_FLAGS` | value | any |
 | `./agents/runtime` | `ACP_AGENT_CLI_TRANSPORT_TIMEOUTS` | value | daemon |
