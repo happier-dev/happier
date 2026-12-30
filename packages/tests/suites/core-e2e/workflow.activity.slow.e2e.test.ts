@@ -8,20 +8,25 @@ import { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workfl
 import { connectUiActionClient } from '@happier-tests/ui-action-client';
 import { waitFor } from '../../src/testkit/timing';
 import type { WorkflowActivityLiveFact } from '../../../../apps/ui/sources/sync/domains/workflows/workflowActivityTypes';
+import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
 import { startTeamSetupFFixture, type TeamSetupFFixture } from '../../src/testkit/teamSetupF';
 
 describe('Workflow activity through the Account Action executor', () => {
   let fixture: TeamSetupFFixture;
   let account: Awaited<ReturnType<TeamSetupFFixture['createAccount']>>;
   let machine: Awaited<ReturnType<TeamSetupFFixture['enrollDaemon']>>;
+  let database: Awaited<ReturnType<typeof startDatabaseWorkbenchPostgres>>;
   beforeAll(async () => {
+    database = await startDatabaseWorkbenchPostgres({ preloadStatistics: false });
     fixture = await startTeamSetupFFixture({ testDir: await mkdtemp(join(tmpdir(), 'workflow-activity-')),
       dbProvider: 'postgres', observeActionRequests: true,
       captureRequestBody: request => request.path === '/v3/automations/runs/workflow-storage',
-      serverEnv: { HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1', HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1' } });
+      serverEnv: { DATABASE_URL: database.homeDatabaseUrl, HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1', HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1' } });
     account = await fixture.createAccount('activity-reader');
   }, 0);
-  afterAll(async () => { await fixture?.stop(); }, 0);
+  afterAll(async () => {
+    try { await fixture?.stop(); } finally { await database?.stop(); }
+  }, 0);
 
   it('P01.F5 two Events hosts share live demand', async () => {
     machine = await fixture.enrollDaemon(account, { env: {
@@ -128,7 +133,13 @@ describe('Workflow activity through the Account Action executor', () => {
           if (!body || typeof body !== 'object' || !('operation' in body)) throw new Error('Workflow operation unavailable');
           if (body.operation === 'list') {
             const input = WorkflowRunListRequestV1Schema.parse('request' in body ? body.request : undefined);
-            if (input.projection === 'membership') return [{ operation: 'activity_membership' }];
+            if (input.projection === 'activity') return [{ operation: 'activity' }];
+            if (input.projection === 'membership') {
+              // The Machine can finish custodian retirement for this occurrence independently of Events demand.
+              if (input.machineId === machine.target.machineId
+                && (input.runId === occurrenceId || input.automationId === set.automationId)) return [];
+              return [{ operation: 'unscoped_membership' }];
+            }
             // Account changes still hydrate exact shared Run summaries, independently of Events demand.
             expect(input.runIds?.length).toBeGreaterThan(0);
           } else if (body.operation === 'get' && (!('projection' in body) || body.projection === undefined)) {
