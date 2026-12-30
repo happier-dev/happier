@@ -1,4 +1,5 @@
 import { reviewOneByOne } from './features/reviewOneByOne.ru';
+import { reviewImprove } from './features/reviewImprove.ru';
 import { HEALTH_CHECK_FAILURE_COPY } from '@happier-dev/protocol/deployments/healthCheckFailureCopy';
 import { projectContextRetainedDocuments } from './features/projectContextRetainedDocuments';
 import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
@@ -2485,6 +2486,7 @@ export const ru: TranslationStructure = {
     ...walkthroughSettingsTranslations.ru,
     ...walkthroughStartTranslations.ru,
     ...reviewOneByOne,
+    ...reviewImprove,
     ...reviewWalkthroughTranslations.ru,
     ...commitProposalTranslations.ru,
     sessionRemotePermissionGrants: sessionRemotePermissionGrantTranslations.ru,

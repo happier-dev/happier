@@ -16947,8 +16947,6 @@ const ca: ReviewWalkthroughTranslations = {
         moreReviewers: ({ count }) => `+${count}`,
         noReviewers: 'Encara no hi ha revisors',
         then: 'Després',
-        reportOnly: 'Només informar',
-        fixInSession: 'Corregir en aquesta sessió',
         walkMeThrough: 'Guia’m pels canvis',
         walkMeThroughLine: 'Un recorregut guiat pels canvis, en ordre de lectura.',
         sharedWith: 'Compartit amb',

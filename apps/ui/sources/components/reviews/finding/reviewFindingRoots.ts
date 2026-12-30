@@ -1,6 +1,15 @@
 import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
-import { readReviewFindingFoundAgainReasonV1, reviewCommentFindingScopeV1, reviewFindingFoundAgainReasonV1 } from '@happier-dev/protocol/reviews/comments/findingIdentity';
+import { readReviewFindingFoundAgainReasonV1, reviewCommentFindingScopeV1, reviewFindingFoundAgainReasonV1, type ReviewFindingRoundStatusV1 } from '@happier-dev/protocol/reviews/comments/findingIdentity';
+import type { ReviewFindingDecisionV1 } from '@happier-dev/protocol/reviews/reviewTriageStatus';
 import { sortReviewFindingRows } from '@/components/sessions/reviews/findings/reviewFindingsMerge';
+
+export function isOpenReviewFinding(finding: Readonly<{
+    appearance?: ReviewFindingRoundStatusV1 | null;
+    decision: ReviewFindingDecisionV1 | 'undecided';
+    fixed?: boolean;
+}>): boolean {
+    return finding.appearance !== 'looks_addressed' && finding.decision !== 'reject' && !finding.fixed;
+}
 
 export function buildReviewFindingTaskDraft(rows: readonly Readonly<{
     rowId: string;

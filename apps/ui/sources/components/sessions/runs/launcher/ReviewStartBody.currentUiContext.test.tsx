@@ -8,7 +8,6 @@ import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { renderMountedCurrentUiContext } from '@/dev/testkit/harness/mountedCurrentUiContext';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { readCurrentUiContextActionReader } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
-import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { Item } from '@/components/ui/lists/Item';
 import { Switch } from '@/components/ui/forms/Switch';
 import { ReviewStartBranchBase } from '@/components/reviews/start/ReviewStartBranchBase';
@@ -154,7 +153,7 @@ it('edits the mounted Review controls through semantic commands and the existing
     // The Who list is part of the sheet, which owns its own dismissal: the list offers no Close of its own.
     expect(commands().some(row => row.description?.startsWith('review.start.step.0.who.close'))).toBe(false);
     expect(await invoke('review.start.then', { value: 'fix' })).toMatchObject({ ok: true });
-    expect(screen.tree.findByType(SegmentedChoiceItem).props.value).toBe('fix');
+    expect(screen.tree.findAllByType(Item).find(row => row.props.testID === 'review-start-then:fix')!.props.accessibilityChecked).toBe(true);
     expect(await invoke('review.start.walkthrough', { value: true })).toMatchObject({ ok: true });
     expect(screen.tree.findAllByType(Item).find(row => row.props.testID === 'review-start-walkthrough')!
         .findByType(Switch).props.value).toBe(true);

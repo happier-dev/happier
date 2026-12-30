@@ -16861,8 +16861,6 @@ const zhHant: ReviewWalkthroughTranslations = {
         moreReviewers: ({ count }) => `+${count}`,
         noReviewers: '還沒有審閱者',
         then: '然後',
-        reportOnly: '僅報告',
-        fixInSession: '在此工作階段中修正',
         walkMeThrough: '帶我瀏覽',
         walkMeThroughLine: '依閱讀順序瀏覽變更的導覽。',
         sharedWith: '共用對象',

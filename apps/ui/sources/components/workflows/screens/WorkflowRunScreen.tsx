@@ -1,4 +1,4 @@
-import { readWorkflowFinalLoopOutcome } from '@/components/workflows/presentation/workflowTriggerRunFoldPresentation';
+import { readWorkflowFinalLoopOutcome, workflowLoopEndedWithWorkLeft } from '@/components/workflows/presentation/workflowTriggerRunFoldPresentation';
 
 import { isWorkflowActionApprovalInvocationV1, isWorkflowAdmissionReviewInvocationV1, workflowAdmissionReviewIdV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
@@ -1737,7 +1737,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         state: summary?.state ?? null,
         identity: contentIdentity,
         observing: activelyViewed,
-        outcome: invocationCoverage.knownFailure || loopOutcome?.kind === 'exhausted' ? 'quiet'
+        outcome: invocationCoverage.knownFailure || workflowLoopEndedWithWorkLeft(loopOutcome) ? 'quiet'
             : firstFailedInvocationResolution === 'error' ? 'quiet'
             : detail?.run.state === 'succeeded' && firstFailedInvocationResolution === 'resolved' ? 'clean' : 'pending',
     });

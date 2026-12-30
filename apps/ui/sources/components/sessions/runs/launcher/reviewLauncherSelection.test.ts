@@ -147,6 +147,13 @@ describe('review launcher submission', () => {
         expect(parsed.sourceSession).toEqual({ serverId: 'home', sessionId: 'source' });
         expect(parsed.then).toBe('fix');
     });
+    it.each([
+        ['a reviewer that works by itself', { kind: 'engine', engineId: 'claude' }, 'improve'],
+        ['only people', { kind: 'person', principal: { kind: 'account', accountId: 'alice' }, required: true }, 'report'],
+    ] as const)('fixes and reviews again with %s only when the round can repeat', (_roster, reviewer, then) => {
+        const parsed = ReviewStartInputSchema.parse(compileReviewLauncherInput({ reviewers: [reviewer], then: 'improve' }, 'Inspect changes', null));
+        expect(parsed.then).toBe(then);
+    });
     it('keeps a step reviewer model edit when compiling the retained draft', () => {
         const reviewer = { kind: 'engine', engineId: 'claude' };
         const updated = updateReviewLauncherEngineConfiguration({ reviewers: [reviewer], steps: [

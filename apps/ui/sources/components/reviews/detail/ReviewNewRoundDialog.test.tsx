@@ -61,16 +61,17 @@ it('starts another Workflow round with the edited option, without a question abo
       },
     } });
   if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
-  workflowFrontDoor.mockImplementation(async (id: string) => {
+  const runId = '11111111-1111-4111-8111-111111111111';
+  workflowFrontDoor.mockImplementation(async (id: string, input: { runId: string }) => {
     if (id !== 'workflow.run.get') throw new Error(`Unexpected read: ${id}`);
-    return { ok: true, result: { run: { machineId: 'machine-a' }, authoredDefinition: accepted.snapshot.authoredDefinition,
+    if (input.runId !== runId) return { ok: false, errorCode: 'run_not_found', error: 'run_not_found' };
+    return { ok: true, result: { run: { id: runId, state: 'succeeded', machineId: 'machine-a' }, authoredDefinition: accepted.snapshot.authoredDefinition,
       acceptedContext: accepted.snapshot } };
   });
   const execute = vi.fn(async (id: string) => id === 'review.engines.list'
     ? { ok: true as const, result: inventory } : { ok: true as const, result: null });
   const lifetime = { scope: { serverId: 'home', accountId: 'account' }, isCurrent: () => true,
     onRetire: () => ({ dispose: onClose }) };
-  const runId = '11111111-1111-4111-8111-111111111111';
   const screen = await renderScreen(<ModalChromeHost>{setChrome =>
     <WorkflowReviewNewRoundDialog previousRound={1} reviewId="review" runId={runId}
       lifetime={lifetime} roster={reviewRosterOf([])} people={[]} execute={execute} onClose={onClose} setChrome={setChrome} />

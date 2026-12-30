@@ -16900,8 +16900,6 @@ const ja: ReviewWalkthroughTranslations = {
         moreReviewers: ({ count }) => `+${count}`,
         noReviewers: 'まだレビュー担当がいません',
         then: 'その後',
-        reportOnly: '報告のみ',
-        fixInSession: 'このセッションで修正',
         walkMeThrough: '案内して',
         walkMeThroughLine: '変更を読む順にたどるガイド付きツアー。',
         sharedWith: '共有先',

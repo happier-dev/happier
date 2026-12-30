@@ -1,6 +1,6 @@
 import { workflowWaitDateSettlementReasonV1, type WorkflowLoopOutcomeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
-import { formatWorkflowLoopExhaustion } from '../presentation/workflowTriggerRunFoldPresentation';
+import { formatReviewImproveEnd, formatWorkflowLoopExhaustion } from '../presentation/workflowTriggerRunFoldPresentation';
 
 import type {
     WorkflowAuthoredInputV1,
@@ -956,6 +956,8 @@ export function formatWorkflowRunOutcomeSentence(params: Readonly<{
         if (!coverage.knownFailure && params.loopOutcome?.kind === 'exhausted') {
             return formatWorkflowLoopExhaustion(params.loopOutcome.rounds, params.catalogRef);
         }
+        const improveEnd = coverage.knownFailure ? null : formatReviewImproveEnd(params.loopOutcome);
+        if (improveEnd !== null) return improveEnd;
         // A loaded page is not necessarily complete history. Until the cursor is
         // exhausted, neither the success count nor the absence of failures is
         // authoritative, so keep terminal copy deliberately neutral.
@@ -1144,6 +1146,8 @@ export function formatWorkflowRunOutcomeLabel(params: Readonly<{
     if (params.state === 'succeeded' && params.loopOutcome?.kind === 'exhausted') {
         return formatWorkflowLoopExhaustion(params.loopOutcome.rounds, params.catalogRef);
     }
+    const improveEnd = params.state === 'succeeded' ? formatReviewImproveEnd(params.loopOutcome) : null;
+    if (improveEnd !== null) return improveEnd;
     if (params.state === 'running' && params.coverage.approvalOnly === true) {
         return describeWorkflowRunState(params.state, { approvalOnly: true }).label;
     }

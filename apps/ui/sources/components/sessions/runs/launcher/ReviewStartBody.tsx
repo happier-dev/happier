@@ -34,7 +34,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import type { ReviewReviewerSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { t } from '@/text';
 import type { ExecutionRunLauncherBackendChoice } from './resolveExecutionRunLauncherBackendChoices';
-import { readReviewLauncherReviewers, readReviewLauncherSteps, readReviewInventoryItemForReviewer, updateReviewLauncherStepInput, selectReviewLauncherEngines, isReviewLauncherRoleReviewer, reviewLauncherRoleRowId } from './reviewLauncherSelection';
+import { canReviewLauncherImprove, readReviewLauncherReviewers, readReviewLauncherSteps, readReviewInventoryItemForReviewer, updateReviewLauncherStepInput, selectReviewLauncherEngines, isReviewLauncherRoleReviewer, reviewLauncherRoleRowId } from './reviewLauncherSelection';
 import type { RoleRailItem } from '@/components/roles/rail/rolesRailTypes';
 import { START_AS_ICONS } from '@/components/sessions/new/startAs/startAsPickerTypes';
 import { resolveExecutionRunImplicitRoleIdV1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
@@ -230,6 +230,7 @@ export function ReviewStartBody(props: Props) {
         : commit && baseCommit !== null ? 'commit' as const
         : changeType.success ? (changeType.data === 'all' ? 'uncommitted' as const : changeType.data) : props.subject?.options[0];
     const onlyTried = steps.every(isReviewTryItStep);
+    const improvable = canReviewLauncherImprove(props.input);
     const showSubject = props.subject && (captured || props.subject.options.length > 0) && subjectValue;
     const setBaseCommit = showSubject && subjectValue === 'commit' && !props.disabled ? commit?.onChange : undefined;
     useCurrentUiContextLocalCommands(setBaseCommit ? [{
@@ -274,7 +275,8 @@ export function ReviewStartBody(props: Props) {
             transcriptAvailable={props.transcriptAvailable} focusInComposer={props.focusInComposer}
             presentReviewer={presentReviewer} renderWho={renderWho} renderTryIt={tryIt && whereMachineId ? renderTryIt : undefined} />
         {/* Run QA reports what passed: nothing follows findings, and there is no reading order to walk through. */}
-        {onlyTried ? null : <ReviewStartOptions then={props.input.then === 'fix' ? 'fix' : 'report'}
+        {onlyTried ? null : <ReviewStartOptions improvable={improvable}
+            then={props.input.then === 'fix' ? 'fix' : props.input.then === 'improve' && improvable ? 'improve' : 'report'}
             onThenChange={props.fixable ? then => props.onChange(previous => ({ ...previous, then })) : null}
             walkthrough={props.walkthrough}
             onWalkthroughChange={props.walkthroughOffered === false ? null

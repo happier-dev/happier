@@ -8,7 +8,7 @@ import { renderScreen } from '@/dev/testkit';
 import { resolveReviewWalkthroughPlan } from '@/sync/domains/reviews/reviewWalkthroughPlan';
 import { reviewReviewersForEngineIdsV1 } from '@happier-dev/protocol/reviews/reviewStart';
 
-import { ReviewStartOptions } from './ReviewStartOptions';
+import { ReviewStartOptions, type ReviewStartThen } from './ReviewStartOptions';
 
 vi.mock('react-native', async () =>
   (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
@@ -28,16 +28,17 @@ function Harness(
   props: Readonly<{
     narration?: boolean;
     engines?: typeof ENGINES;
+    improvable?: boolean;
     onNarrator?: (engineId: string) => void;
     onChange?: (
       state: Readonly<{
-        then: 'report' | 'fix';
+        then: ReviewStartThen;
         walkthrough: boolean;
       }>,
     ) => void;
   }>,
 ) {
-  const [then, setThen] = React.useState<'report' | 'fix'>('report');
+  const [then, setThen] = React.useState<ReviewStartThen>('report');
   const [walkthrough, setWalkthrough] = React.useState(false);
   const [narratorEngineId, setNarratorEngineId] = React.useState<string | null>(null);
   React.useEffect(() => {
@@ -52,6 +53,7 @@ function Harness(
         onSelect: (engineId) => { setNarratorEngineId(engineId); props.onNarrator?.(engineId); } } : null}
       then={then}
       onThenChange={setThen}
+      improvable={props.improvable}
       walkthrough={walkthrough}
       onWalkthroughChange={setWalkthrough}
     />
@@ -123,6 +125,18 @@ describe('ReviewStartOptions', () => {
     await screen.pressByTestIdAsync('review-start-then:fix');
     await screen.pressByTestIdAsync('review-start-walkthrough');
     expect(states.at(-1)).toMatchObject({ then: 'fix', walkthrough: true });
+    await screen.unmount();
+  });
+
+  it('offers fixing and reviewing again only where a reviewer can read each fix by itself', async () => {
+    const states: Readonly<{ then: string }>[] = [];
+    const screen = await renderScreen(<Harness improvable onChange={state => states.push(state)} />);
+    await screen.pressByTestIdAsync('review-start-then:improve');
+    expect(states.at(-1)).toMatchObject({ then: 'improve' });
+    expect(screen.findAllByType(Item).filter(row => row.props.accessibilityRole === 'radio' && row.props.accessibilityChecked)
+      .map(row => row.props.testID)).toEqual(['review-start-then:improve']);
+    await screen.update(<Harness />);
+    expect(screen.findByTestId('review-start-then:improve')).toBeNull();
     await screen.unmount();
   });
 

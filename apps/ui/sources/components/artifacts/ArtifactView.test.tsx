@@ -62,6 +62,7 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { deriveReviewContinuationRunIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
@@ -537,6 +538,9 @@ describe('Artifact composed view reads', () => {
                 capabilities: { serverIdentity: { serverIdentityId: 'srv_review_new_round_workflow' } } }));
             if (request.path === '/v3/automations/runs/workflow-storage') {
                 const operation = (request.body as { operation: string }).operation;
+                // Nothing went on from the round's Run yet.
+                if (operation === 'get' && (request.body as { runId: string }).runId === deriveReviewContinuationRunIdV1(runId) && starts.length === 0)
+                    return Response.json({ error: 'run_not_found' }, { status: 404 });
                 if (operation === 'get') return Response.json({ run, acceptedEnvelope, checkpointEnvelope: null, resultEnvelope: null, keyCensus });
                 if (operation === 'invocations.list') {
                     // The started round's first step refuses: nothing records the round on the Review itself.
@@ -588,7 +592,9 @@ describe('Artifact composed view reads', () => {
         const screen = await renderScreen(<ArtifactView artifactId={row.id} artifact={row} presentation="page" />);
         let confirmation: Awaited<ReturnType<typeof renderScreen>> | undefined;
         try {
-            expect(served.requests.filter(request => (request.body as { operation?: string })?.operation === 'get')).toHaveLength(0);
+            // Opening reads the round's Run once, for how it ended; nothing else is read before New round is asked for.
+            await waitForHomeGovernance(() => expect(served.requests.filter(request =>
+                (request.body as { operation?: string })?.operation === 'get')).toHaveLength(1));
             await waitForHomeGovernance(() => expect(screen.tree.root.findByProps({ testID: 'review-detail:header' }).props.pagePrimaryAction?.title)
                 .toBe('reviewWalkthrough.detail.newRound'));
             await act(async () => screen.tree.root.findByProps({ testID: 'review-detail:header' }).props.pagePrimaryAction.onPress());
@@ -721,7 +727,9 @@ describe('Artifact composed view reads', () => {
         const screen = await renderScreen(<ArtifactView artifactId={row.id} artifact={row} presentation="page" />);
         let confirmation: Awaited<ReturnType<typeof renderScreen>> | undefined;
         try {
-            expect(served.requests.filter(request => (request.body as { operation?: string })?.operation === 'get')).toHaveLength(0);
+            // Opening reads the round's Run once, for how it ended; nothing else is read before New round is asked for.
+            await waitForHomeGovernance(() => expect(served.requests.filter(request =>
+                (request.body as { operation?: string })?.operation === 'get')).toHaveLength(1));
             await waitForHomeGovernance(() => expect(screen.findByTestId('review-detail:tab:runs')).not.toBeNull());
             await screen.pressByTestIdAsync('review-detail:tab:runs');
             // Retry stands only on the reviewer that did not finish.

@@ -16840,8 +16840,6 @@ const zhHans: ReviewWalkthroughTranslations = {
         moreReviewers: ({ count }) => `+${count}`,
         noReviewers: '还没有审阅者',
         then: '然后',
-        reportOnly: '仅报告',
-        fixInSession: '在此会话中修复',
         walkMeThrough: '带我浏览',
         walkMeThroughLine: '按阅读顺序浏览更改的导览。',
         sharedWith: '共享对象',

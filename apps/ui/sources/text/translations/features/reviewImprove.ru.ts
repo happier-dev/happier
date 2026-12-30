@@ -1,0 +1,40 @@
+import { createReviewImproveTranslations } from '../reviewImproveTranslations.shared';
+
+export const reviewImprove = createReviewImproveTranslations({
+    report: 'Сообщить о замечаниях',
+    reportLine: 'Вы получаете замечания. Ничего не изменится, пока вы не решите.',
+    fix: 'Исправить принятые замечания',
+    fixLine: 'Эта сессия один раз исправляет принятое. Следующий раунд запускаете вы.',
+    improve: 'Исправить подтверждённое и проверить снова',
+    improveLine: 'Эта сессия исправляет подтверждённое, затем идёт новая проверка, пока ничего не останется или исправление ничего не изменит.',
+    working: ({ name }) => `${name} этим занимается`,
+    nextRound: ({ round }) => `Раунд ${round} проверяет исправления`,
+    earlierResult: 'Ниже прежний результат',
+    limit: 'Достигнут предел исправлений',
+    openAfterRounds: ({ count, rounds }) => `После раундов (${rounds}) ещё открыто: ${count}`,
+    goneInRound: ({ round }) => `Исчезло в раунде ${round}`,
+    newFinding: 'Новое',
+    leftAsIs: 'Вы оставили как есть',
+    leftForLater: 'На потом',
+    stillOpen: ({ count }) => {
+        const ten = count % 10, hundred = count % 100;
+        return ten === 1 && hundred !== 11 ? `${count} замечание ещё открыто` : ten >= 2 && ten <= 4 && (hundred < 12 || hundred > 14) ? `${count} замечания ещё открыты` : `${count} замечаний ещё открыто`;
+    },
+    lastChecked: ({ round }) => `Последняя проверка в раунде ${round}`,
+    changedNothing: 'Остановлено. Исправление ничего не изменило',
+    nothingConfirmed: 'Подтверждённых проблем не найдено',
+    fixedConfirmed: 'Исправлено. Подтверждённых проблем не осталось',
+    stopped: 'Остановлено',
+    fixFailed: 'Исправление не удалось завершить',
+    anotherRound: 'Ещё один раунд',
+    anotherRoundLine: ({ name, count }) => count === 1 ? `${name} попробует ещё раз` : `${name} попробует ещё раз: ${count}`,
+    giveAway: 'Отдать кому-то другому',
+    giveAwayLine: 'Со всем, что уже пробовали',
+    takeOver: 'Продолжить самому',
+    takeOverLine: ({ name }) => `${name} здесь закончил, дальше вы`,
+    leaveOpen: ({ count }) => count === 1 ? 'Оставить как есть' : count === 2 ? 'Оставить оба как есть' : `Оставить как есть: ${count}`,
+    leaveOpenLine: 'Остальное остаётся в списке',
+    openWorker: ({ name }) => `Открыть ${name}`,
+    handOver: 'Передать',
+    handOverWaits: '«Передать» ждёт, пока не станет ясно, что исправление не выполняется',
+});

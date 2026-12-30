@@ -2217,3 +2217,16 @@ it('uses the fold wording for an exhausted Run and its Map', () => {
     expect(formatWorkflowRunOutcomeSentence({ ...params, run })).toBe(expected);
     expect(formatWorkflowRunOutcomeLabel({ ...params, state: run.state })).toBe(expected);
 });
+
+it.each([
+    { value: 'nothing_confirmed', says: 'reviewImprove.nothingConfirmed' },
+    { value: 'confirmed_findings_fixed', says: 'reviewImprove.fixedConfirmed' },
+    { value: 'unchanged_work', says: 'reviewImprove.changedNothing' },
+    { value: 'no_confirmed_findings', says: 'workflows.runState.succeeded' },
+] as const)('says why a Review that fixes and reviews again ended ($value) before its steps are read', ({ value, says }) => {
+    const run = createWorkflowRunSummaryFixture({ state: 'succeeded' });
+    const coverage = summarizeWorkflowInvocationCoverage([], { kindsByInvocationId: new Map(), historyComplete: false, runState: run.state });
+    const params = { coverage, loopOutcome: { kind: 'decision', value } } as const;
+    expect(formatWorkflowRunOutcomeSentence({ ...params, run, historyComplete: false })).toBe(t(says));
+    expect(formatWorkflowRunOutcomeLabel({ ...params, state: run.state })).toBe(t(says));
+});

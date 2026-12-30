@@ -39,8 +39,6 @@ it('shares range, keyboard focus and select-all across severity sheets while ret
       onToggleExpanded={() => {}} selection={selection ? { ...selection, glyph: null, testID: `review-finding-toggle:${rowId}` } : undefined}>
       {null}
     </HappierReviewFinding>} />));
-  expect(host.querySelector('[data-testid="review-findings:select-mode"]')).toBeNull();
-  expect(host.querySelectorAll('[data-testid="happier-list-selection-mode"]')).toHaveLength(1);
   const press = async (id: string, event: MouseEvent | KeyboardEvent) => {
     await act(async () => host!.querySelector<HTMLElement>(`[data-testid="${id}"]`)!.dispatchEvent(event));
   };
@@ -180,8 +178,10 @@ it.each([390, 1440])('opens the filter line at the column gap under the tabs and
   }
 });
 
-it.each([390, 1440])('centres Select on the filter pills (%s px)', async width => {
-  vi.stubGlobal('matchMedia', (query: string) => ({
+it.each([
+  { width: 390, pointer: 'touch' }, { width: 390, pointer: 'mouse' }, { width: 1440, pointer: 'mouse' },
+])('keeps Select on the first line of the filter pills ($width px, $pointer)', async ({ width, pointer }) => {
+  if (pointer === 'mouse') vi.stubGlobal('matchMedia', (query: string) => ({
     matches: query === '(pointer: fine)' || query === '(hover: hover)',
     addEventListener() {}, removeEventListener() {},
   }));

@@ -74,8 +74,8 @@ it.each(['finding', 'overview'] as const)('shows the typed decision refusal safe
     focusThreadId={page === 'finding' ? root.id : undefined} />);
   try {
     if (page === 'overview') {
-      await vi.waitFor(() => expect(screen.findHostByTestId('happier-list-selection-mode')).not.toBeNull());
-      await screen.pressByTestIdAsync('happier-list-selection-mode');
+      await vi.waitFor(() => expect(screen.findHostByTestId('review-findings:select-mode')).not.toBeNull());
+      await screen.pressByTestIdAsync('review-findings:select-mode');
       await screen.pressByTestIdAsync(`review-findings:select:${root.id}`);
     }
     const decision = page === 'finding' ? 'review-detail:decision:reject' : 'review-detail:bulk:reject';
@@ -249,7 +249,7 @@ it.each(['undecided', 'accept', 'list', 'round', 'self', 'other-review'] as cons
       await screen.pressByTestIdAsync('review-findings:filter:checker-ignore');
       expect(screen.getTextContent()).toContain(first.finding!.title);
       expect(screen.getTextContent()).not.toContain(opened.finding!.title);
-      await screen.pressByTestIdAsync('happier-list-selection-mode');
+      await screen.pressByTestIdAsync('review-findings:select-mode');
       await screen.pressByTestIdAsync(`review-findings:select:${first.id}`);
       expect(screen.findHostByTestId('review-detail:bulk:reject')).not.toBeNull();
       return;

@@ -1,4 +1,5 @@
 import { reviewOneByOne } from './features/reviewOneByOne.en';
+import { reviewImprove } from './features/reviewImprove.en';
 import { EXTERNAL_ACTION_ADMISSION_UNAVAILABLE_MESSAGE } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { HEALTH_CHECK_FAILURE_COPY } from '@happier-dev/protocol/deployments/healthCheckFailureCopy';
 import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
@@ -28124,6 +28125,7 @@ export const en: TranslationStructure = {
   ...walkthroughSettingsTranslations.en,
   ...walkthroughStartTranslations.en,
   ...reviewOneByOne,
+  ...reviewImprove,
   ...reviewWalkthroughTranslations.en,
   ...commitProposalTranslations.en,
   sessionRemotePermissionGrants: enSessionRemotePermissionGrants,

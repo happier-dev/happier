@@ -130,7 +130,7 @@ export function canStartReviewWithoutAccountInventory(input: Record<string, unkn
     if (reviewer?.kind === 'model') {
         // Add an agent authors a concrete launch. Its Workflow step owns admission and does not resolve a Review engine.
         const { modelSelection, profileId } = reviewer.launch;
-        return reviewers.length === 1 && compiled.steps === undefined && compiled.then !== 'fix' && profileId === undefined
+        return reviewers.length === 1 && compiled.steps === undefined && (compiled.then ?? 'report') === 'report' && profileId === undefined
             && modelSelection !== undefined && readSessionModelSelectionProviderConnectionId(modelSelection) !== null;
     }
     if (reviewer?.kind !== 'engine' || reviewer.profileId !== undefined || reviewer.runnerAgentTarget !== undefined) return false;
@@ -228,6 +228,11 @@ export function settleReviewLauncherTryItApp(input: Record<string, unknown>, sho
         ? { ...step, tryIt: { app: { url: shownAppUrl }, ...step.tryIt } } : step) };
 }
 
+/** People are asked once; only a reviewer that works by itself can read each fix again. */
+export function canReviewLauncherImprove(input: Record<string, unknown>): boolean {
+    return readReviewLauncherSteps(input).some(step => !isReviewTryItStep(step) && step.reviewers.some(reviewer => reviewer.kind !== 'person'));
+}
+
 export function compileReviewLauncherInput(input: Record<string, unknown>, instructions: string,
     sourceSession: Readonly<{ serverId: string; sessionId: string }> | null,
 ): Record<string, unknown> {
@@ -239,7 +244,7 @@ export function compileReviewLauncherInput(input: Record<string, unknown>, instr
     });
     // Run QA asks neither what follows the findings nor for a walkthrough, so neither is sent.
     const reviews = !reviewLauncherRunsOnlyTryIt(input);
-    return { ...rest, ...(reviews && then !== undefined ? { then } : {}),
+    return { ...rest, ...(reviews && then !== undefined ? { then: then === 'improve' && !canReviewLauncherImprove(input) ? 'report' : then } : {}),
         ...(reviews && Array.isArray(outputs) && outputs.length > 0 ? { outputs } : {}), instructions: steps.length === 1 ? steps[0]!.instructions : instructions,
         // Only a step has targets; the start's own roster names the same people without them.
         reviewers: (steps[0]?.reviewers ?? []).map(withoutReviewTesterTargets),

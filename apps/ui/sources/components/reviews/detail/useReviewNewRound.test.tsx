@@ -113,6 +113,7 @@ async function serveAcceptedReview(scope: ServerAccountScope, reviewers: ReturnT
     ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null } });
   account.home.answer(scope.serverId, '/v3/automations/runs/workflow-storage', { select: input => {
     if (input && typeof input === 'object' && 'operation' in input) {
+      if (input.operation === 'get' && 'runId' in input && input.runId !== workflow.id) return { status: 404, body: { error: 'run_not_found' } };
       if (input.operation === 'get') return { body: { run: workflow, acceptedEnvelope, keyCensus, checkpointEnvelope: null, resultEnvelope: null } };
       if (input.operation === 'run-key.census') return { body: keyCensus };
     }
@@ -513,6 +514,35 @@ it('starts the next round with another Agent and model although the reviewer it 
     expect(launches[0]).toMatchObject({ runId: 'retained-run', reviewer: { kind: 'engine', engineId: 'codex',
       modelSelection: { providerConnectionId: null, modelId: 'other-model' } } });
   } finally { await screen.unmount(); }
+});
+
+it('goes on from the correction limit once even before a double press can rerender', async () => {
+  const scope = await restoreRoundAccount();
+  const record = await serveAcceptedReview(scope, [{ kind: 'engine', engineId: 'opencode' }]);
+  const { runId } = record.rounds[0]!.runs[0]!;
+  const launches: { runId: string; source: { replay: unknown } }[] = [];
+  await answerExternalActionAccountForHome(account.home, scope.serverId, {
+    machineId: 'selected-machine', actionId: 'workflow.run.start', tokenEpoch: 0,
+    execute(input) {
+      launches.push(input as (typeof launches)[number]);
+      return { run: createWorkflowRunSummaryFixture({ id: (input as { runId: string }).runId, ownerAccountId: scope.accountId,
+        origin: { kind: 'direct' }, machineId: 'selected-machine' }), admission: 'created' };
+    },
+  });
+  const hook = await renderHook(() => useReviewNewRound({ scope, record, canEdit: true, people: [] }));
+  await vi.waitFor(() => expect(hook.getCurrent().available).toBe(true));
+  await act(async () => {
+    const { continueOnce } = hook.getCurrent();
+    await Promise.all([
+      continueOnce(runId, 'selected-machine'),
+      continueOnce(runId, 'selected-machine'),
+    ]);
+  });
+  // Nothing about the reviewers or what they read: that would start a whole new Review instead of one more fix.
+  expect(launches.map(launch => launch.source.replay)).toEqual([{ runId, intent: 'another_round' }]);
+  // One whose fix changes nothing ends without a round, so nothing waits for one.
+  expect(hook.getCurrent().starting).toBe(false);
+  await hook.unmount();
 });
 
 const NATIVE_MODEL = { modelId: 'nemotron-3.5-lightning-free' };

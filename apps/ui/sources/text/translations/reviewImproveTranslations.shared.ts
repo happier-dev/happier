@@ -1,0 +1,48 @@
+type Count = (params: { count: number }) => string;
+type Round = (params: { round: number }) => string;
+type Name = (params: { name: string }) => string;
+
+/** What follows a Review's findings, and how the page says that its fixes and rounds go on by themselves or stopped. */
+export type ReviewImproveCopy = Readonly<{
+    report: string;
+    reportLine: string;
+    fix: string;
+    fixLine: string;
+    improve: string;
+    improveLine: string;
+    working: Name;
+    nextRound: Round;
+    earlierResult: string;
+    limit: string;
+    /** The rounds are used up and something is left. */
+    openAfterRounds: (params: { count: number; rounds: number }) => string;
+    goneInRound: Round;
+    newFinding: string;
+    leftAsIs: string;
+    leftForLater: string;
+    stillOpen: Count;
+    lastChecked: Round;
+    changedNothing: string;
+    /** How such a Review's Run ended when nothing is left to fix: the first round confirmed nothing, or the fixes did it. */
+    nothingConfirmed: string;
+    fixedConfirmed: string;
+    stopped: string;
+    fixFailed: string;
+    anotherRound: string;
+    /** What each way on from there means. */
+    anotherRoundLine: (params: { name: string; count: number }) => string;
+    giveAway: string;
+    giveAwayLine: string;
+    takeOver: string;
+    takeOverLine: Name;
+    leaveOpen: Count;
+    leaveOpenLine: string;
+    openWorker: Name;
+    handOver: string;
+    /** Why Hand over can't be pressed: whether a fix is running could not be read. */
+    handOverWaits: string;
+}>;
+
+export function createReviewImproveTranslations(copy: ReviewImproveCopy) {
+    return { reviewImprove: copy };
+}

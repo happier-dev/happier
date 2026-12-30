@@ -30,6 +30,7 @@ import { createWorkflowRunDetailActions } from '@/sync/domains/workflows/workflo
 import { useExecutableParticipantLabels } from '@/components/sessions/authoring/useExecutableParticipantLabel';
 import { resolveBundledAgentIdFromContributionIdentity } from '@/agents/catalog/catalog';
 
+import { followReviewContinuation } from './reviewContinuation';
 import { projectReviewNewRoundStart, ReviewNewRoundDialog, type ReviewNewRoundPullRequest, type ReviewNewRoundReviewer, type ReviewNewRoundStart } from './ReviewNewRoundDialog';
 
 type Round = ReviewArtifactV1['rounds'][number];
@@ -49,7 +50,7 @@ import { readReviewerRoleEngine, readReviewerSessionModelSelection, useReviewerE
 import type { ReviewRetriedReviewer } from './useReviewNewRound';
 type PreviewFailure = Readonly<{ message: string; code?: string }>;
 type WorkflowPreview = Readonly<{ kind: 'loading' } | { kind: 'failed'; failure: PreviewFailure }
-    | { kind: 'ready'; machineId: string; directory: string | null; reviewers: readonly PreviewedWorkflowReviewer[];
+    | { kind: 'ready'; runId: string; machineId: string; directory: string | null; reviewers: readonly PreviewedWorkflowReviewer[];
         /** Why no reviewer can run as it is; picking another Agent or model for one still can. */
         refusal?: PreviewFailure }>;
 
@@ -145,10 +146,14 @@ export function WorkflowReviewNewRoundDialog(props: CustomModalInjectedProps & R
     React.useEffect(() => {
         const controller = new AbortController();
         setPreview({ kind: 'loading' });
-        void createWorkflowRunDetailActions({ accountLifetime: props.lifetime }).getRun(props.runId, controller.signal, { includeUsage: false })
-            .then(async opened => {
+        const actions = createWorkflowRunDetailActions({ accountLifetime: props.lifetime });
+        const read = (runId: string) => actions.getRun(runId, controller.signal, { includeUsage: false });
+        // A Run has one next round. When that one ended before its round began, the next starts from it; a retry repeats
+        // the round itself.
+        void (retried ? Promise.resolve(props.runId) : followReviewContinuation(props.runId, read).then(({ sourceRunId }) => sourceRunId))
+            .then(read).then(async opened => {
                 const prepared = prepareWorkflowRunStartV1({ definition: opened.authoredDefinition,
-                    acceptedContext: opened.acceptedContext, replay: { runId: props.runId, intent: 'another_round' } });
+                    acceptedContext: opened.acceptedContext, replay: { runId: opened.run.id, intent: 'another_round' } });
                 if (controller.signal.aborted) return;
                 // A retry reads and prices only the reviewers it runs again; another reviewer's engine never blocks it.
                 const roster = prepared.reviewReviewers && retried
@@ -159,7 +164,7 @@ export function WorkflowReviewNewRoundDialog(props: CustomModalInjectedProps & R
                     return;
                 }
                 const inventory = await readNewRoundInventory(props.execute, machineId, roster.map(row => row.reviewer), true);
-                if (!controller.signal.aborted) setPreview({ kind: 'ready', machineId,
+                if (!controller.signal.aborted) setPreview({ kind: 'ready', runId: opened.run.id, machineId,
                     directory: opened.acceptedContext.workspaceTarget?.project.directory ?? null, ...previewWorkflowReviewers(inventory, roster) });
             }).catch(error => {
                 if (!controller.signal.aborted) setPreview({ kind: 'failed', failure: previewFailure(error) });
@@ -218,7 +223,7 @@ export function WorkflowReviewNewRoundDialog(props: CustomModalInjectedProps & R
             const reviewers = Object.fromEntries([...preview.reviewers.flatMap(row =>
                 row.optionsDraft && row.reviewer.kind === 'engine'
                     ? [[row.id, { kind: 'options' as const, options: row.optionsDraft }] as const] : []), ...engines.changed]);
-            const result = await props.execute('review.new_round', { runId: props.runId, continuedReviewId: props.reviewId,
+            const result = await props.execute('review.new_round', { runId: preview.runId, continuedReviewId: props.reviewId,
                 ...(props.scope === undefined ? {} : { scope: props.scope }),
                 ...(retried ? { reviewerIds: [...retried] } : {}),
                 ...(Object.keys(reviewers).length > 0 ? { reviewers } : {}) }, {

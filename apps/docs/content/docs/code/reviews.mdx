@@ -85,8 +85,16 @@ coverage stays visible when you reopen the Review. A new round uses the same
 source transcript from the original run. The transcript becomes ordinary reviewer input and may be
 retained like the rest of the prompt or first message.
 
-Choose **Report only** or **Fix in this session**, and enable **Walk me through it**
-if you want an explanation alongside the findings. When none of the engines can
+Under **Then**, choose what follows the review. **Report findings** changes nothing.
+**Fix accepted findings** has this session fix what is accepted, once.
+**Fix confirmed issues and review again** has this session fix what is confirmed and
+starts another round, until nothing is left, a fix changes nothing, or the correction
+limit is reached. It needs at least one reviewer that isn't a person.
+At the limit the Review shows what is still open: press **Another round** for one
+more correction and review, or **Hand over** to give the open findings to another agent.
+**Stop** ends the loop at any time.
+
+Enable **Walk me through it** if you want an explanation alongside the findings. When none of the engines can
 write one, the review starts without it and the form says so. Engine-specific options stay
 with that reviewer. An empty option can show what the reviewer uses by default. Some
 options depend on which Agent runs the reviewer. You can edit engine options in a

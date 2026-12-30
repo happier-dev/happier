@@ -182,6 +182,7 @@ import {
     type WorkflowRunFailurePresentation,
     type WorkflowRecoveryContinuation,
 } from './workflowRunDetailPresentation';
+import { workflowLoopEndedWithWorkLeft } from '../presentation/workflowTriggerRunFoldPresentation';
 import { describeWorkflowRunFailedStep, formatQuietSkippedRunRowSubtitle, formatWorkflowRunFailureCauseLine, resolveWorkflowRecoveryChoices, workflowRunOutcomeIsAttention } from './workflowRunDetailPresentation';
 
 /**
@@ -1306,7 +1307,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         inAttentionWindow: isTerminalWorkflowRunState(props.run.state) ? props.run.attentionRequired : outcomeIsAttention,
         outcome: props.run.state !== 'succeeded' ? undefined
             : coverage.knownFailure ? 'completed_with_failures'
-            : props.loopOutcome?.kind === 'exhausted' ? 'exhausted' : undefined,
+            : workflowLoopEndedWithWorkLeft(props.loopOutcome) ? 'exhausted' : undefined,
     });
     // A Run made only of Machine setup steps says what they installed instead of counting steps.
     const runSetupOutcome = React.useMemo(() => {

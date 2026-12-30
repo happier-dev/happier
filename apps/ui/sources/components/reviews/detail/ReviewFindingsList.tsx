@@ -1,10 +1,9 @@
 import * as React from 'react';
-import { Platform, View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { View } from 'react-native';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import type { ReviewFinding } from '@happier-dev/protocol/reviews/ReviewFinding';
 import { List, useListMultiSelectionRow, type ListMultiSelectionStore } from '@happier-dev/plugin-ui/components';
-import { useHappierPrecisePrimaryPointer } from '@happier-dev/plugin-ui/environment';
 import { HAPPIER_SEGMENTED_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 
@@ -18,6 +17,7 @@ import {
   reviewFindingSeverityGroup,
   type ReviewFindingSeverityGroup,
 } from '@happier-dev/protocol/reviews/reviewFindingSeverityGroup';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { resolveItemGroupContentHorizontalInsetPx } from '@/components/ui/lists/itemGroupSpacing';
@@ -113,6 +113,7 @@ export const ReviewFindingsList = React.memo(function ReviewFindingsList(
     testID?: string;
   }>,
 ): React.ReactElement | null {
+  const { theme } = useUnistyles();
   const [filter, setFilter] = React.useState<DecisionFilter>('all');
   const commands = useCurrentUiContextLocalCommands(props.embedded ? [] : [{
     key: 'review.detail.filter_findings', title: t('runPage.review.findings'),
@@ -170,7 +171,6 @@ export const ReviewFindingsList = React.memo(function ReviewFindingsList(
     });
   }, [active, props.rows]);
   const selection = props.selection;
-  const precisePointer = useHappierPrecisePrimaryPointer(Platform.OS);
   const selecting = React.useSyncExternalStore(selection?.store.subscribe ?? subscribeInert,
     selection ? () => selection.store.getSnapshot().isSelectionMode : readNoSelection, readNoSelection);
   const readBusy = React.useCallback(() => selection
@@ -181,7 +181,7 @@ export const ReviewFindingsList = React.memo(function ReviewFindingsList(
   const eligibleKeys = React.useMemo(() => props.rows.map(findingRowKey), [props.rows]);
   const selectionStore = selection?.store;
   const listSelection = React.useMemo(() => selectionStore ? {
-    multiple: { store: selectionStore, retainedSelectionKeys: eligibleKeys }, isItemDisabled: () => disabled,
+    multiple: { store: selectionStore, retainedSelectionKeys: eligibleKeys, modeControl: 'page' as const }, isItemDisabled: () => disabled,
   } : undefined, [selectionStore, eligibleKeys, disabled]);
   const sections = React.useMemo(() => groups.map(([group, rows]) => ({
     key: group, title: t(`runPage.review.severityGroup.${group}`), count: props.hasMore ? undefined : rows.length, data: rows,
@@ -209,10 +209,11 @@ export const ReviewFindingsList = React.memo(function ReviewFindingsList(
         accessibilityLabel={t('runPage.review.findings')}
       />
       </View>
-      {(props.onOneByOne || (selection && precisePointer)) && !selecting ? <View style={styles.selectControl}>
+      {(props.onOneByOne || selection) && !selecting ? <View style={styles.selectControl}>
         {props.onOneByOne ? <RoundButton testID="review-findings:one-by-one" size="small" display="secondary"
+          leading={<Icon name="stack" size={ICON_SIZE.xs} color={theme.colors.text.primary} />}
           title={t('reviewOneByOne.open')} onPress={props.onOneByOne} /> : null}
-        {selection && precisePointer ? <View><TextLinkButton testID="review-findings:select-mode" tone="strong"
+        {selection ? <View><TextLinkButton testID="review-findings:select-mode" tone="strong"
           label={t('sessionsList.selectionSelect')} onPress={() => selection.store.enter()} /></View> : null}
       </View> : null}
       </View>

@@ -16990,8 +16990,6 @@ const ru: ReviewWalkthroughTranslations = {
         moreReviewers: ({ count }) => `+${count}`,
         noReviewers: 'Проверяющих пока нет',
         then: 'Затем',
-        reportOnly: 'Только отчёт',
-        fixInSession: 'Исправить в этой сессии',
         walkMeThrough: 'Проведи меня',
         walkMeThroughLine: 'Пошаговый обзор изменений в порядке чтения.',
         sharedWith: 'Доступ',

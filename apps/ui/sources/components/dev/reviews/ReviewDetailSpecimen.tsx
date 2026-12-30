@@ -19,6 +19,8 @@ import {
   type ReviewDetailRound,
   type ReviewDetailTabId,
 } from '@/components/reviews/detail/ReviewDetailView';
+import { projectReviewImproveGlance, reviewImproveLeftWork, type ReviewImproveState } from '@/components/reviews/detail/reviewImprove';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { FindingSuggestionReasons } from '@/components/reviews/detail/FindingSuggestionReasons';
 import { ReviewFindingsList } from '@/components/reviews/detail/ReviewFindingsList';
 import { reviewFindingFacts, type ReviewFindingCheckerVerdict } from '@/components/reviews/detail/reviewFindingFacts';
@@ -39,6 +41,8 @@ import { ReviewWalkCardLink } from '@/components/reviews/oneByOne/ReviewWalkCard
 import { NavigationTitleChromeProvider } from '@/components/ui/layout/navigationTitleChrome';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { ReviewFindingCodeCorner } from '@/components/reviews/finding/ReviewFindingBody';
+import { ReviewLimitReached, type ReviewWayOn } from '@/components/reviews/detail/ReviewLimitReached';
+import type { ReviewRoundThread } from '@/components/reviews/detail/reviewRoundThreads';
 import { ReviewOneByOne } from '@/components/reviews/oneByOne/ReviewOneByOne';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { ReviewFindingPageBody } from '@/components/sessions/reviews/findings/ReviewFindingRow';
@@ -342,6 +346,25 @@ const SPECIMEN_RUNS_ROUND: ReviewArtifactV1['rounds'][number] = {
 };
 const retryNothing = () => Promise.resolve();
 
+/** A Review that fixes and reviews again, between its rounds and where it stopped (lab `dwLoop`). */
+const IMPROVE_SCENES: Readonly<Record<string, ReviewImproveState>> = {
+  'improve-working': 'working', 'improve-limit': 'limit', 'improve-unchanged': 'unchanged_work', 'improve-nothing': 'nothing_confirmed', 'improve-fixed': 'confirmed_findings_fixed', 'improve-stopped': 'stopped', 'improve-failed': 'failed', 'improve-unread': 'limit',
+};
+
+const LIMIT_THREADS: readonly ReviewRoundThread[] = [
+  { rowId: 'gone-1', title: 'Saving twice keeps the older settings', from: 1, state: { kind: 'gone', round: 2 } },
+  { rowId: 'gone-2', title: 'The sheet closes while it still saves', from: 1, state: { kind: 'gone', round: 3 } },
+  { rowId: 'f1', title: 'The modal remounts on every settings change', from: 2, state: { kind: 'open' } },
+  { rowId: 'f2', title: 'Focus is lost after the second open', from: 3, state: { kind: 'open' } },
+  { rowId: 'left-1', title: 'The hint text could be shorter', from: 1, state: { kind: 'left' } },
+];
+const limitWaysOn = (unread: boolean): readonly ReviewWayOn[] => [
+  { id: 'again', testID: 'again', icon: 'arrows-clockwise', title: t('reviewImprove.anotherRound'), line: t('reviewImprove.anotherRoundLine', { name: 'Claude', count: 2 }), onPress: () => undefined },
+  { id: 'give', testID: 'give', icon: 'arrow-right', title: t('reviewImprove.giveAway'), line: t('reviewImprove.giveAwayLine'), disabled: unread, onPress: () => undefined },
+  { id: 'mine', testID: 'mine', icon: 'hand', title: t('reviewImprove.takeOver'), line: t('reviewImprove.takeOverLine', { name: 'Claude' }), onPress: () => undefined },
+  { id: 'leave', testID: 'leave', icon: 'check', title: t('reviewImprove.leaveOpen', { count: 2 }), line: t('reviewImprove.leaveOpenLine'), onPress: () => undefined },
+];
+
 export function ReviewDetailSpecimen(
   props: Readonly<{ scene: string | null }>,
 ) {
@@ -366,7 +389,9 @@ export function ReviewDetailSpecimen(
   const selectionStore = useListMultiSelectionController({ scopeKey: `review-specimen:${scene}`, rows: 'collection' });
   const rounds = React.useMemo(
     () =>
-      scene === 'round2'
+      IMPROVE_SCENES[scene]
+        ? (scene === 'improve-limit' || scene === 'improve-unread' ? [1, 2, 3, 4] : [1, 2]).map(round => ({ ...roundOf(round, 'waiting'), groups: roundOf(round, 'waiting').groups.slice(0, 1) }))
+        : scene === 'round2'
         ? [roundOf(1, 'submitted'), roundOf(2, 'waiting', true)]
         : [roundOf(1, scene === 'newround' || scene === 'newround-saved' ? 'submitted' : 'waiting')],
     [scene],
@@ -485,14 +510,16 @@ export function ReviewDetailSpecimen(
     rowId: fixture.finding.id,
     severity: fixture.finding.severity,
     decision: decisions[fixture.finding.id] ?? 'undecided',
+    fixed: scene === 'improve-fixed',
     checkerVerdict: checked ? (['ignore', 'differs', 'fix'] satisfies ReviewFindingCheckerVerdict[])[index] : undefined,
   }));
-  const pending = rows.filter((row) => row.decision === 'undecided').length;
-  const accepted = rows.filter((row) => row.decision === 'accept').length;
+  const pending = rows.filter((row) => row.decision === 'undecided' && !row.fixed).length;
+  const accepted = rows.filter((row) => row.decision === 'accept' && !row.fixed).length;
   const byId = new Map(
     FIXTURES.map((fixture) => [fixture.finding.id, fixture] as const),
   );
-  const waiting = scene !== 'newround' && !submitOpen;
+  const improve = IMPROVE_SCENES[scene];
+  const waiting = scene !== 'newround' && !improve && !submitOpen;
   return (
     <ReviewDetailView
       title="Fix settings modal remount"
@@ -506,7 +533,9 @@ export function ReviewDetailSpecimen(
         },
       ]}
       primaryAction={
-        waiting
+        improve === 'working' ? { title: t('common.stop'), icon: 'stop', presentation: 'secondary', onPress: () => undefined }
+        : improve === 'limit' ? null
+        : waiting
           ? {
               title: t('reviewWalkthrough.detail.submitReview'),
               onPress: () => setSubmitOpen(true),
@@ -518,14 +547,20 @@ export function ReviewDetailSpecimen(
               }
             : { title: t('reviewWalkthrough.detail.newRound'), onPress: openNewRound }
       }
-      menu={[
+      menu={improve === 'working' ? [] : [
         {
           id: 'new-round',
           title: t('reviewWalkthrough.detail.newRound'),
           onSelect: openNewRound,
         },
       ]}
-      glance={scene === 'running' ? {
+      glanceAction={improve === 'limit' ? <ReviewLimitReached threads={LIMIT_THREADS} rounds={rounds.map(round => round.ordinal)} waysOn={limitWaysOn(scene === 'improve-unread')} onOpen={() => undefined} />
+        : improve ? <View style={styles.links}>
+        <TextLinkButton size="meta" label={t('reviewImprove.openWorker', { name: 'Claude' })} onPress={() => undefined} />
+        {reviewImproveLeftWork(improve) ? <TextLinkButton size="meta" label={t('reviewImprove.handOver')} disabled={scene === 'improve-unread'} onPress={() => undefined} /> : null}
+      </View> : null}
+      glance={improve ? projectReviewImproveGlance(improve, { worker: 'Claude', roundOrdinal: rounds.at(-1)!.ordinal, openCount: improve === 'limit' ? 2 : pending + accepted, unfinishedNames: ['CodeRabbit'] })
+        : scene === 'running' ? {
         sentence: t('reviewWalkthrough.detail.glanceRunning'),
         tone: 'quiet',
         live: true,
@@ -543,7 +578,9 @@ export function ReviewDetailSpecimen(
       qualityUnavailableReason={scene === 'quality-partial' ? 'partial' : null}
       {...(scene === 'quality-partial' ? { qualityReviewers: PARTIAL_QUALITY_REVIEWERS } : {})}
       notice={
-        scene === 'round2' ? null : (
+        scene === 'improve-unread' ? <SurfaceStateCard kind="warning" size="line" title={t('reviewImprove.handOverWaits')}
+          action={{ label: t('common.retry'), onPress: () => undefined }} />
+        : scene === 'round2' || improve ? null : (
           <SurfaceStateCard
             kind="warning"
             size="line"
@@ -582,7 +619,7 @@ export function ReviewDetailSpecimen(
         <ReviewFindingsList
           rows={rows}
           selection={{ store: selectionStore }}
-          onOneByOne={() => undefined}
+          onOneByOne={pending > 0 ? () => undefined : undefined}
           renderRow={(rowId, divided, selection) => {
             const fixture = byId.get(rowId)!;
             const checkerVerdict = rows.find(row => row.rowId === rowId)?.checkerVerdict;
@@ -619,7 +656,7 @@ export function ReviewDetailSpecimen(
                 decision={decisions[rowId] ?? 'undecided'}
                 decisionDisabled={false}
                 decisionNote={null}
-                resolution={checkedFix ? t('reviewWalkthrough.detail.fixedChecked') : null}
+                resolution={scene === 'improve-fixed' ? t('reviewWalkthrough.detail.fixed') : checkedFix ? t('reviewWalkthrough.detail.fixedChecked') : null}
                 facts={reviewFindingFacts({ appearance: undefined, besidePreExisting: true, roundOrdinal: selectedRound, checkerVerdict,
                   scopeAttribution: scene !== 'attribution' ? undefined : rowId === 'f1' ? 'pre_existing' : 'in_selected_changes',
                   ...(reopenedFix ? { fixCheck: { kind: 'reopened', reason: 'The other settings route still remounts the modal.' } } : {}) })}
@@ -670,6 +707,7 @@ export function ReviewDetailSpecimen(
 
 const styles = StyleSheet.create((theme) => ({
   placeholder: { minHeight: theme.space.s48 },
+  links: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s16 },
   summaryPage: { flex: 1, padding: theme.space.s24, alignItems: 'center', backgroundColor: theme.colors.surface.base },
   summaryCard: {
     width: '100%', maxWidth: 680,

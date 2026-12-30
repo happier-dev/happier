@@ -1,4 +1,5 @@
 import { reviewOneByOne } from './features/reviewOneByOne.ja';
+import { reviewImprove } from './features/reviewImprove.ja';
 import { HEALTH_CHECK_FAILURE_COPY } from '@happier-dev/protocol/deployments/healthCheckFailureCopy';
 import { projectContextRetainedDocuments } from './features/projectContextRetainedDocuments';
 import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
@@ -2630,6 +2631,7 @@ export const ja: TranslationStructure = {
     ...walkthroughSettingsTranslations.ja,
     ...walkthroughStartTranslations.ja,
     ...reviewOneByOne,
+    ...reviewImprove,
     ...reviewWalkthroughTranslations.ja,
     ...commitProposalTranslations.ja,
     sessionRemotePermissionGrants: sessionRemotePermissionGrantTranslations.ja,

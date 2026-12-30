@@ -16980,8 +16980,6 @@ const pl: ReviewWalkthroughTranslations = {
         moreReviewers: ({ count }) => `+${count}`,
         noReviewers: 'Brak recenzentów',
         then: 'Potem',
-        reportOnly: 'Tylko raport',
-        fixInSession: 'Popraw w tej sesji',
         walkMeThrough: 'Przeprowadź mnie',
         walkMeThroughLine: 'Omówienie zmian z przewodnikiem, w kolejności czytania.',
         sharedWith: 'Udostępnione',

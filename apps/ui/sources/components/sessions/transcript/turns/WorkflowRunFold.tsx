@@ -26,7 +26,6 @@ import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/doma
 import { t } from '@/text';
 import { formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
 import { useLayoutMaxWidthStyle } from '@/components/ui/layout/layout';
-import { useWorkflowsAvailability } from '@/components/workflows/gating/workflowsAvailability';
 import { WorkflowRunFoldHeader } from '@/components/workflows/presentation/WorkflowRunFoldHeader';
 import {
   describeReviewAndConvergeRound,
@@ -41,20 +40,13 @@ import {
   useSessionManagedWorkflowRunFlowRead,
   type SessionManagedWorkflowRunFlow,
 } from '@/components/workflows/run/useContextManagedWorkflowRuns';
+import { useOpenedWorkflowRunRow } from '@/components/workflows/run/useOpenedWorkflowRunRow';
 import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
-import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { readWorkflowRunInvocationProgress } from '@/sync/domains/workflows/workflowInvocationReads';
-import { workflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
-import { publishOpenedWorkflowRunDetail } from '@/sync/engine/workflows/refreshWorkflowRun';
-import {
-  useActiveServerAccountScope,
-  useActiveServerAccountScopeLifetime,
-  useWorkflowRun,
-} from '@/sync/store/hooks';
+import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { useStorage } from '@/sync/domains/state/storageStore';
 import { workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
 import { findLast } from '@/utils/findLast';
@@ -65,59 +57,10 @@ import { useSessionTranscriptSource } from '../source/SessionTranscriptSourceCon
 import { useTranscriptWorkflowRunAnswer } from '../source/TranscriptWorkflowRunAnswer';
 import type { WorkflowOriginRunFold } from '../turnGrouping/workflowTranscriptTurns';
 
-type RunRow = ReturnType<typeof useWorkflowRun>;
-
-/**
- * The exact Run behind a fold, read through the one Account-scoped Run row owner.
- *
- * The accepted source, inputs and recorded result are frozen once the Run settles, so a mounted fold
- * opens the Run once and once more when its change-stream summary turns terminal; the store keeps the
- * body for every other surface. Static, public or another Home's transcripts read nothing private.
- */
-function useTriggerRunRow(
-  runId: string,
-  serverId: string | null | undefined,
-): Readonly<{ row: RunRow; scope: ServerAccountScope | null; loading: boolean }> {
+/** The exact Run behind a fold. Static, public or another Home's transcripts read nothing private. */
+function useTriggerRunRow(runId: string, serverId: string | null | undefined): ReturnType<typeof useOpenedWorkflowRunRow> {
   const source = useSessionTranscriptSource();
-  const activeScope = useActiveServerAccountScope();
-  const workflowsAvailable = useWorkflowsAvailability().available;
-  const readable =
-    source.kind === 'app' &&
-    workflowsAvailable &&
-    activeScope !== null &&
-    typeof serverId === 'string' &&
-    areServerProfileIdentifiersEquivalent(activeScope.serverId, serverId);
-  const row = useWorkflowRun(readable ? runId : null);
-  const [unreadable, setUnreadable] = React.useState<Readonly<{ runId: string; scope: ServerAccountScope }> | null>(null);
-  const summaryTerminal = row?.summary
-    ? isTerminalWorkflowRunState(row.summary.state)
-    : false;
-  const detailCurrent =
-    row?.detail !== undefined &&
-    (!summaryTerminal || isTerminalWorkflowRunState(row.detail.run.state));
-  React.useEffect(() => {
-    if (!readable || detailCurrent) return;
-    const lifetime = captureActiveServerAccountScopeLifetime();
-    if (lifetime === null) return;
-    const controller = new AbortController();
-    const retirement = lifetime.onRetire(() => controller.abort());
-    void workflowRunDetailActions.getRun(runId, controller.signal).then(
-      (detail) => {
-        if (controller.signal.aborted || !lifetime.isCurrent()) return;
-        publishOpenedWorkflowRunDetail(detail, lifetime.scope);
-      },
-      () => {
-        if (!controller.signal.aborted && lifetime.isCurrent()) setUnreadable({ runId, scope: activeScope });
-      },
-    );
-    return () => {
-      retirement.dispose();
-      controller.abort();
-    };
-  }, [activeScope, detailCurrent, readable, runId, summaryTerminal]);
-  const loading = readable && row?.detail === undefined
-    && (unreadable?.runId !== runId || unreadable.scope !== activeScope);
-  return { row: readable ? row : null, scope: readable ? activeScope : null, loading };
+  return useOpenedWorkflowRunRow(source.kind === 'app' ? runId : null, serverId);
 }
 
 /**

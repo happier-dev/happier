@@ -12,7 +12,9 @@ import { describeKnownWorkflowRunFailure } from '@/components/workflows/presenta
 import { useWorkflowInlineRunInvocations } from '@/components/workflows/run/useWorkflowInlineRunControls';
 import { scmReviewComparisonOfSource } from '@/sync/domains/scm/diffSummary/selection';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { parseWorkflowRunStartActionResultReferenceV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { presentActionExecutionResult } from '@/sync/ops/actions/alertActionExecutionFailure';
 import { t } from '@/text';
 import { Modal } from '@/modal';
 import { resolveFilesComparisonLabel } from '@/components/sessions/files/comparison/filesComparison';
@@ -41,8 +43,9 @@ const STOPPED_PREPARE_LIFECYCLES: ReadonlySet<string> = new Set(['failed', 'need
 
 /** The round is recorded once its Workflow has prepared it; until then only the Run can say why it did not start. */
 export function projectReviewNewRoundWorkflowResult(invocations: readonly WorkflowInvocationDetailV1[]): RoundStartResult | null {
+    // A Review that fixes and reviews again prepares each round inside its own loop; its first one says how the start went.
     const prepare = invocations.find(({ progress }) => progress.invocationPath.blockId === 'prepare'
-        && progress.invocationPath.scope.length === 0);
+        && progress.invocationPath.scope.every(({ source }) => source.kind === 'iteration' && source.index === '0'));
     const failed = prepare && STOPPED_PREPARE_LIFECYCLES.has(prepare.index.lifecycle) ? prepare
         : invocations.find(({ index }) => index.parentRecordId === null && index.lifecycle === 'failed');
     if (failed && prepare?.index.lifecycle !== 'completed') {
@@ -120,6 +123,25 @@ export function useReviewNewRound(input: Readonly<{
     }> | null>(null);
     const activeStart = startAttempt && startAttempt.lifetime === execution.binding
         && startAttempt.reviewId === input.record?.reviewId && startAttempt.roundOrdinal === previous?.ordinal ? startAttempt : null;
+    const [continuing, setContinuing] = React.useState(false);
+    const continuationPending = React.useRef(false);
+    /** One more fix, then one more round of the same reviewers. The page follows the Run it starts, also after a lost answer. */
+    const continueOnce = async (runId: string, machineId: string) => {
+        const lifetime = execution.binding;
+        if (!available || continuationPending.current || !input.record || !lifetime) return;
+        const { reviewId } = input.record;
+        continuationPending.current = true;
+        setContinuing(true);
+        try {
+            const result = await execution.executeForPresentation('review.new_round', { runId, continuedReviewId: reviewId },
+                { externalActionTarget: { kind: 'machine', machineId } });
+            if (!result || !lifetime.isCurrent()) return;
+            if (!result.ok || !parseWorkflowRunStartActionResultReferenceV1(result)) presentActionExecutionResult(result);
+        } finally {
+            continuationPending.current = false;
+            setContinuing(false);
+        }
+    };
     const open = React.useCallback(async (scope?: ReviewNewRoundScopeV1) => {
         if (!available || !input.record || !previous || activeStart && 'runId' in activeStart.outcome) return;
         const rangeOption = scope === undefined ? {} : { scope };
@@ -192,7 +214,7 @@ export function useReviewNewRound(input: Readonly<{
         }} /> : null;
     const rangeRefusal = outcome && 'refusal' in outcome && activeStart?.observedHead === input.observedHead
         ? outcome.refusal : null;
-    return { available, open, baselineHead, rangeRefusal,
+    return { available, open, continueOnce, continuing, baselineHead, rangeRefusal,
         startResult, starting: startingRunId !== null,
         startFailure: outcome && 'failedRunId' in outcome && previous
             ? { roundOrdinal: previous.ordinal + 1, runId: outcome.failedRunId, message: outcome.message } : null,

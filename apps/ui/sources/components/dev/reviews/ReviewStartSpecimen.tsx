@@ -15,7 +15,7 @@ import {
   type ReviewDraftStep,
   type ReviewTryItStep,
 } from '@/components/reviews/start/reviewTryItDraft';
-import { ReviewStartOptions } from '@/components/reviews/start/ReviewStartOptions';
+import { ReviewStartOptions, type ReviewStartThen } from '@/components/reviews/start/ReviewStartOptions';
 import { ReviewStartSubject, type ReviewStartSubjectValue } from '@/components/reviews/start/ReviewStartSubject';
 import {
   ReviewStartSteps,
@@ -180,6 +180,7 @@ const SCENES: Readonly<Record<string, readonly ReviewDraftStep[]>> = {
   'try-it-offered': [{ kind: 'review', reviewers: pick('claude', 'codex'), instructions: '' }],
   'try-it-no-app': [{ kind: 'review', reviewers: pick('claude'), instructions: '' }, { ...createReviewTryItStep(), reviewers: pick('codex') }],
   'run-qa': [{ ...SPECIMEN_TRY_IT, instructions: 'Renaming a saved filter keeps its results' }],
+  improve: [{ kind: 'review', reviewers: pick('claude', 'codex'), instructions: '' }],
   sheet: [
     { kind: 'review', reviewers: pick('claude', 'codex'), instructions: '' },
     {
@@ -355,7 +356,7 @@ function SpecimenSheet(props: CustomModalInjectedProps & Readonly<{ scene: strin
       <View><TextLinkButton size="meta" label={t('workflows.run.saveAsWorkflow')} onPress={noop} /></View>
       <RoundButton title={kind === 'qa' ? t('reviewWalkthrough.start.tryIt.runQa') : t('runPage.launcher.start.review', { count: 1 })} onPress={noop} />
     </ModalCardFooterActions> }), [kind, props.onClose]));
-  const [then, setThen] = React.useState<'report' | 'fix'>('report');
+  const [then, setThen] = React.useState<ReviewStartThen>(scene === 'improve' ? 'improve' : 'report');
   const [subject, setSubject] = React.useState<ReviewStartSubjectValue>('uncommitted');
   const [walkthrough, setWalkthrough] = React.useState(false);
   const [narratorEngineId, setNarratorEngineId] = React.useState<string | null>(null);
@@ -428,6 +429,7 @@ function SpecimenSheet(props: CustomModalInjectedProps & Readonly<{ scene: strin
         />
         {kind === 'qa' ? null : <ReviewStartOptions
           then={then}
+          improvable
           onThenChange={setThen}
           walkthrough={walkthrough}
           onWalkthroughChange={setWalkthrough}

@@ -1,0 +1,40 @@
+import { createReviewImproveTranslations } from '../reviewImproveTranslations.shared';
+
+export const reviewImprove = createReviewImproveTranslations({
+    report: 'Zgłoś uwagi',
+    reportLine: 'Dostajesz uwagi. Nic się nie zmieni, dopóki nie zdecydujesz.',
+    fix: 'Popraw przyjęte uwagi',
+    fixLine: 'Ta sesja raz poprawia to, co przyjęto. Następną rundę uruchamiasz sam.',
+    improve: 'Popraw potwierdzone problemy i sprawdź ponownie',
+    improveLine: 'Ta sesja poprawia to, co potwierdzono, i następuje ponowny przegląd, aż nic nie zostanie albo poprawka nic nie zmieni.',
+    working: ({ name }) => `${name} się tym zajmuje`,
+    nextRound: ({ round }) => `Runda ${round} sprawdza poprawki`,
+    earlierResult: 'Poniżej wcześniejszy wynik',
+    limit: 'Osiągnięto limit poprawek',
+    openAfterRounds: ({ count, rounds }) => `Nadal otwarte: ${count} (po ${rounds} rundach)`,
+    goneInRound: ({ round }) => `Zniknęło w rundzie ${round}`,
+    newFinding: 'Nowe',
+    leftAsIs: 'Zostawione bez zmian',
+    leftForLater: 'Na później',
+    stillOpen: ({ count }) => {
+        const ten = count % 10, hundred = count % 100;
+        return count === 1 ? `1 uwaga wciąż otwarta` : ten >= 2 && ten <= 4 && (hundred < 12 || hundred > 14) ? `${count} uwagi wciąż otwarte` : `${count} uwag wciąż otwartych`;
+    },
+    lastChecked: ({ round }) => `Ostatnio sprawdzono w rundzie ${round}`,
+    changedNothing: 'Zatrzymano. Poprawka nic nie zmieniła',
+    nothingConfirmed: 'Nie potwierdzono żadnych problemów',
+    fixedConfirmed: 'Poprawiono. Nie ma już potwierdzonych problemów',
+    stopped: 'Zatrzymano',
+    fixFailed: 'Poprawka nie została ukończona',
+    anotherRound: 'Jeszcze jedna runda',
+    anotherRoundLine: ({ name, count }) => count === 1 ? `${name} próbuje jeszcze raz` : `${name} próbuje jeszcze raz: ${count}`,
+    giveAway: 'Przekaż komuś innemu',
+    giveAwayLine: 'Ze wszystkim, czego już próbowano',
+    takeOver: 'Przejmij to',
+    takeOverLine: ({ name }) => `${name} już tu skończył, dalej działasz ty`,
+    leaveOpen: ({ count }) => count === 1 ? 'Zostaw bez zmian' : count === 2 ? 'Zostaw oba bez zmian' : `Zostaw bez zmian: ${count}`,
+    leaveOpenLine: 'To, co zostało, zostaje na liście',
+    openWorker: ({ name }) => `Otwórz ${name}`,
+    handOver: 'Przekaż',
+    handOverWaits: '„Przekaż” czeka, aż będzie jasne, że żadna poprawka nie trwa',
+});

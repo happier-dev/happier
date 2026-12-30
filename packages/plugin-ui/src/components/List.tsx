@@ -277,6 +277,8 @@ export type ListMultiSelectionCapabilityProps<Item = unknown> = Readonly<{
    * being named here.
    */
   retainedSelectionKeys?: readonly ListMultiSelectionKey[];
+  /** The page's own line enters the selection (`store.enter()`) and its bar leaves it, so the list draws no Select. */
+  modeControl?: 'page';
 }>;
 
 /** Navigation selection or an explicit controlled single-choice capability. */
@@ -1785,7 +1787,8 @@ function VirtualizedList<Item>(
   const authorEndContent = authorContentInsetStyle === null || props.endContent === undefined
     ? props.endContent
     : <View style={authorContentInsetStyle}>{props.endContent}</View>;
-  const selectionMode = useListSelectionModeControl(multiStore, eligibleSelectionKeys.length > 0);
+  const selectionMode = useListSelectionModeControl(multiStore,
+    multiCapability?.modeControl !== 'page' && eligibleSelectionKeys.length > 0);
   const headerContent = collectionControl?.hideChrome ? (
     authorHeader
   ) : (
