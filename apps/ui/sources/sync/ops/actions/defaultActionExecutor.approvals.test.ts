@@ -3385,6 +3385,17 @@ describe('createDefaultActionExecutor approvals', () => {
         homes.answer(homeId, '/v1/features/authenticated', { body: features });
         resetServerFeaturesClientForTests();
         publishSessionResponseMachine();
+        if (family === 'user-action') {
+            // The Home may keep an answer only while the Session shows its question.
+            const { getStorage } = await import('@/sync/domains/state/storage');
+            const { createPlainSessionByIdResponseFixture, createSessionAccessFixture } = await import('@/dev/testkit');
+            const answer = { body: createPlainSessionByIdResponseFixture({ ...getStorage().getState().sessions.s1!,
+                encryptionMode: 'plain', access: createSessionAccessFixture('owner'), agentState: { requests: { 'req-1': {
+                    tool: 'AskUserQuestion', kind: 'user_action', createdAt: 1, arguments: { questions: [{ question: 'Continue?' }] },
+                } } } }) };
+            homes.answer(homeId, '/v2/sessions/s1', answer);
+            homes.answer(homeId, '/v2/sessions/s1?accessProjectionVersion=1', answer);
+        }
         await connectPermissionTransport();
         const method = 's1:' + (family === 'permission'
             ? RPC_METHODS.SESSION_PERMISSION_RESPOND : RPC_METHODS.SESSION_USER_ACTION_ANSWER);
