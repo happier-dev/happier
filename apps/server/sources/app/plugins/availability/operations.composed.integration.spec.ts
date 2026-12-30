@@ -4153,11 +4153,19 @@ describe("plugin Availability operations", () => {
         })).resolves.toEqual({ seq: 3 });
     });
 
-    it.each([null, "historyGap"])("deletes source and catalog status only for a removed materialization and keeps a missed-events notice (%s)", async (code) => {
+    it.each([
+        { scenario: "retrying without recorded dispositions", code: "watcher_error", observedCount: 0, admittedCount: 0, skippedCount: 0 },
+        { scenario: "missed events", code: "historyGap", observedCount: 0, admittedCount: 0, skippedCount: 0 },
+        { scenario: "recorded dispositions", code: null, observedCount: 2, admittedCount: 1, skippedCount: 1 },
+    ])("withdraws catalog status and preserves trigger history when a materialization stops reporting ($scenario)", async ({
+        code, observedCount, admittedCount, skippedCount,
+    }) => {
         await seedAccountAndMachine();
         const service = operations();
         const removedMaterializationId = "install-epoch-removed";
         const retainedMaterializationId = "install-epoch-retained";
+        const state = code === "historyGap" ? "attention" : code === "watcher_error" ? "backingOff" : "observing";
+        const nextRetryAt = state === "backingOff" ? new Date("2026-01-02T00:00:00.000Z") : null;
         const materialization = (input: Readonly<{
             materializationId: string;
             pluginId: string;
@@ -4243,8 +4251,12 @@ describe("plugin Availability operations", () => {
                     reporterMachineInstallationId: "machine-installation-availability",
                     reporterMaterializationId: materializationId,
                     reporterSourceCustody: { kind: "development", registeredRootId: `generation-${index}` },
-                    state: code === null ? "observing" : "attention",
+                    state,
                     code,
+                    nextRetryAt,
+                    observedCount,
+                    admittedCount,
+                    skippedCount,
                 },
             });
             await db.automationEventSourceCatalogStatus.create({
@@ -4277,13 +4289,23 @@ describe("plugin Availability operations", () => {
             },
         })).resolves.toMatchObject({ outcome: "replaced" });
 
-        // A starting computer reports its plugins one by one; the missed events stay known until Catch up settles them.
+        // An observer can republish the same materialization after starting up.
+        // Its next status report must still have the trigger revision's counters as its base.
         await expect(db.automationEventSourceStatus.findMany({
-            select: { reporterMaterializationId: true, code: true },
+            select: {
+                reporterMaterializationId: true, state: true, code: true, nextRetryAt: true,
+                observedCount: true, admittedCount: true, skippedCount: true,
+            },
             orderBy: { triggerId: "asc" },
         })).resolves.toEqual([
-            ...(code === "historyGap" ? [{ reporterMaterializationId: removedMaterializationId, code }] : []),
-            { reporterMaterializationId: retainedMaterializationId, code },
+            {
+                reporterMaterializationId: removedMaterializationId, state: code === "historyGap" ? "attention" : "uninitialized",
+                code: code === "historyGap" ? code : null, nextRetryAt: null, observedCount, admittedCount, skippedCount,
+            },
+            {
+                reporterMaterializationId: retainedMaterializationId, state, code, nextRetryAt,
+                observedCount, admittedCount, skippedCount,
+            },
         ]);
         await expect(db.automationEventSourceCatalogStatus.findMany({
             select: { reporterMaterializationId: true },
