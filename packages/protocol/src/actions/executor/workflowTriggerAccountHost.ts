@@ -199,7 +199,7 @@ export type WorkflowTriggerAccountHostParams = Readonly<{
   deploymentAction?: ActionExecutorDeps['deploymentAction'];
   /** Set on a computer that can't open this Account's rules: those its sealed start brought along. */
   carriedActionTriggers?: readonly OpenedActionTriggerV1[];
-}> & Pick<WorkflowTriggerActionsDependencies, 'runBrokerRentalNow' | 'prepareArm' | 'registerPrivateProvisionArm' | 'withdrawPrivateProvisionArm' | 'automaticRenewal' | 'readActionsSettings' | 'readApprovalProfileVersions' | 'readProviderConnections' | 'readRequesterRoles' | 'preparePrivateGscSchedule' | 'withdrawPrivateGscSchedule' | 'nativeAccount' | 'sessionList' | 'sessionRead' | 'resolveAgentStartContext' | 'resolveWorkflow' | 'resolveWorkflows' | 'readWorkflowChildBodyVersions' | 'resolveWorkflowContent' | 'resolveWorkflowTeamIds' | 'resolveSession' | 'resolveRunTrigger' | 'resolveRunSource' | 'resolveManagedMachine' | 'readPresetOwner' | 'resolveMaterializer' | 'pullRequests' | 'listContributedActionDefinitions'>;
+}> & Pick<WorkflowTriggerActionsDependencies, 'prepareHostedCheckPress' | 'runBrokerRentalNow' | 'prepareArm' | 'registerPrivateProvisionArm' | 'withdrawPrivateProvisionArm' | 'automaticRenewal' | 'readActionsSettings' | 'readApprovalProfileVersions' | 'readProviderConnections' | 'readRequesterRoles' | 'preparePrivateGscSchedule' | 'withdrawPrivateGscSchedule' | 'nativeAccount' | 'sessionList' | 'sessionRead' | 'resolveAgentStartContext' | 'resolveWorkflow' | 'resolveWorkflows' | 'readWorkflowChildBodyVersions' | 'resolveWorkflowContent' | 'resolveWorkflowTeamIds' | 'resolveSession' | 'resolveRunTrigger' | 'resolveRunSource' | 'resolveManagedMachine' | 'readPresetOwner' | 'resolveMaterializer' | 'pullRequests' | 'listContributedActionDefinitions'>;
 
 type RequesterScopeTrigger = Readonly<{
   id: string;
@@ -1640,6 +1640,7 @@ if (trigger.kind === 'sessionLifecycle') {
         } else delete context.fixedEnvironmentOwners;
       },
     } : {}),
+    ...(params.prepareHostedCheckPress ? { prepareHostedCheckPress: params.prepareHostedCheckPress } : {}),
     ...(params.preparePrivateGscSchedule ? { preparePrivateGscSchedule: params.preparePrivateGscSchedule } : {}),
     ...(params.registerPrivateProvisionArm ? { registerPrivateProvisionArm: params.registerPrivateProvisionArm } : {}),
     ...(params.withdrawPrivateProvisionArm ? { withdrawPrivateProvisionArm: params.withdrawPrivateProvisionArm } : {}),
@@ -1872,6 +1873,7 @@ export function createAccountWorkflowTriggerActions(params: WorkflowTriggerAccou
     readActorConsent: (input, caller) => withOperationHistory(owner => owner.readActorConsent(input, caller)),
     saveActorConsent: (input, caller) => withOperationHistory(owner => owner.saveActorConsent(input, caller)),
     readWorkflowTriggerEvents: input => readWithAccountWitness(owner => owner.readWorkflowTriggerEvents(input)),
+    isHostedCheckNow: (input, caller) => withOperationHistory(owner => owner.isHostedCheckNow(input, caller)),
     runNow: (input, caller) => withOperationHistory(owner => owner.runNow(input, caller)),
     readScheduledRepositoryFiles: (refs, signal) => readWithAccountWitness(owner => owner.readScheduledRepositoryFiles(refs, signal)),
     readWorkflowSummaries: ids => readWithAccountWitness(owner => owner.readWorkflowSummaries(ids)),

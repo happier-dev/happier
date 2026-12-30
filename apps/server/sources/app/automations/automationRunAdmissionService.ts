@@ -652,6 +652,17 @@ export async function prepareUnstartedPredecessorInputTx(tx: Tx, params: Readonl
     return { ...frozen, predecessorInput };
 }
 
+export function readManualCheckTriggerRefusal(
+    trigger: Pick<AutomationAdmissionTrigger, "automationId" | "kind" | "enabled" | "schedulePolicyEnvelope"> | undefined,
+    automationId: string,
+    now: Date,
+): "check_now_unsupported" | "triggerDisabled" | undefined {
+    if (!trigger || trigger.automationId !== automationId || trigger.kind !== "schedule") return "check_now_unsupported";
+    if (!trigger.enabled || (decodeScheduleTriggerPolicyEnvelopeV1(trigger.schedulePolicyEnvelope).pausedUntil ?? 0) > now.getTime()) {
+        return "triggerDisabled";
+    }
+}
+
 function prepareAutomationRunAdmission(params: Readonly<{
     request: AutomationRunAdmissionRequest;
     cause: AutomationRunAdmissionCause;
@@ -679,14 +690,10 @@ function prepareAutomationRunAdmission(params: Readonly<{
     const checkTriggerId = params.request.checkTriggerId;
     const checkNow = checkTriggerId !== undefined;
     if (checkNow) {
-        const trigger = params.triggersById.get(checkTriggerId);
-        if (!trigger || trigger.automationId !== params.request.automationId || cause.kind !== "manual" || trigger.kind !== "schedule") {
-            return { kind: "ineligible", reason: "check_now_unsupported" };
-        }
-        if (!trigger.enabled) return { kind: "ineligible", reason: "triggerDisabled" };
-        if ((decodeScheduleTriggerPolicyEnvelopeV1(trigger.schedulePolicyEnvelope).pausedUntil ?? 0) > params.request.now.getTime()) {
-            return { kind: "ineligible", reason: "triggerDisabled" };
-        }
+        const refusal = cause.kind === "manual"
+            ? readManualCheckTriggerRefusal(params.triggersById.get(checkTriggerId), params.request.automationId, params.request.now)
+            : "check_now_unsupported";
+        if (refusal) return { kind: "ineligible", reason: refusal };
     }
     const cloud = automation.cloudJobKind !== null;
     if (checkNow && cloud) {

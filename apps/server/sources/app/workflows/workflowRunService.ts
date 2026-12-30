@@ -2336,9 +2336,13 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
         ...(params.originSessionId ? { originSessionId: params.originSessionId } : {}),
         ...(params.originDiscussionId ? { originDiscussionId: params.originDiscussionId } : {}),
         ...(params.automationId ? { automationId: params.automationId } : {}),
-        ...(params.triggerId ? { triggerId: params.triggerId } : {}),
         ...(params.machineId ? { assignments: { some: { machineId: params.machineId } } } : {}),
         AND: [
+            ...(params.triggerId ? [{ OR: [
+                { triggerId: params.triggerId },
+                { accountId, triggerId: null, cloudJobKind: "data_view_run",
+                    subjectKind: AUTOMATION_CHECK_NOW_SUBJECT_KIND, subjectKey: params.triggerId },
+            ] }] : []),
             { OR: [
                 { workflowCustodyState: { not: null } },
                 { accountId, cloudJobKind: "data_view_run", workflowCustodyState: null },

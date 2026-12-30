@@ -18,7 +18,7 @@ import { subscribeVisibleWorkflowRunListInvalidation } from '@/sync/domains/work
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { listWorkflowTriggerSets, updateWorkflowTrigger, writeAccountTriggerEnabled } from '@/sync/domains/workflows/workflowTriggerActions';
 
-import { lookAtMonitoringMetricNow } from './monitoringCheckNow';
+import { lookAtMonitoringMetricNow, readHostedCheckNowSigner, type HostedCheckNowSigner } from './monitoringCheckNow';
 import { buildNumberCheckHref } from './numberCheckRoute';
 
 export type MetricCheckIdentity = Readonly<{ automationId: string; triggerId: string }>;
@@ -42,6 +42,7 @@ export type MetricCheckRow = Readonly<MetricCheckIdentity & {
     projectId: string | null;
     sourceKind: 'data_view' | 'workflow_metric';
     looker?: 'home' | 'computer';
+    hostedCheck?: true;
     /** The computer that looks, where one is chosen. */
     machineId?: string;
     nextLookAt?: number | null;
@@ -99,6 +100,7 @@ export function projectMonitoringMetricChecks(sets: readonly WorkflowTriggerSetV
                 projectId: set.deploymentEnvironment?.projectSourceId ?? null,
                 sourceKind: destination.kind === 'data_view' ? 'data_view' : 'workflow_metric',
                 looker: destination.kind === 'data_view' || set.executionPlacement === 'cloud' ? 'home' : 'computer',
+                ...(viewId && set.observationOnly?.brokerDelivery && trigger.kind === 'schedule' ? { hostedCheck: true as const } : {}),
                 ...(set.project?.machineId ? { machineId: set.project.machineId } : {}),
                 nextLookAt: set.enabled && trigger.enabled && trigger.kind === 'schedule' ? trigger.nextRunAt ?? null : null,
                 lastValue: UNAVAILABLE, unit: UNAVAILABLE, lastReadingAt: null,
@@ -158,6 +160,7 @@ export async function readPrivateMonitoringChecks(
 export function useMonitoringMetricChecks(lifetime: ServerAccountScopeLifetime | null, presented: boolean): Readonly<{
     rows: readonly MetricCheckRow[];
     status: 'loading' | 'ready' | 'unavailable';
+    hostedSigner: HostedCheckNowSigner | null;
     retry: () => void;
 }> {
     const { sets, status, retry } = useWorkflowTriggerSets(ACCOUNT_AUTOMATIONS, lifetime, { demanded: presented });
@@ -180,9 +183,23 @@ export function useMonitoringMetricChecks(lifetime: ServerAccountScopeLifetime |
     }, [hasPrivate, lifetime, presented, sets]);
     const conditions = privateChecks && privateChecks.lifetime === lifetime ? privateChecks.conditions : undefined;
     const rows = useMemo(() => projectMonitoringMetricChecks(sets, conditions), [sets, conditions]);
+    const needsHostedSigner = presented && rows.some(row => row.hostedCheck && row.canChange && row.state.kind !== 'stopped');
+    const [signer, setSigner] = useState<Readonly<{ lifetime: ServerAccountScopeLifetime; fact: HostedCheckNowSigner }> | null>(null);
+    useEffect(() => {
+        if (!needsHostedSigner || !lifetime?.isCurrent()) return;
+        const controller = new AbortController();
+        const retirement = lifetime.onRetire(() => controller.abort());
+        void readHostedCheckNowSigner(lifetime, controller.signal).then(fact => {
+            if (!controller.signal.aborted) setSigner({ lifetime, fact });
+        }, () => {
+            if (!controller.signal.aborted) setSigner({ lifetime, fact: { kind: 'unavailable', errorCode: 'target_unavailable' } });
+        });
+        return () => { controller.abort(); retirement.dispose(); };
+    }, [lifetime, needsHostedSigner]);
+    const hostedSigner = needsHostedSigner && lifetime?.isCurrent() && signer?.lifetime === lifetime ? signer.fact : null;
     // A private check is recognised only once its own details were read: until then the list isn't complete.
     const identifying = status === 'ready' && hasPrivate && conditions === undefined;
-    return { rows, status: status === 'failed' ? 'unavailable' : identifying ? 'loading' : status, retry };
+    return { rows, status: status === 'failed' ? 'unavailable' : identifying ? 'loading' : status, hostedSigner, retry };
 }
 
 /** The Home keeps no name for a private check: in a list it is called like the View it reads. */
@@ -393,14 +410,19 @@ export async function stopMonitoringMetricCheck(row: MetricCheckRow, lifetime: S
 }
 
 /** What can be done with a check of a number of this Account, from Monitoring and from the notice it sent. */
-export const monitoringMetricCheckActions = (lifetime: ServerAccountScopeLifetime) => ({
+export const monitoringMetricCheckActions = (lifetime: ServerAccountScopeLifetime, hostedSigner: HostedCheckNowSigner | null = null) => ({
     openDetails: ({ automationId, triggerId }: MetricCheckRow) => {
         if (lifetime.isCurrent()) router.push(buildNumberCheckHref({ automationId, triggerId, serverId: lifetime.scope.serverId }));
     },
     open: (row: MetricCheckRow) => openMonitoringMetricCheck(row, lifetime),
     pause: (row: MetricCheckRow, until: number) => pauseMonitoringMetricCheck(row, until, lifetime),
     resume: (row: MetricCheckRow) => resumeMonitoringMetricCheck(row, lifetime),
-    checkNow: { accountLifetime: lifetime, look: (row: MetricCheckRow) => lookAtMonitoringMetricNow(row, lifetime) },
+    checkNow: {
+        accountLifetime: lifetime,
+        canAsk: (row: MetricCheckRow) => row.looker === 'home'
+            ? row.hostedCheck === true && hostedSigner?.kind === 'available' : true,
+        look: (row: MetricCheckRow) => lookAtMonitoringMetricNow(row, lifetime),
+    },
     stop: (row: MetricCheckRow) => stopMonitoringMetricCheck(row, lifetime),
 });
 

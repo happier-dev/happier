@@ -35,6 +35,7 @@ import { readRecord } from '../../inputs/inputRecords.js';
 import { encodeBase64 } from '../../crypto/base64.js';
 import { openBrokerAnswerV1 } from '../../broker/brokerOAuthV1.js';
 import { deriveBrokerScheduledJobOperationIdV1 } from '../../broker/brokerScheduledJobOperationIdV1.js';
+import { BROKER_DATA_VIEW_DELIVERY_SCHEDULE_PRESS_ANSWER_KIND_V1 } from '../../broker/brokerPermissionV1.js';
 import { BROKER_DATA_VIEW_DELIVERY_SCHEDULED_READING_ANSWER_KIND_V1, BrokerDataViewDeliveryReadingAnswerV1Schema,
   type BrokerDataViewSealedReadingV1 } from '../../dataViews/brokerDataViewDeliveryV1.js';
 import { HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1 } from '../../dataViews/hostedDataViewActionIdsV1.js';
@@ -878,14 +879,16 @@ type HostedCheckReadingGrant = Readonly<{ answerKey: string; brokerId: string; h
 
 function openHostedCheckReading(sealed: BrokerDataViewSealedReadingV1, grant: HostedCheckReadingGrant,
   accountId: string, triggerId: string): WorkflowCheckReadingV1 | undefined {
-  const operationId = deriveBrokerScheduledJobOperationIdV1({
+  const operationId = sealed.kind === 'manual' ? sealed.operationId : deriveBrokerScheduledJobOperationIdV1({
     accountId, triggerId, brokerId: grant.brokerId, homeId: grant.homeId, triggerRevision: grant.triggerRevision,
     permissionId: sealed.permissionId, actionId: HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1, scheduledFor: sealed.plannedAt,
   });
   const answerKey = decodeCanonicalBase64UrlFixedLength(grant.answerKey, 32);
   if (!answerKey) return undefined;
   try {
-    return openBrokerAnswerV1(answerKey, operationId, BROKER_DATA_VIEW_DELIVERY_SCHEDULED_READING_ANSWER_KIND_V1,
+    const answerKind = sealed.kind === 'manual' ? BROKER_DATA_VIEW_DELIVERY_SCHEDULE_PRESS_ANSWER_KIND_V1
+      : BROKER_DATA_VIEW_DELIVERY_SCHEDULED_READING_ANSWER_KIND_V1;
+    return openBrokerAnswerV1(answerKey, operationId, answerKind,
       sealed.sealedAnswer, BrokerDataViewDeliveryReadingAnswerV1Schema)?.reading;
   } finally { answerKey.fill(0); }
 }

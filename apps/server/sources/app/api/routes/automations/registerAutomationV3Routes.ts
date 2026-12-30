@@ -23,6 +23,8 @@ import { AutomationTriggerIdSchema, AutomationTriggerRevisionSchema } from '@hap
 import { type AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { type Fastify } from "../../types";
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
+import { runHostedDataViewCheckNow } from '@/app/automations/runHostedDataViewCheckNow';
+import { createRequestAbortSignal } from "../../utils/createRequestAbortSignal";
 import { createScopedHttpEntityTagOnSend } from "@/app/api/utils/httpEntityTagOnSend";
 import { failUninitializedWorkflowRunForPrivateRefusal, getWorkflowRun, readAutomationLastRunAtById } from '@/app/workflows/workflowRunService';
 import { prepareWorkflowRunLifecyclePoolSelections } from '@/app/automations/automationRunLifecycleAdmission';
@@ -112,7 +114,7 @@ import {
     retryBlockedAutomationReplyHandoff,
 } from "@/app/automations/automationReplyHandoffService";
 import type { AutomationListItem, AutomationPatchInput, AutomationRunItem } from "@/app/automations/automationTypes";
-import { isVerifiedPresentPersonRequest, requireNonMachinePresentUserSignIn, requirePresentUser } from "../../utils/requirePresentUser";
+import { PRESENT_USER_REQUIRED_ERROR, isVerifiedPresentPersonRequest, requireNonMachinePresentUserSignIn, requirePresentUser } from "../../utils/requirePresentUser";
 import { HostedTermsOptInRequiredError } from '@/app/legal/termsAcceptance';
 import { readTeamOperationAuthenticationFromRequest } from '@/app/teams/actorContext';
 import { sessionAccessAuthenticationFromTeamOperation } from '@/app/session/access/sessionAccessAuthentication';
@@ -1032,7 +1034,18 @@ export function registerAutomationV3Routes(
         },
     }, async (request, reply) => {
         try {
-            const rental = request.body?.brokerRental;
+            const body = request.body;
+            if (body?.hostedCheckPress && body.checkTriggerId !== undefined) {
+                if (!isVerifiedPresentPersonRequest(request)) return reply.code(403).send({ error: PRESENT_USER_REQUIRED_ERROR });
+                const result = await runHostedDataViewCheckNow({
+                    accountId: request.userId, authentication: readTeamOperationAuthenticationFromRequest(request),
+                    automationId: request.params.id, checkTriggerId: body.checkTriggerId,
+                    job: body.hostedCheckPress, signal: createRequestAbortSignal(reply),
+                });
+                if (!result.ok) return reply.code(result.status).send({ error: result.errorCode });
+                return reply.send({ run: toAutomationRunV3ListApiDto(result.run) } satisfies z.infer<typeof AutomationV3RunMutationResponseSchema>);
+            }
+            const rental = body?.brokerRental;
             if (rental) {
                 if (!isVerifiedPresentPersonRequest(request)) return reply.code(409).send({ error: 'automation_rearm_required' });
                 // The pressed Workflow admission already consumed the signed rental. Read its exact receipt.

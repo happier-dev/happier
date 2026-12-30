@@ -51,6 +51,8 @@ import { createCliSessionHandoffActionDeps } from '@/session/handoff/cliActionDe
 import { SESSION_WORKSPACE_RETURN_PREPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionWorkspaceReturnActionIdsV1';
 import type { SessionWorkspaceReturnInputV1 } from '@happier-dev/protocol/actions/specs/session/projectFilesReturn';
 import { readActionPrincipalAccountId } from './actionPrincipalAccount';
+import { WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
+import { WorkflowTriggerRunNowRequestV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { readScmAccountScope, runWithScmAccountScope } from '@/scm/accountScope';
 import { createCliSessionLifecycleActionDeps } from '@/session/actions/lifecycle/cliActionDeps';
 import { createCliAgentCatalogActionDeps } from './cliActionDeps/agentCatalog';
@@ -1233,13 +1235,12 @@ export function createCliActionDeps(params: CliActionDepsParams,
       return family.workflowActionPort(args);
     },
     workflowFamily.workflowActionPort);
-  params.registerWorkflowTriggerList?.(async (input, context) => {
-    const requester = readRequesterAccountActionContext(context?.externalActionExecutionAuthorization);
-    if (context?.externalActionExecutionAuthorization && !requester) {
-      throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
-    }
-    // Approval replay restores its requester after this executor was constructed.
-    // Rebind the same family at its Artifact/Automation boundaries for this read.
+  const workflowTriggersForRequester = (context?: ActionExecutorContext) => {
+    const authorization = context?.externalActionExecutionAuthorization;
+    const requester = readRequesterAccountActionContext(authorization);
+    if (authorization && !requester) return undefined;
+    // The approval's requester can be opened after this executor was constructed.
+    // Rebind the family at its Artifact and Automation boundaries for these reads.
     const family = requester && (requester.credentials.token !== params.token
       || requester.serverHttpBaseUrl !== params.serverHttpBaseUrl)
       ? createCliWorkflowFamily({ ...params, credentials: requester.credentials, token: requester.credentials.token,
@@ -1253,9 +1254,32 @@ export function createCliActionDeps(params: CliActionDepsParams,
         nativeAccount: { accountId: requester.authorization.binding.accountId, serverId: projectHomeId,
           isCurrent: requester.isCurrent },
       }, workflowRunStorageHost) : workflowFamily;
-    if (!family.workflowTriggers) throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
-    return family.workflowTriggers.list(input, context);
+    return family.workflowTriggers;
+  };
+  params.registerWorkflowTriggerList?.(async (input, context) => {
+    const triggers = workflowTriggersForRequester(context);
+    if (!triggers) throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
+    return triggers.list(input, context);
   });
+  const previewHostedCheckNow: NonNullable<ActionExecutorDeps['buildApprovalPreview']> = async ({ input, context, defaultPreview }) => {
+    const parsed = WorkflowTriggerRunNowRequestV1Schema.safeParse(input);
+    if (!parsed.success || parsed.data.checkTriggerId === undefined || context.actionCaller?.kind !== 'session') return defaultPreview;
+    const requesterAccountId = readActionPrincipalAccountId(context) ?? context.expectedAccountId;
+    const usesOwnAccount = homeAccountId !== null && (requesterAccountId === homeAccountId
+      || requesterAccountId === undefined && readCliActionBoundSessionId(params.sessionId) === context.actionCaller.sessionId);
+    const requesterTriggers = context.externalActionExecutionAuthorization ? workflowTriggersForRequester(context) : undefined;
+    const triggers = requesterTriggers ?? (usesOwnAccount ? workflowTriggers : undefined);
+    if (!triggers) return defaultPreview;
+    try {
+      context.signal?.throwIfAborted();
+      const hosted = await triggers.isHostedCheckNow(parsed.data, context);
+      context.signal?.throwIfAborted();
+      return hosted ? { ...defaultPreview, requesterAppHostedCheckNow: true } : defaultPreview;
+    } catch {
+      context.signal?.throwIfAborted();
+      return defaultPreview;
+    }
+  };
   const machineInventoryDeps = createCliMachineInventoryActionDeps(params, { callMachineAction, inventoryDeps });
   const readOwnedCrewLead = async (sessionId: string, context: ActionExecutorContext) => {
     const serverId = context.serverId ?? projectHomeId;
@@ -3274,7 +3298,9 @@ export function createCliActionDeps(params: CliActionDepsParams,
         && (args.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 || args.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1))
         || (args.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && args.context.scopedRequesterSessionStart)
         ? previewRequesterAppStart(args)
-        : approvalActionDeps.buildApprovalPreview?.(args),
+        : args.actionId === WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID
+          ? previewHostedCheckNow(args)
+          : approvalActionDeps.buildApprovalPreview?.(args),
     settingsDeclarationAction: settingsDeps.settingsDeclarationAction,
     settingsDeclarationWriteRefusal: settingsDeps.settingsDeclarationWriteRefusal,
     resetGlobalVoiceAgent: () => {},

@@ -4,8 +4,10 @@ import {
 } from '../crypto/accountMlDsa65.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import { ACCOUNT_DIRECTORY_ASSERTION_CLOCK_SKEW_MS } from '../auth/accountDirectory.js';
+import { HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1 } from '../dataViews/hostedDataViewActionIdsV1.js';
 import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
 import { DeploymentRevisionV1Schema, DeploymentTimestampV1Schema } from '../deployments/deploymentIdentifiersV1.js';
+export { deriveBrokerDataViewDeliverySchedulePressOperationIdV1 } from '../deployments/privateBrokerOccurrenceIdV1.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { decodeCanonicalBase64UrlFixedLength } from '../machines/peer/mediation/strictBase64Url.js';
@@ -76,6 +78,18 @@ export type BrokerPressV1 = z.output<typeof BrokerPressV1Schema>;
 export const SignedBrokerPressV1Schema = lazyZodSchema(() => z.strictObject({
     request: BrokerPressV1Schema, signature: z.string().check(base64url),
 }));
+export const BrokerDataViewDeliverySchedulePressV1Schema = lazyZodSchema(() => z.strictObject({
+    ...BrokerPressV1Schema.shape,
+    entries: z.tuple([]),
+    actionId: z.literal(HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1),
+    schedulePermission: BrokerPermissionRefV1Schema,
+}));
+export type BrokerDataViewDeliverySchedulePressV1 = z.output<typeof BrokerDataViewDeliverySchedulePressV1Schema>;
+export const SignedBrokerDataViewDeliverySchedulePressV1Schema = lazyZodSchema(() => z.strictObject({
+    request: BrokerDataViewDeliverySchedulePressV1Schema, signature: z.string().check(base64url),
+}));
+export type SignedBrokerDataViewDeliverySchedulePressV1 = z.output<typeof SignedBrokerDataViewDeliverySchedulePressV1Schema>;
+type BrokerPressSigningRequestV1 = BrokerPressV1 | BrokerDataViewDeliverySchedulePressV1;
 /** Routing supplied by the authenticated Home after admitting the signed acquisition. */
 export const BrokerRentalRoutingV1Schema = lazyZodSchema(() => z.strictObject({
     entryDigest: digest,
@@ -154,7 +168,7 @@ export function createBrokerEntryPinSigningInputV1(pin: BrokerEntryKeyPinV1): Ui
     return canonicalBytes({ domain: 'happier:broker:entry-pin:v1', pin });
 }
 
-export function createBrokerPressSigningInputV1(request: BrokerPressV1, sealedInput?: BrokerSealedSecretV1): Uint8Array {
+export function createBrokerPressSigningInputV1(request: BrokerPressSigningRequestV1, sealedInput?: BrokerSealedSecretV1): Uint8Array {
     return canonicalBytes({
         domain: 'happier:broker:press:v1',
         request,

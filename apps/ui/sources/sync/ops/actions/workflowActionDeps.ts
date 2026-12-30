@@ -806,6 +806,20 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             const { withdrawHostedSearchConsoleSchedule } = await import('@/sync/domains/workflows/hostedSearchConsoleBroker');
             await withdrawHostedSearchConsoleSchedule(account, permission, signal, withdrawalTarget);
         },
+        prepareHostedCheckPress: ({ row, triggerId, idempotencyKey, caller }) => withActionAccountRequestSignal(account, caller.signal, async signal => {
+            if (!isPresentUserHostInvocation(caller) || !caller.runtimeAccountId) return targetUnavailable();
+            const replay = caller.approvedActionReplay;
+            const origin = replay?.origin;
+            let requester: { accountId: string; sessionId: string | null } = { accountId: caller.runtimeAccountId, sessionId: null };
+            if (replay?.hostedCheckNow || (origin?.caller && origin.caller.kind !== 'host')) {
+                if (!replay?.hostedCheckNow || !origin?.accountId || origin.caller?.kind !== 'session') return targetUnavailable();
+                requester = { accountId: origin.accountId, sessionId: origin.caller.sessionId };
+            }
+            const binding = bindUiBrokerAccount(account, signal);
+            if (binding.kind !== 'bound') return targetUnavailable();
+            const { prepareHostedCheckPress } = await import('@/sync/domains/workflows/hostedDataViewDeliveryBroker');
+            return prepareHostedCheckPress(binding.broker, { row, triggerId, idempotencyKey, requester });
+        }),
         registerPrivateProvisionArm: (arm, signal) => registerProvisionArm(account, arm, signal),
         withdrawPrivateProvisionArm: (arm, signal) => 'kind' in arm
             ? withdrawBrokerRentalSchedule(bindUiBrokerAccountCustody(account, signal), account.accountId, arm)

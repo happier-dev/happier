@@ -421,11 +421,11 @@ export async function runAutomationDefinitionNow(
     context?: AutomationRequestContext,
     options?: Readonly<AutomationRunNowBodyV1 & { idempotencyKey?: string; authorityCeiling?: 'account_automation' }>,
 ): Promise<AutomationV3RunMutationResponse> {
-    const { checkTriggerId, brokerRental, privateProvisionPress, scheduledSocialDraftRevision, socialBrokerPress } = options ?? {};
+    const { checkTriggerId, hostedCheckPress, brokerRental, privateProvisionPress, scheduledSocialDraftRevision, socialBrokerPress } = options ?? {};
     const scheduledSocialPostId = options?.scheduledSocialPostId || undefined;
-    const body = checkTriggerId === undefined && scheduledSocialPostId === undefined && privateProvisionPress === undefined
+    const body = checkTriggerId === undefined && hostedCheckPress === undefined && scheduledSocialPostId === undefined && privateProvisionPress === undefined
         && scheduledSocialDraftRevision === undefined && socialBrokerPress === undefined && brokerRental === undefined
-        ? undefined : JSON.stringify({ checkTriggerId, scheduledSocialPostId, scheduledSocialDraftRevision, privateProvisionPress, socialBrokerPress, brokerRental });
+        ? undefined : JSON.stringify({ checkTriggerId, hostedCheckPress, scheduledSocialPostId, scheduledSocialDraftRevision, privateProvisionPress, socialBrokerPress, brokerRental });
     return readAutomationMutationReceipt(requestAutomation(credentials, context, `/v3/automations/${encodeURIComponent(automationId)}/run-now`, {
         method: 'POST',
         headers: { ...getAutomationAuthHeaders(credentials), ...(options?.idempotencyKey === undefined

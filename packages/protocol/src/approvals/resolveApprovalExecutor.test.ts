@@ -520,6 +520,13 @@ describe('resolveApprovalExecutor', () => {
         sessionActionSource: { machineId: 'session-host', installationId: 'source-installation' },
       } },
     } });
+    const check = ApprovalRequestV2Schema.parse({ ...signed, actionArgs: { ...input, checkTriggerId: 'schedule' },
+      preview: { requesterAppHostedCheckNow: true },
+    });
+    expect(resolveApprovalExecutor(check)).toEqual({ kind: 'app', placement: 'account' });
+    expect(resolveApprovalExecutor(ApprovalRequestV2Schema.parse(projectApprovalRequestForPublicRead(check))))
+      .toEqual({ kind: 'app', placement: 'account' });
+    expect(resolveApprovalExecutor({ ...check, actionArgs: input })).toEqual({ kind: 'daemon', machineId: target.machineId });
     const unsigned = ApprovalRequestV2Schema.parse({ ...request, executionOriginV1: origin });
     expect(resolveApprovalExecutor(unsigned)).toEqual({ kind: 'app', placement: 'account' });
     expect(resolveApprovalExecutor(requestFor(actionId, input, 'ui'))).toEqual({ kind: 'app', placement: 'account' });

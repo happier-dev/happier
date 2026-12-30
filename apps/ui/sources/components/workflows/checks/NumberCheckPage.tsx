@@ -51,6 +51,7 @@ import { CheckSendTo } from './CheckSendTo';
 import { CheckLooksChart } from './CheckToldChart';
 import { formatCheckNumber } from './checkFormat';
 import { CheckTells } from './CheckTells';
+import type { HostedCheckNowSigner } from './monitoringCheckNow';
 import { findMonitoringMetricCheck, monitoringMetricCheckActions, useMonitoringMetricCheckHistory, useMonitoringMetricChecks, type MetricCheckReading, type MetricCheckRow } from './monitoringMetricChecks';
 import { readNumberCheckDays, readNumberCheckFacts } from './numberCheckFacts';
 import { checkMessageOf } from './useCheckEdit';
@@ -80,9 +81,9 @@ export function NumberCheckPage() {
     const { binding } = useServerCredentialAccountScopeBinding(address?.serverId ?? null);
     const lifetime = address?.serverId === undefined ? active : binding;
     const presented = useLayoutPresentationActive();
-    const { rows, status, retry } = useMonitoringMetricChecks(lifetime, presented);
+    const { rows, status, hostedSigner, retry } = useMonitoringMetricChecks(lifetime, presented);
     const metric = address ? findMonitoringMetricCheck(rows, address) : undefined;
-    if (metric && lifetime) return <SavedNumberCheck key={metric.key} metric={metric} lifetime={lifetime} presented={presented} />;
+    if (metric && lifetime) return <SavedNumberCheck key={metric.key} metric={metric} lifetime={lifetime} presented={presented} hostedSigner={hostedSigner} />;
     return <ItemList testID="number-check.page">
         <MainScreenHeader testID="number-check.header" title={t('projects.deployments.services.checkPageTitle')} alwaysShowTitle />
         {status === 'unavailable' ? <SurfaceStateCard testID="number-check.failed" kind="error" title={t('viewChecks.loadFailed')} action={{ label: t('common.retry'), onPress: retry }} />
@@ -92,8 +93,8 @@ export function NumberCheckPage() {
     </ItemList>;
 }
 
-function SavedNumberCheck(props: Readonly<{ metric: MetricCheckRow; lifetime: ServerAccountScopeLifetime; presented: boolean }>) {
-    const { metric, lifetime, presented } = props;
+function SavedNumberCheck(props: Readonly<{ metric: MetricCheckRow; lifetime: ServerAccountScopeLifetime; presented: boolean; hostedSigner: HostedCheckNowSigner | null }>) {
+    const { metric, lifetime, presented, hostedSigner } = props;
     const { automationId, triggerId } = metric;
     const { serverId } = lifetime.scope;
     const router = useRouter();
@@ -115,13 +116,13 @@ function SavedNumberCheck(props: Readonly<{ metric: MetricCheckRow; lifetime: Se
     const channels = useNotifyMeChannelOptions(byComputer !== null && byComputer.value.sendTo.length > 0, lifetime);
     const sealed = useAccountEncryptionMode({ binding: lifetime }) === 'e2ee' && metric.looker === 'home';
     const actions = React.useMemo(() => {
-        const checks = monitoringMetricCheckActions(lifetime);
+        const checks = monitoringMetricCheckActions(lifetime, hostedSigner);
         // A computer's check of a saved View is changed in the window it was made in, too.
         return viewId === null ? checks : { ...checks, open: async () => {
             const { showExistingViewCheckSheet } = await import('./ViewCheckSheet');
             showExistingViewCheckSheet({ artifactId: viewId, automationId, triggerId, accountLifetime: lifetime, ...(name === null ? {} : { name }) });
         } };
-    }, [lifetime, viewId, automationId, triggerId, name]);
+    }, [lifetime, hostedSigner, viewId, automationId, triggerId, name]);
     return <MetricCheckActionsContext.Provider value={actions}>
         <NumberCheckDetail row={row} looks={looks} record={record} sealed={sealed} viewTitle={viewId ? viewTitle ?? metricCheckTitle(named) : null} looker={machine}
             channelOptions={channels.result?.kind === 'ready' ? channels.result.options : []}

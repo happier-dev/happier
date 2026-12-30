@@ -21,6 +21,7 @@ import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '../
 import { isDesignWorkArtifactUploadV1 } from '../artifacts/artifactActionsV1.js';
 import { isPluginPermissionGrantRequestActionV1 } from '../plugins/permissions/actions.js';
 import { requesterProviderConnectionReaderV1 } from '../providers/providerActionOwnershipV1.js';
+import { WorkflowTriggerRunNowRequestV1Schema } from '../workflows/triggers/workflowTriggerActionsV1.js';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '../actions/workflowTriggerActionIds.js';
 import { isRequesterAppSessionAccessActionIdV1 } from '../actions/actionIds.js';
 
@@ -103,6 +104,19 @@ export function isRequesterAppSessionAccessV1(request: Pick<StoredApprovalReques
     && origin.target?.kind === 'session' && origin.target.sessionId !== origin.caller.sessionId
     && (isApprovalRequestV2TerminalStatus(request.status) || readRecord(request.actionArgs).sessionId === origin.target.sessionId)
     && !origin.externalActionExecutionAuthorization && !origin.principalId && !origin.credentialId;
+}
+
+/** This stored preview is authored by the executor reading the requester's exact saved check. */
+export function isRequesterAppHostedCheckNowV1(request: Pick<StoredApprovalRequestV2,
+  'actionId' | 'actionArgs' | 'preview' | 'approval' | 'executionOriginV1' | 'status'>): boolean {
+  const origin = request.executionOriginV1;
+  if (request.actionId !== WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID || origin.actionId !== request.actionId
+    || request.approval?.flow !== 'deferred' || readRecord(request.preview).requesterAppHostedCheckNow !== true
+    || origin.caller.kind !== 'session' || (origin.surface !== 'agent' && origin.surface !== 'mcp')
+    || !origin.accountId || !origin.serverIdentityId || origin.principalId || origin.credentialId) return false;
+  if (isApprovalRequestV2TerminalStatus(request.status)) return true;
+  const input = WorkflowTriggerRunNowRequestV1Schema.safeParse(request.actionArgs);
+  return input.success && input.data.checkTriggerId !== undefined;
 }
 
 /** Location, not admission: the chosen executor still runs ordinary Action admission. */
@@ -189,6 +203,7 @@ export function resolveApprovalExecutor(request: ApprovalRequest | TargetActionA
     return { kind: 'app', placement: resolveActionExecutionPlacementForInput(spec, input.data, origin.caller, origin.surface) };
   }
   if (isRequesterAppSessionAccessV1(request)) return { kind: 'app', placement: 'session' };
+  if (isRequesterAppHostedCheckNowV1(request)) return { kind: 'app', placement: 'account' };
   if (isRequesterAppWorkflowStartV1(request) || isRequesterAppSessionStartV1(request)) {
     return { kind: 'app', placement: resolveActionExecutionPlacementForInput(spec, input.data, origin.caller, origin.surface) };
   }

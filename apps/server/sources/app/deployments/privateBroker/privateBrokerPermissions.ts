@@ -11,7 +11,7 @@ import type { BrokerWebhookVerifierReferenceV1 } from '@happier-dev/protocol/plu
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/actionInputApprovalDigestV1';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import {
-    hasValidBrokerPressTime, isAfterBrokerRestore, verifyBrokerOwnerSignatureV1, sameBrokerOwnerV1, readBrokerOwnerV1,
+    createBrokerPressSigningInputV1, hasValidBrokerPressTime, isAfterBrokerRestore, verifyBrokerOwnerSignatureV1, sameBrokerOwnerV1, readBrokerOwnerV1,
     type BrokerPressTimeSettings, type BrokerPressV1, type BrokerSealedSecretV1,
 } from '@happier-dev/protocol/broker/brokerJobV1';
 import {
@@ -23,11 +23,12 @@ import {
     computeBrokerPermissionDelegateDigestV1, computeBrokerPermissionDigestV1,
     createBrokerPermissionDelegateContextV1, createBrokerPermissionSigningInputV1,
     createBrokerPermissionWithdrawalReceiptSigningInputV1, createBrokerPermissionWithdrawalSigningInputV1,
-    isBrokerEventPermissionV1, type BrokerEventPermissionV1, type BrokerPermissionRefV1, type BrokerStandingPermissionV1, type BrokerScheduledPermissionSubjectV1, type BrokerPermissionWithdrawalReceiptV1, type BrokerScheduledJobV1,
+    isBrokerEventPermissionV1, type BrokerDataViewDeliverySchedulePressJobV1, type BrokerEventPermissionV1, type BrokerPermissionRefV1, type BrokerStandingPermissionV1, type BrokerScheduledPermissionSubjectV1, type BrokerPermissionWithdrawalReceiptV1, type BrokerScheduledJobV1,
 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { deriveBrokerScheduledJobOperationIdV1 } from '@happier-dev/protocol/broker/brokerScheduledJobOperationIdV1';
+import { HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1';
 
 import { openPrivateBrokerDataViewDeliveryOperand } from './privateBrokerDataViewDelivery';
 import { admitBrokerAccount } from './privateBrokerAccountStore';
@@ -84,6 +85,45 @@ export async function admitPrivateBrokerSchedulePress(store: Store, press: Broke
         || permission.subject.requester.sessionId !== press.requester.sessionId
         || !press.entries.every(entry => permission.entries.some(pin => pin.entryDigest === entry.entryDigest))) return undefined;
     return permissionResourceId(ref.permissionId);
+}
+
+/** Admit the separate empty-entry data-view look against its named Analytics permission. */
+export async function admitPrivateBrokerDataViewDeliverySchedulePress(
+    store: Store, job: BrokerDataViewDeliverySchedulePressJobV1, settings: BrokerPressTimeSettings,
+) {
+    const { press: { request, signature }, input } = job;
+    const ref = request.schedulePermission;
+    const row = await readPermission(store, ref.permissionId);
+    if (!matchesPermission(row, ref, { ...request, ownerAccountId: request.requester.accountId })) return signerUnavailable();
+    const { permission } = row.target;
+    if (isBrokerEventPermissionV1(permission) || !('endsAt' in permission)) return signerUnavailable();
+    const { subject, startsAt, endsAt, issuedAt, privateAnalytics } = permission;
+    const [action] = permission.actions;
+    if (subject.kind !== 'schedule' || !privateAnalytics || permission.entries.length !== 0 || permission.actions.length !== 1
+        || action?.actionId !== HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1 || action.rule.kind !== 'exact'
+        || row.signing_public_key !== privateAnalytics.signingPublicKey) {
+        return signerUnavailable();
+    }
+    const signingInput = createBrokerPressSigningInputV1(request);
+    if (!await verifyBrokerOwnerSignatureV1(privateAnalytics.signingPublicKey, signature, signingInput)) return signerUnavailable();
+    if (row.withdrawn) return withdrawn();
+    const now = Date.now();
+    if (now < startsAt || now >= endsAt || !isAfterBrokerRestore(issuedAt, settings.restoredAt)
+        || !hasValidBrokerPressTime(request, now, settings)
+        || computeActionInputApprovalDigestV1(request.actionId, input) !== request.inputDigest
+        || action.rule.inputDigest !== request.inputDigest) {
+        return brokerUnavailable();
+    }
+    // A re-signed retry can refresh the proof of the same admitted request.
+    const { issuedAt: _issuedAt, expiresAt: _expiresAt, ...scope } = request;
+    const digest = computeCanonicalDomainSeparatedDigest('happier:broker:data-view-press-scope:v1', [
+        createCanonicalJsonSigningInput(scope),
+    ]);
+    return {
+        ok: true as const, digest, operationId: request.operationId, requester: request.requester, subject,
+        permissionResourceId: permissionResourceId(permission.permissionId), permissionRevision: row.revision,
+        operandId: permission.permissionId, scheduledFor: now,
+    };
 }
 
 async function readPermission(store: Store, permissionId: string): Promise<PermissionRow | undefined> {

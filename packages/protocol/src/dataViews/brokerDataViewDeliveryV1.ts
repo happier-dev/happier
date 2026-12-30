@@ -1,9 +1,7 @@
-import { brokerBase64UrlSchemaV1 } from '../broker/brokerEntryV1.js';
-import { BrokerPermissionRefV1Schema } from '../broker/brokerPermissionReferenceV1.js';
 import { BrokerPressV1Schema } from '../broker/brokerJobV1.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { SavedDatabaseQueryRefV1Schema } from '../databases/databaseTargetIdentityV1.js';
-import { DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema, DeploymentTimestampV1Schema } from '../deployments/deploymentIdentifiersV1.js';
+import { DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema } from '../deployments/deploymentIdentifiersV1.js';
 import { isJsonObject, StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { decodeCanonicalBase64UrlFixedLength } from '../machines/peer/mediation/strictBase64Url.js';
@@ -13,6 +11,7 @@ import { WorkflowAlertConditionStateV1Schema } from '../workflows/workflowProgre
 import { WorkflowCheckReadingV1Schema, type WorkflowCheckReadingV1 } from '../workflows/workflowReadingV1.js';
 import { WorkflowSeriesConditionV1Schema } from '../workflows/workflowReferenceV1.js';
 import { z } from '../zodRuntimePolicy.js';
+import { BrokerDataViewSealedReadingV1Schema } from './brokerDataViewDeliveryReadingV1.js';
 import { PrivateBrokerAnalyticsViewDefinitionV1Schema } from './privateBrokerDataViewV1.js';
 
 export const BrokerDataViewDeliveryOperandV1Schema = lazyZodSchema(() => z.strictObject({
@@ -54,19 +53,11 @@ export const BrokerDataViewDeliveryRuntimeV1Schema = lazyZodSchema(() => z.stric
 
 export const BROKER_DATA_VIEW_READING_QUERY_PARAM_V1 = 'checkReading';
 
-export const BROKER_DATA_VIEW_DELIVERY_SCHEDULED_READING_ANSWER_KIND_V1 = 'data-view-delivery-scheduled-reading';
-
-export const BrokerDataViewDeliveryReadingAnswerV1Schema = lazyZodSchema(() => z.strictObject({
-    reading: WorkflowCheckReadingV1Schema,
-}));
-
-export const BrokerDataViewSealedReadingV1Schema = lazyZodSchema(() => z.strictObject({
-    kind: z.literal('scheduled'),
-    permissionId: BrokerPermissionRefV1Schema.shape.permissionId,
-    plannedAt: DeploymentTimestampV1Schema,
-    sealedAnswer: z.string().check(brokerBase64UrlSchemaV1),
-}));
-export type BrokerDataViewSealedReadingV1 = z.output<typeof BrokerDataViewSealedReadingV1Schema>;
+export {
+    BROKER_DATA_VIEW_DELIVERY_SCHEDULED_READING_ANSWER_KIND_V1,
+    BrokerDataViewDeliveryReadingAnswerV1Schema,
+    BrokerDataViewSealedReadingV1Schema, type BrokerDataViewSealedReadingV1,
+} from './brokerDataViewDeliveryReadingV1.js';
 
 export function projectBrokerDataViewReadingV1(
     reading: WorkflowCheckReadingV1, mode: 'plain' | 'e2ee',

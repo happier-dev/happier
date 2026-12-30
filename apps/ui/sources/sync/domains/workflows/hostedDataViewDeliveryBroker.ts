@@ -1,4 +1,4 @@
-import { AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS } from '@happier-dev/protocol/automations/automationApiV3';
+import { AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS, type AutomationDefinitionDetail } from '@happier-dev/protocol/automations/automationApiV3';
 import { AutomationTriggerIdSchema, AutomationTriggerRevisionSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import type { AutomationScheduleSchema } from '@happier-dev/protocol/automations/automationSchedule';
 import {
@@ -18,7 +18,13 @@ import {
 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { WorkflowSeriesConditionV1Schema } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { AccountScopedContentRootRequiredError, openAccountScopedBlobCiphertextWithHistory, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { verifyBrokerOwnerSignatureV1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import {
+    BrokerDataViewDeliverySchedulePressV1Schema, createBrokerPressSigningInputV1,
+    deriveBrokerDataViewDeliverySchedulePressOperationIdV1, verifyBrokerOwnerSignatureV1,
+    type BrokerDataViewDeliverySchedulePressV1,
+} from '@happier-dev/protocol/broker/brokerJobV1';
+import type { BrokerDataViewDeliverySchedulePressJobV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
+import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/actionInputApprovalDigestV1';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
@@ -370,6 +376,43 @@ export async function readHostedDataViewBrokerReview(
     return selection;
 }
 
+export async function prepareHostedCheckPress(broker: BoundBroker, { row, triggerId, idempotencyKey, requester }: Readonly<{
+    row: AutomationDefinitionDetail;
+    triggerId: string;
+    idempotencyKey?: string;
+    requester: BrokerDataViewDeliverySchedulePressV1['requester'];
+}>): Promise<BrokerDataViewDeliverySchedulePressJobV1> {
+    if (requester.accountId !== broker.account.accountId) brokerRefusal('target_unavailable');
+    const { hostedDataViewArtifactId: artifactId, hostedDataViewDeliveryReview: review } = row;
+    const savedPin = row.observationOnly?.brokerDelivery;
+    if (!artifactId || !savedPin || review?.kind !== 'broker_delivery') brokerRefusal('data_view_rearm_required');
+    await readHostedDataViewBrokerReview(broker, savedPin, review.brokerDeliveryReview, {
+        automationId: row.id, triggerId, artifactId, target: review.target,
+    });
+
+    const { input, permission } = savedPin;
+    const { brokerId, homeId, proofLifetimeMs } = broker.pin;
+    const operationId = idempotencyKey === undefined ? randomUUID() : deriveBrokerDataViewDeliverySchedulePressOperationIdV1({
+        brokerId, homeId, accountId: requester.accountId, idempotencyKey,
+    });
+    const job = await withInstalledBrokerJobSigningSeed(await broker.authority(), false, async (_homeId, seed) => {
+        const issuedAt = Date.now();
+        const parsed = BrokerDataViewDeliverySchedulePressV1Schema.safeParse({
+            v: 1, brokerId, homeId, requester, operationId, entries: [], issuedAt, expiresAt: issuedAt + proofLifetimeMs,
+            actionId: HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1,
+            inputDigest: computeActionInputApprovalDigestV1(HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1, input),
+            schedulePermission: permission,
+        });
+        if (!parsed.success) brokerRefusal('data_view_invalid_request');
+        const request = parsed.data;
+        const signature = encodeBase64(await signAccountMlDsa65(createBrokerPressSigningInputV1(request), seed, getRandomBytes), 'base64url');
+        if (Date.now() >= request.expiresAt) brokerRefusal('broker_signer_unavailable');
+        return { press: { request, signature }, input };
+    });
+    if (!job) brokerRefusal('broker_signer_unavailable');
+    return job;
+}
+
 /** Reading material belongs to the retained review, even when its grant can no longer run. */
 export async function readHostedDataViewReadingGrants({ account, checks, signal }: Readonly<{
     account: LazyActionAccountContext;
@@ -388,7 +431,20 @@ export async function readHostedDataViewReadingGrants({ account, checks, signal 
     }
     const content = createUiConnectedAccountContent(account, signal);
     let storage: Promise<AccountScopedStorageContext> | undefined;
-    const readStorage = () => storage ??= content.readStorage('identity');
+    const readStorage = () => storage ??= content.readStorage('identity').then(storage => {
+        if (storage.mode === 'plain' || !storage.readPredecessorHistory) return storage;
+        const { readPredecessorHistory } = storage;
+        return { ...storage, readPredecessorHistory: async () => {
+            try {
+                return await readPredecessorHistory();
+            } catch {
+                signal?.throwIfAborted();
+                account.assertCurrent();
+                // This Check's historical key is unavailable for this read.
+                return null;
+            }
+        } };
+    });
     for (const { automations } of await Promise.all(pages)) {
         for (const row of automations) {
             const { brokerDelivery, brokerDeliveryReview } = row.observationOnly ?? {};

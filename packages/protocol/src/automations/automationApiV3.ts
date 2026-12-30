@@ -2,7 +2,7 @@ import { KeptWorkflowWorkSettingsV1Schema } from '../workflows/armedWorkflowCopy
 import { ManagedSessionDefaultsContextV1Schema } from '../teams/managedDefaults.js';
 import { MANAGED_RENTAL_OWNER_WAKE_REQUIRED } from '../machines/managed/managedRefusalCodeV1.js';
 import { SignedBrokerPressV1Schema } from '../broker/brokerJobV1.js';
-import { BrokerPermissionRefV1Schema, BrokerPermissionPublicKeyV1Schema, BrokerScheduledJobV1Schema } from '../broker/brokerPermissionV1.js';
+import { BrokerDataViewDeliverySchedulePressJobV1Schema, BrokerPermissionRefV1Schema, BrokerPermissionPublicKeyV1Schema, BrokerScheduledJobV1Schema } from '../broker/brokerPermissionV1.js';
 import { BrokerRentalStartV1Schema, BrokerRentalWorkflowRunV1Schema } from '../broker/brokerRentalStartV1.js';
 import { ExternalActionExecutionAuthorizationV1Schema, isRestrictedWorkflowStartBindingV1 } from '../actions/externalActionApi.js';
 import { ExternalActionActionIdV1Schema } from '../actions/externalActionRequestId.js';
@@ -290,6 +290,7 @@ export const AutomationRunNowSocialTargetSchema = lazyZodSchema(() => z.strictOb
 export type AutomationRunNowSocialTarget = z.infer<typeof AutomationRunNowSocialTargetSchema>;
 export const AutomationRunNowBodyV1Schema = lazyZodSchema(() => z.strictObject({
   checkTriggerId: z.optional(AutomationTriggerIdSchema),
+  hostedCheckPress: z.optional(BrokerDataViewDeliverySchedulePressJobV1Schema),
   scheduledSocialPostId: z.optional(AutomationRunNowSocialTargetSchema.shape.scheduledSocialPostId),
   scheduledSocialDraftRevision: AutomationRunNowSocialTargetSchema.shape.scheduledSocialDraftRevision,
   privateProvisionPress: z.optional(PrivateProvisionBrokerPressV1Schema),
@@ -298,6 +299,7 @@ export const AutomationRunNowBodyV1Schema = lazyZodSchema(() => z.strictObject({
 }).check(z.refine(body => body.checkTriggerId !== undefined
     ? body.scheduledSocialPostId === undefined && body.scheduledSocialDraftRevision === undefined
       && body.privateProvisionPress === undefined && body.socialBrokerPress === undefined && body.brokerRental === undefined
+    : body.hostedCheckPress !== undefined ? false
     : body.brokerRental
     ? body.scheduledSocialPostId === undefined && body.scheduledSocialDraftRevision === undefined
       && body.privateProvisionPress === undefined && body.socialBrokerPress === undefined

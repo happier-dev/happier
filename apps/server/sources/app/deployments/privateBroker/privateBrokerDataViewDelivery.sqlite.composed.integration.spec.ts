@@ -4,10 +4,19 @@ import { createServer } from 'node:net';
 import { getCACertificates, setDefaultCACertificates, TLSSocket } from 'node:tls';
 import { createElement } from 'react';
 
+import { ACCOUNT_DIRECTORY_ASSERTION_CLOCK_SKEW_MS } from '@happier-dev/protocol/auth/accountDirectory';
+import { AGENT_MODELS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SHARED_SAVED_SECRET_ACTION_PATHS_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { sealSavedSecretResourceStoredContentV1, SavedSecretResourceStoredContentV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
-import { BROKER_JOBS_PATH_V1, BROKER_WITHDRAW_ENTRY_PATH_V1, BROKER_SAVED_SECRET_AUTHENTICATION_MODE_V1, HOME_BROKER_ENTRIES_PATH_V1, HOME_BROKER_JOBS_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import {
+    BROKER_JOBS_PATH_V1, BROKER_WITHDRAW_ENTRY_PATH_V1, BROKER_SAVED_SECRET_AUTHENTICATION_MODE_V1,
+    BROKER_BINARY_CONTENT_TYPE_V1, HOME_BROKER_ENTRIES_PATH_V1, HOME_BROKER_JOBS_PATH_V1,
+    createBrokerPressSigningInputV1, deriveBrokerDataViewDeliverySchedulePressOperationIdV1, encodeBrokerBinaryHeaderV1,
+    type BrokerDataViewDeliverySchedulePressV1, type BrokerPressV1,
+} from '@happier-dev/protocol/broker/brokerJobV1';
+import {
+    BROKER_DATA_VIEW_DELIVERY_SCHEDULE_PRESS_ANSWER_KIND_V1,
+    BrokerDataViewDeliverySchedulePressAnswerV1Schema, BrokerDataViewDeliverySchedulePressResultV1Schema,
     HOME_BROKER_PERMISSIONS_PATH_V1, HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1, createBrokerPermissionSigningInputV1,
 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { openBrokerAnswerV1 } from '@happier-dev/protocol/broker/brokerOAuthV1';
@@ -20,6 +29,7 @@ import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, AccountNoticeArtifactBodyV1Schema } fr
 import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/actionInputApprovalDigestV1';
 import { openSessionDataKeyBundle } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
 import { readPushTapRouteV1 } from '@happier-dev/protocol/push/pushTapRouteDataV1';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
@@ -33,6 +43,7 @@ import { HOSTED_DATA_VIEW_PUBLISH_PATH_V1, HOSTED_DATA_VIEW_RESULT_PATH_V1 } fro
 import { WorkflowRunReadingsResultV1Schema } from '@happier-dev/protocol/workflows/workflowRunReadingsV1';
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1';
+import { SOCIAL_SCHEDULED_POST_ACTION_V1 } from '@happier-dev/protocol/growth/actionIdsSocialPostsV1';
 import { Expo } from 'expo-server-sdk';
 import { Pool } from 'pg';
 import tweetnacl from 'tweetnacl';
@@ -60,7 +71,7 @@ import { db } from '@/storage/db';
 import { createSignedAccountContentBinding, enrollE2eeFixtureAccount } from '@/testkit/accountEncryption';
 import { createAccountTokenForTests, createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createEphemeralTlsServerFixture } from '../../../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
-import { prepareInstalledBrokerEntry, prepareInstalledBrokerWithdrawal, verifyInstalledBrokerWithdrawalReceipt } from '../../../../../ui/sources/sync/ops/actions/actionAccountAutomationArming';
+import { prepareInstalledBrokerEntry, prepareInstalledBrokerWithdrawal, verifyInstalledBrokerWithdrawalReceipt, withInstalledBrokerJobSigningSeed } from '../../../../../ui/sources/sync/ops/actions/actionAccountAutomationArming';
 import { prepareInstalledBrokerPermission, signInstalledBrokerPermissionWithdrawal } from '../../../../../ui/sources/sync/ops/actions/actionBrokerSchedulePermission';
 
 import { createBrokerTestDatabase } from './privateBroker.testFixture';
@@ -79,6 +90,8 @@ vi.mock('react-native-unistyles', async () => {
     return createUnistylesMock();
 });
 import { sealBrokerEntrySecret } from './privateBrokerEntrySecret';
+import { BROKER_SESSIONS_PATH } from './privateBrokerSessionContract';
+import { BROKER_SOCIAL_MEDIA_PATH } from './privateBrokerSocialMedia';
 import { createPrivateDeploymentBroker } from './privateDeploymentBroker';
 
 const postgresBoundary = vi.hoisted(() => ({ port: 0, calls: 0 }));
@@ -180,13 +193,13 @@ it.each([
     try {
         const homeId = await readCurrentServerIdentityId();
         if (!homeId) throw new Error('Expected the Home identity');
-        const recovery = randomBytes(32);
-        const binding = createSignedAccountContentBinding(undefined, tweetnacl.sign.keyPair.fromSeed(recovery));
+        const recoverySecret = randomBytes(32);
+        const binding = createSignedAccountContentBinding(undefined, tweetnacl.sign.keyPair.fromSeed(recoverySecret));
         const { id: accountId } = await db.account.create({ data: { encryptionMode, plan: 'pro', ...binding } });
-        if (encryptionMode === 'e2ee') await enrollE2eeFixtureAccount(accountId, recovery);
+        if (encryptionMode === 'e2ee') await enrollE2eeFixtureAccount(accountId, recoverySecret);
         const token = await createAccountTokenForTests(accountId, { kind: 'account', authority: 'present_user', signIn: 'new' });
         const authority = { homeId, accountId, isCurrent: () => true,
-            credentials: { token, secret: encodeBase64(recovery, 'base64url') } };
+            credentials: { token, secret: encodeBase64(recoverySecret, 'base64url') } };
         const keyId = 'delivery-key';
         const { publicKey, secretKey: privateKey } = await createXWingDraft11Recipient(randomBytes(32));
         const key = { keyId, publicKey, privateKey };
@@ -199,8 +212,11 @@ it.each([
         let telegramCalls = 0;
         let refuseChannel = false;
         const proofLifetimeMs = 55_000;
+        const checkNowEnabled = !inboxOnly && fullInbox === undefined && !timedPause && !storageHomeMismatch;
+        const restoreCutoff = Date.now();
         const broker = await createPrivateDeploymentBroker({
             databaseUrl: storage.url, brokerId, key, proofLifetimeMs,
+            ...(checkNowEnabled ? { restoredAt: restoreCutoff - ACCOUNT_DIRECTORY_ASSERTION_CLOCK_SKEW_MS } : {}),
             submissionTokens: [
                 { homeId, token: home.envBase.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN! },
                 ...(storageHomeMismatch ? [{ homeId: 'other-home', token: randomBytes(32).toString('base64url') }] : []),
@@ -247,6 +263,7 @@ it.each([
         const logSpies = (['fatal', 'error', 'warn', 'info', 'debug', 'trace'] as const).map(level => vi.spyOn(logger, level));
         let analyticsPartition: string | undefined;
         let analyticsReads = 0;
+        let analyticsUnavailable = false;
         const observedValue = 641927;
         const limit = 753891;
         const hourMs = 3_600_000;
@@ -263,6 +280,7 @@ it.each([
                 expect(sql).toContain('grouping(bucket)');
                 expect(url.searchParams.get('param_partition')).toBe(analyticsPartition);
                 analyticsReads += 1;
+                if (analyticsUnavailable) return new Response(null, { status: 503 });
                 return new Response([
                     { isTotal: 1, bucket: 0, events: limit * 2, actors: 0 },
                     ...Array.from({ length: 1 + Math.floor((Date.now() - healthyBucket) / hourMs) }, (_, offset) => ({
@@ -333,7 +351,7 @@ it.each([
             }
             const dataKey = openEncryptedDataKeyEnvelopeV1({
                 envelope: bytes.dataEncryptionKey, purpose: 'account-notice',
-                recipient: await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(recovery))),
+                recipient: await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(recoverySecret))),
                 kem: await loadXWingDraft11(),
             });
             if (!dataKey) throw new Error('Expected the requester to open the Inbox notice');
@@ -671,6 +689,7 @@ it.each([
                     cooldownMs: hourMs, series: { kind: 'result', producer: { blockId: 'readSeries', scope: { kind: 'current' } }, path: [] } },
                 ...(encryptionMode === 'plain' ? { includeFacts: true } : {}),
             } as const;
+            const analyticsAuthority = { ...authority, encryptionMode };
             async function analyticsApproval(
                 environment: typeof analyticsEnvironment,
                 details: {
@@ -679,12 +698,14 @@ it.each([
                     signer?: typeof authority;
                     triggerRevision?: number;
                     startsAt?: number;
+                    endsAt?: number;
+                    view?: { id: string; revision: number };
                     answerKey?: Uint8Array;
                 } = {},
             ) {
                 const permissionId = randomUUID();
                 const address = { projectId: environment.projectSourceId, environmentId: environment.id };
-                const operand = { view: analyticsView, delivery: analyticsRule,
+                const operand = { view: details.view ?? analyticsView, delivery: analyticsRule,
                     ...(details.answerKey ? { answerKey: encodeBase64(details.answerKey, 'base64url') } : {}),
                     source: details.source ?? {
                     kind: 'analytics_view', ...address,
@@ -693,10 +714,10 @@ it.each([
                 } };
                 const sealedOperand = await sealBrokerEntrySecret(key, createBrokerDataViewDeliveryOperandContextV1(permissionId, keyId), operand);
                 const input = { sealedOperand };
-                return { input, approval: await prepareInstalledBrokerPermission(details.signer ?? authority, {
+                return { input, approval: await prepareInstalledBrokerPermission(details.signer ?? analyticsAuthority, {
                     brokerId, wrappingKey, actionId, input, entries: [], permissionId,
                     privateAnalytics: { address, sealedInput: sealedOperand },
-                    startsAt: details.startsAt ?? analyticsStartsAt, endsAt: Number.MAX_SAFE_INTEGER,
+                    startsAt: details.startsAt ?? analyticsStartsAt, endsAt: details.endsAt ?? Number.MAX_SAFE_INTEGER,
                     subject: { ...analyticsSubject, triggerRevision: details.triggerRevision ?? analyticsSubject.triggerRevision },
                     ...(details.replaces ? { replaces: details.replaces, withdrawsPredecessor: true } : {}),
                 }) };
@@ -736,6 +757,169 @@ it.each([
             const armedAnalytics = await armDelivery(analyticsView, analyticsAutomation, analyticsTrigger, analyticsStartsAt, analyticsCadence, {
                 brokerId, permission: approval.ref, input: analyticsInput,
             }, encryptionMode === 'plain' ? viewTitle : 'Automation');
+            if (checkNowEnabled) {
+                const postRestorePressAt = restoreCutoff + 1_000;
+                vi.setSystemTime(postRestorePressAt);
+                const alternate = await analyticsApproval(analyticsEnvironment, {
+                    startsAt: postRestorePressAt, view: { ...analyticsView, revision: analyticsView.revision + 1 },
+                });
+                const ending = await analyticsApproval(analyticsEnvironment, { endsAt: analyticsStartsAt + 1 });
+                if (!alternate.approval?.withdrawalSeed || !ending.approval) throw new Error('Expected the App to sign both refusal fixtures');
+                for (const reviewed of [alternate.approval, ending.approval]) {
+                    const registeredGrant = await post(HOME_BROKER_PERMISSIONS_PATH_V1, reviewed.enrollment);
+                    expect(registeredGrant.statusCode, registeredGrant.body).toBe(201);
+                }
+
+                vi.setSystemTime(analyticsStartsAt);
+                const answerKey = readingAnswerKey;
+                const idempotencyKey = 'the same Agent check after a lost reply';
+                const keyScope = { brokerId, homeId, accountId, idempotencyKey };
+                const operationId = deriveBrokerDataViewDeliverySchedulePressOperationIdV1(keyScope);
+                const request = {
+                    v: 1, brokerId, homeId, requester: { accountId, sessionId: randomUUID() }, actionId,
+                    operationId, entries: [], issuedAt: analyticsStartsAt, expiresAt: analyticsStartsAt + proofLifetimeMs,
+                    inputDigest: computeActionInputApprovalDigestV1(actionId, analyticsInput), schedulePermission: approval.ref,
+                } satisfies BrokerDataViewDeliverySchedulePressV1;
+                const sign = async (value: BrokerPressV1, signer?: Uint8Array) => {
+                    const signingInput = createBrokerPressSigningInputV1(value);
+                    const signature = signer ? await signAccountMlDsa65(signingInput, signer, randomBytes)
+                        : await withInstalledBrokerJobSigningSeed(analyticsAuthority, false,
+                            async (_home, seed) => signAccountMlDsa65(signingInput, seed, randomBytes));
+                    if (!signature) throw new Error('Expected the current App signer');
+                    return { request: value, signature: encodeBase64(signature, 'base64url') };
+                };
+                const signCheck = async (value: BrokerDataViewDeliverySchedulePressV1, input = analyticsInput, signer?: Uint8Array) => ({
+                    press: await sign(value, signer), input,
+                });
+                const headers = { authorization: `Bearer ${home.envBase.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN}` };
+                const submit = (payload: object) => broker.app.inject({ method: 'POST', url: BROKER_JOBS_PATH_V1, headers, payload });
+                const expectRefusal = (reply: Awaited<ReturnType<typeof submit>>, errorCode: string, status = 403) => {
+                    expect(reply.statusCode, reply.body).toBe(status);
+                    expect(reply.json()).toMatchObject({ ok: false, errorCode });
+                };
+                const inboxBefore = (await inbox()).map(notice => notice.id);
+                const phonesBefore = phoneAlerts().length;
+                const telegramBefore = telegramCalls;
+                const readsBefore = analyticsReads;
+                const checkNow = await signCheck(request);
+                const [first, concurrent] = await Promise.all([submit(checkNow), submit(checkNow)]);
+                expect(first.statusCode, first.body).toBe(200);
+                expect(concurrent.statusCode, concurrent.body).toBe(200);
+                expect(concurrent.json()).toEqual(first.json());
+                const replay = await submit(await signCheck({
+                    ...request, operationId: deriveBrokerDataViewDeliverySchedulePressOperationIdV1(keyScope),
+                    issuedAt: request.issuedAt - 1, expiresAt: request.expiresAt - 1,
+                }));
+                expect(replay.statusCode, replay.body).toBe(200);
+                expect(replay.json()).toEqual(first.json());
+                expect(analyticsReads).toBe(readsBefore + 1);
+
+                const result = BrokerDataViewDeliverySchedulePressResultV1Schema.parse(first.json().result);
+                const publicReading = { at: analyticsStartsAt, period: { from: healthyBucket, to: analyticsStartsAt }, outcome: 'good' };
+                const measuredReading = { ...publicReading, value: limit + 1, limits: [limit, severeLimit] };
+                const openAnswer = (sealed: string, answer: Uint8Array, operationId = request.operationId) =>
+                    openBrokerAnswerV1(answer, operationId, BROKER_DATA_VIEW_DELIVERY_SCHEDULE_PRESS_ANSWER_KIND_V1,
+                        sealed, BrokerDataViewDeliverySchedulePressAnswerV1Schema);
+                if (answerKey) {
+                    const { sealedReading } = result;
+                    expect(result.reading).toEqual(publicReading);
+                    expect(sealedReading).toMatchObject({ kind: 'manual', permissionId: approval.ref.permissionId,
+                        operationId: request.operationId, sealedAnswer: expect.any(String) });
+                    if (!sealedReading) throw new Error('Expected the encrypted reading');
+                    expect(openAnswer(sealedReading.sealedAnswer, answerKey)).toEqual({ reading: measuredReading });
+                    expect(openAnswer(sealedReading.sealedAnswer, randomBytes(32))).toBeNull();
+                    expect(openAnswer(sealedReading.sealedAnswer, answerKey, randomUUID())).toBeNull();
+                    const keyless = await submit(await signCheck({ ...request, operationId: randomUUID(),
+                        schedulePermission: ending.approval.ref, inputDigest: computeActionInputApprovalDigestV1(actionId, ending.input),
+                    }, ending.input));
+                    expect(keyless.statusCode, keyless.body).toBe(200);
+                    expect(keyless.json().result).toEqual({ reading: publicReading });
+                } else {
+                    expect(result).toEqual({ reading: measuredReading });
+                }
+                const retained = await storage.database.query('SELECT resource_id, result FROM broker_operation WHERE operation_id = $1', [request.operationId]);
+                expect(retained.rows).toEqual([{ resource_id: `permission:${approval.ref.permissionId}`, result: first.json() }]);
+
+                const unavailable = 'broker_operation_unavailable';
+                const signerUnavailable = 'broker_signer_unavailable';
+                expectRefusal(await submit(await signCheck({ ...request, requester: { accountId, sessionId: null } })), unavailable, 409);
+                expectRefusal(await submit(await signCheck({ ...request, schedulePermission: alternate.approval.ref })), unavailable);
+                expectRefusal(await submit(await signCheck({ ...request, inputDigest: computeActionInputApprovalDigestV1(actionId, alternate.input) },
+                    alternate.input)), unavailable);
+                expectRefusal(await submit(await signCheck({ ...request, issuedAt: analyticsStartsAt - proofLifetimeMs, expiresAt: analyticsStartsAt })), unavailable);
+                vi.setSystemTime(postRestorePressAt);
+                expectRefusal(await submit(await signCheck({
+                    ...request, operationId: randomUUID(), issuedAt: restoreCutoff, expiresAt: restoreCutoff + proofLifetimeMs,
+                    schedulePermission: alternate.approval.ref,
+                    inputDigest: computeActionInputApprovalDigestV1(actionId, alternate.input),
+                }, alternate.input)), unavailable);
+                vi.setSystemTime(analyticsStartsAt);
+                expectRefusal(await submit(await signCheck({ ...request, requester: { accountId: installedAccount.id, sessionId: request.requester.sessionId } })),
+                    signerUnavailable);
+                expectRefusal(await submit(await signCheck(request, analyticsInput, otherKey)), signerUnavailable);
+                const withdrawnCheck = await signCheck({
+                    ...request, schedulePermission: alternate.approval.ref,
+                    inputDigest: computeActionInputApprovalDigestV1(actionId, alternate.input),
+                }, alternate.input);
+                expectRefusal(await submit(withdrawnCheck), unavailable, 409);
+                const withdrawal = await signInstalledBrokerPermissionWithdrawal({
+                    v: 1, homeId, brokerId, ownerAccountId: accountId, ...alternate.approval.ref,
+                }, alternate.approval.withdrawalSeed);
+                const withdrawnGrant = await post(HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1, withdrawal);
+                expect(withdrawnGrant.statusCode, withdrawnGrant.body).toBe(200);
+                expectRefusal(await submit(withdrawnCheck), 'broker_credential_withdrawn');
+                vi.setSystemTime(analyticsStartsAt + 1);
+                expectRefusal(await submit(await signCheck({
+                    ...request, schedulePermission: ending.approval.ref,
+                    inputDigest: computeActionInputApprovalDigestV1(actionId, ending.input),
+                }, ending.input)), unavailable);
+                vi.setSystemTime(analyticsStartsAt);
+
+                const { schedulePermission: _schedulePermission, ...ordinaryRequest } = request;
+                expectRefusal(await submit({ ...checkNow, press: await sign(ordinaryRequest) }), unavailable);
+                const ordinaryJob = async (ordinaryActionId: BrokerPressV1['actionId'], input: object) => ({
+                    press: await sign({
+                        ...ordinaryRequest, actionId: ordinaryActionId,
+                        inputDigest: computeActionInputApprovalDigestV1(ordinaryActionId, input),
+                    }), input,
+                });
+                expectRefusal(await submit(await ordinaryJob(actionId, analyticsInput)), unavailable);
+                expectRefusal(await broker.app.inject({
+                    method: 'POST', url: BROKER_SESSIONS_PATH, headers,
+                    payload: { kind: 'models', job: await ordinaryJob(AGENT_MODELS_LIST_ACTION_ID_V1, {}) },
+                }), unavailable);
+                const mediaHeader = encodeBrokerBinaryHeaderV1({ job: await ordinaryJob(SOCIAL_SCHEDULED_POST_ACTION_V1.create, {}), delivery: [null] });
+                expectRefusal(await broker.app.inject({
+                    method: 'POST', url: BROKER_SOCIAL_MEDIA_PATH,
+                    headers: { ...headers, 'content-type': BROKER_BINARY_CONTENT_TYPE_V1 }, payload: Buffer.concat(mediaHeader),
+                }), unavailable);
+                expect(analyticsReads).toBe(readsBefore + (answerKey ? 2 : 1));
+
+                const failedOperationId = randomUUID();
+                analyticsUnavailable = true;
+                try {
+                    const failed = await submit(await signCheck({ ...request, operationId: failedOperationId }));
+                    expectRefusal(failed, 'analytics_store_unavailable', 409);
+                    const failureReading = { at: analyticsStartsAt, outcome: 'failed' };
+                    const failureDetails = failed.json().details;
+                    const fullFailure = { ...failureReading, reason: 'analytics_store_unavailable' };
+                    if (answerKey) {
+                        expect(failureDetails).toEqual({ reading: failureReading, sealedReading: {
+                            kind: 'manual', permissionId: approval.ref.permissionId, operationId: failedOperationId, sealedAnswer: expect.any(String),
+                        } });
+                        expect(openAnswer(failureDetails.sealedReading.sealedAnswer, answerKey, failedOperationId)).toEqual({ reading: fullFailure });
+                    } else {
+                        expect(failureDetails).toEqual({ reading: fullFailure });
+                    }
+                } finally {
+                    analyticsUnavailable = false;
+                }
+                expect(analyticsReads).toBe(readsBefore + (answerKey ? 3 : 2));
+                expect(await db.automationRun.count({ where: { automationId: analyticsAutomation } })).toBe(0);
+                expect((await inbox()).map(notice => notice.id)).toEqual(inboxBefore);
+                expect(phoneAlerts()).toHaveLength(phonesBefore);
+                expect(telegramCalls).toBe(telegramBefore);
+            }
             if (timedPause) {
                 const expectedRevision = armedAnalytics.triggers[0]!.revision;
                 const changePause = async (pausedUntil: number | null) => {
@@ -1046,7 +1230,8 @@ it.each([
                 observation: { lastObservedPeriodTo: followingLook, signal: 'recovered' } } });
             expect(following).not.toHaveProperty('result.facts');
             expect(await inbox()).toHaveLength(3);
-            expect(analyticsReads).toBe(5);
+            const manualReads = checkNowEnabled ? (readingAnswerKey ? 3 : 2) : 0;
+            expect(analyticsReads).toBe(5 + manualReads);
 
             const stillBelowAt = followingLook + analyticsCadence;
             const priorNoticeIds = (await inbox()).map(notice => notice.id);

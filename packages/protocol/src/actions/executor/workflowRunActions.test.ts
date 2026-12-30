@@ -32,6 +32,7 @@ import { normalizeWorkflowActionTextBindingV1 } from '../../workflows/workflowAc
 import { createSessionMembershipReadFixture } from '../../sessions/read/sessionReadBatchV1.testkit.js';
 import { randomBytes } from 'node:crypto';
 import { sealBrokerAnswerV1 } from '../../broker/brokerOAuthV1.js';
+import { BROKER_DATA_VIEW_DELIVERY_SCHEDULE_PRESS_ANSWER_KIND_V1 } from '../../broker/brokerPermissionV1.js';
 import { BROKER_DATA_VIEW_DELIVERY_SCHEDULED_READING_ANSWER_KIND_V1 } from '../../dataViews/brokerDataViewDeliveryV1.js';
 import { deriveBrokerScheduledJobOperationIdV1 } from '../../broker/brokerScheduledJobOperationIdV1.js';
 import { HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1 } from '../../dataViews/hostedDataViewActionIdsV1.js';
@@ -1190,7 +1191,7 @@ function ownerDeps(storage: WorkflowAccountRunActionDeps['storage']): WorkflowAc
   };
 }
 
-it('opens a retained scheduled number with its own grant review in batch history and the number page', async () => {
+it.each(['scheduled', 'manual'] as const)('opens a retained %s number with its own grant review in batch history and the number page', async kind => {
   const accountId = 'account-1';
   const triggerId = 'check-trigger';
   const automationId = 'check-automation';
@@ -1206,11 +1207,15 @@ it('opens a retained scheduled number with its own grant review in batch history
   const publicReading = { at: at - 20_000, period: { from: at - 200, to: at - 100 }, outcome: 'good' };
   const operationId = deriveBrokerScheduledJobOperationIdV1({ accountId, brokerId, homeId, permissionId,
     triggerId, triggerRevision, actionId: HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1, scheduledFor: plannedAt });
+  const manualOperationId = '24242424-2424-4242-8242-242424242424';
   const replyWith = (sealedAnswer: string) => ({
     readingsByTriggerId: { [triggerId]: [{ runId, automationId, reading: publicReading,
-      sealedReading: { kind: 'scheduled', permissionId, plannedAt, sealedAnswer } }] },
+      sealedReading: kind === 'scheduled' ? { kind, permissionId, plannedAt, sealedAnswer }
+        : { kind, permissionId, operationId: manualOperationId, sealedAnswer } }] },
   });
-  const sealedAnswer = sealBrokerAnswerV1(key, operationId, BROKER_DATA_VIEW_DELIVERY_SCHEDULED_READING_ANSWER_KIND_V1, { reading: fullReading }, randomBytes);
+  const answerKind = kind === 'scheduled' ? BROKER_DATA_VIEW_DELIVERY_SCHEDULED_READING_ANSWER_KIND_V1 : BROKER_DATA_VIEW_DELIVERY_SCHEDULE_PRESS_ANSWER_KIND_V1;
+  const answerOperationId = kind === 'scheduled' ? operationId : manualOperationId;
+  const sealedAnswer = sealBrokerAnswerV1(key, answerOperationId, answerKind, { reading: fullReading }, randomBytes);
   const ownerWith = (reviewRevision: number, reply = replyWith(sealedAnswer)) => createWorkflowAccountRunActionOwner({
     ...ownerDeps({ execute: async () => reply }),
     readHostedDataViewReadingGrants: async checks => {
@@ -1223,10 +1228,16 @@ it('opens a retained scheduled number with its own grant review in batch history
     .resolves.toEqual(new Map([[triggerId, [{ runId, ...fullReading }]]]));
   await expect(sameAccountOtherDevice.readCheckHistoryPage(triggerId))
     .resolves.toEqual({ readings: [{ runId, ...fullReading }] });
-  await expect(ownerWith(triggerRevision + 1).readCheckHistoryPage(triggerId))
+  if (kind === 'scheduled') {
+    await expect(ownerWith(triggerRevision + 1).readCheckHistoryPage(triggerId))
+      .resolves.toEqual({ readings: [{ runId, ...publicReading }] });
+  }
+  const anotherOperationId = '28282828-2828-4282-8282-282828282828';
+  const wrongOperation = sealBrokerAnswerV1(key, anotherOperationId, answerKind, { reading: fullReading }, randomBytes);
+  await expect(ownerWith(triggerRevision, replyWith(wrongOperation)).readCheckHistoryPage(triggerId))
     .resolves.toEqual({ readings: [{ runId, ...publicReading }] });
 
-  const otherAnswer = sealBrokerAnswerV1(key, operationId, 'unrelated-answer-kind', { reading: fullReading }, randomBytes);
+  const otherAnswer = sealBrokerAnswerV1(key, answerOperationId, 'unrelated-answer-kind', { reading: fullReading }, randomBytes);
   await expect(ownerWith(triggerRevision, replyWith(otherAnswer)).readCheckHistoryPage(triggerId))
     .resolves.toEqual({ readings: [{ runId, ...publicReading }] });
 });

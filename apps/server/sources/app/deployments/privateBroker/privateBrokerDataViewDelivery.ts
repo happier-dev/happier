@@ -6,6 +6,7 @@ import { readBrokerSavedSecretConsentV1, type BrokerHostedSavedSecretConsentV1 }
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { BrokerPressV1, BrokerSealedSecretV1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { sealBrokerAnswerV1 } from '@happier-dev/protocol/broker/brokerOAuthV1';
+import { BROKER_DATA_VIEW_DELIVERY_SCHEDULE_PRESS_ANSWER_KIND_V1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { deriveKey } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -66,7 +67,7 @@ type Input = Readonly<{
     settings: BrokerEntryKeyring & { databaseEnv?: NodeJS.ProcessEnv; analyticsEnv?: NodeJS.ProcessEnv };
     requester: BrokerPressV1['requester'];
     operationId: string;
-    readingOperationId: string;
+    readingOperation: Readonly<{ kind: 'manual' | 'scheduled'; operationId: string }>;
     scheduledFor: number;
     http: ReturnType<typeof createFetchPluginHttpRuntime>;
     signal: AbortSignal;
@@ -83,11 +84,13 @@ export async function runPrivateBrokerDataViewDelivery(input: Input): Promise<
         if (!operand.answerKey) return { reading };
         const key = decodeBase64(operand.answerKey, 'base64url');
         try {
-            return { reading, sealedReading: {
-                kind: 'scheduled', permissionId: input.permissionId, plannedAt: scheduledFor,
-                sealedAnswer: sealBrokerAnswerV1(key, input.readingOperationId,
-                    BROKER_DATA_VIEW_DELIVERY_SCHEDULED_READING_ANSWER_KIND_V1, { reading: fullReading }, randomBytes),
-            } };
+            const { kind, operationId } = input.readingOperation;
+            const answerKind = kind === 'manual' ? BROKER_DATA_VIEW_DELIVERY_SCHEDULE_PRESS_ANSWER_KIND_V1
+                : BROKER_DATA_VIEW_DELIVERY_SCHEDULED_READING_ANSWER_KIND_V1;
+            const sealedAnswer = sealBrokerAnswerV1(key, operationId, answerKind, { reading: fullReading }, randomBytes);
+            const boundAnswer = { permissionId: input.permissionId, sealedAnswer };
+            return { reading, sealedReading: kind === 'manual' ? { ...boundAnswer, kind, operationId }
+                : { ...boundAnswer, kind, plannedAt: scheduledFor } };
         } finally {
             key.fill(0);
         }
@@ -237,22 +240,25 @@ export async function runPrivateBrokerDataViewDelivery(input: Input): Promise<
         const observations = readWorkflowMetricAlertSeries({
             ...observationInput, includeLimit: includeFacts === true || !!telegram || operand.answerKey !== undefined,
         });
+        const latest = observations.at(-1);
+        const latestKind = latest?.evaluation.kind;
+        const measuredReading: WorkflowCheckReadingV1 = latest && (latestKind === 'anomaly' || latestKind === 'normal')
+            ? { at: scheduledFor, period: latest.period, outcome: latestKind === 'anomaly' ? 'crossed' : 'good',
+                ...(latest.evaluation.comparedLimits === undefined
+                    ? {} : { value: latest.value, limits: latest.evaluation.comparedLimits }) }
+            : { at: scheduledFor, outcome: 'failed', ...(latest ? { period: latest.period } : {}),
+                reason: latestKind ?? 'incomplete' };
+        if (input.readingOperation.kind === 'manual') {
+            return { ok: true, result: { decision: 'skip', ...readingResult(measuredReading), ...cleanup } };
+        }
         const decision = foldWorkflowMetricAlertObservations(observations, prior);
         const availability = observeWorkflowMetricAvailability({
             ...observationInput, measured: decision.kind === 'skip' ? undefined : decision.state,
         });
         const missingUpdates = availability.notice ? { missingUpdatesSince: availability.notice.since } : {};
         const delivers = decision.kind === 'deliver' || decision.kind === 'deliverRecovery';
-        const latest = observations.at(-1);
-        const latestKind = latest?.evaluation.kind;
         const reading = readingResult(availability.missedUpdate && !delivers
-            ? { at: scheduledFor, outcome: 'failed', reason: 'missing_updates' }
-            : latest && (latestKind === 'anomaly' || latestKind === 'normal')
-            ? { at: scheduledFor, period: latest.period, outcome: latestKind === 'anomaly' ? 'crossed' : 'good',
-                ...(latest.evaluation.comparedLimits === undefined
-                    ? {} : { value: latest.value, limits: latest.evaluation.comparedLimits }) }
-            : { at: scheduledFor, outcome: 'failed', ...(latest ? { period: latest.period } : {}),
-                reason: latestKind ?? 'incomplete' });
+            ? { at: scheduledFor, outcome: 'failed', reason: 'missing_updates' } : measuredReading);
         const runProjection = retained && { projection: retained, rowCount };
         if (decision.kind === 'skip') {
             const result: BrokerDataViewPrivateAlertResultV1 = availability.state

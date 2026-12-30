@@ -9,9 +9,14 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { decodeCanonicalBase64UrlFixedLength } from '../machines/peer/mediation/strictBase64Url.js';
 import { TeamIdSchema } from '../teams/membership.js';
 import { HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1 } from '../dataViews/hostedDataViewActionIdsV1.js';
+import { BrokerDataViewDeliveryInputV1Schema } from '../dataViews/brokerDataViewDeliveryPinV1.js';
+import { BrokerDataViewDeliveryReadingAnswerV1Schema, BrokerDataViewManualSealedReadingV1Schema } from '../dataViews/brokerDataViewDeliveryReadingV1.js';
+import { WorkflowCheckReadingV1Schema, WorkflowPublicCheckReadingV1Schema } from '../workflows/workflowReadingV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import {
-    BrokerJobV1Schema, BrokerPermissionRefV1Schema, BrokerPressV1Schema, BrokerRentalRoutingV1Schema, BrokerScopedAddressV1Schema, BrokerSealedSecretV1Schema,
+    BrokerJobV1Schema, BrokerPermissionRefV1Schema, BrokerPressV1Schema,
+    BrokerRentalRoutingV1Schema, BrokerScopedAddressV1Schema, BrokerSealedSecretV1Schema,
+    SignedBrokerDataViewDeliverySchedulePressV1Schema,
     computeBrokerSealedSecretDigestV1, type BrokerPermissionRefV1, type BrokerPressV1, type BrokerSealedSecretV1,
 } from './brokerJobV1.js';
 import {
@@ -235,6 +240,21 @@ export const BrokerPersonJobSealedAnswerV1Schema = lazyZodSchema(() => z.strictO
     sealedAnswer: z.string().check(z.minLength(1)),
 }));
 export const BROKER_PERSON_JOB_ANSWER_KIND_V1 = 'person-job';
+/** The only empty-entry press; private Broker JSON jobs dispatch it before the generic job parser. */
+export const BrokerDataViewDeliverySchedulePressJobV1Schema = lazyZodSchema(() => z.strictObject({
+    press: SignedBrokerDataViewDeliverySchedulePressV1Schema,
+    input: BrokerDataViewDeliveryInputV1Schema,
+}));
+export type BrokerDataViewDeliverySchedulePressJobV1 = z.output<typeof BrokerDataViewDeliverySchedulePressJobV1Schema>;
+export { BrokerDataViewDeliveryReadingAnswerV1Schema as BrokerDataViewDeliverySchedulePressAnswerV1Schema }
+    from '../dataViews/brokerDataViewDeliveryReadingV1.js';
+export type BrokerDataViewDeliverySchedulePressAnswerV1 = z.output<typeof BrokerDataViewDeliveryReadingAnswerV1Schema>;
+export const BrokerDataViewDeliverySchedulePressResultV1Schema = lazyZodSchema(() => z.union([
+    z.strictObject({ reading: WorkflowPublicCheckReadingV1Schema, sealedReading: BrokerDataViewManualSealedReadingV1Schema }),
+    z.strictObject({ reading: WorkflowCheckReadingV1Schema, sealedReading: z.optional(z.never()) }),
+]));
+export type BrokerDataViewDeliverySchedulePressResultV1 = z.output<typeof BrokerDataViewDeliverySchedulePressResultV1Schema>;
+export const BROKER_DATA_VIEW_DELIVERY_SCHEDULE_PRESS_ANSWER_KIND_V1 = 'data-view-delivery-schedule-press';
 export const BrokerJobRequestWithScheduleV1Schema = lazyZodSchema(() => z.union([BrokerJobV1Schema, BrokerScheduledJobV1Schema]));
 export const BrokerJobSubmissionV1Schema = lazyZodSchema(() =>
     z.union([BrokerJobRequestWithScheduleV1Schema, BrokerPersonJobV1Schema]));

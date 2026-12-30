@@ -1523,6 +1523,8 @@ export type ActionExecutorContext = Readonly<{
 
   /** Host-only approved proposal reference. Original caller facts supply defaults, never execution authority or policy. */
   approvedActionReplay?: Readonly<{ artifactId?: string;
+    /** Approved replay in the requester's App with the saved grant. */
+    hostedCheckNow?: true;
     /** A validated App-owned approval to start this Session without the requester's sign-in. */
     scopedRequesterSessionStart?: true;
     /** Exact daemon candidate accepted by the native or Artifact review owner. */

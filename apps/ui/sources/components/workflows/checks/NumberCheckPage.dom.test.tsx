@@ -156,6 +156,14 @@ it.each([
     expect(page.text('number-check.state')).not.toContain('Looking now');
 });
 
+it.each([['page-now-home-signer', true], ['page-now-home-no-signer', false]])(
+    'offers Check now for a Home reading when this client can sign (%s)', async (scene, available) => {
+        onAComputer();
+        const page = await openPage(scene);
+        expect(page.find('number-check.check-now') !== null).toBe(available);
+    },
+);
+
 it('offers no look of a stopped check', async () => {
     onAComputer();
     expect((await openPage('page-stopped')).find('number-check.check-now')).toBeNull();

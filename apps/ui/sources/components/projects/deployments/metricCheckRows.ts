@@ -35,7 +35,11 @@ export type MetricCheckRowActions = Readonly<{
   resume: (row: MetricCheckRow) => Promise<void>;
   stop: (row: MetricCheckRow) => Promise<Readonly<{ undo: () => Promise<void> }>>;
   /** Looks once, between its own times. `look` ends when that look did, and throws why there was none. */
-  checkNow?: Readonly<{ accountLifetime: ServerAccountScopeLifetime; look: (row: MetricCheckRow) => Promise<void> }>;
+  checkNow?: Readonly<{
+    accountLifetime: ServerAccountScopeLifetime;
+    canAsk: (row: MetricCheckRow) => boolean;
+    look: (row: MetricCheckRow) => Promise<void>;
+  }>;
 }>;
 export const MetricCheckActionsContext = React.createContext<MetricCheckRowActions | null>(null);
 

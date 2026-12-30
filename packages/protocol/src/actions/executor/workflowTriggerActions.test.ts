@@ -1,3 +1,4 @@
+import { HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1 } from '../../dataViews/hostedDataViewActionIdsV1.js';
 import type { KeptWorkflowStartV1 } from '../../automations/automationArmedWorkflowMaterialV1.js';
 import { createJoinedSessionWorkSuggestionWorkflowV1, createSessionWorkSuggestionWorkflowV1 } from '../../workflows/builtins/sessionWorkSuggestion.js';
 import type { ArtifactOwnerV1 } from '../../artifacts/artifactOwnerV1.js';
@@ -2240,6 +2241,83 @@ function fixture(savedDefinition = definition) {
     }),
   };
 }
+
+it('uses the requester’s App to press a Home check only after its ordinary Agent approval', async () => {
+  const f = fixture();
+  const saved = await f.actions.add({ workflow, project, trigger });
+  const automationId = saved.set.automationId;
+  const checkTriggerId = saved.triggerId;
+  const detail = f.rows.get(automationId)!;
+  const actionId = 'workflow.trigger.run_now';
+  const accountId = 'requesting-account';
+  const home = 'home-one';
+  const sessionId = 'asking-session';
+  const pin = { brokerId: 'private-broker',
+    permission: { permissionId: 'e8bd98ee-d15e-4e31-95d8-6f047a6c5904', permissionDigest: 'A'.repeat(43) },
+    input: { sealedOperand: { keyId: 'wrapping-key', ciphertext: 'c2VhbGVk' } } };
+  f.rows.set(automationId, { ...detail, hostedDataViewArtifactId: 'view-one',
+    observationOnly: { kind: 'observationOnly', templateVersion: 1, brokerDelivery: pin } });
+  // Signing custody and HTTP are the boundaries. The decision, replay, and saved Check owner are real.
+  const prepareHostedCheckPress = vi.fn<NonNullable<WorkflowTriggerActionsDependencies['prepareHostedCheckPress']>>(async () => ({
+    press: { request: { v: 1, homeId: home, brokerId: pin.brokerId, schedulePermission: pin.permission,
+      requester: { accountId, sessionId }, entries: [],
+      actionId: HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1, operationId: 'c053f518-ba59-4aeb-a73e-8c09f3603533',
+      issuedAt: 1, expiresAt: 2, inputDigest: 'A'.repeat(43),
+    }, signature: 'c2ln' }, input: pin.input,
+  }));
+  const runNow = vi.fn(async () => manualReceipt(automationId));
+  const owner = createWorkflowTriggerActions({ ...f.deps, prepareHostedCheckPress, automations: { ...f.deps.automations, runNow } });
+  let stored: ApprovalRequest | null = null;
+  const executor = f.executor(owner, {
+    actionAutomations: createEmptyActionAutomationPortV1(accountId),
+    approvalsCreate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { artifactId: 'check-approval' }; },
+    approvalsGet: async () => structuredClone(stored),
+    approvalsUpdate: async ({ request, expectedStatus }) => {
+      if (!stored) throw new Error('Missing approval');
+      const next = ApprovalRequestV2Schema.parse(request);
+      const transition = decideApprovalRequestTransition(stored, next, { expectedStatus });
+      if (transition.ok) stored = next;
+      return transition;
+    },
+    buildApprovalPreview: async ({ defaultPreview }) => ({ ...defaultPreview, requesterAppHostedCheckNow: true }),
+    admitOpenApprovalDecision: ({ request }) => resolveApprovalExecutor(request).kind === 'app' ? { kind: 'local' } : null,
+    isApprovalExecutionOriginCurrent: async () => true,
+    approvalRequestApprovedReplay: async () => null,
+    sessionSendMessage: async input => ({ status: 'accepted', localId: input.localId }),
+  });
+  const input = { automationId, checkTriggerId, idempotencyKey: 'one-press' };
+  const attached = { runtimeAccountId: accountId, serverId: home, serverIdentityId: home };
+  const actionCaller = { ...ownCaller.agentStartContext.caller, sessionId };
+  const asking: ActionExecutorContext = { ...ownCaller, ...attached, authority: 'account_automation',
+    defaultSessionId: sessionId, defaultSessionMachineId: project.machineId, actionRequestId: 'check-request',
+    callerPermissionMode: 'default', actionCaller, agentStartContext: { ...ownCaller.agentStartContext, caller: actionCaller },
+    actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['agent'] } } }),
+  };
+  await expect(owner.runNow(input, asking)).rejects.toMatchObject({ code: 'present_user_required' });
+  const proposed = await executor.execute(actionId, input, asking);
+  expect(proposed, JSON.stringify(proposed)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+  const app = { ...attached, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+  const decision = { artifactId: 'check-approval', decision: 'approve' } as const;
+  expect(await executor.execute('approval.request.decide', decision, { ...app, runtimeAccountId: 'other-account' }))
+    .toMatchObject({ ok: false, errorCode: 'present_user_required' });
+  expect(stored).toMatchObject({ status: 'open' });
+  expect(prepareHostedCheckPress).not.toHaveBeenCalled();
+  expect(runNow).not.toHaveBeenCalled();
+  const approved = await executor.execute('approval.request.decide', decision, app);
+  expect(approved, JSON.stringify(approved)).toMatchObject({ ok: true, result: { status: 'executed',
+    execution: { ok: true, result: { run: { id: 'run-manual' } } } } });
+  expect(prepareHostedCheckPress).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    triggerId: checkTriggerId, idempotencyKey: 'one-press', caller: expect.objectContaining({ approvedActionReplay: expect.objectContaining({
+      hostedCheckNow: true, origin: { accountId, sessionId, caller: actionCaller,
+        authority: 'account_automation', surface: 'agent' },
+    }) }),
+  }));
+  expect(runNow).toHaveBeenCalledExactlyOnceWith(automationId, expect.objectContaining({ checkTriggerId,
+    hostedCheckPress: expect.objectContaining({ press: expect.objectContaining({ request: expect.objectContaining({
+      requester: { accountId, sessionId }, schedulePermission: pin.permission,
+    }) }) }),
+  }), expect.anything());
+});
 
 it.each(['rejects', 'succeeds'] as const)('keeps a signed Account schedule open if the deciding app closes as verification %s', async verification => {
   const f = fixture();

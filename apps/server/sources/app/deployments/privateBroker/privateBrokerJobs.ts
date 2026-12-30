@@ -18,7 +18,9 @@ import {
     hasValidBrokerPressTime, verifyBrokerOwnerSignatureV1, type BrokerEntryHeaderV1, type BrokerJobV1, type BrokerPressV1, type BrokerWithdrawalV1, type BrokerSealedSecretV1, type BrokerScopedOwnerV1,
 } from '@happier-dev/protocol/broker/brokerJobV1';
 import {
-    BROKER_PERSON_JOB_ANSWER_KIND_V1, BrokerJobSubmissionV1Schema, type BrokerScheduledJobV1, type BrokerPermissionRefV1,
+    BROKER_PERSON_JOB_ANSWER_KIND_V1, BrokerDataViewDeliverySchedulePressJobV1Schema,
+    BrokerDataViewDeliverySchedulePressResultV1Schema,
+    BrokerJobSubmissionV1Schema, type BrokerScheduledJobV1, type BrokerPermissionRefV1,
 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { BrokerSignInRequestV1Schema, createBrokerOAuthActivationSigningInputV1, sealBrokerAnswerV1 } from '@happier-dev/protocol/broker/brokerOAuthV1';
 import { brokerDigestSchemaV1 } from '@happier-dev/protocol/broker/brokerEntryV1';
@@ -47,7 +49,7 @@ import { openPrivateBrokerDataViewDeliveryOperand, runPrivateBrokerDataViewDeliv
 import { createPrivateBrokerJobProgress } from './privateBrokerJobProgress';
 import { BROKER_SESSIONS_PATH } from './privateBrokerSessionContract';
 import { createPrivateBrokerSessions } from './privateBrokerSessions';
-import { admitPrivateBrokerPersonPermission, admitPrivateBrokerScopedPermission, admitPrivateBrokerScheduledJob, admitPrivateBrokerSchedulePress, registerPrivateBrokerPermissionRoutes } from './privateBrokerPermissions';
+import { admitPrivateBrokerDataViewDeliverySchedulePress, admitPrivateBrokerPersonPermission, admitPrivateBrokerScopedPermission, admitPrivateBrokerScheduledJob, admitPrivateBrokerSchedulePress, registerPrivateBrokerPermissionRoutes } from './privateBrokerPermissions';
 import { brokerEntrySecret, openBrokerEntrySecret, openBrokerStoredEntrySecret, readBrokerEntryWrappingKey, type BrokerEntryKeyring } from './privateBrokerEntrySecret';
 import { createBrokerEntryRenewal, type HostedBrokerCredentialLifecycle } from './privateBrokerEntryRenewal';
 import { readBrokerOAuthEntry, registerBrokerOAuth, type HostedBrokerOAuth, type HostedBrokerSignIn } from './privateBrokerOAuth';
@@ -249,11 +251,11 @@ export function registerPrivateBrokerJobRoutes(
         resolveAddresses: settings.resolveProviderAddresses,
     });
     type JobSuccess = z.output<typeof BrokerJobSuccessV1Schema>;
-    type ScheduledSettlement = ReturnType<
+    type ConsumedSettlement = ReturnType<
         typeof runConsumedPrivateBrokerOperation<readonly BrokerPinnedEntryRow[], JobSuccess>
     >;
-    type ProjectSettlement = (result: Awaited<ScheduledSettlement>) => Awaited<ScheduledSettlement>;
-    const activeConsumedJobs = new Map<string, ScheduledSettlement>();
+    type ProjectSettlement = (result: Awaited<ConsumedSettlement>) => Awaited<ConsumedSettlement>;
+    const activeConsumedJobs = new Map<string, ConsumedSettlement>();
     const closing = new AbortController();
     app.addHook('preClose', done => { closing.abort(); done(); });
     app.addHook('onClose', () => outbound.close());
@@ -463,6 +465,8 @@ export function registerPrivateBrokerJobRoutes(
     });
 
     app.post(BROKER_JOBS_PATH_V1, async (request, reply) => {
+        const dataViewSchedulePress = BrokerDataViewDeliverySchedulePressJobV1Schema.safeParse(request.body);
+        if (dataViewSchedulePress.success) return executeDataViewDeliverySchedulePress(dataViewSchedulePress.data, request, reply);
         const standingRead = PrivateBrokerStandingReadSchema.safeParse(request.body);
         if (!standingRead.success) return executeJob(request, reply, request.body);
         return executeStandingRead(request, reply, standingRead.data);
@@ -526,28 +530,28 @@ export function registerPrivateBrokerJobRoutes(
         }
     }
 
-    function sendScheduledSettlement(reply: FastifyReply, settlement: Awaited<ScheduledSettlement>, project?: ProjectSettlement) {
+    function sendConsumedSettlement(reply: FastifyReply, settlement: Awaited<ConsumedSettlement>, project?: ProjectSettlement) {
         const result = project ? project(settlement) : settlement;
         if (result.ok) return reply.code(200).send(result);
         const credentialRefused = result.errorCode === 'broker_credential_withdrawn' || result.errorCode === 'broker_credential_replaced';
         return reply.code(credentialRefused ? 403 : 409).send(result);
     }
 
-    async function replayScheduled(reply: FastifyReply, { operationId, digest }: { operationId: string; digest: string },
+    async function replayConsumed(reply: FastifyReply, { operationId, digest }: { operationId: string; digest: string },
         refusal: ReturnType<typeof brokerFailure>, project?: ProjectSettlement) {
         const running = activeConsumedJobs.get(JSON.stringify([operationId, digest]));
-        if (running) return sendScheduledSettlement(reply, await running, project);
+        if (running) return sendConsumedSettlement(reply, await running, project);
         const retained = await createPrivateBrokerJobProgress(store, operationId).readOutcome().catch(() => false as const);
         if (retained === false) return reply.code(409).send(brokerUncertain());
         if (retained?.digest !== digest) return reply.code(403).send(refusal);
         const success = BrokerJobSuccessV1Schema.safeParse(retained.result);
-        if (success.success) return sendScheduledSettlement(reply, success.data, project);
+        if (success.success) return sendConsumedSettlement(reply, success.data, project);
         const failure = ActionExecuteFailureSchema.safeParse(retained.result);
-        return sendScheduledSettlement(reply, failure.success ? failure.data : brokerUncertain(), project);
+        return sendConsumedSettlement(reply, failure.success ? failure.data : brokerUncertain(), project);
     }
 
-    async function shareScheduled(reply: FastifyReply, operationId: string, digest: string,
-        execute: () => ScheduledSettlement, project?: ProjectSettlement) {
+    async function shareConsumed(reply: FastifyReply, operationId: string, digest: string,
+        execute: () => ConsumedSettlement, project?: ProjectSettlement) {
         const key = JSON.stringify([operationId, digest]);
         let running = activeConsumedJobs.get(key);
         if (!running) {
@@ -556,23 +560,23 @@ export function registerPrivateBrokerJobRoutes(
             running = execute().finally(() => { activeConsumedJobs.delete(key); });
             activeConsumedJobs.set(key, running);
         }
-        return sendScheduledSettlement(reply, await running, project);
+        return sendConsumedSettlement(reply, await running, project);
     }
 
-    async function executeDataViewDelivery(job: BrokerScheduledJobV1, request: FastifyRequest, reply: FastifyReply) {
+    function projectDataViewSettlementForHome(request: FastifyRequest): ProjectSettlement | undefined {
         const query = request.query;
         const mode = query && typeof query === 'object' && BROKER_DATA_VIEW_READING_QUERY_PARAM_V1 in query
             ? query[BROKER_DATA_VIEW_READING_QUERY_PARAM_V1] : undefined;
-        // The sealed grant sets disclosure. An encrypted Home also redacts receipts from a former plain grant.
-        const project: ProjectSettlement = settlement => {
-            if (mode !== 'e2ee') return settlement;
+        // The signed grant sets disclosure. An encrypted Home also redacts receipts from a former plain grant.
+        if (mode !== 'e2ee') return undefined;
+        return settlement => {
             function projectReading(value: unknown): JsonObject {
                 const parsed = WorkflowCheckReadingV1Schema.safeParse(value);
                 return parsed.success ? { reading: projectBrokerDataViewReadingV1(parsed.data, mode) } : {};
             }
             if (settlement.ok) {
                 const result = settlement.result;
-                if (!isJsonObject(result) || result.decision === undefined) return settlement;
+                if (!isJsonObject(result) || (result.decision === undefined && !('reading' in result))) return settlement;
                 const { reading, facts: _facts, metricCurve: _metricCurve, runProjection: _runProjection, ...other } = result;
                 return { ...settlement, result: { ...other, ...projectReading(reading) } };
             }
@@ -583,6 +587,10 @@ export function registerPrivateBrokerJobRoutes(
             const { details: _details, ...failure } = settlement;
             return Object.keys(nextDetails).length > 0 ? { ...failure, details: nextDetails } : failure;
         };
+    }
+
+    async function executeDataViewDelivery(job: BrokerScheduledJobV1, request: FastifyRequest, reply: FastifyReply) {
+        const project = projectDataViewSettlementForHome(request);
         const input = BrokerDataViewDeliveryInputV1Schema.safeParse(job.input);
         const runtime = BrokerDataViewDeliveryRuntimeV1Schema.safeParse(job.runtime === undefined ? {} : job.runtime);
         if (!input.success || !runtime.success) return reply.code(403).send(brokerUnavailable());
@@ -590,7 +598,7 @@ export function registerPrivateBrokerJobRoutes(
             allowsSessionRequester: true,
         });
         if (!authority.ok) {
-            if ('replay' in authority && authority.replay) return replayScheduled(reply, authority.replay, brokerFailure(authority.errorCode), project);
+            if ('replay' in authority && authority.replay) return replayConsumed(reply, authority.replay, brokerFailure(authority.errorCode), project);
             return reply.code(403).send(authority);
         }
         const { operationId, digest, operandId, digests, permissionResourceId, permissionRevision, requester, subject, readGrantOperationId } = authority;
@@ -600,7 +608,7 @@ export function registerPrivateBrokerJobRoutes(
         if (!operand) return reply.code(403).send(brokerUnavailable());
         const progress = createPrivateBrokerJobProgress(store, operationId);
         const signal = closing.signal;
-        return shareScheduled(reply, operationId, digest, () => runConsumedPrivateBrokerOperation({
+        return shareConsumed(reply, operationId, digest, () => runConsumedPrivateBrokerOperation({
             store, operationId, digest, signal, success: BrokerJobSuccessV1Schema,
             consume: async () => {
                 if (digests.length) return store.consumeJobEntries(digests, operationId, digest, { permissionResourceId });
@@ -611,10 +619,45 @@ export function registerPrivateBrokerJobRoutes(
             run: entries => runPrivateBrokerDataViewDelivery({
                 operand, permissionId: operandId, previousObservation, entries, settings, requester, operationId,
                 scheduleScope: { homeId: job.occurrence.homeId, automationId: subject.automationId, triggerId: subject.triggerId },
-                readingOperationId: operand.answerKey ? readGrantOperationId() : operationId,
+                readingOperation: { kind: 'scheduled', operationId: operand.answerKey ? readGrantOperationId() : operationId },
                 scheduledFor: job.occurrence.scheduledFor, http, signal,
             }),
         }), project);
+    }
+
+    async function executeDataViewDeliverySchedulePress(
+        job: z.output<typeof BrokerDataViewDeliverySchedulePressJobV1Schema>, request: FastifyRequest, reply: FastifyReply,
+    ) {
+        const { homeId } = job.press.request;
+        if (!matchesHome(job.press.request, request)) return reply.code(403).send(brokerUnavailable());
+        const authority = await admitPrivateBrokerDataViewDeliverySchedulePress(store, job, settings);
+        if (!authority.ok) return reply.code(403).send(authority);
+        const { operationId, digest, operandId, permissionResourceId, permissionRevision, requester, subject, scheduledFor } = authority;
+        const operand = await openPrivateBrokerDataViewDeliveryOperand(settings, { homeId, permissionId: operandId }, job.input.sealedOperand);
+        if (!operand) return reply.code(403).send(brokerUnavailable());
+        const progress = createPrivateBrokerJobProgress(store, operationId);
+        return shareConsumed(reply, operationId, digest, () => runConsumedPrivateBrokerOperation({
+            store, operationId, digest, signal: closing.signal, success: BrokerJobSuccessV1Schema,
+            consume: async () => {
+                const consumed = await store.consume({ operationId, resourceId: permissionResourceId, resourceRevision: permissionRevision }, digest);
+                return consumed ? [] : undefined;
+            },
+            readOutcome: progress.readOutcome, preInvocationFailure: brokerUnavailable, settle: progress.settle,
+            run: async () => {
+                const outcome = await runPrivateBrokerDataViewDelivery({
+                    operand, permissionId: operandId, entries: [], settings, requester, operationId,
+                    scheduleScope: { homeId, automationId: subject.automationId, triggerId: subject.triggerId },
+                    scheduledFor, readingOperation: { kind: 'manual', operationId }, http, signal: closing.signal,
+                });
+                if (!outcome.ok) return outcome;
+                if (!('reading' in outcome.result)) return brokerUnavailable();
+                const { reading, sealedReading } = outcome.result;
+                const parsed = BrokerDataViewDeliverySchedulePressResultV1Schema.safeParse({
+                    reading, ...(sealedReading ? { sealedReading } : {}),
+                });
+                return parsed.success ? { ok: true, result: parsed.data } : brokerUnavailable();
+            },
+        }), projectDataViewSettlementForHome(request));
     }
 
     async function executeJob(request: FastifyRequest, reply: FastifyReply, body: unknown,
@@ -678,7 +721,7 @@ export function registerPrivateBrokerJobRoutes(
                 if (operation.effect === 'read' && !operation.supportsRepeatingSchedule) return reply.code(403).send(brokerUnavailable());
                 authority = await admitPrivateBrokerScheduledJob(store, payload, settings, operation);
                 if (!authority.ok) {
-                    if ('replay' in authority && authority.replay) return replayScheduled(reply, authority.replay, brokerFailure(authority.errorCode));
+                    if ('replay' in authority && authority.replay) return replayConsumed(reply, authority.replay, brokerFailure(authority.errorCode));
                     return reply.code(403).send(authority);
                 }
             } else {
@@ -784,7 +827,7 @@ export function registerPrivateBrokerJobRoutes(
                 const result = await execute();
                 return reply.code(result.ok ? 200 : 409).send(result);
             }
-            return shareScheduled(reply, operationId, digest, execute);
+            return shareConsumed(reply, operationId, digest, execute);
         }
     }
 

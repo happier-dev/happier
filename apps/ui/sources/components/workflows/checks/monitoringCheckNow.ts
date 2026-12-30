@@ -14,6 +14,40 @@ export type MonitoringCheckNowResult =
     | Readonly<{ kind: 'accepted'; run: CheckNowRun }>
     | Readonly<{ kind: 'refused'; error: WorkflowActionError }>;
 
+export type HostedCheckNowSigner =
+    | Readonly<{ kind: 'available' }>
+    | Readonly<{ kind: 'unavailable'; errorCode: 'broker_signer_unavailable' | 'target_unavailable' }>;
+
+export async function readHostedCheckNowSigner(
+    accountLifetime: ServerAccountScopeLifetime, signal?: AbortSignal,
+): Promise<HostedCheckNowSigner> {
+    signal?.throwIfAborted();
+    if (!accountLifetime.isCurrent()) return { kind: 'unavailable', errorCode: 'target_unavailable' };
+    const [{ captureLazyActionAccountContext, withActionAccountRequestSignal }, { bindUiBrokerAccount }, { withInstalledBrokerJobSigningSeed }]
+        = await Promise.all([
+            import('@/sync/ops/actions/actionAccountContext'),
+            import('@/sync/ops/connectedAccounts/connectedAccountBroker'),
+            import('@/sync/ops/actions/actionAccountAutomationArming'),
+        ]);
+    const { scope } = accountLifetime;
+    const account = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
+    try {
+        return await withActionAccountRequestSignal<HostedCheckNowSigner>(account, signal, async ownedSignal => {
+            const binding = bindUiBrokerAccount(account, ownedSignal);
+            if (binding.kind !== 'bound') return { kind: 'unavailable', errorCode: 'target_unavailable' };
+            const canSign = await withInstalledBrokerJobSigningSeed(await binding.broker.authority(), false, async () => true);
+            return canSign ? { kind: 'available' } : { kind: 'unavailable', errorCode: 'broker_signer_unavailable' };
+        });
+    } catch (error) {
+        if (error instanceof WorkflowActionError && error.rawCode === 'broker_signer_unavailable') {
+            return { kind: 'unavailable', errorCode: error.rawCode };
+        }
+        throw error;
+    } finally {
+        account.dispose();
+    }
+}
+
 export async function checkMonitoringMetricNow(
     check: MetricCheckIdentity, accountLifetime: ServerAccountScopeLifetime, signal?: AbortSignal,
 ): Promise<MonitoringCheckNowResult> {

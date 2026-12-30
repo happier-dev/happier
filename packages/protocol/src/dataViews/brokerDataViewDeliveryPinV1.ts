@@ -1,5 +1,4 @@
-import { BrokerPressV1Schema, BrokerSealedSecretV1Schema } from '../broker/brokerJobV1.js';
-import { BrokerPermissionRefV1Schema } from '../broker/brokerPermissionV1.js';
+import { BrokerPermissionRefV1Schema, BrokerPressV1Schema, BrokerSealedSecretV1Schema } from '../broker/brokerJobV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 

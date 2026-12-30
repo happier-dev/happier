@@ -41,6 +41,7 @@ import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, resolveInheritedApprovalProfil
 import { ActionRefusalDiagnosticV1Schema } from '../actionRefusalDiagnostic.js';
 import { resolveWorkflowRunVisibleTeamV1 } from '../../workflows/workflowRunVisibilityV1.js';
 import { deriveWorkflowObservationTriggerIdentityV1 } from '../../workflows/workflowInvocationIdentityV1.js';
+import type { BrokerDataViewDeliverySchedulePressJobV1 } from '../../broker/brokerPermissionV1.js';
 import type { HostedDataViewDeliverySelectionV1 } from '../../dataViews/hostedDataViewActionsV1.js';
 import {
   WorkflowTriggerAddRequestV1Schema, WorkflowTriggerListRequestV1Schema,
@@ -105,11 +106,11 @@ import { isPresentUserHostInvocation } from '../invocationAuthority.js';
 import type { ManagedMachineV1 } from '../../machines/managed/managedMachineV1.js';
 import { readMachineRequestReachabilityFailureCodeV1, type MachineRequestReachabilityFailureCodeV1 } from '../../machines/machineReachabilityV1.js';
 import { areServerProfileIdentifiersEquivalent } from '../../features/payload/capabilities/serverIdentityCapabilities.js';
-import { parseActionExecuteFailure, projectActionExecuteFailure, type ActionExecuteFailure } from '../actionExecutionResult.js';
+import { parseActionExecuteFailure, projectActionExecuteFailure, projectActionFailureCauseV1, type ActionExecuteFailure } from '../actionExecutionResult.js';
 import { normalizeActionExecutorThrownError } from './resultProjection.js';
 import { normalizeWorkflowActionThrownError, parseWorkflowActionInput } from './workflowAccountActions.js';
 import { createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1 } from '../actionExecutionResult.js';
-import type { WorkflowActionFailureV1 } from '../../workflows/workflowProgressV1.js';
+import { isWorkflowCheckNowRefusalCodeV1, type WorkflowActionFailureV1 } from '../../workflows/workflowProgressV1.js';
 import type { WorkflowApprovedOperationV1 } from '../../actions/approvedOperationV1.js';
 import { readWorkflowOnceScheduleConsent } from './deploymentRoleChild.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -136,7 +137,7 @@ import type { ApprovalRequestDecideInputSchema } from '../specs/approvals.js';
 import type { ActionAutomationAllowConsentV1, ActionAutomationSelectedTriggerV1,
   ActionAutomationTriggerReferenceV1, ActionAutomationConsentResolutionV1 } from './actionAutomationAdmission.js';
 import type { ActionAutomationConsentReviewV1 } from '../../approvals/approvalAutomaticChecks.js';
-import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID, WORKFLOW_TRIGGER_REMOVE_ACTION_ID,
+import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID, WORKFLOW_TRIGGER_REMOVE_ACTION_ID, WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID,
   type WorkflowTriggerMutationActionId } from '../workflowTriggerActionIds.js';
 
 type Caller = WorkflowActionExecuteArgs['context'];
@@ -200,7 +201,8 @@ export type WorkflowTriggerAutomationOperations = Readonly<{
     preserveExistingCustody?: boolean) => Promise<WorkflowTriggerWrittenRow>;
   delete: (automationId: string, current?: AutomationDefinitionListResponse['automations'][number], signal?: AbortSignal) => Promise<AutomationDeleteResponse & Readonly<{ brokerPermissionWithdrawal?: BrokerPermissionWithdrawal }>>;
   runNow?: (automationId: string, options?: Readonly<Pick<WorkflowTriggerRunNowRequestV1, 'idempotencyKey' | 'checkTriggerId' | 'scheduledSocialPostId' | 'scheduledSocialDraftRevision'> & { privateProvisionPress?: PrivateProvisionBrokerPressV1;
-    socialBrokerPress?: import('../../broker/brokerJobV1.js').SignedBrokerPressV1 }>, caller?: Caller) => Promise<AutomationV3RunMutationResponse>;
+    socialBrokerPress?: import('../../broker/brokerJobV1.js').SignedBrokerPressV1; hostedCheckPress?: BrokerDataViewDeliverySchedulePressJobV1 }>,
+    caller?: Caller) => Promise<AutomationV3RunMutationResponse>;
 }>;
 /** Associated trigger content borrows the admitted Workflow Artifact's existing mode and key. */
 type WorkflowArtifactAssociatedContentV1 = Readonly<{ t: 'plain'; v: unknown } | { t: 'encrypted'; c: string }>;
@@ -285,6 +287,8 @@ export type PreparePrivateGscSchedule = (input: Readonly<{
 }>, signal?: AbortSignal) => Promise<Readonly<{ startsAt: number; broker: PrivateGscSchedule }>>;
 
 export type WorkflowTriggerActionsDependencies = Readonly<{
+  prepareHostedCheckPress?: (input: Readonly<{ row: WorkflowTriggerListRow; triggerId: string; idempotencyKey?: string;
+    caller: NonNullable<Caller> }>) => Promise<BrokerDataViewDeliverySchedulePressJobV1>;
   preparePrivateGscSchedule?: PreparePrivateGscSchedule;
   withdrawPrivateGscSchedule?: (arm: PrivateGscSchedule, signal?: AbortSignal, target?: 'schedule' | 'candidate') => Promise<void>;
   automations: WorkflowTriggerAutomationOperations;
@@ -413,7 +417,8 @@ export interface WorkflowTriggerActions {
   }>, caller: Caller) => Promise<WorkflowActorConsentReference>;
   readWorkflowTriggerEvents: (input: Readonly<{ workflow: string; intendedTriggers?: readonly WorkflowIntendedTriggerV1[] }>)
     => Promise<readonly WorkflowTriggerEventDeclarationV1[]>;
-  runNow: (raw: WorkflowTriggerRunNowRequestV1, caller?: Caller) => Promise<AutomationV3RunMutationResponse>;
+  isHostedCheckNow: (input: WorkflowTriggerRunNowRequestV1, caller?: Caller) => Promise<boolean>;
+  runNow: (raw: WorkflowTriggerRunNowRequestV1, caller?: Caller) => Promise<AutomationV3RunMutationResponse | ActionExecuteFailure>;
   readWorkflowSummaries: (workflowDefinitionIds: readonly string[]) => Promise<ReadonlyMap<string, Readonly<{
     triggers: readonly WorkflowTriggerSummaryInputV1[]; nextRunAt: number | null;
   }>>>;
@@ -818,6 +823,11 @@ const namesSession = (value: unknown, address: ActionSessionAddressV1) => [value
   const participant = normalizeAuthoredExecutableParticipantSelectionV1(choice);
   return participant?.kind === 'session' && sameStrictJsonValue(participant.session, address);
 });
+
+function isSavedHostedCheck(row: WorkflowTriggerListRow | null, triggerId: string | undefined): boolean {
+  return triggerId !== undefined && !!row?.hostedDataViewArtifactId && !!row.observationOnly?.brokerDelivery
+    && row.triggers.some(trigger => trigger.id === triggerId && trigger.kind === 'schedule');
+}
 
 export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDependencies): WorkflowTriggerActions {
   const detachPullRequests = async (
@@ -2180,14 +2190,19 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       return { automationId: saved.id, triggerId: trigger.id,
         triggerRevision: trigger.revision, workflowRevision: input.workflowRevision };
     },
-    runNow: async (raw: WorkflowTriggerRunNowRequestV1, caller?: Caller): Promise<AutomationV3RunMutationResponse> => {
+    isHostedCheckNow: async (input: WorkflowTriggerRunNowRequestV1) => input.checkTriggerId !== undefined
+      && isSavedHostedCheck(await deps.automations.get(input.automationId, { allowUnavailableDisplay: true }), input.checkTriggerId),
+    runNow: async (raw: WorkflowTriggerRunNowRequestV1, caller?: Caller): Promise<AutomationV3RunMutationResponse | ActionExecuteFailure> => {
       const input = WorkflowTriggerRunNowRequestV1Schema.parse(raw);
       const runNow = deps.automations.runNow;
       if (!runNow) refuse('target_unavailable');
-      const row = await deps.automations.get(input.automationId);
+      const row = await deps.automations.get(input.automationId, input.checkTriggerId !== undefined
+        && caller && isPresentUserHostInvocation(caller) && deps.prepareHostedCheckPress ? { dataViewReview: true } : undefined);
+      const hostedCheck = row && isSavedHostedCheck(row, input.checkTriggerId) ? row : null;
+      if (caller?.approvedActionReplay?.hostedCheckNow && !hostedCheck) refuse('currentness_conflict');
       let privateProvisionArm: WorkflowTriggerContextV1['privateProvisionArm'];
       let rentalWorkflow: Awaited<ReturnType<typeof openedForBroker>> = null;
-      if (isWorkflowTriggerAgentCallerV1(caller)) {
+      if (!hostedCheck && isWorkflowTriggerAgentCallerV1(caller)) {
         if (!row) refuse('content_unavailable');
         const sessionId = row.scopeSessionId ?? undefined;
         const admittedSession = sessionId ? { ...await session(sessionId, caller), sessionId } : undefined;
@@ -2218,7 +2233,30 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       let admitted: AutomationV3RunMutationResponse;
       if (input.checkTriggerId !== undefined) {
         caller?.signal?.throwIfAborted();
-        admitted = await runNow(input.automationId, { checkTriggerId: input.checkTriggerId, idempotencyKey: input.idempotencyKey }, caller);
+        const options = { checkTriggerId: input.checkTriggerId, idempotencyKey: input.idempotencyKey };
+        if (hostedCheck) {
+          if (!caller || !isPresentUserHostInvocation(caller)) refuse('present_user_required');
+          if (!deps.prepareHostedCheckPress) refuse('target_unavailable');
+          let submitted = false;
+          try {
+            const hostedCheckPress = await deps.prepareHostedCheckPress({ row: hostedCheck, triggerId: input.checkTriggerId,
+              idempotencyKey: input.idempotencyKey, caller });
+            caller.signal?.throwIfAborted();
+            submitted = true;
+            admitted = await runNow(input.automationId, { ...options, hostedCheckPress }, caller);
+          } catch (error) {
+            const failureCause = projectActionFailureCauseV1(error, WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID, { allowUnknownErrorCode: true });
+            const errorCode = readActionErrorCodeV1(error);
+            const { httpStatus } = failureCause;
+            if (!errorCode || isWorkflowCheckNowRefusalCodeV1(errorCode)
+              || (submitted && (httpStatus === null || httpStatus < 400 || httpStatus >= 500))) throw error;
+            // Home relays the Broker's typed code. The receipt may describe work already attempted at the Broker.
+            return { ok: false, errorCode, error: errorCode, failureCause: { ...failureCause, errorCode },
+              ...(!submitted ? { effectAttempted: false } : {}) };
+          }
+        } else {
+          admitted = await runNow(input.automationId, options, caller);
+        }
       } else if (privateProvisionArm && 'kind' in privateProvisionArm) {
         if (!caller || caller.surface !== 'ui' || !isPresentUserHostInvocation(caller) || !deps.runBrokerRentalNow) {
           refuse('automation_rearm_required');

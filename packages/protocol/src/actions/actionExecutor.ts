@@ -183,7 +183,7 @@ import { createApprovalReplay, detachApprovedWorkFromDecider } from './executor/
 import { createBlockingApprovalDecisionResolver } from './executor/blockingApprovalDecision.js';
 import { approvalReadFailure as approvalContextUnavailable } from './executor/approvalRead.js';
 import { readApprovalReplayResult } from './executor/approvalResults.js';
-import { isRequesterAppCliSessionStartV1, isRequesterAppSessionAccessV1, isRequesterAppSessionStartV1, resolveApprovalExecutor } from '../approvals/resolveApprovalExecutor.js';
+import { isRequesterAppCliSessionStartV1, isRequesterAppHostedCheckNowV1, isRequesterAppSessionAccessV1, isRequesterAppSessionStartV1, resolveApprovalExecutor } from '../approvals/resolveApprovalExecutor.js';
 import { readLiveCliApprovalOriginScope } from '../approvals/liveCliOrigin.js';
 import { isDeferredSessionBrowserApproval, readPluginPublicationApprovalSubject } from '../approvals/creation.js';
 import { ProjectOrganizationUpdateInputV1Schema, ProjectOrganizationUpdateOutputV1Schema } from '../projects/projectOrganizationV1.js';
@@ -253,7 +253,7 @@ import { executeWorkflowAnomalyBacktestV1, WorkflowAnomalyBacktestInputV1Schema 
 import { resolveReviewEngineInventoryTarget } from './executor/reviewEngineInventoryTarget.js';
 import { MemoryWindowRequestV1Schema } from '../memory/memoryWindow.js';
 import { isWorkflowAuthoringActionId, WORKFLOW_AUTHORING_ACTION_ID } from './workflowAuthoringActionIds.js';
-import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from './workflowTriggerActionIds.js';
+import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID } from './workflowTriggerActionIds.js';
 import { isManagedUpdatesChildActionV1, isMountedTeamCredentialUsageChildActionV1, isPinnedCurrentUiContributedChildActionV1, isWorkflowHostAdmittedChildActionIdV1, isWorkflowObservationSetupChildActionV1 } from './clientDispatchV1.js';
 import { PromptDocRevisionV1Schema, PromptDocCreateActionInputV1Schema } from '../prompts/library/promptDocV2.js';
 import { PromptBundleUpdateActionInputV1Schema } from '../prompts/library/promptBundleShapeV1.js';
@@ -2813,7 +2813,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     // terminal rows discovered above remain authoritative and idempotent.
     let request = args.request;
     if (request.v === 2) {
-      if ((isRequesterAppSessionAccessV1(request) || isRequesterAppCliSessionStartV1(request))
+      if ((isRequesterAppSessionAccessV1(request) || isRequesterAppCliSessionStartV1(request) || isRequesterAppHostedCheckNowV1(request))
         && !canDecideRequesterAppSessionApproval(request, args.ctx)) {
         return { ok: false, errorCode: 'present_user_required', error: 'present_user_required', effectAttempted: false };
       }
@@ -3342,6 +3342,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         ? {
           ...(actionId === ACCOUNT_DELETE_ACTION_ID_V1 ? { accountErasureConsent: readConfirmedAccountErasureConsentV1(request.preview) } : {}),
           approvedActionReplay: { artifactId: args.artifactId,
+          ...(appOwnedContextReplay && isRequesterAppHostedCheckNowV1(request) ? { hostedCheckNow: true as const } : {}),
           ...(scopedRequesterSessionStart ? { scopedRequesterSessionStart: true as const } : {}),
           ...(workflowProposalInputs ? { workflowProposalInputs } : {}),
           ...(actionId && sessionFieldBasis?.success ? { sessionStateFieldBasis: { actionId, basis: sessionFieldBasis.data } } : {}),
@@ -8196,6 +8197,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         if (workflowId === WORKFLOW_DEFINITION_CAPTURE_ACTION_ID_V1 && readRecord(parsed.data).kind === 'session') return failure;
         const workflowFailure = WorkflowActionFailureV1Schema.safeParse(failure);
         if (workflowFailure.success) return workflowFailure.data;
+        // Check now can carry a typed refusal from the Broker responsible for the saved check.
+        if (workflowId === WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID) return failure;
         return readProjectedExternalActionHttpFailureV1(failure) ?? {
           ok: false, errorCode: 'action_failed', error: 'action_failed',
           ...(failure.requestId === undefined ? {} : { requestId: failure.requestId }),
@@ -11047,7 +11050,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         }
         const personDeciderRequired = existing.v === 2 && existing.deciderRequirement === 'person';
         if (decision === 'approve' && existing.v === 2
-          && (isRequesterAppSessionAccessV1(existing) || isRequesterAppCliSessionStartV1(existing))
+          && (isRequesterAppSessionAccessV1(existing) || isRequesterAppCliSessionStartV1(existing) || isRequesterAppHostedCheckNowV1(existing))
           && (triggerConsent || narrowsInput || !canDecideRequesterAppSessionApproval(existing, ctx))) {
           return { ok: false, errorCode: 'present_user_required', error: 'present_user_required', effectAttempted: false };
         }

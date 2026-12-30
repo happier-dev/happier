@@ -186,7 +186,7 @@ function MonitoringSectionBody(
     status: numbers.status,
     retry: numbers.retry,
   }), [filter.shownMetrics, history, numbers.retry, numberRows, numbers.status, scope]);
-  const actions = React.useMemo(() => lifetime && monitoringMetricCheckActions(lifetime), [lifetime]);
+  const actions = React.useMemo(() => lifetime && monitoringMetricCheckActions(lifetime, numbers.hostedSigner), [lifetime, numbers.hostedSigner]);
   return (
     <MetricCheckActionsContext.Provider value={actions}>
       <MonitoringBody
