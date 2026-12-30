@@ -23,9 +23,12 @@ beforeAll(async () => {
   runtime = await createAuthoredAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
     plugins: [{ manifest: FX_PLUGIN.manifest, replaceExisting: true,
       files: { '.happier-plugin-build/daemon.js': 'export function activate() {}',
-        // Admission resolves the registered runner locator even though this test
-        // supplies the real imported callback module at the loading boundary.
-        '.happier-plugin-build/agent/runtime/factory.js': 'export function createFxAgentRuntime() {}', ...assets },
+        // Admission checks the Runner exports. The test opens the real FX runtime below.
+        '.happier-plugin-build/agent/runtime/factory.js': [
+          'export function createFxAgentRuntime() {}',
+          'export const fxExternalSessionsContribution = {}',
+        ].join('\n'),
+        ...assets },
       // The public registration is real; physical plugin loading is the fixture boundary.
       instantiateCommittedModule: () => ({ activate: FX_PLUGIN.activate }),
     }],
@@ -49,6 +52,7 @@ it('prepares a private FX HOME for a selected environment-only key before native
     if (!admittedAgent) throw new Error('The authored FX Agent was not admitted');
     const agentId = admittedAgent.id;
     const catalogEntry = await runtime.registry.acquireAgentCatalogEntry!(agentId);
+    if (!catalogEntry) throw new Error('The authored FX Agent has no activated runtime catalog entry');
     const declaration = resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn({
       agentId, contributions: runtime.registry.contributes, catalogEntry,
     });

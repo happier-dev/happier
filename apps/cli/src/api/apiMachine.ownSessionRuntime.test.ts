@@ -746,9 +746,11 @@ describe('ApiMachine own Session Account read custody', () => {
       const terminal = await operations.handlers.getV2({ operationId: 'setup-operation' }, context);
       if (terminal.kind !== 'found') throw new Error('Missing receiving setup outcome');
       const reloaded = ActionOperationSnapshotV1Schema.parse(JSON.parse(JSON.stringify(terminal.operation)));
-      expect(reloaded).toMatchObject({ state: 'succeeded', domainRef: { ...running.operation.domainRef, exitCode: 0,
-        steps: running.operation.domainRef.steps?.map(step => ({ ...step, state: 'succeeded' })),
+      const { source: _source, ...runningDomainRef } = running.operation.domainRef;
+      expect(reloaded).toMatchObject({ state: 'succeeded', domainRef: { ...runningDomainRef, exitCode: 0,
+        steps: runningDomainRef.steps?.map(step => ({ ...step, state: 'succeeded' })),
       } });
+      expect(reloaded.domainRef).not.toHaveProperty('source');
       expect(reports).toEqual([]);
       expect(resolves).toBe(scenario === 'new-preset' ? 1 : 0);
       expect(originReads).toBe(1);
@@ -991,7 +993,7 @@ describe('ApiMachine own Session Account read custody', () => {
       }
     }
   });
-  it.each([false, true])('applies a Manage grantee operation without catalog equality (additional step: %s)', async additionalStep => {
+  it.each([false, true])('applies a Manage grantee operation only for the reviewed plan (additional step: %s)', async additionalStep => {
     const fixture = await createNativeSoftwareInstallFixture({ scenario: 'apt' });
     const context = (actionId: 'machines.setup.plan' | 'machines.setup.apply'): RpcActionExecutorContext => {
       const admitted = fixture.context(actionId);
@@ -1016,7 +1018,6 @@ describe('ApiMachine own Session Account read custody', () => {
     const entry = reviewed.recipePlans?.[0];
     if (!entry?.plan.steps[0] || !entry.plan.nativeFacts[0]) throw new Error('Expected the native package review');
     const { v: _version, planDigest: _digest, ...contents } = entry.plan;
-    // Manage permits editing the operation. The admitted input, not catalog equality, binds execution.
     const extended = additionalStep ? createMachineSetupEffectPlan({ ...contents,
       steps: [...contents.steps, { ...contents.steps[0]!, id: 'extra-root-step' }],
       nativeFacts: [...contents.nativeFacts, { ...contents.nativeFacts[0]!, stepId: 'extra-root-step' }],
@@ -1030,6 +1031,12 @@ describe('ApiMachine own Session Account read custody', () => {
       execute: owned => executor.execute('machines.setup.apply', input,
         withNativeConfirmation('machines.setup.apply', input, { ...admitted, ...owned })),
     });
+    if (additionalStep) {
+      expect(result).toMatchObject({ ok: false, errorCode: 'plan_changed' });
+      expect(fixture.rootLaunches).toHaveLength(0);
+      expect(fixture.metadataWrites).toHaveLength(0);
+      return;
+    }
     expect(result, result.ok ? undefined : result.errorCode).toMatchObject({ ok: true });
     expect(fixture.rootLaunches).toHaveLength(1);
     expect(fixture.rootPlans).toMatchObject([[{ plan: { steps: extended.steps } }]]);

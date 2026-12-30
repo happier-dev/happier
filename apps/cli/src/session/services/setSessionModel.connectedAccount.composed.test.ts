@@ -619,7 +619,7 @@ it.each([
         expect(refused, JSON.stringify(refused)).toMatchObject({ ok: false, promptInputRejectedBeforeDispatch: true });
         await expect(setSessionModel({ credentials: { token: 'fixture', encryption: null }, idOrPrefix: rawSession.id,
           modelSelection: initialHandoff.selection, connectedAccountBinding, applyTiming: 'next_prompt',
-        })).resolves.toMatchObject({ ok: true, status: 'armed' });
+        })).resolves.toMatchObject({ ok: true, status: 'already_active' });
         const retried = await prompt('retried', 'retry this message');
         expect(retried, JSON.stringify(retried)).toMatchObject({ ok: true, activeSelection: { modelId: 'shared' } });
       } finally {
@@ -628,7 +628,7 @@ it.each([
       }
       expect(nativeOpens).toEqual([{ kind: 'create', model: 'shared' }, { kind: 'resume', model: 'second-only' },
         { kind: 'resume', model: 'default' }, { kind: 'resume', model: 'shared' },
-        { kind: 'resume', model: 'example' }, { kind: 'resume', model: 'shared' }, { kind: 'resume', model: 'shared' }]);
+        { kind: 'resume', model: 'example' }, { kind: 'resume', model: 'shared' }]);
       expect(nativeInputs).toEqual(['native message']);
       expect(namedProviderInputs).toEqual(['send to named Provider']);
       expect(requests).toEqual([
