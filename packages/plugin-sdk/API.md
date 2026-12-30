@@ -2425,6 +2425,7 @@
 | `./deployment-targets` | `DeploymentTargetVariableMetadataV1` | type | any |
 | `./deployment-targets` | `DeploymentTargetVariablesSyncInputV1` | type | any |
 | `./deployment-targets` | `DeploymentTargetVariablesSyncResultV1` | type | any |
+| `./deployment-targets` | `HostedDeploymentRoleIo` | type | any |
 | `./deployment-targets` | `VERCEL_DEPLOYMENT_HOSTED_HTTP_SCOPE_V1` | value | any |
 | `./deployment-targets` | `VERCEL_DEPLOYMENT_PLUGIN_ID_V1` | value | any |
 | `./errors` | `ActionFailureCauseV1` | type | any |

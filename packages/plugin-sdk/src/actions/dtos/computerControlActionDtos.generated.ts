@@ -202,6 +202,7 @@ export type ComputerControlActionResultById = {
         media: ActionDtoShape_35693e0100483c46;
         target: ActionDtoShape_b312890baf85d4ad;
         sourceId: string;
+        targetLabel?: string | undefined;
         provider?: 'agent-desktop' | 'cua' | undefined;
     } | ActionDtoShape_67bb29e1e5e4d69b | ActionDtoShape_c86dee5e02cf6265;
     readonly "computer.query": ActionDtoShape_67bb29e1e5e4d69b | {
