@@ -18,5 +18,5 @@ export function AnswerResults({ results, newest = false }: Readonly<{ results: r
     })), [home, navigate, open, results]);
     const first = results[0];
     return <WhatCameBack testID="transcript-results" items={items} serverId={home}
-        footer={home && first ? <RepeatResultLine artifactId={first.artifactId} bodyVersion={first.bodyVersion} serverId={home} sessionId={sessionId} newest={newest} /> : undefined} />;
+        footer={home && newest && first ? <RepeatResultLine artifactId={first.artifactId} bodyVersion={first.bodyVersion} serverId={home} sessionId={sessionId} /> : undefined} />;
 }

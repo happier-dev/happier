@@ -49,6 +49,8 @@ const { AuthProvider } = await import('@/auth/context/AuthContext');
 const { WorkflowActionError } = await import('@/sync/domains/workflows/workflowActionError');
 const { showRepeatResultSheet } = await import('./RepeatResultSheet');
 const { UseResultAgainButton } = await import('./UseResultAgainButton');
+const { AnswerResults } = await import('@/components/sessions/transcript/markers/AnswerResults');
+const { createTestSessionTranscriptSource, wrapWithSessionTranscriptSource } = await import('@/dev/testkit/sessionTranscriptSource');
 const { RepeatResultLine } = await import('./RepeatResultButton');
 const { createRepeatResultForm, followRepeatResultSchedule } = await import('./repeatResult');
 const { buildTriggerTarget } = await import('../triggers/sessionTriggerForm');
@@ -200,16 +202,20 @@ describe('One like this every month?', () => {
 });
 
 describe('the ways into it', () => {
-    const line = (newest: boolean) => <RepeatResultLine artifactId="report" bodyVersion={1} serverId={serverId} newest={newest} />;
+    const chat = () => wrapWithSessionTranscriptSource(<>
+        {[false, true].map(newest => <AnswerResults key={String(newest)} newest={newest}
+            results={[{ kind: 'artifact', artifactId: 'report', bodyVersion: 1, title: 'Marketing in February' }]} />)}
+    </>, { ...createTestSessionTranscriptSource({ serverId, sessionId: SESSION }), kind: 'app' });
 
-    it('offers it under every answer until one is on', async () => {
-        const both = await renderScreen(<>{line(false)}{line(true)}</>);
-        await waitForHomeGovernance(() => expect(hosts(both, 'repeat-result.open')).toHaveLength(2));
+    it('offers it once in a chat, under the newest answer', async () => {
+        const both = await renderScreen(chat());
+        await waitForHomeGovernance(() => expect(hosts(both, 'repeat-result.open')).toHaveLength(1));
+        expect(hosts(both, 'transcript-results')).toHaveLength(2);
     });
 
     it('says when the next one comes under the newest answer only once one is on', async () => {
         saved = [savedSet(true, readTarget())];
-        const both = await renderScreen(<>{line(false)}{line(true)}</>);
+        const both = await renderScreen(chat());
         await waitForHomeGovernance(() => expect(hosts(both, 'repeat-result.on')).toHaveLength(1));
         expect(both.findByTestId('repeat-result.open')).toBeNull();
     });
@@ -218,7 +224,7 @@ describe('the ways into it', () => {
         const header = { v: 1, title: 'Marketing in February', mimeType: 'text/html' };
         const own = { ...ARTIFACT, header, rawHeader: header };
         getStorage().setState({ artifacts: { report: own } });
-        const screen = await renderScreen(<ModalProvider><RepeatResultLine artifactId="report" bodyVersion={1} serverId={serverId} sessionId={SESSION} newest /></ModalProvider>);
+        const screen = await renderScreen(<ModalProvider><RepeatResultLine artifactId="report" bodyVersion={1} serverId={serverId} sessionId={SESSION} /></ModalProvider>);
         await waitForHomeGovernance(() => expect(screen.findByTestId('repeat-result.open')).toBeTruthy());
         await screen.pressByTestIdAsync('repeat-result.open');
         await waitForHomeGovernance(() => expect(screen.findByTestId('repeat-result.save')).toBeTruthy());
@@ -232,7 +238,7 @@ describe('the ways into it', () => {
     it('offers nothing to somebody who may only read the conversation', async () => {
         const held = getStorage().getState().sessions[SESSION]!;
         getStorage().setState({ sessions: { [SESSION]: { ...held, accessLevel: 'view' } } });
-        const screen = await renderScreen(<RepeatResultLine artifactId="report" bodyVersion={1} serverId={serverId} newest />);
+        const screen = await renderScreen(<RepeatResultLine artifactId="report" bodyVersion={1} serverId={serverId} />);
         expect(screen.findByTestId('repeat-result.open')).toBeNull();
     });
 

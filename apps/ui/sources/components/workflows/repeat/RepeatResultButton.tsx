@@ -25,16 +25,16 @@ export function describeRepeatSchedule(schedule: RepeatResultSchedule | null): R
 }
 
 /**
- * Under what an answer made, in the chat: have one like it every month. Once one is on, the newest answer says when the
- * next one comes and older answers say nothing about it.
+ * Under what the newest answer made, in the chat: have one like it every month, or when the next one comes once that is on.
+ * What earlier answers made says nothing about it.
  */
-export function RepeatResultLine(props: Readonly<{ artifactId: string; bodyVersion: number | undefined; serverId: string; sessionId?: string; newest: boolean }>) {
+export function RepeatResultLine(props: Readonly<{ artifactId: string; bodyVersion: number | undefined; serverId: string; sessionId?: string }>) {
     const held = useArtifact(props.artifactId);
     const inventoryLoaded = useArtifactsLoaded('browserListed');
     const found = useRepeatResultRow(held, props.bodyVersion, props.serverId, props.sessionId);
     // What this device already holds draws at once; otherwise this joins the one inventory read.
     if (held === null && !inventoryLoaded) return <InventoryRead />;
-    return found ? <RepeatResultOffer {...found} newest={props.newest} /> : null;
+    return found ? <RepeatResultOffer {...found} /> : null;
 }
 
 function InventoryRead() {
@@ -42,12 +42,11 @@ function InventoryRead() {
     return null;
 }
 
-function RepeatResultOffer({ row, sessionId, newest }: Readonly<{ row: ReturnedResultRow; sessionId: string; newest: boolean }>) {
+function RepeatResultOffer({ row, sessionId }: Readonly<{ row: ReturnedResultRow; sessionId: string }>) {
     const { schedules, status } = useRepeatResultSchedules(sessionId);
     const open = React.useCallback(() => showRepeatResultSheet(row), [row]);
     if (status === 'loading' && schedules.length === 0) return null;
-    const on = describeRepeatSchedule(pickRepeatResultSchedule(schedules));
-    return on && !newest ? null : <RepeatResultEntry on={on} onPress={open} />;
+    return <RepeatResultEntry on={describeRepeatSchedule(pickRepeatResultSchedule(schedules))} onPress={open} />;
 }
 
 export function RepeatResultEntry(props: Readonly<{ on: ReturnType<typeof describeRepeatSchedule>; onPress: () => void }>) {
