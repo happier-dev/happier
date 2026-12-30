@@ -8,6 +8,7 @@ import { useActionApprovalContinuation } from '@/components/approvals/useActionA
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { ItemList } from '@/components/ui/lists/ItemList';
+import { PageContentColumn } from '@/components/ui/lists/PageContentColumn';
 import { CollectionList, CollectionListGroupLabel, CollectionNavigationRow } from '@/components/ui/lists/collection/CollectionList';
 import { VirtualizedList } from '@/components/ui/lists/virtualized/VirtualizedList';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -226,7 +227,7 @@ function InsightsEnvironment({ lifetime, demand, location }: InsightsScope & Rea
             diagnosticCode={environment.snapshot.failure?.code}
             action={environment.snapshot.failure?.retryable ? { label: t('common.retry'), onPress: environment.refresh } : undefined} />;
         if (location.lens === 'enable' || detail?.environment.deletedAtMs !== undefined) return fallback;
-        return <ItemList testID="telemetry-insights.environment">
+        return <ItemList testID="telemetry-insights.environment" pageColumn="wide">
             <React.Suspense fallback={fallback}>
                 <LazyDeploymentEnvironmentSourceCapture lifetime={lifetime} environmentId={location.environmentId}
                     projectSourceId={location.projectSourceId} active={demand.mounted && demand.visible}
@@ -235,8 +236,8 @@ function InsightsEnvironment({ lifetime, demand, location }: InsightsScope & Rea
         </ItemList>;
     }
 
-    return <ItemList testID="telemetry-insights.environment">
-        <CollectionListGroupLabel title={detail.content.name} first />
+    return <ItemList testID="telemetry-insights.environment" pageColumn="wide">
+        <PageContentColumn><CollectionListGroupLabel title={detail.content.name} first /></PageContentColumn>
         <React.Suspense fallback={<SurfaceStateCard kind="loading" title={t('common.loading')} />}>
             <LazyDeploymentEnvironmentTelemetry detail={detail} environmentName={detail.content.name} lifetime={lifetime} active={demand.visible}
                 demand={demand}
