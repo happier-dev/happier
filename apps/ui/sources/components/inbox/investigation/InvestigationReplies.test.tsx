@@ -70,6 +70,22 @@ describe('InvestigationReplies', () => {
             t('investigation.outAnswered', { names: 'Mia', count: 1 })].join(' '));
     });
 
+    it('says that changed words are kept when somebody else answered first', async () => {
+        let answered = false;
+        const review = createInvestigation([question('Mia'), question('Ole')], async () => ({ status: 'sent' }), undefined, undefined,
+            async source => ({ source, outcome: answered ? { status: 'alreadyAnswered', answer: 'Tuesday' } : { status: 'ready' } }));
+        review.applyFinding(finding());
+        const screen = await renderScreen(<Replies review={review} />);
+        await act(async () => { review.edit(1, 'Dear Mia'); });
+        answered = true;
+        await act(async () => { await review.readSettled(1); await review.readSettled(2); });
+        const card = (position: number) => screen.getTextContent(screen.findByTestId(`investigation.reply.${position}`)!);
+        expect(card(1)).toMatch(new RegExp(`Tuesday.*${t('investigation.wordsKept')}.*Dear Mia`, 'su'));
+        expect(card(1)).not.toContain(t('investigation.notSent'));
+        expect(card(2)).toContain('Tuesday');
+        expect(card(2)).not.toContain(t('investigation.wordsKept'));
+    });
+
     it('claims nothing about a reply that may have arrived after all', async () => {
         const review = createInvestigation([question('Mia'), question('Ole')], async () => ({ status: 'unconfirmed' }),
             async () => ({ status: 'alreadyAnswered', answer: 'Hello Mia' }));

@@ -50,6 +50,7 @@ export const InvestigationReplyCard = React.memo(function InvestigationReplyCard
     const about = source.evidence.split('\n', 1)[0] ?? '';
     // Until its own Home has said who asks, the card says what was asked instead of an identifier.
     const name = [('sessionId' in source ? source.sessionId : ''), ('discussionId' in source ? source.discussionId : '')].includes(source.name) ? null : source.name;
+    const changedWords = row.edited && words && words !== row.answer;
     const body = () => {
         if (status === 'alreadyAnswered') return (
             <>
@@ -59,8 +60,8 @@ export const InvestigationReplyCard = React.memo(function InvestigationReplyCard
                 {row.answer ? <Text variant="body" numberOfLines={6}>{`“${row.answer}”`}</Text> : null}
                 {row.unsent ? <Text variant="body" style={styles.quiet}>
                     {[t('investigation.notSent'), words ? t('investigation.wordsKept') : ''].filter(Boolean).join(' ')}
-                </Text> : null}
-                {row.edited && words && words !== row.answer ? <Text variant="body" selectable style={styles.words}>{words}</Text> : null}
+                </Text> : changedWords ? <Text variant="body" style={styles.quiet}>{t('investigation.wordsKept')}</Text> : null}
+                {changedWords ? <Text variant="body" selectable style={styles.words}>{words}</Text> : null}
             </>
         );
         // Taken out or not, nobody waits for it: it never becomes the person's own to answer.

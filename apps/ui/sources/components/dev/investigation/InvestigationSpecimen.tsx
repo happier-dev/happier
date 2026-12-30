@@ -32,6 +32,7 @@ const CAUSE = 'Yes. All three left with the same delivery, on Thursday 19 March.
 const finding = (cause: string | null) => ['investigation-finding', JSON.stringify({ cause, proposals: TEXTS.map((text, index) => ({ position: index + 1, text })) }), 'end-investigation-finding'].join('\n');
 const SENT_AT = new Date(2026, 11, 30, 10, 42).getTime();
 const STATES: readonly Partial<InvestigationRow>[] = [{ status: 'sending' }, { status: 'sent', at: SENT_AT }, { status: 'alreadyAnswered', at: SENT_AT - 660_000, answer: 'Keep the dish. A new lid is on its way.', edited: true, unsent: true }, { status: 'alreadyAnswered', at: SENT_AT, answer: 'Keep the dish. A new lid is on its way.' },
+  { status: 'alreadyAnswered', at: SENT_AT, answer: 'Keep the dish. A new lid is on its way.', edited: true },
   { status: 'waiting' }, { status: 'unconfirmed' }, { status: 'checking' }, { status: 'refused', cause: 'incomplete_question_answer' }, { status: 'gone', cause: 'withdrawn' }, { status: 'noDraft', draft: null }];
 
 /** Dev-only: what several things have in common and a reply for each, over the real review; Ole was answered elsewhere. */
