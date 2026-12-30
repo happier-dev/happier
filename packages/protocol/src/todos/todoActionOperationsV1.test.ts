@@ -127,10 +127,9 @@ describe('Internal Task Action revisions', () => {
     },
   );
 
-  it('adopts the exact plan graph in one Task write, retaining only worker hints', async () => {
+  it('adopts the exact plan graph in one Task write, retaining only the branch hint', async () => {
     const fixture = planGraphFixture();
     const result = await fixture.adopt({
-      approvalProfileId: 'custom:lead',
       tasks: [
         { id: 'implementation', title: 'Implement', details: 'Write the change' },
         { id: 'review', title: 'Review', blockedBy: ['implementation'], baseFromTaskId: 'implementation' },
@@ -142,12 +141,12 @@ describe('Internal Task Action revisions', () => {
     const [implementation, review, verify] = result.tasks.map(task => task.taskId);
     expect(result.tasks.map(task => task.planTaskId)).toEqual(['implementation', 'review', 'verify']);
     expect(fixture.writes).toHaveLength(1);
-    expect(fixture.rows.get('todo.index')).toMatchObject({ value: { undoneOrder: [implementation, review, verify] } });
+    expect(fixture.rows.get('todo.index')).toMatchObject({ value: { undoneOrder: [result.jobTaskId, implementation, review, verify] } });
     expect(fixture.rows.get(`todo.${implementation}`)).toMatchObject({ value: {
-      title: 'Implement', notes: 'Write the change', planWorker: { approvalProfileId: 'custom:lead' },
+      title: 'Implement', notes: 'Write the change', parentId: result.jobTaskId,
     } });
     expect(fixture.rows.get(`todo.${review}`)).toMatchObject({ value: {
-      blockedBy: [implementation], planWorker: { approvalProfileId: 'custom:lead', baseFromTaskId: implementation },
+      blockedBy: [implementation], planWorker: { baseFromTaskId: implementation },
     } });
     expect(fixture.rows.get(`todo.${verify}`)).toMatchObject({ value: { blockedBy: [implementation, review] } });
     for (const task of result.tasks) expect(fixture.rows.get(`todo.${task.taskId}`)?.value).not.toHaveProperty('sessionConsents');
@@ -167,14 +166,15 @@ describe('Internal Task Action revisions', () => {
 
   it('reuses the Account KV transaction boundary and never commits a partial or duplicate graph', async () => {
     const fixture = planGraphFixture();
-    const tasks = Array.from({ length: ACCOUNT_KV_MUTATION_BATCH_MAX }, (_, index) => ({ id: String(index), title: `Task ${index}` }));
+    const tasks = Array.from({ length: ACCOUNT_KV_MUTATION_BATCH_MAX - 1 }, (_, index) => ({ id: String(index), title: `Task ${index}` }));
     expect(await fixture.adopt({ tasks })).toEqual({ status: 'refused', reason: 'task_plan_batch_too_large' });
     expect(fixture.writes).toHaveLength(0);
     const fitsOneWrite = tasks.slice(1);
-    expect(await fixture.adopt({ tasks: fitsOneWrite })).toMatchObject({ status: 'plan_applied' });
+    const saved = await fixture.adopt({ tasks: fitsOneWrite });
+    expect(saved).toMatchObject({ status: 'plan_applied' });
     const committed = new Map(fixture.rows);
     expect(committed.size).toBe(ACCOUNT_KV_MUTATION_BATCH_MAX);
-    expect(await fixture.adopt({ tasks: fitsOneWrite })).toEqual({ status: 'refused', reason: 'task_already_exists' });
+    expect(await fixture.adopt({ tasks: fitsOneWrite })).toEqual(saved);
     expect(fixture.rows).toEqual(committed);
   });
 
@@ -582,7 +582,7 @@ function planGraphFixture() {
       }) };
     },
   };
-  const adopt = (fields: { tasks: unknown; approvalProfileId?: string }) => executeInternalTaskAction({
+  const adopt = (fields: { tasks: unknown }) => executeInternalTaskAction({
     scope: { serverId: 'home', accountId: 'account' }, port, requireCurrent() {}, createId: () => 'unused',
     actionId: 'tasks.internal.create', input: { plan: { source: { kind: 'plan_run', id: 'run' }, sessionId: 'lead', ...fields } },
   });

@@ -167,7 +167,7 @@ function PlanOutputMessageCardBody(props: PlanOutputMessageCardProps & Readonly<
             setIsSending(true);
             try {
                 const tasks = props.payload.tasks;
-                const taskIds = props.adoptTasks && tasks?.length
+                const saved = props.adoptTasks && tasks?.length
                     ? await props.adoptTasks({ kind: 'plan_run', id: props.payload.runRef.runId }, tasks)
                     : undefined;
                 const wire = {
@@ -178,7 +178,8 @@ function PlanOutputMessageCardBody(props: PlanOutputMessageCardProps & Readonly<
                     risks: props.payload.risks ?? [],
                     milestones: props.payload.milestones ?? [],
                     tasks,
-                    taskIds,
+                    taskIds: saved?.tasks,
+                    jobTaskId: saved?.jobTaskId,
                     recommendedBackendId: props.payload.recommendedBackendId,
                 };
                 const text = `@happier/plan.adopt\n${JSON.stringify(wire)}`;

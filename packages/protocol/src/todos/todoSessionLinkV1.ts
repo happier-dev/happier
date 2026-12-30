@@ -8,7 +8,6 @@ import { asProtocolZod, projectZodProtocolSchema } from '../plugins/actions/inte
 import { defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '../plugins/actions/protocolComposableSchema.js';
 import { TaskResourceErrorV1Schema, TaskResourceV1Schema } from './taskResourceV1.js';
 import { ScmCommitOidSchema } from '../scm/commitPublication.js';
-import { ApprovalProfileIdV1Schema } from '../actions/approvalProfileIdV1.js';
 import { DiscussionAddressV1Schema } from '../discussions/references.js';
 export * from './todoLabelColoursV1.js';
 const scopeIdentity = z.strictObject({ serverId: z.string().check(z.minLength(1)), accountId: z.string().check(z.minLength(1)) });
@@ -82,8 +81,14 @@ export const TodoItemV1Schema = lazyZodSchema(() => z.strictObject({
   runLink: z.optional(z.strictObject({ sessionId: z.string().check(z.minLength(1)), runId: z.string().check(z.minLength(1)) })),
   report: z.optional(z.string()), branch: z.optional(z.string().check(z.minLength(1))),
   planWorker: z.optional(z.strictObject({
-    approvalProfileId: z.optional(ApprovalProfileIdV1Schema),
     baseFromTaskId: z.optional(z.string().check(z.minLength(1))),
+  })),
+  /** On the root of a saved plan: which offer it came from, and a digest of the work as the agent wrote it. */
+  planOrigin: z.optional(z.strictObject({
+    sessionId: z.string().check(z.minLength(1)),
+    // A later release may save from another kind of source; the Task stays readable here.
+    source: z.strictObject({ kind: z.string().check(z.minLength(1)), id: z.string().check(z.minLength(1)) }),
+    digest: z.string().check(z.minLength(1)),
   })),
   handoff: z.optional(asProtocolZod(taskHandoff)),
   ...taskFields, state: z.optional(TodoStateV1Schema), createdBy: z.optional(z.string().check(z.minLength(1))),

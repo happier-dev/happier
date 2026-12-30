@@ -6856,11 +6856,28 @@ In unreleased 0.3, Plan Adopt and positive ExitPlan approval can pass a
 structured Task graph to `tasks.internal.create`. The Task owner validates the
 ordered dependency references and creates the graph and its private order in
 one Account KV transaction. The graph uses the route's existing batch limit,
-including the order row. Task IDs are stable for the source Session, Run or
-ExitPlan request, and local plan Task ID. Optional `planWorker` fields carry the
-lead's approval profile reference and the selected predecessor Task ID. Session
-approval consents belong to the lead Session's private Artifact. Earlier
-single-Task inputs and Task rows without `planWorker` remain readable.
+including the order row and the job. Several proposed Tasks become a job
+(`group: true`, named by the optional `title`) that holds them through
+`parentId`; one proposed Task is saved alone. Task IDs follow from the source
+Session, the Run or ExitPlan request, and the Task's position in the plan, so an
+agent that renames its own IDs still leads to the same Tasks. Optional
+`planWorker` carries the selected predecessor Task ID. It no longer carries an
+approval profile reference; a stored one is ignored. Session approval consents
+belong to the lead Session's private Artifact. Earlier single-Task inputs and
+Task rows without `planWorker` remain readable.
+
+The root of a saved plan carries an optional `planOrigin`: the Session, the
+source and a digest of the authored work. Task snapshots omit it. The committed
+Tasks are the receipt. Saving the same plan again, from any device or after a
+lost reply, answers `plan_applied` with the Tasks that still exist and writes
+nothing. Other work under the same source answers `task_plan_changed` with the
+saved job. A deleted job answers `task_plan_deleted` and is never created again
+unasked; `copy: true` saves the Tasks once more under their own IDs.
+`tasks.internal.read` with the same `plan` input looks the Tasks up without
+writing and answers `task_plan_not_saved` when nothing shows an earlier save.
+Home doesn't list deleted rows, so that look-up also answers
+`task_plan_not_saved` when every Task of the plan was deleted; a save then
+answers `task_plan_deleted`.
 
 The runner's private owner fact can carry completion of the chosen Plan Mode
 without a Permissions change. Existing facts carrying a Permissions change

@@ -23,7 +23,8 @@ import { INTERNAL_TASK_DATA_UNAVAILABLE_V1 } from './failure.js';
 export { INTERNAL_TASK_DRAFT_V1, isInternalTaskConfiguredInstanceV1 } from './configuration.js';
 
 export type TaskList = Extract<PluginActionResultById['tasks.internal.list'], { status: 'ok' }>;
-type TaskRead = Exclude<PluginActionResultById['tasks.internal.read'], { status: 'unavailable' }>;
+/** This source addresses one Task, so a saved plan's answer never comes back to it. */
+type TaskRead = Exclude<PluginActionResultById['tasks.internal.read'], { status: 'unavailable' | 'plan_applied' }>;
 type Task = TaskList['todos'][number];
 type TaskFields = PluginActionInputById['tasks.internal.edit']['fields'];
 type TaskReadContext = Pick<TriageDataActionContext, 'signal'> & Readonly<{ services: Pick<TriageDataActionContext['services'], 'actions'> }>;
@@ -148,7 +149,7 @@ async function readTask(localRef: TriageSourceEntryLocalRefV1, context: TaskRead
     const ownerAccountId = localRef.collisionScope === 'personal' ? undefined : internalTaskOwnerAccountIdV1(localRef, '')!;
     const result = await context.services.actions.execute('tasks.internal.read', { taskId: localRef.entryId,
       ...(ownerAccountId === undefined ? {} : { ownerAccountId }) }, { signal: context.signal });
-    return !isPluginActionApprovalRequestCreated(result) && result.status !== 'unavailable' ? result : null;
+    return !isPluginActionApprovalRequestCreated(result) && ('todo' in result || 'reason' in result) ? result : null;
   } catch (error) { if (context.signal.aborted || isPluginError(error)) throw error; return null; }
 }
 

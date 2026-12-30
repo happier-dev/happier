@@ -181,6 +181,7 @@ describe('PlanOutputMessageCard (selection)', () => {
       const { mutations } = input as { mutations: { key: string; version: number; value: string }[] };
       return { body: { success: true, results: mutations.map(({ key, version }) => ({ key, version: version + 1 })) } };
     } });
+    homes.answer(serverId, 'GET /v1/tasks', { body: { tasks: [] } });
     const submitMessageSpy = await captureLeadMessage();
     const tasks = [
       { id: 'implement', title: 'Implement' },
@@ -228,9 +229,10 @@ describe('PlanOutputMessageCard (selection)', () => {
     const taskRows = mutations.filter(row => row.key !== 'todo.index')
       .map(row => JSON.parse(Buffer.from(row.value, 'base64').toString('utf8')).v);
     expect(taskRows).toMatchObject([
-      { id: implementation, title: 'Implement', planWorker: { approvalProfileId: 'lead-default' } },
-      { id: verification, title: 'Verify', blockedBy: [implementation],
-        planWorker: { approvalProfileId: 'lead-default', baseFromTaskId: implementation } },
+      { id: adopted.jobTaskId, group: true },
+      { id: implementation, title: 'Implement', parentId: adopted.jobTaskId },
+      { id: verification, title: 'Verify', parentId: adopted.jobTaskId, blockedBy: [implementation],
+        planWorker: { baseFromTaskId: implementation } },
     ]);
     expect(JSON.stringify(taskRows)).not.toContain('tasks.internal.delete');
     expect(submitted).not.toContain('tasks.internal.delete');
@@ -310,6 +312,7 @@ describe('PlanOutputMessageCard (selection)', () => {
     const pendingPath = `/v2/sessions/${sessionId}/pending`;
     for (const [id, boundary] of pending) {
       homes.answer(id, 'POST /v1/kv/bulk', { body: { values: [] } });
+      homes.answer(id, 'GET /v1/tasks', { body: { tasks: [] } });
       homes.answer(id, 'POST /v1/kv', { select: input => {
         const { mutations } = input as { mutations: { key: string; version: number }[] };
         return { body: { success: true, results: mutations.map(({ key, version }) => ({ key, version: version + 1 })) } };

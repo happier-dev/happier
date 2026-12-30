@@ -13,13 +13,12 @@ import { TriageEntryRefV1Schema } from '../tasks/entryRefV1.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { TodoLabelColorV1Schema, TodoLabelColorTokenV1Schema } from '../todos/todoLabelColoursV1.js';
 import { PlanOutputTasksV1Schema } from '../messages/structured/planOutputV1.js';
-import { ApprovalProfileIdV1Schema } from './approvalProfileIdV1.js';
 export * from '../todos/taskResourceV1.js';
 
 export const InternalTaskActionIdSchema = lazyZodSchema(() => z.enum(INTERNAL_TASK_ACTION_IDS));
 export type InternalTaskActionId = z.infer<typeof InternalTaskActionIdSchema>;
 export const InternalTaskScopeSchema = lazyZodSchema(() => z.strictObject({ serverId: z.string().check(z.minLength(1)), accountId: z.string().check(z.minLength(1)) }));
-export const InternalTaskSnapshotSchema = lazyZodSchema(() => z.extend(z.omit(TodoItemV1Schema, { settledClaim: true }), { state: TodoStateV1Schema,
+export const InternalTaskSnapshotSchema = lazyZodSchema(() => z.extend(z.omit(TodoItemV1Schema, { settledClaim: true, planOrigin: true }), { state: TodoStateV1Schema,
   version: z.optional(TaskResourceV1Schema.shape.version),
   readiness: z.optional(asProtocolZod(TodoReadinessV1ProtocolSchema)),
   ownerAccountId: z.optional(z.string().check(z.minLength(1))), access: z.optional(ResourceCallerAccessV1Schema),
@@ -49,7 +48,10 @@ export const InternalTaskPlanCreateInputSchema = lazyZodSchema(() => z.strictObj
   source: z.strictObject({ kind: z.enum(['plan_run', 'native_exit_plan']), id: z.string().check(z.minLength(1)) }),
   sessionId: z.string().check(z.minLength(1)),
   tasks: PlanOutputTasksV1Schema,
-  approvalProfileId: z.optional(ApprovalProfileIdV1Schema),
+  /** Names the job when the plan has several Tasks. */
+  title: z.optional(z.string().check(z.minLength(1))),
+  /** Saves these Tasks once more beside a job that changed or was deleted. */
+  copy: z.optional(z.literal(true)),
 }) }));
 export const InternalTaskCreateInputSchema = lazyZodSchema(() => z.union([singleTaskCreate, InternalTaskPlanCreateInputSchema]));
 export const InternalTaskEditInputSchema = lazyZodSchema(() => z.strictObject({ scope: z.optional(InternalTaskScopeSchema), ...taskAddress,
@@ -58,6 +60,8 @@ export const InternalTaskTransitionInputSchema = lazyZodSchema(() => z.strictObj
   expectedVersion, state: TodoStateV1Schema, claim: z.optional(asProtocolZod(TodoClaimMutationV1ProtocolSchema)) }));
 export const InternalTaskDeleteInputSchema = lazyZodSchema(() => z.strictObject({ scope: z.optional(InternalTaskScopeSchema), ...taskAddress }));
 export const InternalTaskReadInputSchema = lazyZodSchema(() => z.strictObject(taskAddress));
+/** The exact read of one Task, or the look-up of a saved plan by the plan itself. */
+export const InternalTaskReadActionInputSchema = lazyZodSchema(() => z.union([InternalTaskReadInputSchema, InternalTaskPlanCreateInputSchema]));
 export const InternalTaskShareInputSchema = lazyZodSchema(() => z.strictObject({ scope: InternalTaskScopeSchema, ...taskAddress,
   principal: PrincipalRefV1Schema, accessLevel: ResourceAccessLevelV1Schema }));
 export const InternalTaskUnshareInputSchema = lazyZodSchema(() => z.strictObject({ scope: InternalTaskScopeSchema, ...taskAddress, principal: PrincipalRefV1Schema }));
@@ -78,18 +82,26 @@ export const InternalTaskMutationOutputSchema = lazyZodSchema(() => z.discrimina
 ]));
 export const InternalTaskPlanCreateAppliedSchema = lazyZodSchema(() => z.strictObject({
   status: z.literal('plan_applied'), scope: InternalTaskScopeSchema,
+  /** The job that holds the Tasks; a single proposed Task has none. */
+  jobTaskId: z.optional(taskAddress.taskId),
   tasks: z.array(z.strictObject({ planTaskId: z.string().check(z.minLength(1)), taskId: taskAddress.taskId })),
 }));
-export const InternalTaskCreateOutputSchema = lazyZodSchema(() => z.union([InternalTaskMutationOutputSchema, InternalTaskPlanCreateAppliedSchema]));
+/** The saved job came from other work than this plan now proposes. */
+export const InternalTaskPlanChangedSchema = lazyZodSchema(() => z.strictObject({
+  status: z.literal('refused'), reason: z.literal('task_plan_changed'), jobTaskId: taskAddress.taskId,
+}));
+export const InternalTaskCreateOutputSchema = lazyZodSchema(() => z.union([
+  InternalTaskMutationOutputSchema, InternalTaskPlanCreateAppliedSchema, InternalTaskPlanChangedSchema,
+]));
 export type InternalTaskListOutput = z.infer<typeof InternalTaskListOutputSchema>;
 export type InternalTaskMutationOutput = z.infer<typeof InternalTaskMutationOutputSchema>;
 export type InternalTaskScope = z.infer<typeof InternalTaskScopeSchema>;
-export const InternalTaskReadOutputSchema = lazyZodSchema(() => z.discriminatedUnion('status', [
+export const InternalTaskReadOutputSchema = lazyZodSchema(() => z.union([z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('applied'), scope: InternalTaskScopeSchema, todo: InternalTaskSnapshotSchema }),
   z.strictObject({ status: z.literal('present_content_withheld'), address: TaskResourceAddressV1Schema,
     reason: z.literal(TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1) }),
   unavailable, failed, refused,
-]));
+]), InternalTaskPlanCreateAppliedSchema, InternalTaskPlanChangedSchema]));
 export const InternalTaskAccessOutputSchema = lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('access'), ownerAccountId: z.string(), taskId: z.string(), access: z.nullable(ResourceCallerAccessV1Schema),
     grants: z.array(TaskAccessGrantRowV1Schema), ownerDisplayName: TaskResourceV1Schema.shape.ownerDisplayName }),
@@ -126,9 +138,9 @@ function createInternalTaskActionSpecs() {
     inputHints: { description: 'Return the selected task label to your theme’s neutral colour.', fields: [], },
     sideEffectClass: 'write', changesAccount: true, approval: { result: 'required' }, inputSchema: InternalTaskLabelClearColorInputSchema, outputSchema: InternalTaskLabelColorOutputSchema,
     bindings: { mcpToolName: 'tasks_internal_labels_clear_color' }, cli: { acceptsServerId: true, commands: [{ path: ['tasks', 'internal', 'labels', 'clear-color'], visibility: 'canonical' }] } },
-  { ...shared, id: 'tasks.internal.read', title: 'Read Happier task', description: 'Read one owner-qualified task through its resource authority.',
-    inputHints: { description: 'Open the saved details of a task you can access.', fields: [], },
-    sideEffectClass: 'read', approval: { result: 'none' }, inputSchema: InternalTaskReadInputSchema, outputSchema: InternalTaskReadOutputSchema,
+  { ...shared, id: 'tasks.internal.read', title: 'Read Happier task', description: 'Read one owner-qualified task through its resource authority, or find the tasks already saved from a structured plan.',
+    inputHints: { description: 'Open the saved details of a task you can access, or check whether a plan was saved.', fields: [{ path: 'taskId', title: 'Task id', widget: 'text', required: true }], },
+    sideEffectClass: 'read', approval: { result: 'none' }, inputSchema: InternalTaskReadActionInputSchema, outputSchema: InternalTaskReadOutputSchema,
     bindings: { mcpToolName: 'tasks_internal_read' }, cli: { acceptsServerId: true, commands: [{ path: ['tasks', 'internal', 'read'], visibility: 'canonical' }] } },
   { ...shared, id: 'tasks.internal.share', title: 'Share Happier task', description: 'Grant explicit task access, including notes, links and stored linked Session titles. Sharing grants no access to the linked resources.',
     inputHints: { description: 'Share the task’s notes, links and saved Session titles. Access to linked resources stays separate.', fields: [], },

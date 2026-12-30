@@ -48,6 +48,7 @@ async function renderPlan(options: { graph?: unknown; offered?: boolean } = {}) 
     await restoreConnectionToActiveServer(credentials);
     homes.answer(serverId, 'POST /v1/kv/bulk', { body: { values: [] } });
     homes.answer(serverId, 'GET /v1/kv', { body: { items: [] } });
+    homes.answer(serverId, 'GET /v1/tasks', { body: { tasks: [], selectionApplied: true } });
     homes.answer(serverId, 'POST /v1/kv', { select: input => {
         const { mutations } = input as { mutations: { key: string; version: number }[] };
         return { body: { success: true, results: mutations.map(({ key, version }) => ({ key, version: version + 1 })) } };
@@ -67,7 +68,7 @@ async function renderPlan(options: { graph?: unknown; offered?: boolean } = {}) 
         actions: { respondToPermission, answerUserAction: async () => {}, abort: async () => {}, submitMessage: async () => {} },
     });
     const session = createSessionFixture({ id: 'lead-session', serverId });
-    storage.getState().applySessions([{ ...session, metadata: { ...session.metadata!, approvalProfileId: 'lead-review' } }]);
+    storage.getState().applySessions([{ ...session, metadata: { ...session.metadata!, summary: { text: 'Move the project', updatedAt: 1 } } }]);
     const tool = makeToolCall({ name: 'ExitPlanMode', state: 'running', input,
         id: 'native-tool-call', completedAt: null, permission: { id: 'native-plan-request', status: 'pending' } });
     const screen = await renderWithSessionTranscriptSource(<ModalProvider>
@@ -99,12 +100,14 @@ it.each([false, true])('writes linked plan Tasks only after a positive answer su
     const { mutations } = taskWrites()[0]!.input as { mutations: { key: string; value: string }[] };
     const rows = mutations.filter(row => row.key !== 'todo.index').map(row =>
         TodoItemV1StoredSchema.parse(JSON.parse(Buffer.from(row.value, 'base64').toString('utf8')).v));
-    expect(rows).toHaveLength(2);
+    expect(rows).toHaveLength(3);
+    const job = rows.find(row => row.group);
+    expect(job).toMatchObject({ title: 'Move the project' });
     const prepare = rows.find(row => row.title === tasks[0]!.title);
     const verify = rows.find(row => row.title === tasks[1]!.title);
-    expect(prepare?.planWorker).toEqual({ approvalProfileId: 'lead-review' });
+    expect(prepare?.parentId).toBe(job?.id);
     expect(verify?.blockedBy).toEqual([prepare?.id]);
-    expect(verify?.planWorker).toEqual({ approvalProfileId: 'lead-review', baseFromTaskId: prepare?.id });
+    expect(verify?.planWorker).toEqual({ baseFromTaskId: prepare?.id });
     if (!offered) expect(collectHostText(screen.tree)).toContain('tools.exitPlanMode.responded');
 });
 

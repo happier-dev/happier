@@ -3,12 +3,10 @@ import { createTodoItemV1, updateTodoItemV1, transitionTodoItemV1, resolveTodoSt
   type TodoItemV1, type TodoIndexV1 } from './todoSessionLinkV1.js';
 import { retainStoredFields } from '../json/retainStoredFields.js';
 import { resolveAnchoredListMoveV1 } from '../actions/anchoredListOrderV1.js';
-import { ACCOUNT_KV_MUTATION_BATCH_MAX } from '../account/accountJsonKv.js';
-import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import { TodoReorderInputV1Schema, type ListReorderOutputV1 } from '../actions/listReorderAction.js';
 import { InternalTaskCreateInputSchema, InternalTaskEditInputSchema, InternalTaskTransitionInputSchema,
   InternalTaskDeleteInputSchema,
-  InternalTaskReadInputSchema, InternalTaskListInputSchema, InternalTaskShareInputSchema, InternalTaskUnshareInputSchema, InternalTaskGrantsInputSchema, InternalTaskPrepareInputSchema,
+  InternalTaskReadActionInputSchema, InternalTaskListInputSchema, InternalTaskShareInputSchema, InternalTaskUnshareInputSchema, InternalTaskGrantsInputSchema, InternalTaskPrepareInputSchema,
   InternalTaskLabelSetColorInputSchema, InternalTaskLabelClearColorInputSchema,
   type InternalTaskActionId, type InternalTaskActionOutput, type InternalTaskScope } from '../actions/internalTaskActions.js';
 import { createTaskResourceClientV1, TaskResourceClientErrorV1, type TaskResourceClientOptionsV1, type OpenedTaskResourceV1 } from './taskResourceClientV1.js';
@@ -16,6 +14,7 @@ import { internalTaskLocalRefV1, internalTaskOwnerAccountIdV1, isInternalTaskRef
 import { TODO_LABEL_CATALOG_KEY_V1, TodoLabelCatalogV1StoredSchema, projectTodoLabelColorsV1 } from './todoLabelColoursV1.js';
 import { buildTaskAddressKeyV1, readTaskBlockerAddressV1, type TaskResourceAddressV1 } from './taskResourceV1.js';
 import { admitItemRecipientsV1, type ItemSharesV1 } from '../teams/itemShareRecordV1.js';
+import { executeTodoPlanSaveV1 } from './todoPlanSaveV1.js';
 import { settleTodoLinkedWorkV1, writeTodoPullRequestHandoffV1, type TodoLinkedEvidenceReaderV1 } from './todoLinkedTaskV1.js';
 export * from './taskResourceClientV1.js';
 export type { TodoLinkedEvidenceReaderV1 } from './todoLinkedTaskV1.js';
@@ -157,7 +156,7 @@ async function readTodoReadinessGraphV1(
 }
 
 const indexSchema = TodoIndexV1StoredSchema;
-const project = ({ settledClaim: _settledClaim, ...todo }: TodoItemV1, version: number) => ({ ...todo, state: resolveTodoStateV1(todo), version });
+const project = ({ settledClaim: _settledClaim, planOrigin: _planOrigin, ...todo }: TodoItemV1, version: number) => ({ ...todo, state: resolveTodoStateV1(todo), version });
 const includeVisibleParent = <T extends TodoItemV1>(todo: T, visible: boolean) => {
   if (visible || todo.parentId === undefined) return todo;
   const { parentId: _parent, ...visibleTodo } = todo;
@@ -485,55 +484,27 @@ export async function executeInternalTaskAction(args: Readonly<{
         rows: todos.map(todo => ({ ownerAccountId: args.scope.accountId, todo })), unavailable,
       }, false), ...(unavailable.length ? { unavailableTasks: unavailable.map(address => ({ ...address, error: 'task_content_unavailable' as const, reason: 'task_content_invalid' as const })) } : {}) };
     }
+    const executePlan = (plan: Parameters<typeof executeTodoPlanSaveV1>[0]['plan'], lookUpOnly: boolean) => executeTodoPlanSaveV1({
+      plan, lookUpOnly, scope: args.scope, port: args.port, resources, requireCurrent: args.requireCurrent,
+      validate: rows => validateTodoGraph([], rows.map(todo => ({ ownerAccountId: args.scope.accountId, todo }))),
+      mutate: async mutations => {
+        args.requireCurrent();
+        writing = true;
+        const written = await args.port.mutate(mutations);
+        writing = false;
+        return written;
+      },
+    });
     const createInput = args.actionId === 'tasks.internal.create' ? InternalTaskCreateInputSchema.safeParse(args.input) : null;
     if (createInput && !createInput.success) return { status: 'refused', reason: 'invalid_input' };
     const create = createInput?.data ?? null;
-    if (create && 'plan' in create) {
-      const { source, sessionId, tasks, approvalProfileId } = create.plan;
-      if (tasks.length === 0) return { status: 'refused', reason: 'invalid_input' };
-      // The graph and its private order share the existing atomic KV request.
-      if (tasks.length + 1 > ACCOUNT_KV_MUTATION_BATCH_MAX) return { status: 'refused', reason: 'task_plan_batch_too_large' };
-      const taskIds = new Map(tasks.map(({ id }) => [id, `plan-${computeCanonicalDomainSeparatedDigest(
-        'happier.task.plan.v1', [sessionId, source.kind, source.id, id],
-      )}`]));
-      const now = Date.now();
-      const planned = tasks.map(task => {
-        const id = taskIds.get(task.id)!;
-        const baseFromTaskId = task.baseFromTaskId === undefined ? undefined : taskIds.get(task.baseFromTaskId)!;
-        const todo = createTodoItemV1({ id, title: task.title, createdBy: args.scope.accountId,
-          ...(task.details === undefined ? {} : { notes: task.details }),
-          ...(task.blockedBy === undefined ? {} : { blockedBy: task.blockedBy.map(blocker => taskIds.get(blocker)!) }),
-        }, now);
-        if (approvalProfileId !== undefined || baseFromTaskId !== undefined) {
-          todo.planWorker = {
-            ...(approvalProfileId === undefined ? {} : { approvalProfileId }),
-            ...(baseFromTaskId === undefined ? {} : { baseFromTaskId }),
-          };
-        }
-        return todo;
-      });
-      const reason = validateTodoGraph([], planned.map(todo => ({ ownerAccountId: args.scope.accountId, todo })));
-      if (reason) return { status: 'refused', reason };
-      const mutations: AccountJsonKvMutation[] = planned.map(todo => ({ key: `todo.${todo.id}`, value: todo, version: -1 }));
-      const indexRow = await args.port.read('todo.index');
-      const index = indexRow.value === null ? { undoneOrder: [], completedOrder: [] } : indexSchema.parse(indexRow.value);
-      mutations.push({ key: 'todo.index', version: indexRow.version,
-        value: retainStoredFields(indexRow.value, index, { ...index, undoneOrder: [...index.undoneOrder, ...taskIds.values()] }) });
-      args.requireCurrent();
-      writing = true;
-      const written = await args.port.mutate(mutations);
-      writing = false;
-      if (!written.success) return { status: 'refused', reason: written.errors.some(row => row.key !== 'todo.index')
-        ? 'task_already_exists' : 'task_conflict' };
-      const writtenKeys = new Set(written.results.map(row => row.key));
-      if (mutations.some(row => !writtenKeys.has(row.key))) return { status: 'uncertain', reason: 'task_receipt_incomplete' };
-      return { status: 'plan_applied', scope: args.scope,
-        tasks: Array.from(taskIds, ([planTaskId, taskId]) => ({ planTaskId, taskId })) };
-    }
+    if (create && 'plan' in create) return await executePlan(create.plan, false);
+    const readInput = args.actionId === 'tasks.internal.read' ? InternalTaskReadActionInputSchema.parse(args.input) : null;
+    if (readInput && 'plan' in readInput) return await executePlan(readInput.plan, true);
     const edit = args.actionId === 'tasks.internal.edit' ? InternalTaskEditInputSchema.parse(args.input) : null;
     const transition = args.actionId === 'tasks.internal.transition' ? InternalTaskTransitionInputSchema.parse(args.input) : null;
     const remove = args.actionId === 'tasks.internal.delete' ? InternalTaskDeleteInputSchema.parse(args.input) : null;
-    const read = args.actionId === 'tasks.internal.read' ? InternalTaskReadInputSchema.parse(args.input) : null;
+    const read = readInput;
     const share = args.actionId === 'tasks.internal.share' ? InternalTaskShareInputSchema.parse(args.input) : null;
     const unshare = args.actionId === 'tasks.internal.unshare' ? InternalTaskUnshareInputSchema.parse(args.input) : null;
     const grants = args.actionId === 'tasks.internal.grants' ? InternalTaskGrantsInputSchema.parse(args.input) : null;
