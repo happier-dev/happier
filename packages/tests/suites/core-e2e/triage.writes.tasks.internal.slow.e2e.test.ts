@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
 
 import { internalTaskLocalRefV1, INTERNAL_TASK_SOURCE_V1 } from '@happier-dev/triage-protocol/v1';
 import { TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1,
@@ -15,15 +14,10 @@ import {
   InternalTaskReadOutputSchema,
   TaskResourceV1Schema,
 } from '@happier-dev/protocol/actions/internalTaskActions';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished } from 'vitest';
-import { connectUiPersonActionClient, connectUiTriageActionClient } from '@happier-tests/ui-action-client';
+import { describe, expect, it, onTestFinished } from 'vitest';
+import { connectUiPersonActionClient } from '@happier-tests/ui-action-client';
 
-import { createTestAuth, type TestAuth } from '../../src/testkit/auth';
-import { repoRootDir } from '../../src/testkit/paths';
-import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { createRunDirs } from '../../src/testkit/runDir';
-import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
-import { startTestDaemon } from '../../src/testkit/daemon/daemon';
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { createIsolatedFakeClaudeControlShim, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
 import { fetchMessagesPage } from '../../src/testkit/sessions';
@@ -135,86 +129,29 @@ async function takeInternalTask(olderEditor: boolean) {
 }
 
 describe('Triage writes: internal Tasks through the Account Action boundary', () => {
-  let server: StartedServer;
-  let owner: TestAuth;
-  let daemon: Awaited<ReturnType<typeof startTestDaemon>> | undefined;
-  let daemonParams: Parameters<typeof startTestDaemon>[0];
-  let client: Awaited<ReturnType<typeof connectUiTriageActionClient>> | undefined;
-
-  beforeAll(async () => {
-    const testDir = run.testDir('internal-tasks');
-    const sourceOptions = [process.env.NODE_OPTIONS, '--import', pathToFileURL(join(repoRootDir(),
-      'packages/cli-common/registerSourceRuntime.mjs')).href].filter(Boolean).join(' ');
-    server = await startServerLight({
-      testDir,
-      extraEnv: {
-        NODE_OPTIONS: sourceOptions,
-        HAPPIER_E2E_PROVIDER_USE_SERVER_SOURCE_ENTRYPOINT: '1',
-        HAPPIER_E2E_PROVIDER_SKIP_SERVER_SHARED_DEPS_BUILD: '1',
-      },
-    });
-    owner = await createTestAuth(server.baseUrl);
-    const cliHome = join(testDir, 'daemon-home');
-    await seedCliAuthForTestAccount({ cliHome, serverUrl: server.baseUrl, auth: owner, mode: 'dataKey' });
-    daemonParams = {
-      testDir,
-      happyHomeDir: cliHome,
-      requireMachineControlReady: true,
-      env: {
-        ...process.env,
-        NODE_OPTIONS: sourceOptions,
-        HAPPIER_HOME_DIR: cliHome,
-        HAPPIER_SERVER_URL: server.baseUrl,
-        HAPPIER_WEBAPP_URL: server.baseUrl,
-        HAPPIER_DISABLE_CAFFEINATE: '1',
-        HAPPIER_VARIANT: 'dev',
-        HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
-        HAPPIER_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD: '1',
-      },
-    };
-  });
-
-  beforeAll(async () => {
-    daemon = await startTestDaemon(daemonParams);
-  });
-
-  beforeEach(async () => {
-    client = await connectUiTriageActionClient({ serverUrl: server.baseUrl, accountSecret: owner.accountSigningSeed });
-    await waitFor(() => client!.isAccountReady(), { context: 'internal Tasks Account readiness' });
-  });
-
-  afterEach(async () => {
-    await client?.close();
-    client = undefined;
-  });
-
-  afterAll(async () => {
-    const failures: unknown[] = [];
-    for (const close of [() => client?.close(), () => daemon?.stop(), () => server?.stop()]) {
-      try { await close(); } catch (error) { failures.push(error); }
-    }
-    if (failures.length) throw new AggregateError(failures, 'Internal Tasks journey cleanup failed');
-  });
-
-  function actionContext() {
-    if (!client) throw new Error('Triage Action client unavailable');
-    return {
-      surface: 'ui' as const,
-      authority: 'present_user' as const,
-      actionCaller: { kind: 'host' as const },
-      serverId: client.serverId,
-    };
-  }
-
-  async function invoke(actionId: ActionId, input: unknown) {
-    if (!client) throw new Error('Triage Action client unavailable');
-    const result = await client.executeConfirmed(actionId, input, actionContext());
-    expect(result).toMatchObject({ ok: true });
-    if (!result.ok) throw new Error(`Action ${actionId} refused (${result.errorCode})`);
-    return result.result;
-  }
-
   it('creates, edits, transitions, reads and lists one real Account Task', async () => {
+    const testDir = run.testDir('internal-tasks');
+    const home = await startProjectDaemonFixture({ testDir, dbProvider: 'sqlite' });
+    onTestFinished(() => home.stop());
+    const owner = await home.createAccount('task-owner');
+    await home.claimHomeOwner(owner);
+    const machine = await home.enrollDaemon(owner);
+    const client = await connectUiPersonActionClient({
+      ...home.personActionConnection,
+      accountSecret: owner.auth.accountSigningSeed,
+    });
+    onTestFinished(() => client.close());
+    await waitFor(() => client.isAccountReady() && client.isMachineControlReady(machine.target.machineId));
+    await client.waitForPluginAccountAvailability();
+
+    async function invoke(actionId: ActionId, input: unknown) {
+      const result = await client.executeConfirmed(actionId, input, {
+        surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: client.serverId,
+      });
+      if (!result.ok) throw new Error(`Action ${actionId} refused (${result.errorCode})`);
+      return result.result;
+    }
+
     const title = `Internal Task ${randomUUID()}`;
     const notes = `Task notes ${randomUUID()}`;
     const created = InternalTaskMutationOutputSchema.parse(await invoke('tasks.internal.create', {
