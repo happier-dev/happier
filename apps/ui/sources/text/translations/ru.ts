@@ -9175,6 +9175,7 @@ export const ru: TranslationStructure = {
       source: {
         yours: 'Ваш выбор',
         yourDefault: 'Ваше значение по умолчанию',
+        yourUsual: 'Ваш обычный выбор',
         named: ({ name }: { name: string }) => `Из «${name}»`,
         preset: 'Из пресета',
         project: 'Из проекта',

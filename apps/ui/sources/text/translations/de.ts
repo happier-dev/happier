@@ -9401,6 +9401,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
           source: {
             yours: 'Deine Wahl',
             yourDefault: 'Dein Standard',
+            yourUsual: 'Deine übliche Wahl',
             named: ({ name }: { name: string }) => `Aus ${name}`,
             preset: 'Aus dem Preset',
             project: 'Aus dem Projekt',

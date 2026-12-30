@@ -9750,6 +9750,7 @@ localTailscale: {
       source: {
         yours: '自分で選択',
         yourDefault: '自分の既定',
+        yourUsual: 'いつもの選択',
         named: ({ name }: { name: string }) => `${name} から`,
         preset: 'プリセットから',
         project: 'プロジェクトから',

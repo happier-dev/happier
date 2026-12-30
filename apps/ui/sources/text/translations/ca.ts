@@ -8900,6 +8900,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
           source: {
             yours: 'Elecció teva',
             yourDefault: 'El teu valor per defecte',
+            yourUsual: 'La teva elecció habitual',
             named: ({ name }: { name: string }) => `De ${name}`,
             preset: 'De la configuració',
             project: 'Del projecte',

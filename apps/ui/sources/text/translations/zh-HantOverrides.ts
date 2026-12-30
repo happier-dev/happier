@@ -7940,6 +7940,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
       source: {
         yours: '你的選擇',
         yourDefault: '你的預設值',
+        yourUsual: '你的常用選擇',
         named: ({ name }: { name: string }) => `來自 ${name}`,
         preset: '來自預設',
         project: '來自專案',

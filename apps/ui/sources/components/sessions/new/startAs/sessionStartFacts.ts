@@ -11,8 +11,9 @@ function describeSessionStartSource(source: SessionStartProvenanceV1['target'] |
         case 'request':
         case 'explicit':
             return t('newSession.startAs.source.yours');
-        case 'account':
         case 'member':
+            return t('newSession.startAs.source.yourUsual');
+        case 'account':
             return t('newSession.startAs.source.yourDefault');
         case 'preset':
             return presetName ? t('newSession.startAs.source.named', { name: presetName }) : t('newSession.startAs.source.preset');

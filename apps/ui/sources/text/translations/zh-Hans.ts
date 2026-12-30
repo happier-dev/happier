@@ -9155,6 +9155,7 @@ export const zhHans: TranslationStructure = {
       source: {
         yours: '你的选择',
         yourDefault: '你的默认值',
+        yourUsual: '你的常用选择',
         named: ({ name }: { name: string }) => `来自 ${name}`,
         preset: '来自预设',
         project: '来自项目',

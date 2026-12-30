@@ -9436,6 +9436,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       source: {
         yours: 'Tu elección',
         yourDefault: 'Tu valor predeterminado',
+        yourUsual: 'Tu elección habitual',
         named: ({ name }: { name: string }) => `De ${name}`,
         preset: 'Del ajuste',
         project: 'Del proyecto',

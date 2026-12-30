@@ -9667,6 +9667,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       source: {
         yours: 'Scelta tua',
         yourDefault: 'Il tuo predefinito',
+        yourUsual: 'La tua scelta abituale',
         named: ({ name }: { name: string }) => `Da ${name}`,
         preset: 'Dal preset',
         project: 'Dal progetto',

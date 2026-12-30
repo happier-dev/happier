@@ -32,15 +32,17 @@ export function useSessionStartedWithFacts(params: Readonly<{
   const machine = useServerScopedMachine(params.serverId, machineId);
   if (!birth || !machineId) return NONE;
   const modelId = birth.modelSelection?.ref.modelId ?? null;
-  const permission = parsePermissionIntentAlias(birth.requestedPermissionMode);
+  const provenance = metadata?.work?.sessionStartProvenanceV1;
+  // Nobody set one: the Agent's own default applied, as the composer said before Send.
+  const permission = parsePermissionIntentAlias(birth.requestedPermissionMode) ?? (provenance?.permission === 'none' ? 'default' : null);
   const { directory } = birth.execution;
   const facts = buildSessionStartFacts({
     agent: agentTitle,
     model: modelId ? (agentId ? resolveSessionModelLabel(agentId, metadata, modelId) : null) ?? findBundledModelName(modelId) ?? modelId
-      : t('newSession.startAs.default'),
+      : t('agentInput.model.useCliSettings'),
     permission: permission && (agentId ? getPermissionModeLabelForAgentType(agentId, permission) : getPermissionModeLabel(permission)),
     machine: getSessionMachineLabel({ machineId, machine, session: { machineId: metadata?.machineId, host: metadata?.host } }),
     folder: directory.kind === 'path' ? formatSessionPath(directory.path, metadata?.homeDir) : t('newSession.folder.noFolder'),
-  }, metadata?.work?.sessionStartProvenanceV1, presetName);
+  }, provenance, presetName);
   return presetName ? [{ id: 'preset', label: t('sessionInfo.aiProfile'), value: presetName }, ...facts] : facts;
 }

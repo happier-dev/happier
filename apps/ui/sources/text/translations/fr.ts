@@ -9256,6 +9256,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       source: {
         yours: 'Votre choix',
         yourDefault: 'Votre valeur par défaut',
+        yourUsual: 'Votre choix habituel',
         named: ({ name }: { name: string }) => `Depuis ${name}`,
         preset: 'Depuis le préréglage',
         project: 'Depuis le projet',

@@ -9630,6 +9630,7 @@ const enNewSession = {
     source: {
       yours: 'Your choice',
       yourDefault: 'Your default',
+      yourUsual: 'Your usual choice',
       named: ({ name }: { name: string }) => `From ${name}`,
       preset: 'From the preset',
       project: 'From the project',

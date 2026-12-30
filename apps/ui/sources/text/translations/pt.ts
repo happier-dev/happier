@@ -9536,6 +9536,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       source: {
         yours: 'A sua escolha',
         yourDefault: 'O seu valor predefinido',
+        yourUsual: 'A sua escolha habitual',
         named: ({ name }: { name: string }) => `De ${name}`,
         preset: 'Da predefinição',
         project: 'Do projeto',

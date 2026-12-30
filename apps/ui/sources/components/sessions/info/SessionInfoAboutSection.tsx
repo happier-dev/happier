@@ -13,6 +13,8 @@ import { DisclosureCaret } from '@/components/ui/lists/DisclosureCaret';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { getProfileDisplayName } from '@/components/profiles/profileDisplay';
+import { StartAsFacts } from '@/components/sessions/new/startAs/StartAsDetails';
+import { WorkSectionBlock } from '@/components/sessions/work/WorkSection';
 import { buildSessionDebugInformationForSession } from '@/components/sessions/debug/sessionDebugInformation';
 import { stringifySessionDebugJson } from '@/components/sessions/debug/sessionDebugRedaction';
 import { Typography } from '@/constants/Typography';
@@ -245,21 +247,14 @@ export const SessionInfoAboutSection = React.memo(
         key: 'started-with',
         node: (
           <ExpandableItem
-            testID="session-info-started-with"
+            testID="session-info-started-with.disclosure"
             expanded={startedWithExpanded}
             onExpandedChange={setStartedWithExpanded}
             header={({ headerProps }) => <Item {...headerProps} testID="session-info-started-with.header" title={t('newSession.startAs.startedWith')} />}
           >
-            {startedWith.map((fact) => (
-              <Item
-                key={fact.id}
-                testID={`session-info-started-with:${fact.id}`}
-                title={fact.label}
-                detail={fact.value}
-                subtitle={fact.source}
-                showChevron={false}
-              />
-            ))}
+            <WorkSectionBlock style={styles.startedWith}>
+              <StartAsFacts facts={startedWith} testID="session-info-started-with" />
+            </WorkSectionBlock>
           </ExpandableItem>
         ),
       });
@@ -641,6 +636,9 @@ function SessionAboutUsage({ serverId, sessionId, onOpen }: Readonly<{
 const styles = StyleSheet.create((theme) => ({
   mono: {
     ...Typography.mono(),
+  },
+  startedWith: {
+    paddingBottom: theme.space.s8,
   },
   moreTitleRow: {
     flexDirection: 'row',

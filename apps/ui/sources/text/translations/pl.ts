@@ -9287,6 +9287,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       source: {
         yours: 'Twój wybór',
         yourDefault: 'Twoje domyślne',
+        yourUsual: 'Twój zwykły wybór',
         named: ({ name }: { name: string }) => `Z: ${name}`,
         preset: 'Z presetu',
         project: 'Z projektu',
