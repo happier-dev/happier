@@ -6766,6 +6766,9 @@ describe('board', () => {
       expect(width('needs')).toBe(width('rest'));
       expect(width('Working')).toBeLessThan(width('needs') / 1.5);
       expect(axis.reduce((sum, { key }) => sum + width(key), 0)).toBeLessThanOrEqual(1030);
+      // Beside an open list the Board scrolls sideways; its cards keep the width they are read at.
+      await act(async () => { view.measure(640); });
+      expect(width('needs')).toBe(180);
     } finally { view.unmount(); }
   });
 

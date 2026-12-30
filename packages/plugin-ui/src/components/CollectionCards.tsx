@@ -82,8 +82,8 @@ const PICTURE = Object.freeze({ gap: 8, inset: 2 });
 /** A dense Board (lab agents-at-work s=7, `.cls .clh .ac`): many small cards between hairlines. */
 const DENSE = Object.freeze({
   firstColumnMinWidth: 232, columnMinWidth: 196, firstColumnWeight: 1.25,
-  /** Where empty columns stand narrow, the full ones share what is left, and stay readable from here on. */
-  sharedColumnMinWidth: 150, emptyColumnMinWidth: 112, emptyColumnWeight: 0.35,
+  /** Where empty columns stand narrow, the full ones share what is left. A narrower Board scrolls sideways instead. */
+  sharedColumnMinWidth: 180, emptyColumnMinWidth: 112, emptyColumnWeight: 0.35,
   headerHeight: 44, headerInsetX: 14, markGap: 8,
   columnInsetX: 10,
   /** Seven between two cards, with the row's transparent focus edge. */
