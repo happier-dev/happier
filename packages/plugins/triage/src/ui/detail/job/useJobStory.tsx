@@ -24,6 +24,8 @@ export type TriageJobStoryParts = Readonly<{
   subTasks: React.ReactNode;
   /** What can start once this one is finished. */
   then: React.ReactNode;
+  /** One Task of a job: how many wait for it, and the phase it is the last open Task of. */
+  place: Readonly<{ waits?: string; lastOf?: string }> | null;
   /** How many of its Tasks somebody works on now, as the picture counts them. */
   working: number;
 }>;
@@ -105,8 +107,16 @@ function JobStory(props: StoryProps & Readonly<{
       return phase?.task == null ? [] : [{ task: phase.task, status: triageJobPhaseTally(phase.pieces, whole.complete).status }];
     });
   }, [entryKey, whole]);
+  const piece = model !== null ? undefined : shown.pieces.find(candidate => candidate.key === entryKey);
+  const phase = piece === undefined ? undefined : shown.phases.find(candidate => candidate.key === piece.phaseKey);
+  const phaseTally = phase === undefined ? null : triageJobPhaseTally(phase.pieces, shown.complete);
   return <>{props.children({
     working: model?.counts.working ?? 0,
+    place: piece === undefined ? null : {
+      ...(piece.heldCount === 0 ? {} : { waits: words.count('tasks.job.heldBy', piece.heldCount, { one: '{count} waits for it', other: '{count} wait for it' }) }),
+      // Somebody who sees only part of the job never reads that this is the last one.
+      ...(phase == null || phase.task === null || !shown.complete || phaseTally === null || phaseTally.total - phaseTally.done !== 1 ? {} : { lastOf: phase.task.title }),
+    },
     path: path.length === 0 ? null : (
       <HappierBreadcrumb testID={TRIAGE_JOB_PATH_TEST_ID_V1} accessibilityLabel={text('plugins.triage.tasks.job.path', 'Stands inside')}
         items={[...path.map(task => ({ key: task.key, label: task.title, onPress: () => open(task) })),

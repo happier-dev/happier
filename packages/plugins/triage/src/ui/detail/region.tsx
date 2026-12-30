@@ -416,6 +416,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
   review?: TriageEntryActionControlsPropsV1['review'];
   agentAtWork: boolean;
   startsParts: boolean;
+  leadInstead?: TriageEntryActionControlsPropsV1['leadInstead'];
   startDisabledReason?: string | undefined;
   comparisonRead?: Readonly<{
     operation: PluginUiTargetedContributionOperationV1;
@@ -777,6 +778,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
         {...(props.review === undefined ? {} : { review: props.review })}
         agentAtWork={props.agentAtWork}
         startsParts={props.startsParts}
+        leadInstead={props.leadInstead}
         startDisabledReason={props.startDisabledReason}
         {...(props.workflowSubject !== 'errorIssue' || props.target.kind !== 'entry' ? {} : {
           taskDraft: { title: props.presentation.label, originError: { entryRef: props.target.entryRef,
@@ -1639,6 +1641,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
         agentAtWork={agentAtWork}
         claimRelease={claimRelease}
         questionSessionId={questionSessionId}
+        returnedBy={linkedSessionStates.get(taskReview?.claim?.attemptBinding.sessionId ?? taskReview?.earlierResult?.by.sessionId ?? '')?.state?.agent?.displayName}
         // The agent section holds a place only for work to show or an agent entry to offer, so the story draws no
         // hairline over an empty section.
         renderAgentStep={() => header.linkedSessions.length === 0 && agentEntry === null ? null : (
@@ -1992,6 +1995,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           agentAtWork={agentAtWork}
           startDisabledReason={startDisabledReason}
           startsParts={isInternalTaskReferenceV1(row.entryRef) && task.relations.subTasks !== null}
+          {...(task.complete == null ? {} : { leadInstead: null })}
           sourceChangesOpen={sourceChangesOpen}
           actionsNavigation={actionsNavigation}
           {...(sourcePrimaryWrite === null ? {} : { sourcePrimaryWrite })}

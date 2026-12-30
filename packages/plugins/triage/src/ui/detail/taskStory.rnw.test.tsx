@@ -14,6 +14,7 @@ import { getInternalTask, INTERNAL_TASK_DRAFT_V1, type TaskList } from '../../in
 
 import type { TriageEditTaskPlacementV1 } from './taskFields.js';
 import { createTaskActionControlTestkit as createPluginUiTestkit } from './taskActionControl.test-support.js';
+import { TriageTaskReturned } from './taskReturned.js';
 import { TriageTaskStory } from './taskStory.js';
 
 (
@@ -50,21 +51,17 @@ afterEach(async () => {
 });
 
 async function mountStory(entryRef: TriageEntryRefV1, editable: boolean, extra: Partial<React.ComponentProps<typeof TriageTaskStory>> = {}, task = placement(editable)) {
-  const surface = defineUiSurface(() => (
-    <TriageTaskStory
-      task={task}
-      entryRef={entryRef}
-      notes={null}
-      renderAgentStep={() => null}
-      {...extra}
-    />
-  ));
+  return await mountNode(<TriageTaskStory task={task} entryRef={entryRef} notes={null} renderAgentStep={() => null} {...extra} />, `${entryRef.entryId}-${editable}`);
+}
+
+async function mountNode(node: React.ReactElement, mountNonce: string) {
+  const surface = defineUiSurface(() => node);
   let fixture!: PluginUiTestkit;
   await act(async () => {
     fixture = await createPluginUiTestkit({
       identity: {
         instanceId: 'task-story-activity',
-        mountNonce: `${entryRef.entryId}-${editable}`,
+        mountNonce,
       },
       authorPlugin: { id: 'happier.triage', version: '0.0.0' },
       surface,
@@ -108,16 +105,35 @@ it('leaves an external task’s private comments to its source composer', async 
 const COMPLETE = { label: 'Done', disabled: false, action: 'tasks/transition-v1',
   controller: { prepare: () => ({ input: { transitionId: 'done' } }), onSettled: () => {} } };
 
-it('leads a Ready for review Task with the agent’s Run report and Mark completed as its one primary step', async () => {
+it('leads a Ready for review Task with the agent’s Run report and Mark as done as its one step', async () => {
   const fixture = await mountStory(HAPPIER_TASK, true, { review: { state: 'ready_for_review', runLink: { sessionId: 'lead', runId: 'run-7' } } },
     { ...placement(true), complete: COMPLETE });
   expect(await fixture.getByRole('group', { name: 'Run report run-7' })).toBeTruthy();
-  expect(await fixture.getByRole('button', { name: 'Mark completed' })).toBeTruthy();
+  expect(await fixture.getByRole('button', { name: 'Mark as done' })).toBeTruthy();
   const text = document.body.textContent ?? '';
   expect(text.indexOf('Run report')).toBeLessThan(text.indexOf('Notes'));
   transitions.length = 0;
-  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Mark completed' })); });
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Mark as done' })); });
   expect(transitions).toHaveLength(1);
+});
+
+it('shows the returned report, and who brought it back above the notes', async () => {
+  const review = { state: 'ready_for_review', earlierResult: { by: { sessionId: 'lead', runId: 'run-7' }, version: 3, report: 'Both emails are written.' } };
+  const fixture = await mountStory(HAPPIER_TASK, true, { review, returnedBy: 'Codex' }, { ...placement(true), complete: COMPLETE });
+  const text = document.body.textContent ?? '';
+  const inOrder = ['Ready for review', 'Codex brought it back.', 'Both emails are written.', 'Notes'];
+  const shown = inOrder.filter(words => text.includes(words)).sort((left, right) => text.indexOf(left) - text.indexOf(right));
+  expect(shown).toEqual(inOrder);
+  // The test host draws every Action after the surface, so only its presence can be read here.
+  expect(await fixture.getByRole('button', { name: 'Mark as done' })).toBeTruthy();
+});
+
+it('leads with Accept in a job, where other work waits for the yes', async () => {
+  const fixture = await mountNode(<TriageTaskReturned review={{ state: 'ready_for_review' }} complete={COMPLETE}
+    place={{ waits: '1 waits for it', lastOf: 'Build' }} />, 'returned-in-job');
+  expect(await fixture.getByRole('button', { name: 'Accept' })).toBeTruthy();
+  expect(await fixture.queryByRole('button', { name: 'Mark as done' })).toBeUndefined();
+  expect(document.body.textContent).toContain('1 waits for it');
 });
 
 it('attributes a Run report to Save only when the result was recorded at Save', async () => {
@@ -142,7 +158,7 @@ it('attributes a Run report to Save only when the result was recorded at Save', 
     const review = readInternalTaskDetailDataV1(result.detailData);
     const fixture = await mountStory(HAPPIER_TASK, true, { review }, { ...placement(true), complete: COMPLETE });
     expect(await fixture.getByRole('group', { name: `Run report ${runId}` })).toBeTruthy();
-    expect(await fixture.getByRole('button', { name: 'Mark completed' })).toBeTruthy();
+    expect(await fixture.getByRole('button', { name: 'Mark as done' })).toBeTruthy();
     if (addedAtSave) {
       expect(await fixture.queryByText(caption)).toBeTruthy();
       const children = [...document.querySelector('[data-testid="triage-task-review"]')!.children];
@@ -193,7 +209,7 @@ it('attributes a returned Session result to Save only when it was recorded at Sa
 it('keeps the report when the Task has no completion step', async () => {
   const fixture = await mountStory(HAPPIER_TASK, true, { review: { state: 'started', runLink: { sessionId: 'lead', runId: 'run-7' } } });
   expect(await fixture.getByRole('group', { name: 'Run report run-7' })).toBeTruthy();
-  expect(await fixture.queryByRole('button', { name: 'Mark completed' })).toBeUndefined();
+  expect(await fixture.queryByRole('button', { name: 'Mark as done' })).toBeUndefined();
 });
 
 it('says calmly when a Task’s claim was released, and says nothing while it is held', async () => {

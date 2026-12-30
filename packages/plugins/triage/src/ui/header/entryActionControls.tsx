@@ -129,6 +129,8 @@ export type TriageEntryActionControlsPropsV1 = Readonly<{
   agentAtWork?: boolean;
   /** The entry's page starts the Tasks inside it: that start leads, and this one stays beside it. */
   startsParts?: boolean;
+  /** What leads instead of the Agent's start, which is then a row of ⋯; `null` where the page itself leads. */
+  leadInstead?: React.ReactElement | null;
   /**
    * More things this entry can do that are not the one primary action: the header's More menu lists them after the
    * entry's other actions (a walkthrough, orchestration). Rows of the shared menu, never controls or a form.
@@ -463,7 +465,7 @@ export function TriageEntryActionControls(
   const beside = askYields ? null : asking;
   const overflowActions = [
     ...(askYields && asking !== null ? [asking] : []),
-    ...offered.filter((action) => action !== primary && action !== asking),
+    ...offered.filter((action) => (action !== primary || props.leadInstead !== undefined) && action !== asking),
   ];
   // Measured from the band's own layout, never from a guessed breakpoint: the primary's words, the agent it names and
   // the locale all change the width the row needs. The controls are drawn at their own widths while Ask is beside the
@@ -660,7 +662,7 @@ export function TriageEntryActionControls(
 
   const primaryControl = (
     <>
-      {primary === null ? null : !startDestinations ? (
+      {props.leadInstead !== undefined ? props.leadInstead : primary === null ? null : !startDestinations ? (
         compact ? <Stack style={COMPACT_PRIMARY_STYLE_V1}>{button(primary, press)}</Stack> : button(primary, press)
       ) : (
         // One control with two presses (lab c7/t1, owner ruling 2026-11-07): the action in its own launch mode,

@@ -463,6 +463,28 @@ describe('the mounted configured entry action controls', () => {
     expect(row()).toEqual(firstPaint);
   });
 
+  it('leaves the row to Ask when the entry’s work came back, and keeps the start as a row of ⋯', async () => {
+    const requests: TriageEntryActionRequestV1[] = [];
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'fixture-instance-came-back', mountNonce: 'came-back' },
+      authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+      surface: defineUiSurface(() => <TriageEntryActionControls
+        target={{ kind: 'entry', sectionId: 'open', entryRef: testkitEntryRef({ entryId: 'came-back', kindId: 'issue' }),
+          sourceInstanceId: '11111111-1111-4111-8111-111111111111' }}
+        actions={TRIAGE_DEFAULT_ACTIONS_V1} workflowSubject="issue" viewerIsAuthor={false}
+        reviewPreparation="ready" leadInstead={null} withoutRepository
+        onAction={(request) => { requests.push(request); }} />),
+      surfaceContext: createSurfaceContextFixture(),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+    });
+    mounted.push(fixture);
+    expect(await fixture.findByRole('button', { name: 'Ask' })).toBeDefined();
+    expect((await fixture.queryAllByRole('button')).filter(button => button.name?.startsWith('Start'))).toEqual([]);
+    await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'More actions' })); });
+    await act(async () => { await fixture.press(await fixture.findByRole('menuitem', { name: 'Start' })); });
+    expect(requests.map(request => request.action.actionId)).toEqual([TRIAGE_DEFAULT_FIX_ACTION_ID_V1]);
+  });
+
   it('orders the wide row as the house header does: Ask, the primary, then ⋯ on the trailing edge', async () => {
     // UI refinements 2026-11-23 08:22Z: "…" sits on the trailing edge at the same x on every page, the primary nearest it.
     const surface = defineUiSurface(() => (

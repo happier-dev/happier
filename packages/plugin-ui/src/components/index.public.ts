@@ -2013,6 +2013,7 @@ export {
   type AlwaysOnWakeViewProps,
 } from './alwaysOn/AlwaysOnWakeView.js';
 export {
+  PieceMark,
   PiecePicture,
   PiecePictureMini,
   type PiecePictureGroup,

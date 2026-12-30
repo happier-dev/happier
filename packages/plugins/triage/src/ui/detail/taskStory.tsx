@@ -1,7 +1,6 @@
 import * as React from 'react';
 
 import {
-  Action,
   AnchoredDiscussionThread,
   Banner,
   Divider,
@@ -10,10 +9,8 @@ import {
   IconButton,
   Stack,
   Step,
-  Row,
   Text,
   usePluginTranslation,
-  WorkerUpdateCard,
 } from '@happier-dev/plugin-ui';
 import { SessionQuestion } from '@happier-dev/plugin-ui/components';
 import { isInternalTaskReferenceV1, type TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
@@ -23,6 +20,7 @@ import type { TriageTaskClaimReleaseReasonV1 } from '../../internalTasks/claimRe
 import type { TriageDetailRefresh } from './useTriagePostMutationRow.js';
 import { TriageJobStory } from './job/useJobStory.js';
 import type { TriageJobRead } from './job/useTriageJob.js';
+import { TriageTaskReturned } from './taskReturned.js';
 import type {
   TriageEditTaskPlacementV1,
   TriageTaskRelationChapterV1,
@@ -34,7 +32,6 @@ const NO_ACTIONS: React.ComponentProps<typeof TriageJobStory>['configuredActions
 });
 export const TRIAGE_TASK_STORY_TEST_ID_V1 = 'triage-task-story';
 export const TRIAGE_TASK_ACTIVITY_TEST_ID_V1 = 'triage-task-activity';
-export const TRIAGE_TASK_REVIEW_TEST_ID_V1 = 'triage-task-review';
 
 /**
  * A task's Overview as calm typographic sections (work-loop R3 `detail:A`): Notes, Blocked by, Sub-tasks, Activity, then
@@ -57,6 +54,8 @@ export function TriageTaskStory(
     claimRelease?: TriageTaskClaimReleaseReasonV1 | null;
     /** The Task's working Session, where a question of its agent would wait. */
     questionSessionId?: string | null;
+    /** The Agent that brought the Task's work back. */
+    returnedBy?: string | undefined;
     /** The connection this Task is read through: a Happier Task with Tasks inside opens as a job through it. */
     sourceInstanceId?: string;
     jobRead?: TriageJobRead;
@@ -102,25 +101,6 @@ function TaskStoryBody(props: React.ComponentProps<typeof TriageTaskStory> & Rea
     relations.push(['subTasks', { title: text('plugins.triage.tasks.relations.subTasks', 'Sub-tasks'), list: () => <>{job.subTasks}</> }]);
   }
   const agent = props.renderAgentStep();
-  // Ready for review (work-loop R3 detail:A): the agent's finished report leads the story, and completing the task is
-  // the view's one primary step, through the source's own completed transition.
-  const runLink = props.review?.runLink;
-  const complete = task.complete ?? null;
-  const addedAtSave = props.review?.earlierResult?.addedAtSave === true;
-  const hero = runLink === undefined && complete === null && !addedAtSave ? null : (
-    <Stack gap="small" testID={TRIAGE_TASK_REVIEW_TEST_ID_V1}>
-      {runLink === undefined ? null : <WorkerUpdateCard run={runLink} />}
-      {addedAtSave ? (
-        <Text variant="meta" tone="muted" value={text('plugins.triage.tasks.review.addedAtSave', 'Result added when this was saved as a task')} />
-      ) : null}
-      {complete === null ? null : (
-        <Row gap="small" align="center">
-          <Action.Control action={complete.action} controller={complete.controller} variant="primary"
-            title={text('plugins.triage.tasks.markCompleted', 'Mark completed')} disabled={complete.disabled} />
-        </Row>
-      )}
-    </Stack>
-  );
   // A released claim is said once, calmly, above the story: the Task is free again and nothing it kept is lost.
   const released = props.claimRelease == null ? null : (
     <Banner tone="info" title={text('plugins.triage.tasks.released.title', 'Released')}
@@ -170,7 +150,7 @@ function TaskStoryBody(props: React.ComponentProps<typeof TriageTaskStory> & Rea
       {job?.top != null || task.relations.subTasks !== null || props.questionSessionId == null ? null
         : <SessionQuestion candidates={[{ sessionId: props.questionSessionId }]} />}
       {released}
-      {hero}
+      <TriageTaskReturned review={props.review ?? null} complete={task.complete} agentName={props.returnedBy} place={job?.place} />
       {job?.top}
       {/* A hairline between sections, each section header the shared heading rhythm away from it (16 above, 4 over
           its body; round 2, owner 2026-12-01). */}

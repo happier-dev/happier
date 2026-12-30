@@ -5191,8 +5191,8 @@ it('shows FOLLOW readiness once on the Task page while keeping the saved status 
             expect(await page.queryByRole('button', { name: 'Change status, Ready for review' }),
                 document.body.textContent ?? '').toBeDefined();
         });
-        await expect(page.getByRole('button', { name: 'Mark completed' })).resolves.toBeDefined();
-        expect((await page.queryAllByRole('button')).filter(button => button.name === 'Mark completed')).toHaveLength(1);
+        await expect(page.getByRole('button', { name: 'Mark as done' })).resolves.toBeDefined();
+        expect((await page.queryAllByRole('button')).filter(button => button.name === 'Mark as done')).toHaveLength(1);
         await pressGraphButton(page, 'Change status, Ready for review');
         await expect(page.getByRole('menuitemradio', { name: 'In progress', state: { checked: true } })).resolves.toBeDefined();
         expect(graph.readStored('old').state).toBe('started');
@@ -5218,7 +5218,7 @@ it('keeps a failed Pi attempt In progress on the Task page', async () => {
         const page = await openGraphPage(graph, 'old', { readSession: graphPiSession(true) });
         await expect(page.findByRole('tab', { name: 'Session' })).resolves.toBeDefined();
         await expect(page.getByRole('button', { name: 'Change status, In progress' })).resolves.toBeDefined();
-        await expect(page.queryByRole('button', { name: 'Mark completed' })).resolves.toBeUndefined();
+        await expect(page.queryByRole('button', { name: 'Mark as done' })).resolves.toBeUndefined();
     } finally { await graph.kit.dispose(); }
 });
 
@@ -5231,7 +5231,7 @@ it('keeps the job page To do when its Task has settled Pi work', async () => {
         const page = await openGraphPage(graph, 'other', { readSession: graphPiSession() });
         await expect(page.getByRole('heading', { name: 'Existing job' })).resolves.toBeDefined();
         await expect(page.getByRole('button', { name: 'Change status, To do' })).resolves.toBeDefined();
-        await expect(page.queryByRole('button', { name: 'Mark completed' })).resolves.toBeUndefined();
+        await expect(page.queryByRole('button', { name: 'Mark as done' })).resolves.toBeUndefined();
     } finally { await graph.kit.dispose(); }
 });
 

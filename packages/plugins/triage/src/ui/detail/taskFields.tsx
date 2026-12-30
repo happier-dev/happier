@@ -1036,7 +1036,7 @@ export type TriageEditTaskPlacementV1 = Readonly<{
   /** The open title-and-notes editor, shown where the notes are until it is saved or cancelled. */
   form: React.ReactElement | null;
   /**
-   * The source's own move to a completed status that needs no extra fields ("Mark completed"), through the same
+   * The source's own move to a completed status that needs no extra fields ("Accept" on work that came back), through the same
    * transition write the Status menu uses; `null` when the task is already completed or the source offers none.
    */
   complete?: Readonly<{ label: string; action: string; controller: PluginUiActionControlController; disabled: boolean }> | null;
