@@ -131,6 +131,7 @@
   "plugins.documentPreviews.office.approvalFile": "文件",
   "plugins.documentPreviews.office.approvalPlace": "位置",
   "plugins.documentPreviews.office.approvalCell": "单元格",
+  "plugins.documentPreviews.office.approvalNow": "当前值",
   "plugins.documentPreviews.office.approvalValue": "新值",
   "plugins.documentPreviews.office.approvalReplaces": "替换",
   "plugins.documentPreviews.office.approvalText": "新文字",

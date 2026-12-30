@@ -131,6 +131,7 @@
   "plugins.documentPreviews.office.approvalFile": "Arquivo",
   "plugins.documentPreviews.office.approvalPlace": "Lugar",
   "plugins.documentPreviews.office.approvalCell": "Célula",
+  "plugins.documentPreviews.office.approvalNow": "Agora",
   "plugins.documentPreviews.office.approvalValue": "Novo valor",
   "plugins.documentPreviews.office.approvalReplaces": "Substitui",
   "plugins.documentPreviews.office.approvalText": "Novo texto",

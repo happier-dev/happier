@@ -131,6 +131,7 @@
   "plugins.documentPreviews.office.approvalFile": "Fitxer",
   "plugins.documentPreviews.office.approvalPlace": "Lloc",
   "plugins.documentPreviews.office.approvalCell": "Cel·la",
+  "plugins.documentPreviews.office.approvalNow": "Ara",
   "plugins.documentPreviews.office.approvalValue": "Valor nou",
   "plugins.documentPreviews.office.approvalReplaces": "Substitueix",
   "plugins.documentPreviews.office.approvalText": "Text nou",

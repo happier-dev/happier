@@ -131,6 +131,7 @@
   "plugins.documentPreviews.office.approvalFile": "Файл",
   "plugins.documentPreviews.office.approvalPlace": "Место",
   "plugins.documentPreviews.office.approvalCell": "Ячейка",
+  "plugins.documentPreviews.office.approvalNow": "Сейчас",
   "plugins.documentPreviews.office.approvalValue": "Новое значение",
   "plugins.documentPreviews.office.approvalReplaces": "Заменяет",
   "plugins.documentPreviews.office.approvalText": "Новый текст",

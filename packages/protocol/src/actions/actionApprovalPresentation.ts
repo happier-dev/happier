@@ -286,6 +286,10 @@ export type ApprovalActionFieldRow =
     note?: string;
     /** A schema version argument: present, but read only when asked for. */
     technical?: true;
+    /** The Action's author lifts this operand above a folded question's Details line. */
+    lead?: true;
+    /** Several matches of a lifted operand, one reading each, so a folded question can show the first few. */
+    values?: readonly string[];
   }>
   | Readonly<{ kind: 'structuredAnswers'; path: string; title: string; answers: readonly ApprovalStructuredAnswer[] }>
   | Readonly<{ kind: 'unrepresentable'; path: string; title: string; reason: ApprovalUnrepresentableReason }>;
@@ -2262,10 +2266,17 @@ export function projectTargetActionApprovalOperandRows(
       ? field.valueLabels[match] : undefined;
     const label = readLabel(value);
     const choice = values.length === 1 ? formatValue?.(field.path, value) : null;
-    const literal = label === undefined ? choice ?? formatApprovalFieldValues(values.map(match => {
+    const readable = values.map(match => {
       const matchLabel = readLabel(match);
       return matchLabel === undefined ? match : resolveText(matchLabel);
-    }), { preserveStructuredValues: true }) : resolveText(label);
+    });
+    // Lifted lists are read side by side (cell, value now, new value), so every match keeps its place: "–" is empty, "?" wasn't given.
+    const readLifted = (match: unknown) => match === undefined ? '?' : match === null || match === '' ? '–'
+      : formatApprovalFieldValues([match], { preserveStructuredValues: true }) ?? '?';
+    const several = field.lead && values.length > 1 && values.some(match => match !== undefined) ? readable.map(readLifted) : undefined;
+    const empty = field.lead && values.length === 1 && (value === null || value === '');
+    const literal = several ? several.join(', ') : empty ? readLifted(value)
+      : label === undefined ? choice ?? formatApprovalFieldValues(readable, { preserveStructuredValues: true }) : resolveText(label);
     const reference = choice == null && values.length === 1 ? describeApprovalOperandReference(field.path, value) : undefined;
     // A declared operand without a one-line reading reads as its own members; the exact literal stays in Technical details.
     // Several matches of one path that each name something read as those names; structured ones read as one list.
@@ -2278,9 +2289,10 @@ export function projectTargetActionApprovalOperandRows(
         values.length > 1 && values.some(match => !isApprovalScalar(match)) ? [values] : values) : undefined;
     return literal === null ? [] : [{
       kind: 'value', path: `input.${field.path}`, title: resolveText(field.title), value: literal,
+      ...(field.lead ? { lead: true as const } : {}), ...(several ? { values: several } : {}),
       ...(reference ? { reference } : {}), ...(entries ? { entries } : {}), ...(segments.at(-1) !== 'v' && isTechnicalApprovalKey(segments.at(-1)) ? { technical: true as const } : {}),
       // A declared operand set to nothing takes that value away.
-      ...(choice == null && label === undefined && value === null ? { valueFormat: 'clear' as const }
+      ...(choice == null && label === undefined && value === null && !empty ? { valueFormat: 'clear' as const }
         : choice == null && isApprovalTimestamp(field.path.split('.').at(-1), value) ? { valueFormat: 'timestamp' as const } : {}),
     }];
   });

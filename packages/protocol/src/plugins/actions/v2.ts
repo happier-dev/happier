@@ -251,6 +251,8 @@ const PluginActionConfirmationBodyV2Schema = createPluginActionConfirmationPrese
 export const PluginActionConfirmationInputFieldV2Schema = lazyZodSchema(() => z.strictObject({
   path: ActionInputPathSchema,
   title: PluginActionConfirmationTitleV2Schema,
+  /** Stands above a folded question's Details line. It only lifts this field: every other one stays readable under Details. */
+  lead: z.optional(z.literal(true)),
   /** An authored reading of exact string values. The admitted operand remains unchanged. */
   valueLabels: z.optional(z.record(z.string(), PluginActionConfirmationTitleV2Schema)),
   preview: z.optional(z.strictObject({

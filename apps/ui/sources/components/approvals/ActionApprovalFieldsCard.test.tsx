@@ -1789,6 +1789,38 @@ it('labels a grouped value by its declared words, never its translation key (VC 
     await screen.unmount();
 });
 
+it('stands the operands an Action marks above Details, and keeps every other one readable beneath', async () => {
+    const cells = Array.from({ length: 40 }, (_, index) => ({ ref: `B${index + 4}`, value: index + 100 }));
+    const present = (count: number, lead: boolean) => describeApprovalRequestFields({ kind: 'plugin_target_action', status: 'open', secretInputPaths: [],
+        input: { file: 'prices.xlsx', place: 'Prices, B4 to B9', cells: cells.slice(0, count) },
+        inputFields: [{ path: 'file', title: 'File' }, { path: 'place', title: 'Place' },
+            { path: 'cells.[].ref', title: 'Cell', ...(lead ? { lead: true as const } : {}) }] });
+    const read = async (count: number, lead: boolean) => {
+        const screen = await renderScreen(<ActionApprovalFieldsCard collapsed serverId="home-a" presentation={present(count, lead)} />);
+        const shut = screen.getTextContent();
+        await expandDisclosureAsync(screen.findAllByTestId('approvals.details-disclosure'));
+        const open = screen.getTextContent();
+        await screen.unmount();
+        return { lead: shut.slice(0, shut.indexOf(t('approvals.details'))), open };
+    };
+    const one = await read(1, true);
+    expect(one.lead).toContain('prices.xlsx');
+    expect(one.lead).toContain('B4');
+    expect(one.lead).not.toContain('Prices, B4 to B9');
+    expect(one.open).toContain('Prices, B4 to B9');
+    // Forty cells: the first few and how many more; the whole list waits under Details.
+    const many = await read(40, true);
+    expect(many.lead).toContain('B6');
+    expect(many.lead).toContain(t('taskDeletion.andMore', { count: 37 }));
+    expect(many.lead).not.toContain('B7');
+    expect(many.open).toContain('B43');
+    // Without a mark only the first fact leads, as before.
+    const plain = await read(1, false);
+    expect(plain.lead).toContain('prices.xlsx');
+    expect(plain.lead).not.toContain('Cell');
+    expect(plain.open).toContain('B4');
+});
+
 it('leads a folded card that cannot be approved with only the reason why (VC p342, p347)', async () => {
     // A request without its required folder cannot be approved.
     const presentation = describeApprovalActionFields({ actionId: 'session.spawn_new', actionArgs: {

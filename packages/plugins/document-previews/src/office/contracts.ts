@@ -60,7 +60,8 @@ export const OfficeInspectResultSchema = union([
 const setCells = object({
     kind: literal('setCells'),
     sheet: nonempty,
-    cells: array(object({ ref: cellRef, value }, closed), { minItems: 1 }),
+    // `was`: what the Agent read in the cell (a formula as "=…"). The question shows it, and the edit refuses when the cell holds something else.
+    cells: array(object({ ref: cellRef, value, was: value.optional() }, closed), { minItems: 1 }),
 }, closed);
 const replaceText = object({
     kind: literal('replaceText'), place: OfficePlaceSchema, text: string(), match: nonempty.optional(),

@@ -178,6 +178,37 @@ test('an answered change is over once somebody puts the original back', async ({
     expect(await book.reopen(sha256(prepared))).toMatchObject({ state: 'prepared', change: { changeId: id } });
 });
 
+test('a cell that holds something else than the question said is refused with what it holds', async ({ onTestFinished }) => {
+    const book = await fixture('sheet-priced.xlsx', onTestFinished);
+    const set = (cells: { ref: string; value: number; was?: string | number }[]) => book.edit(randomUUID(), book.address, [{ kind: 'setCells', sheet: 'Inputs', cells }]);
+    // The written form isn't the stored value.
+    await expect(set([{ ref: 'B6', value: 19, was: '€7' }])).rejects.toMatchObject({ code: 'hash_mismatch',
+        details: { cells: [{ sheet: 'Inputs', ref: 'B6', value: 7 }] } });
+    // A formula cell is compared by its formula, not by the number it shows.
+    const refused = await set([{ ref: 'C6', value: 1, was: 12 }]).catch((error: PluginError) => error);
+    expect(refused).toMatchObject({ code: 'hash_mismatch', details: { cells: [{ sheet: 'Inputs', ref: 'C6', value: expect.stringMatching(/^=.+/) }] } });
+    expect(await readFile(book.path)).toEqual(book.original);
+    expect(await book.reopen(sha256(book.original))).toEqual({ kind: 'no_review' });
+    const { value } = (refused as unknown as { details: { cells: { value: string }[] } }).details.cells[0]!;
+    await expect(set([{ ref: 'b6', value: 19, was: 7 }, { ref: 'C6', value: 1, was: value }])).resolves.toMatchObject({ kind: 'edited' });
+});
+
+test('a cell that shares its formula is still named as a formula, and an unknown sheet never reads as empty', async ({ onTestFinished }) => {
+    const book = await fixture('sheet-shared.xlsx', onTestFinished);
+    const set = (sheet: string, ref: string, was: string | number | null) => book.edit(randomUUID(), book.address, [{ kind: 'setCells', sheet, cells: [{ ref, value: 1, was }] }]);
+    // The file keeps D6's formula in C6 only. The number D6 shows must not pass for it.
+    const refused = await set('Inputs', 'D6', 12).catch((error: PluginError) => error);
+    expect(refused).toMatchObject({ code: 'hash_mismatch', details: { cells: [{ sheet: 'Inputs', ref: 'D6', value: '=C6+C7' }] } });
+    // An answered question keeps the message only: it names the cell, not what the cell holds.
+    expect((refused as unknown as PluginError).message).toContain('Inputs D6');
+    expect((refused as unknown as PluginError).message).not.toContain('C6+C7');
+    await expect(set('Nowhere', 'B6', null)).rejects.toMatchObject({ code: 'UNKNOWN_SHEET' });
+    expect(await readFile(book.path)).toEqual(book.original);
+    await expect(set('Inputs', 'F6', null)).resolves.toMatchObject({ kind: 'edited' });
+    await writeFile(book.path, book.original);
+    await expect(set('Inputs', 'D6', '=C6+C7')).resolves.toMatchObject({ kind: 'edited' });
+});
+
 test('lost replies are resolved by hashes and stale Undo preserves another writer', async ({ onTestFinished }) => {
     const book = await fixture('sheet-plain.xlsx', onTestFinished);
     const id = randomUUID();

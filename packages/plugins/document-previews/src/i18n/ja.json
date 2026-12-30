@@ -131,6 +131,7 @@
   "plugins.documentPreviews.office.approvalFile": "ファイル",
   "plugins.documentPreviews.office.approvalPlace": "場所",
   "plugins.documentPreviews.office.approvalCell": "セル",
+  "plugins.documentPreviews.office.approvalNow": "現在の値",
   "plugins.documentPreviews.office.approvalValue": "新しい値",
   "plugins.documentPreviews.office.approvalReplaces": "置き換える文",
   "plugins.documentPreviews.office.approvalText": "新しい文",

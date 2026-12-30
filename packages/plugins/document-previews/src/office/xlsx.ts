@@ -207,9 +207,9 @@ export async function editXlsx(run: BetterOffice, source: string, target: string
 type Delta = OfficeChange['changes'][number];
 type ComparedCell = { ref: string; before: XlsxValue; after: XlsxValue; edited: boolean; formula?: string; sameFormula: boolean };
 
-async function evaluatedCells(run: BetterOffice, file: string, sheet: string, cells: readonly ComparedCell[]) {
+async function evaluatedCells(run: BetterOffice, file: string, sheet: string, cells: readonly Pick<ComparedCell, 'ref'>[]) {
     const escapedSheet = `'${sheet.replaceAll("'", "''")}'`;
-    const evaluated = new Map<string, { value: XlsxValue | undefined; text: string | undefined }>();
+    const evaluated = new Map<string, { value: XlsxValue | undefined; text: string | undefined; formula: string | undefined }>();
     const positions = cells.map(({ ref }) => ({ ref, ...cellPosition(ref) }))
         .sort((a, b) => a.row - b.row || a.column - b.column);
     for (let first = 0; first < positions.length;) {
@@ -218,14 +218,36 @@ async function evaluatedCells(run: BetterOffice, file: string, sheet: string, ce
         // Don't ask the engine to return the blank rectangle between sparse deltas.
         while (positions[last + 1]?.row === start.row && positions[last + 1]!.column === positions[last]!.column + 1) last++;
         const end = positions[last]!;
-        for (const { a1, value, displayText } of await readCells(run, file, escapedSheet, `${start.ref}:${end.ref}`)) {
+        for (const { a1, value, formula, displayText } of await readCells(run, file, escapedSheet, `${start.ref}:${end.ref}`)) {
             if (typeof a1 === 'string') evaluated.set(a1, {
                 value: engineCellScalar(value), text: typeof displayText === 'string' ? displayText : undefined,
+                formula: typeof formula === 'string' ? formula : undefined,
             });
         }
         first = last + 1;
     }
     return evaluated;
+}
+
+/**
+ * The question showed what the Agent read in each cell. A cell that holds something else is refused.
+ * The engine reads it, as `inspect` does: the file itself keeps a shared formula in its first cell only.
+ */
+async function requireReadCells(run: BetterOffice, file: string, operations: readonly XlsxOperation[]): Promise<void> {
+    const found: { sheet: string; ref: string; value: XlsxValue }[] = [];
+    for (const { sheet, cells } of operations) {
+        const read = cells.flatMap(({ ref, was }) => was === undefined ? [] : [{ ref: ref.toUpperCase(), was }]);
+        if (!read.length) continue;
+        const held = await evaluatedCells(run, file, sheet, read);
+        for (const { ref, was } of read) {
+            const cell = held.get(ref);
+            const value = cell?.formula ? `=${cell.formula}` : cell?.value === undefined ? cell?.text ?? null : cell.value;
+            if (value !== was) found.push({ sheet, ref, value });
+        }
+    }
+    // An answered question passes on the message, not the details; the message names the cells and never what they hold.
+    if (found.length) throw new PluginError({ code: 'hash_mismatch', details: { cells: found },
+        message: `${found.map(({ sheet, ref }) => `${sheet} ${ref}`).join(', ')}: the cell doesn't hold what "was" says. Inspect it again; "was" is the stored value, or "=" and the formula when the cell has one.` });
 }
 
 export async function compareXlsx(
@@ -235,6 +257,7 @@ export async function compareXlsx(
     const before = await readWorkbook(beforeBytes, signal);
     const after = await readWorkbook(afterBytes, signal);
     if (before.size !== after.size) throw invalidWorkbook();
+    await requireReadCells(run, beforePath, operations);
     const requested = new Map<string, Set<string>>();
     for (const { sheet, cells } of operations) {
         const refs = requested.get(sheet) ?? new Set<string>();

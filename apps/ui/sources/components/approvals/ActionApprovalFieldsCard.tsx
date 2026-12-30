@@ -32,6 +32,7 @@ import { readPluginUiHostTypography } from '@/components/plugins/surfaces/plugin
 import { Text } from '@/components/ui/text/Text';
 import { useViewportClass } from '@/utils/platform/useViewportClass';
 import { t } from '@/text';
+import { joinList } from '@/utils/text/joinList';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { localizeBuiltinInputFieldTitle } from '@/text/builtinInputPrompts';
 import { useWorkflowReferenceDefinition } from '@/components/workflows/presentation/useWorkflowReferenceDefinition';
@@ -100,6 +101,8 @@ function isStandingRow(row: ApprovalFieldRow): boolean {
         || row.path === 'enrollmentIdentity.adminAccessAtCreation' || row.path === 'presetAdminAccess'
         || row.path === 'adminAccess.mode' || row.path === 'expectedAdminAccess.mode' || isPermissionRow(row) || isApprovalPageAccessRow(row);
 }
+/** How many matches of one lifted operand a folded card names before "and N more". */
+const LEAD_LIST_LIMIT = 3;
 /** An answer means nothing without its question: that comes first, and a decision that answers nothing stands beneath it. */
 function leadWithQuestion(rows: readonly ApprovalFieldRow[]): readonly ApprovalFieldRow[] {
     const asked = rows.find(row => row.kind === 'structuredAnswers');
@@ -474,8 +477,16 @@ const ApprovalFieldsReading = React.memo(function ApprovalFieldsReading(props: A
         // A card that cannot be approved leads with only the reason why, so Deny stays in a phone tray's reach (VC p347).
         const isLead = (row: typeof foldedRows[number], index: number) => noticeKeys.size > 0
             ? noticeKeys.has(row.key) : index === 0 || standingKeys.has(row.key);
-        const leadRows = foldedRows.filter(isLead);
-        const remainingRows = foldedRows.filter((row, index) => !isLead(row, index));
+        // Forty cells would push the answer off a phone: the lead names the first few, and Details keeps the whole list.
+        const longLists = new Map(cardRows.flatMap((row, index) => {
+            const source = rows[index]!;
+            return source.kind === 'value' && source.lead && source.values && source.values.length > LEAD_LIST_LIMIT ? [[row.key, source.values] as const] : [];
+        }));
+        const leadRows = foldedRows.filter(isLead).map(row => {
+            const values = row.kind === 'value' ? longLists.get(row.key) : undefined;
+            return values ? { ...row, value: joinList([...values.slice(0, LEAD_LIST_LIMIT), t('taskDeletion.andMore', { count: values.length - LEAD_LIST_LIMIT })]) } : row;
+        });
+        const remainingRows = foldedRows.filter((row, index) => !isLead(row, index) || longLists.has(row.key));
         return (
             <FoldedApprovalFacts keepInView={standingKeys.size > 0} before={threads}
                 lead={leadRows.length > 0 ? <HappierApprovalFields {...look} testID="approvals.first-fact" anatomy="stack" rows={leadRows} /> : null}

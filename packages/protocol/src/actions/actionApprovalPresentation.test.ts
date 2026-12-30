@@ -546,6 +546,26 @@ describe('approval field presentation', () => {
     expect(rows.find(row => row.path === 'input.targets.[].note')).not.toHaveProperty('entries');
   });
 
+  it('lifts only the operands the Action marks, and keeps several of one operand side by side', () => {
+    const input = { file: 'prices.xlsx', cells: [{ ref: 'B5', value: 18 }, { ref: 'B6', was: 24, value: 19 }] };
+    const inputFields = [{ path: 'file', title: 'File' }, { path: 'cells.[].was', title: 'Now', lead: true as const }];
+    const read = (fields: typeof inputFields | { path: string; title: string }[]) => describeApprovalRequestFields({
+      kind: 'plugin_target_action', secretInputPaths: [], inputFields: fields, input }).rows.filter(row => row.kind === 'value' && !row.technical);
+    const marked = read(inputFields);
+    expect(marked[0]).not.toHaveProperty('lead');
+    expect(marked[1]).toMatchObject({ title: 'Now', lead: true, value: '?, 24', values: ['?', '24'] });
+    // An empty cell reads as empty, alone and beside others; nothing is being cleared.
+    const now = (cells: unknown[], lead: boolean) => describeApprovalRequestFields({ kind: 'plugin_target_action', secretInputPaths: [], input: { cells },
+      inputFields: [{ path: 'cells.[].was', title: 'Now', ...(lead ? { lead: true as const } : {}) }] }).rows.find(row => row.kind === 'value' && row.title === 'Now');
+    expect(now([{ was: null }], true)).toMatchObject({ value: '–' });
+    expect(now([{ was: null }], true)).not.toHaveProperty('valueFormat');
+    expect(now([{ was: null }, { was: 24 }], true)).toMatchObject({ values: ['–', '24'] });
+    expect(now([{ was: null }], false)).toMatchObject({ valueFormat: 'clear' });
+    // A question kept from before the mark reads as it did.
+    expect(read([{ path: 'file', title: 'File' }, { path: 'cells.[].was', title: 'Now' }])[1]).toMatchObject({ title: 'Now', value: '24' });
+    expect(read([{ path: 'file', title: 'File' }, { path: 'cells.[].was', title: 'Now' }])[1]).not.toHaveProperty('values');
+  });
+
   it('associates each admitted publication preview with its qualified account', () => {
     const account = (localId: string, accountId: string) => ({ service: { pluginId: 'happier.social', localId }, accountId });
     const first = account('x', 'one');

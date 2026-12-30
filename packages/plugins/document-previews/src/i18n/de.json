@@ -131,6 +131,7 @@
   "plugins.documentPreviews.office.approvalFile": "Datei",
   "plugins.documentPreviews.office.approvalPlace": "Stelle",
   "plugins.documentPreviews.office.approvalCell": "Zelle",
+  "plugins.documentPreviews.office.approvalNow": "Jetzt",
   "plugins.documentPreviews.office.approvalValue": "Neuer Wert",
   "plugins.documentPreviews.office.approvalReplaces": "Ersetzt",
   "plugins.documentPreviews.office.approvalText": "Neuer Text",

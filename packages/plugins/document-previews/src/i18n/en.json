@@ -143,6 +143,7 @@
   "plugins.documentPreviews.office.approvalFile": "File",
   "plugins.documentPreviews.office.approvalPlace": "Place",
   "plugins.documentPreviews.office.approvalCell": "Cell",
+  "plugins.documentPreviews.office.approvalNow": "Now",
   "plugins.documentPreviews.office.approvalValue": "New value",
   "plugins.documentPreviews.office.approvalReplaces": "Replaces",
   "plugins.documentPreviews.office.approvalText": "New words",
