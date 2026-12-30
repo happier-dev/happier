@@ -32,8 +32,13 @@ const nothingHeld: Held = { where: thisPage, record: null };
 export function readPageEditorDraftState(source: DraftSource): Readonly<{ saved: boolean; changed: boolean }> {
     const { where, record } = heldBySource.get(source) ?? nothingHeld;
     const { versions, canUndo } = source.getSnapshot();
-    return record ? { saved: true, changed: versions !== record.draft.versions || !isSameWhere(where, record.draft.where) }
-        : { saved: false, changed: canUndo || versions.some(version => version.entries.length > 0) };
+    return record ? { saved: true, changed: !isSameVersions(versions, record.draft.versions) || !isSameWhere(where, record.draft.where) }
+        : { saved: false, changed: where !== thisPage || canUndo || versions.some(version => version.entries.length > 0) };
+}
+
+// Undo restores individual versions from history, leaving a new array around them.
+function isSameVersions(a: Snapshot['versions'], b: Snapshot['versions'] | null): boolean {
+    return a === b || (b !== null && a.length === b.length && a.every((version, index) => version === b[index]));
 }
 
 function isSameWhere(a: PageEditorWhere, b: PageEditorWhere): boolean {
@@ -55,7 +60,7 @@ export function usePageEditorRecord(source: DraftSource | undefined, binding: Pa
         audience: current.publication.audience,
         share: current.publication.share ?? null,
         named: current.publication.named ?? noNames,
-        changedSince: current.publication.versions !== source.getSnapshot().versions || !isSameWhere(where, current.publication.where),
+        changedSince: !isSameVersions(source.getSnapshot().versions, current.publication.versions) || !isSameWhere(where, current.publication.where),
     } : 'never' as const;
 
     const setWhere = useEventCallback((next: PageEditorWhere) => {

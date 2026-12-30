@@ -128,7 +128,7 @@ function openDraft(active: ActiveView, { deliveryControl, ...request }: OpenedPa
     return { ...active, request: { ...request, key: savedKey ?? randomUUID() }, reopen: savedKey !== undefined, asked: request, source, deliveryControl };
 }
 
-/** Leaving the page ends its view, not the change: the draft waits here until its editor is closed or the Account goes. */
+/** A changed draft waits when its view closes, until the Home has it or the Account goes. */
 const waitingDrafts = new Map<OpenDraft['source'], OpenDraft>();
 
 function keepWaiting(draft: OpenDraft): void {
@@ -190,7 +190,7 @@ export function usePageEditorHost(input: PageEditorHostInput): PageEditorHost {
         setDraft(null);
     });
     const close = useEventCallback(() => {
-        if (draft) waitingDrafts.delete(draft.source);
+        if (draft && !readPageEditorDraftState(draft.source).changed) waitingDrafts.delete(draft.source);
         leave();
     });
     const start = useEventCallback((mode: PageEditorMode) => {

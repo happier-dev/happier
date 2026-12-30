@@ -285,7 +285,7 @@ export type CreatedSessionFollowUpContext = Readonly<{
 
 export type NewSessionAfterCreatedSettlement = (
     | Readonly<{ status: 'accepted'; sessionId: string | null }>
-    | Readonly<{ status: 'rejected'; sessionId?: string; errorCode?: string; transferredPictureDrafts?: true; transferredFirstMessageDrafts?: true }>
+    | Readonly<{ status: 'rejected'; sessionId?: string; errorCode?: string; failure?: ActionExecuteFailure; transferredPictureDrafts?: true; transferredFirstMessageDrafts?: true }>
 ) & Readonly<{
     /** A replay settles its original launch capture and only these original picture drafts. */
     settledReplayPictureDraftIds?: readonly string[];
@@ -1309,7 +1309,7 @@ export function useCreateNewSession(params: Readonly<{
         } catch (error) {
             const failure = normalizeActionExecutorThrownError(error);
             Modal.alert(t('common.error'), t('errors.errorWithCode', { message: getErrorMessage(error instanceof Error ? error : failure.error), code: failure.errorCode }));
-            reportAfterCreatedSettlement({ status: 'rejected' });
+            reportAfterCreatedSettlement({ status: 'rejected', errorCode: failure.errorCode, failure: { ok: false, ...failure } });
             return;
         }
         if (launchesSession && !canCreateSessionWithInitialAccess(current.authoringDraft?.access, collaborationAvailabilityRef.current)) {
@@ -1918,7 +1918,7 @@ export function useCreateNewSession(params: Readonly<{
             } catch (error) {
                 const failure = normalizeActionExecutorThrownError(error);
                 Modal.alert(t('common.error'), t('errors.errorWithCode', { message: getErrorMessage(error instanceof Error ? error : failure.error), code: failure.errorCode }));
-                reportAfterCreatedSettlement({ status: 'rejected' });
+                reportAfterCreatedSettlement({ status: 'rejected', errorCode: failure.errorCode, failure: { ok: false, ...failure } });
             } finally {
                 createInFlightRef.current = false;
                 current.setIsCreating(false);
@@ -2069,6 +2069,7 @@ export function useCreateNewSession(params: Readonly<{
             },
         };
         let settlementOwnedByCanonicalOperation = false;
+        let launchRefusal: Extract<NewSessionAfterCreatedSettlement, { status: 'rejected' }> | undefined;
         let disposeOrdinaryDraftLifetime: (() => void) | undefined;
         // Settles a first message this launch presented at commit, on every exit (the `finally` below).
         let settlePresentedFirstTurnOnExit: (() => void) | undefined;
@@ -2991,15 +2992,16 @@ export function useCreateNewSession(params: Readonly<{
 
             if (shouldSpawnForNewSessionLaunchAttempt(launchAttempt)) {
                 if (!agentTarget && !poolSuppliesLaunchRoute && !inheritsStartAgent) {
+                    const errorCode = 'agent_unavailable';
+                    const reason = t('newSession.agentUnavailable');
+                    launchRefusal = { status: 'rejected', errorCode };
                     launchAttempt = markNewSessionLaunchAttemptFailed(launchAttempt, {
                         phase: 'spawning',
-                        error: Object.assign(new Error(t('newSession.agentUnavailable')), { code: 'agent_unavailable' }),
+                        error: Object.assign(new Error(reason), { code: errorCode }),
                         retryable: false,
                     });
                     endLaunchAttempt(launchAttempt.attemptId);
-                    showStartFailure({ ...startFailureTitle('agent_unavailable'),
-                        reason: t('newSession.agentUnavailable'), code: 'agent_unavailable',
-                    }, false);
+                    showStartFailure({ ...startFailureTitle(errorCode), reason, code: errorCode }, false);
                     current.setIsCreating(false);
                     return;
                 }
@@ -3336,7 +3338,17 @@ export function useCreateNewSession(params: Readonly<{
                     ...readSessionSpawnFailureTechnicalDetails(spawnFailure),
                     ...(launchFailureCause ? { causePhase: launchFailureCause.phase, reason: launchFailureCause.failureReason } : {}),
                 };
-                const hasCommittedSession = Boolean(createdSessionId || (spawnFailure && 'sessionId' in spawnFailure && spawnFailure.sessionId));
+                const refusedSessionId = createdSessionId ?? (spawnFailure && 'sessionId' in spawnFailure ? spawnFailure.sessionId : undefined);
+                const hasCommittedSession = Boolean(refusedSessionId);
+                const projectedFailure = spawnFailure ? projectSessionSpawnNewRefusalFailureV1(spawnFailure) : undefined;
+                let terminalFailure = actionResult.ok ? projectedFailure : actionResult;
+                if (terminalFailure && !terminalFailure.failureCause && projectedFailure?.failureCause) {
+                    terminalFailure = { ...terminalFailure, failureCause: projectedFailure.failureCause };
+                }
+                if (terminalFailure) {
+                    launchRefusal = { status: 'rejected', errorCode: terminalFailure.errorCode, failure: terminalFailure,
+                        ...(refusedSessionId ? { sessionId: refusedSessionId } : {}) };
+                }
                 const poolFailure = spawnFailure && readSessionSpawnMultiProviderPoolFailure(spawnFailure);
                 if (spawnFailure && poolFailure) {
                     endLaunchAttempt(launchAttempt.attemptId);
@@ -4197,6 +4209,7 @@ export function useCreateNewSession(params: Readonly<{
             // A thrown launch failure reads as its typed refusal's copy, or else the start-failure sentence;
             // exception text ("Failed to fetch") and codes stay behind Technical details, never in the body.
             const failure = normalizeActionExecutorThrownError(error);
+            launchRefusal ??= { status: 'rejected', errorCode: failure.errorCode, failure: { ok: false, ...failure } };
             showStartFailure({
                 ...startFailureTitle(failure.errorCode),
                 reason: error instanceof NewSessionInstructionsPreparationError
@@ -4221,7 +4234,7 @@ export function useCreateNewSession(params: Readonly<{
             capturedOrdinarySourceAccount?.dispose();
             capturedOrdinaryTargetAccount?.dispose();
             if (!settlementOwnedByCanonicalOperation) {
-                reportAfterCreatedSettlement({ status: 'rejected' });
+                reportAfterCreatedSettlement(launchRefusal ?? { status: 'rejected' });
             }
             if (launchOutlivesSurfaceRef.current && !backgroundLaunchSettled) newSessionBackgroundLaunches.ended();
             backgroundableLaunchInFlightRef.current = false;

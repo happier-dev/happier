@@ -30,7 +30,7 @@ import { PageEditorPanel } from './PageEditorPanel';
 import { PageEditorPhoneBar, PageEditorRow } from './PageEditorRow';
 import { usePageEditorScreenOf, type PageEditorScreen } from './pageEditorScreen';
 import { PageEditorStage, type PageEditorSayControl } from './PageEditorStage';
-import { operationWords, PageEventPanel } from './PageEventPanel';
+import { PageEventPanel, presentPageEditorOperationFailure } from './PageEventPanel';
 import { PageLookBar, PageLookFoot } from './PageLook';
 import { usePageEditorHost, usePageEditorPress, type PageEditorHost, type PageEditorHostInput, type PageEditorMode, type PageEditorPending } from './usePageEditorHost';
 
@@ -189,7 +189,11 @@ function useSay({ active, lifetime }: Words): PageEditorSayControl | null {
         files,
         send: async (text) => {
             try { await editor.say(text); return true; } catch (error) {
-                if (error instanceof PageEditorSessionError && error.failure) alertActionExecutionFailure(error.failure, { title: t('pageEditor.notSent') });
+                if (error instanceof PageEditorSessionError) {
+                    alertActionExecutionFailure(error.failure ?? { ok: false, errorCode: error.code, error: error.code }, {
+                        title: t('pageEditor.notSent'), fallbackMessage: t('pageEditor.notSentBody'), closedCodesOnly: true,
+                    });
+                }
                 else void Modal.alert(t('pageEditor.notSent'), t('pageEditor.notSentBody'));
                 return false;
             }
@@ -248,8 +252,10 @@ function Panel({ active, screen, lifetime, compact }: Editing) {
 function presentResult(result: PageEditorOperationResult, onOpenApproval: (approvalId: string) => void) {
     if (result.kind === 'ok') return;
     if (result.kind === 'approvalNeeded') onOpenApproval(result.approvalId);
-    else if (result.kind === 'refused' && result.failure) alertActionExecutionFailure(result.failure);
-    else void Modal.alert(t('pageEditor.notDone'), operationWords(result));
+    else {
+        const words = presentPageEditorOperationFailure(result);
+        if (words) void Modal.alert(t('pageEditor.notDone'), words);
+    }
 }
 
 function readPath(address: string): string {

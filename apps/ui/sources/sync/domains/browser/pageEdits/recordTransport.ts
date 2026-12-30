@@ -19,7 +19,7 @@ import {
 import type { z } from 'zod';
 
 import {
-    createPageEditorRecord, type PageEditorRecordDraft, type PageEditorRecordPorts, type PageEditorRecordSnapshot,
+    createPageEditorRecord, type PageEditorAddressNotChecked, type PageEditorRecordDraft, type PageEditorRecordPorts, type PageEditorRecordSnapshot,
 } from './record';
 
 type Target = Parameters<NonNullable<PageEditorRecordPorts['reopen']>>[0];
@@ -42,7 +42,7 @@ export type AdmittedPageEditorVersionActions = Readonly<{
     turnOff(input: Target & { expectedRevision: number }): Promise<Outcome<WriteReceipt>>;
 }>;
 
-export type PreparePageEditorPublication = (input: PublicationRequest, current: Serving | null) => Promise<Outcome<
+export type PreparePageEditorPublication = (input: PublicationRequest, current: Serving | null) => Promise<PageEditorAddressNotChecked | Outcome<
     Required<Pick<SaveInput, 'serving' | 'pageFiles'>> & Pick<SaveInput, 'originDomains'>
 >>;
 

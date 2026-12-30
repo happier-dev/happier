@@ -2,8 +2,11 @@ import { useMemo, type ComponentProps } from 'react';
 import { parseLocator } from '@happier-dev/protocol/browser/automation/locators';
 import { BrowserDiagnosticsElementPickerResultV1Schema, type BrowserDiagnosticsElementPickerResultV1 } from '@happier-dev/protocol/browser/diagnostics/v1';
 
+import type { BrowserContextCapabilities } from '@happier-dev/protocol/features/payload/capabilities/browserCapabilities';
+
 import type { BrowserShell } from '@/components/browser/BrowserShell';
 import type { useBrowserStreamedChrome } from '@/components/browser/streamed/BrowserStreamedSurfaceScope';
+import { useFeatureDetails } from '@/hooks/server/useFeatureDetails';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { randomUUID } from '@/platform/randomUUID';
 import { PAGE_EDITOR_PREVIEW_BUNDLE } from '@/sync/domains/browser/pageEdits/previewBundle.generated';
@@ -79,9 +82,13 @@ export function usePageEditorRuntime({ view, lifetime, browserDiagnostics, brows
     const captureProvider = browserContext?.managedAnnotationCaptureProvider ? browserContext.annotationCaptureProvider : null;
     const contextScope = browserContext?.accountScope;
     const contextEnabled = browserContext?.enabled !== false && !!browserContext;
-    const contextCapabilities = browserContext?.contextCapabilities;
+    const homeContextCapabilities = useFeatureDetails<BrowserContextCapabilities | undefined>({
+        featureId: 'browser.context', scope: { scopeKind: 'spawn', serverId: managed ? lifetime?.scope.serverId : null },
+        fallback: undefined, select: features => features.capabilities.browser?.context,
+    });
     const contextAllowed = contextEnabled && (!contextScope || !!lifetime && areServerAccountScopesEqual(lifetime.scope, contextScope));
     const captureAllowed = !browserContext || contextAllowed;
+    const contextCapabilities = contextAllowed ? browserContext?.contextCapabilities ?? homeContextCapabilities : homeContextCapabilities;
     const scale = viewport?.deviceScaleFactor;
     const readView = useEventCallback(() => view);
 
@@ -154,16 +161,15 @@ export function usePageEditorRuntime({ view, lifetime, browserDiagnostics, brows
                     } };
                 },
             },
-            ...(contextAllowed && contextCapabilities ? {
-                readBrowserContext: () => {
-                    const current = readDocument();
-                    if (!current) return null;
-                    return { view: current, browserContextEnabled: true, contextCapabilities,
-                        capturePage: (signal: AbortSignal) => execute('browser.context.capturePage', requestScope, { signal }) };
-                },
-            } : {}),
+            // Project pages need no Session annotation model. The Machine Action decides capture for this document.
+            readBrowserContext: () => {
+                const current = readDocument();
+                if (!current) return null;
+                return { view: current, browserContextEnabled: true, contextCapabilities,
+                    capturePage: (signal: AbortSignal) => execute('browser.context.capturePage', requestScope, { signal }) };
+            },
         };
         return { deviceShown: 'computers', diagnostics };
     }, [compact, managed, browserSessionId, viewId, navigationGeneration, currentUrl, lifetime, executeForDocument,
-        scale, contextAllowed, contextCapabilities, captureAllowed, captureProvider, captureMachineId, captureServerId, readView]);
+        scale, contextCapabilities, captureAllowed, captureProvider, captureMachineId, captureServerId, readView]);
 }

@@ -72,6 +72,20 @@ function createHomeBoundary(
 }
 
 describe('page editor record transport', () => {
+    it('keeps an unchecked address distinct from an Action refusal and leaves the draft unpublished', async () => {
+        const { actions, storedDraft } = createHomeBoundary(null);
+        const unchecked = createPageEditorRecordTransport(target, actions, async () => ({
+            ok: false, reason: 'addressNotChecked',
+        }));
+        const inputs = { audience: 'onlyUs', share: null, compareWithToday: false, name: draft.name } as const;
+        expect(await unchecked.publish(null, draft, 'a', inputs)).toEqual({ kind: 'refused', reason: 'addressNotChecked' });
+        expect(storedDraft()).toBeUndefined();
+
+        const denial = { ok: false, errorCode: 'deployment_access_denied', error: 'Denied', requestId: 'home-denial' } as const;
+        const denied = createPageEditorRecordTransport(target, actions, async () => denial);
+        expect(await denied.publish(null, draft, 'a', inputs)).toEqual({ kind: 'refused', failure: denial });
+    });
+
     it('reopens a first private draft by the event key with authors and hidden entries intact', async () => {
         const { actions } = createHomeBoundary(null);
         const first = createPageEditorRecordTransport(target, actions);

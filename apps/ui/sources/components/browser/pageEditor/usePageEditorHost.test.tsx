@@ -1,4 +1,6 @@
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { PROJECT_SOURCE_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
+import { DeploymentDomainHeaderV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainHeaderV1';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { deleteServerFeaturesSnapshot, primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
@@ -32,6 +34,7 @@ import { readCountedPagePart, usePageEditorHost, type PageEditorHostInput } from
 const transport = vi.hoisted(() => ({
     listEnvironments: vi.fn<DeploymentReadTransportV1['listEnvironments']>(),
     readEnvironment: vi.fn<DeploymentReadTransportV1['readEnvironment']>(),
+    listDomains: vi.fn<NonNullable<DeploymentReadTransportV1['listDomains']>>(),
     execute: vi.fn(),
 }));
 
@@ -178,9 +181,30 @@ it('gives the unpublished changes back when the person returns to the page, and 
         await open(page);
         expect(reopened).toBe(2);
         await act(async () => { hook.getCurrent().active?.editor.change(put); });
-        // Closing the editor puts the change away.
+        await act(async () => { hook.getCurrent().active?.close(); });
+        expect(hook.getCurrent().active).toBeNull();
+        await open(page);
+        expect(hook.getCurrent().active?.editor.draft.entries).toMatchObject([{ id: 'headline' }]);
+        await act(async () => { hook.getCurrent().active?.editor.change({ kind: 'undoLast' }); });
+        expect(hook.getCurrent().active?.editor.publishState).toMatchObject({ changedSince: false });
         await act(async () => { hook.getCurrent().active?.close(); });
         await open(page);
+        expect(reopened).toBe(3);
+        expect(hook.getCurrent().active?.editor.draft.entries).toEqual([]);
+        await act(async () => { hook.getCurrent().active?.close(); });
+
+        const { key: _key, ...newChange } = page;
+        await open(newChange);
+        const firstKey = hook.getCurrent().active?.request.key;
+        expect(firstKey).toBeTruthy();
+        await act(async () => { hook.getCurrent().active?.editor.change(put); });
+        await act(async () => { hook.getCurrent().active?.close(); });
+        await open(newChange);
+        expect(hook.getCurrent().active).toMatchObject({ request: { key: firstKey }, editor: { draft: { entries: [{ id: 'headline' }] } } });
+        await act(async () => { hook.getCurrent().active?.editor.change({ kind: 'undoLast' }); });
+        await act(async () => { hook.getCurrent().active?.close(); });
+        await open(newChange);
+        expect(hook.getCurrent().active?.request.key).not.toBe(firstKey);
         expect(hook.getCurrent().active?.editor.draft.entries).toEqual([]);
         await act(async () => { hook.getCurrent().active?.close(); });
     } finally { await hook.unmount(); }
@@ -410,6 +434,51 @@ it('answers when the target or Account cannot open an editor', async () => {
         await act(async () => { hook.getCurrent().start('change'); });
         expect(hook.getCurrent().pending?.kind).toBe('unavailable');
     } finally { await hook.unmount(); }
+});
+
+it('distinguishes an unchecked page address from a Home permission refusal', async () => {
+    const home = await upsertServerProfile({ serverUrl: 'https://publish-preview.test' });
+    const owner = { ...lifetime, scope: { ...lifetime.scope, serverId: home.id } };
+    const domain = DeploymentDomainHeaderV1Schema.parse({ v: 1, id: 'public-domain', environmentId: request.environmentId,
+        targetLinkId: 'target', revision: 1, state: 'pending', createdByAccountId: 'requester', createdAtMs: 1, updatedAtMs: 1,
+        contentArtifactId: 'domain-content', contentHeaderVersion: 1, contentBodyVersion: 1 });
+    const configured = { domain, title: 'Site', content: { hostname: 'site.test', target: { service: 'web', containerPort: 3000 } } };
+    const denied = { ok: false as const, errorCode: 'deployment_access_denied', error: 'deployment_access_denied', requestId: 'home-denied' };
+    transport.execute.mockResolvedValue(denied);
+    const hook = await renderHook(() => usePageEditorHost({ lifetime: owner, view }));
+    try {
+        await act(async () => {
+            await openPageEditor({ address: request.address, projectSourceId: request.projectSourceId, environmentId: request.environmentId },
+                { lifetime: owner, open: async (_target, { onOpened }) => {
+                    onOpened(view);
+                    return { ok: true, result: { v: 1, commandId: 'open', status: 'dispatched', adapterKind: 'chromiumSidecar',
+                        events: [], outcome: 'workspaceTab' } };
+                } });
+        });
+        expect(hook.getCurrent().active?.mode).toBe('change');
+        const publish = () => hook.getCurrent().active?.editor.publish({
+            audience: 'onlyUs', name: 'Site', compareWithToday: false, share: null,
+        });
+        await act(async () => {
+            transport.listDomains.mockResolvedValueOnce({ ok: true, value: { items: [], nextCursor: null } });
+            expect(await publish()).toEqual({ kind: 'refused', reason: 'addressNotChecked' });
+
+            transport.listDomains.mockResolvedValueOnce({ ok: true, value: { items: [configured], nextCursor: null } });
+            expect(await publish()).toEqual({ kind: 'refused', reason: 'addressNotChecked' });
+            expect(transport.execute).not.toHaveBeenCalledWith(PROJECT_SOURCE_READ_ACTION_ID_V1, expect.anything(), expect.anything());
+
+            transport.listDomains.mockResolvedValueOnce({ ok: true, value: { items: [
+                { ...configured, domain: { ...domain, state: 'active' } },
+            ], nextCursor: null } });
+            expect(await publish()).toEqual({ kind: 'refused', failure: denied });
+            expect(transport.execute).toHaveBeenCalledWith(PROJECT_SOURCE_READ_ACTION_ID_V1, expect.anything(), expect.anything());
+        });
+    } finally {
+        await act(async () => { hook.getCurrent().active?.close(); });
+        await hook.unmount();
+        transport.listDomains.mockReset();
+        transport.execute.mockReset();
+    }
 });
 
 it('offers only covering running variants and keeps both places on one published event', async () => {

@@ -125,6 +125,10 @@ it('uses the admitted managed page receipt and preserves a later privacy refusal
 it('keeps the committed Session when its first input is refused', async () => {
     const { browser, lifetime } = fixture();
     const laterTargets: unknown[] = [];
+    const failure = { ok: false, errorCode: 'session_input_storage_unavailable', error: 'First input refused',
+        requestId: 'original-send' } as const;
+    const laterFailure = { ok: false, errorCode: 'action_account_scope_changed', error: 'Scope changed',
+        requestId: 'later-send' } as const;
     const say = createPageEditorSay({
         lifetime,
         readBrowser: () => browser,
@@ -132,19 +136,24 @@ it('keeps the committed Session when its first input is refused', async () => {
             submit(input) {
                 return submitPageEditorFirstMessage(async options => {
                     options.onAfterCreatedSettled?.({
-                        status: 'rejected', sessionId: 'committed-before-refusal', errorCode: 'session_input_storage_unavailable',
+                        status: 'rejected', sessionId: 'committed-before-refusal', errorCode: failure.errorCode, failure,
                     });
                 }, input);
             } }),
         executeAction: async (_id, input) => {
             laterTargets.push(input);
+            if (laterTargets.length === 1) return laterFailure;
             return { ok: true, result: { status: 'accepted', localId: 'later-receipt' } };
         },
     });
 
-    await expect(say.session.say('A refused message', null)).rejects.toMatchObject({ code: 'session_input_storage_unavailable' });
+    await expect(say.session.say('A refused message', null)).rejects.toMatchObject({ code: failure.errorCode, failure });
+    await expect(say.session.say('A later refused message', null)).rejects.toMatchObject({ code: laterFailure.errorCode, failure: laterFailure });
     await expect(say.session.say('An allowed message', null)).resolves.toEqual({ sessionId: 'committed-before-refusal' });
-    expect(laterTargets).toMatchObject([{ sessionId: 'committed-before-refusal', message: 'An allowed message' }]);
+    expect(laterTargets).toMatchObject([
+        { sessionId: 'committed-before-refusal', message: 'A later refused message' },
+        { sessionId: 'committed-before-refusal', message: 'An allowed message' },
+    ]);
 });
 
 it('retires sends on draft replacement and ignores the earlier draft’s composer while the new composer loads', async () => {

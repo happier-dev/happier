@@ -16,6 +16,7 @@ import type { downloadDaemonWorkspaceFileToDestination } from '@/sync/domains/tr
 import { useBrowserDiagnosticsRuntime } from '../diagnostics/useBrowserDiagnosticsRuntime';
 import { usePageEditor, type PageEditorBinding } from './usePageEditor';
 import { usePageEditorRuntime } from './usePageEditorRuntime';
+import { createPageEditorSay } from './usePageEditorSay';
 
 const { machineRpc, download } = vi.hoisted(() => ({ machineRpc: vi.fn(), download: vi.fn() }));
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -80,6 +81,50 @@ it('uses only the displayed Account and managed document to pick in CSS pixels o
     await hook.rerender();
     expect(hook.getCurrent().diagnostics).toBeUndefined();
     expect(execute).toHaveBeenCalledTimes(1);
+});
+
+it('sends the displayed Project page before any Session context model exists and preserves Browser privacy', async () => {
+    let blocked = false;
+    const execute: FrontDoorActionExecute = async (id, input) => {
+        expect(id).toBe('browser.context.capturePage');
+        expect(input).toMatchObject({ browserSessionId: view.browserSessionId, viewId: view.viewId,
+            navigationGeneration: view.navigationGeneration });
+        return { ok: true, result: {
+            v: 1, kind: 'browserPageReference', contextId: 'live-page', capturedAtMs: 1000, sourceViewId: view.viewId,
+            sourceAdapterKind: 'chromiumSidecar', fidelity: 'cdp', navigationGeneration: view.navigationGeneration,
+            ...(blocked
+                ? { lifecycleState: 'sensitiveFieldsPresent', redactionLevel: 'blocked', disabledReason: 'Browser policy refused capture' }
+                : { lifecycleState: 'available', redactionLevel: 'metadataOnly', url: view.currentUrl }),
+        } };
+    };
+    const hook = await renderHook(() => {
+        const browserDiagnostics = useBrowserDiagnosticsRuntime({
+            view, enabled: true, daemonSnapshotMachineId: 'machine', daemonSnapshotServerId: lifetime.scope.serverId,
+            actionExecute: execute, actionContext: { serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId },
+        });
+        return usePageEditorRuntime({ view, lifetime, browserDiagnostics, browserContext: null, viewport: null });
+    });
+    const submit = vi.fn(async () => ({ kind: 'sent' as const, sessionId: 'first-session' }));
+    const say = createPageEditorSay({ lifetime,
+        readBrowser: () => hook.getCurrent().diagnostics?.readBrowserContext?.() ?? null,
+        readNewSession: () => ({ agent: null, submit }),
+    });
+    try {
+        blocked = true;
+        await expect(say.session.say('Tell me about this page', null)).rejects.toMatchObject({
+            code: 'browser_context_sensitive_fields_present',
+        });
+        expect(submit).not.toHaveBeenCalled();
+        blocked = false;
+        await expect(say.session.say('Tell me about this page', null)).resolves.toMatchObject({ sessionId: 'first-session' });
+        expect(submit).toHaveBeenCalledWith(expect.objectContaining({ text: 'Tell me about this page',
+            structuredInput: expect.objectContaining({ browserContext: expect.objectContaining({
+                contexts: [expect.objectContaining({ kind: 'browserPageReference', url: view.currentUrl })],
+            }) }),
+        }));
+    } finally {
+        await hook.unmount();
+    }
 });
 
 it('takes the changed version picture from the displayed document after its edits apply', async () => {

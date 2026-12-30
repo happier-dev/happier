@@ -12,6 +12,7 @@ import { publishPresentationNotice, retirePresentationNotice } from '@/component
 import { Typography } from '@/constants/Typography';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import type { PageEditorEntry, PageEditorEventRule, PageEditorOperationResult, PageEditorPart, PageEditorPartReference, PageEditorSelection } from '@/sync/domains/browser/pageEdits/types';
+import { alertActionExecutionFailure } from '@/sync/ops/actions/alertActionExecutionFailure';
 import { t } from '@/text';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
@@ -157,7 +158,7 @@ export const PageEventPanel = React.memo(function PageEventPanel({ screen, path,
         setRefused(null);
         try {
             const result = await onPublish(shownName.trim());
-            if (result.kind !== 'ok') setRefused(operationWords(result));
+            if (result.kind !== 'ok') setRefused(presentPageEditorOperationFailure(result));
         } finally { setBusy(false); }
     };
     const point = (next: 'place' | 'confirmation') => { editor.clearSelection(); setPointing(next); };
@@ -244,9 +245,19 @@ export function operationWords(result: Exclude<PageEditorOperationResult, { kind
     switch (result.kind) {
         case 'approvalNeeded': return t('pageEditor.waitsForApproval');
         case 'changed': return t('pageEditor.changedMeanwhile');
-        case 'refused': return t('pageEditor.refused');
+        case 'refused': return t(result.failure?.errorCode === 'deployment_access_denied' ? 'pageEditor.refused' : 'pageEditor.unavailable');
         case 'unavailable': return t('pageEditor.unavailable');
     }
+}
+
+export function presentPageEditorOperationFailure(result: Exclude<PageEditorOperationResult, { kind: 'ok' }>): string | null {
+    const fallbackMessage = operationWords(result);
+    if ((result.kind === 'refused' || result.kind === 'changed') && result.failure
+        && result.failure.errorCode !== 'deployment_access_denied') {
+        alertActionExecutionFailure(result.failure, { title: t('pageEditor.notDone'), fallbackMessage, closedCodesOnly: true });
+        return null;
+    }
+    return fallbackMessage;
 }
 
 function tryWords(what: What): string {

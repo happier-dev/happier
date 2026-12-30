@@ -110,10 +110,13 @@ function createSource(lifetime: ServerAccountScopeLifetime, projectSourceId: str
         const retirement = lifetime.onRetire(() => controller.abort());
         try {
             let cursor: string | undefined;
+            let incomplete = false;
             do {
                 const domains = await transport.listDomains(scope, environmentId, { cursor }, { signal: controller.signal });
                 if (!domains.ok) return { ...failed(domains.failure.code), ...domains.failure };
-                const domain = domains.value.items.find(({ content }) => {
+                incomplete ||= domains.value.coverage === 'partial';
+                const domain = domains.value.items.find(({ domain, content }) => {
+                    if (domain.state !== 'active' || domain.deletedAtMs != null) return false;
                     const address = readDeploymentDomainServingUrlV1(content);
                     return address !== null && new URL(address).origin === pages[0]!.origin;
                 });
@@ -122,7 +125,7 @@ function createSource(lifetime: ServerAccountScopeLifetime, projectSourceId: str
                 }
                 cursor = domains.value.nextCursor ?? undefined;
             } while (cursor !== undefined);
-            return failed('deployment_access_denied');
+            return incomplete ? failed('deployment_content_unavailable') : { ok: false, reason: 'addressNotChecked' };
         } finally {
             retirement.dispose();
         }

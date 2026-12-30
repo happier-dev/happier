@@ -22,7 +22,7 @@ import type { PageEditor, PageEditorPublishInput, PageEditorWhere } from '@/sync
 import { t } from '@/text';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
-import { operationWords } from './PageEventPanel';
+import { presentPageEditorOperationFailure } from './PageEventPanel';
 import { partSelector } from './pageEditorScreen';
 
 const USUAL_SHARE = 20;
@@ -94,7 +94,10 @@ function PublishSheet({ editor, pictures, path, name: givenName, flag, publish, 
         try {
             const result = await publish({ audience: sameAsNow ? 'unchanged' : audience, name: name.trim() || givenName, compareWithToday: goesOn, share: audience === 'share' ? share : null });
             if (result.kind === 'approvalNeeded') setNote({ text: t('pageEditor.waitsForApproval'), approvalId: result.approvalId });
-            else if (result.kind !== 'ok') setNote({ text: operationWords(result) });
+            else if (result.kind !== 'ok') {
+                const text = presentPageEditorOperationFailure(result);
+                if (text) setNote({ text });
+            }
             else if (goesOn && result.key !== undefined) { onClose(); onStartTest({ key: result.key, revision: result.revision, share }); }
             else { onClose(); if (result.key !== undefined) onPublished(result.key); }
         } finally { setBusy(false); }

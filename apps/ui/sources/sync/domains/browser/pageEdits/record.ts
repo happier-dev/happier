@@ -4,7 +4,7 @@ import {
     type ActionExecuteFailure,
 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
-import type { PageEditorPublishInput, PageEditorPublishState, PageEditorVersion, PageEditorVersionId, PageEditorWhere } from './types';
+import type { PageEditorPublicationRefusalReason, PageEditorPublishInput, PageEditorPublishState, PageEditorVersion, PageEditorVersionId, PageEditorWhere } from './types';
 
 type RecordTarget = Readonly<{ environmentId: string; key: string }>;
 type RecordMutation = Readonly<RecordTarget & { expectedRevision: number | null }>;
@@ -29,12 +29,15 @@ export type PageEditorRecordSnapshot = Readonly<{
 export type PageEditorRecordResult<T> =
     | Readonly<{ kind: 'ok'; value: T }>
     | Readonly<{ kind: 'changed' | 'refused'; failure: ActionExecuteFailure }>
-    | Readonly<{ kind: 'refused'; reason: 'invalidShare' }>
+    | Readonly<{ kind: 'refused'; reason: PageEditorPublicationRefusalReason }>
     | Readonly<{ kind: 'approvalNeeded'; approvalId: string; approval: ActionApprovalRequestCreatedResult }>
     | Readonly<{ kind: 'unavailable'; block: 'versionRecordUnavailable' | 'privateDraftSaveUnavailable' | 'revisionPublishingUnavailable' }>;
 
+export type PageEditorAddressNotChecked = Readonly<{ ok: false; reason: Extract<PageEditorPublicationRefusalReason, 'addressNotChecked'> }>;
+
 type RecordActionResult<T> =
     | ActionExecuteFailure
+    | PageEditorAddressNotChecked
     | Readonly<{ ok: true; result: T | ActionApprovalRequestCreatedResult }>;
 
 // The Home/Artifact owner receives and opens the private record. The publication
@@ -70,6 +73,7 @@ function isApproval(value: unknown): value is ActionApprovalRequestCreatedResult
 
 function readRecordResult<T>(response: RecordActionResult<T>): PageEditorRecordResult<T> {
     if (!response.ok) {
+        if ('reason' in response) return { kind: 'refused', reason: response.reason };
         return { kind: response.errorCode === 'deployment_conflict' ? 'changed' : 'refused', failure: response };
     }
     const result = response.result;

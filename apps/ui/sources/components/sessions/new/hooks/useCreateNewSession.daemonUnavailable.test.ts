@@ -1349,7 +1349,15 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     const params = createRetryParams(context.storageState.settings, { draftScope: context.scope,
       targetServerId: context.scope.serverId, allowedTargetServerIds: [context.scope.serverId], permissionMode: 'read-only' });
     const hook = await renderHook(() => context.useCreateNewSession(params));
-    await act(async () => { await hook.getCurrent().handleCreateSession(); });
+    const settlement = vi.fn();
+    await act(async () => { await hook.getCurrent().handleCreateSession({ onAfterCreatedSettled: settlement }); });
+    expect(settlement).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      status: 'rejected', errorCode: 'spawn_failed',
+      failure: expect.objectContaining({
+        ok: false, errorCode: 'spawn_failed',
+        failureCause: expect.objectContaining({ phase: 'session.launch.client_start', errorCode: 'workspace_preparation_failed' }),
+      }),
+    }));
     expect(context.modalAlertSpy).not.toHaveBeenCalled();
     const failure = readStartFailure(hook.getCurrent());
     expect(failure.text).toContain(launchMessage);
@@ -1365,14 +1373,15 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
   });
 
   it('explains an unavailable Agent before any Session creation', async () => {
-    const { useCreateNewSession, modalAlertSpy, storageState, sessionSpawnNewActionBoundarySpy } = await setupHarness();
+    const { useCreateNewSession, storageState, sessionSpawnNewActionBoundarySpy } = await setupHarness();
     const params = createRetryParams(storageState.settings, {
       spawnBackendTarget: { kind: 'backend', backendId: 'missing-plugin-agent' },
     });
     const hook = await renderHook(() => useCreateNewSession(params));
-    await act(async () => { await hook.getCurrent().handleCreateSession(); });
-    expect(modalAlertSpy.mock.calls.at(-1)?.[1]).toContain('agent_unavailable');
-    expect(modalAlertSpy.mock.calls.at(-1)?.[1]).toContain('newSession.agentUnavailable');
+    const settlement = vi.fn();
+    await act(async () => { await hook.getCurrent().handleCreateSession({ onAfterCreatedSettled: settlement }); });
+    expect(readStartFailure(hook.getCurrent()).text).toContain('newSession.agentUnavailable');
+    expect(settlement).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ status: 'rejected', errorCode: 'agent_unavailable' }));
     expect(sessionSpawnNewActionBoundarySpy).not.toHaveBeenCalled();
     await hook.unmount();
   });
@@ -1753,7 +1762,9 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     expect(launch.settlement).not.toHaveBeenCalled();
     await act(async () => { launch.decide(false); });
     await launch.waitForCreation();
-    expect(launch.settlement).toHaveBeenCalledWith({ status: 'rejected' });
+    expect(launch.settlement).toHaveBeenCalledWith(expect.objectContaining({
+      status: 'rejected', errorCode: 'approval_canceled', failure: expect.objectContaining({ effectAttempted: false }),
+    }));
     expect(launch.hook.getCurrent().isCreating).toBe(false);
     expect(launch.uploadedBytes).toEqual([]);
     expect(launch.submittedMessages).toEqual([]);
@@ -3263,7 +3274,9 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     try {
       await act(async () => { await hook.getCurrent().handleCreateSession({ onAfterCreatedSettled: settlement }); });
       expect(hook.getCurrent().isCreating).toBe(false);
-      expect(settlement).toHaveBeenCalledWith({ status: 'rejected' });
+      expect(settlement).toHaveBeenCalledWith(expect.objectContaining({ status: 'rejected', errorCode: 'spawn_failed',
+        failure: expect.objectContaining({ failureCause: expect.objectContaining({ errorCode: 'filesystem_identity_custody_unavailable' }) }),
+      }));
       expect(readStartFailure(hook.getCurrent()).text).not.toBe('');
       expect(attempts.mock.calls.at(-1)?.[0]).toBeNull();
       expect(context.sessionSpawnNewActionBoundarySpy).not.toHaveBeenCalled();

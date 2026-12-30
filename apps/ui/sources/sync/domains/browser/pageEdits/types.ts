@@ -142,12 +142,15 @@ export type PageEditorPublishState = 'never' | Readonly<{
     changedSince: boolean;
 }>;
 
+export type PageEditorPublicationRefusalReason = 'invalidShare' | 'addressNotChecked';
+
 export type PageEditorOperationResult =
     | Readonly<{ kind: 'ok'; key?: never; revision?: never }>
     | Readonly<{ kind: 'ok'; key: string; revision: number }>
     | Readonly<{ kind: 'approvalNeeded'; approvalId: string }>
-    | Readonly<{ kind: 'refused'; reason?: 'invalidShare'; failure?: ActionExecuteFailure }>
-    | Readonly<{ kind: 'changed' | 'unavailable' }>;
+    | Readonly<{ kind: 'refused'; reason?: PageEditorPublicationRefusalReason; failure?: ActionExecuteFailure }>
+    | Readonly<{ kind: 'changed'; failure?: ActionExecuteFailure }>
+    | Readonly<{ kind: 'unavailable' }>;
 
 export type PageEditorResult = PageEditorOperationResult | Readonly<{ kind: 'differentPart' }>;
 export type PageEditorWriteReply = PageEditorResult | Readonly<{ kind: 'written'; text: string }>;
