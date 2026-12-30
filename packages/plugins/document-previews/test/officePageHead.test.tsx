@@ -168,6 +168,17 @@ it.each([undefined, 'Sam'])('publishes the Office typing journey and reopens the
     expect(reopened.element<HTMLInputElement>('office-typing-field')?.value).toBe('24');
 });
 
+it("opens the pointed place for typing from a phone's bar", async () => {
+    const file = fileFixture();
+    const page = await file.open({ setHead: async () => {}, onHeadPress: async () => ({ dispose() {} }) });
+    await file.select();
+    await vi.waitFor(() => expect(page.element('office-add-to-message')).not.toBeNull());
+    expect(page.element('office-type')?.getAttribute('aria-label')).toBe('Type');
+    expect(page.element('office-type')?.textContent).toBe('');
+    await page.press('office-type');
+    await vi.waitFor(() => expect(page.element<HTMLInputElement>('office-typing-field')?.value).toBe('12'));
+});
+
 it('keeps the local typing controls when the file host has no head methods', async () => {
     const file = fileFixture();
     const page = await file.open();

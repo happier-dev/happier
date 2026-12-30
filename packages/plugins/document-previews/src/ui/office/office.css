@@ -9,6 +9,8 @@
 /* What stands over the page is white in light, as the App's own bars and cards are. */
 .office-page[data-theme=light] { --o-float: var(--happier-plugin-color-surface); }
 .office-page p { margin: 0; }
+/* A button's words take the page's typeface, not the browser's own for buttons. */
+.office-page :where(button) { font-family: inherit; }
 .office-parts { flex: none; display: flex; gap: 4px; padding: 6px 14px 8px; border-bottom: 1px solid var(--o-line); overflow-x: auto; scrollbar-width: none; }
 .office-part {
     flex: none; height: 30px; padding: 0 12px; border: 0; border-radius: 8px; background: none; color: var(--o-quiet);

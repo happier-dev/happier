@@ -543,7 +543,8 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
       ), isOpen)}
     />
   ) : (
-    <View style={{ ...countBoxStyle, flexShrink: presented.count === undefined ? 1 : 0, minWidth: 0 }}>
+    // A name in words is cut short before a verb is: the strip only scrolls once the name has no room left to give.
+    <View style={{ ...countBoxStyle, flexShrink: presented.count === undefined ? 1000 : 0, minWidth: 0 }}>
       {countFace(layout.labels, presented.labelTestID)}
     </View>
   );

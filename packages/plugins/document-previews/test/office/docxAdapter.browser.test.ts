@@ -273,7 +273,7 @@ test('Word marks and selects all the fragments of the second equal paragraph and
 }, 60_000);
 
 test('a changed paragraph is followed by its earlier words, and the rest of the letter moves down for them', async () => {
-    const line = (text: string) => `<w:p><w:r><w:rPr><w:rFonts w:ascii="Liberation Serif" w:hAnsi="Liberation Serif"/></w:rPr><w:t>${text}</w:t></w:r></w:p>`;
+    const line = (text: string) => `<w:p><w:r><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/></w:rPr><w:t>${text}</w:t></w:r></w:p>`;
     const later = 'We hope to see you there.';
     const old = 'The market is closed on Monday, and stalls have to be cleared by noon on the Sunday before. '.repeat(2).trim();
     const letter = await wordFixture(line('Dear neighbours,') + line('Thank you for your letter.') + line('We are closed on Monday, the holiday. Come and see us on Tuesday!') + line(later));
@@ -295,6 +295,10 @@ test('a changed paragraph is followed by its earlier words, and the rest of the 
         const before = page.getByTestId('office-paragraph-before');
         await expect.poll(async () => await before.isVisible() && (await next.boundingBox())!.y > untouched.y + 20).toBe(true);
         expect(await before.innerText()).toMatch(/^Before\s+The market is closed/u);
+        // In the letter's own typeface, also when another one stands in for it.
+        const [drawn, earlier] = await Promise.all([page.locator('.layout-page-mirror .layout-run-text', { hasText: 'We are closed' }).first(), before.locator('p')]
+            .map(words => words.evaluate(element => getComputedStyle(element).fontFamily)));
+        expect(earlier).toBe(drawn);
         const changed = page.locator('.office-docx-mark[data-paragraph="2"]').last();
         const [now, was, pushed] = await Promise.all([changed.boundingBox(), before.boundingBox(), next.boundingBox()]);
         expect(was!.y).toBeGreaterThanOrEqual(now!.y + now!.height);

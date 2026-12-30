@@ -67,7 +67,8 @@ export function OfficeSelectionBar({ place, actions = [], status, adding, onAdd,
         <HappierSelectionActionBar testID="office-selection-bar" visible={place !== null} label={said ?? place ?? ''} labelTestID={said ? 'office-selection-status' : narrow ? undefined : placeTestID}
             status={said ? null : status} statusTestID="office-selection-status" host={host} accessibilityLabel={copy('officePage.selection')}
             colors={{ foreground: colors.text, background: colorScheme === 'dark' ? colors.elevatedSurface : colors.surface, primary: { background: colors.text, foreground: colors.canvas } }}
-            actions={narrow ? [...copies, ...actions, ...adds] : [...adds, ...actions, ...copies]}
+            // A phone's bar has room for one small verb beside the main one.
+            actions={narrow ? [...actions.length > 0 ? actions : copies, ...adds] : [...adds, ...actions, ...copies]}
             dismiss={narrow ? { label: copy('officePage.clearSelection'), onPress: onDismiss } : undefined} />
     </div>;
 }

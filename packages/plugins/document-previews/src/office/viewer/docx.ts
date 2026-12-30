@@ -49,8 +49,15 @@ function storyParagraph(paragraph: number) {
     return { story, paraId };
 }
 
-function paragraphAnchor(place: DocxPlace, sessionId: string) {
+function paragraphAnchor(place: Pick<DocxPlace, 'paragraph'>, sessionId: string) {
     return { kind: 'paragraph', paragraph: { kind: 'session', sessionId, ...storyParagraph(place.paragraph) } } as const;
+}
+
+/** The first words of a paragraph as the viewer has drawn them: with the typeface that stands in for a missing one. */
+function drawnWords({ dom }: DocxOverlayProps['geometry'], paragraph: number, pageIndex: number) {
+    return dom.pagesContainer.querySelector<HTMLElement>(
+        `.layout-page-mirror[data-page-index="${pageIndex}"] .layout-paragraph[data-para-id="${docxParagraphAt(paragraph).paraId}"]`,
+    )?.querySelector<HTMLElement>('.layout-run-text:not(.layout-list-marker)');
 }
 
 function paragraphLook(document: Document, styles: WordStyleResolver, utils: WordUtils, paragraph: number): WordLook | undefined {
@@ -135,10 +142,13 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
         const box = useRef<HTMLDivElement>(null);
         const zoom = geometry.layout.zoom;
         useLayoutEffect(() => {
-            const spaces: KeptSpace[] = [...box.current?.children ?? []].map(element => ({
-                paragraph: Number((element as HTMLElement).dataset.paragraph), sessionId,
-                height: Math.ceil((element as HTMLElement).offsetHeight / zoom) + beforeGap,
-            }));
+            const spaces: KeptSpace[] = [...box.current?.querySelectorAll<HTMLElement>(':scope > *') ?? []].map(element => {
+                const paragraph = Number(element.dataset.paragraph);
+                const located = geometry.getAnchorGeometry(paragraphAnchor({ paragraph }, sessionId));
+                const first = located.ok ? located.rects[0] : undefined;
+                element.style.fontFamily = first && drawnWords(geometry, paragraph, first.pageIndex)?.style.fontFamily || looks.get(paragraph)?.fontFamily || '';
+                return { paragraph, sessionId, height: Math.ceil(element.offsetHeight / zoom) + beforeGap };
+            });
             if (JSON.stringify(spaces) !== JSON.stringify(context.state)) void context.run(current => { current.setState(spaces); });
         });
         return createElement('div', { ref: box }, marks.map(mark => {
@@ -152,7 +162,7 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
                 key: mark.place.paragraph, className: 'office-docx-before', 'data-testid': 'office-paragraph-before',
                 'data-paragraph': mark.place.paragraph, 'data-current': mark.current, dir: look.direction,
                 style: {
-                    position: 'absolute', pointerEvents: 'none', width: look.columnWidth * zoom, fontSize: (look.fontSize ?? 16) * zoom * .82, fontFamily: look.fontFamily,
+                    position: 'absolute', pointerEvents: 'none', width: look.columnWidth * zoom, fontSize: (look.fontSize ?? 16) * zoom * .82,
                     left: last ? look.margins && page ? page.x + look.margins.left * zoom
                         : Math.min(...(located.ok ? located.rects : [last]).map(({ x }) => x)) : 0,
                     top: last ? last.y + last.height + beforeGap * zoom : 0,
@@ -179,10 +189,7 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
             const first = selected.rects[0] ?? selected.anchor;
             const page = geometry.getPageRect(first.pageIndex);
             const zoom = geometry.layout.zoom;
-            const mirror = geometry.dom.pagesContainer.querySelector<HTMLElement>(
-                `.layout-page-mirror[data-page-index="${first.pageIndex}"] .layout-paragraph[data-para-id="${docxParagraphAt(place.paragraph).paraId}"]`,
-            );
-            const run = mirror?.querySelector<HTMLElement>('.layout-run-text:not(.layout-list-marker)');
+            const run = drawnWords(geometry, place.paragraph, first.pageIndex);
             const { margins, ...format }: Partial<WordLook> = paragraphLook ?? {};
             const fontSize = run?.style.fontSize ? Number.parseFloat(run.style.fontSize) : format.fontSize;
             const fontWeight = run?.style.fontWeight;
