@@ -228,7 +228,7 @@ import { MCP_REQUESTER_SDK_FIXTURE_KEY, startMcpRequesterParent } from '@/agent/
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@/daemon/workflows/workflowRunStorageClient';
 import { prepareWorkflowRunStartV1, WorkflowActionOutputSchemasV1 } from '@happier-dev/protocol/workflows';
-import { projectAcceptedWorkflowRunTarget } from '../../../../ui/sources/components/workflows/run/projectAcceptedWorkflowRunTarget';
+import { projectAcceptedWorkflowRunTarget } from '../../../../ui/sources/sync/domains/workflows/projectAcceptedWorkflowRunTarget';
 import { makeShareEligibleForTest } from '../../../../server/sources/testkit/shareEligibility.testkit';
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { removeMachineAccessGrantInTx, resolveMachineAdmission, setMachineAccessGrantInTx } from '../../../../server/sources/app/machines/machineAccess';
