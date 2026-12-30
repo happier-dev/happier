@@ -1303,6 +1303,19 @@ describe('approval field presentation', () => {
     }
   });
 
+  it('says what is added to a Board and looks up the names of the widget and the Board', () => {
+    const instance = { v: 1, id: 'look-up', definition: { kind: 'artifact', artifactId: 'saved' }, bindings: {} };
+    const input = { boardId: 'garden', intent: { kind: 'widget_add', boardId: 'garden', instance,
+      ref: { surface: { serverId: 'home', accountId: 'account', owner: { kind: 'workBoard', boardId: 'garden' } }, instanceId: 'look-up' } } };
+    expect(getActionSpec('boards.apply').approvalPresentation?.summary?.(input)).toBe('Add a saved widget to Work board.');
+    const rows = describeApprovalActionFields({ actionId: 'boards.apply', actionArgs: input }).rows;
+    const readable = rows.flatMap(row => row.kind === 'value' && !row.technical ? row.entries ?? [] : [])
+      .filter(entry => !entry.technical && entry.value !== null);
+    expect(readable.map(entry => [entry.value, entry.reference?.kind])).toEqual([
+      ['Widget add', undefined], ['garden', 'artifact'], ['saved', 'artifact']]);
+    expect(getActionSpec('boards.apply').approvalPresentation?.summary?.({ intent: { kind: 'delete', boardId: 'garden' } })).toBeNull();
+  });
+
   it('reads adding a saved widget by what it is and the network it gets, not by its routing operands', () => {
     const input = { surface: { serverId: 'home', accountId: 'account', owner: { kind: 'home' } },
       instance: { v: 1, id: 'qa-html-instance', definition: { kind: 'artifact', artifactId: '8807a622' }, bindings: {},

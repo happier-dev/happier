@@ -158,7 +158,7 @@ function widgetGroupApprovalContents(raw: unknown, context?: ApprovalPresentatio
 }
 
 /** Domain-owned approval sentence for widget mutations; raw structured operands stay in Details. */
-function describeWidgetActionApprovalSummary(actionId: WidgetInstanceActionIdV1, input: unknown, context?: ApprovalPresentationContext): string | null {
+export function describeWidgetActionApprovalSummary(actionId: WidgetInstanceActionIdV1, input: unknown, context?: ApprovalPresentationContext): string | null {
   const value = readRecord(input);
   const surface = readWidgetActionSurfaceV1(input);
   const target = widgetSurfaceApprovalLabel(surface, context, context?.widgetPresentation);

@@ -6,6 +6,7 @@ import { SESSION_BOARD_ACTION_INPUT_SCHEMAS_V1, SESSION_BOARD_ACTION_OUTPUT_SCHE
 import { SESSION_BOARD_GET_CLI_PROJECTION, SESSION_BOARD_ITEM_REMOVE_CLI_PROJECTION, SESSION_BOARD_ITEM_UPSERT_CLI_PROJECTION, SESSION_BOARD_LAYOUT_UPDATE_CLI_PROJECTION, SESSION_VISUAL_DESTINATION_HINT } from '../sessionBoardCli.js';
 import { SESSION_BOARD_ACTION_MCP_TOOL_NAMES_V1 } from '../../../sessions/board/actionIds.js';
 import { describeSessionVisualApprovalSummary } from '../definition.js';
+import { describeWidgetActionApprovalSummary } from '../widgets.js';
 import { widgetPageChangeNeedsReviewV1 } from '../../../widgets/widgetPageChangeV1.js';
 import type { ActionSpecProjectionMetadata, PreNormalizedActionSpec } from '../definition.js';
 
@@ -29,7 +30,20 @@ function workBoardIntentNeedsReview(input: unknown): boolean {
 export const WORK_BOARD_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazyActionSpecArray(() => WORK_BOARD_ACTION_IDS_V1.map((id): PreNormalizedActionSpec => ({
   id, approval: { result: 'required' },
   ...(id === 'boards.apply' ? {
-    approvalPresentation: { technicalInputPaths: ['intent.ref', 'intent.instance.id', 'expectedPages'] },
+    approvalPresentation: {
+      // The same sentence as adding a widget by its own Action; other edits read from their fields.
+      summary: (input, context) => {
+        const change = WorkBoardActionInputSchemasV1['boards.apply'].safeParse(input).data?.intent;
+        return change?.kind === 'widget_add'
+          ? describeWidgetActionApprovalSummary('widgets.item.add', { surface: change.ref.surface, instance: change.instance }, context) : null;
+      },
+      // `boardId` repeats the intent's own.
+      technicalInputPaths: ['boardId', 'intent.ref', 'intent.instance.id', 'intent.instance.definition.kind', 'expectedPages'],
+      referenceForField: (path, value) => typeof value !== 'string' ? undefined
+        : path === 'intent.boardId' || path === 'intent.instance.definition.artifactId'
+          ? { kind: 'artifact', id: value, unavailableWithoutName: true }
+        : path === 'intent.instance.definition.id' ? { kind: 'builtinWidget', id: value } : undefined,
+    },
     safetyForInput: (input: unknown) => deletesBoard(input) || widgetPageChangeNeedsReviewV1('boards.apply', input) ? 'danger' as const : 'safe' as const,
     approvalPolicy: {
       uiConfirmation: 'direct' as const,

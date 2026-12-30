@@ -172,7 +172,7 @@ function createHomeHubLayoutActionSpecs() {
         { path: 'intent.instanceIds', title: 'projects.dashboard.widgets', widget: 'json' },
       ] },
       technicalInputPaths: [
-        'intent.kind', 'intent.instance.id', 'intent.group.id', 'intent.group.children.[].instance.id',
+        'intent.kind', 'intent.instance.id', 'intent.instance.definition.kind', 'intent.group.id', 'intent.group.children.[].instance.id',
         'intent.expectedInstance.id', 'intent.expectedInstance.definition.id', 'intent.expectedInstance.definition.artifactId',
         'intent.expectedPresentation.groupId', 'expectedPages',
         { path: 'intent.groupId', when: { path: 'intent.kind', equals: 'group_create' } },

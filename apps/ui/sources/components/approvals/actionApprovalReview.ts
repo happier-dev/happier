@@ -5,7 +5,7 @@ import { ActionIdSchema, isWorkspaceSyncConflictResolveActionIdV1 } from '@happi
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionOperationFailureV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { isProjectSetupTrustRequestV1, PROJECT_ACTION_INPUT_SCHEMAS_V1, readProjectSetupTrustRequestOperationV1 } from '@happier-dev/protocol/actions/projectActionFamily';
-import { isSessionStartApprovalAfterPersonMessage, readPluginInstallApprovalPendingReview } from '@happier-dev/protocol/actions/actionApprovalPresentation';
+import { canRequestApprovalPage, isSessionStartApprovalAfterPersonMessage, readPluginInstallApprovalPendingReview } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { resolveApprovalRequestApproveAdmission, resolveApprovalVisualPreview } from './approvalFieldValues';
 import { resolveApprovalExecutor, type ApprovalExecutor, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { MACHINE_ADD_SSH_ACTION_IDS } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
@@ -180,6 +180,8 @@ export function readActionApprovalReview(request: ApprovalRequest, retainedOpera
     // A compact row cannot substitute an unchanged decision for one of those interactions.
     const requiresReview = confidentialAction || confidentialInputs !== null || isComputerApprovalAction(request.actionId)
         || capabilityEnable !== null || promptDocUpdate !== null || docEditProposal !== null || resourceProposal !== null
+        // What a page may reach and do is read on the page before deciding.
+        || canRequestApprovalPage(request.actionId, request.actionArgs)
         || visualPreview !== null || petImport !== null || request.handoffTargetReplacementApproval !== undefined
         || (request.v === 2 && readApprovalAutomaticChecksDecision(request.automaticChecks) !== null)
         // Text the Action declares must be read in full is decided on the page, never from a row that can't show it.

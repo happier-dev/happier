@@ -69,3 +69,20 @@ it.each([
     expect(isDiscussionTaskReturnApproval(request)).toBe(taskReturn);
     expect(readActionApprovalReview(request)).toMatchObject({ admission: { status: 'available' }, simple: !taskReturn });
 });
+
+it.each([
+    { does: 'places a saved widget on Home', actionId: 'home.hub.layout.update', simple: false,
+        actionArgs: { intent: { kind: 'widget_add', instance: { v: 1, id: 'look-up', bindings: {}, definition: { kind: 'artifact', artifactId: 'saved' } } } } },
+    { does: 'hides a Home section', actionId: 'home.hub.layout.update', simple: true,
+        actionArgs: { intent: { kind: 'visibility', sectionId: 'builtin:machine_storage', hidden: true } } },
+])('answers from a compact row only when it says everything ($does)', ({ actionId, actionArgs, simple }) => {
+    const request = ApprovalRequestV2Schema.parse({
+        v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1, createdBy: { surface: 'agent', sessionId: 'agent-session' },
+        requestedSurface: 'agent', actionId, summary: 'Change Home', actionArgs,
+        executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent',
+            caller: { kind: 'session', sessionId: 'agent-session', starterDepth: 0, turnDepth: 0 },
+            serverId: 'request-home', serverIdentityId: 'srv_request_home', accountId: 'author',
+            sessionId: 'agent-session', machineId: 'machine', actionId, requestId: 'home-change' },
+    });
+    expect(readActionApprovalReview(request).simple).toBe(simple);
+});
