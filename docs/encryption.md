@@ -172,6 +172,8 @@ details; this list is the overview.
   to that computer. The Home can't read it. Memory stays out when it is off for the
   Session. The documents and the design system of the Project you start in go the same way,
   also a Team's, as far as you may open them.
+  If a Review of a Document runs on somebody else's computer, that computer's owner can read the
+  reviewed Document's text during the Review and after it finishes.
 - **The owner of somebody else's computer can also read the settings and secrets of the Project
   your Session works in there.** Your device sends that one Project's setup, with the values of your
   own secrets it uses, sealed to that computer in the Session's `startProject` grant. A secret

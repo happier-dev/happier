@@ -123,7 +123,7 @@ function computeDocPassageMarginThread<M extends DocPassageMarginMessage>(
   const open = (proposal?.docEditProposalDispositionV1?.state ?? 'open') === 'open' ? proposal : null;
   const openContent = open?.content && 'kind' in open.content && open.content.kind === 'doc_edit_proposal'
     ? open.content.proposal : null;
-  const suggestionPlace = openContent ? locateDocPassageV1({ target: openContent.target, source, revision }) : null;
+  const suggestionPlace = openContent ? locateDocPassageV1({ target: openContent.target, source, revision, allowRevised: false }) : null;
   const suggestion = openContent && suggestionPlace && suggestionPlace.state !== 'detached'
     ? { range: suggestionPlace.range, after: openContent.after } : null;
   return {
@@ -146,9 +146,8 @@ function computeDocPassageMarginThread<M extends DocPassageMarginMessage>(
 /**
  * Place each passage thread of a Doc against the revision being read.
  *
- * A passage is found by `locateDocPassageV1` (its stored source range at its own revision, an
- * unambiguous unchanged quote at another; never the first duplicate). Accepted replacement text
- * follows that same placement rule in subsequent revisions.
+ * The passage owner prefers an unchanged quote and can recover a single rewritten sentence
+ * from its surrounding text. Accepted replacement text follows the same placement rule.
  */
 export function buildDocPassageMargin<M extends DocPassageMarginMessage>(
   input: Readonly<{
