@@ -4334,13 +4334,15 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
     { connected: false, acceptsFailure: true, recoveryUnavailable: false, unnamed: true, wrappedBilling: true, gateway: true },
     { connected: false, acceptsFailure: true, recoveryUnavailable: false, unnamed: true, wrappedBilling: true, gateway: false },
     { connected: true, acceptsFailure: true, recoveryUnavailable: false, waiting: true },
+    { connected: false, acceptsFailure: true, recoveryUnavailable: false, waiting: true, foreground: true },
+    { connected: false, acceptsFailure: true, recoveryUnavailable: false, waiting: true, foreground: true, deferredRestart: true },
     { connected: false, acceptsFailure: true, recoveryUnavailable: false, unnamed: true, gateway: true, waiting: true },
     { connected: false, acceptsFailure: true, recoveryUnavailable: false, waiting: true },
     ...(['claude', 'codex'] as const).flatMap(singleAccount => (['plain', 'e2ee'] as const).map(encryptionMode =>
       ({ connected: false, acceptsFailure: true, recoveryUnavailable: false, waiting: true, singleAccount, encryptionMode }))),
   ] as const)('reports valid quota evidence only after the host accepts its failed turn (%j)', async (scenario) => {
-    const { connected, acceptsFailure, recoveryUnavailable, unnamed, wrappedBilling, gateway, waiting, signInRefusal, structuredStatus, singleAccount, encryptionMode } =
-      { unnamed: false, wrappedBilling: false, gateway: false, waiting: false, signInRefusal: undefined,
+    const { connected, acceptsFailure, recoveryUnavailable, unnamed, wrappedBilling, gateway, waiting, foreground, deferredRestart, signInRefusal, structuredStatus, singleAccount, encryptionMode } =
+      { unnamed: false, wrappedBilling: false, gateway: false, waiting: false, foreground: false, deferredRestart: false, signInRefusal: undefined,
         structuredStatus: undefined, singleAccount: undefined, encryptionMode: 'plain' as const, ...scenario };
     const serviceId = singleAccount === 'claude' ? 'happier.agent.claude/claude-subscription'
       : singleAccount === 'codex' ? 'happier.agent.codex/openai-codex' : 'happier.agent.antigravity/antigravity-account';
@@ -4573,6 +4575,9 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
           }
           reportStarted.resolve();
           if (waiting) await finishReport.promise;
+          if (deferredRestart) return { ok: true, result: { status: 'switch_attempted', result: {
+            status: 'generation_apply_failed', errorCode: 'restart_disallowed_by_execution_policy',
+          } } };
           return { ok: true, result: { status: 'recovery_superseded', reason: 'source_tuple_mismatch', serviceId: 'happier.agent.antigravity/antigravity-account' } };
         });
         let terminate: ((event: RunnerTerminationEvent) => void) | undefined;
@@ -4580,6 +4585,7 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
         if (structuredStatus && !catalogTemplate) throw new Error('Missing fixture Agent catalog entry');
         const run = runSessionLoopLifecycle({
           ...base, runtime, hookRuntime: runtime,
+          ...(foreground ? { opts: { ...base.opts, startedBy: 'terminal' as const } } : {}),
           // An installed ACP Agent may declare a single direct model account.
           ...(structuredStatus && catalogTemplate ? { agentCatalogEntry: {
             ...catalogTemplate,
@@ -4605,7 +4611,7 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
           if (!waiting) {
             await run;
           } else {
-            if (connected || gateway || singleAccount) {
+            if (connected || gateway || singleAccount || foreground) {
               await Promise.race([
                 reportStarted.promise,
                 daemonResponse.promise.then(response => {
@@ -4639,8 +4645,15 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
               await lastWaitingInputDelivered.promise;
             }
             finishReport.resolve();
-            await lastWaitingInputDelivered.promise;
-            expect(deliveredWaitingInputs).toEqual([...priorityAdmissions, ...waitingInputs.map(input => input.localId)]);
+            if (deferredRestart) {
+              // The old runner is still alive after the daemon reports that restart was deferred.
+              await new Promise<void>(resolve => setImmediate(() => setImmediate(resolve)));
+              expect(deliveredWaitingInputs).toEqual([]);
+              expect(Array.from(queue.readDispatchableMessages())).toMatchObject(waitingInputs);
+            } else {
+              await lastWaitingInputDelivered.promise;
+              expect(deliveredWaitingInputs).toEqual([...priorityAdmissions, ...waitingInputs.map(input => input.localId)]);
+            }
           }
         } finally {
           finishReport.resolve();

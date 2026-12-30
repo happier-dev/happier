@@ -95,6 +95,7 @@ import { repositoryCheckpointPhaseUnavailable } from '@/scm/checkpoints/reposito
 import { notifyDaemonConnectedServiceRuntimeAuthFailure, notifyDaemonConnectedServiceTurnLifecycle } from '@/daemon/controlClient';
 import { classifySelectedConnectedServiceRuntimeFailure } from '@/daemon/connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
 import { reportConnectedServiceRuntimeAuthFailureToDaemon } from '@/daemon/connectedServices/runtimeAuth/reportConnectedServiceRuntimeAuthFailureToDaemon';
+import { readRuntimeAuthRecoveryDeferredRestartReason } from '@/daemon/connectedServices/runtimeAuth/resolveRuntimeAuthRecoveryResultDisposition';
 import { projectConnectedServiceRuntimeAuthRecoveryReport } from '@/daemon/connectedServices/runtimeAuth/projection/connectedServiceRuntimeAuthRecoverySessionEvent';
 import { HAPPIER_SESSION_CONNECTED_SERVICES_BINDINGS_ENV_KEY, parseSessionConnectedServicesBindingsJson } from '@/agent/runtime/sessionConnectedServicesBindingsEnv';
 import { HAPPIER_CONNECTED_SERVICE_ACCESS_ENDS_AT_MS_ENV_KEY, HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY, readConnectedServiceChildSelectionsFromEnv } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
@@ -917,8 +918,10 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         : null;
       const brokeredPool = Object.values(savedBindings?.bindingsByServiceId ?? {}).some(binding =>
         binding.source === 'connected' && binding.selection === 'group');
+      // A foreground report can identify the service before the daemon attributes its Account.
       const holdForFailureReport = brokeredPool || (parsed
-        ? parsed.kind === 'usage_limit' && (parsed.profileId !== null || parsed.groupId !== null)
+        ? parsed.kind === 'usage_limit'
+          && (parsed.profileId !== null || parsed.groupId !== null || params.opts.startedBy === 'terminal')
           && parsed.connectedServiceRecovery !== 'unavailable'
           && isConnectedServiceAccountRecoveryApplicable(parsed)
         : isRequestAuthFailure(initialIssue) && (connectedModel
@@ -947,12 +950,15 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         if (connectedModel && !requestAuthFailure && !brokerLimit && !reportsScopedSignInRefusal) return;
         if (brokerLimit || (!account && ((connectedModel && !reportsScopedSignInRefusal) || (!parsed && requestAuthFailure)))) {
           try {
-            await notifyDaemonConnectedServiceRuntimeAuthFailure({
+            const report: unknown = await notifyDaemonConnectedServiceRuntimeAuthFailure({
               reportId: runtimeIssueFingerprint, sessionId: params.session.sessionId,
               modelSourceFailure: { runtimeIssueFingerprint, ...(brokerLimit ? { turnId: event.turnId } : {}) },
               ...(inputLocalId && (brokerLimit || issue.source === 'usage_limit') ? { inputLocalId } : {}),
               ...(usageLimitContinuation ? { usageLimitContinuation: true } : {}),
             }, { timeoutMs: null, signal });
+            return isRecord(report) && report.ok === true
+              ? readRuntimeAuthRecoveryDeferredRestartReason(report.result)
+              : null;
           } catch {
             logger.warn('[connected-services] Failed-turn report for the model source could not complete');
           }
@@ -977,21 +983,24 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
           runtimeIssueFingerprint,
         } : parsed && { ...parsed, runtimeIssueFingerprint };
         if (!classification) return;
+        const report = await reportConnectedServiceRuntimeAuthFailureToDaemon({
+          sessionId: params.session.sessionId,
+          classification,
+          signal,
+          ...(classification.kind === 'usage_limit' && account ? {
+            modelSourceFailure: { runtimeIssueFingerprint, turnId: event.turnId },
+          } : {}),
+          ...(readSessionRuntimeIssueNativeAuthAgentId(issue) ? {
+            createReportId: () => buildRuntimeAuthSignInReportId(runtimeFailureDiagnosticLocalId(event.turnId)),
+          } : {}),
+          ...(inputLocalId && classification.kind === 'usage_limit' ? { inputLocalId } : {}),
+          ...(usageLimitContinuation ? { usageLimitContinuation: true } : {}),
+        });
+        const deferredRestart = report.ok === true
+          ? readRuntimeAuthRecoveryDeferredRestartReason(report.result)
+          : null;
+        if (shouldExit) return deferredRestart;
         try {
-          const report = await reportConnectedServiceRuntimeAuthFailureToDaemon({
-            sessionId: params.session.sessionId,
-            classification,
-            signal,
-            ...(classification.kind === 'usage_limit' && account ? {
-              modelSourceFailure: { runtimeIssueFingerprint, turnId: event.turnId },
-            } : {}),
-            ...(readSessionRuntimeIssueNativeAuthAgentId(issue) ? {
-              createReportId: () => buildRuntimeAuthSignInReportId(runtimeFailureDiagnosticLocalId(event.turnId)),
-            } : {}),
-            ...(inputLocalId && classification.kind === 'usage_limit' ? { inputLocalId } : {}),
-            ...(usageLimitContinuation ? { usageLimitContinuation: true } : {}),
-          });
-          if (shouldExit) return;
           if (report.report === null) {
             logger.warn('[connected-services] Failed-turn recovery report was not accepted by the daemon');
           }
@@ -1008,6 +1017,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         } catch {
           logger.warn('[connected-services] Failed-turn recovery reporting could not complete');
         }
+        return deferredRestart;
       };
       const cause = initialIssue.failureCause;
       const nativeSignInRefused = !brokeredModel && !connectedModel && initialIssue.source === 'auth_error'
@@ -1017,10 +1027,13 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         issue,
         ...(nativeSignInRefused ? { nativeSignInRefused: true as const } : {}),
         accepted: issue => {
-          // A recovery reply can wait for a replacement runner to finish opening.
-          void reportFailure(issue).catch(() => {
+          // A deferred restart leaves the old runner active. Its exit releases the existing input hold.
+          void reportFailure(issue).then(deferredRestart => {
+            if (!deferredRestart) clear();
+          }, () => {
             logger.warn('[connected-services] Could not report accepted turn failure');
-          }).finally(clear);
+            clear();
+          });
         },
         rejected: clear,
       };

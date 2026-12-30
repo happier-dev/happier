@@ -307,8 +307,9 @@ it.each([
   expect(await readResumeNotices()).toHaveLength(1);
   expect(await readPending()).toEqual([]);
   expect(initial.isRunning()).toBe(true);
+  const queuedPrompt = 'a Home prompt after the selected pool changes accounts';
   if (!dated && !newTerminalTurn) {
-    const localId = await enqueue('a Home prompt after the selected pool changes accounts');
+    const localId = await enqueue(queuedPrompt);
     expect(await readPending()).toEqual([expect.objectContaining({ localId, status: 'queued' })]);
   }
   await initial.leave();
@@ -318,7 +319,7 @@ it.each([
   if (!dated && !newTerminalTurn) {
     expect(await readPending()).toHaveLength(1);
     await startTerminal('resumed-after-pool-move', ['resume', sessionId]);
-    await waitFor(async () => (await readTranscript()).some(row => row.includes('FAKE_CLAUDE_OK')), {
+    await waitFor(async () => (await readTranscript()).some(row => row.includes(fakeClaudeEchoResponseText(queuedPrompt))), {
       timeoutMs: 30_000, context: 'Claude answers the held Home prompt after resuming with the new account',
     });
     expect(await readPending()).toEqual([]);

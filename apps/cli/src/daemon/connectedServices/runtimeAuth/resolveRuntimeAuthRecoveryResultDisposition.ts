@@ -104,8 +104,9 @@ function resolveActionRequiredWaitCandidateMs(input: Readonly<{
         ?? (actionReason === 'usage_limit' ? input.nowMs + DEFAULT_USAGE_LIMIT_RECOVERY_BACKOFF_MS : null);
 }
 
-export function readRuntimeAuthRecoveryDeferredRestartReason(switchResult: Readonly<Record<string, unknown>>): 'restart_disallowed_by_execution_policy' | null {
-    return switchResult.status === 'generation_apply_failed' && switchResult.errorCode === 'restart_disallowed_by_execution_policy'
+export function readRuntimeAuthRecoveryDeferredRestartReason(result: unknown): 'restart_disallowed_by_execution_policy' | null {
+    const switchResult = readRuntimeAuthRecoverySwitchResult(result);
+    return switchResult?.status === 'generation_apply_failed' && switchResult.errorCode === 'restart_disallowed_by_execution_policy'
         ? switchResult.errorCode
         : null;
 }
