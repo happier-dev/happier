@@ -77,7 +77,7 @@ export function HostedDataViewScheduleEditor(props: EditorProps) {
     if (!savedTrigger) return null;
     const when = readSavedWhen(savedTrigger);
     const delivery: HostedScheduleDeliveryDraft | null = edited ?? (saved && {
-        outcome: saved.delivery.kind, destination: saved.delivery.destination, credential: saved.delivery.credential,
+        outcome: saved.delivery.kind, destination: saved.delivery.destination ?? null, credential: saved.delivery.credential ?? null,
         condition: saved.delivery.kind === 'alert' ? saved.delivery.condition : null,
     });
     const selected = delivery ? readHostedScheduleDelivery(delivery) : undefined;
@@ -103,7 +103,7 @@ export function HostedDataViewScheduleEditor(props: EditorProps) {
             : <>
                 {known ? <HostedScheduleResultRow outcome={known.kind} /> : null}
                 {known && !enabled ? <Item mode="info" title={t('workflows.bi.scheduledDestination')}
-                    subtitle={known.destination.endpoint.label ?? known.destination.endpoint.id} subtitleLines={0} showChevron={false} />
+                    subtitle={known.destination?.endpoint.label ?? known.destination?.endpoint.id} subtitleLines={0} showChevron={false} />
                     : <Item mode="info" title={t('common.loading')} showChevron={false} />}
             </>}
         onSubmit={async (_value, { trigger }) => {

@@ -24,9 +24,9 @@ export function selectHostedDatabaseReportDisplay({ reportTable, series }: Hoste
     if (series && reportTable === undefined) return { kind: 'chart', series };
 }
 
-export function formatHostedDataViewAlert(kind: 'deliverRecovery' | 'deliver', periodTo: number, value: number) {
+export function formatHostedDataViewAlert(kind: 'deliverRecovery' | 'deliver', periodTo: number, value: number, periodFrom?: number) {
     const title = kind === 'deliverRecovery' ? 'Back to normal' : 'Data View alert';
-    return `${title} for ${formatWorkflowMetricAlertPeriod(periodTo, value)}`;
+    return `${title} for ${formatWorkflowMetricAlertPeriod(periodTo, value, periodFrom)}`;
 }
 
 export async function renderHostedDataViewAttachment(snapshot: Report) {

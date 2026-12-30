@@ -594,6 +594,13 @@ describe("SEP-3415 Broker Workflow permissions", () => {
                 expect(permissionRef.permissionId).toBe(accepted.permission.permissionId);
                 const { prepareInstalledBrokerPermission } = await import('../../../../../ui/sources/sync/ops/actions/actionBrokerSchedulePermission');
                 if (accepted.permission.subject.kind !== 'event' || !accepted.permission.subject.trigger) throw new Error('Expected an Event replacement');
+                const analyticsOnEvent = await broker.app.inject({
+                    method: 'POST', url: BROKER_PERMISSIONS_PATH_V1,
+                    payload: { ...accepted, privateAnalyticsInput: accepted.sealedDelegate },
+                    headers: { authorization: `Bearer ${submitToken}` },
+                });
+                expect(analyticsOnEvent.statusCode).toBe(403);
+                expect(analyticsOnEvent.json()).toMatchObject({ ok: false, errorCode: 'broker_operation_unavailable' });
                 const { requester: _requester, kind: _kind, ...eventScope } = accepted.permission.subject;
                 const competitor = await prepareInstalledBrokerPermission(authority, {
                     ...installedAccount.pin, entries: [replacement], replaces: accepted.permission.replaces,

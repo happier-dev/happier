@@ -244,7 +244,10 @@ Home key until the first verified Broker connection succeeds.
    to the Project Source ID and `target.environmentId` to the exact Environment
    ID. `binding.accountId` identifies the Account that owns and arms the View.
    Configure `HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL` on the isolated worker for
-   native analytics runs.
+   native analytics runs. Scheduled Data View delivery uses one Home’s
+   Analytics store. Configure that worker to accept submission tokens for
+   only that Home. The worker can accept multiple tokens for the same Home
+   during token rotation.
 6. Issue a replacement Vercel token or database login with the access needed
    for the reviewed effect. Revoke the Home-readable credential at its
    provider and remove the old Saved Secret. Enter the replacement through the
@@ -293,8 +296,23 @@ on the private analytics partition request.
 
 An existing alert or digest can reuse its current Channels consent and published
 View revision. The installed client reviews the saved query, schedule and
-calculation before signing the broker arm. Delivery still requires a current
-Channels grant.
+calculation before signing the broker arm. On crossing, a private alert writes to
+the requester's Inbox whether or not a Channel is chosen. A Channel delivery
+requires a current Channels grant. The phone alert opens the saved View. The
+Inbox can show the measured value, limit and signed threshold direction for a
+plain Account. A notice with several crossings lists the UTC period for each.
+For an encrypted Account, the Inbox and phone messages are neutral. The Broker
+sends the measured value only to the chosen chat. With current
+signed approval, the Broker also returns the Telegram alert Run projection for
+a plain Account. Older approvals for Telegram alerts need to be renewed for
+that projection. A permanent Inbox refusal settles the Run. Successful Channel
+delivery counts as told. If nothing was delivered, the next check can report
+the crossing again.
+
+Without a chosen Telegram chat, a recovery uses the same Inbox and phone
+delivery path. The Broker returns the recovered value and period only when the
+signed alert opted into plaintext facts. The phone message is generic for both
+Account modes. With a chosen chat, the Broker delivers the recovery there.
 
 #### Recover an unconfirmed request
 

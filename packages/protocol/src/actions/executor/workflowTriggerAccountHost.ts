@@ -764,6 +764,9 @@ function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountH
   };
   const sealCreatePrivateDisplay = async (input: AutomationDefinitionCreateRequest, armedWorkflow?: ArmedWorkflowVersionsV1): Promise<AutomationDefinitionCreateRequest> => {
     if (input.observationOnly) {
+      if (input.observationOnly.brokerDelivery && (await params.resolveEncryption()).witness.mode === 'plain') {
+        return { ...input, description: null };
+      }
       return { ...input, name: AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1, description: null };
     }
     if (input.executionRecipe?.v === 1 && input.executionRecipe.target.kind === 'contributedAction') {
@@ -799,8 +802,12 @@ function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountH
   const sealReconcilePrivateDisplay = async (input: AutomationDefinitionReconcileRequest,
     row: AutomationDefinitionDetail, observationDisplayStored = false, armedWorkflow?: ArmedWorkflowVersionsV1): Promise<AutomationDefinitionReconcileRequest> => {
     if (row.observationOnly) {
+      const storage = await params.resolveEncryption();
+      if (row.observationOnly.brokerDelivery && storage.witness.mode === 'plain') {
+        return { ...input, description: null };
+      }
       if (!observationDisplayStored) {
-        const opened = await readRetainedDisplay(row, await params.resolveEncryption());
+        const opened = await readRetainedDisplay(row, storage);
         if (opened.source === 'legacy') return input;
       }
       return { ...input, name: AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1, description: null };

@@ -3,11 +3,12 @@ import { AutomationTriggerIdSchema, AutomationTriggerRevisionSchema } from '../a
 import { ACCOUNT_ML_DSA_65_SIGNATURE_BYTES } from '../crypto/accountMlDsa65WireSizes.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
-import { DeploymentTimestampV1Schema } from '../deployments/deploymentIdentifiersV1.js';
+import { DeploymentIdentifierV1Schema, DeploymentTimestampV1Schema } from '../deployments/deploymentIdentifiersV1.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { decodeCanonicalBase64UrlFixedLength } from '../machines/peer/mediation/strictBase64Url.js';
 import { TeamIdSchema } from '../teams/membership.js';
+import { HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1 } from '../dataViews/hostedDataViewActionIdsV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import {
     BrokerJobV1Schema, BrokerPermissionRefV1Schema, BrokerPressV1Schema, BrokerRentalRoutingV1Schema, BrokerScopedAddressV1Schema, BrokerSealedSecretV1Schema,
@@ -70,9 +71,18 @@ const permissionFields = () => ({
     sealedDelegateDigest: BrokerPressV1Schema.shape.inputDigest,
 });
 
+const privateAnalyticsAddress = () => z.strictObject({
+    projectId: DeploymentIdentifierV1Schema,
+    environmentId: DeploymentIdentifierV1Schema,
+});
+export const BrokerPrivateAnalyticsAddressV1Schema = lazyZodSchema(privateAnalyticsAddress);
+export type BrokerPrivateAnalyticsAddressV1 = z.output<typeof BrokerPrivateAnalyticsAddressV1Schema>;
+
 const scheduledPermission = () => z.strictObject({
     ...permissionFields(),
     subject: scheduledSubject(),
+    entries: z.union([BrokerPressV1Schema.shape.entries, z.tuple([])]),
+    privateAnalytics: z.optional(z.extend(BrokerPrivateAnalyticsAddressV1Schema, { signingPublicKey: BrokerPermissionPublicKeyV1Schema })),
     actions: z.array(z.strictObject({
         actionId: BrokerPressV1Schema.shape.actionId,
         rule: z.strictObject({ kind: z.literal('exact'), inputDigest: BrokerPressV1Schema.shape.inputDigest }),
@@ -95,7 +105,10 @@ export const BrokerPermissionV1Schema = lazyZodSchema(() => z.union([
     }),
 ]).check(z.refine(permission => permission.issuedAt <= permission.startsAt
     && (!('endsAt' in permission) || (permission.startsAt < permission.endsAt
-        && (!permission.withdrawsPredecessor || permission.replaces !== undefined)))
+        && (!permission.withdrawsPredecessor || permission.replaces !== undefined)
+        && (permission.entries.length === 0) === (permission.privateAnalytics !== undefined)
+        && (!permission.privateAnalytics || (!permission.computer
+            && permission.actions.length === 1 && permission.actions[0]?.actionId === HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1))))
     && permission.permissionId !== permission.replaces?.permissionId
     && permission.withdrawalPublicKey !== permission.receiptPublicKey)));
 export type BrokerPermissionV1 = z.output<typeof BrokerPermissionV1Schema>;
@@ -136,8 +149,11 @@ export type SignedBrokerPermissionV1 = z.output<typeof SignedBrokerPermissionV1S
 
 export const BrokerPermissionEnrollmentV1Schema = lazyZodSchema(() =>
     z.extend(SignedBrokerPermissionV1Schema, {
-        permission: z.union([BrokerPermissionV1Schema, BrokerEventPermissionV1Schema]), sealedDelegate: BrokerSealedSecretV1Schema,
-    }));
+        permission: z.union([BrokerPermissionV1Schema, BrokerEventPermissionV1Schema]),
+        sealedDelegate: BrokerSealedSecretV1Schema,
+        privateAnalyticsInput: z.optional(BrokerSealedSecretV1Schema),
+    }).check(z.refine(({ permission, privateAnalyticsInput }) =>
+        (!isBrokerEventPermissionV1(permission) && 'endsAt' in permission && permission.privateAnalytics !== undefined) === (privateAnalyticsInput !== undefined))));
 export type BrokerPermissionEnrollmentV1 = z.output<typeof BrokerPermissionEnrollmentV1Schema>;
 
 export const BrokerScopedPermissionV1Schema = lazyZodSchema(() => z.extend(BrokerScopedAddressV1Schema, {

@@ -1,3 +1,5 @@
+import { workflowCheckNumberFormatOptions } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
+
 import { formatWithCachedDateTimeFormatter, formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { getConjunctionListFormat } from '@/utils/text/joinList';
 
@@ -7,7 +9,7 @@ const DATE = { tick: { day: 'numeric', month: 'short' }, dayTick: { day: 'numeri
     since: { day: 'numeric', month: 'long' } } as const;
 
 export function formatCheckNumber(value: number): string {
-    return formatWithCachedNumberFormatter(value, undefined, { maximumFractionDigits: Math.abs(value) < 1 ? 4 : 2 });
+    return formatWithCachedNumberFormatter(value, undefined, workflowCheckNumberFormatOptions(value));
 }
 
 /** A day or week is the calendar day it was counted for, whatever the reader's zone; an hour is the reader's own hour. */

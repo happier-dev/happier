@@ -725,7 +725,7 @@ export async function readHostedDataViewDeliveryForClaim(input: Readonly<{ claim
         const now = new Date();
         const run = await tx.automationRun.findFirst({
             where: activeCloudDataViewRunWhere({ ...input, now }),
-            select: { dataViewResultCiphertext: true, automation: { select: { templateVersion: true, templateCiphertext: true } } },
+            select: { dataViewResultCiphertext: true, automation: { select: { templateVersion: true, templateCiphertext: true, name: true } } },
         });
         if (!run?.automation) return hostedViewCustodyRequired;
         const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, 'content');
@@ -735,7 +735,8 @@ export async function readHostedDataViewDeliveryForClaim(input: Readonly<{ claim
         const observation = parseAutomationObservationOnlyDefinitionV1(templateCiphertext);
         if (observation?.brokerDelivery) {
             const previousObservation = await readPreviousHostedDataViewAlertObservation(tx, claim);
-            return { kind: 'broker' as const, pin: observation.brokerDelivery, previousObservation };
+            return { kind: 'broker' as const, pin: observation.brokerDelivery, previousObservation,
+                plainName: fence.account.currentness.encryptionMode === 'plain' ? run.automation.name : undefined };
         }
         const ready = await (async () => {
             if (fence.account.currentness.encryptionMode === 'plain') {
@@ -799,8 +800,7 @@ async function readPreviousHostedDataViewAlertObservation(reader: Pick<Tx, 'auto
     const previous = await reader.automationRun.findFirst({
         where: {
             accountId: claim.requesterAccountId, automationId: claim.automationId, triggerId: claim.triggerId,
-            cloudJobKind: claim.jobKind, state: 'succeeded',
-            events: { some: { type: hostedAlertObservationEvent } },
+            cloudJobKind: claim.jobKind, events: { some: { type: hostedAlertObservationEvent } },
         },
         orderBy: [{ finishedAt: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }],
         select: { id: true, events: { where: { type: hostedAlertObservationEvent }, select: { payload: true }, take: 1 } },
@@ -835,7 +835,7 @@ export async function startCloudAutomationRun(params: { runId: string; workerId:
 export type CloudAutomationRunOutcome =
     | Readonly<{ kind: 'succeeded'; errorCode?: string; deliveryOutcome?: HostedDataViewDeliveryOutcome;
         alertObservation?: WorkflowAlertConditionStateV1 }>
-    | Readonly<{ kind: 'failed' | 'outcome_uncertain'; errorCode?: string }>
+    | Readonly<{ kind: 'failed' | 'outcome_uncertain'; errorCode?: string; alertObservation?: WorkflowAlertConditionStateV1 }>
     | Readonly<{ kind: 'retry'; dueAt: number; alertObservation?: WorkflowAlertConditionStateV1; errorCode?: string }>;
 
 export async function settleCloudAutomationRun(params: { runId: string; workerId: string; attempt: number;
@@ -955,8 +955,7 @@ export async function settleCloudAutomationRun(params: { runId: string; workerId
                 && params.outcome.kind === 'succeeded' ? params.outcome.deliveryOutcome : undefined });
         if (!settled && (growth || workflowOutput)) throw new Error('Cloud effect lost its Run while settling');
         if (settled) await preparedVersionClose?.apply();
-        if (settled && run.cloudJobKind === 'data_view_run' && outcome.kind === 'succeeded'
-            && params.outcome.kind === 'succeeded' && params.outcome.alertObservation) {
+        if (settled && run.cloudJobKind === 'data_view_run' && params.outcome.alertObservation) {
             await tx.automationRunEvent.create({ data: { runId: params.runId, ts: now,
                 type: hostedAlertObservationEvent, payload: { sealed: encodeBase64(encryptString(
                     hostedAlertObservationKeyPath(run.accountId, params.runId), JSON.stringify(params.outcome.alertObservation),

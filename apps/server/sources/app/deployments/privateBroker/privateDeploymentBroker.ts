@@ -151,6 +151,8 @@ export async function createPrivateDeploymentBroker(settings: WorkerBrokerSettin
     if (new Set(settings.submissionTokens.map(({ token }) => token)).size !== tokens.length) {
         throw new Error('Private deployment broker submission tokens must be unique');
     }
+    const homes = new Set(tokens.map(({ homeId }) => homeId));
+    const analyticsHomeId = homes.size === 1 ? tokens[0]?.homeId : undefined;
     const authenticatedHomes = new WeakMap<FastifyRequest, string>();
     const store = await connectPrivateBrokerStore(settings.databaseUrl);
     const app = fastify({ logger: false });
@@ -188,7 +190,7 @@ export async function createPrivateDeploymentBroker(settings: WorkerBrokerSettin
                 if (request.method === 'POST' && request.routeOptions.url === BROKER_JOBS_PATH_V1) deployments.unwrapStop(request);
             });
             const rentalAdministration = createBrokerRentalAdministration(store, { ...settings, proofLifetimeMs, authenticatedHome });
-            entriesOfHomeChanged = registerPrivateBrokerJobRoutes(app, store, { ...settings, proofLifetimeMs, authenticatedHome, webhook: deployments,
+            entriesOfHomeChanged = registerPrivateBrokerJobRoutes(app, store, { ...settings, proofLifetimeMs, authenticatedHome, webhook: deployments, analyticsHomeId,
                 runBuiltInPress: (job, request, reply, fetchProvider) => deployments.press(job, request, reply, fetchProvider)
                     ?? rentalAdministration(job, request, reply, fetchProvider)
                     ?? rentals.press(job, request, reply, fetchProvider),

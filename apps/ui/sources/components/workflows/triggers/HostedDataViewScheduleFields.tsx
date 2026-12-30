@@ -49,6 +49,7 @@ export const initialHostedScheduleDelivery = { outcome: 'read', destination: nul
 
 export function readHostedScheduleDelivery(draft: HostedScheduleDeliveryDraft): HostedDataViewAutomationDelivery | undefined {
     const { destination, credential, condition, outcome } = draft;
+    if (outcome === 'alert' && condition && !destination) return { kind: 'alert', condition };
     if (!destination || !credential) return;
     if (outcome === 'alert' && condition) return { kind: 'alert', condition, destination, credential };
     if (outcome === 'digest') return { kind: 'digest', destination, credential };
@@ -62,7 +63,7 @@ export function HostedScheduleResultRow({ outcome }: Readonly<{ outcome: HostedS
 
 /** "Send an alert · Growth team", so two saved schedules with one cadence read apart. */
 export function describeHostedScheduleDelivery(delivery: HostedDataViewAutomationDelivery): string {
-    return joinHappierFacts(t(resultLabels[delivery.kind]), delivery.destination.endpoint.label);
+    return joinHappierFacts(t(resultLabels[delivery.kind]), delivery.destination?.endpoint.label);
 }
 
 export function HostedDataViewScheduleFields({ lifetime, artifactId, draft, onChange, editing }: Readonly<{

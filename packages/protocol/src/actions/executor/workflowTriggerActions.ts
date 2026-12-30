@@ -11,7 +11,7 @@ import type {
 } from '../../automations/automationApiV3.js';
 import { deriveAutomationDefinitionDisplayV1 } from '../../automations/automationDefinitionDisplayV1.js';
 import type { AutomationDefinitionDisplayRowV1 } from '../../automations/automationDefinitionDisplayReaderV1.js';
-import { AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS, AutomationV3RunMutationResponseSchema, readHomeMonitorHealthCheckV1, readHomeMonitorResultV1, readHomeMonitorStoredAutomationDefinitionV1, type AutomationV3RunMutationResponse } from '../../automations/automationApiV3.js';
+import { AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1, AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS, AutomationV3RunMutationResponseSchema, readHomeMonitorHealthCheckV1, readHomeMonitorResultV1, readHomeMonitorStoredAutomationDefinitionV1, type AutomationV3RunMutationResponse } from '../../automations/automationApiV3.js';
 import { AutomationTriggerIdSchema, AutomationTriggerRevisionSchema, type AutomationTriggerId, type AutomationTriggerRevision } from '../../automations/automationTriggerIdentity.js';
 import { validateAutomationActionOccurrenceFilterV1 } from '../../automations/automationActionOccurrenceV1.js';
 import { isDeploymentReceiptChangedEventV1, isDeploymentReceiptEventSourceV1, isEnvironmentDeploymentSucceededTriggerV1, isSuccessfulDeploymentReceiptEventV1, readDeploymentPreviewReceiptTemplateV1,
@@ -2547,7 +2547,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
           { observationOnly, cloudDataView: input.cloudDataView, hostedDeliverySelection }, caller);
         const { hostedDataViewAlert: _alert, hostedDataViewDigest: _digest, ...publicObservation } = observationOnly;
         const row = await deps.automations.create({ automationId,
-          name: input.name ?? 'Event observation',
+          name: input.name ?? (observationOnly.brokerDelivery ? AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1 : 'Event observation'),
           description: null, enabled: true, observationOnly: hostedDeliverySelection ? publicObservation : observationOnly,
           ...(input.cloudDataView === undefined ? {} : { cloudDataView: input.cloudDataView }),
           assignments: [], triggers: [{ triggerId, trigger: input.trigger,
@@ -2741,7 +2741,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         approvalProfileChoice, ...patch } = input.patch;
       if (row.observationOnly) {
         if (echoedProfile !== undefined) refuseInput('trigger_approval_profile_choice_required');
-        const { cloudDataView, enabled, trigger, intervalStartsAt, brokerDelivery, brokerDeliveryReview, ...otherChanges } = patch;
+        const { cloudDataView, enabled, trigger, intervalStartsAt, brokerDelivery, brokerDeliveryReview, name, ...otherChanges } = patch;
         if (row.observationOnly.brokerDelivery && enabled !== false && brokerDelivery === undefined) {
           refuse('automation_rearm_required');
         }
@@ -2758,7 +2758,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         const arming = await prepareArming(input, { automationId: row.id, templateVersion },
           { observationOnly, cloudDataView }, caller);
         return writeResult(await deps.automations.reconcile(row.id, { expectedTemplateVersion: row.templateVersion,
-          name: row.name, description: row.description,
+          name: name ?? row.name, description: row.description,
           enabled: setEnabled,
           ...(cloudDataView === undefined ? {} : { cloudDataView }),
           ...(brokerDelivery === undefined ? {} : { observationOnly }),

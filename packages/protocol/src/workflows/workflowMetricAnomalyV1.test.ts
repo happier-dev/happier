@@ -3,8 +3,21 @@ import { test } from 'vitest';
 import { metricAlertScenarios, metricAlertSeriesFixture } from '../../../tests/src/testkit/metricAlertSeriesFixture.js';
 import { WorkflowAnomalyBacktestInputV1Schema } from './workflowAnomalyBacktestV1.js';
 import {
+  formatWorkflowMetricAlertPeriod, formatWorkflowThresholdNoticeBody,
   backtestMetricAnomaly, readWorkflowMetricAlertSeries, deriveMetricSeriesRange, evaluateMetricAnomaly, evaluateWorkflowMetricSeries, planMetricAlertSeries,
 } from './workflowMetricAnomalyV1';
+import { AutomationObservationOnlyDraftV1Schema } from '../automations/automationWorkflowRecipeSchemaV2.js';
+
+test.each([
+  ['2026-12-29T00:00:00Z', '2026-12-30T00:00:00Z', 'period 2026-12-29'],
+  ['2026-12-23T00:00:00Z', '2026-12-30T00:00:00Z', 'period ending 2026-12-30 00:00 UTC'],
+  ['2026-12-30T01:00:00Z', '2026-12-30T04:00:00Z', 'period ending 2026-12-30 04:00 UTC'],
+])('shares the period wording for %s through %s', (from, to, label) => {
+  const period = { start: Date.parse(from), end: Date.parse(to) };
+  assert.equal(formatWorkflowMetricAlertPeriod(period.end, 13, period.start), `${label}. Observed value: 13.`);
+  assert.equal(formatWorkflowThresholdNoticeBody({ value: '41', side: 'below', limit: '50', period }),
+    `It's 41. You wanted to know below 50. P${label.slice(1)}.`);
+});
 
 test.each(metricAlertScenarios)('latest preview point for $name agrees with the live decision', scenario => {
   const { points, scheduledFor, completeTo, policy, expected, otherPolicyChecks } = metricAlertSeriesFixture(scenario);
@@ -60,7 +73,6 @@ test('a trailing partial period does not hide the latest complete observation', 
 });
 
 test('hosted threshold rules compare the latest complete period and preview without a baseline', async () => {
-  const { AutomationObservationOnlyDraftV1Schema } = await import('../automations/automationWorkflowRecipeSchemaV2.js');
   const threshold = { kind: 'threshold', direction: 'above', threshold: 10, seasonality: 'none' } as const;
   const draft = AutomationObservationOnlyDraftV1Schema.parse({ kind: 'observationOnly', hostedDataViewAlert: {
     destination: {}, condition: { ...threshold, cooldownMs: day,

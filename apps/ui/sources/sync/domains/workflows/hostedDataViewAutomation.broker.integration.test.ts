@@ -21,7 +21,6 @@ import { expect, it, vi } from 'vitest';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
-import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { AutomationDefinitionCreateRequestSchema, AutomationDefinitionDetailSchema, AutomationDefinitionReconcileRequestSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import {
     BROKER_ENTRIES_PATH_V1, BROKER_JOBS_PATH_V1, BROKER_SAVED_SECRET_AUTHENTICATION_MODE_V1, BROKER_WITHDRAW_ENTRY_PATH_V1,
@@ -311,6 +310,78 @@ it('retries the committed schedule and preserves report approvals through replac
                             purpose: 'telegram_automation_result' } },
                     secret,
                 });
+                const database = await prepareInstalledBrokerEntry(await custody.broker.authority(), {
+                    brokerId: enrollment.binding.brokerId, wrappingKey: enrollment.wrappingKey,
+                    entry: { entryId: randomUUID(), entryVersion: 1, authenticationModeId: BROKER_SAVED_SECRET_AUTHENTICATION_MODE_V1,
+                        destination: null, settings: {}, ref: { savedSecret: randomUUID(), revision: 1, purpose: 'data_view_query' } },
+                    secret: 'postgresql://localhost/private-check-fixture',
+                });
+                if (!database) throw new Error('Expected a signed database credential');
+                const registeredDatabase = await relay(BROKER_ENTRIES_PATH_V1, database.enrollment);
+                expect(registeredDatabase.statusCode, registeredDatabase.body).toBe(201);
+                const databaseSource = {
+                    kind: 'database_query', engine: 'postgresql',
+                    savedQuery: { rowId: randomUUID(), ownerAccountId: accountId, revision: 1 },
+                    definition: {
+                        connectionRef: { ownerAccountId: accountId, connectionId: randomUUID() },
+                        statement: { sql: 'SELECT CURRENT_TIMESTAMP AS period, 13 AS amount', parameters: [] },
+                        parameters: [], series: { periodColumn: 'period', measureColumn: 'amount', granularity: 'hour' },
+                    },
+                    entryDigest: database.entryDigest,
+                } satisfies Parameters<typeof prepareHostedDataViewBrokerDelivery>[1]['source'];
+                const name = 'Check daily activity';
+                const privateDelivery = {
+                    kind: 'alert',
+                    condition: { kind: 'threshold', seasonality: 'none', direction: 'above', threshold: 10,
+                        cooldownMs: 900_000, series: { kind: 'result', producer: { blockId: 'data-view', scope: { kind: 'current' } }, path: [] } },
+                } satisfies NonNullable<Parameters<typeof newHostedDataViewAutomationDraft>[1]>;
+                const privateDraft = newHostedDataViewAutomationDraft(artifactId, privateDelivery);
+                const privateIdentity = deriveWorkflowObservationTriggerIdentityV1(accountId, privateDraft.actionRequestId);
+                const privateApproval = await prepareHostedDataViewBrokerDelivery(custody.broker, {
+                    ...privateIdentity, artifactId, target, triggerRevision: 0, delivery: privateDelivery, startsAt, schedule, name,
+                    source: databaseSource, entries: [database],
+                });
+                privateDraft.brokerAttempt = { reviewed: { startsAt, schedule }, target, prepared: privateApproval };
+                await expect(saveHostedDataViewAutomation(privateDraft, trigger, accountLifetime, name)).resolves.toBe(true);
+                expect(automations.rows.get(privateIdentity.automationId)).toMatchObject({
+                    name, observationOnly: { brokerDelivery: privateApproval.brokerDelivery },
+                });
+
+                const privateRow = automations.rows.get(privateIdentity.automationId)!;
+                automations.rows.set(privateIdentity.automationId, reportDetail(privateRow, privateRow.observationOnly));
+                const privatePath = `/v3/automations/${privateIdentity.automationId}`;
+                home.answer(serverId, `GET ${privatePath}`, {
+                    select: () => ({ body: automations.rows.get(privateIdentity.automationId) }),
+                });
+                home.answer(serverId, `PUT ${privatePath}`, { select: async (raw, request) => {
+                    const input = AutomationDefinitionReconcileRequestSchema.parse(raw);
+                    const response = await automations.handle(new URL(request.url), request.init);
+                    if (!response?.ok) throw new Error('Expected the Home to update the private check');
+                    const saved = reportDetail(await response.json(), input.observationOnly);
+                    automations.rows.set(privateIdentity.automationId, saved);
+                    return { body: saved };
+                } });
+                const newName = 'Check weekly activity';
+                const nextPrivateSchedule = { ...schedule, everyMs: 2 * schedule.everyMs };
+                const nextPrivateStart = startsAt + nextPrivateSchedule.everyMs;
+                const revisedDelivery = { ...privateDelivery, condition: { ...privateDelivery.condition, threshold: 12 } };
+                const revisionDraft = newHostedDataViewAutomationDraft(artifactId, revisedDelivery);
+                const previous = await readHostedDataViewBrokerReview(custody.broker,
+                    privateApproval.brokerDelivery, privateApproval.brokerDeliveryReview, { ...privateIdentity, artifactId, target });
+                const revisedApproval = await prepareHostedDataViewBrokerDelivery(custody.broker, {
+                    ...privateIdentity, artifactId, target, triggerRevision: privateRow.triggers[0]!.revision + 1,
+                    delivery: revisedDelivery, startsAt: nextPrivateStart, schedule: nextPrivateSchedule, name: newName,
+                    source: databaseSource, entries: [database], predecessor: previous.stop,
+                });
+                revisionDraft.brokerAttempt = { reviewed: { startsAt: nextPrivateStart, schedule: nextPrivateSchedule }, target,
+                    prepared: revisedApproval, predecessor: privateApproval };
+                await expect(renewHostedDataViewAutomation({ ...privateIdentity, artifactId }, revisionDraft, operation, false,
+                    { expectedRevision: privateRow.templateVersion, name: newName, schedule: nextPrivateSchedule })).resolves.toBe(true);
+                expect(automations.rows.get(privateIdentity.automationId)).toMatchObject({
+                    name: newName, observationOnly: { brokerDelivery: revisedApproval.brokerDelivery },
+                    triggers: [{ schedule: nextPrivateSchedule }],
+                });
+
                 const bot = await signBot(1, initialToken);
                 if (!bot) throw new Error('Expected a signed Telegram credential');
                 const { entryDigest } = bot;

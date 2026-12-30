@@ -29,6 +29,7 @@ import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machi
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { deriveBrokerScheduledJobOperationIdV1 } from '@happier-dev/protocol/broker/brokerScheduledJobOperationIdV1';
 
+import { openPrivateBrokerDataViewDeliveryOperand } from './privateBrokerDataViewDelivery';
 import { admitBrokerAccount } from './privateBrokerAccountStore';
 import { openBrokerEntrySecret, readBrokerEntryWrappingKey, type BrokerEntryKeyring } from './privateBrokerEntrySecret';
 import { readPinnedBrokerReceiptSeed, signBrokerReceipt } from './privateBrokerReceiptSigning';
@@ -41,6 +42,7 @@ type ScheduleOccurrenceIdentity = Readonly<{ permissionId: string; triggerRevisi
 
 type Store = Awaited<ReturnType<typeof connectPrivateBrokerStore>>;
 type PermissionRow = Readonly<{
+    revision: number;
     scope: { homeId: string; accountId: string; brokerId: string };
     target: {
         permission: BrokerStandingPermissionV1;
@@ -86,7 +88,7 @@ export async function admitPrivateBrokerSchedulePress(store: Store, press: Broke
 
 async function readPermission(store: Store, permissionId: string): Promise<PermissionRow | undefined> {
     const { rows } = await store.pool.query<PermissionRow>(`
-        SELECT scope, target, signing_public_key, envelope, withdrawn
+        SELECT revision, scope, target, signing_public_key, envelope, withdrawn
         FROM broker_credential_binding WHERE resource_id = $1 AND target->>'kind' = 'permission'
     `, [permissionResourceId(permissionId)]);
     return rows[0];
@@ -139,6 +141,7 @@ export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, stor
     supportsAction: (actionId: BrokerPressV1['actionId'], kind: BrokerScheduledPermissionSubjectV1['schedule']['kind']) => boolean | Promise<boolean>;
     supportsScopedAction: (actionId: BrokerPressV1['actionId']) => Promise<boolean>;
     supportsEvent?: (permission: BrokerEventPermissionV1, projected: unknown) => boolean;
+    analyticsHomeId?: string;
 }> & BrokerEntryKeyring) {
     const matchesHome = (input: Pick<BrokerPressV1, 'homeId' | 'brokerId'>, request: FastifyRequest) =>
         input.brokerId === settings.brokerId && input.homeId === settings.authenticatedHome(request);
@@ -162,7 +165,7 @@ export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, stor
             return reply.code(201).send({ ok: true, permissionId: permission.permissionId, permissionDigest });
         }
         if (!matchesHome(parsed.data.permission, request)) return reply.code(403).send(brokerUnavailable());
-        const { permission, signature, sealedDelegate } = parsed.data;
+        const { permission, signature, sealedDelegate, privateAnalyticsInput } = parsed.data;
         const { permissionId, homeId, brokerId, ownerAccountId: accountId, entries, subject, replaces, issuedAt } = permission;
         const permissionDigest = computeBrokerPermissionDigestV1(permission);
         const ref = { permissionId, permissionDigest };
@@ -177,24 +180,26 @@ export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, stor
             return reply.code(200).send({ ok: true, ...ref });
         }
 
+        const scheduled = !isBrokerEventPermissionV1(permission) && 'endsAt' in permission ? permission : undefined;
         const now = Date.now();
         if (!hasValidBrokerPressTime({ issuedAt, expiresAt: issuedAt + settings.proofLifetimeMs }, now, settings)
             || (subject.kind !== 'person' && subject.requester.accountId !== accountId)
             || ('endsAt' in permission && permission.endsAt !== undefined && permission.endsAt <= now)
-            || (!isBrokerEventPermissionV1(permission) && 'endsAt' in permission && (
-                (permission.subject.schedule.kind === 'once'
-                    && (permission.subject.schedule.scheduledAt < permission.startsAt || permission.subject.schedule.scheduledAt >= permission.endsAt))
-                || permission.actions.length !== 1
-                || !await settings.supportsAction(permission.actions[0]!.actionId, permission.subject.schedule.kind)
+            || (scheduled && (
+                (scheduled.subject.schedule.kind === 'once'
+                    && (scheduled.subject.schedule.scheduledAt < scheduled.startsAt || scheduled.subject.schedule.scheduledAt >= scheduled.endsAt))
+                || scheduled.actions.length !== 1
+                || !await settings.supportsAction(scheduled.actions[0]!.actionId, scheduled.subject.schedule.kind)
             ))) {
             return reply.code(403).send(brokerUnavailable());
         }
         const digests = entries.map(pin => pin.entryDigest);
-        const pins = await store.readEntries(digests);
-        const computer = !isBrokerEventPermissionV1(permission) && 'endsAt' in permission ? permission.computer : undefined;
-        const scheduledActionId = !isBrokerEventPermissionV1(permission) && 'endsAt' in permission ? permission.actions[0]!.actionId : undefined;
+        const pins = digests.length ? await store.readEntries(digests) : [];
+        const computer = scheduled?.computer;
+        const scheduledActionId = scheduled?.actions[0]?.actionId;
         if (Boolean(computer) !== (scheduledActionId === MANAGED_ACQUIRE_ACTION_ID_V1)) return reply.code(403).send(brokerUnavailable());
-        const ownerKey = computer?.renterSigningPublicKey ?? pins[0]?.scope.ownerSigningPublicKey;
+        const analytics = scheduled?.privateAnalytics;
+        const ownerKey = computer?.renterSigningPublicKey ?? pins[0]?.scope.ownerSigningPublicKey ?? analytics?.signingPublicKey;
         if (!ownerKey || pins.length !== digests.length
             || !pins.every(({ scope }) => scope.homeId === homeId && scope.brokerId === brokerId
                 && (computer || (sameBrokerOwnerV1(readBrokerOwnerV1(scope), { kind: 'account', accountId }) && scope.ownerSigningPublicKey === ownerKey)))
@@ -202,6 +207,19 @@ export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, stor
             return reply.code(403).send(signerUnavailable());
         }
         if (pins.some(pin => pin.withdrawn)) return reply.code(403).send(withdrawn());
+        if (scheduled && analytics && privateAnalyticsInput) {
+            const { actionId, rule } = scheduled.actions[0]!;
+            if (computeActionInputApprovalDigestV1(actionId, { sealedOperand: privateAnalyticsInput }) !== rule.inputDigest) {
+                return reply.code(403).send(brokerUnavailable());
+            }
+            const operand = await openPrivateBrokerDataViewDeliveryOperand(settings, { homeId, permissionId }, privateAnalyticsInput);
+            if (operand?.source.kind !== 'analytics_view' || operand.delivery.kind !== 'alert' || operand.telegram
+                || operand.source.projectId !== analytics.projectId || operand.source.environmentId !== analytics.environmentId
+                || operand.source.definition.input.serverId !== homeId
+                || operand.source.definition.input.environmentId !== analytics.environmentId) {
+                return reply.code(403).send(brokerUnavailable());
+            }
+        }
         let receiptSeed;
         if (isBrokerEventPermissionV1(permission)) {
             const credential = await readPrivateWebhookVerifierEntry(store, readVerifierReference(permission));
@@ -490,7 +508,7 @@ export async function admitPrivateBrokerScheduledJob(
     return {
         ok: true as const, operationId, digest, entries, digests,
         subject, requester: subject.requester, permissionResourceId: permissionResourceId(permission.permissionId),
-        issuedAt, operandId: permission.permissionId,
+        issuedAt, operandId: permission.permissionId, permissionRevision: row.revision,
         manualOperationIds,
     };
 }

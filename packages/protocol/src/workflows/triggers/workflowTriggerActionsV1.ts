@@ -412,6 +412,8 @@ const WorkflowTriggerExecutableAddRequestV1Schema: z.ZodMiniObject<
     ctx.addIssue({ code: 'custom', path: ['visibleTeamId'], message: 'Inline triggers are private' });
   }
 })));
+const triggerSetName = z.string().check(z.trim(), z.minLength(1), z.maxLength(128));
+
 export const WorkflowTriggerAddRequestV1Schema: z.ZodMiniUnion<readonly [
     typeof WorkflowTriggerExecutableAddRequestV1Schema,
     z.ZodMiniObject<{
@@ -438,7 +440,7 @@ export const WorkflowTriggerAddRequestV1Schema: z.ZodMiniUnion<readonly [
     hostedDeliverySelection: z.optional(HostedDataViewDeliverySelectionV1Schema),
     /** Return the retained private Event definition, including when enrollment rejoins an existing source. */
     includeEventDefinition: z.optional(z.literal(true)),
-    name: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(128))),
+    name: z.optional(triggerSetName),
     trigger: AutomationTriggerDefinitionInputSchema,
     workflow: z.optional(z.never()), target: z.optional(z.never()), project: z.optional(z.never()),
   }).check(
@@ -471,6 +473,7 @@ export const WorkflowTriggerUpdateRequestV1Schema = lazyZodSchema(() => z.strict
     intervalStartsAt: z.optional(AutomationOnceScheduleSchema.shape.scheduledAt),
     brokerDelivery: AutomationObservationOnlyDraftV1Schema.shape.brokerDelivery,
     brokerDeliveryReview: AutomationObservationOnlyDraftV1Schema.shape.brokerDeliveryReview,
+    name: z.optional(triggerSetName),
     ...zMini.partial(ContextFields).shape,
     /** The profile control's explicit choice. Null selects the Account settings. */
     approvalProfileChoice: AutomationStoredWorkflowDefinitionV2Schema.shape.approvalProfileId,
@@ -497,6 +500,9 @@ export const WorkflowTriggerUpdateRequestV1Schema = lazyZodSchema(() => z.strict
   }
   if (value.patch.trigger !== undefined && value.triggerId === undefined) {
     ctx.addIssue({ code: 'custom', path: ['triggerId'], message: 'A trigger definition update needs its trigger id' });
+  }
+  if (patch.name !== undefined && patch.brokerDelivery === undefined) {
+    ctx.addIssue({ code: 'custom', path: ['patch', 'name'], message: 'An observation name must accompany its Broker replacement' });
   }
   if ((patch.brokerDelivery !== undefined || patch.brokerDeliveryReview !== undefined)
     && (patch.brokerDelivery === undefined || patch.brokerDeliveryReview === undefined || patch.cloudDataView === undefined

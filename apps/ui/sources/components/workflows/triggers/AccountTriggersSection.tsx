@@ -837,8 +837,7 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
             scheduledActionApproval={{ project, askByDefault: props.askByDefault }}
             recurringScheduleTimezone={cloud ? 'UTC' : undefined}
             hostComplete={cloud ? view !== null && (delivery.outcome === 'read'
-                || (delivery.destination !== null && delivery.credential !== null
-                    && (delivery.outcome === 'digest' || delivery.condition !== null)))
+                || readHostedScheduleDelivery(delivery) !== undefined)
                 : props.onAddWorkflowSchedule !== undefined || project !== null}
             lockWhileSubmitting={cloud}
             committedSchedule={committed ? {
@@ -902,7 +901,8 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
                     const draft = cloudDraft.current ??= newHostedDataViewAutomationDraft(view.artifactId, selectedDelivery);
                     let created = false;
                     try {
-                        created = await saveHostedDataViewAutomation(draft, write.trigger, lifetime);
+                        created = await saveHostedDataViewAutomation(draft, write.trigger, lifetime,
+                            value.then.kind === 'notifyMe' ? value.then.title : undefined);
                     } finally {
                         const saved = created ? null : readCommittedHostedDataViewSchedule(draft);
                         if (saved) setCommitted({ saved, draft, lifetime });

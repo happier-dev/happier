@@ -6,12 +6,23 @@ import { getCACertificates, setDefaultCACertificates, TLSSocket } from 'node:tls
 import { SHARED_SAVED_SECRET_ACTION_PATHS_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { sealSavedSecretResourceStoredContentV1, SavedSecretResourceStoredContentV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { BROKER_JOBS_PATH_V1, BROKER_WITHDRAW_ENTRY_PATH_V1, BROKER_SAVED_SECRET_AUTHENTICATION_MODE_V1, HOME_BROKER_ENTRIES_PATH_V1, HOME_BROKER_JOBS_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
-import { HOME_BROKER_PERMISSIONS_PATH_V1, HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
+import {
+    HOME_BROKER_PERMISSIONS_PATH_V1, HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1, createBrokerPermissionSigningInputV1,
+} from '@happier-dev/protocol/broker/brokerPermissionV1';
+import { signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, AccountNoticeArtifactBodyV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { openSessionDataKeyBundle } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
+import { readPushTapRouteV1 } from '@happier-dev/protocol/push/pushTapRouteDataV1';
+import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { BrokerDataViewDeliveryResultV1Schema, createBrokerDataViewDeliveryOperandContextV1 } from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1';
-import { HOSTED_DATA_VIEW_PUBLISH_PATH_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
+import { HOSTED_DATA_VIEW_PUBLISH_PATH_V1, HOSTED_DATA_VIEW_RESULT_PATH_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
 import { HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1';
+import { Expo } from 'expo-server-sdk';
 import { Pool } from 'pg';
 import tweetnacl from 'tweetnacl';
 import { it, expect, vi } from 'vitest';
@@ -19,6 +30,8 @@ import { it, expect, vi } from 'vitest';
 import { registerSavedSecretResourceRoutes } from '@/app/api/routes/account/registerSavedSecretResourceRoutes';
 import { registerAutomationV3Routes } from '@/app/api/routes/automations/registerAutomationV3Routes';
 import { registerHostedDataViewRoutes } from '@/app/api/routes/automations/registerHostedDataViewRoutes';
+import { readArtifactForCaller } from '@/app/artifacts/artifactAccessService';
+import { readArtifactStorageUsageInTx } from '@/app/artifacts/artifactStorageService';
 import { runAutomationScheduleWorkerPass } from '@/app/automations/automationScheduleWorker';
 import { startGrowthWorker } from '@/app/workers/growthWorker';
 import { HOSTED_DATA_VIEW_LIMITS } from '@/app/dataViews/hostedDataViewEffect';
@@ -26,6 +39,9 @@ import { registerHomeBrokerRoutes } from '@/app/api/routes/deployments/registerH
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { encodeSensitiveContentForAtRestStorage } from '@/app/encryption/sensitiveContentAtRestStorage';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
+import { inTx } from '@/storage/inTx';
+import { logger } from '@/utils/logging/log';
 import { db } from '@/storage/db';
 import { createSignedAccountContentBinding, enrollE2eeFixtureAccount } from '@/testkit/accountEncryption';
 import { createAccountTokenForTests, createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -36,6 +52,10 @@ import { prepareInstalledBrokerPermission, signInstalledBrokerPermissionWithdraw
 import { createBrokerTestDatabase } from './privateBroker.testFixture';
 import { sealBrokerEntrySecret } from './privateBrokerEntrySecret';
 import { createPrivateDeploymentBroker } from './privateDeploymentBroker';
+
+function utcMinute(at: number) {
+    return new Date(at).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+}
 
 const postgresBoundary = vi.hoisted(() => ({ port: 0, calls: 0 }));
 vi.mock('node:net', async importOriginal => {
@@ -51,7 +71,15 @@ vi.mock('node:net', async importOriginal => {
     }) };
 });
 
-it('signs the reviewed report once, sends each due attachment once, and refuses changed or withdrawn work with a constant credential read', async () => {
+it.each([
+    ['runs reviewed reports and private checks for an E2EE Account', 'e2ee', false, false, undefined],
+    ['runs reviewed reports and private checks for a plain Account', 'plain', false, false, undefined],
+    ['refuses unpinned Analytics on a worker shared by multiple Homes', 'plain', true, false, undefined],
+    ['tells a plain Account about a crossing and recovery without a chat', 'plain', false, true, undefined],
+    ['tells an E2EE Account about a crossing and recovery without a chat', 'e2ee', false, true, undefined],
+    ['settles a full Inbox without a Channel and retries on a later look', 'plain', false, true, 'inboxOnly'],
+    ['settles a full Inbox when the Channel delivered the alert', 'plain', false, false, 'withChannel'],
+] as const)('%s', async (_title, encryptionMode, storageHomeMismatch, inboxOnly, fullInbox) => {
     const { createConnection } = await vi.importActual<typeof import('node:net')>('node:net');
     const storage = await createBrokerTestDatabase();
     const provider = await createBrokerTestDatabase();
@@ -94,9 +122,20 @@ it('signs the reviewed report once, sends each due attachment once, and refuses 
     if (!address || typeof address === 'string') throw new Error('Expected the PostgreSQL fixture listener');
     postgresBoundary.port = address.port;
     postgresBoundary.calls = 0;
+    const analyticsUrl = 'http://clickhouse.test:8123';
+    const artifactStorageBytes = 60_000;
     const home = await createLightSqliteHarness({ initAuth: true, initEncrypt: true, tempDirPrefix: 'broker-data-view-delivery-',
         env: {
             HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1',
+            HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED: '1',
+            HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL: analyticsUrl,
+            HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 30, supporter: null, plans: [{
+                id: 'pro', name: 'Pro', limits: {
+                    sessionRetentionDays: 365, subagentRetentionDays: 30, toolOutputRetentionDays: null,
+                    pinnedSessions: 500, artifactStorageBytes, voiceMinutesPerMonth: 60,
+                    voiceConcurrentSessions: 2, hostedAnalyticsEventsPerMonth: 3,
+                }, prices: [{ interval: 'month', amountMinor: 1900, currency: 'usd' }],
+            }], teams: { freeSeats: 0, limitsFromPlanId: 'pro', seatPrices: [] } }),
             HAPPIER_FEATURE_PLUGINS__ENABLED: '1',
             HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN: 'https://broker.example.test',
             HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN: randomBytes(32).toString('base64url'),
@@ -106,8 +145,8 @@ it('signs the reviewed report once, sends each due attachment once, and refuses 
         if (!homeId) throw new Error('Expected the Home identity');
         const recovery = randomBytes(32);
         const binding = createSignedAccountContentBinding(undefined, tweetnacl.sign.keyPair.fromSeed(recovery));
-        const { id: accountId } = await db.account.create({ data: { encryptionMode: 'e2ee', ...binding } });
-        await enrollE2eeFixtureAccount(accountId, recovery);
+        const { id: accountId } = await db.account.create({ data: { encryptionMode, plan: 'pro', ...binding } });
+        if (encryptionMode === 'e2ee') await enrollE2eeFixtureAccount(accountId, recovery);
         const token = await createAccountTokenForTests(accountId, { kind: 'account', authority: 'present_user', signIn: 'new' });
         const authority = { homeId, accountId, isCurrent: () => true,
             credentials: { token, secret: encodeBase64(recovery, 'base64url') } };
@@ -121,10 +160,15 @@ it('signs the reviewed report once, sends each due attachment once, and refuses 
         const replacementBotToken = '123456789:BBBBBBB_123456789012345678901234';
         const reportUsedReplacementBot: boolean[] = [];
         let telegramCalls = 0;
+        let refuseChannel = false;
         const proofLifetimeMs = 55_000;
         const broker = await createPrivateDeploymentBroker({
             databaseUrl: storage.url, brokerId, key, proofLifetimeMs,
-            submissionTokens: [{ homeId, token: home.envBase.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN! }],
+            submissionTokens: [
+                { homeId, token: home.envBase.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN! },
+                ...(storageHomeMismatch ? [{ homeId: 'other-home', token: randomBytes(32).toString('base64url') }] : []),
+            ],
+            analyticsEnv: { HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL: analyticsUrl },
             databaseEnv: { HAPPIER_HOSTED_DATABASE_PRIVATE_ALLOWLIST: '{"hostnames":["127.0.0.1"],"cidrs":["127.0.0.0/8"]}' },
             resolveProviderAddresses: async () => ['1.1.1.1'],
             fetchProvider: async (target, init) => {
@@ -146,6 +190,10 @@ it('signs the reviewed report once, sends each due attachment once, and refuses 
                     expect(String(body.chat_id)).toBe('456');
                     expect(typeof body.text).toBe('string');
                     outgoingAlerts.push(body.text);
+                    if (refuseChannel) {
+                        return Response.json({ ok: false, error_code: 403, description: 'Forbidden: bot was blocked by the user' },
+                            { status: 403 });
+                    }
                     return Response.json({ ok: true, result: { message_id: outgoingAlerts.length } });
                 }
                 throw new Error(`Unexpected Telegram effect ${method}`);
@@ -158,22 +206,109 @@ it('signs the reviewed report once, sends each due attachment once, and refuses 
         registerHostedDataViewRoutes(api, home.envBase);
         await api.ready();
         const retainedJobs = new Map<string, unknown>();
+        const logSpies = (['fatal', 'error', 'warn', 'info', 'debug', 'trace'] as const).map(level => vi.spyOn(logger, level));
+        let analyticsPartition: string | undefined;
+        let analyticsReads = 0;
+        const observedValue = 641927;
+        const limit = 753891;
+        const hourMs = 3_600_000;
+        const analyticsCadence = inboxOnly ? hourMs / 2 : 4 * hourMs;
+        const severeLimit = observedValue - 2;
+        const severeValue = observedValue - 3;
+        let healthyBucket = 0;
+        let overrideRuntime = false;
         const relay = vi.spyOn(globalThis, 'fetch').mockImplementation(async (target, init) => {
             const url = new URL(String(target));
+            if (url.origin === analyticsUrl) {
+                const sql = String(url.searchParams.get('query') ?? init?.body).trim();
+                if (sql.startsWith('CREATE TABLE') || sql.startsWith('ALTER TABLE')) return new Response();
+                expect(sql).toContain('grouping(bucket)');
+                expect(url.searchParams.get('param_partition')).toBe(analyticsPartition);
+                analyticsReads += 1;
+                return new Response([
+                    { isTotal: 1, bucket: 0, events: limit * 2, actors: 0 },
+                    ...Array.from({ length: 1 + Math.floor((Date.now() - healthyBucket) / hourMs) }, (_, offset) => ({
+                        isTotal: 0, bucket: healthyBucket + offset * hourMs,
+                        events: (inboxOnly ? offset === 1 : offset === 4 || offset === 9)
+                            ? observedValue : offset === 11 && !inboxOnly ? severeValue : limit + 1,
+                        actors: 0,
+                    })),
+                ].map(row => JSON.stringify(row)).join('\n'));
+            }
             expect(url.host).toBe('broker.example.test');
+            const payload = JSON.parse(String(init?.body));
+            if (overrideRuntime && url.pathname === BROKER_JOBS_PATH_V1) {
+                payload.runtime = { ...payload.runtime, includeFacts: true };
+            }
             const response = await broker.app.inject({ method: 'POST', url: url.pathname,
-                headers: Object.fromEntries(new Headers(init?.headers)), payload: String(init?.body) });
+                headers: Object.fromEntries(new Headers(init?.headers)), payload });
             if (url.pathname === BROKER_JOBS_PATH_V1) {
                 const { occurrence } = JSON.parse(String(init?.body));
                 if (occurrence) retainedJobs.set(occurrence.permission.permissionId, response.json());
             }
             return new Response(response.body, { status: response.statusCode, headers: { 'content-type': 'application/json' } });
         });
+        let refusePhone = encryptionMode === 'plain' && !inboxOnly;
+        let onPhoneAlert: (() => void) | undefined;
+        const push = vi.spyOn(Expo.prototype, 'sendPushNotificationsAsync')
+            .mockImplementation(async batch => batch.map(message => {
+                if (message.body === 'Your alert was reached.') {
+                    onPhoneAlert?.();
+                    if (refusePhone) return { status: 'error', message: 'Unavailable', details: { error: 'MessageRateExceeded' } };
+                }
+                return { status: 'ok', id: 'ticket' };
+            }));
+        const pushToken = `ExponentPushToken[${randomUUID()}]`;
+        if (fullInbox !== 'inboxOnly') {
+            await db.accountPushToken.create({ data: { accountId, token: pushToken } });
+        }
+        const noticeKind = deriveArtifactStoredKindV1({ kind: ACCOUNT_NOTICE_ARTIFACT_KIND_V1 });
+        const existingNotices = (await db.artifact.findMany({
+            where: { accountId, kind: noticeKind }, select: { id: true },
+        })).map(({ id }) => id);
+        const inbox = (recipient = accountId) => db.artifact.findMany({
+            where: { accountId: recipient, kind: noticeKind, id: { notIn: existingNotices } },
+        });
+        async function fillInboxBudget() {
+            const filler = await db.artifact.create({ data: {
+                id: randomUUID(), accountId, kind: 'fixture', header: new Uint8Array(), bodyVersion: 1,
+                body: new Uint8Array(artifactStorageBytes), dataEncryptionKey: new Uint8Array(),
+            } });
+            const usage = await inTx(tx => readArtifactStorageUsageInTx(tx, { kind: 'account', accountId }));
+            expect(usage.limitBytes).toBe(artifactStorageBytes);
+            expect(usage.usedBytes).toBeGreaterThanOrEqual(artifactStorageBytes);
+            return () => db.artifact.delete({ where: { id: filler.id } });
+        }
+        const phoneAlerts = () => push.mock.calls.flatMap(([batch]) => batch).filter(message => message.body);
+        async function openNotice(notice: Awaited<ReturnType<typeof inbox>>[number]) {
+            const read = await readArtifactForCaller({ actorAccountId: accountId, artifactId: notice.id });
+            if (!read.ok) throw new Error(read.error);
+            const bytes = read.artifact;
+            if (encryptionMode === 'plain') {
+                return { header: decodePlainArtifactStoredContent(encodeBase64(bytes.header)),
+                    body: decodePlainArtifactStoredContent(encodeBase64(bytes.body)) };
+            }
+            const dataKey = openEncryptedDataKeyEnvelopeV1({
+                envelope: bytes.dataEncryptionKey, purpose: 'account-notice',
+                recipient: await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(recovery))),
+                kem: await loadXWingDraft11(),
+            });
+            if (!dataKey) throw new Error('Expected the requester to open the Inbox notice');
+            const [header, body] = await Promise.all([
+                openSessionDataKeyBundle(bytes.header, dataKey), openSessionDataKeyBundle(bytes.body, dataKey),
+            ]);
+            if (header.status !== 'authenticated' || body.status !== 'authenticated') throw new Error('Could not open the Inbox notice');
+            return { header: header.value, body: body.value };
+        }
         const queries = vi.spyOn(Pool.prototype, 'query');
         vi.useFakeTimers({ toFake: ['Date'] });
         try {
             const post = (url: string, payload: object) => api.inject({
                 method: 'POST', url, headers: { authorization: `Bearer ${token}` }, payload,
+            });
+            const readRunResult = (runId: string) => api.inject({
+                method: 'GET', url: HOSTED_DATA_VIEW_RESULT_PATH_V1.replace(':runId', runId),
+                headers: { authorization: `Bearer ${token}` },
             });
             async function addEntry(purpose: 'data_view_query' | 'telegram_automation_result', secret: string,
                 savedSecret = randomUUID(), revision = 1,
@@ -188,7 +323,6 @@ it('signs the reviewed report once, sends each due attachment once, and refuses 
                 expect(response.statusCode, response.body).toBe(201);
                 return { ...entry, savedSecret, purpose };
             }
-            const telegramToken = '123456789:AAAAAAA_123456789012345678901234';
             const incumbent = await addEntry('data_view_query', target.href, randomUUID(), 3);
             const otherSecret = await addEntry('data_view_query', target.href, randomUUID(), 4);
             const lowerRevision = await addEntry('data_view_query', target.href, incumbent.savedSecret, 2);
@@ -208,9 +342,6 @@ it('signs the reviewed report once, sends each due attachment once, and refuses 
                     [incumbent.entryDigest],
                 )).rows).toEqual([{ withdrawn: false, live: true, replaced_by_digest: null }]);
             }
-
-            const database = await addEntry('data_view_query', target.href);
-            const telegram = await addEntry('telegram_automation_result', telegramToken);
 
             async function changeSavedSecret(entry: Awaited<ReturnType<typeof addEntry>>, currentValue: string, nextValue?: string) {
                 const resourceId = entry.savedSecret;
@@ -254,15 +385,38 @@ it('signs the reviewed report once, sends each due attachment once, and refuses 
                 return successor;
             }
             const actionId = HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1;
-            async function runDue(automationId: string, scheduledFor: number, expectedState: 'succeeded' | 'failed') {
+            async function runDue(automationId: string, scheduledFor: number, expectedState: 'succeeded' | 'failed',
+                restartAfterNotice = false,
+            ) {
                 vi.setSystemTime(scheduledFor);
                 expect(await runAutomationScheduleWorkerPass({ now: new Date(scheduledFor) }))
                     .toMatchObject({ progressed: true, failed: false });
-                const worker = startGrowthWorker({ env: home.envBase });
+                let worker = startGrowthWorker({ env: home.envBase });
+                const runWhere = { automationId, scheduledAt: new Date(scheduledFor) };
                 try {
+                    if (restartAfterNotice) {
+                        let stopped: Promise<void> | undefined;
+                        onPhoneAlert = () => { stopped = worker.stop(); };
+                        await vi.waitFor(() => expect(stopped).toBeDefined(), { timeout: HOSTED_DATA_VIEW_LIMITS.queryTimeoutMs });
+                        await stopped;
+                        onPhoneAlert = undefined;
+                        const run = await db.automationRun.findFirstOrThrow({ where: runWhere });
+                        expect(run.state).toBe('running');
+                        const sendsBeforeReplay = outgoingAlerts.slice();
+                        expect(sendsBeforeReplay).toHaveLength(1);
+                        if (!run.leaseExpiresAt) throw new Error('Expected an unsettled Run lease');
+                        vi.setSystemTime(run.leaseExpiresAt.getTime() + 1);
+                        worker = startGrowthWorker({ env: home.envBase });
+                        await vi.waitFor(async () => {
+                            const replayed = await db.automationRun.findFirstOrThrow({ where: runWhere });
+                            expect(replayed.state).toBe(expectedState);
+                            expect(replayed.attempt).toBeGreaterThan(run.attempt);
+                        }, { timeout: HOSTED_DATA_VIEW_LIMITS.queryTimeoutMs + 10_000 });
+                        expect(outgoingAlerts).toEqual(sendsBeforeReplay);
+                    }
                     return await vi.waitFor(async () => {
                         const run = await db.automationRun.findFirstOrThrow({
-                            where: { automationId, scheduledAt: new Date(scheduledFor) },
+                            where: runWhere,
                         });
                         expect(run.state, JSON.stringify({
                             due: scheduledFor, errorCode: run.errorCode, brokerReplies: retainedJobs.size,
@@ -281,6 +435,7 @@ it('signs the reviewed report once, sends each due attachment once, and refuses 
                 startsAt: number,
                 everyMs: number,
                 brokerDelivery: object,
+                name = 'Report',
             ) {
                 const schedule = { kind: 'interval', everyMs, scheduleExpr: null, timezone: null };
                 const viewArtifact = await db.artifact.create({ data: {
@@ -292,7 +447,7 @@ it('signs the reviewed report once, sends each due attachment once, and refuses 
                 });
                 expect(published.statusCode, published.body).toBe(200);
                 const stored = await post('/v3/automations', {
-                    automationId, name: 'Report', enabled: true, assignments: [],
+                    automationId, name, enabled: true, assignments: [],
                     cloudDataView: { dataViewId: view.id, revision: view.revision },
                     observationOnly: { kind: 'observationOnly', templateVersion: 1,
                         brokerDelivery },
@@ -300,18 +455,313 @@ it('signs the reviewed report once, sends each due attachment once, and refuses 
                 });
                 expect(stored.statusCode, stored.body).toBe(200);
                 expect(stored.json()).toMatchObject({ triggers: [{ nextRunAt: startsAt }] });
-                return stored.json<{ templateVersion: number; triggers: Array<{ revision: number }> }>();
+                return { ...stored.json<{ templateVersion: number; triggers: Array<{ revision: number }> }>(), viewArtifactId: viewArtifact.id };
             }
+            async function createAnalyticsEnvironment(ownerAccountId: string) {
+                const source = await inTx(tx => createProjectSourceInTx(tx, ownerAccountId, {
+                    serverId: homeId, requestKey: randomUUID(), name: 'Analytics source', audience: [],
+                }));
+                if (!source.ok) throw new Error(source.error);
+                const artifact = await db.artifact.create({ data: {
+                    id: randomUUID(), accountId: ownerAccountId, kind: 'fixture', bodyVersion: 1,
+                    header: new Uint8Array(), body: new Uint8Array(), dataEncryptionKey: new Uint8Array(),
+                } });
+                return db.deploymentEnvironment.create({ data: {
+                    contentArtifactId: artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1,
+                    projectSourceId: source.source.id, createdByAccountId: ownerAccountId,
+                    purpose: 'standard', protection: 'nonProduction', deployerMode: 'managers', telemetryEventsEnabled: true,
+                } });
+            }
+            const analyticsEnvironment = await createAnalyticsEnvironment(accountId);
+            const analyticsStartsAt = (Math.floor(Date.now() / hourMs) + 1) * hourMs;
+            healthyBucket = analyticsStartsAt - hourMs;
+            analyticsPartition = `hosted:source:${analyticsEnvironment.projectSourceId}:${analyticsEnvironment.id}`;
+            const analyticsView = { id: randomUUID(), revision: 1 };
+            const analyticsAutomation = randomUUID();
+            const analyticsTrigger = randomUUID();
+            const analyticsSubject = {
+                kind: 'schedule', automationId: analyticsAutomation, triggerId: analyticsTrigger, triggerRevision: 0,
+                schedule: { kind: 'interval', everyMs: analyticsCadence, scheduleExpr: null, timezone: null },
+            } as const;
+            const analyticsRule = {
+                kind: 'alert', condition: { kind: 'threshold', seasonality: 'none', direction: 'below', threshold: limit, severeThreshold: severeLimit,
+                    cooldownMs: hourMs, series: { kind: 'result', producer: { blockId: 'readSeries', scope: { kind: 'current' } }, path: [] } },
+                ...(encryptionMode === 'plain' ? { includeFacts: true } : {}),
+            } as const;
+            async function analyticsApproval(
+                environment: typeof analyticsEnvironment,
+                details: {
+                    replaces?: { permissionId: string; permissionDigest: string };
+                    source?: object;
+                    signer?: typeof authority;
+                    triggerRevision?: number;
+                    startsAt?: number;
+                } = {},
+            ) {
+                const permissionId = randomUUID();
+                const address = { projectId: environment.projectSourceId, environmentId: environment.id };
+                const operand = { view: analyticsView, delivery: analyticsRule, source: details.source ?? {
+                    kind: 'analytics_view', ...address,
+                    definition: { operation: 'trend', input: { serverId: homeId, environmentId: environment.id,
+                        since: healthyBucket, until: analyticsStartsAt, bucketMs: hourMs, event: 'signup' }, measure: 'events' },
+                } };
+                const sealedOperand = await sealBrokerEntrySecret(key, createBrokerDataViewDeliveryOperandContextV1(permissionId, keyId), operand);
+                const input = { sealedOperand };
+                return { input, approval: await prepareInstalledBrokerPermission(details.signer ?? authority, {
+                    brokerId, wrappingKey, actionId, input, entries: [], permissionId,
+                    privateAnalytics: { address, sealedInput: sealedOperand },
+                    startsAt: details.startsAt ?? analyticsStartsAt, endsAt: Number.MAX_SAFE_INTEGER,
+                    subject: { ...analyticsSubject, triggerRevision: details.triggerRevision ?? analyticsSubject.triggerRevision },
+                    ...(details.replaces ? { replaces: details.replaces, withdrawsPredecessor: true } : {}),
+                }) };
+            }
+            const { input: analyticsInput, approval } = await analyticsApproval(analyticsEnvironment);
+            if (!approval) throw new Error('Expected the App to sign an Analytics alert without entries');
+            const enrollment = approval.enrollment;
+            if (!('endsAt' in enrollment.permission) || !enrollment.permission.privateAnalytics) throw new Error('Missing Analytics approval');
+            const otherKey = randomBytes(32);
+            const signPermission = async (permission: typeof enrollment.permission) => ({
+                permission, signature: encodeBase64(await signAccountMlDsa65(createBrokerPermissionSigningInputV1(permission), otherKey, randomBytes), 'base64url'),
+            });
+            const wrongSigner = await post(HOME_BROKER_PERMISSIONS_PATH_V1, { ...enrollment, ...await signPermission(enrollment.permission) });
+            expect(wrongSigner.json()).toMatchObject({ ok: false, errorCode: 'broker_signer_unavailable' });
+            const installedAccount = await db.account.create({ data: { encryptionMode: 'plain', plan: 'pro' } });
+            if (!inboxOnly) {
+                await db.accountPushToken.create({ data: { accountId: installedAccount.id, token: `ExponentPushToken[${randomUUID()}]` } });
+            }
+            const otherAnalytics = await analyticsApproval(await createAnalyticsEnvironment(installedAccount.id));
+            expect((await post(HOME_BROKER_PERMISSIONS_PATH_V1, otherAnalytics.approval!.enrollment)).statusCode).toBe(403);
+            const databaseWithoutEntry = await analyticsApproval(analyticsEnvironment, { source: {
+                kind: 'database_query', engine: 'postgresql', savedQuery: { ownerAccountId: accountId, rowId: randomUUID(), revision: 1 },
+                definition: {}, entryDigest: 'a'.repeat(64),
+            } });
+            expect((await post(HOME_BROKER_PERMISSIONS_PATH_V1, databaseWithoutEntry.approval!.enrollment)).statusCode).toBe(403);
+            const mixed = { ...enrollment.permission, entries: [{ entryDigest: 'a'.repeat(64) }] };
+            expect((await post(HOME_BROKER_PERMISSIONS_PATH_V1, { ...enrollment, ...await signPermission(mixed) })).statusCode).toBe(403);
+            const registered = await post(HOME_BROKER_PERMISSIONS_PATH_V1, enrollment);
+            if (storageHomeMismatch) {
+                expect(registered.statusCode, registered.body).toBe(403);
+                expect(analyticsReads).toBe(0);
+                return;
+            }
+            expect(registered.statusCode, registered.body).toBe(201);
+            const viewTitle = 'Orders per day';
+            const armedAnalytics = await armDelivery(analyticsView, analyticsAutomation, analyticsTrigger, analyticsStartsAt, analyticsCadence, {
+                brokerId, permission: approval.ref, input: analyticsInput,
+            }, encryptionMode === 'plain' ? viewTitle : 'Automation');
+            await runDue(analyticsAutomation, analyticsStartsAt, 'succeeded');
+            expect(await inbox()).toHaveLength(0);
+            expect(retainedJobs.get(approval.ref.permissionId)).toMatchObject({ ok: true, result: { decision: 'recovery' } });
+            if (inboxOnly) {
+                await runDue(analyticsAutomation, analyticsStartsAt + analyticsCadence, 'succeeded');
+                expect(retainedJobs.get(approval.ref.permissionId)).toMatchObject({ ok: true, result: { decision: 'skip' } });
+            }
+            const fellAt = analyticsStartsAt + (inboxOnly ? hourMs : analyticsCadence);
+            if (fullInbox === 'inboxOnly') {
+                const freeBudget = await fillInboxBudget();
+                const refused = await runDue(analyticsAutomation, fellAt, 'failed');
+                expect(refused.errorCode).toBe('hosted_data_view_alert_inbox_not_delivered');
+                expect(await inbox()).toHaveLength(0);
+                await freeBudget();
+                const retried = await runDue(analyticsAutomation, fellAt + analyticsCadence, 'succeeded');
+                expect(retried.errorCode).toBeNull();
+                expect(retainedJobs.get(approval.ref.permissionId)).toMatchObject({
+                    ok: true, result: { decision: 'deliver', observation: { lastObservedPeriodTo: fellAt } },
+                });
+                expect(await inbox()).toHaveLength(1);
+                await runDue(analyticsAutomation, fellAt + hourMs, 'succeeded');
+                expect(retainedJobs.get(approval.ref.permissionId)).toMatchObject({
+                    ok: true, result: { decision: 'deliverRecovery', observation: { lastDeliveredAt: expect.any(Number) } },
+                });
+                expect(phoneAlerts()).toHaveLength(0);
+                expect(telegramCalls).toBe(0);
+                return;
+            }
+            const analyticsRun = await runDue(analyticsAutomation, fellAt, 'succeeded');
+            const fall = retainedJobs.get(approval.ref.permissionId);
+            expect(analyticsRun.dataViewResultCiphertext).toBeNull();
+            expect((await readRunResult(analyticsRun.id)).statusCode).toBe(409);
+            const notices = await inbox();
+            expect(notices).toHaveLength(1);
+            expect(await inbox(installedAccount.id)).toHaveLength(0);
+            const opened = await openNotice(notices[0]!);
+            const dataView = { artifactId: armedAnalytics.viewArtifactId, revision: analyticsView.revision };
+            const source = { kind: 'host', topic: 'notify_me', open: { kind: 'data_view', ...dataView } };
+            expect(opened.header).toMatchObject({ source, title: encryptionMode === 'plain' ? 'Orders per day is below 753,891' : 'Your alert was reached' });
+            expect(opened.body).toEqual(expect.objectContaining({ body: expect.any(String) }));
+            if (typeof opened.body !== 'object' || opened.body === null || !('body' in opened.body) || typeof opened.body.body !== 'string') {
+                throw new Error('Expected the Inbox body envelope');
+            }
+            expect(AccountNoticeArtifactBodyV1Schema.parse(JSON.parse(opened.body.body))).toMatchObject({
+                source, ...(encryptionMode === 'plain' ? { body: "It's 641927. You wanted to know below 753,891." } : {}),
+            });
+            if (inboxOnly) {
+                expect(fall).toMatchObject({
+                    ok: true,
+                    result: { decision: 'deliver', observation: { lastObservedPeriodTo: fellAt } },
+                });
+                await runDue(analyticsAutomation, fellAt + analyticsCadence, 'succeeded');
+                expect(retainedJobs.get(approval.ref.permissionId)).toMatchObject({ ok: true, result: { decision: 'skip' } });
+                expect(await inbox()).toHaveLength(1);
+                expect(phoneAlerts()).toEqual([expect.objectContaining({ to: pushToken, body: 'Your alert was reached.' })]);
+
+                const recoveredAt = fellAt + hourMs;
+                const recoveredRun = await runDue(analyticsAutomation, recoveredAt, 'succeeded');
+                const recoveryResult = retainedJobs.get(approval.ref.permissionId);
+                expect(recoveryResult).toMatchObject({ ok: true, result: { decision: 'deliverRecovery' } });
+                const recoveredNotices = (await inbox()).filter(notice => notice.id !== notices[0]!.id);
+                expect(recoveredNotices).toHaveLength(1);
+                const recoveredNotice = await openNotice(recoveredNotices[0]!);
+                expect(recoveredNotice.header).toMatchObject({
+                    source, title: encryptionMode === 'plain' ? 'Orders per day is back to normal' : 'Your alert is back to normal',
+                });
+                expect(phoneAlerts()).toEqual([
+                    expect.objectContaining({ to: pushToken, body: 'Your alert was reached.' }),
+                    expect.objectContaining({ to: pushToken, body: 'Your alert is back to normal.' }),
+                ]);
+                expect(readPushTapRouteV1(phoneAlerts()[1]?.data)).toEqual({
+                    topic: 'notify_me', data: { topic: 'notify_me', homeServerIdentityId: homeId, accountId, dataView },
+                });
+                if (encryptionMode === 'plain') {
+                    expect(recoveredNotice.body).toMatchObject({ body: expect.stringContaining(`It's ${limit + 1}.`) });
+                    expect(recoveredNotice.body).not.toMatchObject({ body: expect.stringContaining('You wanted to know') });
+                } else {
+                    expect(recoveryResult).not.toHaveProperty('result.facts');
+                    for (const artifact of [recoveryResult, recoveredRun, recoveredNotice, phoneAlerts(), logSpies.flatMap(spy => spy.mock.calls)]) {
+                        const content = JSON.stringify(artifact);
+                        for (const secret of [viewTitle, limit, limit + 1]) expect(content).not.toContain(String(secret));
+                    }
+                }
+                await runDue(analyticsAutomation, recoveredAt + analyticsCadence, 'succeeded');
+                expect(retainedJobs.get(approval.ref.permissionId)).toMatchObject({ ok: true, result: { decision: 'skip' } });
+                expect(await inbox()).toHaveLength(2);
+                expect(phoneAlerts()).toHaveLength(2);
+                expect(telegramCalls).toBe(0);
+                return;
+            }
+            expect(phoneAlerts()).toEqual([expect.objectContaining({ to: pushToken, body: 'Your alert was reached.' })]);
+            expect(readPushTapRouteV1(phoneAlerts()[0]?.data)).toEqual({
+                topic: 'notify_me', data: { topic: 'notify_me', homeServerIdentityId: homeId, accountId, dataView },
+            });
+            expect(analyticsRun.errorCode).toBe(encryptionMode === 'plain' ? 'hosted_data_view_alert_phone_not_delivered' : null);
+            refusePhone = false;
+            expect(fall).toMatchObject({ ok: true, result: { decision: 'deliver', observation: { lastDeliveredAt: null } } });
+            if (encryptionMode === 'plain') {
+                expect(fall).toMatchObject({ result: { facts: [{ value: observedValue, limit, direction: 'below', periodEnd: fellAt }] } });
+            } else {
+                const logs = logSpies.flatMap(spy => spy.mock.calls);
+                for (const artifact of [fall, analyticsRun, logs, opened.header, opened.body, phoneAlerts()]) {
+                    const content = JSON.stringify(artifact);
+                    expect(content).not.toContain(String(observedValue));
+                    expect(content).not.toContain(String(limit));
+                    expect(content).not.toContain(viewTitle);
+                }
+                overrideRuntime = true;
+                const changed = await fetch('https://broker.example.test/v1/private/broker/jobs', {
+                    method: 'POST', headers: { authorization: `Bearer ${home.envBase.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN}` },
+                    body: JSON.stringify({ occurrence: { v: 1, homeId, brokerId, kind: 'schedule', ownerAccountId: accountId,
+                        permission: approval.ref, actionId, scheduledFor: fellAt }, input: analyticsInput }),
+                });
+                overrideRuntime = false;
+                expect(changed.status).toBe(403);
+                const body = await changed.text();
+                expect(body).not.toContain(String(observedValue));
+                expect(body).not.toContain(String(limit));
+            }
+            await runDue(analyticsAutomation, fellAt + analyticsCadence, 'succeeded');
+            const recovery = retainedJobs.get(approval.ref.permissionId);
+            expect(recovery).toMatchObject({ ok: true, result: { decision: 'deliverRecovery' } });
+            const analyticsDeliveredAt = BrokerDataViewDeliveryResultV1Schema.parse((recovery as { result: unknown }).result)
+                .observation?.lastDeliveredAt;
+            expect(analyticsDeliveredAt).toBeGreaterThanOrEqual(fellAt);
+            expect(analyticsDeliveredAt).toBeLessThan(fellAt + analyticsCadence);
+            const beforeBatchNotices = (await inbox()).map(notice => notice.id);
+            expect(beforeBatchNotices).toHaveLength(2);
+            const delayedLook = analyticsStartsAt + 3 * analyticsCadence;
+            await runDue(analyticsAutomation, delayedLook, 'succeeded');
+            const batch = retainedJobs.get(approval.ref.permissionId);
+            expect(batch).toMatchObject({ ok: true, result: { decision: 'deliver', observation: {
+                conditionFingerprint: approval.ref.permissionId, lastObservedPeriodTo: delayedLook, signal: 'recovered', lastDeliveredAt: expect.any(Number),
+            } } });
+            const batchNotices = (await inbox()).filter(notice => !beforeBatchNotices.includes(notice.id));
+            expect(batchNotices).toHaveLength(1);
+            const batchContent = JSON.stringify(await openNotice(batchNotices[0]!));
+            if (encryptionMode === 'plain') {
+                expect(batchContent).toContain(`It's 641927. You wanted to know below 753,891. Period ending ${utcMinute(delayedLook - 3 * hourMs)}.`);
+                expect(batchContent).not.toContain(String(limit + 1));
+                expect(batchContent).toContain(`It's 641924. You wanted to know below 641,925. Period ending ${utcMinute(delayedLook - hourMs)}.`);
+                expect(batch).toMatchObject({ result: { facts: [
+                    { value: observedValue, limit, direction: 'below', periodStart: delayedLook - 4 * hourMs, periodEnd: delayedLook - 3 * hourMs },
+                    { value: severeValue, limit: severeLimit, direction: 'below', periodStart: delayedLook - 2 * hourMs, periodEnd: delayedLook - hourMs },
+                ] } });
+            } else {
+                expect(batch).not.toHaveProperty('result.facts');
+                expect(batchContent).toContain('Your alert was reached');
+                for (const secret of [observedValue, limit, severeValue, severeLimit, viewTitle]) {
+                    expect(batchContent).not.toContain(String(secret));
+                }
+            }
+            const followingLook = delayedLook + analyticsCadence;
+            await runDue(analyticsAutomation, followingLook, 'succeeded');
+            const following = retainedJobs.get(approval.ref.permissionId);
+            expect(following).toMatchObject({ ok: true, result: { decision: 'recovery',
+                observation: { lastObservedPeriodTo: followingLook, signal: 'recovered' } } });
+            expect(following).not.toHaveProperty('result.facts');
+            expect(await inbox()).toHaveLength(3);
+            expect(analyticsReads).toBe(5);
+            expect(telegramCalls).toBe(0);
+            const rotatedAuthority = { ...authority, credentials: { token, secret: encodeBase64(randomBytes(32), 'base64url') } };
+            const nextAnalyticsRevision = armedAnalytics.triggers[0]!.revision + 1;
+            const nextStartsAt = followingLook + analyticsCadence;
+            const { input: replacementInput, approval: replacement } = await analyticsApproval(analyticsEnvironment, {
+                replaces: approval.ref, signer: rotatedAuthority, triggerRevision: nextAnalyticsRevision, startsAt: nextStartsAt,
+            });
+            if (!replacement || !('endsAt' in replacement.enrollment.permission) || !replacement.enrollment.permission.privateAnalytics) {
+                throw new Error('Expected the rotated Account key to sign the Analytics replacement');
+            }
+            expect(replacement.enrollment.permission.privateAnalytics.signingPublicKey)
+                .not.toBe(enrollment.permission.privateAnalytics.signingPublicKey);
+            const staged = await post(HOME_BROKER_PERMISSIONS_PATH_V1, replacement.enrollment);
+            expect(staged.statusCode, staged.body).toBe(201);
+            const editedAnalytics = await api.inject({
+                method: 'PUT', url: `/v3/automations/${analyticsAutomation}`, headers: { authorization: `Bearer ${token}` },
+                payload: {
+                    name: 'Analytics check', description: null, enabled: true, assignments: [], removedTriggers: [],
+                    expectedTemplateVersion: armedAnalytics.templateVersion,
+                    cloudDataView: { dataViewId: analyticsView.id, revision: analyticsView.revision },
+                    observationOnly: { kind: 'observationOnly', templateVersion: armedAnalytics.templateVersion + 1,
+                        brokerDeliveryReview: 'YQ',
+                        brokerDelivery: { brokerId, permission: replacement.ref, input: replacementInput } },
+                    triggers: [{ kind: 'existing', triggerId: analyticsTrigger, expectedRevision: nextAnalyticsRevision - 1, enabled: true,
+                        intervalStartsAt: nextStartsAt, trigger: { kind: 'schedule', schedule: analyticsSubject.schedule, advanceRevision: true } }],
+                },
+            });
+            expect(editedAnalytics.statusCode, editedAnalytics.body).toBe(200);
+            expect(editedAnalytics.json()).toMatchObject({ triggers: [{ revision: nextAnalyticsRevision, nextRunAt: nextStartsAt }] });
+            for (const reviewed of [approval, replacement]) {
+                if (!reviewed.withdrawalSeed) throw new Error('Expected the review to retain its withdrawal seed');
+                const signedEnd = await signInstalledBrokerPermissionWithdrawal({
+                    v: 1, homeId, brokerId, ownerAccountId: accountId, ...reviewed.ref,
+                }, reviewed.withdrawalSeed);
+                const stopped = await post(HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1, signedEnd);
+                expect(stopped.statusCode, stopped.body).toBe(200);
+            }
+            for (const spy of logSpies) spy.mockRestore();
+
+            const telegramToken = '123456789:AAAAAAA_123456789012345678901234';
+            const database = await addEntry('data_view_query', target.href);
+            const telegram = await addEntry('telegram_automation_result', telegramToken);
             const everyMs = 15 * 60_000;
             const baseTime = Date.now();
             const credentialReads = () => queries.mock.calls.filter(([statement]) => typeof statement === 'string'
                 && statement.includes('pin.entry_digest = ANY')).length;
-            for (const { pinCount, change } of [
+            const encryptedReportChanges = [
                 { pinCount: 2, change: 'withdraw_bot' },
                 { pinCount: 20, change: 'replace_database' },
                 { pinCount: 2, change: 'replace_bot' },
                 { pinCount: 2, change: 'withdraw_permission' },
-            ] as const) {
+            ] as const;
+            for (const { pinCount, change } of encryptionMode === 'e2ee' ? encryptedReportChanges : []) {
                 vi.setSystemTime(baseTime);
                 const reportDatabase = change === 'replace_database' ? await addEntry('data_view_query', target.href) : database;
                 const reportTelegram = change === 'withdraw_bot' || change === 'replace_bot'
@@ -477,7 +927,7 @@ it('signs the reviewed report once, sends each due attachment once, and refuses 
                 source: { kind: 'database_query', engine: 'postgresql',
                     savedQuery: { rowId: randomUUID(), ownerAccountId: accountId, revision: 1 },
                     definition: { statement: { sql: `SELECT TIMESTAMPTZ '${firstPeriod}' + hours * INTERVAL '1 hour' AS period,
-                            CASE WHEN hours IN (0, 1) THEN 13 ELSE 2 END AS amount FROM generate_series(-100, 2) AS hours`,
+                            CASE WHEN hours IN (0, 1) THEN 13 ELSE 2 END AS amount FROM generate_series(-100, 3) AS hours`,
                         parameters: [] }, connectionRef: { ownerAccountId: accountId, connectionId: randomUUID() },
                         parameters: [], series: { periodColumn: 'period', measureColumn: 'amount', granularity: 'hour' } },
                     entryDigest: database.entryDigest },
@@ -491,7 +941,9 @@ it('signs the reviewed report once, sends each due attachment once, and refuses 
                     cooldownMs: 2 * hour, series: { kind: 'result', producer: { blockId: 'readSeries', scope: { kind: 'current' } }, path: [] } } },
             };
             const alertInput = { sealedOperand: await sealBrokerEntrySecret(key,
-                createBrokerDataViewDeliveryOperandContextV1(permissionId, keyId), alertOperand) };
+                createBrokerDataViewDeliveryOperandContextV1(permissionId, keyId), {
+                    ...alertOperand, delivery: { ...alertOperand.delivery, ...(encryptionMode === 'plain' ? { includeFacts: true } : {}) },
+                }) };
             const alertAutomationId = randomUUID();
             const alertTriggerId = randomUUID();
             const alertPermission = await prepareInstalledBrokerPermission(authority, {
@@ -506,37 +958,237 @@ it('signs the reviewed report once, sends each due attachment once, and refuses 
             await armDelivery(alertOperand.view, alertAutomationId, alertTriggerId, startsAt, hour, {
                 brokerId, permission: alertPermission.ref, input: alertInput,
             });
-            async function alertOccurrence(scheduledFor: number) {
-                await runDue(alertAutomationId, scheduledFor, 'succeeded');
+            async function alertOccurrence(scheduledFor: number, restartAfterNotice = false) {
+                const sqlBefore = postgresBoundary.calls;
+                const run = await runDue(alertAutomationId, scheduledFor, refuseChannel ? 'failed' : 'succeeded', restartAfterNotice);
+                if (refuseChannel) expect(run.errorCode).toBe('hosted_data_view_alert_not_delivered');
+                const openedResult = await readRunResult(run.id);
+                if (encryptionMode === 'plain' && !refuseChannel) {
+                    expect(openedResult.statusCode, openedResult.body).toBe(200);
+                    expect(openedResult.json()).toMatchObject({
+                        ok: true, sourceKind: 'database_query', viewId: alertOperand.view.id, rowCount: expect.any(Number),
+                        projection: { columns: expect.arrayContaining([expect.objectContaining({ name: 'amount' })]),
+                            rows: expect.arrayContaining([expect.objectContaining({ cells: expect.any(Array) })]) },
+                    });
+                } else {
+                    expect(openedResult.statusCode, openedResult.body).toBe(409);
+                    expect(openedResult.json()).toMatchObject({ ok: false, code: 'data_view_result_unavailable' });
+                    expect(run.dataViewResultCiphertext).toBeNull();
+                    expect(run.dataViewResultRowCount).toBeNull();
+                }
+                expect(postgresBoundary.calls).toBe(sqlBefore + 1);
                 const response = retainedJobs.get(permissionId);
+                if (encryptionMode === 'e2ee') expect(response).not.toHaveProperty('result.runProjection');
                 expect(response).toMatchObject({ ok: true, result: expect.any(Object) });
                 if (typeof response !== 'object' || !response || !('result' in response)) {
                     throw new Error('Expected the retained alert result');
                 }
                 return BrokerDataViewDeliveryResultV1Schema.parse(response.result);
             }
-            const triggered = await alertOccurrence(startsAt);
-            expect(triggered).toMatchObject({ deliveryOutcome: 'delivered', observation: {
-                signal: 'active', lastObservedPeriodTo: startsAt, lastDeliveredAt: expect.any(Number),
+            if (fullInbox === 'withChannel') {
+                const freeBudget = await fillInboxBudget();
+                const inboxBefore = (await inbox()).map(notice => notice.id).sort();
+                const phoneBefore = phoneAlerts().length;
+                const delivered = await runDue(alertAutomationId, startsAt, 'succeeded');
+                expect(delivered.errorCode).toBe('hosted_data_view_alert_inbox_not_delivered');
+                expect((await inbox()).map(notice => notice.id).sort()).toEqual(inboxBefore);
+                expect(phoneAlerts()).toHaveLength(phoneBefore);
+                expect(outgoingAlerts).toHaveLength(1);
+                await freeBudget();
+                await runDue(alertAutomationId, startsAt + hour, 'succeeded');
+                expect(retainedJobs.get(permissionId)).toMatchObject({ ok: true, result: { decision: 'cooldown',
+                    observation: { lastDeliveredAt: expect.any(Number) },
+                } });
+                expect(outgoingAlerts).toHaveLength(1);
+                return;
+            }
+            refuseChannel = encryptionMode === 'e2ee';
+            const triggered = await alertOccurrence(startsAt, true);
+            refuseChannel = false;
+            expect(triggered).toMatchObject({ decision: 'deliver', observation: {
+                signal: 'active', lastObservedPeriodTo: startsAt,
             } });
-            const deliveredAt = triggered.observation?.lastDeliveredAt;
-            expect(deliveredAt).toBeGreaterThanOrEqual(startsAt);
-            expect(deliveredAt).toBeLessThan(startsAt + hour);
             expect(outgoingAlerts).toHaveLength(1);
-            expect(outgoingAlerts[0]).toContain('13');
+            expect(outgoingAlerts[0]).toBe(`Data View alert for period ending ${utcMinute(startsAt)}. Observed value: 13.`);
+            expect(await inbox()).toHaveLength(4);
+            expect(phoneAlerts()).toHaveLength(4);
             const cooled = await alertOccurrence(startsAt + hour);
-            expect(cooled).toMatchObject({ deliveryOutcome: 'cooldown', observation: {
-                signal: 'active', lastObservedPeriodTo: startsAt + hour, lastDeliveredAt: deliveredAt,
+            expect(cooled).toMatchObject({ decision: 'cooldown', observation: {
+                signal: 'active', lastObservedPeriodTo: startsAt + hour, lastDeliveredAt: expect.any(Number),
             } });
             expect(outgoingAlerts).toHaveLength(1);
             const recovered = await alertOccurrence(startsAt + 2 * hour);
-            expect(recovered).toMatchObject({ deliveryOutcome: 'delivered', observation: {
-                signal: 'recovered', lastObservedPeriodTo: startsAt + 2 * hour, lastDeliveredAt: deliveredAt,
+            expect(recovered).toMatchObject({ decision: 'deliverRecovery', observation: {
+                signal: 'recovered', lastObservedPeriodTo: startsAt + 2 * hour, lastDeliveredAt: cooled.observation?.lastDeliveredAt,
             } });
             expect(outgoingAlerts).toHaveLength(2);
-            expect(outgoingAlerts[1]).toContain('Back to normal');
+            expect(outgoingAlerts[1]).toBe(`Back to normal for period ending ${utcMinute(startsAt + 2 * hour)}. Observed value: 2.`);
+            expect(await inbox()).toHaveLength(4);
+            expect(phoneAlerts()).toHaveLength(4);
+
+            vi.setSystemTime(baseTime);
+            const privatePermissionId = randomUUID();
+            const privateAutomationId = randomUUID();
+            const privateTriggerId = randomUUID();
+            const privatePeriod = new Date(startsAt).toISOString();
+            const privateSource = { ...alertOperand.source, definition: { ...alertOperand.source.definition,
+                statement: { ...alertOperand.source.definition.statement,
+                    sql: alertOperand.source.definition.statement.sql.replace(firstPeriod, privatePeriod)
+                        .replace('THEN 13 ELSE 2', 'THEN 2 ELSE 13') } } };
+            const privateOperand = { view: { id: randomUUID(), revision: 1 },
+                source: privateSource, delivery: { ...alertOperand.delivery,
+                    ...(encryptionMode === 'plain' ? { includeFacts: true } : {}),
+                    condition: { ...alertOperand.delivery.condition, direction: 'below' as const, consecutiveReadings: 1 } } };
+            const privateInput = { sealedOperand: await sealBrokerEntrySecret(key,
+                createBrokerDataViewDeliveryOperandContextV1(privatePermissionId, keyId), privateOperand) };
+            const privatePermission = await prepareInstalledBrokerPermission(authority, {
+                brokerId, wrappingKey, actionId, input: privateInput, entries: [database], permissionId: privatePermissionId,
+                startsAt, endsAt: Number.MAX_SAFE_INTEGER,
+                subject: { kind: 'schedule', automationId: privateAutomationId, triggerId: privateTriggerId, triggerRevision: 0,
+                    schedule: { kind: 'interval', everyMs: hour, scheduleExpr: null, timezone: null } },
+            });
+            if (!privatePermission) throw new Error('Expected the App to sign the private alert');
+            expect((await post(HOME_BROKER_PERMISSIONS_PATH_V1, privatePermission.enrollment)).statusCode).toBe(201);
+            const privateSchedule = { kind: 'interval', everyMs: hour, scheduleExpr: null, timezone: null } as const;
+            const privatePin = { brokerId, permission: privatePermission.ref, input: privateInput };
+            const name = encryptionMode === 'plain' ? 'My activity check' : 'Automation';
+            const armedPrivate = await armDelivery(privateOperand.view, privateAutomationId, privateTriggerId, startsAt, hour, privatePin, name);
+            const privateStored = await db.automation.findUniqueOrThrow({ where: { id: privateAutomationId } });
+            expect(privateStored.name).toBe(name);
+            expect(JSON.parse(privateStored.templateCiphertext)).toEqual({
+                kind: 'observationOnly', templateVersion: 1, brokerDelivery: privatePin,
+            });
+            if (encryptionMode === 'e2ee') {
+                const readableAutomationId = randomUUID();
+                const readableRule = await post('/v3/automations', {
+                    automationId: readableAutomationId, name: 'Private alert', enabled: true, assignments: [],
+                    cloudDataView: { dataViewId: privateOperand.view.id, revision: privateOperand.view.revision },
+                    observationOnly: { kind: 'observationOnly', templateVersion: 1,
+                        hostedDataViewAlert: { condition: privateOperand.delivery.condition } },
+                    triggers: [{ triggerId: randomUUID(), intervalStartsAt: startsAt,
+                        trigger: { kind: 'schedule', enabled: true, schedule: privateSchedule } }],
+                });
+                expect(readableRule.statusCode).toBeGreaterThanOrEqual(400);
+                expect(await db.automation.findUnique({ where: { id: readableAutomationId } })).toBeNull();
+            }
+            const priorSends = telegramCalls;
+            await runDue(privateAutomationId, startsAt, 'succeeded');
+            expect(retainedJobs.get(privatePermissionId)).toMatchObject({ ok: true, result: { decision: 'recovery',
+                observation: { signal: 'recovered', lastDeliveredAt: null, lastObservedPeriodTo: startsAt } } });
+            let privateDeliveredAt: number | null | undefined;
+            for (const [offset, decision, signal, consecutiveFailures] of [
+                [1, 'deliver', 'active', 1], [2, 'cooldown', 'active', 2], [3, 'deliverRecovery', 'recovered', 0],
+            ] as const) {
+                const due = startsAt + offset * hour;
+                const run = await runDue(privateAutomationId, due, 'succeeded');
+                expect(run.dataViewResultCiphertext).toBeNull();
+                expect(run.dataViewResultRowCount).toBeNull();
+                const reply = retainedJobs.get(privatePermissionId);
+                if (decision === 'cooldown') {
+                    privateDeliveredAt = BrokerDataViewDeliveryResultV1Schema.parse((reply as { result: unknown }).result)
+                        .observation?.lastDeliveredAt;
+                    expect(privateDeliveredAt).toBeGreaterThanOrEqual(due - hour);
+                    expect(privateDeliveredAt).toBeLessThan(due);
+                }
+                expect(reply).toEqual({ ok: true, result: {
+                    decision, observation: { signal, consecutiveFailures, lastObservedPeriodTo: due, lastDeliveredAt: decision === 'deliver' ? null : privateDeliveredAt,
+                        conditionFingerprint: privatePermissionId },
+                    ...(decision === 'deliver' && encryptionMode === 'plain'
+                        ? { facts: [{ value: 2, limit: 10, direction: 'below', periodStart: due - hour, periodEnd: due }] }
+                        : {}),
+                    ...(decision === 'deliverRecovery' && encryptionMode === 'plain'
+                        ? { facts: [{ value: 13, periodStart: due - hour, periodEnd: due }] }
+                        : {}),
+                } });
+            }
+
+            const nextDue = startsAt + 4 * hour;
+            const successorId = randomUUID();
+            const nextRevision = armedPrivate.triggers[0]!.revision + 1;
+            const editedSchedule = { ...privateSchedule, everyMs: 2 * hour };
+            const successorSubject = { kind: 'schedule', automationId: privateAutomationId, triggerId: privateTriggerId,
+                triggerRevision: nextRevision, schedule: editedSchedule } as const;
+            const replacementOperand = { ...privateOperand, delivery: { ...privateOperand.delivery,
+                condition: { ...privateOperand.delivery.condition, threshold: 14 } } };
+            const successorInput = { sealedOperand: await sealBrokerEntrySecret(key,
+                createBrokerDataViewDeliveryOperandContextV1(successorId, keyId), replacementOperand) };
+            const successor = await prepareInstalledBrokerPermission(authority, {
+                brokerId, wrappingKey, actionId, input: successorInput, entries: [database], permissionId: successorId,
+                startsAt: nextDue, endsAt: Number.MAX_SAFE_INTEGER, subject: successorSubject,
+                replaces: privatePermission.ref, withdrawsPredecessor: true,
+            });
+            if (!successor) throw new Error('Expected the App to sign the changed threshold');
+            expect((await post(HOME_BROKER_PERMISSIONS_PATH_V1, successor.enrollment)).statusCode).toBe(201);
+
+            const submitPrivate = (permission: typeof privatePermission.ref, input: typeof privateInput, scheduledFor: number,
+                ownerAccountId = accountId) => post(HOME_BROKER_JOBS_PATH_V1, {
+                occurrence: { v: 1, kind: 'schedule', brokerId, homeId, ownerAccountId, permission, actionId, scheduledFor }, input,
+            });
+            vi.setSystemTime(nextDue);
+            const sqlBeforeRefusal = postgresBoundary.calls;
+            expect((await submitPrivate(successor.ref, privateInput, nextDue)).json()).toMatchObject({ ok: false });
+            expect((await submitPrivate(successor.ref, successorInput, nextDue, randomUUID())).json()).toMatchObject({ ok: false });
+            const foreignView = { sealedOperand: await sealBrokerEntrySecret(key,
+                createBrokerDataViewDeliveryOperandContextV1(successorId, keyId),
+                { ...replacementOperand, view: { ...privateOperand.view, revision: 2 } }) };
+            expect((await submitPrivate(successor.ref, foreignView, nextDue)).json()).toMatchObject({ ok: false });
+            expect(postgresBoundary.calls).toBe(sqlBeforeRefusal);
+            vi.setSystemTime(nextDue - hour);
+            const edited = await api.inject({
+                method: 'PUT', url: `/v3/automations/${privateAutomationId}`, headers: { authorization: `Bearer ${token}` },
+                payload: {
+                    name: encryptionMode === 'plain' ? 'Updated activity check' : name,
+                    description: null, enabled: true, assignments: [], removedTriggers: [],
+                    expectedTemplateVersion: armedPrivate.templateVersion,
+                    cloudDataView: { dataViewId: privateOperand.view.id, revision: privateOperand.view.revision },
+                    observationOnly: { kind: 'observationOnly', templateVersion: armedPrivate.templateVersion + 1,
+                        brokerDeliveryReview: 'YQ',
+                        brokerDelivery: { brokerId, permission: successor.ref, input: successorInput } },
+                    triggers: [{ kind: 'existing', triggerId: privateTriggerId, expectedRevision: nextRevision - 1, enabled: true,
+                        intervalStartsAt: nextDue, trigger: { kind: 'schedule', schedule: editedSchedule, advanceRevision: true } }],
+                },
+            });
+            expect(edited.statusCode, edited.body).toBe(200);
+            expect(edited.json()).toMatchObject({ name: encryptionMode === 'plain' ? 'Updated activity check' : name,
+                triggers: [{ revision: nextRevision, nextRunAt: nextDue, schedule: editedSchedule }] });
+            const withdraw = async (permission: typeof privatePermission) => {
+                if (!permission.withdrawalSeed) throw new Error('Expected the review to retain its withdrawal seed');
+                const withdrawal = await signInstalledBrokerPermissionWithdrawal({ v: 1, brokerId, homeId,
+                    ownerAccountId: accountId, ...permission.ref }, permission.withdrawalSeed);
+                if (!withdrawal) throw new Error('Expected the App to sign withdrawal');
+                expect((await post(HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1, withdrawal)).statusCode).toBe(200);
+            };
+            await withdraw(privatePermission);
+            await runDue(privateAutomationId, nextDue, 'succeeded');
+            expect(retainedJobs.get(successorId)).toMatchObject({ ok: true, result: { decision: 'deliver',
+                observation: { conditionFingerprint: successorId } } });
+            expect((await submitPrivate(privatePermission.ref, privateInput, nextDue)).json())
+                .toMatchObject({ ok: false, errorCode: 'broker_credential_withdrawn' });
+            await runAutomationScheduleWorkerPass({ now: new Date(nextDue) });
+            expect(await db.automationRun.count({ where: { automationId: privateAutomationId, scheduledAt: new Date(nextDue) } })).toBe(1);
+
+            const paused = await api.inject({
+                method: 'PUT', url: `/v3/automations/${privateAutomationId}`, headers: { authorization: `Bearer ${token}` },
+                payload: {
+                    name: edited.json().name, description: null, enabled: true, assignments: [], removedTriggers: [],
+                    expectedTemplateVersion: edited.json().templateVersion,
+                    triggers: [{ kind: 'existing', triggerId: privateTriggerId, expectedRevision: nextRevision, enabled: false }],
+                },
+            });
+            expect(paused.statusCode, paused.body).toBe(200);
+            expect(paused.json()).toMatchObject({ triggers: [{ enabled: false, nextRunAt: null }] });
+            const pausedDue = new Date(nextDue + editedSchedule.everyMs);
+            vi.setSystemTime(pausedDue);
+            await runAutomationScheduleWorkerPass({ now: pausedDue });
+            expect(await db.automationRun.count({ where: { automationId: privateAutomationId, scheduledAt: pausedDue } })).toBe(0);
+            await withdraw(successor);
+            expect((await submitPrivate(successor.ref, successorInput, pausedDue.getTime())).json())
+                .toMatchObject({ ok: false, errorCode: 'broker_credential_withdrawn' });
+            expect(telegramCalls).toBe(priorSends);
         } finally {
             vi.useRealTimers();
+            for (const spy of logSpies) spy.mockRestore();
+            push.mockRestore();
             queries.mockRestore();
             relay.mockRestore();
             await api.close();

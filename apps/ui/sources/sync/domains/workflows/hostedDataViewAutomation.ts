@@ -462,7 +462,7 @@ async function prepareBrokerReportAttempt(draft: HostedDataViewAutomationDraft, 
         target: AutomationCloudDataViewTarget;
         stop: NonNullable<Parameters<typeof prepareHostedDataViewBrokerDelivery>[1]['predecessor']>;
         keepSelectedCredential?: boolean;
-    }>) {
+    }>, name?: string) {
     if (draft.brokerAttempt) {
         const signed = draft.brokerAttempt.prepared.enrollment.permission;
         if (signed.subject.kind !== 'schedule' || signed.subject.triggerRevision !== triggerRevision
@@ -481,31 +481,39 @@ async function prepareBrokerReportAttempt(draft: HostedDataViewAutomationDraft, 
     };
     if (!await requestViewConsent(view, signal, reviewed, reviewSeries(delivery), delivery.destination)) return null;
 
-    const [{ source, entries }, destination, telegram] = await Promise.all([
-        readHostedDataViewBrokerSource(view, delivery.kind, broker.pin.homeId, account, operation,
-            ref => viewAuthoringContext(accountLifetime, ref)),
-        readHostedDataViewTelegramDestination(account, delivery.destination, signal),
-        previous && !previous.keepSelectedCredential ? readCurrentOwnedDeploymentSavedSecretBrokerEntry(account, delivery.credential.resourceId, signal, HOSTED_DATA_VIEW_TELEGRAM_CONSENT)
-            : readOwnedDeploymentSavedSecretBrokerEntry(account, { ...delivery.credential, consent: HOSTED_DATA_VIEW_TELEGRAM_CONSENT }, signal)
-                .then(entry => entry && ({ entry, resourceRevision: delivery.credential.resourceRevision })),
-    ]);
-    if (!telegram) brokerRefusal('offline_delivery_requires_home_custody');
+    const resolved = await readHostedDataViewBrokerSource(view, delivery.kind, broker.pin.homeId, account, operation,
+        ref => viewAuthoringContext(accountLifetime, ref));
+    const { destination, credential } = delivery;
+    const deliveryInput = await (async () => {
+        if (!destination || !credential) return { delivery, entries: resolved.entries };
+        const [endpoint, telegram] = await Promise.all([
+            readHostedDataViewTelegramDestination(account, destination, signal),
+            previous && !previous.keepSelectedCredential
+                ? readCurrentOwnedDeploymentSavedSecretBrokerEntry(account, credential.resourceId, signal, HOSTED_DATA_VIEW_TELEGRAM_CONSENT)
+                : readOwnedDeploymentSavedSecretBrokerEntry(account, { ...credential, consent: HOSTED_DATA_VIEW_TELEGRAM_CONSENT }, signal)
+                    .then(entry => entry && ({ entry, resourceRevision: credential.resourceRevision })),
+        ]);
+        if (!telegram) brokerRefusal('offline_delivery_requires_home_custody');
+        return {
+            delivery: { ...delivery, destination, credential: { ...credential, resourceRevision: telegram.resourceRevision } },
+            telegram: { destination: endpoint, entryDigest: telegram.entry.entryDigest },
+            entries: [...resolved.entries, telegram.entry],
+        };
+    })();
     const prepared = await prepareHostedDataViewBrokerDelivery(broker, {
-        ...identity, artifactId, target, triggerRevision, ...reviewed, source,
-        delivery: { ...delivery, credential: { ...delivery.credential, resourceRevision: telegram.resourceRevision } },
-        telegram: { destination, entryDigest: telegram.entry.entryDigest }, entries: [...entries, telegram.entry],
-        predecessor: previous?.stop,
+        ...identity, artifactId, target, triggerRevision, ...reviewed, source: resolved.source,
+        ...deliveryInput, predecessor: previous?.stop, name,
     });
     draft.brokerAttempt = { reviewed, target, prepared };
     return draft.brokerAttempt;
 }
 
 async function saveNewBrokerReport(draft: HostedDataViewAutomationDraft, identity: TriggerIdentity, trigger: ScheduleTrigger,
-    delivery: HostedDataViewAutomationDelivery, account: LazyActionAccountContext, broker: BoundBroker, operation: ViewOperation) {
+    delivery: HostedDataViewAutomationDelivery, account: LazyActionAccountContext, broker: BoundBroker, operation: ViewOperation, name?: string) {
     const { schedule } = trigger;
     const startsAt = schedule.kind === 'once' ? schedule.scheduledAt
         : draft.brokerAttempt?.reviewed.startsAt ?? await previewRecurringStart(schedule, operation);
-    const attempt = await prepareBrokerReportAttempt(draft, identity, 0, delivery, { schedule, startsAt }, account, broker, operation);
+    const attempt = await prepareBrokerReportAttempt(draft, identity, 0, delivery, { schedule, startsAt }, account, broker, operation, undefined, name);
     if (!attempt) return false;
     const { target, prepared } = attempt;
     await writeHostedDataViewPublication(account, operation, {
@@ -514,6 +522,7 @@ async function saveNewBrokerReport(draft: HostedDataViewAutomationDraft, identit
     await enrollHostedDataViewBrokerDelivery(broker, prepared);
     await addWorkflowTrigger({
         cloudDataView: target, trigger,
+        ...(prepared.displayName === undefined ? {} : { name: prepared.displayName }),
         observationOnly: { kind: 'observationOnly', brokerDelivery: prepared.brokerDelivery,
             brokerDeliveryReview: prepared.brokerDeliveryReview },
         ...(schedule.kind === 'once' ? {} : { intervalStartsAt: startsAt }),
@@ -525,6 +534,7 @@ export async function saveHostedDataViewAutomation(
     draft: HostedDataViewAutomationDraft,
     trigger: ScheduleTrigger | 'retry_committed',
     accountLifetime: ServerAccountScopeLifetime,
+    name?: string,
 ): Promise<boolean> {
     const operation = new AbortController();
     const retirement = accountLifetime.onRetire(() => operation.abort());
@@ -542,7 +552,10 @@ export async function saveHostedDataViewAutomation(
             const account = await captureLazyActionAccountContext(accountLifetime.scope.serverId, signal, undefined, accountLifetime.scope);
             try {
                 const custody = bindUiBrokerAccount(account, signal);
-                if (custody.kind === 'bound') return await saveNewBrokerReport(draft, identity, trigger, delivery, account, custody.broker, scope);
+                if (custody.kind === 'bound') {
+                    if (!delivery.destination) requireInstalledDataViewBrokerClient(scope);
+                    return await saveNewBrokerReport(draft, identity, trigger, delivery, account, custody.broker, scope, name?.trim() || undefined);
+                }
                 if (custody.kind === 'unbound') {
                     brokerRefusal(custody.matchesInstalledPin ? 'broker_scope_mismatch' : 'broker_operation_unavailable');
                 }
@@ -550,6 +563,7 @@ export async function saveHostedDataViewAutomation(
                 account.dispose();
             }
         }
+        if (delivery && !delivery.destination) brokerRefusal('broker_operation_unavailable');
         const requiresArm = delivery && await requiresHostedDataViewDeliveryArm(scope);
         const selection = delivery && await prepareHostedDataViewDelivery(delivery.destination, delivery.credential, accountLifetime);
         const { schedule } = trigger;
@@ -639,7 +653,12 @@ export async function renewHostedDataViewAutomation(
     draft: HostedDataViewAutomationDraft,
     operation: ViewOperation,
     enable = false,
-    edit?: Readonly<{ expectedRevision: number; schedule: Exclude<ScheduleTrigger['schedule'], { kind: 'once' }>; overlapPolicy?: ScheduleTrigger['overlapPolicy'] }>,
+    edit?: Readonly<{
+        expectedRevision: number;
+        schedule: ScheduleTrigger['schedule'];
+        overlapPolicy?: ScheduleTrigger['overlapPolicy'];
+        name?: string;
+    }>,
 ): Promise<boolean> {
     requireInstalledDataViewBrokerClient(operation);
     if (draft.arm && draft.enrollment) {
@@ -684,12 +703,15 @@ export async function renewHostedDataViewAutomation(
             if (edit && definition.revision !== edit.expectedRevision) brokerRefusal('currentness_conflict');
             const nextSchedule = edit?.schedule ?? schedule;
             const nextDelivery = edit ? draft.delivery : selection.delivery;
-            if (!nextDelivery || nextDelivery.kind !== selection.delivery.kind || (edit && schedule.kind === 'once')) {
+            const privateCheck = selection.delivery.kind === 'alert' && !selection.delivery.destination;
+            if (!nextDelivery || nextDelivery.kind !== selection.delivery.kind
+                || (edit && !privateCheck && (schedule.kind === 'once' || nextSchedule.kind === 'once'))) {
                 brokerRefusal('data_view_rearm_required');
             }
             const cadenceChanged = !sameStrictJsonValue(nextSchedule, schedule);
             const nextOverlap = edit?.overlapPolicy ?? overlapPolicy;
-            if (edit && !cadenceChanged && nextOverlap === overlapPolicy
+            const name = privateCheck ? edit?.name?.trim() || selection.name : undefined;
+            if (edit && !cadenceChanged && nextOverlap === overlapPolicy && name === selection.name
                 && sameStrictJsonValue(nextDelivery, selection.delivery)) return true;
             const startsAt = nextSchedule.kind === 'once' ? nextSchedule.scheduledAt
                 : draft.brokerAttempt?.reviewed.startsAt
@@ -698,7 +720,7 @@ export async function renewHostedDataViewAutomation(
             const triggerRevision = scheduleTrigger.revision + 1;
             const attempt = await prepareBrokerReportAttempt(draft, identity, triggerRevision,
                 nextDelivery, { schedule: nextSchedule, startsAt }, account, broker, operation,
-                { target: delivery.target, stop: selection.stop, keepSelectedCredential: edit !== undefined });
+                { target: delivery.target, stop: selection.stop, keepSelectedCredential: edit !== undefined }, name);
             if (!attempt) return false;
             const { prepared } = attempt;
             const predecessor = { brokerDelivery: delivery.brokerDelivery, brokerDeliveryReview };
@@ -713,6 +735,7 @@ export async function renewHostedDataViewAutomation(
                             trigger: { kind, schedule: nextSchedule, overlapPolicy: nextOverlap, advanceRevision: true },
                             enabled: true,
                             ...((activate || cadenceChanged) && nextSchedule.kind !== 'once' ? { intervalStartsAt: startsAt } : {}),
+                            ...(prepared.displayName === undefined ? {} : { name: prepared.displayName }),
                         },
                     }, { ...operation, confirmed: true });
                     if (committedRevision !== triggerRevision

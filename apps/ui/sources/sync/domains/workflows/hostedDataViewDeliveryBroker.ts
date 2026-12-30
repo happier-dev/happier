@@ -46,9 +46,11 @@ const deliveryFields = {
     destination: asProtocolZod(ConversationNotificationDestinationV1Schema),
     credential: HostedWorkerSecretPinV1Schema,
 };
-const deliverySchema = z.discriminatedUnion('kind', [
+const alertFields = { kind: z.literal('alert'), condition: WorkflowSeriesConditionV1Schema };
+const deliverySchema = z.union([
     z.strictObject({ ...deliveryFields, kind: z.literal('digest') }),
-    z.strictObject({ ...deliveryFields, kind: z.literal('alert'), condition: WorkflowSeriesConditionV1Schema }),
+    z.strictObject({ ...deliveryFields, ...alertFields }),
+    z.strictObject({ ...alertFields, destination: z.optional(z.never()), credential: z.optional(z.never()) }),
 ]);
 export type HostedDataViewAutomationDelivery = z.output<typeof deliverySchema>;
 
@@ -59,6 +61,7 @@ const reviewSchema = z.strictObject({
     artifactId: z.string(),
     target: z.strictObject({ dataViewId: z.string(), revision: z.number() }),
     delivery: deliverySchema,
+    name: z.optional(z.string()),
 });
 const reviewEnvelopeSchema = z.discriminatedUnion('t', [
     z.strictObject({ t: z.literal('plain'), v: reviewSchema, signature: z.string() }),
@@ -112,25 +115,30 @@ export async function readHostedDataViewTelegramDestination(
 export async function prepareHostedDataViewBrokerDelivery(broker: BoundBroker, request: ReviewAddress & Readonly<{
     delivery: HostedDataViewAutomationDelivery;
     source: DeliveryOperand['source'];
-    telegram: DeliveryOperand['telegram'];
+    telegram?: DeliveryOperand['telegram'];
     entries: readonly SavedSecretBrokerEntryV1[];
     schedule: z.output<typeof AutomationScheduleSchema>;
     startsAt: number;
     triggerRevision: number;
     predecessor?: InstalledBrokerScheduleStop;
+    name?: string;
 }>) {
     const { pin: { brokerId, wrappingKey }, persistence } = broker;
-    const { delivery, source, telegram, entries, schedule, startsAt, triggerRevision, predecessor, ...address } = request;
+    const { delivery, source, telegram, entries, schedule, startsAt, triggerRevision, predecessor, name, ...address } = request;
     const triggerId = AutomationTriggerIdSchema.safeParse(address.triggerId);
     const { keyId, publicKey } = wrappingKey;
     const recipientPublicKey = decodeCanonicalBase64UrlFixedLength(publicKey, XWING_DRAFT11_PUBLIC_KEY_BYTES);
     if (!triggerId.success || !recipientPublicKey) brokerRefusal('broker_signer_unavailable');
 
+    const authority = await broker.authority();
+    const storage = await persistence.content.readStorage('fresh-authority', authority.encryptionMode);
     const permissionId = randomUUID();
     const operand = BrokerDataViewDeliveryOperandV1Schema.safeParse({
-        view: { id: address.target.dataViewId, revision: address.target.revision }, source, telegram,
+        view: { id: address.target.dataViewId, revision: address.target.revision }, source,
+        ...(telegram ? { telegram } : {}),
         delivery: delivery.kind === 'digest' ? { kind: 'digest' } : {
             kind: 'alert', condition: delivery.condition,
+            ...(storage.mode === 'plain' ? { includeFacts: true } : {}),
         },
     });
     if (!operand.success) brokerRefusal('data_view_invalid_request');
@@ -146,33 +154,37 @@ export async function prepareHostedDataViewBrokerDelivery(broker: BoundBroker, r
         plaintext.fill(0);
     }
     const input = BrokerDataViewDeliveryInputV1Schema.parse({ sealedOperand: { keyId, ciphertext } });
-    const authority = await broker.authority();
-    const storage = await persistence.content.readStorage('fresh-authority', authority.encryptionMode);
+    const privateAnalytics = source.kind === 'analytics_view' && !telegram && delivery.kind === 'alert'
+        ? { address: { projectId: source.projectId, environmentId: source.environmentId }, sealedInput: input.sealedOperand }
+        : undefined;
     if (startsAt <= Date.now()) brokerRefusal('hosted_data_view_schedule_start_past');
     const prepared = await prepareInstalledBrokerPermission(authority, {
         brokerId, wrappingKey, entries, permissionId, startsAt, endsAt: Number.MAX_SAFE_INTEGER,
-        actionId: HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1, input,
+        actionId: HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1, input, privateAnalytics,
         ...(predecessor ? { replaces: predecessor.permission, withdrawsPredecessor: true } : {}),
         subject: { kind: 'schedule', automationId: address.automationId, triggerId: triggerId.data, triggerRevision, schedule },
     });
     if (!prepared?.withdrawalSeed) brokerRefusal('broker_signer_unavailable');
-    const payload = {
+    const payload = reviewSchema.safeParse({
         ...address, delivery, permission: prepared.ref,
+        ...(!telegram && storage.mode === 'e2ee' && name !== undefined ? { name } : {}),
         receiptPublicKey: prepared.receiptPublicKey, withdrawalSeed: prepared.withdrawalSeed,
         ...(predecessor ? { predecessor } : {}),
-    } satisfies z.input<typeof reviewSchema>;
+    });
+    if (!payload.success) brokerRefusal('data_view_invalid_request');
     const review = storage.mode === 'plain' ? await withInstalledBrokerJobSigningSeed(authority, false, async (_homeId, seed) => ({
-        t: 'plain' as const, v: payload,
-        signature: encodeBase64(await signAccountMlDsa65(reviewSigningInput(payload), seed, getRandomBytes), 'base64url'),
+        t: 'plain' as const, v: payload.data,
+        signature: encodeBase64(await signAccountMlDsa65(reviewSigningInput(payload.data), seed, getRandomBytes), 'base64url'),
     }))
         : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({
-            kind: reviewContentKind, material: storage.material, writePolicy: storage.writePolicy, payload, randomBytes: getRandomBytes,
+            kind: reviewContentKind, material: storage.material, writePolicy: storage.writePolicy, payload: payload.data, randomBytes: getRandomBytes,
         }) };
     if (!review) brokerRefusal('broker_signer_unavailable');
     return {
         brokerDelivery: { brokerId, permission: prepared.ref, input } satisfies BrokerDataViewDeliveryPinV1,
         brokerDeliveryReview: JSON.stringify(review),
         enrollment: prepared.enrollment,
+        ...(delivery.kind === 'alert' && storage.mode === 'plain' && name !== undefined ? { displayName: name } : {}),
     };
 }
 
@@ -212,8 +224,8 @@ export async function readHostedDataViewBrokerReview(
     if (opened.automationId !== address.automationId || opened.triggerId !== address.triggerId
         || opened.artifactId !== address.artifactId || opened.target.dataViewId !== address.target.dataViewId
         || opened.target.revision !== address.target.revision) brokerRefusal('data_view_rearm_required');
-    const { delivery, permission, receiptPublicKey, withdrawalSeed, predecessor } = opened;
-    return { delivery, stop: { permission, receiptPublicKey, withdrawalSeed, ...(predecessor ? { predecessor } : {}) } };
+    const { delivery, name, permission, receiptPublicKey, withdrawalSeed, predecessor } = opened;
+    return { delivery, name, stop: { permission, receiptPublicKey, withdrawalSeed, ...(predecessor ? { predecessor } : {}) } };
 }
 
 export async function withdrawHostedDataViewBrokerDelivery(

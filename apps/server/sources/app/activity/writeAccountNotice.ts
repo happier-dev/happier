@@ -30,11 +30,24 @@ export async function writeAccountNotice(input: AccountNoticeInput): Promise<str
 }
 
 export async function writeAccountNoticeInTx(tx: Tx, input: AccountNoticeInput): Promise<string | null> {
-    const { accountId, title, body, logModule } = input;
-    const artifactId = randomUUID();
-    const header = AccountNoticeArtifactHeaderV1Schema.parse({ ...body, kind: ACCOUNT_NOTICE_ARTIFACT_KIND_V1, title, status: 'open' });
-    const kind = deriveArtifactStoredKindV1(header);
-    const bodyEnvelope = ArtifactBodyEnvelopeV1Schema.parse({ body: JSON.stringify(body) });
+    return (await publishAccountNoticeInTx(tx, input, randomUUID()))?.id ?? null;
+}
+
+type AccountNoticeWithPlainPresentation = AccountNoticeInput & {
+    plainPresentation?: Readonly<{ title: string; body?: string }>;
+};
+
+export async function writeAccountNoticeOnce(
+    input: AccountNoticeWithPlainPresentation,
+    artifactId: string,
+): Promise<{ id: string; didWrite: boolean } | null> {
+    return await inTx(tx => publishAccountNoticeInTx(tx, input, artifactId), { transactionClass: 'artifact-create' });
+}
+
+async function publishAccountNoticeInTx(
+    tx: Tx, input: AccountNoticeWithPlainPresentation, artifactId: string,
+) {
+    const { accountId, logModule } = input;
     // Recovery rotation takes the exclusive Account fence. Keep it out until the notice commits.
     await acquireAccountChangePublicationLocksInTx(tx, [accountId], {
         includeSingleAccount: true,
@@ -45,6 +58,12 @@ export async function writeAccountNoticeInTx(tx: Tx, input: AccountNoticeInput):
         log({ module: logModule, level: 'warn', reason: recipient.reason }, 'Inbox notice skipped');
         return null;
     }
+    const plainPresentation = recipient.kind === 'plain' ? input.plainPresentation : undefined;
+    const body = plainPresentation?.body === undefined ? input.body : { ...input.body, body: plainPresentation.body };
+    const title = plainPresentation?.title ?? input.title;
+    const header = AccountNoticeArtifactHeaderV1Schema.parse({ ...body, kind: ACCOUNT_NOTICE_ARTIFACT_KIND_V1, title, status: 'open' });
+    const kind = deriveArtifactStoredKindV1(header);
+    const bodyEnvelope = ArtifactBodyEnvelopeV1Schema.parse({ body: JSON.stringify(body) });
     const key = recipient.kind === 'plain' ? null : new Uint8Array(randomBytes(32));
     try {
         const written = await createArtifactTx(tx, {
@@ -60,7 +79,7 @@ export async function writeAccountNoticeInTx(tx: Tx, input: AccountNoticeInput):
                 ? await sealDataKeyForAccountRecipient({ recipient, purpose: 'account-notice', dataKey: key })
                 : Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64'),
         });
-        if (written.ok) return artifactId;
+        if (written.ok) return { id: artifactId, didWrite: written.didWrite };
         log({ module: logModule, level: 'warn', reason: written.error,
             ...(written.error === 'quota_exceeded' ? { budget: written.budget } : {}) }, 'Inbox notice skipped');
         return null;

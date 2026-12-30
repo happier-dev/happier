@@ -313,6 +313,7 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                         select: {
                             id: true,
                             accountId: true,
+                            viewArtifactId: true,
                             revision: true,
                             invalidatedAt: true,
                             sourceKind: true,
@@ -341,8 +342,37 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                         warn({ module: 'growth-worker', runId: claim.runId, code: result.cleanupCode },
                             'Data View cleanup failed');
                     }
-                    await settleCloudAutomationRun({ runId: claim.runId, workerId, attempt: claim.attempt,
-                        outcome: result.outcome, projection: result.projection });
+                    let outcome = result.outcome;
+                    const noticeKind = result.privateAlertDecision;
+                    if ((noticeKind === 'deliver' || (noticeKind === 'deliverRecovery' && result.privateAlertChannelDelivered === undefined))
+                        && outcome.alertObservation) {
+                        const { publishHomeDataViewCrossing } = await import('./homeMonitorNotices');
+                        const notice = await publishHomeDataViewCrossing({
+                            accountId: claim.requesterAccountId, automationId: claim.automationId, triggerId: claim.triggerId,
+                            runId: claim.runId, artifactId: view.viewArtifactId, revision: view.revision,
+                            periodEnd: outcome.alertObservation.lastObservedPeriodTo, kind: noticeKind,
+                            plainName: delivery.plainName, facts: result.privateAlertFacts,
+                        });
+                        const inboxErrorCode = 'hosted_data_view_alert_inbox_not_delivered';
+                        if (notice === 'inbox_retry') {
+                            // The expired lease replays the retained Broker decision for this same occurrence.
+                            warn({ module: 'growth-worker', runId: claim.runId, code: inboxErrorCode },
+                                'Data View Inbox notice will be retried');
+                            return;
+                        }
+                        if (notice === 'inbox_refused' && !result.privateAlertChannelDelivered) {
+                            outcome = { kind: 'failed', errorCode: inboxErrorCode };
+                        } else {
+                            outcome = { ...outcome, alertObservation: { ...outcome.alertObservation, lastDeliveredAt: Date.now() } };
+                            if (outcome.kind === 'succeeded') {
+                                outcome = { ...outcome, deliveryOutcome: 'delivered',
+                                    errorCode: notice === 'inbox_refused' ? inboxErrorCode : outcome.errorCode
+                                        ?? (notice === 'phone_failed' ? 'hosted_data_view_alert_phone_not_delivered' : undefined) };
+                            }
+                        }
+                    }
+                    if (!signal.aborted) await settleCloudAutomationRun({ runId: claim.runId, workerId, attempt: claim.attempt,
+                        outcome, projection: result.projection });
                     return;
                 }
                 if (view.sourceKind === 'broker_delivery') {

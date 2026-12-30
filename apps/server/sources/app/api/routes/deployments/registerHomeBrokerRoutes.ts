@@ -47,7 +47,9 @@ import { authorizeTeamIdentityAdministrationInTx } from '@/app/teams/identity/te
 import { readTeamOperationAuthenticationFromRequest } from '@/app/teams/actorContext';
 import { readCurrentAccountPqBindingInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
-import { inTx } from '@/storage/inTx';
+import { admitHostedAnalyticsReadInTx } from '@/app/deployments/hostedAnalyticsReadAdmission';
+import { isHostedDeploymentOwner } from '@/app/deployments/deploymentAdmission';
+import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { admitTeamCredentialPrivateBrokerPress } from '@/app/teams/credentials/privateBrokerPermissionAdmission';
 import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access/sessionAccessAuthentication';
 import { createRequestAbortSignal } from '@/app/api/utils/createRequestAbortSignal';
@@ -286,6 +288,15 @@ export function registerHomeBrokerRoutes(app: Fastify): void {
             if ('scopedPermission' in body) {
                 const failure = await admitScopedBrokerOwner(body.scopedPermission, request);
                 if (failure) return { status: 403, body: failure };
+            } else if ('endsAt' in body.permission && body.permission.privateAnalytics) {
+                const { homeId, privateAnalytics: { projectId, environmentId } } = body.permission;
+                const authentication = readTeamOperationAuthenticationFromRequest(request);
+                const loaded = await inReadSnapshot(tx => admitHostedAnalyticsReadInTx(
+                    tx, request.userId, { serverId: homeId, environmentId }, authentication, authentication.env,
+                ));
+                if (!loaded.ok || loaded.row.projectSourceId !== projectId || !isHostedDeploymentOwner(loaded.admission.owner, request.userId)) {
+                    return { status: 403, body: brokerUnavailable() };
+                }
             }
         },
         project: (body, response) => 'permission' in body

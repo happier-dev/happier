@@ -1,6 +1,6 @@
 import { BROKER_JOBS_PATH_V1, BrokerJobSuccessV1Schema } from '@happier-dev/protocol/broker/brokerJobV1';
 import type { BrokerScheduledJobV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
-import { BrokerDataViewDeliveryResultV1Schema } from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1';
+import { BrokerDataViewDeliveryResultV1Schema, type BrokerDataViewPrivateAlertResultV1 } from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1';
 import { HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1';
 
 import type { CloudDataViewClaim, readHostedDataViewDeliveryForClaim, settleCloudAutomationRun } from '@/app/automations/automationCloudClaimService';
@@ -10,7 +10,12 @@ import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity
 import { sealHostedDataViewRunProjection } from './hostedDataViewRunProjection';
 
 type Delivery = Extract<Awaited<ReturnType<typeof readHostedDataViewDeliveryForClaim>>, { kind: 'broker' }>;
-type Settlement = Pick<Parameters<typeof settleCloudAutomationRun>[0], 'outcome' | 'projection'> & { cleanupCode?: string };
+type Settlement = Pick<Parameters<typeof settleCloudAutomationRun>[0], 'outcome' | 'projection'> & {
+    cleanupCode?: string;
+    privateAlertDecision?: BrokerDataViewPrivateAlertResultV1['decision'];
+    privateAlertFacts?: BrokerDataViewPrivateAlertResultV1['facts'];
+    privateAlertChannelDelivered?: boolean;
+};
 
 function refused(errorCode: string, cleanupCode?: string): Settlement {
     return { outcome: { kind: errorCode === 'broker_operation_outcome_uncertain' ? 'outcome_uncertain' : 'failed', errorCode },
@@ -41,16 +46,37 @@ export async function runBrokerHostedDataViewDelivery(
     }
     const result = BrokerDataViewDeliveryResultV1Schema.safeParse(response.result);
     if (!result.success) return refused('broker_operation_outcome_uncertain');
-    const { projection, rowCount, observation, deliveryOutcome, cleanupCode } = result.data;
-    const outcome = {
-        kind: 'succeeded' as const, alertObservation: observation, deliveryOutcome, errorCode: cleanupCode,
+    const retainProjection = (
+        settlement: Settlement & { outcome: Extract<Settlement['outcome'], { kind: 'succeeded' }> },
+        result: NonNullable<BrokerDataViewPrivateAlertResultV1['runProjection']>,
+    ): Settlement => {
+        try {
+            return { ...settlement, projection: {
+                ciphertext: sealHostedDataViewRunProjection({ accountId: claim.requesterAccountId, viewId: claim.dataViewId }, result.projection),
+                rowCount: result.rowCount,
+            } };
+        } catch {
+            return { ...settlement, outcome: { ...settlement.outcome,
+                errorCode: settlement.outcome.errorCode ?? 'data_view_result_unavailable' } };
+        }
     };
-    try {
-        return { outcome, cleanupCode, projection: {
-            ciphertext: sealHostedDataViewRunProjection({ accountId: claim.requesterAccountId, viewId: claim.dataViewId }, projection),
-            rowCount,
-        } };
-    } catch {
-        return { outcome: { ...outcome, errorCode: cleanupCode ?? 'data_view_result_unavailable' }, cleanupCode };
+    if ('decision' in result.data) {
+        const { decision, observation, facts, channel, cleanupCode, runProjection } = result.data;
+        const privateAlertChannelDelivered = channel && channel.kind === 'delivered';
+        const plain = delivery.plainName !== undefined;
+        const outcome: Settlement['outcome'] = channel?.kind === 'failed'
+            ? { ...refused(channel.code).outcome, alertObservation: observation }
+            : { kind: 'succeeded', alertObservation: observation, errorCode: cleanupCode,
+                deliveryOutcome: privateAlertChannelDelivered ? 'delivered' : decision === 'cooldown' ? 'cooldown' : undefined };
+        const settlement = {
+            outcome, cleanupCode, privateAlertDecision: decision, privateAlertChannelDelivered,
+            ...(facts && plain ? { privateAlertFacts: facts } : {}),
+        };
+        return plain && runProjection && outcome.kind === 'succeeded'
+            ? retainProjection({ ...settlement, outcome }, runProjection) : settlement;
     }
+    const { projection, observation, deliveryOutcome, cleanupCode } = result.data;
+    if (!projection.reportSnapshot) return refused('data_view_rearm_required', cleanupCode);
+    return retainProjection({ outcome: { kind: 'succeeded', alertObservation: observation, deliveryOutcome, errorCode: cleanupCode },
+        cleanupCode }, result.data);
 }

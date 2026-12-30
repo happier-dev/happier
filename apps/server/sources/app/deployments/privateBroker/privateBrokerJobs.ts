@@ -26,8 +26,7 @@ import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machi
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import {
-    BrokerDataViewDeliveryInputV1Schema, BrokerDataViewDeliveryOperandV1Schema, BrokerDataViewDeliveryRuntimeV1Schema,
-    createBrokerDataViewDeliveryOperandContextV1,
+    BrokerDataViewDeliveryInputV1Schema, BrokerDataViewDeliveryRuntimeV1Schema,
 } from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1';
 import { HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1';
 import { deriveKey } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -42,7 +41,7 @@ import { registerPrivateBrokerOperatorAppFacts } from './privateBrokerOperatorAp
 import { registerPrivateBrokerStream, type BrokerStreamDeclaration } from './privateBrokerStream';
 import { BROKER_BINARY_CONTENT_TYPE } from './privateBrokerBinaryBody';
 import { registerPrivateBrokerSocialMedia } from './privateBrokerSocialMedia';
-import { runPrivateBrokerDataViewDelivery } from './privateBrokerDataViewDelivery';
+import { openPrivateBrokerDataViewDeliveryOperand, runPrivateBrokerDataViewDelivery } from './privateBrokerDataViewDelivery';
 import { createPrivateBrokerJobProgress } from './privateBrokerJobProgress';
 import { BROKER_SESSIONS_PATH } from './privateBrokerSessionContract';
 import { createPrivateBrokerSessions } from './privateBrokerSessions';
@@ -151,6 +150,7 @@ type BrokerJobSettings = Readonly<{
     proofLifetimeMs: number;
     growthMediaEnv?: NodeJS.ProcessEnv;
     analyticsEnv?: NodeJS.ProcessEnv;
+    analyticsHomeId?: string;
     databaseEnv?: NodeJS.ProcessEnv;
     hostedContributions: readonly HostedBrokerContribution[];
     webhook?: Pick<ReturnType<typeof createPrivateDeploymentPress>, 'dispatchWebhook' | 'supportsWebhookEvent' | 'drainWebhookEffects'>;
@@ -566,21 +566,23 @@ export function registerPrivateBrokerJobRoutes(
             if ('replay' in authority && authority.replay) return replayScheduled(reply, authority.replay, brokerFailure(authority.errorCode));
             return reply.code(403).send(authority);
         }
-        const { operationId, digest, operandId, digests, permissionResourceId, requester } = authority;
-        const { sealedOperand } = input.data;
-        const key = readBrokerEntryWrappingKey(settings, sealedOperand.keyId);
-        const operand = key && await openBrokerEntrySecret(key,
-            createBrokerDataViewDeliveryOperandContextV1(operandId, key.keyId), sealedOperand, BrokerDataViewDeliveryOperandV1Schema);
+        const { operationId, digest, operandId, digests, permissionResourceId, permissionRevision, requester } = authority;
+        const operand = await openPrivateBrokerDataViewDeliveryOperand(settings,
+            { homeId: job.occurrence.homeId, permissionId: operandId }, input.data.sealedOperand);
         const { previousObservation } = runtime.data;
         if (!operand) return reply.code(403).send(brokerUnavailable());
         const progress = createPrivateBrokerJobProgress(store, operationId);
         const signal = closing.signal;
         return shareScheduled(reply, operationId, digest, () => runConsumedPrivateBrokerOperation({
             store, operationId, digest, signal, success: BrokerJobSuccessV1Schema,
-            consume: () => store.consumeJobEntries(digests, operationId, digest, { permissionResourceId }),
+            consume: async () => {
+                if (digests.length) return store.consumeJobEntries(digests, operationId, digest, { permissionResourceId });
+                const consumed = await store.consume({ operationId, resourceId: permissionResourceId, resourceRevision: permissionRevision }, digest);
+                return consumed ? [] : undefined;
+            },
             readOutcome: progress.readOutcome, preInvocationFailure: brokerUnavailable, settle: progress.settle,
             run: entries => runPrivateBrokerDataViewDelivery({
-                operand, previousObservation, entries, settings, requester, operationId,
+                operand, permissionId: operandId, previousObservation, entries, settings, requester, operationId,
                 scheduledFor: job.occurrence.scheduledFor, http, signal,
             }),
         }));
