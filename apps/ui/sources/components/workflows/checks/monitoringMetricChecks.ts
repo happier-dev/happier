@@ -179,17 +179,26 @@ export function useMonitoringMetricChecks(lifetime: ServerAccountScopeLifetime |
         return () => { controller.abort(); retirement.dispose(); };
     }, [hasPrivate, lifetime, presented, sets]);
     const conditions = privateChecks && privateChecks.lifetime === lifetime ? privateChecks.conditions : undefined;
-    const named = useMemo(() => projectMonitoringMetricChecks(sets, conditions), [sets, conditions]);
-    // The Home keeps no name for a private check: here it is called like the View it reads.
-    const unnamedViews = useMemo(() => [...new Set(named.flatMap(row => row.name === null && row.destination.kind === 'data_view' ? [row.destination.artifactId] : []))], [named]);
-    const titles = useArtifactTitleProjections(lifetime?.scope ?? null, unnamedViews, presented, null, lifetime ?? undefined);
-    const rows = useMemo(() => unnamedViews.length === 0 ? named : named.map(row => {
-        const title = row.name === null && row.destination.kind === 'data_view' ? titles[unnamedViews.indexOf(row.destination.artifactId)] : null;
-        return title ? { ...row, name: title } : row;
-    }), [named, titles, unnamedViews]);
+    const rows = useMemo(() => projectMonitoringMetricChecks(sets, conditions), [sets, conditions]);
     // A private check is recognised only once its own details were read: until then the list isn't complete.
     const identifying = status === 'ready' && hasPrivate && conditions === undefined;
     return { rows, status: status === 'failed' ? 'unavailable' : identifying ? 'loading' : status, retry };
+}
+
+/** The Home keeps no name for a private check: in a list it is called like the View it reads. */
+export function useMetricChecksNamedByView(
+    rows: readonly MetricCheckRow[], lifetime: ServerAccountScopeLifetime | null, presented: boolean,
+): readonly MetricCheckRow[] {
+    const viewIds = useMemo(() => [...new Set(rows.flatMap(row => row.name === null && row.destination.kind === 'data_view' ? [row.destination.artifactId] : []))], [rows]);
+    const titles = useArtifactTitleProjections(lifetime?.scope ?? null, viewIds, presented, null, lifetime ?? undefined);
+    return useMemo(() => {
+        if (viewIds.length === 0) return rows;
+        const titleByView = new Map(viewIds.map((id, index) => [id, titles[index]]));
+        return rows.map(row => {
+            const title = row.name === null && row.destination.kind === 'data_view' ? titleByView.get(row.destination.artifactId) : null;
+            return title ? { ...row, name: title } : row;
+        });
+    }, [rows, titles, viewIds]);
 }
 
 function projectCheckReading(reading: WorkflowCheckReadingV1 & Readonly<{ runId: string }>): MetricCheckReading {

@@ -43,7 +43,7 @@ import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 
 import { useProjectSourceNames } from '@/components/projects/sources/useProjectSources';
-import { monitoringMetricCheckActions, useMonitoringMetricCheckHistory, useMonitoringMetricChecks } from '@/components/workflows/checks/monitoringMetricChecks';
+import { monitoringMetricCheckActions, useMonitoringMetricCheckHistory, useMetricChecksNamedByView, useMonitoringMetricChecks } from '@/components/workflows/checks/monitoringMetricChecks';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { MonitoringAddCheck, showAddressCheckSheet } from './MonitoringAddCheck';
 import { useMonitoringCheckFilter, type MonitoringCheckFilter } from './useMonitoringCheckFilter';
@@ -175,16 +175,17 @@ function MonitoringSectionBody(
     [rows, shared.rows],
   );
   const numbers = useMonitoringMetricChecks(lifetime, presented);
-  const projectNames = useMetricCheckProjectNames(numbers.rows, lifetime, presented);
-  const filter = useMonitoringCheckFilter(checks, numbers.rows, projectNames);
+  const numberRows = useMetricChecksNamedByView(numbers.rows, lifetime, presented);
+  const projectNames = useMetricCheckProjectNames(numberRows, lifetime, presented);
+  const filter = useMonitoringCheckFilter(checks, numberRows, projectNames);
   // Only what the filter shows has its last looks read.
   const history = useMonitoringMetricCheckHistory(lifetime, filter.shownMetrics, presented);
   const metrics = React.useMemo((): MonitoringMetrics => ({
-    all: scope ? metricCheckListRows(scope, numbers.rows, history) : NO_METRICS.all,
+    all: scope ? metricCheckListRows(scope, numberRows, history) : NO_METRICS.all,
     shown: scope ? metricCheckListRows(scope, filter.shownMetrics, history) : NO_METRICS.shown,
     status: numbers.status,
     retry: numbers.retry,
-  }), [filter.shownMetrics, history, numbers.retry, numbers.rows, numbers.status, scope]);
+  }), [filter.shownMetrics, history, numbers.retry, numberRows, numbers.status, scope]);
   const actions = React.useMemo(() => lifetime && monitoringMetricCheckActions(lifetime), [lifetime]);
   return (
     <MetricCheckActionsContext.Provider value={actions}>

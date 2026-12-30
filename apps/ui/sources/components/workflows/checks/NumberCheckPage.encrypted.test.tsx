@@ -14,6 +14,7 @@ import { createWorkflowAutomationDetailFixture, createWorkflowAutomationHttpBoun
 
 const AUTOMATION = 'signups-check';
 const TRIGGER = 'c0aecc53-6cca-4a2d-b103-f3d0947abedf';
+const OTHER_TRIGGER = '357f3dfe-be93-439e-ac7f-823c52410253';
 
 // HTTP, credentials and native rendering are the boundaries; which checks there are and what the page says stay real.
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -26,13 +27,18 @@ const account = createProviderSettingsAccountHarness();
 afterEach(async () => { await account.reset(); });
 
 it('opens an encrypted Account’s check from Monitoring and says that the numbers aren’t there', async () => {
-    const { executionRecipe: _recipe, ...definition } = createWorkflowAutomationDetailFixture({ id: AUTOMATION, revision: 1, triggerId: TRIGGER });
     const home = createWorkflowAutomationHttpBoundary();
     // Nothing the Home hands out says that this delivery is a check: only its kept looks do.
-    home.rows.set(AUTOMATION, AutomationDefinitionDetailSchema.parse({ ...definition, enabled: true, name: AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1, assignments: [],
-        hostedDataViewArtifactId: 'daily-signups-view', observationOnly: { kind: 'observationOnly', templateVersion: 1,
-            brokerDelivery: { brokerId: 'broker', permission: { permissionId: '6aa2404e-74d6-423b-a1ec-c6418a4f391d', permissionDigest: 'A'.repeat(43) },
-                input: { sealedOperand: { keyId: 'key', ciphertext: 'sealed' } } } } }));
+    const saveCheck = (id: string, triggerId: string, viewId: string) => {
+        const { executionRecipe: _recipe, ...definition } = createWorkflowAutomationDetailFixture({ id, revision: 1, triggerId });
+        home.rows.set(id, AutomationDefinitionDetailSchema.parse({ ...definition, enabled: true, name: AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1, assignments: [],
+            hostedDataViewArtifactId: viewId, observationOnly: { kind: 'observationOnly', templateVersion: 1,
+                brokerDelivery: { brokerId: 'broker', permission: { permissionId: '6aa2404e-74d6-423b-a1ec-c6418a4f391d', permissionDigest: 'A'.repeat(43) },
+                    input: { sealedOperand: { keyId: 'key', ciphertext: 'sealed' } } } } }));
+    };
+    saveCheck(AUTOMATION, TRIGGER, 'daily-signups-view');
+    saveCheck('orders-check', OTHER_TRIGGER, 'orders-view');
+    const titlesAsked: string[] = [];
     const features = createRootLayoutFeaturesResponse();
     tryWriteServerEnabledBitInPlace(features, 'workflows', true);
     tryWriteServerEnabledBitInPlace(features, 'automations', true);
@@ -52,13 +58,18 @@ it('opens an encrypted Account’s check from Monitoring and says that the numbe
                 if (!response) throw new Error('Expected the Home Automation census');
                 return { status: response.status, body: await response.json() };
             } },
+            'POST /v1/artifacts/read': { select: async body => {
+                titlesAsked.push(JSON.stringify(body));
+                const { artifactIds } = body as { artifactIds: readonly string[] };
+                return { status: 200, body: { items: artifactIds.map(artifactId => ({ artifactId, ok: false, status: 404, error: 'artifact_not_found', retryable: false })) } };
+            } },
             [`POST ${WORKFLOW_RUN_STORAGE_HTTP_PATH}`]: { select: async () => {
                 looksAsked = true;
                 await looksRead;
                 return { status: 200, body: WorkflowRunReadingsResultV1Schema.parse({ readingsByTriggerId: { [TRIGGER]: [
                     { runId: 'second-look', reading: { at: 172_800_000, outcome: 'crossed' } },
                     { runId: 'first-look', reading: { at: 86_400_000, outcome: 'good' } },
-                ] } }) };
+                ], [OTHER_TRIGGER]: [{ runId: 'other-look', reading: { at: 86_400_000, outcome: 'good' } }] } }) };
             } },
         },
     });
@@ -86,10 +97,15 @@ it('opens an encrypted Account’s check from Monitoring and says that the numbe
         route.params = Object.fromEntries(new URL(String(href), 'https://app.test').searchParams);
     } finally { await monitoring.unmount(); }
 
+    expect(titlesAsked.some(body => body.includes('orders-view'))).toBe(true);
+    titlesAsked.length = 0;
+
     const { NumberCheckPage } = await import('./NumberCheckPage');
     const screen = await renderScreen(<NumberCheckPage />);
     try {
         await waitForHomeGovernance(() => expect(screen.findByTestId('number-check.sealed')).not.toBeNull());
+        // One check's page asks for the title of its own View alone.
+        expect(titlesAsked.some(body => body.includes('orders-view'))).toBe(false);
         expect(screen.findByTestId('number-check.missing')).toBeNull();
         expect(screen.findByTestId('number-check.chart')).toBeNull();
         expect(screen.findByTestId('number-check.results')).not.toBeNull();

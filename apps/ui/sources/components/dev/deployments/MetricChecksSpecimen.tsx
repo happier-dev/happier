@@ -18,7 +18,8 @@ export const METRIC_CHECK_STATES = ['mixed', 'story', 'fine', 'loading', 'unavai
 export type MetricChecksState = typeof METRIC_CHECK_STATES[number];
 
 const DAY = 86_400_000;
-export const MORNING = new Date(new Date().setHours(8, 0, 0, 0)).getTime();
+/** The last eight in the morning that has passed: before eight, today's looks would lie in the future. */
+export const MORNING = new Date(Date.now() - 8 * 3_600_000).setHours(8, 0, 0, 0);
 const SCOPE = Object.freeze({ serverId: 'specimen-server', accountId: 'specimen-account' });
 const PROJECTS: ReadonlyMap<string, string> = new Map([['shop', 'Little Kiln shop'], ['office', 'Office']]);
 const TRIGGER = { kind: 'schedule', enabled: true, schedule: { kind: 'cron', scheduleExpr: '0 8 * * *', everyMs: null, timezone: 'Europe/Berlin' } } as unknown as MetricCheckRow['trigger'];
