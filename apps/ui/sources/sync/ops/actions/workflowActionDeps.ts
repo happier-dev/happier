@@ -84,6 +84,7 @@ import {
     readAutomationTriggerEventDeclarations,
     reconcileAutomationDefinition,
     runAutomationDefinitionNow,
+    updateAutomationSchedulePolicy,
 } from '@/sync/api/automations/apiAutomations';
 import { deriveAccountScopedCryptoMaterialSnapshot, resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { resolveScopedAccountEncryption, resolveSessionContentReader } from '@/sync/encryption/scopedAccountEncryption';
@@ -238,6 +239,7 @@ export type UiWorkflowAction = WorkflowActionExecute
     & ((args: WorkflowActionExecuteArgs, confirmation: WorkflowStartConfirmation) => ReturnType<WorkflowActionExecute>)
     & Readonly<{
     actionAutomationChecks: ReturnType<typeof createWorkflowActorConsentPortV1> & Required<Pick<ActionAutomationPortV1, 'wait' | 'cancel'>>;
+    readCheckHistory: ReturnType<typeof createWorkflowAccountRunActionOwner>['readCheckHistory'];
     prepareSessionInitialTriggers: (input: Omit<Parameters<ReturnType<typeof createAccountWorkflowTriggerActions>['prepareSessionInitialTriggers']>[0], 'caller' | 'project'>, signal?: AbortSignal) =>
         ReturnType<ReturnType<typeof createAccountWorkflowTriggerActions>['prepareSessionInitialTriggers']>;
     openOwnActionTriggers: ReturnType<typeof createAccountWorkflowTriggerActions>['openOwnActionTriggers'];
@@ -291,7 +293,8 @@ export function createUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflo
     const reconcileWebhookEndpointPermissions: UiWorkflowAction['reconcileWebhookEndpointPermissions'] =
         (webhookEndpointId, signal) => read().reconcileWebhookEndpointPermissions(webhookEndpointId, signal);
     const prepareSessionInitialTriggers: UiWorkflowAction['prepareSessionInitialTriggers'] = (input, signal) => read().prepareSessionInitialTriggers(input, signal);
-    return Object.assign(execute, { actionAutomationChecks, openOwnActionTriggers, prepareTriggerMutation, prepareSessionInitialTriggers, checkRetryApproval, resolveStartContext, turnOffPrivateProvisionWorkflows, reconcileWebhookEndpointPermissions });
+    const readCheckHistory: UiWorkflowAction['readCheckHistory'] = (triggerIds, signal) => read().readCheckHistory(triggerIds, signal);
+    return Object.assign(execute, { actionAutomationChecks, readCheckHistory, openOwnActionTriggers, prepareTriggerMutation, prepareSessionInitialTriggers, checkRetryApproval, resolveStartContext, turnOffPrivateProvisionWorkflows, reconcileWebhookEndpointPermissions });
 }
 
 function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction {
@@ -521,6 +524,15 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                 if (error instanceof AutomationApiError && error.status === 404) return null;
                 throw error;
             }
+        }),
+        updateSchedulePolicy: (automationId, input, signal) => current(async () => {
+            const detail = await updateAutomationSchedulePolicy(account.credentials, automationId, input, account,
+                signal ?? account.invocationSignal);
+            account.assertCurrent();
+            if (areServerAccountScopesEqual(account.accountLifetime.scope, getActiveServerAccountScope())) {
+                storage.getState().applyAutomationDefinitionDetail(detail, { replaceEqualRevision: true });
+            }
+            return detail;
         }),
         create: async (input, _beforeWrite, signal, caller) => {
             const captured = await withSiteAnalytics(input, caller, signal);
@@ -1467,7 +1479,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             await executeAccount.cancelAutomaticCheck(args);
         },
     };
-    return Object.assign(execute, { actionAutomationChecks, openOwnActionTriggers: triggers.openOwnActionTriggers, turnOffPrivateProvisionWorkflows,
+    return Object.assign(execute, { actionAutomationChecks, readCheckHistory: runs.readCheckHistory, openOwnActionTriggers: triggers.openOwnActionTriggers, turnOffPrivateProvisionWorkflows,
         reconcileWebhookEndpointPermissions: triggers.reconcileWebhookEndpointPermissions,
         prepareSessionInitialTriggers: async (input: Parameters<UiWorkflowAction['prepareSessionInitialTriggers']>[0], signal?: AbortSignal) => {
             account.assertCurrent();

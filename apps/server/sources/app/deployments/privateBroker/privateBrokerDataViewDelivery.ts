@@ -4,12 +4,13 @@ import { readBrokerSavedSecretConsentV1, type BrokerHostedSavedSecretConsentV1 }
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { BrokerPressV1, BrokerSealedSecretV1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import {
-    BrokerDataViewDeliveryOperandV1Schema, createBrokerDataViewDeliveryOperandContextV1,
+    BrokerDataViewDeliveryOperandV1Schema, createBrokerDataViewDeliveryOperandContextV1, projectBrokerDataViewReadingV1,
     type BrokerDataViewDeliveryOperandV1, type BrokerDataViewDeliveryResultV1, type BrokerDataViewPrivateAlertResultV1,
 } from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { buildWorkflowMetricNoticeCurveV1, foldWorkflowMetricAlertObservations, readWorkflowMetricAlertSeries } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { WorkflowMetricSeriesUnavailableV1Schema, WorkflowMetricSeriesV1Schema } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
+import type { WorkflowCheckReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import type { WorkflowAlertConditionStateV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { z } from 'zod/mini';
 
@@ -68,11 +69,18 @@ export async function runPrivateBrokerDataViewDelivery(input: Input): Promise<
 > {
     const { operand, requester, entries, settings, scheduledFor, signal } = input;
     const { source, delivery, telegram } = operand;
+    const mode = delivery.kind === 'alert' && delivery.includeFacts === true ? 'plain' : 'e2ee';
+    const failLook = (code: string, cleanupCode?: string): ActionExecuteFailure => {
+        if (delivery.kind !== 'alert') return refuse(code, cleanupCode);
+        return { ...brokerFailure(code), details: { ...(cleanupCode ? { cleanupCode } : {}), reading:
+            projectBrokerDataViewReadingV1({ at: scheduledFor, outcome: 'failed', reason: code }, mode),
+        } };
+    };
     const destination = telegram && destinationSchema.safeParse(telegram.destination);
     const connection = destination?.success && ConversationProviderConnectionInputV1Schema.safeParse(destination.data.connection);
     const endpoint = destination?.success && ConversationResolvedEndpointV1Schema.safeParse(destination.data.endpoint);
     if (telegram && (!connection || !connection.success || !endpoint || !endpoint.success)) {
-        return brokerFailure('data_view_rearm_required');
+        return failLook('data_view_rearm_required');
     }
 
     const open = (pin: string, purpose: BrokerHostedSavedSecretConsentV1['purpose']) => {
@@ -107,10 +115,10 @@ export async function runPrivateBrokerDataViewDelivery(input: Input): Promise<
     let retained: TelegramResult['projection'] | null = null;
     let rowCount = 0;
     if (source.kind === 'database_query') {
-        if (!databaseSecret) return brokerUnavailable();
+        if (!databaseSecret) return failLook(brokerUnavailable().errorCode);
         const definition = HostedDatabaseViewDefinitionSchema.safeParse(source.definition);
         if (!definition.success || definition.data.connectionRef.ownerAccountId !== requester.accountId) {
-            return brokerFailure('data_view_rearm_required');
+            return failLook('data_view_rearm_required');
         }
         const display = delivery.kind === 'digest' ? selectHostedDatabaseReportDisplay(definition.data) : undefined;
         if (delivery.kind === 'digest' && !display) return brokerFailure('data_view_rearm_required');
@@ -120,7 +128,7 @@ export async function runPrivateBrokerDataViewDelivery(input: Input): Promise<
             networkPolicy: readHostedDatabaseNetworkPolicy(settings.databaseEnv ?? {}, source.engine),
         });
         const body = effect.body;
-        if (!body.ok) return refuse(body.code, body.cleanupCode);
+        if (!body.ok) return failLook(body.code, body.cleanupCode);
         queryResult = body;
         if (display?.kind === 'table') {
             const kept = fitHostedTable(body.projection, value => {
@@ -140,7 +148,7 @@ export async function runPrivateBrokerDataViewDelivery(input: Input): Promise<
             ...(delivery.kind === 'digest' ? { digestScheduledFor: scheduledFor } : {}),
         });
         const body = effect.body;
-        if (!body.ok) return refuse(body.code, body.cleanupCode);
+        if (!body.ok) return failLook(body.code, body.cleanupCode);
         queryResult = body;
         if (delivery.kind === 'digest' || retainAlertProjection) {
             retained = retainProjection(body, body.projection,
@@ -181,17 +189,26 @@ export async function runPrivateBrokerDataViewDelivery(input: Input): Promise<
         const series = WorkflowMetricSeriesV1Schema.safeParse(metricSeries);
         if (!series.success) {
             const unavailable = WorkflowMetricSeriesUnavailableV1Schema.safeParse(metricSeries);
-            return refuse(unavailable.success ? unavailable.data.unavailable : 'series_unavailable', cleanupCode);
+            return failLook(unavailable.success ? unavailable.data.unavailable : 'series_unavailable', cleanupCode);
         }
         const { condition, includeFacts } = delivery;
         const prior = input.previousObservation ?? null;
-        const decision = foldWorkflowMetricAlertObservations(readWorkflowMetricAlertSeries({
+        const observations = readWorkflowMetricAlertSeries({
             series: series.data, condition, prior, now: scheduledFor,
             approvedConditionIdentity: input.permissionId, includeLimit: includeFacts === true || !!telegram,
-        }), prior);
+        });
+        const decision = foldWorkflowMetricAlertObservations(observations, prior);
+        const latest = observations.at(-1);
+        const latestKind = latest?.evaluation.kind;
+        const reading = projectBrokerDataViewReadingV1(latest && (latestKind === 'anomaly' || latestKind === 'normal')
+            ? { at: scheduledFor, period: latest.period, outcome: latestKind === 'anomaly' ? 'crossed' : 'good',
+                ...(latest.evaluation.comparedLimits === undefined
+                    ? {} : { value: latest.value, limits: latest.evaluation.comparedLimits }) }
+            : { at: scheduledFor, outcome: 'failed', ...(latest ? { period: latest.period } : {}),
+                reason: latestKind ?? 'incomplete' }, mode);
         const runProjection = retained && { projection: retained, rowCount };
         if (decision.kind === 'skip') {
-            return { ok: true, result: { decision: 'skip', ...cleanup, ...(runProjection ? { runProjection } : {}) } };
+            return { ok: true, result: { decision: 'skip', reading, ...cleanup, ...(runProjection ? { runProjection } : {}) } };
         }
         const { kind, state, readings, latestReading, earlierReadings } = decision;
         const delivers = kind === 'deliver' || kind === 'deliverRecovery';
@@ -206,16 +223,16 @@ export async function runPrivateBrokerDataViewDelivery(input: Input): Promise<
             };
             return crossedLimit !== undefined && Number.isFinite(crossedLimit) ? { ...reading, limit: crossedLimit } : undefined;
         }
-        const latest = delivers && (includeHomeFacts || telegram) && latestReading ? toFact(latestReading) : undefined;
-        const facts = latest && [...earlierReadings.map(toFact).filter(fact => fact !== undefined), latest];
+        const noticeFact = delivers && (includeHomeFacts || telegram) && latestReading ? toFact(latestReading) : undefined;
+        const facts = noticeFact && [...earlierReadings.map(toFact).filter(fact => fact !== undefined), noticeFact];
         const metricCurve = includeHomeFacts && delivers && latestReading
             ? buildWorkflowMetricNoticeCurveV1(series.data.periods, latestReading.periodTo,
                 condition.kind === 'threshold' ? { value: condition.threshold, side: condition.direction } : undefined)
             : undefined;
-        const result: BrokerDataViewPrivateAlertResultV1 = { decision: kind, observation: state, ...cleanup,
+        const result: BrokerDataViewPrivateAlertResultV1 = { decision: kind, observation: state, reading, ...cleanup,
             ...(facts && includeHomeFacts ? { facts } : {}), ...(metricCurve ? { metricCurve } : {}) };
         if (telegram && delivers) {
-            if (signal.aborted) return refuse(brokerUnavailable().errorCode, cleanupCode);
+            if (signal.aborted) return { ...brokerUnavailable(), details: { ...cleanup, reading } };
             // The chat is authorized independently of whether the Home may receive the facts.
             const presentation = facts && formatHostedDataViewAlertNotice(facts);
             let text = presentation?.body;

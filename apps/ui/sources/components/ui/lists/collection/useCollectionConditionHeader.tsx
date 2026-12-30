@@ -216,13 +216,14 @@ export function useCollectionConditionHeader<Filter, Facts>(
   }), [activeCount, addableFieldIds, applyEdit, closeEditor, hiddenRowIds, model, onSaveAsSpace, renderValuePicker,
     result, statedFieldIds, testIDPrefix]);
   // Only what is on: no line at rest (DESIGN.md "One filter pattern").
-  const tokenRow = activeCount > 0
-    ? <ScopedFilterTokens build={filterFor} testIDPrefix={`${testIDPrefix}-filter`} /> : null;
-  const filterButton = (
+  const tokenRow = React.useMemo(() => activeCount > 0
+    ? <ScopedFilterTokens build={filterFor} testIDPrefix={`${testIDPrefix}-filter`} /> : null, [activeCount, filterFor, testIDPrefix]);
+  // Kept while nothing it draws changed, so a page that hands it on doesn't redraw its whole list with every refresh.
+  const filterButton = React.useMemo(() => (
     <ScopedFilterMenu build={filterFor} trigger="funnel" activeCount={activeCount}
       open={menuOpen} onOpenChange={(open) => { if (open) openEditor(); else closeEditor(); }}
       testID={`${testIDPrefix}-filter-open`} />
-  );
+  ), [activeCount, closeEditor, filterFor, menuOpen, openEditor, testIDPrefix]);
   return {
     model,
     tokenRow,

@@ -845,6 +845,7 @@ export type AutomationDefinitionReconcileRequest = z.infer<
 export const AutomationTriggerPatchRequestSchema = lazyZodSchema(() => z.strictObject({
   triggerId: AutomationTriggerIdSchema,
   expectedRevision: AutomationTriggerRevisionSchema,
+  pausedUntil: z.optional(z.nullable(AutomationOnceScheduleSchema.shape.scheduledAt)),
   enabled: z.optional(z.boolean()),
   trigger: zMini.optional(AutomationTriggerDefinitionSchema),
   /**
@@ -854,7 +855,11 @@ export const AutomationTriggerPatchRequestSchema = lazyZodSchema(() => z.strictO
    */
   triggerDefinitionEnvelope: zMini.optional(AutomationActionTriggerDefinitionEnvelopeV1Schema),
 }).check(z.superRefine((value, context) => {
-  if (value.enabled === undefined && value.trigger === undefined) {
+  if (value.pausedUntil !== undefined) {
+    if (value.enabled !== undefined || value.trigger !== undefined || value.triggerDefinitionEnvelope !== undefined) {
+      context.addIssue({ code: "custom", path: ['pausedUntil'], message: 'Pause or resume separately from editing the trigger' });
+    }
+  } else if (value.enabled === undefined && value.trigger === undefined) {
     context.addIssue({ code: "custom", message: 'A trigger patch must change enablement or definition' });
   }
   if (

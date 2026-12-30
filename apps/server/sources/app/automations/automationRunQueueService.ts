@@ -1,6 +1,6 @@
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
-import { AccountArmedWorkflowGrantV1Schema, AutomationCloudGscTargetSchema, DEPLOYMENT_VERSION_EFFECT_CLOUD_JOB_KIND, type AccountArmedWorkflowGrantV1, type AutomationDefinitionDetail } from '@happier-dev/protocol/automations/automationApiV3';
+import { AccountArmedWorkflowGrantV1Schema, AutomationCloudGscTargetSchema, DEPLOYMENT_VERSION_EFFECT_CLOUD_JOB_KIND, type AutomationDefinitionDetail } from '@happier-dev/protocol/automations/automationApiV3';
 import { MACHINE_RESTRICTED_TRIGGER_REASON_V1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
 import type { Prisma } from '@prisma/client';
 
@@ -158,8 +158,12 @@ export function resolveScheduledRunDueAt(params: Readonly<{
     nextRunAt: Date | null;
     scheduledAt?: Date | null;
     intervalAnchor?: Date;
+    pausedUntil?: number;
 }>): Date | null {
-    return computeNextDueAtForAutomation(params);
+    const { pausedUntil, now } = params;
+    const after = pausedUntil === undefined ? now : new Date(Math.max(now.getTime(), pausedUntil));
+    const dueAt = computeNextDueAtForAutomation({ ...params, now: after });
+    return pausedUntil !== undefined && dueAt !== null && dueAt.getTime() <= pausedUntil ? null : dueAt;
 }
 
 /**
@@ -182,6 +186,7 @@ export async function ensureAutomationScheduleCursorsTx(params: Readonly<{
                 select: {
                     id: true, revision: true, scheduleKind: true, scheduleExpr: true,
                     everyMs: true, timezone: true, nextRunAt: true, scheduledAt: true, remainingOccurrences: true,
+                    schedulePolicyEnvelope: true,
                 },
                 orderBy: [{ createdAt: "asc" }, { id: "asc" }],
             },
@@ -202,6 +207,7 @@ export async function ensureAutomationScheduleCursorsTx(params: Readonly<{
             timezone: trigger.timezone,
             nextRunAt: trigger.nextRunAt,
             scheduledAt: trigger.scheduledAt,
+            pausedUntil: decodeScheduleTriggerPolicyEnvelopeV1(trigger.schedulePolicyEnvelope).pausedUntil,
         });
         // A one-time instant that passed without an armed cursor is unavailable for new admission.
         if (!dueAt || (trigger.scheduleKind === "once" && dueAt <= params.now)) continue;
@@ -355,8 +361,9 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
         ) {
             return [];
         }
-        const { overlapPolicy } = decodeScheduleTriggerPolicyEnvelopeV1(trigger.schedulePolicyEnvelope);
-        if (trigger.schedulePolicyEnvelope != null && overlapPolicy === undefined) return [];
+        const { overlapPolicy, pausedUntil } = decodeScheduleTriggerPolicyEnvelopeV1(trigger.schedulePolicyEnvelope);
+        if (trigger.schedulePolicyEnvelope != null && overlapPolicy === undefined && pausedUntil === undefined) return [];
+        if (pausedUntil !== undefined && trigger.nextRunAt.getTime() <= pausedUntil) return [];
         const triggerId = AutomationTriggerIdSchema.parse(trigger.id);
         const scheduledFor = trigger.nextRunAt.getTime();
         const occurrenceKey = deriveAutomationOccurrenceKeyV1({
@@ -581,7 +588,8 @@ async function readSignedCadenceAutomationIdsInTx(tx: Tx, schedules: readonly Sc
 }
 
 /** The first due time of an interval is the one the person signed for their private Broker, not one counted from this save. */
-export function readBrokerSignedIntervalStart(grant: AccountArmedWorkflowGrantV1 | undefined) {
+export function readBrokerSignedIntervalStart(storedGrant: unknown) {
+    const grant = AccountArmedWorkflowGrantV1Schema.safeParse(storedGrant).data;
     if (grant?.issuerMode !== "private_provision_broker") return;
     if (grant.brokerArm?.trigger.schedule.kind === "interval") {
         return { triggerId: grant.brokerArm.triggerId, triggerRevision: undefined, startsAt: grant.brokerArm.startsAt };
@@ -591,12 +599,19 @@ export function readBrokerSignedIntervalStart(grant: AccountArmedWorkflowGrantV1
 }
 
 export async function startSignedIntervalInTx(tx: Tx, automationId: string, armedWorkflowGrant: unknown): Promise<void> {
-    const interval = readBrokerSignedIntervalStart(AccountArmedWorkflowGrantV1Schema.safeParse(armedWorkflowGrant).data);
+    const interval = readBrokerSignedIntervalStart(armedWorkflowGrant);
     if (!interval) return;
-    await tx.automationTrigger.updateMany({
-        where: { id: interval.triggerId, ...(interval.triggerRevision === undefined ? {} : { revision: interval.triggerRevision }), automationId, scheduleKind: "interval", enabled: true, deletedAt: null },
-        data: { nextRunAt: new Date(interval.startsAt) },
-    });
+    const where = { id: interval.triggerId, ...(interval.triggerRevision === undefined ? {} : { revision: interval.triggerRevision }),
+        automationId, scheduleKind: "interval" as const, enabled: true, deletedAt: null };
+    const trigger = await tx.automationTrigger.findFirst({ where, select: { schedulePolicyEnvelope: true, everyMs: true,
+        scheduleExpr: true, timezone: true, scheduledAt: true } });
+    if (!trigger) return;
+    const { pausedUntil } = decodeScheduleTriggerPolicyEnvelopeV1(trigger.schedulePolicyEnvelope);
+    const startsAt = new Date(interval.startsAt);
+    const nextRunAt = pausedUntil !== undefined && pausedUntil >= interval.startsAt
+        ? resolveScheduledRunDueAt({ ...trigger, scheduleKind: "interval", now: startsAt, nextRunAt: null, intervalAnchor: startsAt, pausedUntil })
+        : startsAt;
+    await tx.automationTrigger.updateMany({ where, data: { nextRunAt } });
     afterTx(tx, emitAutomationScheduleWake);
 }
 

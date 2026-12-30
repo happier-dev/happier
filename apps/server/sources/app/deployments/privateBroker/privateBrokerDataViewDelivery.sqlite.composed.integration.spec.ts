@@ -100,7 +100,12 @@ it.each([
     target.port = '5432';
     target.searchParams.delete('sslmode');
     // Terminate PostgreSQL's SSLRequest at the test boundary and forward to a real SQL engine.
+    let failDatabaseLook = false;
     const listener = createServer(socket => {
+        if (failDatabaseLook) {
+            socket.destroy();
+            return;
+        }
         socket.once('data', request => {
             if (request.length !== 8 || request.readUInt32BE(4) !== 80877103) {
                 socket.destroy();
@@ -242,7 +247,7 @@ it.each([
             if (overrideRuntime && url.pathname === BROKER_JOBS_PATH_V1) {
                 payload.runtime = { ...payload.runtime, includeFacts: true };
             }
-            const response = await broker.app.inject({ method: 'POST', url: url.pathname,
+            const response = await broker.app.inject({ method: 'POST', url: url.pathname + url.search,
                 headers: Object.fromEntries(new Headers(init?.headers)), payload });
             if (url.pathname === BROKER_JOBS_PATH_V1) {
                 const { occurrence } = JSON.parse(String(init?.body));
@@ -1150,7 +1155,8 @@ it.each([
                 expect(await db.automation.findUnique({ where: { id: readableAutomationId } })).toBeNull();
             }
             const priorSends = telegramCalls;
-            await runDue(privateAutomationId, startsAt, 'succeeded');
+            const healthy = await runDue(privateAutomationId, startsAt, 'succeeded');
+            const readings = [{ run: healthy, reply: retainedJobs.get(privatePermissionId), due: startsAt, value: 13, outcome: 'good' }];
             expect(retainedJobs.get(privatePermissionId)).toMatchObject({ ok: true, result: { decision: 'recovery',
                 observation: { signal: 'recovered', lastDeliveredAt: null, lastObservedPeriodTo: startsAt } } });
             let privateDeliveredAt: number | null | undefined;
@@ -1178,7 +1184,10 @@ it.each([
                         return { periodStart, periodEnd, value };
                     }),
                 } : undefined;
+                readings.push({ run, reply, due, value: decision === 'deliverRecovery' ? 13 : 2,
+                    outcome: decision === 'deliverRecovery' ? 'good' : 'crossed' });
                 expect(reply).toEqual({ ok: true, result: {
+                    reading: expect.anything(),
                     decision, observation: { signal, consecutiveFailures, lastObservedPeriodTo: due, lastDeliveredAt: decision === 'deliver' ? null : privateDeliveredAt,
                         conditionFingerprint: privatePermissionId },
                     ...(decision === 'deliver' && encryptionMode === 'plain'
@@ -1250,11 +1259,38 @@ it.each([
             await withdraw(privatePermission);
             await runDue(privateAutomationId, nextDue, 'succeeded');
             expect(retainedJobs.get(successorId)).toMatchObject({ ok: true, result: { decision: 'deliver',
-                observation: { conditionFingerprint: successorId } } });
+                observation: { conditionFingerprint: successorId }, reading: expect.anything() } });
+            const sqlAfterOriginal = postgresBoundary.calls;
+            const oldHomeReply = await submitPrivate(successor.ref, successorInput, nextDue);
+            expect(oldHomeReply.statusCode, oldHomeReply.body).toBe(200);
+            expect(oldHomeReply.json()).toMatchObject({ ok: true, result: { decision: 'deliver' } });
+            expect(oldHomeReply.json()).not.toHaveProperty('result.reading');
+            if (encryptionMode === 'plain') {
+                const encryptedReplay = await broker.app.inject({
+                    method: 'POST', url: BROKER_JOBS_PATH_V1 + '?checkReading=e2ee',
+                    headers: { authorization: `Bearer ${home.envBase.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN}` },
+                    payload: { occurrence: { v: 1, kind: 'schedule', brokerId, homeId, ownerAccountId: accountId,
+                        permission: successor.ref, actionId, scheduledFor: nextDue }, input: successorInput },
+                });
+                expect(encryptedReplay.statusCode, encryptedReplay.body).toBe(200);
+                expect(encryptedReplay.json()).toHaveProperty('result.reading', {
+                    at: nextDue, period: { from: nextDue - hour, to: nextDue }, outcome: 'crossed',
+                });
+                expect(encryptedReplay.json()).not.toHaveProperty('result.facts');
+                expect(encryptedReplay.json()).not.toHaveProperty('result.metricCurve');
+            }
+            expect(postgresBoundary.calls).toBe(sqlAfterOriginal);
             expect((await submitPrivate(privatePermission.ref, privateInput, nextDue)).json())
                 .toMatchObject({ ok: false, errorCode: 'broker_credential_withdrawn' });
             await runAutomationScheduleWorkerPass({ now: new Date(nextDue) });
             expect(await db.automationRun.count({ where: { automationId: privateAutomationId, scheduledAt: new Date(nextDue) } })).toBe(1);
+
+            const failedDue = nextDue + editedSchedule.everyMs;
+            failDatabaseLook = true;
+            const failedLook = await runDue(privateAutomationId, failedDue, 'failed');
+            failDatabaseLook = false;
+            const failedReply = retainedJobs.get(successorId);
+            expect(failedLook.errorCode).toBe('database_connection_unavailable');
 
             const paused = await api.inject({
                 method: 'PUT', url: `/v3/automations/${privateAutomationId}`, headers: { authorization: `Bearer ${token}` },
@@ -1266,7 +1302,7 @@ it.each([
             });
             expect(paused.statusCode, paused.body).toBe(200);
             expect(paused.json()).toMatchObject({ triggers: [{ enabled: false, nextRunAt: null }] });
-            const pausedDue = new Date(nextDue + editedSchedule.everyMs);
+            const pausedDue = new Date(failedDue + editedSchedule.everyMs);
             vi.setSystemTime(pausedDue);
             await runAutomationScheduleWorkerPass({ now: pausedDue });
             expect(await db.automationRun.count({ where: { automationId: privateAutomationId, scheduledAt: pausedDue } })).toBe(0);
@@ -1274,6 +1310,25 @@ it.each([
             expect((await submitPrivate(successor.ref, successorInput, pausedDue.getTime())).json())
                 .toMatchObject({ ok: false, errorCode: 'broker_credential_withdrawn' });
             expect(telegramCalls).toBe(priorSends);
+
+            const readEvents = (runId: string) => db.automationRunEvent.findMany({
+                where: { runId, type: { in: ['hosted_data_view_alert_observation', 'hosted_data_view_alert_reading'] } },
+                select: { type: true, payload: true },
+            });
+            for (const { run, reply, due, value, outcome } of readings) {
+                const expected = { at: due, period: { from: due - hour, to: due }, outcome,
+                    ...(encryptionMode === 'plain' ? { value, limits: [10] } : {}) };
+                expect.soft(reply).toHaveProperty('result.reading', expected);
+                expect.soft(await readEvents(run.id)).toEqual([
+                    { type: 'hosted_data_view_alert_observation', payload: { sealed: expect.any(String), reading: expected } },
+                ]);
+            }
+            const failedReading = { at: failedDue, outcome: 'failed',
+                ...(encryptionMode === 'plain' ? { reason: 'database_connection_unavailable' } : {}) };
+            expect.soft(failedReply).toHaveProperty('details.reading', failedReading);
+            expect.soft(await readEvents(failedLook.id)).toEqual([
+                { type: 'hosted_data_view_alert_reading', payload: { reading: failedReading } },
+            ]);
         } finally {
             vi.useRealTimers();
             for (const spy of logSpies) spy.mockRestore();

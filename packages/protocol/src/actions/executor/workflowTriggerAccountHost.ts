@@ -1326,6 +1326,7 @@ if (trigger.kind === 'sessionLifecycle') {
     return armedWorkflow ? { ...committed, savedArmedWorkflow: armedWorkflow } : committed;
   };
   const pause = params.automations.pause;
+  const updateSchedulePolicy = params.automations.updateSchedulePolicy;
   const actions = createWorkflowTriggerActions({
     readAccountMode: async () => {
       const current = await resolveReadEncryption();
@@ -1347,6 +1348,8 @@ if (trigger.kind === 'sessionLifecycle') {
         const row = await params.automations.get(automationId, options);
         return row ? materializePrivateDetail(row, options !== undefined && 'allowUnavailableDisplay' in options) : null;
       },
+      ...(updateSchedulePolicy ? { updateSchedulePolicy: async (automationId, input, signal) =>
+        materializePrivateDetail(await updateSchedulePolicy(automationId, input, signal)) } : {}),
       ...(pause ? { pause: async (current, signal) => {
         const { row } = await pause(current, signal);
         try {

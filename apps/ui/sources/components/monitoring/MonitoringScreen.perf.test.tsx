@@ -70,7 +70,7 @@ afterEach(() => {
 });
 
 it('holds React.memo(MonitoringBody) with 0 redundant re-renders when state.rows and family are stable (W3-4)', async () => {
-  const checkRow = { kind: 'configuredCheck', key: 'check-1' } as unknown as ManagedConfiguredCheckRow;
+  const checkRow = { kind: 'configuredCheck', key: 'check-1', native: { name: 'Shop' } } as unknown as ManagedConfiguredCheckRow;
   const stableRows = [checkRow] as ManagedInventorySectionsState['rows'];
   const stableFamily = {
     kind: 'configuredCheck',

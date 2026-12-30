@@ -8,7 +8,7 @@ type ColumnType = "text" | "bigint" | "timestamp" | "bytea" | "jsonb" | "enum";
 export type RowValueUpdate = Readonly<{ where: Columns; set: Columns }>;
 
 export async function updateRowsFromValuesInTx(tx: Tx, input: Readonly<{
-    table: "AutomationRun" | "WorkflowRunInvocation" | "WorkflowRunDestination" | "SimpleCache" | "ManagedMachine";
+    table: "AutomationRun" | "AutomationRunEvent" | "WorkflowRunInvocation" | "WorkflowRunDestination" | "SimpleCache" | "ManagedMachine";
     rows: readonly RowValueUpdate[];
     matchTypes?: Readonly<Record<string, ColumnType>>;
     setTypes?: Readonly<Record<string, ColumnType>>;

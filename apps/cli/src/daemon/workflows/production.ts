@@ -558,6 +558,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       ...(progress.resultProvenance ? { resultProvenance: progress.resultProvenance } : {}),
       ...(progress.answerRecording ? { answerRecording: progress.answerRecording } : {}),
       ...(progress.alertConditionStates ? { alertConditionStates: progress.alertConditionStates } : {}),
+      ...(progress.checkReading === undefined ? {} : { checkReading: progress.checkReading }),
       runId: index.runId, blockId: progress.invocationPath.blockId,
       memberOrdinal: index.memberOrdinal,
       ...(index.parentRecordId ? { parentKey: this.recordsById.get(index.parentRecordId)?.key } : {}),
@@ -1110,8 +1111,9 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
             || key === 'workspace' || key === 'sharedConversationInvocationRecordId')
         || (fact.answerRecording !== undefined && Object.keys(fact).every(key => key === 'key'
           || key === 'lifecycle' || key === 'answerRecording'))
-        || (fact.alertConditionStates !== undefined && Object.keys(fact).every(key => key === 'key'
-          || key === 'lifecycle' || key === 'alertConditionStates')));
+        || (fact.alertConditionStates !== undefined || fact.checkReading !== undefined)
+          && Object.keys(fact).every(key => key === 'key' || key === 'lifecycle'
+            || key === 'alertConditionStates' || key === 'checkReading'));
     if (preservesRootLifecycle) fact = { ...fact, lifecycle: current.lifecycle };
     const publishedAnswers = persisted.progress.answerRecording;
     if (fact.answerRecording && publishedAnswers && publishedAnswers.status !== 'recording') return current;
@@ -1213,6 +1215,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     const effectiveFact = { ...fact,
       ...(fact.result === undefined ? {} : { result: progress.result }),
       ...(fact.reading === undefined ? {} : { reading: progress.reading }),
+      ...(fact.checkReading === undefined ? {} : { checkReading: progress.checkReading }),
       ...(fact.execution === undefined ? {} : { execution: progress.execution }) };
     let updatedIndex: WorkflowRunInvocationIndexV1;
     let committedRootProgress: WorkflowRunInvocationIndexV1 | undefined;
@@ -1393,6 +1396,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
         && (fact.runtimeIssueV1 === undefined || sameStrictJsonValue(refreshed.runtimeIssueV1, fact.runtimeIssueV1))
         && (!updatesRootReason || sameStrictJsonValue(this.persisted.get(fact.key)?.progress.reason, progress.reason))
         && (effectiveFact.reading === undefined || sameStrictJsonValue(refreshed.reading, effectiveFact.reading))
+        && (effectiveFact.checkReading === undefined || sameStrictJsonValue(refreshed.checkReading, effectiveFact.checkReading))
         && (effectiveFact.execution === undefined || sameStrictJsonValue(refreshed.execution, effectiveFact.execution))
         && (fact.observationDeadline === undefined || sameStrictJsonValue(refreshed.observationDeadline, fact.observationDeadline))
         && (fact.input === undefined || sameStrictJsonValue(refreshed.input, fact.input))

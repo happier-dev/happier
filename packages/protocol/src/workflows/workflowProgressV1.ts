@@ -10,7 +10,7 @@ import { WorkflowListedRepositorySourceV1Schema, WorkflowRepositoryDigestV1Schem
 import { AccountRecipientEnvelopeUnavailableReasonSchema } from '../account/encryptionMode.js';
 import * as zMini from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { WorkflowAddressedReadingV1Schema } from './workflowReadingV1.js';
+import { WorkflowAddressedReadingV1Schema, WorkflowCheckReadingV1Schema } from './workflowReadingV1.js';
 import { WorkflowTargetUnavailableReasonV1Schema } from './workflowTargetUnavailableReasonV1.js';
 import { WorkflowPaidWorkObservationV1Schema } from './workflowRunStorageV1.js';
 import { WorkflowDocumentParseFailureV1Schema } from './workflowDocumentSchemasV1.js';
@@ -815,6 +815,7 @@ export const WorkflowProgressEnvelopeV1Schema = lazyZodSchema(() => z.strictObje
   resultProvenance: z.optional(WorkflowResultProvenanceV1Schema),
   /** Private condition state copied from the preceding retained successful Run and updated on this root. */
   alertConditionStates: z.optional(WorkflowAlertConditionStatesV1Schema),
+  checkReading: z.optional(WorkflowCheckReadingV1Schema),
   container: z.optional(WorkflowContainerProgressV1Schema),
   /** Producer-observed occurrence timing; review holds remain open and later content writes do not move a terminal finish. */
   timing: z.optional(z.strictObject({ startedAt: z.string().check(z.iso.datetime()), finishedAt: z.optional(z.string().check(z.iso.datetime())) })),
@@ -881,6 +882,10 @@ export const WorkflowProgressEnvelopeV1Schema = lazyZodSchema(() => z.strictObje
   if (value.alertConditionStates !== undefined && !isRoot) {
     context.addIssue({ code: 'custom', path: ['alertConditionStates'],
       message: 'Alert condition state belongs only to the root frame' });
+  }
+  if (value.checkReading !== undefined && !isRoot) {
+    context.addIssue({ code: 'custom', path: ['checkReading'],
+      message: 'A check reading belongs only to the root frame' });
   }
   if (value.stepProgress !== undefined && !isRoot) {
     context.addIssue({ code: "custom", path: ['stepProgress'],
@@ -1099,6 +1104,7 @@ export const WorkflowInvocationFactV1Schema = lazyZodSchema(() => z.strictObject
   answerRecording: z.optional(WorkflowAnswerRecordingV1Schema),
   resultProvenance: z.optional(WorkflowResultProvenanceV1Schema),
   alertConditionStates: z.optional(WorkflowAlertConditionStatesV1Schema),
+  checkReading: z.optional(WorkflowCheckReadingV1Schema),
   validationIssues: z.optional(WorkflowResultValidationIssuesV1Schema),
   result: zMini.optional(StrictJsonValueSchema),
   observedStepImageCount: z.optional(z.number().check(z.int(), z.nonnegative())),
@@ -1137,7 +1143,7 @@ export function applyWorkflowInvocationFactV1(
   }>,
 ): WorkflowProgressEnvelopeV1 {
   const owned = WorkflowInvocationFactV1Schema.parse(fact);
-  const { result, reading, observedStepImageCount, reason, reasonMessage, reasonDetails, failureCause, runtimeIssueV1, sharedConversationInvocationRecordId, workspace, resultProvenance, alertConditionStates, ...fields } = owned;
+  const { result, reading, observedStepImageCount, reason, reasonMessage, reasonDetails, failureCause, runtimeIssueV1, sharedConversationInvocationRecordId, workspace, resultProvenance, alertConditionStates, checkReading, ...fields } = owned;
   // An approval hold is provisional: it ends when the approved work goes on (a Code step runs again before it
   // settles) or settles, so that work's own outcome is what stays recorded. Other retained reasons stay immutable.
   const retiresApprovalHold = observation?.previousLifecycle === 'waiting_for_approval'
@@ -1186,6 +1192,7 @@ export function applyWorkflowInvocationFactV1(
       ? { finishedAt: observedAt } : {}) } } : {}),
     ...(resultProvenance !== undefined ? { resultProvenance: mergeWorkflowResultProvenanceV1(currentProgress.resultProvenance, resultProvenance) } : {}),
     ...(alertConditionStates !== undefined ? { alertConditionStates: { ...currentProgress.alertConditionStates, ...alertConditionStates } } : {}),
+    ...(currentProgress.checkReading === undefined && checkReading !== undefined ? { checkReading } : {}),
     ...(committedResult !== undefined ? { result: committedResult } : {}),
     ...(currentProgress.reading === undefined && reading !== undefined ? { reading } : {}),
     ...(failureReason ? { reason: { ...failureReason,

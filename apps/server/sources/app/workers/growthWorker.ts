@@ -373,7 +373,7 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                         }
                     }
                     if (!signal.aborted) await settleCloudAutomationRun({ runId: claim.runId, workerId, attempt: claim.attempt,
-                        outcome, projection: result.projection });
+                        outcome, projection: result.projection, reading: result.reading });
                     return;
                 }
                 if (view.sourceKind === 'broker_delivery') {

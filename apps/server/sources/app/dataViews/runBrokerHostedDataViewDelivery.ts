@@ -1,6 +1,8 @@
 import { BROKER_JOBS_PATH_V1, BrokerJobSuccessV1Schema } from '@happier-dev/protocol/broker/brokerJobV1';
 import type { BrokerScheduledJobV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
-import { BrokerDataViewDeliveryResultV1Schema, type BrokerDataViewPrivateAlertResultV1 } from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1';
+import { BROKER_DATA_VIEW_READING_QUERY_PARAM_V1, BrokerDataViewDeliveryResultV1Schema, projectBrokerDataViewReadingV1,
+    type BrokerDataViewPrivateAlertResultV1 } from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1';
+import { WorkflowCheckReadingV1Schema } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import { HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1';
 
 import type { CloudDataViewClaim, readHostedDataViewDeliveryForClaim, settleCloudAutomationRun } from '@/app/automations/automationCloudClaimService';
@@ -10,7 +12,7 @@ import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity
 import { sealHostedDataViewRunProjection } from './hostedDataViewRunProjection';
 
 type Delivery = Extract<Awaited<ReturnType<typeof readHostedDataViewDeliveryForClaim>>, { kind: 'broker' }>;
-type Settlement = Pick<Parameters<typeof settleCloudAutomationRun>[0], 'outcome' | 'projection'> & {
+type Settlement = Pick<Parameters<typeof settleCloudAutomationRun>[0], 'outcome' | 'projection' | 'reading'> & {
     cleanupCode?: string;
     privateAlertDecision?: BrokerDataViewPrivateAlertResultV1['decision'];
     privateAlertFacts?: BrokerDataViewPrivateAlertResultV1['facts'];
@@ -38,12 +40,15 @@ export async function runBrokerHostedDataViewDelivery(
         input: pin.input,
         ...(previousObservation === null ? {} : { runtime: { previousObservation } }),
     };
-    const response = await submitPrivateBrokerRequest(BROKER_JOBS_PATH_V1, request, BrokerJobSuccessV1Schema, signal, env);
+    const mode = delivery.plainName === undefined ? 'e2ee' : 'plain';
+    const response = await submitPrivateBrokerRequest(BROKER_JOBS_PATH_V1, request, BrokerJobSuccessV1Schema, signal, env,
+        new URLSearchParams({ [BROKER_DATA_VIEW_READING_QUERY_PARAM_V1]: mode }));
     if (!response.ok) {
-        const details = response.details;
-        const cleanupCode = details && typeof details === 'object' && 'cleanupCode' in details
-            && typeof details.cleanupCode === 'string' ? details.cleanupCode : undefined;
-        return refused(response.errorCode, cleanupCode);
+        const details = response.details && typeof response.details === 'object' ? response.details : {};
+        const cleanupCode = 'cleanupCode' in details && typeof details.cleanupCode === 'string' ? details.cleanupCode : undefined;
+        const reading = 'reading' in details ? WorkflowCheckReadingV1Schema.safeParse(details.reading).data : undefined;
+        return { ...refused(response.errorCode, cleanupCode),
+            ...(reading === undefined ? {} : { reading: projectBrokerDataViewReadingV1(reading, mode) }) };
     }
     const result = BrokerDataViewDeliveryResultV1Schema.safeParse(response.result);
     if (!result.success) return refused('broker_operation_outcome_uncertain');
@@ -62,15 +67,16 @@ export async function runBrokerHostedDataViewDelivery(
         }
     };
     if ('decision' in result.data) {
-        const { decision, observation, facts, metricCurve, channel, cleanupCode, runProjection } = result.data;
+        const { decision, observation, facts, metricCurve, channel, cleanupCode, runProjection, reading } = result.data;
         const privateAlertChannelDelivered = channel && channel.kind === 'delivered';
-        const plain = delivery.plainName !== undefined;
+        const plain = mode === 'plain';
         const outcome: Settlement['outcome'] = channel?.kind === 'failed'
             ? { ...refused(channel.code).outcome, alertObservation: observation }
             : { kind: 'succeeded', alertObservation: observation, errorCode: cleanupCode,
                 deliveryOutcome: privateAlertChannelDelivered ? 'delivered' : decision === 'cooldown' ? 'cooldown' : undefined };
         const settlement = {
             outcome, cleanupCode, privateAlertDecision: decision, privateAlertChannelDelivered,
+            ...(reading === undefined ? {} : { reading: projectBrokerDataViewReadingV1(reading, mode) }),
             ...(facts && plain ? { privateAlertFacts: facts } : {}),
             ...(metricCurve && plain ? { privateAlertMetricCurve: metricCurve } : {}),
         };

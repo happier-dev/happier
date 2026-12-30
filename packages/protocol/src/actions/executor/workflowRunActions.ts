@@ -74,6 +74,8 @@ import { materializeWorkflowAcceptedSnapshotV1, type WorkflowRolePolicyRefusalV1
   hasUnresolvedWorkflowValueV1, bindWorkflowActionFieldV1, readSuppliedWorkflowShellCommandV1 } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
 import { resolveMachineRpcRoutePolicy } from '../../machines/peer/mediation/rpc/routePolicyV1.js';
 import { RPC_METHODS } from '../../rpc/methods.js';
+import { WorkflowRunReadingsRequestV1Schema, WorkflowRunReadingsResultV1Schema } from '../../workflows/workflowRunReadingsV1.js';
+import type { WorkflowCheckReadingV1 } from '../../workflows/workflowReadingV1.js';
 import { workflowStoredContentReadErrorCodeV1, openWorkflowAcceptedSnapshotListingStoredEnvelopeV1, openWorkflowRunSealedTeamIdV1, openWorkflowRunAcceptedContentStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowFinalResultStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, openWorkflowProgressSnapshotV1, openWorkflowRunDisplaySummaryStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '../../workflows/workflowStoredContentV1.js';
 import { validateWorkflowDefinition, matchesWorkflowAcceptedDefinitionV1, normalizeWorkflowIngress } from '../../workflows/workflowValidationV1.js';
 import { readNamedSessionIdsV1 } from '../../workflows/workflowRunSourcesV1.js';
@@ -1312,6 +1314,7 @@ function openHeldStep(
 export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActionDeps): WorkflowRunActionOwner & Readonly<{
   waitAutomaticCheck: ActionAutomationWaitV1;
   cancelAutomaticCheck: ActionAutomationCancelV1;
+  readCheckHistory: (triggerIds: string[], signal?: AbortSignal) => Promise<ReadonlyMap<string, readonly WorkflowCheckReadingV1[]>>;
   prepareStartApproval: (args: WorkflowActionExecuteArgs<'workflow.run.start'>, presentationDeps: Pick<ActionExecutorDeps, 'homeDomainAction'>,
     ingressContext?: WorkflowIngressContextV1) => Promise<HostReviewedChildrenPreparationV1 | ActionExecuteFailure>;
   startCombined: (request: WorkflowCombinedRunStartV1, ingressContext?: WorkflowIngressContextV1) => ReturnType<WorkflowRunActionOwner['execute']>;
@@ -1522,13 +1525,13 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
   };
 
   // Read the worker's current root facts. Neither list nor detail recounts invocations or infers a wait.
-  const openRootProgress = (run: Pick<WorkflowRunSummaryV1, 'id' | 'state'>, raw: unknown, enc: WorkflowRunEncryptionV1 | undefined, accountId: string, errorCode?: string | null) => {
+  const openRootProgress = (run: Pick<WorkflowRunSummaryV1, 'id'> & Partial<Pick<WorkflowRunSummaryV1, 'state'>>, raw: unknown, enc: WorkflowRunEncryptionV1 | undefined, accountId: string, errorCode?: string | null) => {
     const runId = run.id;
     // A storage read may omit the root observation. Omission does
     // not revoke an already-opened count; an observed invalid/unreadable root
     // below still explicitly projects null and fails closed.
     if (raw === undefined || raw === null) return {
-      stepProgress: undefined, stepProgressCurrentness: undefined, resultProvenance: undefined, answerRecording: undefined, startWaitReason: undefined, observedAgentTurns: undefined, skippedSummary: undefined,
+      stepProgress: undefined, stepProgressCurrentness: undefined, resultProvenance: undefined, answerRecording: undefined, startWaitReason: undefined, observedAgentTurns: undefined, skippedSummary: undefined, checkReading: undefined,
     };
     const root = record(raw ?? {});
     const parsed = readWorkflowInvocationIndex.safeParse(root.index);
@@ -1540,12 +1543,13 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     let observedAgentTurns: WorkflowRunSummaryV1['observedAgentTurns'];
     let skippedSummary: WorkflowRunSummaryV1['skippedSummary'];
     let failureCause: NonNullable<WorkflowProgressEnvelopeV1['reason']>['failureCause'];
+    let checkReading: WorkflowProgressEnvelopeV1['checkReading'];
     if (parsed.success) {
       const index = parsed.data;
       if (index.runId === runId && index.parentRecordId === null && index.sequence === '0'
         && index.memberOrdinal === '0' && index.attempt === '0') {
         stepProgressCurrentness = { recordId: index.id, attempt: index.attempt, contentRevision: index.contentRevision };
-        if (!enc) return { stepProgress, stepProgressCurrentness, resultProvenance, answerRecording, startWaitReason, observedAgentTurns, skippedSummary };
+        if (!enc) return { stepProgress, stepProgressCurrentness, resultProvenance, answerRecording, startWaitReason, observedAgentTurns, skippedSummary, checkReading };
         const opened = openWorkflowProgressSnapshotV1({ ...openMode(enc),
           destinationEnvelopes: root.destinationEnvelopes,
           binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: index.id,
@@ -1557,6 +1561,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           stepProgress = opened.content.stepProgress ?? null;
           resultProvenance = opened.content.resultProvenance;
           answerRecording = opened.content.answerRecording ?? null;
+          checkReading = opened.content.checkReading;
           observedAgentTurns = opened.content.observedAgentTurns;
           const reason = opened.content.reason;
           if (errorCode === SAVED_CONTENT_AUTHORSHIP_REQUIRED && reason?.code === errorCode
@@ -1570,7 +1575,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         }
       }
     }
-    return { stepProgress, stepProgressCurrentness, resultProvenance, answerRecording, startWaitReason, observedAgentTurns, skippedSummary, failureCause };
+    return { stepProgress, stepProgressCurrentness, resultProvenance, answerRecording, startWaitReason, observedAgentTurns, skippedSummary, failureCause, checkReading };
   };
 
   const assertWaitDoesNotOccupyTargetConversation = async (
@@ -6211,7 +6216,38 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       details: { reason: 'ended_before_start', state, ...(errorCode ? { errorCode } : {}) } });
   };
 
-  return { waitAutomaticCheck: async ({ run, context }) => {
+  const readCheckHistory = async (triggerIds: string[], signal?: AbortSignal) => {
+    const request = WorkflowRunReadingsRequestV1Schema.parse({ operation: 'readings', triggerIds });
+    const result = WorkflowRunReadingsResultV1Schema.parse(await deps.storage.execute(request, signal ? { signal } : {}));
+    let accountEncryption: Promise<Awaited<ReturnType<typeof readEncryption>> | undefined> | undefined;
+    const history = new Map<string, readonly WorkflowCheckReadingV1[]>();
+    for (const triggerId of triggerIds) {
+      const entries = result.readingsByTriggerId[triggerId];
+      if (!entries) continue;
+      const readings: WorkflowCheckReadingV1[] = [];
+      for (const entry of entries) {
+        signal?.throwIfAborted();
+        if ('reading' in entry) {
+          readings.push(entry.reading);
+          continue;
+        }
+        const { runId, keyCensus, rootProgress } = entry;
+        if (keyCensus.runId !== runId) continue;
+        const caller = await (accountEncryption ??= readEncryption(signal).catch(() => undefined));
+        if (!caller) continue;
+        const resolved = await resolveRunContentKey(keyCensus, caller, signal);
+        if (resolved.kind !== 'available') continue;
+        const { checkReading } = openRootProgress({ id: runId }, rootProgress, resolved.encryption, keyCensus.ownerAccountId);
+        if (checkReading) readings.push(checkReading);
+      }
+      if (readings.length) history.set(triggerId, readings);
+    }
+    signal?.throwIfAborted();
+    deps.assertCurrent?.();
+    return history;
+  };
+
+  return { readCheckHistory, waitAutomaticCheck: async ({ run, context }) => {
     deps.assertCurrent?.();
     try {
       // The pending approval owns these exact recorded refs. Its operand scope

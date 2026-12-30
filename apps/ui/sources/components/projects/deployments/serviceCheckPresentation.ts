@@ -810,6 +810,8 @@ export type ServiceCheckListFacts = Readonly<{
   latencyMs: number | null;
   /** The shown target's retained responses over the 24 hours before its newest result, oldest first (D36 2A/2B). */
   response24h: readonly Readonly<{ observedAt: number; latencyMs: number | null }>[];
+  /** What the line shows when it is not responses over 24 hours: a number's last looks. */
+  historyLabel?: string;
   /**
    * A Key flow's response trend is the collector's selected history, not its retained check timings (D33, R2-B): the
    * collector that runs it, its saved flow, and the newest result as the window's end. Null for every other kind.

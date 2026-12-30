@@ -135,6 +135,10 @@ import { HostedDataViewDeliveryBindingV1Schema } from '@happier-dev/protocol/dat
 import { registerAutomationV3Routes } from '@/app/api/routes/automations/registerAutomationV3Routes';
 import { runAutomationScheduleWorkerPass } from '@/app/automations/automationScheduleWorker';
 import { publishHostedDataView } from '@/app/dataViews/hostedDataViewPublication';
+import { registerWorkflowRunStorageRoutes } from '@/app/api/routes/automations/registerWorkflowRunStorageRoutes';
+import { hostedAlertObservationEvent, hostedAlertReadingEvent } from '@/app/dataViews/hostedDataViewAlertRunEvents';
+import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { WorkflowRunReadingsResultV1Schema } from '@happier-dev/protocol/workflows/workflowRunReadingsV1';
 
 const SESSION_OWNER_MATERIAL = {
     type: "legacy",
@@ -1517,16 +1521,36 @@ describe("account encryption migration .7 SQLite matrix", () => {
 
         const oldestId = randomUUID();
         const newestId = randomUUID();
-        if (retainFinished) {
+        const triggerId = randomUUID();
+        const observationTemplate = (templateVersion: number) => JSON.stringify({ kind: "observationOnly", templateVersion });
+        const check = retainFinished ? await db.automation.create({ data: {
+            accountId, name: "Hosted check", targetType: null, templateVersion: 1, templateCiphertext: observationTemplate(1),
+        } }) : null;
+        const period = { from: 1000, to: 2000 };
+        const failed = { at: 2000, period, outcome: "failed", reason: "private failure detail" };
+        const crossed = { at: 3000, period, outcome: "crossed", value: 19, limits: [5, 10] };
+        const measuredPayload = { sealed: "retained-observation-state", reading: crossed };
+        if (check) {
             for (const [id, createdAt] of [[oldestId, new Date(1000)], [newestId, new Date(2000)]] as const) {
                 await db.automationRun.create({ data: {
-                    id, accountId, originKind: "direct", causeKind: null, state: "succeeded", workflowCustodyState: "settled",
+                    id, accountId, linkedAccountId: accountId, automationId: check.id, originKind: "automation",
+                    triggerId, causeKind: "trigger", causeTriggerKind: "schedule", causeTriggerRevision: 1,
+                    causeOccurredAt: createdAt, causeScheduledFor: createdAt,
+                    occurrenceKey: deriveAutomationOccurrenceKeyV1({
+                        triggerId, evidence: { v: 1, kind: "schedule", scheduledFor: createdAt.getTime() },
+                    }),
+                    state: "succeeded", workflowCustodyState: "settled", startedAt: createdAt,
                     createdAt, finishedAt: createdAt, scheduledAt: createdAt, dueAt: createdAt, revision: 3, originDeliveryAckRevision: 3,
                     workflowAcceptedSnapshotEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
                         mode: "plain", binding: { v: 1, purpose: "accepted_snapshot", accountId, runId: id }, acceptedSnapshot: snapshot,
                     })),
                 } });
             }
+            await db.automationRunEvent.createMany({ data: [
+                { runId: oldestId, ts: new Date(1000), type: hostedAlertObservationEvent, payload: measuredPayload },
+                { runId: newestId, ts: new Date(2000), type: hostedAlertReadingEvent, payload: { reading: failed } },
+                { runId: newestId, ts: new Date(3000), type: hostedAlertObservationEvent, payload: measuredPayload },
+            ] });
         }
         const readRun = (id: string) => db.automationRun.findUniqueOrThrow({ where: { id } });
         const comparisonRunId = randomUUID();
@@ -1565,8 +1589,23 @@ describe("account encryption migration .7 SQLite matrix", () => {
         const app = createTestApp();
         const headers = { "x-test-user-id": accountId, ...currentCompatibilityHeaders() };
         try {
+            registerWorkflowRunStorageRoutes(app);
+            const readCheckHistory = async () => {
+                const result = await app.inject({ method: "POST", url: WORKFLOW_RUN_STORAGE_HTTP_PATH, headers,
+                    payload: { operation: "readings", triggerIds: [triggerId] } });
+                expect(result.statusCode, result.body).toBe(200);
+                return WorkflowRunReadingsResultV1Schema.parse(result.json()).readingsByTriggerId[triggerId];
+            };
+            if (check) {
+                expect(await readCheckHistory()).toEqual([{ runId: newestId, reading: crossed }, { runId: oldestId, reading: crossed }]);
+            }
             for (const toMode of ["e2ee", "plain"] as const) {
                 const templates: Array<{ automationId: string; expectedTemplateVersion: number; templateCiphertext: string; triggerDefinitionEnvelopes: [] }> = [];
+                if (check) {
+                    const { templateVersion } = await db.automation.findUniqueOrThrow({ where: { id: check.id } });
+                    templates.push({ automationId: check.id, expectedTemplateVersion: templateVersion,
+                        templateCiphertext: observationTemplate(templateVersion + 1), triggerDefinitionEnvelopes: [] });
+                }
                 if (retainFinished && toMode === "plain") {
                     const automation = await db.automation.create({ data: {
                         accountId, name: "Workflow lifecycle watcher", targetType: "new_session",
@@ -1697,6 +1736,17 @@ describe("account encryption migration .7 SQLite matrix", () => {
                     if (firstSwitch) {
                         expect(parseWorkflowStoredContentEnvelopeV1(newest.workflowAcceptedSnapshotEnvelope)?.t).toBe("encrypted");
                         expect(newest.originDeliveryAckRevision).toBe(newest.revision);
+                        const retained = { at: crossed.at, period, outcome: crossed.outcome };
+                        const stored = await db.automationRunEvent.findMany({
+                            where: { runId: { in: [oldestId, newestId] }, type: { in: [hostedAlertObservationEvent, hostedAlertReadingEvent] } },
+                            orderBy: { ts: "asc" }, select: { runId: true, payload: true },
+                        });
+                        expect(stored).toEqual([
+                            { runId: oldestId, payload: measuredPayload },
+                            { runId: newestId, payload: { reading: { at: failed.at, period, outcome: failed.outcome } } },
+                            { runId: newestId, payload: { ...measuredPayload, reading: retained } },
+                        ]);
+                        expect(await readCheckHistory()).toEqual([{ runId: newestId, reading: retained }, { runId: oldestId, reading: crossed }]);
                     } else {
                         expect(newest).toEqual(beforeNewest);
                     }

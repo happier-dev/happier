@@ -26,10 +26,12 @@ import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machi
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import {
-    BrokerDataViewDeliveryInputV1Schema, BrokerDataViewDeliveryRuntimeV1Schema,
+    BROKER_DATA_VIEW_READING_QUERY_PARAM_V1, BrokerDataViewDeliveryInputV1Schema, BrokerDataViewDeliveryRuntimeV1Schema,
+    projectBrokerDataViewReadingV1,
 } from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1';
 import { HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1';
 import { deriveKey } from '@happier-dev/protocol/crypto/keyDerivation';
+import { WorkflowCheckReadingV1Schema } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import { isJsonObject, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { z } from 'zod/mini';
 import { isPluginError } from '@happier-dev/protocol/plugins/errorPredicate';
@@ -250,6 +252,7 @@ export function registerPrivateBrokerJobRoutes(
     type ScheduledSettlement = ReturnType<
         typeof runConsumedPrivateBrokerOperation<readonly BrokerPinnedEntryRow[], JobSuccess>
     >;
+    type ProjectSettlement = (result: Awaited<ScheduledSettlement>) => Awaited<ScheduledSettlement>;
     const activeConsumedJobs = new Map<string, ScheduledSettlement>();
     const closing = new AbortController();
     app.addHook('preClose', done => { closing.abort(); done(); });
@@ -523,27 +526,28 @@ export function registerPrivateBrokerJobRoutes(
         }
     }
 
-    function sendScheduledSettlement(reply: FastifyReply, result: Awaited<ScheduledSettlement>) {
+    function sendScheduledSettlement(reply: FastifyReply, settlement: Awaited<ScheduledSettlement>, project?: ProjectSettlement) {
+        const result = project ? project(settlement) : settlement;
         if (result.ok) return reply.code(200).send(result);
         const credentialRefused = result.errorCode === 'broker_credential_withdrawn' || result.errorCode === 'broker_credential_replaced';
         return reply.code(credentialRefused ? 403 : 409).send(result);
     }
 
     async function replayScheduled(reply: FastifyReply, { operationId, digest }: { operationId: string; digest: string },
-        refusal: ReturnType<typeof brokerFailure>) {
+        refusal: ReturnType<typeof brokerFailure>, project?: ProjectSettlement) {
         const running = activeConsumedJobs.get(JSON.stringify([operationId, digest]));
-        if (running) return sendScheduledSettlement(reply, await running);
+        if (running) return sendScheduledSettlement(reply, await running, project);
         const retained = await createPrivateBrokerJobProgress(store, operationId).readOutcome().catch(() => false as const);
         if (retained === false) return reply.code(409).send(brokerUncertain());
         if (retained?.digest !== digest) return reply.code(403).send(refusal);
         const success = BrokerJobSuccessV1Schema.safeParse(retained.result);
-        if (success.success) return success.data;
+        if (success.success) return sendScheduledSettlement(reply, success.data, project);
         const failure = ActionExecuteFailureSchema.safeParse(retained.result);
-        return sendScheduledSettlement(reply, failure.success ? failure.data : brokerUncertain());
+        return sendScheduledSettlement(reply, failure.success ? failure.data : brokerUncertain(), project);
     }
 
     async function shareScheduled(reply: FastifyReply, operationId: string, digest: string,
-        execute: () => ScheduledSettlement) {
+        execute: () => ScheduledSettlement, project?: ProjectSettlement) {
         const key = JSON.stringify([operationId, digest]);
         let running = activeConsumedJobs.get(key);
         if (!running) {
@@ -552,10 +556,40 @@ export function registerPrivateBrokerJobRoutes(
             running = execute().finally(() => { activeConsumedJobs.delete(key); });
             activeConsumedJobs.set(key, running);
         }
-        return sendScheduledSettlement(reply, await running);
+        return sendScheduledSettlement(reply, await running, project);
     }
 
-    async function executeDataViewDelivery(job: BrokerScheduledJobV1, reply: FastifyReply) {
+    async function executeDataViewDelivery(job: BrokerScheduledJobV1, request: FastifyRequest, reply: FastifyReply) {
+        const query = request.query;
+        const mode = query && typeof query === 'object' && BROKER_DATA_VIEW_READING_QUERY_PARAM_V1 in query
+            ? query[BROKER_DATA_VIEW_READING_QUERY_PARAM_V1] : undefined;
+        // The query may restrict what leaves the Broker, including when a receipt is replayed.
+        // Which facts the Broker may retain comes from the approved sealed operand.
+        const project: ProjectSettlement = settlement => {
+            if (mode === 'plain') return settlement;
+            function projectReading(value: unknown) {
+                if (mode !== 'e2ee') return {};
+                const parsed = WorkflowCheckReadingV1Schema.safeParse(value);
+                return parsed.success ? { reading: projectBrokerDataViewReadingV1(parsed.data, mode) } : {};
+            }
+            if (settlement.ok) {
+                const result = settlement.result;
+                if (!isJsonObject(result) || !('decision' in result)) return settlement;
+                const { reading, facts, metricCurve, runProjection, ...other } = result;
+                const previous = mode === 'e2ee' ? {} : {
+                    ...(facts === undefined ? {} : { facts }),
+                    ...(metricCurve === undefined ? {} : { metricCurve }),
+                    ...(runProjection === undefined ? {} : { runProjection }),
+                };
+                return { ...settlement, result: { ...other, ...previous, ...projectReading(reading) } };
+            }
+            const original = settlement.details;
+            if (!original || typeof original !== 'object' || !('reading' in original)) return settlement;
+            const { reading, ...details } = original;
+            const nextDetails = { ...details, ...projectReading(reading) };
+            const { details: _details, ...failure } = settlement;
+            return Object.keys(nextDetails).length > 0 ? { ...failure, details: nextDetails } : failure;
+        };
         const input = BrokerDataViewDeliveryInputV1Schema.safeParse(job.input);
         const runtime = BrokerDataViewDeliveryRuntimeV1Schema.safeParse(job.runtime === undefined ? {} : job.runtime);
         if (!input.success || !runtime.success) return reply.code(403).send(brokerUnavailable());
@@ -563,7 +597,7 @@ export function registerPrivateBrokerJobRoutes(
             allowsSessionRequester: true,
         });
         if (!authority.ok) {
-            if ('replay' in authority && authority.replay) return replayScheduled(reply, authority.replay, brokerFailure(authority.errorCode));
+            if ('replay' in authority && authority.replay) return replayScheduled(reply, authority.replay, brokerFailure(authority.errorCode), project);
             return reply.code(403).send(authority);
         }
         const { operationId, digest, operandId, digests, permissionResourceId, permissionRevision, requester } = authority;
@@ -585,7 +619,7 @@ export function registerPrivateBrokerJobRoutes(
                 operand, permissionId: operandId, previousObservation, entries, settings, requester, operationId,
                 scheduledFor: job.occurrence.scheduledFor, http, signal,
             }),
-        }));
+        }), project);
     }
 
     async function executeJob(request: FastifyRequest, reply: FastifyReply, body: unknown,
@@ -600,7 +634,7 @@ export function registerPrivateBrokerJobRoutes(
         const scope = scheduled ? payload.occurrence : payload.press.request;
         if (!matchesHome(scope, request) || ((delegated || ownerSealed) && loadMedia)) return reply.code(403).send(brokerUnavailable());
         if (scheduled && scope.actionId === HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1) {
-            return loadMedia ? reply.code(403).send(brokerUnavailable()) : executeDataViewDelivery(payload, reply);
+            return loadMedia ? reply.code(403).send(brokerUnavailable()) : executeDataViewDelivery(payload, request, reply);
         }
         if (!loadMedia && !delegated && (!scheduled || payload.runtime === undefined)) {
             const builtIn = scheduled ? settings.runBuiltInScheduled?.(payload, request, reply, outbound.fetch)

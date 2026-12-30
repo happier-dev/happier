@@ -7,6 +7,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { HostedDataViewReportSnapshotV1Schema } from '../reports/reportSnapshotV1.js';
 import { WorkflowMetricNoticeCurveV1Schema, workflowThresholdPolicyShape } from '../workflows/workflowMetricAnomalyV1.js';
 import { WorkflowAlertConditionStateV1Schema } from '../workflows/workflowProgressV1.js';
+import { WorkflowCheckReadingV1Schema, type WorkflowCheckReadingV1 } from '../workflows/workflowReadingV1.js';
 import { WorkflowSeriesConditionV1Schema } from '../workflows/workflowReferenceV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { PrivateBrokerAnalyticsViewDefinitionV1Schema } from './privateBrokerDataViewV1.js';
@@ -45,6 +46,17 @@ export const BrokerDataViewDeliveryRuntimeV1Schema = lazyZodSchema(() => z.stric
     previousObservation: z.optional(WorkflowAlertConditionStateV1Schema),
 }));
 
+// Old Homes strictly parse the result. Add a reading only when the requester asks for it.
+export const BROKER_DATA_VIEW_READING_QUERY_PARAM_V1 = 'checkReading';
+
+export function projectBrokerDataViewReadingV1(
+    reading: WorkflowCheckReadingV1, mode: 'plain' | 'e2ee',
+): WorkflowCheckReadingV1 {
+    if (mode === 'plain') return reading;
+    const { at, period, outcome } = reading;
+    return period === undefined ? { at, outcome } : { at, period, outcome };
+}
+
 const brokerDataViewRunProjectionSchema = lazyZodSchema(() => z.strictObject({
     rowCount: z.number().check(z.int(), z.nonnegative()),
     projection: z.strictObject({
@@ -64,6 +76,7 @@ const brokerDataViewTelegramResultSchema = lazyZodSchema(() => z.strictObject({
 }));
 export const BrokerDataViewPrivateAlertResultV1Schema = lazyZodSchema(() => z.strictObject({
     decision: z.enum(['deliver', 'deliverRecovery', 'recovery', 'cooldown', 'skip']),
+    reading: z.optional(WorkflowCheckReadingV1Schema),
     runProjection: z.optional(brokerDataViewRunProjectionSchema),
     observation: z.optional(WorkflowAlertConditionStateV1Schema),
     facts: z.optional(z.array(z.strictObject({

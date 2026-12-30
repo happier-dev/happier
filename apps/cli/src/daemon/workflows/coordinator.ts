@@ -47,7 +47,9 @@ import { workflowBlockOrdinalV1, workflowBlockReferenceLabel } from '@happier-de
 import { randomUUID } from 'node:crypto';
 import { createHash } from 'node:crypto';
 import { buildWorkflowMetricNoticeCurveV1, decideWorkflowMetricAlertObservation, evaluateWorkflowMetricSeries,
-  foldWorkflowMetricAlertObservations, formatWorkflowMetricNotice, readWorkflowMetricAlertSeries, usesOrderedWorkflowMetricAlert } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
+  foldWorkflowMetricAlertObservations, formatWorkflowMetricNotice, readWorkflowMetricAlertSeries, usesOrderedWorkflowMetricAlert,
+  type CompleteMetricPeriod, type MetricAnomalyEvaluation } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
+import type { WorkflowCheckReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import { findWorkflowResultPathProducer, resolveWorkflowResultPathTarget } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { isWorkflowSeriesCondition, selectWorkflowLoopTrailingScope } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { readWorkflowJudgedGoalRevisionV1 } from '@happier-dev/protocol/workflows/workflowSessionContextV1';
@@ -115,6 +117,7 @@ import type { WorkflowTriggerEventValueV1 } from '@happier-dev/protocol/workflow
 
 import {
   evaluateWorkflowCondition,
+  captureWorkflowConditionRuntime,
   readWorkflowAnomalySeries,
   bindAutomationWorkflowInputs,
   evaluateWorkflowStopCondition,
@@ -182,6 +185,7 @@ export type WorkflowCoordinatorInvocation = Readonly<{
   review?: WorkflowProgressEnvelopeV1['review'];
   resultProvenance?: WorkflowProgressEnvelopeV1['resultProvenance'];
   alertConditionStates?: WorkflowProgressEnvelopeV1['alertConditionStates'];
+  checkReading?: WorkflowCheckReadingV1;
   lifecycle: WorkflowInvocationLifecycleV1;
   result?: WorkflowJsonValue;
   reading?: WorkflowProgressEnvelopeV1['reading'];
@@ -253,6 +257,7 @@ export type WorkflowCoordinatorStore = Readonly<{
     review?: WorkflowProgressEnvelopeV1['review'];
     resultProvenance?: WorkflowProgressEnvelopeV1['resultProvenance'];
     alertConditionStates?: WorkflowProgressEnvelopeV1['alertConditionStates'];
+    checkReading?: WorkflowCheckReadingV1;
     result?: WorkflowJsonValue;
     reading?: WorkflowProgressEnvelopeV1['reading'];
     observedStepImageCount?: number;
@@ -3034,6 +3039,19 @@ function gotWorkflowAlert(reached: readonly HealthCheckAlertChannelV1[], { chann
     && (entry.destination === undefined || isDeepStrictEqual(entry.destination, destination)));
 }
 
+function projectWorkflowCheckReading(
+  at: number,
+  evaluation: MetricAnomalyEvaluation | undefined,
+  measured: Pick<CompleteMetricPeriod, 'period' | 'value'> | undefined,
+): WorkflowCheckReadingV1 {
+  const period = measured && evaluation?.kind !== 'incomplete' ? { period: measured.period } : {};
+  if (evaluation?.kind !== 'normal' && evaluation?.kind !== 'anomaly') {
+    return { at, ...period, outcome: 'failed', reason: evaluation?.kind ?? 'incomplete' };
+  }
+  return { at, ...period, outcome: evaluation.kind === 'anomaly' ? 'crossed' : 'good',
+    ...(measured && evaluation.comparedLimits !== undefined ? { value: measured.value, limits: evaluation.comparedLimits } : {}) };
+}
+
 async function executeBlockBody(
   block: WorkflowBlock,
   scope: WorkflowInvocationPath['scope'],
@@ -3059,19 +3077,34 @@ async function executeBlockBody(
   const isSelectedTest = context.seed?.kind === 'test_step' && context.seed.classify({ blockId: block.id, scope }) === 'selected';
   if (!isSelectedTest && isWorkflowBlockUnstarted(current) && 'onlyWhen' in block && block.onlyWhen) {
     let matched: boolean;
-    if (block.kind === 'action' && block.actionId === NOTIFICATION_NOTIFY_ME_ACTION_ID
-      && isWorkflowSeriesCondition(block.onlyWhen)) {
-      const condition = block.onlyWhen;
-      const cause = context.automationCause;
-      const series = await readWorkflowAnomalySeries(condition, runtime);
+    const condition = block.onlyWhen;
+    const cause = context.automationCause;
+    const notifies = block.kind === 'action' && block.actionId === NOTIFICATION_NOTIFY_ME_ACTION_ID;
+    if (isWorkflowSeriesCondition(condition) && (notifies || cause?.kind === 'trigger')) {
+      const root = cause?.kind === 'trigger' ? await context.deps.store.read(workflowInvocationKey({
+        runId: context.runId, blockId: '$root', scope: [], attempt: 0,
+      })) : undefined;
+      if (cause?.kind === 'trigger' && !root) throw new WorkflowInputResolutionError('invalid_condition');
+      const at = cause?.kind === 'trigger'
+        ? cause.triggerKind === 'schedule' ? cause.evidence.scheduledFor : cause.occurredAt
+        : undefined;
+      const recordingRoot = at !== undefined && root?.checkReading === undefined ? root : undefined;
+      const series = await readWorkflowAnomalySeries(condition, notifies ? runtime : captureWorkflowConditionRuntime(runtime))
+        .catch(async (error: unknown) => {
+          if (recordingRoot && at !== undefined && error instanceof WorkflowInputResolutionError) {
+            await context.deps.store.commitFact({ key: recordingRoot.key, lifecycle: recordingRoot.lifecycle,
+              checkReading: { at, outcome: 'failed', reason: error.code } });
+          }
+          throw error;
+        });
       const latest = series.periods.at(-1);
       let noticeCopy: WorkflowAlertNotice['copy'];
-      if (cause?.kind !== 'trigger') {
-        matched = evaluateWorkflowMetricSeries(series, condition).evaluation.kind === 'anomaly';
+      let measured: Pick<CompleteMetricPeriod, 'period' | 'value'> | undefined = latest;
+      let evaluation: MetricAnomalyEvaluation | undefined;
+      if (!notifies || cause?.kind !== 'trigger' || !root) {
+        evaluation = evaluateWorkflowMetricSeries(series, condition, !!recordingRoot).evaluation;
+        matched = evaluation.kind === 'anomaly';
       } else {
-        const root = await context.deps.store.read(workflowInvocationKey({ runId: context.runId,
-          blockId: '$root', scope: [], attempt: 0 }));
-        if (!root) throw new WorkflowInputResolutionError('invalid_condition');
         // Child call sites share this Run's history. Loop members keep one observation per alert.
         const callPath = scope.flatMap(segment => segment.kind === 'workflow' ? [segment.blockId] : []);
         const observationKey = callPath.length === 0 ? block.id : JSON.stringify([...callPath, block.id]);
@@ -3081,9 +3114,12 @@ async function executeBlockBody(
         let decision: ReturnType<typeof decideWorkflowMetricAlertObservation>;
         if (usesOrderedWorkflowMetricAlert(condition)) {
           const now = cause.triggerKind === 'schedule' ? cause.evidence.scheduledFor : root.acceptedAtMs;
-          const folded = foldWorkflowMetricAlertObservations(readWorkflowMetricAlertSeries({
-            series, condition, prior, now, ...view,
-          }), prior);
+          const observations = readWorkflowMetricAlertSeries({ series, condition, prior, now, ...view,
+            includeLimit: !!recordingRoot });
+          const lastObservation = observations.at(-1);
+          measured = lastObservation;
+          evaluation = lastObservation?.evaluation;
+          const folded = foldWorkflowMetricAlertObservations(observations, prior);
           decision = folded;
           const reading = folded.latestReading;
           if ((folded.kind === 'deliver' || folded.kind === 'deliverRecovery') && reading) {
@@ -3103,7 +3139,8 @@ async function executeBlockBody(
             };
           }
         } else {
-          const observation = evaluateWorkflowMetricSeries(series, condition);
+          const observation = evaluateWorkflowMetricSeries(series, condition, !!recordingRoot);
+          evaluation = observation.evaluation;
           decision = decideWorkflowMetricAlertObservation({ ...observation, condition, prior, now: Date.now(), ...view });
           if (decision.kind === 'deliverRecovery' && latest) {
             noticeCopy = {
@@ -3119,13 +3156,20 @@ async function executeBlockBody(
           if (!noticeCopy) throw new WorkflowInputResolutionError('invalid_condition');
           recovery = { observationKey, state: decision.state,
             destinations: prior?.reachedDestinations, partial: prior?.signal === 'recovered' };
-        } else if (decision.kind !== 'skip') {
+        }
+        const quietState = decision.kind === 'recovery' || decision.kind === 'cooldown' ? decision.state : undefined;
+        if (quietState || recordingRoot) {
           await context.deps.store.commitFact({ key: root.key, lifecycle: root.lifecycle,
-            alertConditionStates: { [observationKey]: decision.state } });
+            ...(quietState ? { alertConditionStates: { [observationKey]: quietState } } : {}),
+            ...(recordingRoot && at !== undefined ? { checkReading: projectWorkflowCheckReading(at, evaluation, measured) } : {}) });
         }
       }
+      if (!notifies && recordingRoot && at !== undefined) {
+        await context.deps.store.commitFact({ key: recordingRoot.key, lifecycle: recordingRoot.lifecycle,
+          checkReading: projectWorkflowCheckReading(at, evaluation, measured) });
+      }
       const pointPeriodEnd = noticeCopy?.latest.periodEnd ?? latest?.period.to;
-      if (matched) {
+      if (notifies && matched) {
         const limit = condition.kind === 'threshold' ? { value: condition.threshold, side: condition.direction } : undefined;
         const curve = pointPeriodEnd === undefined ? undefined : buildWorkflowMetricNoticeCurveV1(series.periods, pointPeriodEnd, limit);
         alertNotice = { copy: noticeCopy, notice: { kind: recovery ? 'recovery' : 'crossing', curve } };

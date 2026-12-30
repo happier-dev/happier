@@ -87,6 +87,7 @@ export type MetricAnomalyEvaluation = Readonly<{
   kind: z.infer<typeof WorkflowMetricEvaluationKindV1Schema>;
   score?: number | 'infinite';
   crossedLimit?: number;
+  comparedLimits?: number[];
   comparableSamples?: number;
   severe?: true;
 }>;
@@ -270,11 +271,15 @@ function evaluateFromSorted(
   const mad = medianAbsoluteDeviationFromSorted(sorted, center);
   const score = mad === 0 ? (deviation === 0 ? 0 : Infinity) : Math.abs(0.6745 * deviation / mad);
   const anomaly = passesMinimumChange(absolute, percent, policy) && score >= policy.robustScoreThreshold;
+  const limitDelta = includeLimit ? Math.max(
+    policy.minAbsoluteChange, Math.abs(center) * policy.minPercentChange / 100, mad * policy.robustScoreThreshold / 0.6745,
+  ) : undefined;
   return {
     kind: anomaly ? 'anomaly' : 'normal',
-    ...(includeLimit && anomaly ? { crossedLimit: center + Math.sign(deviation) * Math.max(
-      policy.minAbsoluteChange, Math.abs(center) * policy.minPercentChange / 100, mad * policy.robustScoreThreshold / 0.6745,
-    ) } : {}),
+    ...(limitDelta === undefined ? {} : {
+      comparedLimits: [center - limitDelta, center + limitDelta].filter(Number.isFinite),
+      ...(anomaly ? { crossedLimit: center + Math.sign(deviation) * limitDelta } : {}),
+    }),
     score: Number.isFinite(score) ? score : 'infinite',
     comparableSamples: sorted.length,
   };
@@ -297,11 +302,18 @@ function evaluatePercentChange(
     || (policy.direction === 'increase' ? deviation > 0 : deviation < 0);
   const anomaly = directionMatches && percent >= policy.percentThreshold
     && passesMinimumChange(Math.abs(deviation), percent, policy);
+  const limitDelta = includeLimit ? Math.max(
+    policy.minAbsoluteChange, Math.abs(baseline) * Math.max(policy.minPercentChange, policy.percentThreshold) / 100,
+  ) : undefined;
   return {
     kind: anomaly ? 'anomaly' : 'normal',
-    ...(includeLimit && anomaly ? { crossedLimit: baseline + Math.sign(deviation) * Math.max(
-      policy.minAbsoluteChange, Math.abs(baseline) * Math.max(policy.minPercentChange, policy.percentThreshold) / 100,
-    ) } : {}),
+    ...(limitDelta === undefined ? {} : {
+      comparedLimits: [
+        ...(policy.direction !== 'increase' ? [baseline - limitDelta] : []),
+        ...(policy.direction !== 'decrease' ? [baseline + limitDelta] : []),
+      ].filter(Number.isFinite),
+      ...(anomaly ? { crossedLimit: baseline + Math.sign(deviation) * limitDelta } : {}),
+    }),
   };
 }
 
@@ -323,9 +335,11 @@ export function isWorkflowMetricSevereThresholdStricter(policy: Readonly<{
 }
 
 function evaluateThreshold(value: number, policy: MetricThresholdPolicy, includeLimit = false): MetricAnomalyEvaluation {
-  if (!crossesThreshold(policy.direction, value, policy.threshold)) return { kind: 'normal' };
+  const compared = includeLimit ? { comparedLimits: policy.severeThreshold === undefined
+    ? [policy.threshold] : [policy.threshold, policy.severeThreshold] } : {};
+  if (!crossesThreshold(policy.direction, value, policy.threshold)) return { kind: 'normal', ...compared };
   const severe = policy.severeThreshold !== undefined && crossesThreshold(policy.direction, value, policy.severeThreshold);
-  return { kind: 'anomaly', ...(severe ? { severe: true } : {}),
+  return { kind: 'anomaly', ...(severe ? { severe: true } : {}), ...compared,
     ...(includeLimit ? { crossedLimit: severe ? policy.severeThreshold : policy.threshold } : {}) };
 }
 
@@ -337,19 +351,20 @@ export function evaluateMetricAnomaly(
   periods: readonly CompleteMetricPeriod[],
   policy: MetricPolicy,
   incompleteCurrentPeriod?: Readonly<{ from: number; to: number }>,
+  includeLimit = false,
 ): MetricAnomalyEvaluation {
   const lastIndex = periods.length - 1;
   if (lastIndex < 0) return { kind: incompleteCurrentPeriod ? 'incomplete'
     : isWorkflowPercentChangePolicy(policy) ? 'no_comparable_baseline' : 'insufficient_history' };
   const current = periods[lastIndex]!;
   if (!hasEnoughSamples(current, policy)) return { kind: 'insufficient_samples' };
-  if (isThresholdPolicy(policy)) return evaluateThreshold(current.value, policy);
+  if (isThresholdPolicy(policy)) return evaluateThreshold(current.value, policy, includeLimit);
   if (isWorkflowPercentChangePolicy(policy)) {
     const key = comparablePeriodKey(current.period, policy);
     for (let index = lastIndex - 1; index >= 0; index -= 1) {
       const prior = periods[index]!;
       if (hasEnoughSamples(prior, policy) && comparablePeriodKey(prior.period, policy) === key) {
-        return evaluatePercentChange(current.value, prior.value, policy);
+        return evaluatePercentChange(current.value, prior.value, policy, includeLimit);
       }
     }
     return { kind: 'no_comparable_baseline' };
@@ -365,19 +380,20 @@ export function evaluateMetricAnomaly(
   }
   if (samples.length < COMPARISON_SLOTS) return { kind: 'insufficient_history', comparableSamples: samples.length };
   samples.sort((a, b) => a - b);
-  return evaluateFromSorted(samples, current.value, policy);
+  return evaluateFromSorted(samples, current.value, policy, includeLimit);
 }
 
 /** Evaluate the latest complete period, retaining the source's completeness and tail semantics. */
 export function evaluateWorkflowMetricSeries(
   series: WorkflowMetricSeriesV1,
   policy: MetricPolicy,
+  includeLimit = false,
 ): Readonly<{ evaluation: MetricAnomalyEvaluation; periodTo?: number }> {
   const latest = series.periods.at(-1)?.period;
   const periodTo = latest?.to;
   if (!series.provenance.completeness.complete || series.truncatedTail || series.missingPeriods?.some(period =>
     periodTo === undefined || period.to > periodTo)) return { evaluation: { kind: 'incomplete' }, periodTo };
-  return { evaluation: evaluateMetricAnomaly(series.periods, policy, series.incompleteCurrentPeriod), periodTo };
+  return { evaluation: evaluateMetricAnomaly(series.periods, policy, series.incompleteCurrentPeriod, includeLimit), periodTo };
 }
 
 /**

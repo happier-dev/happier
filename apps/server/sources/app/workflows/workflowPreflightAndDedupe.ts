@@ -4,6 +4,7 @@ import {
     resolveDefaultAutomationOverlapPolicyV1,
     type AutomationOverlapPolicyV1,
 } from '@happier-dev/protocol/automations/automationTriggerDefinition';
+import { AutomationOnceScheduleSchema } from '@happier-dev/protocol/automations/automationSchedule';
 import type { WorkflowSkippedReasonV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 export type WorkflowOverlapAdmissionResultV1 = Readonly<{
@@ -101,6 +102,7 @@ export function resolveWorkflowOverlapAdmissionV1(params: Readonly<{
 
 export type ScheduleTriggerPolicyV1 = Readonly<{
     overlapPolicy?: AutomationOverlapPolicyV1;
+    pausedUntil?: number;
 }>;
 
 /**
@@ -110,13 +112,19 @@ export type ScheduleTriggerPolicyV1 = Readonly<{
  */
 export function encodeScheduleTriggerPolicyEnvelopeV1(policy: Readonly<{
     overlapPolicy?: AutomationOverlapPolicyV1 | null;
+    pausedUntil?: number | null;
 }>, existingEnvelope?: string | null): string | null {
-    const overlapPolicy = resolveAutomationScheduleOverlapPolicy(policy.overlapPolicy, existingEnvelope === null);
-    return overlapPolicy === undefined ? null : JSON.stringify({ v: 1, overlapPolicy });
+    const existing = decodeScheduleTriggerPolicyEnvelopeV1(existingEnvelope);
+    const retainsLegacyOverlap = existingEnvelope === null
+        || (existing.pausedUntil !== undefined && existing.overlapPolicy === undefined);
+    const overlapPolicy = resolveAutomationScheduleOverlapPolicy(policy.overlapPolicy, retainsLegacyOverlap);
+    const pausedUntil = policy.pausedUntil === undefined ? existing.pausedUntil : policy.pausedUntil;
+    if (pausedUntil == null) return overlapPolicy === undefined ? null : JSON.stringify({ v: 1, overlapPolicy });
+    return JSON.stringify({ v: 1, overlapPolicy: overlapPolicy ?? null, pausedUntil });
 }
 
 /**
- * Decodes the closed schedule overlap policy envelope. Invalid or absent envelopes return `{}`.
+ * Decodes the closed schedule policy envelope. Invalid or absent envelopes return `{}`.
  */
 export function decodeScheduleTriggerPolicyEnvelopeV1(
     raw: string | null | undefined,
@@ -130,9 +138,13 @@ export function decodeScheduleTriggerPolicyEnvelopeV1(
             return {};
         }
         const record = parsed as Record<string, unknown>;
-        if (record.v !== 1 || Object.keys(record).length !== 2) return {};
+        if (record.v !== 1) return {};
         const overlap = AutomationOverlapPolicyV1Schema.safeParse(record.overlapPolicy);
-        return overlap.success ? { overlapPolicy: overlap.data } : {};
+        if (Object.keys(record).length === 2) return overlap.success ? { overlapPolicy: overlap.data } : {};
+        if (Object.keys(record).length !== 3 || (!overlap.success && record.overlapPolicy !== null)) return {};
+        const pausedUntil = AutomationOnceScheduleSchema.shape.scheduledAt.safeParse(record.pausedUntil);
+        if (!pausedUntil.success) return {};
+        return { ...(overlap.success ? { overlapPolicy: overlap.data } : {}), pausedUntil: pausedUntil.data };
     } catch {
         return {};
     }

@@ -850,6 +850,7 @@ export function registerAutomationV3Routes(
                 allowEnvironmentWithdrawal: true,
                 triggerId: body.triggerId,
                 expectedRevision: body.expectedRevision,
+                ...(body.pausedUntil !== undefined ? { pausedUntil: body.pausedUntil } : {}),
                 ...(body.enabled !== undefined ? { enabled: body.enabled } : {}),
                 ...(body.trigger !== undefined ? { trigger: body.trigger } : {}),
                 ...(body.triggerDefinitionEnvelope !== undefined

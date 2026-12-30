@@ -471,6 +471,7 @@ export const WorkflowTriggerUpdateRequestV1Schema = lazyZodSchema(() => z.strict
     cloudGrowth: z.optional(AutomationPublicCloudGrowthTargetSchema),
     cloudDataView: z.optional(AutomationCloudDataViewTargetSchema),
     intervalStartsAt: z.optional(AutomationOnceScheduleSchema.shape.scheduledAt),
+    pausedUntil: z.optional(z.nullable(AutomationOnceScheduleSchema.shape.scheduledAt)),
     brokerDelivery: AutomationObservationOnlyDraftV1Schema.shape.brokerDelivery,
     brokerDeliveryReview: AutomationObservationOnlyDraftV1Schema.shape.brokerDeliveryReview,
     name: z.optional(triggerSetName),
@@ -497,6 +498,10 @@ export const WorkflowTriggerUpdateRequestV1Schema = lazyZodSchema(() => z.strict
   }
   if (value.armingCustody === undefined && Object.keys(value.patch).length === 0) {
     ctx.addIssue({ code: 'custom', path: ['patch'], message: 'A trigger update needs a change' });
+  }
+  if (patch.pausedUntil !== undefined && (value.triggerId === undefined
+    || Object.keys(patch).length !== 1 || Object.keys(options).length !== 0)) {
+    ctx.addIssue({ code: 'custom', path: ['patch', 'pausedUntil'], message: 'A deadline edit needs its exact trigger, without other edits' });
   }
   if (value.patch.trigger !== undefined && value.triggerId === undefined) {
     ctx.addIssue({ code: 'custom', path: ['triggerId'], message: 'A trigger definition update needs its trigger id' });

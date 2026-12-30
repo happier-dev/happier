@@ -96,3 +96,24 @@ export function resolveWorkflowReadingV1(
     return { kind: 'unavailable', reason: 'range_out_of_bounds' };
   return reading;
 }
+
+/** One settled view of a check, scoped to the Run that performed the look. */
+export const WorkflowCheckReadingV1Schema = lazyZodSchema(() => z.strictObject({
+  at: z.number().check(z.int(), z.nonnegative()),
+  period: z.optional(WorkflowMetricPeriodV1Schema),
+  outcome: z.enum(['good', 'crossed', 'failed']),
+  value: z.optional(z.number()),
+  limits: z.optional(z.array(z.number())),
+  reason: z.optional(name),
+}).check(z.superRefine((reading, context) => {
+  if ((reading.value === undefined) !== (reading.limits === undefined)) {
+    context.addIssue({ code: 'custom', path: ['limits'], message: 'A measured value carries its compared limits' });
+  }
+  if (reading.outcome === 'failed' && reading.value !== undefined) {
+    context.addIssue({ code: 'custom', path: ['value'], message: 'A failed check has no value' });
+  }
+  if (reading.outcome !== 'failed' && reading.reason !== undefined) {
+    context.addIssue({ code: 'custom', path: ['reason'], message: 'A failure reason belongs to a failed check' });
+  }
+})));
+export type WorkflowCheckReadingV1 = z.infer<typeof WorkflowCheckReadingV1Schema>;

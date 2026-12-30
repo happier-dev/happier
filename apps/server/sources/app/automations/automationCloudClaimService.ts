@@ -34,6 +34,9 @@ import { parseAutomationObservationOnlyDefinitionV1 } from '@happier-dev/protoco
 import { decideWorkflowMetricAlertObservation, type MetricAnomalyEvaluation } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { WorkflowAlertConditionStateV1Schema, type WorkflowAlertConditionStateV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { readDeploymentCredentialCustody } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
+import { hostedAlertObservationEvent, hostedAlertReadingEvent } from '@/app/dataViews/hostedDataViewAlertRunEvents';
+import { projectBrokerDataViewReadingV1 } from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1';
+import type { WorkflowCheckReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import { readHostedDataViewDeliveryBindingInTx } from '@/app/dataViews/hostedDataViewPublication';
 import { readCurrentHostedChannelsArmInTx, readCurrentPlainHostedDataViewDeliveryInTx, readPlainHostedDataViewDeliverySubject } from './automationArmingGrant';
 import { validateAutomationStoredContentEnvelopeOuterForMode } from './automationStoredContentRead';
@@ -779,7 +782,6 @@ type ArmedHostedDataViewDelivery = Extract<Awaited<ReturnType<typeof readHostedD
 export type ArmedHostedDataViewAlert = Extract<ArmedHostedDataViewDelivery, { intent: 'alert' }>;
 export type ArmedHostedDataViewDigest = Extract<ArmedHostedDataViewDelivery, { intent: 'digest' }>;
 
-const hostedAlertObservationEvent = 'hosted_data_view_alert_observation';
 const hostedAlertObservationKeyPath = (accountId: string, runId: string) =>
     ['storage', 'dataViews', accountId, 'alert-observation', runId];
 
@@ -843,6 +845,7 @@ export async function settleCloudAutomationRun(params: { runId: string; workerId
     outcome: CloudAutomationRunOutcome;
     socialPublicationUsage?: 'used' | 'unused';
     projection?: Readonly<{ ciphertext: Uint8Array; rowCount: number }>;
+    reading?: WorkflowCheckReadingV1;
     growth?: Readonly<{ placementRevision: number; onCommitted?: () => Promise<void> } & (
         { kind: 'seo_crawl'; rows: readonly GrowthRow[] } | { kind: 'gsc_sync'; snapshot: GscSnapshot }
     )>;
@@ -956,11 +959,18 @@ export async function settleCloudAutomationRun(params: { runId: string; workerId
                 && params.outcome.kind === 'succeeded' ? params.outcome.deliveryOutcome : undefined });
         if (!settled && (growth || workflowOutput)) throw new Error('Cloud effect lost its Run while settling');
         if (settled) await preparedVersionClose?.apply();
-        if (settled && run.cloudJobKind === 'data_view_run' && params.outcome.alertObservation) {
+        if (settled && run.cloudJobKind === 'data_view_run' && (params.outcome.alertObservation || params.reading)) {
+            const observation = params.outcome.alertObservation;
+            const reading = params.reading && projectBrokerDataViewReadingV1(params.reading, fence.account.currentness.encryptionMode);
             await tx.automationRunEvent.create({ data: { runId: params.runId, ts: now,
-                type: hostedAlertObservationEvent, payload: { sealed: encodeBase64(encryptString(
-                    hostedAlertObservationKeyPath(run.accountId, params.runId), JSON.stringify(params.outcome.alertObservation),
-                )) } } });
+                type: observation ? hostedAlertObservationEvent : hostedAlertReadingEvent,
+                payload: {
+                    ...(observation ? { sealed: encodeBase64(encryptString(
+                        hostedAlertObservationKeyPath(run.accountId, params.runId), JSON.stringify(observation),
+                    )) } : {}),
+                    ...(reading ? { reading } : {}),
+                },
+            } });
         }
         if (settled) afterTx(tx, () => publishHomeWorkerWake('growth'));
         if (settled && growth && outcome.kind === 'succeeded') return 'growth_committed' as const;

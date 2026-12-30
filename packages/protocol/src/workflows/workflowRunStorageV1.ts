@@ -3,6 +3,7 @@ import { SerializedUsageCostUsdSchema } from '../usage/usageMoney.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import type { WorkflowRunSummariesRequestV1 } from './actionsV1.js';
+import type { WorkflowRunReadingsRequestV1 } from './workflowRunReadingsV1.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { WORKFLOW_ACTION_APPROVAL_SIGNING_KIND_BYTE } from '../crypto/accountScopedCipherEnvelope.js';
@@ -112,6 +113,7 @@ export function isWorkflowRunExecutorStorageOperationV1(operation: unknown): boo
     case 'wait':
     case 'list':
     case 'summaries':
+    case 'readings':
     case 'delivery.pull':
     case 'delivery.ack':
     case 'origin-input.withdrawn':
@@ -168,7 +170,7 @@ export type WorkflowRunStorageOperation = Readonly<Record<string, unknown> & {
   operation: 'summaries';
   request: WorkflowRunSummariesRequestV1;
   pageByteLimit: number;
-}> | Readonly<Record<string, unknown> & {
+}> | Readonly<Record<string, unknown> & WorkflowRunReadingsRequestV1> | Readonly<Record<string, unknown> & {
   runId: string;
   parentAttempt: number;
 } & (

@@ -32,6 +32,9 @@ import type { DeletedManagedWebhookConsumer } from "@/app/plugins/webhooks/remov
 import { fingerprintManagedSep3415WebhookWatcher, readManagedSep3415WebhookSaveFingerprintsTx, stageManagedSep3415WebhookEndpointTx } from '@/app/plugins/webhooks/endpointStore';
 import { buildSep3415EventSourceInstanceIdV1, readSep3415ManagedWebhookSourceV1, SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { db } from "@/storage/db";
+import { projectBrokerDataViewReadingV1 } from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1';
+import { WorkflowCheckReadingV1Schema } from '@happier-dev/protocol/workflows/workflowReadingV1';
+import { hostedAlertObservationEvent, hostedAlertReadingEvent } from "@/app/dataViews/hostedDataViewAlertRunEvents";
 import { readHostedDataViewIdsForArtifact } from "@/app/dataViews/hostedDataViewRemovalService";
 import { getDbProviderFromEnv, isPrismaErrorCode } from "@/storage/prisma";
 import { resolveDbSqlDialect } from "@/config/databaseProvider";
@@ -99,6 +102,7 @@ import type { DeploymentAuthentication } from '@/app/deployments/deploymentAdmis
 import { isMachineAdmissionDenialAfterAccess, resolveMachineAdmissionInTx } from '@/app/machines/machineAccess';
 import { ensureAutomationScheduleCursorsTx, readBrokerSignedIntervalStart, readScheduleComputerHolds, resolveScheduledRunDueAt, startSignedIntervalInTx } from "./automationRunQueueService";
 import { emitAutomationScheduleWake } from "./automationScheduleWake";
+import { isCanonicalScheduleKind } from "./automationSchedulingService";
 import { isPullRequestWatchDeadlineId, projectAutomationPullRequestWatches, writeAutomationPullRequestWatchDeadlineTx } from "./automationPullRequestWatch";
 import { applyAutomationEnabledTransitionTx, ensureAutomationEventCatalogStateTx } from "./automationEnabledTransition";
 export { ensureAutomationEventCatalogStateTx } from "./automationEnabledTransition";
@@ -3739,6 +3743,34 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
     });
     if (!runsUpdated) throw new AutomationAccountEncryptionMigrationConflictError();
 
+    if (accountFence.account.currentness.encryptionMode === "plain" && params.toMode === "e2ee") {
+        const types = [hostedAlertObservationEvent, hostedAlertReadingEvent];
+        for (const ids of automationPortableQueryChunks({
+            values: runRows.map(row => row.id), bindingsPerValue: 1, fixedBindings: types.length,
+        })) {
+            const events = await params.tx.automationRunEvent.findMany({
+                where: { runId: { in: ids }, type: { in: types } },
+                select: { id: true, payload: true },
+            });
+            const readingsUpdated = await updateRowsFromValuesInTx(params.tx, {
+                table: "AutomationRunEvent",
+                setTypes: { payload: "jsonb" },
+                rows: events.flatMap(({ id, payload }) => {
+                    if (payload === null || typeof payload !== "object" || Array.isArray(payload)) return [];
+                    const { reading, ...rest } = payload;
+                    if (reading === undefined) return [];
+                    const parsed = WorkflowCheckReadingV1Schema.safeParse(reading);
+                    if (parsed.success && parsed.data.value === undefined && parsed.data.reason === undefined) return [];
+                    const projected = parsed.success
+                        ? { ...rest, reading: projectBrokerDataViewReadingV1(parsed.data, "e2ee") }
+                        : rest;
+                    return [{ where: { id }, set: { payload: JSON.stringify(projected) } }];
+                }),
+            });
+            if (!readingsUpdated) throw new AutomationAccountEncryptionMigrationConflictError();
+        }
+    }
+
     const invocationUpdates: RowValueUpdate[] = [];
     const destinations: (WorkflowRunDestinationWriteV1 & { rootRecordId: string; sourceContentEnvelope: string })[] = [];
     const workflowKeys: Parameters<typeof replaceWorkflowRunKeyEnvelopesInTx>[1]["runs"][number][] = [];
@@ -4451,9 +4483,10 @@ async function normalizeAutomationTriggerWriteTx(params: Readonly<{
         const policyEnvelope = encodeScheduleTriggerPolicyEnvelopeV1({
             overlapPolicy: params.input.overlapPolicy,
         }, params.existing?.kind === "schedule" ? params.existing.schedulePolicyEnvelope ?? null : undefined);
+        const { pausedUntil } = decodeScheduleTriggerPolicyEnvelopeV1(policyEnvelope);
         const unchangedSchedule = params.existing?.kind === "schedule"
             && hasSameAutomationScheduleFields(params.existing, schedule)
-            && (params.existing.schedulePolicyEnvelope ?? null) === policyEnvelope;
+            && ((params.existing.schedulePolicyEnvelope ?? null) === policyEnvelope || pausedUntil !== undefined);
         return {
             isEvent: false,
             data: {
@@ -4472,7 +4505,7 @@ async function normalizeAutomationTriggerWriteTx(params: Readonly<{
                 // canonical schedule-cursor owner), and a changed cadence
                 // resets it.
                 nextRunAt: params.initializeScheduleCursor && params.input.enabled
-                    ? resolveScheduledRunDueAt({ now: params.now, ...schedule, nextRunAt: null })
+                    ? resolveScheduledRunDueAt({ now: params.now, ...schedule, nextRunAt: null, pausedUntil })
                     : params.input.enabled && unchangedSchedule ? params.existing?.nextRunAt ?? null : null,
             },
         };
@@ -6732,7 +6765,13 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
                 });
                 data = { ...normalized.data, revision: nextRevision, updatedAt: now };
                 if (intervalStartsAt !== undefined) {
-                    data.nextRunAt = new Date(intervalStartsAt);
+                    const startsAt = new Date(intervalStartsAt);
+                    const { pausedUntil } = decodeScheduleTriggerPolicyEnvelopeV1(trigger.schedulePolicyEnvelope);
+                    const schedule = item.trigger.kind === 'schedule' ? item.trigger.schedule : null;
+                    data.nextRunAt = pausedUntil !== undefined && pausedUntil >= intervalStartsAt && schedule?.kind === 'interval'
+                        ? resolveScheduledRunDueAt({ ...schedule, scheduleKind: schedule.kind, now: startsAt, nextRunAt: null,
+                            intervalAnchor: startsAt, pausedUntil })
+                        : startsAt;
                     afterTx(tx, emitAutomationScheduleWake);
                 }
                 nextKind = item.trigger.kind;
@@ -7016,6 +7055,7 @@ type AutomationTriggerUpdate = AutomationCrudPoolPreflight & Readonly<{
     expectedRevision: number;
     enabled?: boolean;
     trigger?: AutomationTriggerDefinition;
+    pausedUntil?: number | null;
     onDeletedWebhookConsumer?: (consumer: DeletedManagedWebhookConsumer) => void;
     triggerDefinitionEnvelope?: AutomationTriggerPatchRequest["triggerDefinitionEnvelope"];
 }>;
@@ -7025,7 +7065,7 @@ export function updateAutomationTrigger(params: AutomationTriggerUpdate & { allo
 export function updateAutomationTrigger(params: AutomationTriggerUpdate): Promise<AutomationListItem | null>;
 export async function updateAutomationTrigger(params: AutomationTriggerUpdate & { allowEnvironmentWithdrawal?: true }):
     Promise<AutomationListItem | EnvironmentTriggerWithdrawal | null> {
-    if (params.enabled === undefined && params.trigger === undefined) {
+    if (params.pausedUntil === undefined && params.enabled === undefined && params.trigger === undefined) {
         throw new AutomationValidationError(
             "Automation trigger patch must change enablement or definition",
         );
@@ -7039,7 +7079,7 @@ export async function updateAutomationTrigger(params: AutomationTriggerUpdate & 
         params.trigger?.kind === "pluginEvent" ? params.trigger : null,
     );
     const onlyDisablesPreflight = automationTriggerPatchOnlyDisables(params);
-    const presetPoolSelections = onlyDisablesPreflight
+    const presetPoolSelections = onlyDisablesPreflight || params.pausedUntil !== undefined
         ? undefined
         : await prepareAutomationCrudPoolSelections(params);
     return await inTx(async (tx) => {
@@ -7068,7 +7108,7 @@ export async function updateAutomationTrigger(params: AutomationTriggerUpdate & 
             lockForMutation: true,
         });
         if (!automation) return null;
-        if (hasSavedCloudExecutionTarget(automation)) {
+        if (params.pausedUntil === undefined && hasSavedCloudExecutionTarget(automation)) {
             throw new AutomationValidationError('Cloud schedules require an atomic trigger reconciliation');
         }
         const existing = automation.triggers.find(
@@ -7083,6 +7123,47 @@ export async function updateAutomationTrigger(params: AutomationTriggerUpdate & 
         }
 
         const now = new Date();
+        if (params.pausedUntil !== undefined) {
+            const { scheduleKind } = existing;
+            if (existing.kind !== 'schedule' || !isCanonicalScheduleKind(scheduleKind)) {
+                throw new AutomationValidationError('Only a schedule can be paused until a date');
+            }
+            const policy = decodeScheduleTriggerPolicyEnvelopeV1(existing.schedulePolicyEnvelope);
+            if (existing.schedulePolicyEnvelope !== null && policy.overlapPolicy === undefined && policy.pausedUntil === undefined) {
+                throw new AutomationStoredContentReadError('contentInvalid');
+            }
+            if ((policy.pausedUntil ?? null) === params.pausedUntil) return automation;
+            const pausedUntil = params.pausedUntil ?? undefined;
+            const nowMs = now.getTime();
+            const resumesEarly = pausedUntil === undefined && policy.pausedUntil !== undefined && policy.pausedUntil > nowMs;
+            const keptCursor = !resumesEarly && (existing.nextRunAt?.getTime() ?? 0) > Math.max(pausedUntil ?? nowMs, nowMs)
+                ? existing.nextRunAt : null;
+            const retainedGrant = resumesEarly && scheduleKind === 'interval'
+                ? await tx.automation.findUniqueOrThrow({ where: { id: automation.id }, select: { armedWorkflowGrant: true } })
+                : undefined;
+            const signedStart = readBrokerSignedIntervalStart(retainedGrant?.armedWorkflowGrant);
+            const intervalAnchor = !resumesEarly ? existing.nextRunAt ?? undefined
+                : signedStart?.triggerId === existing.id
+                    && (signedStart.triggerRevision === undefined || signedStart.triggerRevision === existing.revision)
+                    ? new Date(signedStart.startsAt) : undefined;
+            const nextDue = existing.enabled && automation.enabled && (scheduleKind !== 'once' || existing.remainingOccurrences === 1)
+                ? keptCursor ?? resolveScheduledRunDueAt({ ...existing, now, scheduleKind, pausedUntil, intervalAnchor })
+                : null;
+            const saved = await tx.automationTrigger.updateMany({
+                where: { id: existing.id, automationId: automation.id, revision: params.expectedRevision,
+                    deletedAt: null, nextRunAt: existing.nextRunAt },
+                data: { updatedAt: now, nextRunAt: nextDue !== null && nextDue > now ? nextDue : null,
+                    schedulePolicyEnvelope: encodeScheduleTriggerPolicyEnvelopeV1({ ...policy, pausedUntil: params.pausedUntil },
+                        existing.schedulePolicyEnvelope ?? null) },
+            });
+            if (saved.count !== 1) throw new AutomationTriggerMutationConflictError();
+            const updated = await loadAutomationTx(tx, { accountId: automationAccountId, automationId: automation.id });
+            if (!updated) throw new Error('Failed to load Automation after schedule policy update');
+            await markAutomationChangedTx(tx, { accountId: automationAccountId, automationId: automation.id,
+                publication: { previous: automation, current: updated } });
+            afterTx(tx, emitAutomationScheduleWake);
+            return updated;
+        }
         const nextEnabled = params.enabled ?? existing.enabled;
         const settledWebhookFingerprints = await readSettledAutomationWebhookFingerprintsTx(tx, automationAccountId,
             [{ existing, requested: params.trigger }]);

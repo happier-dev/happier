@@ -377,6 +377,9 @@ export async function updateWorkflowTrigger(
     options: CallOptions & Readonly<{ previousSet?: WorkflowTriggerSetV1 | null }> = {},
 ): Promise<WorkflowTriggerWriteResult> {
     const input = WorkflowTriggerUpdateRequestV1Schema.parse(request);
+    if (input.patch.pausedUntil !== undefined) {
+        return writeTrigger('workflow.trigger.update', input, { enabled: false, project: undefined }, options);
+    }
     const scope = options.accountLifetime === undefined ? getActiveServerAccountScope() : options.accountLifetime?.scope ?? null;
     const saved = options.previousSet?.automationId === input.automationId
         ? options.previousSet : readSavedTriggerSet(input.automationId, scope);

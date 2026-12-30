@@ -1,6 +1,7 @@
 import type { SupportedLanguage } from '../_all';
 import { plural } from './englishPlural';
 import { homeCheckTranslations } from './homeCheckTranslations';
+import { metricCheckTranslations } from './metricCheckTranslations';
 
 type Count = { count: number };
 type Time = { time: string };
@@ -10,6 +11,7 @@ type PersonChecks = Person & Count;
 /** Monitoring (MONITOR-LAB-1115 B) and the Check history bars (A): the page, its glance line, rows and the Check page facts. */
 const en = {
   homeCheck: homeCheckTranslations.en,
+  ...metricCheckTranslations('en'),
   title: 'Monitoring',
   description: 'Whether everything you run is up and answering.',
   needsYou: 'Needs you',
@@ -131,6 +133,7 @@ export const deploymentMonitoringTranslations = {
   en,
   ca: {
     homeCheck: homeCheckTranslations['ca'],
+    ...metricCheckTranslations('ca'),
     title: 'Monitoratge',
     description: 'Si tot el que executes funciona i respon.',
     needsYou: 'Et necessita',
@@ -249,6 +252,7 @@ export const deploymentMonitoringTranslations = {
   },
   de: {
     homeCheck: homeCheckTranslations['de'],
+    ...metricCheckTranslations('de'),
     title: 'Überwachung',
     description: 'Ob alles, was du betreibst, läuft und antwortet.',
     needsYou: 'Braucht dich',
@@ -367,6 +371,7 @@ export const deploymentMonitoringTranslations = {
   },
   es: {
     homeCheck: homeCheckTranslations['es'],
+    ...metricCheckTranslations('es'),
     title: 'Monitorización',
     description: 'Si todo lo que ejecutas está activo y responde.',
     needsYou: 'Te necesita',
@@ -485,6 +490,7 @@ export const deploymentMonitoringTranslations = {
   },
   fr: {
     homeCheck: homeCheckTranslations['fr'],
+    ...metricCheckTranslations('fr'),
     title: 'Surveillance',
     description: 'Si tout ce que vous faites tourner est en ligne et répond.',
     needsYou: 'Vous attend',
@@ -605,6 +611,7 @@ export const deploymentMonitoringTranslations = {
   },
   it: {
     homeCheck: homeCheckTranslations['it'],
+    ...metricCheckTranslations('it'),
     title: 'Monitoraggio',
     description: 'Se tutto ciò che esegui è attivo e risponde.',
     needsYou: 'Ti serve',
@@ -723,6 +730,7 @@ export const deploymentMonitoringTranslations = {
   },
   ja: {
     homeCheck: homeCheckTranslations['ja'],
+    ...metricCheckTranslations('ja'),
     title: 'モニタリング',
     description: '動かしているものすべてが稼働し、応答しているか。',
     needsYou: '対応が必要',
@@ -839,6 +847,7 @@ export const deploymentMonitoringTranslations = {
   },
   pl: {
     homeCheck: homeCheckTranslations['pl'],
+    ...metricCheckTranslations('pl'),
     title: 'Monitorowanie',
     description: 'Czy wszystko, co uruchamiasz, działa i odpowiada.',
     needsYou: 'Wymaga uwagi',
@@ -955,6 +964,7 @@ export const deploymentMonitoringTranslations = {
   },
   pt: {
     homeCheck: homeCheckTranslations['pt'],
+    ...metricCheckTranslations('pt'),
     title: 'Monitorização',
     description: 'Se tudo o que executa está ativo e a responder.',
     needsYou: 'Precisa de si',
@@ -1073,6 +1083,7 @@ export const deploymentMonitoringTranslations = {
   },
   ru: {
     homeCheck: homeCheckTranslations['ru'],
+    ...metricCheckTranslations('ru'),
     title: 'Мониторинг',
     description: 'Всё ли, что у вас запущено, работает и отвечает.',
     needsYou: 'Нужно ваше внимание',
@@ -1190,6 +1201,7 @@ export const deploymentMonitoringTranslations = {
   },
   'zh-Hans': {
     homeCheck: homeCheckTranslations['zh-Hans'],
+    ...metricCheckTranslations('zh-Hans'),
     title: '监控',
     description: '你运行的一切是否在线并正常响应。',
     needsYou: '需要你处理',
@@ -1306,6 +1318,7 @@ export const deploymentMonitoringTranslations = {
   },
   'zh-Hant': {
     homeCheck: homeCheckTranslations['zh-Hant'],
+    ...metricCheckTranslations('zh-Hant'),
     title: '監控',
     description: '你執行的一切是否在線並正常回應。',
     needsYou: '需要你處理',

@@ -1,3 +1,6 @@
+import { WorkflowCheckReadingV1Schema, type WorkflowCheckReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
+import type { WorkflowRunReadingEntryV1, WorkflowRunReadingsResultV1 } from '@happier-dev/protocol/workflows/workflowRunReadingsV1';
+import { hostedAlertObservationEvent, hostedAlertReadingEvent } from '@/app/dataViews/hostedDataViewAlertRunEvents';
 import { WorkflowStarterOriginV1Schema, type WorkflowStarterOriginV1 } from '@happier-dev/protocol/workflows/workflowStarterOriginV1';
 import { WORKFLOW_ADMISSION_REVIEW_SLOT_V1, isWorkflowAdmissionReviewInvocationV1, isWorkflowActionApprovalInvocationV1, workflowAdmissionReviewIdV1, type WorkflowPaidWorkObservationV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { serializeUsageCostUsd } from '@happier-dev/protocol/usage/usageMoney';
@@ -100,7 +103,7 @@ import { getDbProviderFromEnv, isPrismaErrorCode, prismaRuntime } from "@/storag
 import { timeWebLatencyPhase } from '@/utils/webLatencyTrace';
 import { captureReadSnapshot } from '@/storage/captureReadSnapshot';
 import { portableQueryChunks, portableQueryMaxChunkSize } from '@/storage/portableQueryChunks';
-import { storageSql } from '@/storage/storageSql';
+import { sqlTextSetSubquery, storageSql } from '@/storage/storageSql';
 import { updateRowsFromValuesInTx } from "@/storage/updateRowsFromValues";
 import { log } from '@/utils/logging/log';
 
@@ -2565,6 +2568,126 @@ function workflowSummaryVisibilitySql(accountId: string, scopes: Awaited<ReturnT
             : prismaRuntime.sql`EXISTS (SELECT 1 FROM json_each(${pairsJson}) scope
                 WHERE r.${id("sourceArtifactId")} = json_extract(scope.value, '$.s') AND r.${id("visibleTeamId")} = json_extract(scope.value, '$.t'))`;
     return prismaRuntime.sql`(r.${id("accountId")} = ${accountId} OR ${sharedSemiJoin})`;
+}
+
+const CHECK_READING_LOOKS_PER_TRIGGER = 30;
+
+type CheckReadingCandidate = Readonly<{
+    runId: string;
+    triggerId: string;
+    recordId: string | null;
+    readingJson: string | null;
+}>;
+
+function queryCheckReadingCandidatesInTx(tx: Tx, input: Readonly<{
+    accountId: string; triggerIds: readonly string[]; visibility: Prisma.Sql;
+}>) {
+    const { sql, identifier: id, dialect } = storageSql();
+    const reading = sql.sql`e.${id("payload")}`;
+    const readingJson = dialect === "postgres" ? sql.sql`CAST(${reading} -> 'reading' AS TEXT)`
+        : dialect === "mysql" ? sql.sql`CAST(JSON_EXTRACT(${reading}, '$.reading') AS CHAR)`
+        : sql.sql`json_extract(${reading}, '$.reading')`;
+    return tx.$queryRaw<CheckReadingCandidate[]>(sql.sql`
+        WITH ranked AS (
+            SELECT r.${id("id")} AS ${id("runId")}, r.${id("triggerId")}, i.${id("id")} AS ${id("recordId")},
+                ${readingJson} AS ${id("readingJson")},
+                ROW_NUMBER() OVER (PARTITION BY r.${id("triggerId")} ORDER BY r.${id("startedAt")} DESC, r.${id("id")} DESC) AS ${id("ordinal")}
+            FROM ${id("AutomationRun")} r
+            LEFT JOIN ${id("WorkflowRunInvocation")} i ON i.${id("runId")} = r.${id("id")}
+                AND i.${id("sequence")} = 0 AND i.${id("parentRecordId")} IS NULL
+                AND i.${id("memberOrdinal")} = 0 AND i.${id("attempt")} = 0
+                AND r.${id("workflowCustodyState")} IS NOT NULL
+            LEFT JOIN ${id("AutomationRunEvent")} e ON r.${id("accountId")} = ${input.accountId}
+                AND e.${id("id")} = (
+                    SELECT e.${id("id")} FROM ${id("AutomationRunEvent")} e
+                    WHERE e.${id("runId")} = r.${id("id")}
+                        AND e.${id("type")} IN (${hostedAlertObservationEvent}, ${hostedAlertReadingEvent})
+                        AND ${readingJson} IS NOT NULL
+                    ORDER BY e.${id("ts")} DESC, e.${id("id")} DESC LIMIT 1
+                )
+            WHERE r.${id("originKind")} = ${"automation"} AND r.${id("startedAt")} IS NOT NULL
+                AND r.${id("triggerId")} IN (${sqlTextSetSubquery(dialect, input.triggerIds, "utf8mb4_unicode_ci")})
+                AND ${input.visibility}
+                AND (e.${id("id")} IS NOT NULL OR (i.${id("id")} IS NOT NULL
+                    AND r.${id("state")} IN (${workflowRunSqlEnumList("AutomationRunState", AUTOMATION_RUN_TERMINAL_STATES)})))
+        )
+        SELECT ${id("runId")}, ${id("triggerId")}, ${id("recordId")}, ${id("readingJson")}
+        FROM ranked WHERE ${id("ordinal")} <= ${CHECK_READING_LOOKS_PER_TRIGGER}
+        ORDER BY ${id("triggerId")}, ${id("ordinal")}
+    `);
+}
+
+function readHostedCheckReading(raw: string): WorkflowCheckReadingV1 | undefined {
+    try { return WorkflowCheckReadingV1Schema.safeParse(JSON.parse(raw)).data; }
+    catch (error) {
+        if (error instanceof SyntaxError) return undefined;
+        throw error;
+    }
+}
+
+function projectMachineCheckReading(row: InvocationRow, keyCensus: WorkflowRunRecipientCensusResponseV1): WorkflowRunReadingEntryV1 | undefined {
+    const runId = row.runId;
+    if (keyCensus.encryptionMode === "e2ee") {
+        const root = projectWorkflowInvocationProgress(row, keyCensus);
+        return root ? { runId, keyCensus, rootProgress: { index: root.index, contentEnvelope: root.contentEnvelope } } : undefined;
+    }
+    const index = projectInvocation(row);
+    const envelope = parseWorkflowStoredContentEnvelopeV1(row.contentEnvelope);
+    if (!envelope) return undefined;
+    const opened = openWorkflowProgressStoredEnvelopeV1({
+        mode: "plain",
+        binding: { v: 1, purpose: "invocation_progress", accountId: keyCensus.ownerAccountId, runId,
+            recordId: index.id, sequence: index.sequence, parentRecordId: index.parentRecordId,
+            memberOrdinal: index.memberOrdinal, attempt: index.attempt },
+        envelope,
+    });
+    const reading = opened.kind === "available" ? opened.content.checkReading : undefined;
+    return reading ? { runId, reading } : undefined;
+}
+
+export async function readWorkflowRunReadings(input: Readonly<{
+    accountId: string; triggerIds: readonly string[]; authentication?: SessionAccessAuthentication;
+}>): Promise<WorkflowRunReadingsResultV1> {
+    const triggerIds = [...new Set(input.triggerIds)];
+    if (triggerIds.length === 0) return { readingsByTriggerId: {} };
+    const { accountId, authentication } = input;
+    return inReadSnapshot(async tx => {
+        const filters = portableQueryChunks({ values: triggerIds, bindingsPerValue: 1, fixedBindings: 6 }).map(ids => ({
+            originKind: "automation", triggerId: { in: [...ids] }, workflowCustodyState: { not: null },
+        }));
+        const scopes = await readWorkflowRunCandidateVisibilityInTx(tx, accountId, filters, undefined, authentication);
+        const candidates = await queryCheckReadingCandidatesInTx(tx, {
+            accountId, triggerIds, visibility: workflowSummaryVisibilitySql(accountId, scopes),
+        });
+        const machineCandidates = candidates.filter(row => row.readingJson === null && row.recordId !== null);
+        const roots = new Map<string, InvocationRow>();
+        const facts: Array<Prisma.AutomationRunGetPayload<{ select: typeof workflowRunAccessFactsSelect & { id: true } }>> = [];
+        for (const chunk of portableQueryChunks({ values: machineCandidates, bindingsPerValue: 1, fixedBindings: 2 })) {
+            facts.push(...await tx.automationRun.findMany({
+                where: { id: { in: chunk.map(row => row.runId) } },
+                select: { id: true, ...workflowRunAccessFactsSelect },
+            }));
+            const rows = await tx.workflowRunInvocation.findMany({
+                where: { id: { in: chunk.flatMap(row => row.recordId ? [row.recordId] : []) } }, select: invocationSelect,
+            });
+            for (const row of rows) roots.set(row.runId, row);
+        }
+        const readKeys = createWorkflowRunKeyProjectionReader(accountId, "caller", authentication);
+        const keys = await withWorkflowRunAccess(() => readKeys(tx, facts));
+        const grouped = new Map<string, WorkflowRunReadingEntryV1[]>();
+        for (const candidate of candidates) {
+            const { runId, triggerId, readingJson } = candidate;
+            const keyCensus = keys.get(runId);
+            const root = roots.get(runId);
+            const reading = readingJson === null ? undefined : readHostedCheckReading(readingJson);
+            const entry = reading ? { runId, reading } : root && keyCensus ? projectMachineCheckReading(root, keyCensus) : undefined;
+            if (!entry) continue;
+            const group = grouped.get(triggerId);
+            if (group) group.push(entry);
+            else grouped.set(triggerId, [entry]);
+        }
+        return { readingsByTriggerId: Object.fromEntries(grouped) };
+    }, { transactionClass: "workflow-read-check-readings" });
 }
 
 type SourceSummaryReadParams = Readonly<{ accountId: string; authentication?: SessionAccessAuthentication; sourceArtifactIds: readonly string[]; recent: number; pageByteLimit: number }>;

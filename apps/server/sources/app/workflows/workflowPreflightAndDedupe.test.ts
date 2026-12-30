@@ -27,6 +27,21 @@ describe('Workflow overlap policy', () => {
         }))).toEqual({ overlapPolicy: 'allow_concurrent' });
     });
 
+    it('preserves a paused deadline on an older overlap edit and clears it only on an explicit Resume', () => {
+        const deadline = Date.UTC(2027, 0, 7, 10);
+        const paused = encodeScheduleTriggerPolicyEnvelopeV1({ pausedUntil: deadline });
+        expect(decodeScheduleTriggerPolicyEnvelopeV1(paused)).toEqual({
+            overlapPolicy: 'keep_latest', pausedUntil: deadline,
+        });
+
+        const edited = encodeScheduleTriggerPolicyEnvelopeV1({ overlapPolicy: 'allow_concurrent' }, paused);
+        expect(decodeScheduleTriggerPolicyEnvelopeV1(edited)).toEqual({
+            overlapPolicy: 'allow_concurrent', pausedUntil: deadline,
+        });
+        expect(encodeScheduleTriggerPolicyEnvelopeV1({ overlapPolicy: 'allow_concurrent', pausedUntil: null }, edited))
+            .toBe(encodeScheduleTriggerPolicyEnvelopeV1({ overlapPolicy: 'allow_concurrent' }));
+    });
+
     it('coalesces overlapping scheduled ticks, queues distinct event subjects independently, and preserves schedule on run_now', () => {
         // Active scheduled run coalesces overlapping tick
         const scheduledOverlap = resolveWorkflowOverlapAdmissionV1({

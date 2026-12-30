@@ -1622,7 +1622,7 @@ it.each(['cooldown', 'recovery', 'retargeting', 'recovery from cooldown', 'faile
   const children = new Map((calledAlerts ? routedDestinations.slice(0, scenario === 'sibling called alerts' ? 2 : 1) : [])
     .map(destination => [randomUUID(), definition(destination)] as const));
   const history: ReturnType<typeof createWorkflowRunStorageTestkit>[] = [];
-  const runAt = async (period: number, metric: number, interrupt: boolean, viewId = 'view-a', scheduleOffset = 0,
+  const runAt = async (period: number, metric: number | null, interrupt: boolean, viewId = 'view-a', scheduleOffset = 0,
     expectDeliveryFailure = false, manual = false) => {
     const runId = randomUUID();
     const epoch = seriesAction === undefined ? 0 : Date.UTC(2026, 11, 1);
@@ -1682,7 +1682,7 @@ it.each(['cooldown', 'recovery', 'retargeting', 'recovery from cooldown', 'faile
     const series = {
       periods: Array.from({ length: 7 }, (_, index) => {
         const start = index === 6 ? period : index;
-        return { period: { from: epoch + start * day, to: epoch + (start + 1) * day }, value: index === 6 ? metric : 10 };
+        return { period: { from: epoch + start * day, to: epoch + (start + 1) * day }, value: index === 6 ? (metric ?? 10) : 10 };
       }),
       provenance: { viewId, queryRef: { rowId: 'query-1' }, completeness: { complete: true } },
     };
@@ -1693,7 +1693,7 @@ it.each(['cooldown', 'recovery', 'retargeting', 'recovery from cooldown', 'faile
         invokeContributedAction: async request => {
           expect(request.action).toEqual(seriesAction.ref);
           expect(request.input).toMatchObject(manual ? { viewRef } : { viewRef, range: { to: scheduledFor } });
-          return { ok: true, result: series };
+          return { ok: true, result: metric === null ? { unavailable: 'series_unavailable', provenance: series.provenance } : series };
         },
       }),
     });
@@ -1769,7 +1769,7 @@ it.each(['cooldown', 'recovery', 'retargeting', 'recovery from cooldown', 'faile
       ? await coordinate()({ runId, attempt: 1, expectedRevision: storage.run().revision, accountCurrentness,
         acceptedEnvelope: storage.acceptedEnvelope()! })
       : await coordinate()(claim);
-    const expectedState = finishesWithNoWork ? 'skipped' : interrupt || expectDeliveryFailure ? 'interrupted' : 'succeeded';
+    const expectedState = metric === null ? 'failed' : finishesWithNoWork ? 'skipped' : interrupt || expectDeliveryFailure ? 'interrupted' : 'succeeded';
     expect(result, 'reason' in result ? result.reason : undefined).toMatchObject({ state: expectedState });
     expect(storage.run().state).toBe(expectedState);
     history.unshift(storage);
@@ -1846,22 +1846,40 @@ it.each(['cooldown', 'recovery', 'retargeting', 'recovery from cooldown', 'faile
     return;
   }
   if (thresholdDirection === 'above') {
+    const openRoot = (storage: ReturnType<typeof createWorkflowRunStorageTestkit>) => {
+      const { index, contentEnvelope } = storage.rows().find(row => row.index.parentRecordId === null)!;
+      return openWorkflowProgressStoredEnvelopeV1({ mode: 'plain', envelope: parseWorkflowStoredContentEnvelopeV1(contentEnvelope),
+        binding: { v: 1, purpose: 'invocation_progress', accountId, runId: storage.run().id, recordId: index.id,
+          sequence: index.sequence, parentRecordId: null, memberOrdinal: index.memberOrdinal, attempt: index.attempt } });
+    };
+    const epoch = Date.UTC(2026, 11, 1);
     for (const [index, value] of [10, 60, 60, 10, 10].entries()) {
-      await runAt(6 + index, value, false);
+      const period = 6 + index;
+      const { storage } = await runAt(period, value, false);
+      expect(openRoot(storage)).toMatchObject({ kind: 'available', content: { checkReading: {
+        at: epoch + (period + 1) * day, period: { from: epoch + period * day, to: epoch + (period + 1) * day },
+        outcome: value > 50 ? 'crossed' : 'good', value, limits: [50],
+      } } });
       expect(send).toHaveBeenCalledTimes([0, 1, 1, 2, 2][index]!);
     }
     const destination = routedDestinations[0]!.destination;
     expect(send.mock.calls.map(([{ title, destination }]) => ({ title, destination }))).toEqual([
       { title: 'Metric changed', destination }, { title: 'Back to normal: Metric changed', destination },
     ]);
-    const { storage } = await runAt(11, 60, false, 'view-a', 0, false, true);
+    const { storage: failed } = await runAt(11, null, false);
+    const failedRoot = openRoot(failed);
+    expect(failedRoot).toMatchObject({ kind: 'available' });
+    if (failedRoot.kind === 'available') expect(failedRoot.content).toHaveProperty('checkReading', {
+      at: epoch + 12 * day, outcome: 'failed', reason: 'series_unavailable',
+    });
+    const { storage } = await runAt(12, 60, false, 'view-a', 0, false, true);
     expect(send).toHaveBeenCalledTimes(3);
-    const { index, contentEnvelope } = storage.rows().find(row => row.index.parentRecordId === null)!;
-    const opened = openWorkflowProgressStoredEnvelopeV1({ mode: 'plain', envelope: parseWorkflowStoredContentEnvelopeV1(contentEnvelope),
-      binding: { v: 1, purpose: 'invocation_progress', accountId, runId: storage.run().id, recordId: index.id,
-        sequence: index.sequence, parentRecordId: null, memberOrdinal: index.memberOrdinal, attempt: index.attempt } });
+    const opened = openRoot(storage);
     expect(opened).toMatchObject({ kind: 'available' });
-    if (opened.kind === 'available') expect(opened.content.alertConditionStates).toBeUndefined();
+    if (opened.kind === 'available') {
+      expect(opened.content.alertConditionStates).toBeUndefined();
+      expect(opened.content).not.toHaveProperty('checkReading');
+    }
     return;
   }
 

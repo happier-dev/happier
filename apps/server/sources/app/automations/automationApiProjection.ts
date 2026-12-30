@@ -90,13 +90,15 @@ function triggerProjection(
             ...(includeDefinition ? { triggerDefinitionEnvelope: required(trigger.definitionEnvelope, "definitionEnvelope") } : {}) };
     }
     if (trigger.kind === "schedule") {
+        const { overlapPolicy, pausedUntil } = decodeScheduleTriggerPolicyEnvelopeV1(trigger.schedulePolicyEnvelope);
         return {
             ...common, kind: "schedule" as const,
             schedule: projectStoredAutomationSchedule(trigger),
             nextRunAt: trigger.nextRunAt?.getTime() ?? null,
             ...(trigger.scheduleKind === "once" ? { remainingOccurrences: trigger.remainingOccurrences } : {}),
+            ...(pausedUntil === undefined ? {} : { pausedUntil }),
             ...(includeDefinition ? {
-                ...decodeScheduleTriggerPolicyEnvelopeV1(trigger.schedulePolicyEnvelope),
+                ...(overlapPolicy === undefined ? {} : { overlapPolicy }),
                 triggerDefinitionEnvelope: null,
             } : {}),
         };

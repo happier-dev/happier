@@ -10,7 +10,7 @@ import { requireMachineRequesterCustodyAccessV1 } from '@happier-dev/protocol/se
 
 import { createAutomationDefinition, deleteAutomationDefinition, getAutomationDefinition,
   listAutomationDefinitionDetails, listAutomationDefinitions, readAutomationTriggerEventDeclarations, reconcileAutomationDefinition, runAutomationNowReceipt,
-  updateAutomationDefinition } from '@/api/automations';
+  updateAutomationDefinition, updateAutomationSchedulePolicy } from '@/api/automations';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
 import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
@@ -302,6 +302,7 @@ export function createCliWorkflowTriggerActions(params: Readonly<{
         row: await onServer(() => updateAutomationDefinition({ token, automationId: id,
           input: { enabled: false, expectedTemplateVersion: templateVersion }, signal })),
       }),
+      updateSchedulePolicy: (automationId, input, signal) => onServer(() => updateAutomationSchedulePolicy({ token, automationId, input, signal })),
       create: (input) => onServer(() => createAutomationDefinition({ token, input, hostedWorkflowSite: true })),
       reconcile: (automationId, input) => onServer(() => reconcileAutomationDefinition({ token, automationId, input, hostedWorkflowSite: true })),
       delete: (automationId) => onServer(() => deleteAutomationDefinition({ token, automationId })),

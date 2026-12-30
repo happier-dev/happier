@@ -370,7 +370,7 @@ export async function evaluateWorkflowCondition(
   return evaluateCapturedWorkflowCondition(condition, captureWorkflowConditionRuntime(runtime));
 }
 
-function captureWorkflowConditionRuntime(runtime: WorkflowValueResolutionRuntime): WorkflowValueResolutionRuntime {
+export function captureWorkflowConditionRuntime(runtime: WorkflowValueResolutionRuntime): WorkflowValueResolutionRuntime {
   return runtime.createSessionContextFieldResolver
     ? { ...runtime, resolveSessionContextField: runtime.createSessionContextFieldResolver() }
     : runtime;

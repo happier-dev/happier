@@ -7,7 +7,7 @@ import { collectWorkflowTriggerEventReferencesV1, createWorkflowActionTriggerEve
 import type {
   AutomationArmingGrantV1, AutomationCloudDataViewTarget, AutomationCloudGrowthTarget, AutomationDefinitionCreateRequest, AutomationDefinitionDetail, AutomationExecutionDefinitionCreateRequestSchema, AutomationTriggerDetail, AutomationTriggerListItem, AutomationDefinitionListResponse,
   AutomationDefinitionDetailsResponse, AutomationTriggerEventDeclarationsRequest, AutomationTriggerEventDeclarationsResponse,
-  AutomationDefinitionReconcileRequest, AutomationTriggerReconcileExistingItem, AutomationDefinitionListRequest, AutomationDeleteResponse,
+  AutomationDefinitionReconcileRequest, AutomationTriggerPatchRequest, AutomationTriggerReconcileExistingItem, AutomationDefinitionListRequest, AutomationDeleteResponse,
 } from '../../automations/automationApiV3.js';
 import { deriveAutomationDefinitionDisplayV1 } from '../../automations/automationDefinitionDisplayV1.js';
 import type { AutomationDefinitionDisplayRowV1 } from '../../automations/automationDefinitionDisplayReaderV1.js';
@@ -187,6 +187,9 @@ export type WorkflowTriggerAutomationOperations = Readonly<{
   pause?: (current: AutomationDefinitionDetail, signal?: AbortSignal) => Promise<Readonly<{
     row: AutomationDefinitionDetail; cleanupFailure?: unknown;
   }>>;
+  updateSchedulePolicy?: (automationId: string,
+    input: Pick<AutomationTriggerPatchRequest, 'triggerId' | 'expectedRevision'> & Readonly<{ pausedUntil: number | null }>,
+    signal?: AbortSignal) => Promise<AutomationDefinitionDetail>;
   /** Awaited encoding adapters re-run this owner-supplied check immediately before transport. */
   create: (input: AutomationDefinitionCreateRequest, beforeWrite?: () => Promise<void>, signal?: AbortSignal, caller?: Caller) => Promise<WorkflowTriggerWrittenRow>;
   reconcile: (automationId: string, input: AutomationDefinitionReconcileRequest,
@@ -3331,6 +3334,17 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const input = WorkflowTriggerUpdateRequestV1Schema.parse(raw);
       const row = await readRetainedUpdate(input, caller);
       const sessionId = row.scopeSessionId;
+      const { pausedUntil } = input.patch;
+      if (pausedUntil !== undefined) {
+        if (sessionId) await assertSessionAdmission(sessionId, caller);
+        if (row.templateVersion !== input.expectedRevision) refuse('currentness_conflict', { revision: row.templateVersion });
+        const trigger = row.triggers.find(item => item.id === input.triggerId);
+        if (!trigger || trigger.kind !== 'schedule' || !deps.automations.updateSchedulePolicy) refuse('target_unavailable');
+        caller?.signal?.throwIfAborted();
+        const updated = await deps.automations.updateSchedulePolicy(row.id,
+          { triggerId: trigger.id, expectedRevision: trigger.revision, pausedUntil }, caller?.signal);
+        return writeResult(updated, trigger.id);
+      }
       if (row.displayUnavailable && deps.automations.pause) {
         if (sessionId) await assertSessionAdmission(sessionId, caller);
         if (input.expectedRevision !== undefined && row.templateVersion !== input.expectedRevision) {

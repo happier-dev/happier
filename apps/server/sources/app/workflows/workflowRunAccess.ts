@@ -912,7 +912,9 @@ export function createWorkflowRunKeyProjectionReader(actorAccountId: string, rec
         })));
         const recipientIds = [...new Set(admitted.flatMap(item => [...item.audience]))];
         const unreadRecipientIds = recipientIds.filter(id => !accountsById.has(id));
-        const accounts = await readRecipientReadinessAccountsInTx(tx, unreadRecipientIds);
+        // A caller-only census still needs the live owner's content witness for a shared Run.
+        const accountIds = new Set([...recipientIds, ...admitted.map(({ access }) => access.ownerAccountId)]);
+        const accounts = await readRecipientReadinessAccountsInTx(tx, [...accountIds].filter(id => !accountsById.has(id)));
         for (const account of accounts) accountsById.set(account.id, account);
         for (const [id, admission] of await readAccountResourceRecipientAdmissionsInTx(tx, unreadRecipientIds)) {
             recipientAdmissionsById.set(id, admission);
@@ -927,7 +929,7 @@ export function createWorkflowRunKeyProjectionReader(actorAccountId: string, rec
         const envelopes: Array<RunKeyEnvelope & { runId: string }> = [];
         for (const chunk of portableQueryChunks({ values: envelopeRunIds, bindingsPerValue: 1, fixedBindings: 4 })) {
             envelopes.push(...await tx.workflowRunDataKeyEnvelope.findMany({
-                where: { runId: { in: [...chunk] } },
+                where: { runId: { in: [...chunk] }, ...(recipients === "caller" ? { recipientAccountId: actorAccountId } : {}) },
                 select: { runId: true, recipientAccountId: true, recipientContentPublicKeyFingerprint: true, encryptedDataKey: true },
             }));
         }

@@ -41,6 +41,7 @@ import {
     type AutomationDefinitionCreateRequest,
     type AutomationDefinitionPatchRequest,
     type AutomationDefinitionReconcileRequest,
+    type AutomationTriggerPatchRequest,
     type AutomationV3HostedEscrowSetting,
     type AutomationV3RunDetail,
     type AutomationV3RunListItem,
@@ -121,6 +122,21 @@ async function readAutomationMutationReceipt<T>(response: Promise<Response>, par
         if (cause instanceof AutomationApiError && cause.status !== undefined && cause.status < 500) throw cause;
         throw Object.assign(new Error('workflow_outcome_unresolved', { cause }), { code: 'workflow_outcome_unresolved' });
     }
+}
+
+export function updateAutomationSchedulePolicy(
+    credentials: AuthCredentials,
+    automationId: string,
+    input: AutomationTriggerPatchRequest,
+    context: AutomationRequestContext,
+    signal?: AbortSignal,
+): Promise<AutomationDefinitionDetail> {
+    const body = AutomationTriggerPatchRequestSchema.parse(input);
+    return readAutomationMutationReceipt(requestAutomation(credentials, context, `/v3/automations/${encodeURIComponent(automationId)}/triggers`, {
+        method: 'PATCH',
+        headers: getAutomationAuthHeaders(credentials, { includeJsonContentType: true }),
+        body: JSON.stringify(body), signal,
+    }), raw => AutomationDefinitionDetailSchema.parse(raw));
 }
 
 /** Withdraw exactly the addressed peer attachment through the existing V3 route. */
