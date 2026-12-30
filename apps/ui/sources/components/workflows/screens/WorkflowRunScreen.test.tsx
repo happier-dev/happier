@@ -95,6 +95,8 @@ import { readNewSessionAutomationHandoffSeed, storeNewSessionAutomationHandoffSe
 import { readTriggerWorkflowSeed, storeTriggerWorkflowSeed } from '../triggers/triggerWorkflowSeed';
 import { WorkflowRunScreen } from './WorkflowRunScreen';
 import { createWorkflowPublicationApprovalArtifact } from '@/dev/testkit/fixtures/workflowPublicationApprovalFixture';
+import { createExperimentRoute } from '@/components/experiments/experimentRoute';
+import { ExperimentTryDetails } from '@/components/experiments/ExperimentTryDetails';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { WorkflowEditorHostScreen, type WorkflowEditorSource } from './WorkflowEditorHostScreen';
 import { WorkflowEditorBody } from './WorkflowEditorBody';
@@ -195,7 +197,7 @@ const startResponse = vi.hoisted(() => vi.fn());
 const sourceAccessResponse = vi.hoisted(() => vi.fn());
 const catalogResponse = vi.hoisted(() => vi.fn());
 const routerSpy = vi.hoisted(() => ({ push: vi.fn(), back: vi.fn() }));
-const routeState = vi.hoisted((): { runId: string; invocationId?: string; serverId?: string; editFailedStep?: string; review?: string; runAgain?: string } => ({ runId: '11111111-1111-4111-8111-111111111111' }));
+const routeState = vi.hoisted((): { runId: string; invocationId?: string; serverId?: string; editFailedStep?: string; review?: string; runAgain?: string; try?: string } => ({ runId: '11111111-1111-4111-8111-111111111111' }));
 const workspaceRoute = vi.hoisted(() => ({ pathname: '/' }));
 const platformViewport = vi.hoisted(() => ({ width: 800, height: 600, scale: 1, fontScale: 1 }));
 // Per-Action transport replies. The real detail client still parses every reply.
@@ -2375,6 +2377,36 @@ describe('WorkflowRunScreen', () => {
             expect(screen.findAllHostsByTestId('workflow-run-header').flatMap((header) => header.findAll((node) => node.props.role === 'heading'
                 || node.props.accessibilityRole === 'header'))).toHaveLength(0);
         } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('opens the exact try when another link addresses the same mounted Experiment', async () => {
+        const run = createWorkflowRunSummaryFixture({ state: 'running', origin: { kind: 'direct' } });
+        const index = createWorkflowInvocationIndexFixture({ id: 'trial-frame', runId: run.id, lifecycle: 'running' });
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({
+            kind: 'happier.workflow-progress.v1', attempt: index.attempt, logicalInvocationRecordId: index.id,
+            invocationPath: { blockId: 'trials', scope: [{ kind: 'iteration', blockId: 'trials', index: 0 }] },
+            blockKind: 'loop', frame: { ownerBlockId: 'trials', source: { kind: 'iteration', index: '0' } },
+            container: { kind: 'body', nextBlockOrdinal: '0' },
+        });
+        const follow = (tryId: string) => {
+            const url = new URL(createExperimentRoute(run.id, undefined, tryId), 'https://happier.test');
+            routeState.try = url.searchParams.get('try') ?? undefined;
+        };
+        follow('before');
+        const screen = await renderRunScreen({
+            run, definition: { ...DEFINITION, starterOrigin: IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN },
+            invocations: [index], invocationDetails: [{ index, parentRevision: run.revision, progress }],
+        });
+        try {
+            const selectedTry = () => screen.findAllByType(ExperimentTryDetails)[0]?.props.openId;
+            await vi.waitFor(() => expect(selectedTry()).toBe('before'));
+            follow('trials:0');
+            await screen.update(createRunScreenElement());
+            await vi.waitFor(() => expect(selectedTry()).toBe('trials:0'));
+        } finally {
+            routeState.try = undefined;
             await screen.unmount();
         }
     });
