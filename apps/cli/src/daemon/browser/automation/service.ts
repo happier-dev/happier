@@ -460,6 +460,7 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
           return { ...outcome.result, controlEpochAfter };
         }
         const cancelReason = execution.reason === 'view_closed' || execution.reason === 'owner_disconnected'
+          || (execution.reason === 'human_interrupted' && completion === 'stopped')
           ? execution.reason : 'user_canceled';
         const result = BrowserAutomationActionResultV1Schema.parse({ ...outcome.result,
           status: 'canceled', errorCode: cancelReason, controlEpochAfter,
@@ -491,7 +492,7 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
   async function recordHumanInput(cancelInput: BrowserAutomationViewRef & BrowserControllerAuthority & Readonly<{ viewerId?: string }>): Promise<BrowserAutomationCancelResult> {
     const runtime = runtimeFor(cancelInput);
     const activeRequesterRef = runtime.activeRequesterRef;
-    const interruption = runtime.inputControl.takeOver();
+    const interruption = runtime.inputControl.takeOver(cancelInput.authority === 'present_user' ? 'human_interrupted' : 'user_canceled');
     // The screen that asks gets control, also from another person's screen. That screen's held
     // pointer is let go, and its later input is refused until it asks in turn.
     const replacesViewer = cancelInput.viewerId !== undefined && runtime.humanViewers.has(cancelInput.viewerId)

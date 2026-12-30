@@ -267,7 +267,8 @@ it.each([
   } finally { path.service.dispose(); path.control.dispose(); }
 });
 
-async function createRealAutomationPath(name: string, featureGate: BrowserDaemonFeatureGate = allowAllBrowserGate()) {
+async function createRealAutomationPath(name: string, featureGate: BrowserDaemonFeatureGate = allowAllBrowserGate(),
+  beforePageCommand?: (method: string) => Promise<void>) {
   const calls: Array<{ method: string; params?: Record<string, unknown> }> = [];
   const listeners = new Set<BrowserSidecarCdpEventSubscriber>();
   const element = { id: 'submit', nodeType: 1, tagName: 'BUTTON', textContent: name, children: [], parentElement: null,
@@ -279,6 +280,7 @@ async function createRealAutomationPath(name: string, featureGate: BrowserDaemon
     subscribeCdpEvents: (listener: BrowserSidecarCdpEventSubscriber) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
     dispatchPageCommand: async (input: { method: string; params?: Record<string, unknown> }) => {
       calls.push(input);
+      await beforePageCommand?.(input.method);
       const snapshotRead = snapshotReadBoundaryFixture(input);
       if (snapshotRead !== undefined) return snapshotRead;
       if (input.method === 'Runtime.evaluate') {
@@ -304,6 +306,40 @@ async function createRealAutomationPath(name: string, featureGate: BrowserDaemon
 }
 
 describe('daemon browser runtime action executor', () => {
+  it('carries busy and human takeover to the Agent before any browser input is sent', async () => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let holdLocatorResolution = false;
+    const path = await createRealAutomationPath('Submit', allowAllBrowserGate(), async method => {
+      if (method !== 'Runtime.evaluate' || !holdLocatorResolution) return;
+      entered.resolve();
+      await release.promise;
+    });
+    const executor = createActionExecutor(createActionExecutorBoundaryFixture({ runtimeActionExecute: path.execute }));
+    const context = { surface: 'agent', authority: 'account_automation', bypassApprovals: true } as const;
+    const request = { ...automationRequest('click', { selector: '#submit' }), navigationGeneration: path.navigationGeneration };
+    holdLocatorResolution = true;
+    const pending = executor.execute('browser.automation.click', request, context);
+    try {
+      await Promise.race([entered.promise, pending.then(result => { throw new Error(JSON.stringify(result)); })]);
+      expect(await executor.execute('browser.automation.click', { ...request, automationRequestId: 'concurrent-click' }, context))
+        .toMatchObject({ ok: true, result: { status: 'failed', errorCode: 'automation_busy' } });
+
+      const takeover = path.service.recordHumanInput({ ...browserAutomationView, authority: 'present_user' });
+      release.resolve();
+      expect(await takeover).toEqual({ ok: true, completion: 'stopped' });
+      expect(await pending).toMatchObject({ ok: true, result: {
+        status: 'canceled', errorCode: 'human_interrupted', resultSummary: { completion: 'stopped' },
+      } });
+      expect(path.calls.filter(call => call.method.startsWith('Input.'))).toEqual([]);
+    } finally {
+      release.resolve();
+      await pending;
+      path.service.dispose();
+      path.control.dispose();
+    }
+  });
+
   it('lets a Try it Run Session use its guest view on the custodian’s Machine', async () => {
     const path = await createRealAutomationPath('Submit');
     try {
