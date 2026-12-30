@@ -154,6 +154,31 @@ describe('Account transition Automation recovery', () => {
         })).toEqual([{ automationId: 'automation-old', status: 'already_plain' }]);
         expect(writes).toEqual([]);
     });
+    const destination = { connectionId: 'connection-a', endpoint: { kind: 'direct', audience: 'direct', id: 'destination-a' } };
+    it.each([
+        { hostedDataViewAlert: { destination, condition: {
+            kind: 'percent_change', series: { kind: 'result', producer: { blockId: 'data-view', scope: { kind: 'current' } }, path: [] },
+            cooldownMs: 900_000, direction: 'increase', percentThreshold: 25, minAbsoluteChange: 1, minPercentChange: 0, seasonality: 'none',
+        } } },
+        { hostedDataViewDigest: { destination } },
+    ])('omits plain Channel delivery from the encrypted Account migration request (%j)', async delivery => {
+        const observation = { kind: 'observationOnly', templateVersion: 4, ...delivery };
+        const templateCiphertext = JSON.stringify(observation);
+        const directive = await buildAccountEncryptionMigrationAutomations({
+            accountId: 'account-a', fromMode: 'plain', toMode: 'e2ee', sourceStorage: PLAIN_ACCOUNT_SCOPED_STORAGE_FIXTURE,
+            targetCredentials: typed, targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 2 }),
+            inventory: { templates: [{ ...row(templateCiphertext), triggerDefinitionEnvelopes: [] }], runs: [] },
+        });
+        expect(directive.action).toBe('migrate');
+        if (directive.action !== 'migrate') throw new Error('Expected encrypted migration');
+        expect(JSON.parse(directive.templates[0]!.templateCiphertext)).toEqual({ kind: 'observationOnly', templateVersion: 5 });
+
+        const scheduleOnly = await convertAccountEncryptionMigrationTemplate({ id: 'automation-old', templateCiphertext, toMode: 'e2ee' });
+        expect(JSON.parse(scheduleOnly)).toEqual({ kind: 'observationOnly', templateVersion: 5 });
+        const plain = await convertAccountEncryptionMigrationTemplate({ id: 'automation-old', templateCiphertext, toMode: 'plain' });
+        expect(JSON.parse(plain)).toEqual({ ...observation, templateVersion: 5 });
+    });
+
     it('normalizes retained occurrence evidence before deriving transition equality', async () => {
         const targetCredentials = { token: 'target', secret: Buffer.from(new Uint8Array(32).fill(7)).toString('base64url') };
         const knownEvidence = { v: 1 as const, kind: 'schedule' as const, scheduledFor: 1234 };

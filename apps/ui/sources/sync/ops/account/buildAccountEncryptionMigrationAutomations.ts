@@ -86,7 +86,14 @@ export async function convertAccountEncryptionMigrationTemplate(params: Readonly
     resolveSession?: MigrationTemplateSessionResolver;
 }>): Promise<string> {
     const observationOnly = parseAutomationObservationOnlyDefinitionV1(params.templateCiphertext);
-    if (observationOnly) return JSON.stringify({ ...observationOnly, templateVersion: observationOnly.templateVersion + 1 });
+    if (observationOnly) {
+        const templateVersion = observationOnly.templateVersion + 1;
+        if (params.toMode === 'e2ee') {
+            const { hostedDataViewAlert: _alert, hostedDataViewDigest: _digest, ...publicObservation } = observationOnly;
+            return JSON.stringify({ ...publicObservation, templateVersion });
+        }
+        return JSON.stringify({ ...observationOnly, templateVersion });
+    }
     const envelope = tryDecodeAutomationTemplateEnvelope(params.templateCiphertext);
     if (!envelope) throw new Error(`Invalid automation template envelope (${params.id})`);
     if (params.toMode === 'e2ee' && envelope.kind === AUTOMATION_TEMPLATE_ENVELOPE_KIND) return params.templateCiphertext;

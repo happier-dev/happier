@@ -130,6 +130,11 @@ import {
 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { getWorkflowRun } from '@/app/workflows/workflowRunService';
 import { materializeWorkflowAcceptedSnapshotFixture } from '@/testkit/workflowAcceptedSnapshot';
+import { AutomationObservationOnlyDefinitionV1Schema } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
+import { HostedDataViewDeliveryBindingV1Schema } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
+import { registerAutomationV3Routes } from '@/app/api/routes/automations/registerAutomationV3Routes';
+import { runAutomationScheduleWorkerPass } from '@/app/automations/automationScheduleWorker';
+import { publishHostedDataView } from '@/app/dataViews/hostedDataViewPublication';
 
 const SESSION_OWNER_MATERIAL = {
     type: "legacy",
@@ -1327,6 +1332,107 @@ describe("account encryption migration .7 SQLite matrix", () => {
                 expect(await db.artifact.findUniqueOrThrow({ where: { id: artifactId }, include: { revisions: true } }))
                     .toEqual(committed);
             }
+        } finally { await app.close(); }
+    });
+
+    it('requires renewed consent for a scheduled hosted Data View alert after switching to encrypted', async () => {
+        harness.resetEnv({
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+            HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY: 'home',
+        });
+        const owner = await createRecipient('plain', 38);
+        const accountId = owner.id;
+        const artifactHeader = { kind: 'data-view.v1', title: 'Checkout trend' };
+        const analyticsDefinition = { operation: 'trend', input: { metric: 'checkout' } } as const;
+        const artifactBody = { body: analyticsDefinition };
+        const created = await createArtifact({
+            actorUserId: accountId, artifactId: randomUUID(),
+            header: privacyKit.decodeBase64(encodePlainArtifactStoredContent(artifactHeader)),
+            body: privacyKit.decodeBase64(encodePlainArtifactStoredContent(artifactBody)),
+            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+        });
+        if (!created.ok) throw new Error(created.error);
+        const artifact = created.artifact;
+        const connectionId = randomUUID();
+        const deliveryBinding = HostedDataViewDeliveryBindingV1Schema.parse({
+            connectionId, connectionRevision: 1, destinationDigest: 'a'.repeat(64),
+            credentialResourceId: randomUUID(), credentialRevision: 1,
+        });
+        const view = await publishHostedDataView({
+            actorAccountId: accountId, id: randomUUID(), viewArtifactId: artifact.id, viewRevision: artifact.bodyVersion,
+            source: { kind: 'analytics_view', definition: analyticsDefinition },
+            deliveryIntent: 'alert', consent: { cloudMayReadSource: true, deliveryBinding },
+        });
+        if (!view.ok) throw new Error(view.code);
+        const observation = AutomationObservationOnlyDefinitionV1Schema.parse({
+            kind: 'observationOnly', templateVersion: 1,
+            hostedDataViewAlert: {
+                condition: {
+                    kind: 'threshold', seasonality: 'none', direction: 'above', threshold: 15, cooldownMs: 0,
+                    series: { kind: 'result', producer: { blockId: 'data-view', scope: { kind: 'current' } }, path: [] },
+                },
+                destination: { connectionId, endpoint: { kind: 'direct', audience: 'direct', id: '12345' } },
+            },
+        });
+        const scheduledAt = new Date(Date.now() + 15 * 60_000);
+        const automation = await db.automation.create({ data: {
+            accountId, name: 'Scheduled Data View alert',
+            cloudJobKind: 'data_view_run', cloudDataViewId: view.id, cloudDataViewRevision: view.revision,
+            templateVersion: observation.templateVersion, templateCiphertext: JSON.stringify(observation),
+            triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'interval',
+                everyMs: 15 * 60_000, nextRunAt: scheduledAt } },
+        } });
+        const account = await db.account.findUniqueOrThrow({ where: { id: accountId } });
+        const fingerprints = deriveAccountEncryptionMigrationKeyFingerprints(account);
+        const dataKey = owner.randomBytes(32);
+        const encryptedKey = await sealAccountRecipientDataKey({
+            purpose: 'artifact', dataKey, randomBytes: owner.randomBytes,
+            recipient: { kind: 'other', recipient: projectVerifiedOtherResourceRecipientV1(owner.enrollment.binding) },
+        });
+        const convertedObservation = {
+            kind: 'observationOnly', templateVersion: automation.templateVersion + 1,
+        };
+        const payload = await signRetainedPlainToE2eeRequest(owner, { request: {
+            toMode: 'e2ee', expectedAccountVersion: account.seq, expectedSettingsVersion: account.settingsVersion,
+            expectedSigningKeyFingerprint: fingerprints.signingKeyFingerprint,
+            expectedContentKeyFingerprint: fingerprints.contentKeyFingerprint,
+            settingsContent: null, connectedServices: { action: 'assert_empty' }, machines: { action: 'assert_empty' },
+            todos: { action: 'assert_empty' }, sessions: { action: 'assert_empty' },
+            ...EMPTY_AMENDMENT9_DIRECTIVES,
+            artifacts: { action: 'migrate', items: [{
+                artifactId: artifact.id, expectedHeaderVersion: artifact.headerVersion, expectedBodyVersion: artifact.bodyVersion,
+                expectedDataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, dataEncryptionKey: encryptedKey.encryptedDataKey,
+                header: privacyKit.encodeBase64(await sealSessionDataKeyBundleV0(artifactHeader, dataKey)),
+                body: privacyKit.encodeBase64(await sealSessionDataKeyBundleV0(artifactBody, dataKey)),
+                recipientKeyEnvelopes: [], revisions: [], blobs: [],
+            }] },
+            automations: { action: 'migrate', runs: [], templates: [{
+                automationId: automation.id, expectedTemplateVersion: automation.templateVersion,
+                templateCiphertext: JSON.stringify(convertedObservation), triggerDefinitionEnvelopes: [],
+            }] },
+            keyProof: { v: 1, publicKey: privacyKit.encodeBase64(owner.signing.publicKey), ...owner.binding },
+        } });
+
+        const app = createTestApp();
+        const headers = { 'x-test-user-id': accountId, ...currentCompatibilityHeaders() };
+        try {
+            registerAutomationV3Routes(app);
+            const switched = await app.inject({ method: 'POST', url: '/v1/account/encryption/migrate', headers, payload });
+            expect(switched.statusCode, switched.body).toBe(200);
+            expect(switched.json()).toMatchObject({ mode: 'e2ee' });
+            const stored = await db.automation.findUniqueOrThrow({ where: { id: automation.id } });
+            expect(JSON.parse(stored.templateCiphertext)).toEqual(convertedObservation);
+            expect(stored.armedWorkflowGrant).toBeNull();
+
+            const review = await app.inject({ method: 'GET', url: `/v3/automations/${automation.id}?dataViewReview=1`, headers });
+            expect(review.statusCode, review.body).toBe(200);
+            expect(review.json()).toMatchObject({ hostedDataViewDeliveryReview: { kind: 'view_changed' } });
+
+            await runAutomationScheduleWorkerPass({ now: scheduledAt });
+            expect(await db.automationRun.findFirst({ where: { automationId: automation.id, scheduledAt } })).toMatchObject({
+                state: 'failed', errorCode: 'data_view_revision_invalidated', cloudDataViewRevision: view.revision,
+                claimedAt: null, startedAt: null, hostedDataViewDeliveryOutcome: null, dataViewResultCiphertext: null,
+            });
         } finally { await app.close(); }
     });
 
