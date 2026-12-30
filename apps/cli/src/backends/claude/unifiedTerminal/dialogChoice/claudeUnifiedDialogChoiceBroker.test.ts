@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CLAUDE_UNIFIED_TERMINAL_DIALOG_CHOICE_REQUEST_SOURCE } from '@happier-dev/agents';
-import { SESSION_RPC_METHODS } from '@happier-dev/protocol';
+import { SESSION_RPC_METHODS, type StructuredQuestionResponseV1 } from '@happier-dev/protocol';
 
 import type { AgentState } from '@/api/types';
 import { createPermissionHandlerSessionStub } from '../../utils/permissionHandler.testkit';
@@ -103,12 +103,12 @@ describe('ClaudeUnifiedDialogChoiceBroker lifecycle', () => {
     const answer = { id: 'effort', structuredAnswersV1: { answer: ['confirm'] } };
 
     try {
-      const respond = client.rpcHandlerManager.getHandler(SESSION_RPC_METHODS.SESSION_USER_QUESTION_ANSWER_V1);
+      const respond = client.rpcHandlerManager.getHandler<StructuredQuestionResponseV1>(SESSION_RPC_METHODS.SESSION_USER_QUESTION_ANSWER_V1);
       expect(respond).toBeTypeOf('function');
       await expect(respond!(answer))
         .rejects.toMatchObject({ publicErrorCode: 'STRUCTURED_QUESTION_RECEIVER_NOT_OWNER' });
       expect(client.agentState.requests.effort).toBeDefined();
-      await expect(client.rpcHandlerManager.getHandler(SESSION_RPC_METHODS.SESSION_STRUCTURED_QUESTION_RESPOND_V1)!(answer))
+      await expect(client.rpcHandlerManager.getHandler<StructuredQuestionResponseV1>(SESSION_RPC_METHODS.SESSION_STRUCTURED_QUESTION_RESPOND_V1)!(answer))
         .resolves.toEqual({ ok: true });
       await expect(pending).resolves.toMatchObject({ dialogId: 'effort_change', choice: 'confirm' });
     } finally {

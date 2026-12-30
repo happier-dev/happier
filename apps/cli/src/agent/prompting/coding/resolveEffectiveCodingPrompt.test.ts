@@ -124,6 +124,7 @@ describe('resolveEffectiveCodingPromptText', () => {
   it('leaves tool availability to the actual Claude runtime', async () => {
     const input = {
       credentials: createCredentials(),
+      settings: {},
       profileId: null,
       providerId: 'claude',
       memoryRecallGuidanceEnabled: false,
