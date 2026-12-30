@@ -35,7 +35,7 @@ export function readRetainedSessionSurfaceItem(options: Pick<SessionSystemRecord
     if (failure) return failure;
     const outcome = snapshot.data && options.repository.readOpenedSurfaceItem(snapshot.data, options.readContentContext());
     if (!outcome || !snapshot.data) return null;
-    return { status: 'ready', item: { itemId: options.itemId, revision: snapshot.data.revision,
+    return { status: 'ready', item: { itemId: options.itemId, revision: snapshot.data.revision, changedAt: Date.parse(snapshot.data.updatedAt),
         ...(snapshot.data.contentWrittenByViewer ? { contentWrittenByViewer: snapshot.data.contentWrittenByViewer } : {}),
         state: deriveSessionBoardItemState({ revision: snapshot.data.revision, outcome }, { complete: false }) },
         freshness: snapshot.freshness, reachability: snapshot.reachability, loading: snapshot.loading };
@@ -71,6 +71,7 @@ export function observeSessionSurfaceItem(options: SessionSystemRecordObservatio
             if (!isCurrent()) return;
             const item: SessionBoardItemProjection = {
                 itemId: options.itemId, revision: next.data?.revision ?? null,
+                ...(next.data ? { changedAt: Date.parse(next.data.updatedAt) } : {}),
                 ...(next.data?.contentWrittenByViewer ? { contentWrittenByViewer: next.data.contentWrittenByViewer } : {}),
                 state: deriveSessionBoardItemState(outcome && next.data ? { revision: next.data.revision, outcome } : undefined, { complete: false }),
             };

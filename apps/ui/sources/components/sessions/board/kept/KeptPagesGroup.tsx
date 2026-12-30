@@ -44,6 +44,11 @@ export function KeptPagesSection(props: Readonly<{ pages: readonly KeptPage[]; p
     );
 }
 
+/** A live page at its place in the Session that made it. */
+export const keptPageHref = ({ sessionId, serverId, itemId }: Pick<KeptPage, 'sessionId' | 'serverId' | 'itemId'>) => buildSessionDetailsHref({
+    sessionId, serverId, details: { kind: 'board', focusTarget: { kind: 'item', itemId } },
+});
+
 function KeptPageRow({ page, pictures, testID }: Readonly<{ page: KeptPage; pictures?: ResultPictureSize; testID: string }>) {
     const { serverId, sessionId, itemId } = page;
     const router = useRouter();
@@ -59,9 +64,7 @@ function KeptPageRow({ page, pictures, testID }: Readonly<{ page: KeptPage; pict
         open={{
             label: t('sessionWork.cameBack.open.page'),
             // In its own Session the page opens beside the chat; from anywhere else, at its place in that Session.
-            onPress: () => reveal ? reveal(itemId) : router.push(buildSessionDetailsHref({
-                sessionId, serverId, details: { kind: 'board', focusTarget: { kind: 'item', itemId } },
-            }) as never),
+            onPress: () => reveal ? reveal(itemId) : router.push(keptPageHref(page) as never),
         }} />;
 }
 

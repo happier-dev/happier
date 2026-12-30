@@ -16,7 +16,7 @@ import { ArtifactReadBatchInputV1Schema } from '@happier-dev/protocol/artifacts/
 
 import {
     createDeferred, createPlainSessionByIdResponseFixture, createSessionAccessFixture, createSessionFixture,
-    pressTestInstanceAsync, renderScreen, standardCleanup,
+    invokeTestInstanceHandler, pressTestInstanceAsync, renderScreen, standardCleanup,
 } from '@/dev/testkit';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -29,12 +29,15 @@ import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessi
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { act, renderHook } from '@/dev/testkit/hooks/renderHook';
 
-vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+// The native list draws nothing in this renderer; the shared stand-in draws every row it is given.
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(
+    (await import('@/dev/testkit/mocks/virtualizedList')).createCapturingFlatListMock().module));
 vi.mock('react-native-gesture-handler', async () => (await import('@/dev/testkit/mocks/gestureHandler')).createGestureHandlerMock());
-const navigation = vi.hoisted(() => ({ push: vi.fn() }));
+const navigation = vi.hoisted(() => ({ push: vi.fn(), pushRetainingCurrent: vi.fn(), params: {} as Record<string, string> }));
 vi.mock('@/components/appShell/workspace/destinationRoute', async importOriginal => ({
     ...await importOriginal<typeof import('@/components/appShell/workspace/destinationRoute')>(),
     useRouter: () => navigation,
+    useLocalSearchParams: () => navigation.params,
 }));
 
 installDisconnectedServerSocketBoundary();
@@ -47,6 +50,9 @@ const { useKeptPages } = await import('./useKeptPages');
 const { useKeepPage } = await import('./useKeepPage');
 const { useKeepPageMenu } = await import('./useKeepPageMenu');
 const { KeptPagesGroup } = await import('./KeptPagesGroup');
+const { AllResultsScreen } = await import('@/components/results/AllResultsScreen');
+const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+const { formatShortRelativeTime } = await import('@/utils/time/formatShortRelativeTime');
 const { usePageParts } = await import('./usePageParts');
 const { ArrangePagePanel } = await import('../ArrangePagePanel');
 const { readPresentationNotice, retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
@@ -591,6 +597,30 @@ describe('Keep in Overview through the owner Action and Artifact', () => {
             kept: { kind: 'value', value: false },
         } } }]);
         expect(sessionWrites).toEqual([]);
+    });
+
+    it('lists a kept live page in All results as the newest there is, and opens the page itself', async () => {
+        const writer = await renderHook(() => page());
+        await act(async () => expect(await writer.getCurrent().keep()).toMatchObject({ ok: true }));
+        await writer.unmount();
+        await reopen();
+        navigation.params = { serverId, sessionId };
+        const before = keptReads().length;
+        const screen = await renderScreen(<AppPaneProvider><AllResultsScreen /></AppPaneProvider>);
+        const rowId = `results:page:${itemId}`;
+        await act(async () => {
+            const stage = screen.findHostByTestId('results:collection:stage');
+            if (stage) invokeTestInstanceHandler(stage, 'onLayout', { nativeEvent: { layout: { x: 0, y: 0, width: 1440, height: 900 } } });
+        });
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(pageTitle));
+        expect(screen.getTextContent()).toContain(t('sessionWork.allResults.alwaysNewest'));
+        expect(screen.getTextContent()).toContain(formatShortRelativeTime(Date.parse(recordFixture(itemId).updatedAt)));
+        expect(screen.findHostByTestId('results:empty')).toBeNull();
+        // "You keep here" and this list share one read of what is kept.
+        expect(keptReads()).toHaveLength(before + 1);
+        await screen.pressByTestIdAsync(rowId);
+        expect(navigation.pushRetainingCurrent).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(itemId));
+        await screen.unmount();
     });
 
     it('keeps both acknowledged pages when two edits contend on the layout revision', async () => {

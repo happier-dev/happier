@@ -8,6 +8,8 @@ type AllResultsCopy = Readonly<{
     /** What a snapshot somebody posted of a live page is. */
     snapshot: string;
     version: string;
+    /** In the version's place, for a live page: it has none and always shows what is so now. */
+    alwaysNewest: string;
     /** Beside the returned version, once a newer one was saved. */
     latest: (params: Readonly<{ n: number }>) => string;
     /** From an earlier version of an opened result to the newest one. */
@@ -39,6 +41,7 @@ export const allResultsTranslations = {
         result: 'Result',
         snapshot: 'Snapshot',
         version: 'Version',
+        alwaysNewest: 'Always the newest',
         latest: ({ n }) => `Latest: ${n}`,
         goToVersion: ({ n }) => `Go to version ${n}`,
         openVersion: ({ n }) => `Open version ${n}`,
@@ -63,6 +66,7 @@ export const allResultsTranslations = {
         result: 'Ergebnis',
         snapshot: 'Momentaufnahme',
         version: 'Version',
+        alwaysNewest: 'Immer die neueste',
         latest: ({ n }) => `Neueste: ${n}`,
         goToVersion: ({ n }) => `Zu Version ${n}`,
         openVersion: ({ n }) => `Version ${n} öffnen`,
@@ -87,6 +91,7 @@ export const allResultsTranslations = {
         result: 'Resultado',
         snapshot: 'Instantánea',
         version: 'Versión',
+        alwaysNewest: 'Siempre la más reciente',
         latest: ({ n }) => `Última: ${n}`,
         goToVersion: ({ n }) => `Ir a la versión ${n}`,
         openVersion: ({ n }) => `Abrir la versión ${n}`,
@@ -111,6 +116,7 @@ export const allResultsTranslations = {
         result: 'Résultat',
         snapshot: 'Instantané',
         version: 'Version',
+        alwaysNewest: 'Toujours la plus récente',
         latest: ({ n }) => `Dernière : ${n}`,
         goToVersion: ({ n }) => `Aller à la version ${n}`,
         openVersion: ({ n }) => `Ouvrir la version ${n}`,
@@ -135,6 +141,7 @@ export const allResultsTranslations = {
         result: 'Risultato',
         snapshot: 'Istantanea',
         version: 'Versione',
+        alwaysNewest: 'Sempre la più recente',
         latest: ({ n }) => `Ultima: ${n}`,
         goToVersion: ({ n }) => `Vai alla versione ${n}`,
         openVersion: ({ n }) => `Apri la versione ${n}`,
@@ -159,6 +166,7 @@ export const allResultsTranslations = {
         result: 'Resultado',
         snapshot: 'Instantâneo',
         version: 'Versão',
+        alwaysNewest: 'Sempre a mais recente',
         latest: ({ n }) => `Mais recente: ${n}`,
         goToVersion: ({ n }) => `Ir para a versão ${n}`,
         openVersion: ({ n }) => `Abrir a versão ${n}`,
@@ -183,6 +191,7 @@ export const allResultsTranslations = {
         result: 'Resultat',
         snapshot: 'Instantània',
         version: 'Versió',
+        alwaysNewest: 'Sempre la més recent',
         latest: ({ n }) => `Darrera: ${n}`,
         goToVersion: ({ n }) => `Ves a la versió ${n}`,
         openVersion: ({ n }) => `Obre la versió ${n}`,
@@ -207,6 +216,7 @@ export const allResultsTranslations = {
         result: 'Wynik',
         snapshot: 'Migawka',
         version: 'Wersja',
+        alwaysNewest: 'Zawsze najnowsza',
         latest: ({ n }) => `Najnowsza: ${n}`,
         goToVersion: ({ n }) => `Przejdź do wersji ${n}`,
         openVersion: ({ n }) => `Otwórz wersję ${n}`,
@@ -231,6 +241,7 @@ export const allResultsTranslations = {
         result: 'Результат',
         snapshot: 'Снимок',
         version: 'Версия',
+        alwaysNewest: 'Всегда последняя',
         latest: ({ n }) => `Последняя: ${n}`,
         goToVersion: ({ n }) => `К версии ${n}`,
         openVersion: ({ n }) => `Открыть версию ${n}`,
@@ -255,6 +266,7 @@ export const allResultsTranslations = {
         result: '成果',
         snapshot: 'スナップショット',
         version: 'バージョン',
+        alwaysNewest: '常に最新',
         latest: ({ n }) => `最新: ${n}`,
         goToVersion: ({ n }) => `バージョン ${n} へ`,
         openVersion: ({ n }) => `バージョン ${n} を開く`,
@@ -279,6 +291,7 @@ export const allResultsTranslations = {
         result: '成果',
         snapshot: '快照',
         version: '版本',
+        alwaysNewest: '始终最新',
         latest: ({ n }) => `最新：${n}`,
         goToVersion: ({ n }) => `前往版本 ${n}`,
         openVersion: ({ n }) => `打开版本 ${n}`,
@@ -303,6 +316,7 @@ export const allResultsTranslations = {
         result: '成果',
         snapshot: '快照',
         version: '版本',
+        alwaysNewest: '一律最新',
         latest: ({ n }) => `最新：${n}`,
         goToVersion: ({ n }) => `前往版本 ${n}`,
         openVersion: ({ n }) => `開啟版本 ${n}`,

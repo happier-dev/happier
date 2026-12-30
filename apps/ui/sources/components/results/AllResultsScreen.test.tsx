@@ -404,7 +404,8 @@ describe('/projects/results', () => {
         const page = await openPage({ serverId: serverId(), sessionId });
         await vi.waitFor(() => expect(page.findHostByTestId(row(200))).not.toBeNull());
         expect(fixture.pages.map(page => page.headers)).toEqual([200]);
-        expect(artifactRequests().map(url => url.pathname)).toEqual(['/v1/artifacts']);
+        // One list of results and, once, the person's own list of kept live pages.
+        expect(artifactRequests().map(url => url.pathname)).toEqual(['/v1/artifacts', expect.stringMatching(/^\/v1\/artifacts\/(?!11111111)/u)]);
     });
 });
 

@@ -12,9 +12,11 @@ export type KeptPage = KeptPageEntryV1 & Readonly<{
     title: string | null;
     /** The page itself, for its small picture. A drawn widget has none. */
     page?: PluginHostedHtmlSourceV1;
+    /** When the page itself was last written. */
+    changedAt?: number;
 }>;
 
-type KeptPagePresentation = Pick<KeptPage, 'availability' | 'title' | 'page'>;
+type KeptPagePresentation = Pick<KeptPage, 'availability' | 'title' | 'page' | 'changedAt'>;
 
 export type KeptPages = Readonly<{
     entries: readonly KeptPage[];
@@ -61,13 +63,14 @@ export function useKeptPages(input: Readonly<{
                     const state = item.status === 'ready' ? item.item.state : undefined;
                     if (state?.kind === 'loading') return;
                     const presentation: KeptPagePresentation = state?.kind === 'ready'
-                        ? { availability: 'available', title: state.item.title,
+                        ? { availability: 'available', title: state.item.title, changedAt: item.status === 'ready' ? item.item.changedAt : undefined,
                             ...(state.item.source.kind === 'hostedHtml' ? { page: state.item.source.source } : {}) }
                         : { availability: state?.kind === 'removed' ? 'gone' : 'unavailable', title: null };
                     setHeld(previous => {
                         const current = previous?.observation === observation ? previous.presentations : undefined;
                         const heldPage = current?.get(page.id);
-                        if (heldPage?.availability === presentation.availability && heldPage.title === presentation.title && heldPage.page === presentation.page) return previous;
+                        if (heldPage?.availability === presentation.availability && heldPage.title === presentation.title && heldPage.page === presentation.page
+                            && heldPage.changedAt === presentation.changedAt) return previous;
                         return { observation, presentations: new Map(current).set(page.id, presentation) };
                     });
                 },

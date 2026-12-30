@@ -10,6 +10,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
+import { useConversationName } from '@/components/sessions/presentation/useConversationName';
 import { useSessionMachineTarget } from '@/components/sessions/model/useSessionMachineTarget';
 import { useReturnedRunName, useReturnedRunsRead } from '@/components/results/returnedRunName';
 import { useWorkspaceFileOpener, type WorkspaceFileOpenTarget } from '@/components/workspaces/files/useWorkspaceFileOpener';
@@ -143,6 +144,12 @@ export function ArtifactFileProvenance(props: Readonly<{
     return <ProvenanceText icon="file-text" session={label} machine={null} presentation="chip" wrap
         chevron={openTarget !== null} testID={props.testID}
         onPress={openTarget ? () => { void open(openTarget); } : undefined} />;
+}
+
+/** The conversation something came from, by its name; nothing while that isn't known. */
+export function ConversationProvenanceLine({ serverId, sessionId, testID }: Readonly<{ serverId: string; sessionId: string; testID?: string }>) {
+    const name = useConversationName(serverId, sessionId);
+    return name === null ? null : <ProvenanceText icon="chat-circle" session={name} machine={null} presentation="line" testID={testID} />;
 }
 
 function ProvenanceText(props: Readonly<{
