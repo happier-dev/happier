@@ -1,8 +1,7 @@
 import { useState, type ComponentProps } from 'react';
-import { Menu, usePluginTheme } from '@happier-dev/plugin-ui';
 import {
-    HappierSelectionActionBar, HappierText, type HappierSelectionActionBarAction, type HappierSelectionActionBarHost,
-} from '@happier-dev/plugin-ui/presentation';
+    HappierSelectionActionBar, HappierText, Menu, usePluginTheme, type HappierSelectionActionBarAction, type HappierSelectionActionBarHost,
+} from '@happier-dev/plugin-ui';
 import { useDocumentPreviewCopy } from '../copy.js';
 import { OfficeGlyph, useNarrowOfficePage } from './officeUi.js';
 

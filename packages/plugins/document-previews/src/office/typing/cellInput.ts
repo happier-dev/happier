@@ -48,7 +48,7 @@ function numericValue(text: string, decimal: string): number | undefined {
     const [whole, fraction] = fractions;
     if (fraction !== undefined && !/^\d+$/u.test(fraction)) return;
     const integer = /^\d*$/u.test(whole) ? whole
-        : /^\d{1,3}([.,'’\u0020\u00a0\u202f])\d{3}(?:\1\d{3})*$/u.test(whole)
+        : /^\d{1,3}([.,'\u2019\u0020\u00a0\u202f])\d{3}(?:\1\d{3})*$/u.test(whole)
             ? whole.replace(/\D/gu, '') : undefined;
     if (integer === undefined || (!integer && fraction === undefined)) return;
     const number = Number(sign + integer + (fraction === undefined ? '' : '.' + fraction) + exponent);
@@ -63,7 +63,7 @@ export function readCellInput(text: string, editable: Editable, locale: string):
     const decimal = new Intl.NumberFormat(locale).formatToParts(1.1).find(part => part.type === 'decimal')?.value ?? '.';
     const number = numericValue(text, decimal);
     if (number !== undefined) return { value: number };
-    const tokens = [...text.matchAll(/[+-]?\d+(?:(?:[.,'’\u0020\u00a0\u202f])\d+)*/gu)];
+    const tokens = [...text.matchAll(/[+-]?\d+(?:(?:[.,'\u2019\u0020\u00a0\u202f])\d+)*/gu)];
     const candidate = tokens.length === 1 ? numericValue(tokens[0][0], decimal) : undefined;
     return { value: text, words: { number: candidate === undefined ? null : { typed: tokens[0][0], shown: tokens[0][0] } } };
 }
