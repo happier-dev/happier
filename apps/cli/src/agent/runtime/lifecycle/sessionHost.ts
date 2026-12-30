@@ -323,9 +323,8 @@ export async function startSessionHost(params: Readonly<{
       if (!speculative) pendingAdmissions -= 1;
     };
   };
-  // Update: the same path as a crash, without the loss. No Session is ended (ending one would end its
-  // Agent); the host stops admitting, writes its holder acknowledgements and exits, and the newer
-  // host adopts every holder, which replays only the output this host never delivered.
+  // Transfer held Agents with outstanding work. The newer host replays only
+  // the output this host never delivered.
   const saveForHandover = async (): Promise<void> => {
     try {
       for (const trackingKey of sessions.keys()) unsaved.add(trackingKey);
@@ -349,12 +348,13 @@ export async function startSessionHost(params: Readonly<{
     // It ends a process with its last Session. Here they stay: ending one would end its Agent.
     void termination.whenTerminated.then(() => exit(SESSION_HOST_HANDOVER_EXIT_CODE));
   };
-  // Not every Agent has a holder, and no Run or open request does: a Session still at work goes on here.
-  const isSettled = async ({ scope }: HostedCommand): Promise<boolean> => {
-    if (!scope?.readLiveWork || scope.activeRunCount) return false;
+  // Not every Agent has a holder, and no active Run or open request does.
+  const readHandoverDisposition = async ({ scope }: HostedCommand): Promise<'working' | 'transfer' | 'end'> => {
+    if (!scope?.readLiveWork || scope.activeRunCount) return 'working';
     // A read that fails proves nothing settled.
     const work = await scope.readLiveWork({ forHandover: true }).catch(() => null);
-    return work !== null && readSessionLiveWorkEligibility(projectSessionLiveWorkItems(work)).eligible;
+    if (work === null || !readSessionLiveWorkEligibility(projectSessionLiveWorkItems(work)).eligible) return 'working';
+    return work.needsHandover ? 'transfer' : 'end';
   };
   const handOverWhenSettled = async (): Promise<void> => {
     if (checkingHandover) return;
@@ -362,10 +362,20 @@ export async function startSessionHost(params: Readonly<{
     try {
       while (!closing) {
         const changesBeforeRead = workChanges;
-        const settled = await Promise.all([...sessions.values()].map(isSettled));
+        const commands = await Promise.all([...sessions].map(async ([trackingKey, command]) => ({
+          trackingKey, command, disposition: await readHandoverDisposition(command),
+        })));
         // Work that arrived during these reads makes them stale: read again before ending anything.
         if (closing || changesBeforeRead !== workChanges) continue;
-        if (settled.every(Boolean)) exitForHandover();
+        const idle = commands.filter(({ disposition }) => disposition === 'end');
+        if (idle.length > 0) {
+          // Keep the endpoint open for each ordinary exit. Its Watch reports completion,
+          // and the daemon's exit owner still delivers any finished Run waiting on it.
+          for (const { trackingKey } of idle) endSession(trackingKey);
+          await Promise.all(idle.map(({ command }) => command.ended));
+          continue;
+        }
+        if (commands.every(({ disposition }) => disposition === 'transfer')) exitForHandover();
         return;
       }
     } finally {

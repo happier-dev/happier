@@ -274,12 +274,22 @@ export function createSessionProviderInputConsumer<Mode, Message>(
     // Held (blocked) rows wait for their person, and so does everything behind them.
     hasAcceptedInputCustody() || (pending?.known && pending.pendingBlockedCount === 0 && pending.pendingCount > 0)
       ? 'active' : pending?.known ? 'settled' : 'unknown';
-  const readLiveWorkFacts = (input: SessionInputLiveWork['input'], tail: RuntimeActivitySnapshotTail | undefined): SessionInputLiveWork => {
+  const readLiveWorkFacts = (
+    rawInput: SessionInputLiveWork['input'],
+    tail: RuntimeActivitySnapshotTail | undefined,
+    forHandover = false,
+  ): SessionInputLiveWork => {
+    const transferInput = forHandover && canHandOverInput();
+    const input = transferInput ? 'settled' : rawInput;
     // Repeating a settled idle to the Home is no work and no doubt about it.
     const session = tail && readSettledIdleRevision(tail.settlement) !== undefined
       ? 'settled' : tail?.custody?.value.state === 'active'
         || tail?.settlement?.committedProjection.state === 'active' ? 'active' : 'unknown';
-    const nativeRuntimeActivity = readNativeRuntimeActivity(opts.session.readNativeRuntimeActivitySnapshot?.());
+    const nativeSnapshot = opts.session.readNativeRuntimeActivitySnapshot?.();
+    const nativeRuntimeActivity = readNativeRuntimeActivity(nativeSnapshot);
+    const nativeWake = nativeSnapshot?.scheduledWake;
+    // A native wake can still be due after the timing window used by live activity has elapsed.
+    const needsHandover = forHandover && (transferInput || (nativeWake && nativeWake.outcome === undefined));
     const metadata = opts.session.getMetadataSnapshot?.();
     const record = metadata && typeof metadata === 'object' && !Array.isArray(metadata)
       ? metadata as Record<string, unknown> : null;
@@ -317,7 +327,8 @@ export function createSessionProviderInputConsumer<Mode, Message>(
       settledAt = undefined;
       observedUnsettled = true;
     }
-    return { session, input, nativeRuntimeActivity, agents, attention, agentsActiveCount, ...(settledAt !== undefined ? { settledAt } : {}) };
+    return { session, input, nativeRuntimeActivity, agents, attention, agentsActiveCount,
+      ...(settledAt !== undefined ? { settledAt } : {}), ...(needsHandover ? { needsHandover: true } : {}) };
   };
   const readLiveWorkNotificationSignature = (tail: RuntimeActivitySnapshotTail | undefined, observedActivity?: SessionInputLiveWork): string => {
     // `settledAt` is re-stamped with the clock by any read that could not prove a settled fact
@@ -553,7 +564,7 @@ export function createSessionProviderInputConsumer<Mode, Message>(
         // An old empty observation cannot prove current Pending settlement.
       }
       const tail = opts.session.readRuntimeActivitySnapshotTail?.();
-      const activity = readLiveWorkFacts(readOpts?.forHandover && canHandOverInput() ? 'settled' : readLiveWorkInput(pending), tail);
+      const activity = readLiveWorkFacts(readLiveWorkInput(pending), tail, readOpts?.forHandover);
       if (contextOnlyPreparation !== null && liveWorkListeners.size > 0) {
         // An observer can read an unannounced preparation as busy. Remember that
         // observation so even an empty result publishes the settlement it needs.

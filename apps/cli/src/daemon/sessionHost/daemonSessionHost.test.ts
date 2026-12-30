@@ -844,6 +844,41 @@ describe('session host launch', () => {
     }
   }, 60_000);
 
+  it('settles an idle Session during stale host handover and still recovers an undelivered Run result', { timeout: 120_000 }, async () => {
+    const { retainExecutionRunWorkerUpdate } = await import('../executionRunRegistry');
+    const first = await createHarness();
+    const idle = await first.spawnSession('handover-idle');
+    const delivery = await first.spawnSession('handover-delivery');
+    await retainExecutionRunWorkerUpdate({
+      sessionId: 'handover-delivery', localId: 'execution-run-worker-update:handover-delivery', wakeParent: true, update: {
+        v: 1, workerKind: 'execution_run', workerId: 'run_handover_delivery', ownerState: 'succeeded',
+        wake: 'finished', headline: 'Run finished', result: 'Finished Run result', canInspect: true,
+      },
+    });
+    for (const socket of hostSockets) socket.destroy();
+    const restarted = await createHarness();
+    const reattached = [idle.record, delivery.record].map((record): TrackedSession => ({
+      trackingKey: record.trackingKey, pid: record.pid, happySessionId: record.happySessionId,
+      startedBy: 'daemon', processStartTimeMs: 1_000, processCommand: HOST_COMMAND,
+      reattachedFromDiskMarker: true, spawnOptions: { directory: testHome },
+    }));
+    for (const session of reattached) restarted.tracked.set(session.trackingKey, session);
+    const resumed: Array<string | undefined> = [];
+    restarted.setExitObserver(createOnChildExited({
+      trackedSessionsByKey: restarted.tracked, spawnResourceCleanupByKey: restarted.spawnResourceCleanupByKey,
+      sessionAttachCleanupByKey: new Map(), getApiMachineForSessions: readInactiveExitMachine,
+      onUnexpectedExit: session => { resumed.push(session.happySessionId); },
+    }));
+
+    expect(restarted.adoptReattached(reattached, () => false)).toBe(2);
+    const handles = reattached.map(session => session.hostedSession!);
+    await vi.waitFor(() => expect(first.hosts.at(-1)!.exit).toHaveBeenCalledWith(SESSION_HOST_HANDOVER_EXIT_CODE), { timeout: 20_000 });
+    for (const handle of handles) handle.reportHostMissing();
+    await Promise.all(handles.map(handle => handle.observed));
+    expect(restarted.exits.map(({ exit }) => exit.reason)).toEqual(['process-exited', 'process-exited']);
+    expect(resumed).toEqual(['handover-delivery']);
+  });
+
   it.each([
     { scenario: 'admits Add when its prestart hold closes during admission', resetTransport: false },
     { scenario: 'preserves a transport reset during Add as a typed failure', resetTransport: true },
@@ -3151,7 +3186,12 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
   });
 
   it('hands a stale npm host\'s live Sessions to a current host: the old host exits and each Session takes the adopt path', { timeout: 120_000 }, async () => {
-    const first = await createHarness();
+    const finished = Promise.withResolvers<void>();
+    const first = await createHarness(undefined, undefined, async () => {
+      bindHostedSessionLiveWork(async () => ({ session: 'settled', input: 'settled', agents: 'settled', attention: 'settled',
+        settledAt: 1, needsHandover: true }));
+      await finished.promise;
+    });
     const a = await first.spawnSession('session-a');
     const b = await first.spawnSession('session-b');
     const oldHost = first.hosts.at(-1)!;
@@ -3199,6 +3239,7 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
     const c = await updated.spawnSession('session-c');
     expect(c.result).toMatchObject({ type: 'success', sessionId: 'session-c' });
     expect(census.hostLaunches - launchesBeforeUpdate).toBe(1);
+    finished.resolve();
     first.releaseAll();
     updated.releaseAll();
   });
@@ -3215,6 +3256,7 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
     let workChanged: () => void = () => {};
     const answered = Promise.withResolvers<void>();
     const first = await createHarness(undefined, undefined, async () => {
+      bindHostedSessionStop(async () => { answered.resolve(); });
       const work = bindHostedSessionLiveWork(async () => {
         reads += 1;
         return { session: answering ? 'active' : 'settled', input: 'settled',
@@ -3268,8 +3310,8 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
     answering = false;
     workChanged();
     await vi.waitFor(() => expect(oldHost.exit).toHaveBeenCalledWith(SESSION_HOST_HANDOVER_EXIT_CODE), { timeout: 20_000 });
-    // This process stands in for every host, and it can serve only one at a time.
-    reattached.hostedSession!.reportHostMissing();
+    await reattached.hostedSession!.observed;
+    expect(updated.exits.map(({ exit }) => exit.reason)).toEqual(['process-exited']);
     const b = await updated.spawnSession('session-b');
     expect(b.result).toMatchObject({ type: 'success', sessionId: 'session-b' });
     expect(census.hostLaunches - launchesBeforeUpdate).toBe(1);
@@ -3279,7 +3321,8 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
   });
 
   describe('a host whose hand-over hangs after it gave up its endpoint', () => {
-    const settled = { session: 'settled', input: 'settled', agents: 'settled', attention: 'settled', settledAt: 1 } as const;
+    const settled = { session: 'settled', input: 'settled', agents: 'settled', attention: 'settled', settledAt: 1,
+      needsHandover: true } as const;
     async function reattachToHostThatCannotSave() {
       endedHostProcesses.length = 0;
       const turns = Promise.withResolvers<void>();
@@ -3365,7 +3408,14 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
   });
 
   it('ends a Session its person stopped before a host that is no longer current hands the others over', { timeout: 120_000 }, async () => {
-    const first = await createHarness();
+    const finish = Promise.withResolvers<void>();
+    const first = await createHarness(undefined, undefined, async () => {
+      const ended = Promise.withResolvers<void>();
+      bindHostedSessionStop(async () => { ended.resolve(); });
+      bindHostedSessionLiveWork(async () => ({ session: 'settled', input: 'settled', agents: 'settled', attention: 'settled',
+        settledAt: 1, needsHandover: true }));
+      await Promise.race([ended.promise, finish.promise]);
+    });
     const stopped = await first.spawnSession('session-stopped');
     const running = await first.spawnSession('session-running');
     const oldHost = first.hosts.at(-1)!;
@@ -3395,6 +3445,7 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
     expect(exitsBeforeStop).toEqual([0]);
     expect(updated.exits.map(({ exit }) => [exit.trackingKey, exit.reason]))
       .toEqual([[a!.trackingKey, 'process-exited'], [b!.trackingKey, 'process-missing']]);
+    finish.resolve();
     first.releaseAll();
     updated.releaseAll();
   });

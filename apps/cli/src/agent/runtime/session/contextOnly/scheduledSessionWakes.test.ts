@@ -57,17 +57,20 @@ it('keeps the same due batch and exact Session across a restart after ambiguous 
   };
   await first.flushDue(accept, signal);
   expect(attempted).toEqual([]);
+  await expect(first.hasScheduledWake()).resolves.toBe(true);
   vi.setSystemTime(new Date('2027-01-02T03:05:05.000Z'));
   await expect(first.waitForDue(signal)).resolves.toBe(true);
   await first.flushDue(accept, signal);
 
   const restarted = openWakes();
+  await expect(restarted.hasScheduledWake()).resolves.toBe(true);
   await expect(restarted.waitForDue(signal)).resolves.toBe(true);
   await restarted.flushDue(accept, signal);
   expect(attempted).toEqual([expect.objectContaining({ text: expect.stringContaining('One') }), attempted[0]]);
   expect(attempted[0]?.text).toContain('Two');
   expect(attempted[0]?.text).not.toContain('cancel-me');
   await expect(restarted.control({ actionId: 'session.wake.list', sessionId, input: {} })).resolves.toEqual({ wakes: [] });
+  await expect(restarted.hasScheduledWake()).resolves.toBe(false);
   await restarted.flushDue(accept, signal);
   expect(attempted).toHaveLength(2);
 });

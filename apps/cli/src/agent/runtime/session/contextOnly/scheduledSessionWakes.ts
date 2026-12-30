@@ -199,5 +199,9 @@ export function createScheduledSessionWakes(options: Readonly<{
     });
   }
 
-  return { control, waitForDue, flushDue };
+  // Only an open Session delivers these wakes. A replacement must take over even
+  // when the first wake has not reached its deadline.
+  const hasScheduledWake = () => serialize(async () => (await read()).wakes.length > 0);
+
+  return { control, waitForDue, flushDue, hasScheduledWake };
 }

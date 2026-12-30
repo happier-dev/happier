@@ -895,8 +895,8 @@ export function createDaemonSessionHost(params: Readonly<{
             return;
           }
           if (current) return;
-          // After applying recorded lifecycle changes, hand watched Sessions over through the
-          // existing crash recovery path so the current host can adopt their held Agents.
+          // After applying recorded lifecycle changes, let the old host settle its idle
+          // Sessions and hand off outstanding work through existing crash recovery.
           const handingOver = await handOverLocalSessionHost({ hostPid: host.pid });
           logger.debug('[DAEMON RUN] Session host that is no longer current asked to hand over', { hostPid: host.pid, handingOver });
           // A host with running answers goes on and keeps its endpoint. One from before that rule ends at once, or hangs.

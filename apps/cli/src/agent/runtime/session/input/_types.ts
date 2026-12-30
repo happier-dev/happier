@@ -17,6 +17,8 @@ export type SessionInputLiveWork = Readonly<{
   attention?: 'active' | 'settled' | 'unknown';
   agentsActiveCount?: number;
   settledAt?: number;
+  /** An outstanding commitment can transfer to the next host even though the old host is settled. */
+  needsHandover?: true;
 }>;
 
 export type MessageBatch<Mode, Message> = {
