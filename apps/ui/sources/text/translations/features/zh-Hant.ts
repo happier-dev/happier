@@ -19383,6 +19383,7 @@ const sessionPageTranslations = { 'zh-Hant': translated({
                 openToResume: "開啟以繼續",
                 section: "分區",
                 sectionNone: "無",
+                automationsNone: "無",
                 addToSessionTitle: "新增到此工作階段",
                 aHabit: "一個自動化",
                 aHabitDetail: "回合結束時、依排程…",

@@ -97,7 +97,6 @@ import { createSessionActionTarget } from '@/components/sessions/actions/session
 import { useSessionStopComputer } from '@/components/sessions/actions/useSessionStopComputer';
 import { useAccountSessionFollowEditorHost } from '@/components/sessions/follow/useAccountSessionFollowEditorHost';
 import {
-  SessionHabitsSection,
   SessionSetupSections,
 } from '@/components/sessions/work/SessionSetupSections';
 import { useSessionFollowDisplayPreset } from '@/components/sessions/follow/useSessionFollowDisplayPreset';
@@ -1216,15 +1215,14 @@ function SessionInfoContent({
         />
       ) : null}
 
-      {/* Setup: how the agent works here. Started with: what it began with. Habits: what starts from it and what writes into it. */}
+      {/* Setup: how the agent works here, closing on what starts from it and what writes into it. */}
       {!contentUnavailable ? (
-        <SessionSetupSections session={session} serverId={sessionServerId} />
+        <SessionSetupSections session={session} serverId={sessionServerId}
+          onOpenAutomations={showAutomations ? openAllAutomations : undefined} />
       ) : null}
+      {/* Started with: what it began with. */}
       {!contentUnavailable ? (
         <SessionInfoStartedWithSection metadata={metadata} serverId={sessionServerId} agentId={agentId} agentTitle={aiProviderTitle} />
-      ) : null}
-      {!contentUnavailable && showAutomations ? (
-        <SessionHabitsSection sessionId={session.id} serverId={sessionServerId} onOpenEditor={openAllAutomations} />
       ) : null}
 
       {/* Organize: where this session shows up in your lists. */}

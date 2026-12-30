@@ -19362,6 +19362,7 @@ const sessionPageTranslations = { 'zh-Hans': translated({
                 openToResume: "打开以恢复",
                 section: "分区",
                 sectionNone: "无",
+                automationsNone: "无",
                 addToSessionTitle: "添加到此会话",
                 aHabit: "一个自动化",
                 aHabitDetail: "回合结束时、按计划…",

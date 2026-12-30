@@ -93,7 +93,7 @@ const configureWorkflowSocket: Parameters<typeof installDisconnectedServerSocket
 };
 installDisconnectedServerSocketBoundary(configureWorkflowSocket);
 
-const { SessionHabitsSection, SessionSetupSections } =
+const { SessionAutomationsRow, SessionHabitsSection, SessionSetupSections } =
   await import('@/components/sessions/work/SessionSetupSections');
 const { SessionWorkComingUp } = await import('@/components/sessions/work/SessionWorkComingUp');
 const { SessionAutomationsPane } = await import('@/components/sessions/panes/SessionAutomationsPane');
@@ -722,7 +722,7 @@ describe('the Session Info page Automations section', () => {
     const openEditor = vi.fn();
     const screen = await renderScreen(<InjectedAuthProvider credentials={workflowHttp.credentials}>
       <AppPaneProvider><ItemList>
-        <SessionHabitsSection sessionId="session-1" serverId={home.serverId} onOpenEditor={openEditor} />
+        <SessionAutomationsRow sessionId="session-1" serverId={home.serverId} onPress={openEditor} />
         <SessionWorkComingUp sessionId="session-1" serverId={home.serverId} onOpenAutomations={openEditor} />
       </ItemList></AppPaneProvider>
     </InjectedAuthProvider>);
@@ -737,6 +737,27 @@ describe('the Session Info page Automations section', () => {
     expect(reads.filter(read => 'subject' in read)).toEqual([expect.objectContaining({ subject: expect.objectContaining({ kind: 'session', sessionId: 'session-1' }) })]);
     await screen.pressByTestIdAsync('session-work-coming-up:all');
     expect(openEditor).toHaveBeenCalledOnce();
+  });
+  it('closes Setup with Automations as the last row, saying None when the Session has none', async () => {
+    const openAutomations = vi.fn();
+    function Setup() {
+      const session = useSessionViewShellSession('session-1', home.serverId);
+      return session ? <SessionSetupSections session={session} serverId={home.serverId} onOpenAutomations={openAutomations} /> : null;
+    }
+    const screen = await renderScreen(<InjectedAuthProvider credentials={workflowHttp.credentials}>
+      <AppPaneProvider><ItemList><Setup /></ItemList></AppPaneProvider>
+    </InjectedAuthProvider>);
+    try {
+      const rowIds = () => screen.findByTestId('session-setup')!.findAll(node => typeof node.props.testID === 'string')
+        .map(node => String(node.props.testID));
+      await vi.waitFor(() => expect(rowIds()).toContain('session-info-automations-summary'));
+      expect(rowIds().indexOf('session-info-automations-summary')).toBeGreaterThan(rowIds().lastIndexOf('session-setup-role-value'));
+      expect(rowIds().at(-1)).toMatch(/^session-info-automations-summary/);
+      await vi.waitFor(() => expect(screen.findAllByProps({ testID: 'session-info-automations-summary' })
+        .find(node => typeof node.props.detail === 'string')?.props.detail).toBe('sessionPages.info.automationsNone'));
+      await screen.pressByTestIdAsync('session-info-automations-summary');
+      expect(openAutomations).toHaveBeenCalledOnce();
+    } finally { await screen.unmount(); }
   });
   it('profiles an empty Session among Account Habits and publishes no work for unchanged read results', async () => {
     const { resetWorkflowLibraryReadsForTests } = await import('@/components/workflows/library/workflowLibraryReads');

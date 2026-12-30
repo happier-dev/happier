@@ -19423,6 +19423,7 @@ const sessionPageTranslations = { ja: translated({
                 openToResume: "開いて再開",
                 section: "セクション",
                 sectionNone: "なし",
+                automationsNone: "なし",
                 addToSessionTitle: "このセッションに追加",
                 aHabit: "オートメーション",
                 aHabitDetail: "ターン終了時、スケジュール…",

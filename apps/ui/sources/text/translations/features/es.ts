@@ -19376,6 +19376,7 @@ const sessionPageTranslations = { es: translated({
                 openToResume: "Abrir para reanudar",
                 section: "Sección",
                 sectionNone: "Ninguna",
+                automationsNone: "Ninguna",
                 addToSessionTitle: "Añadir a esta sesión",
                 aHabit: "Una automatización",
                 aHabitDetail: "Al terminar un turno, con horario…",

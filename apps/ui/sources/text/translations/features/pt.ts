@@ -19471,6 +19471,7 @@ const sessionPageTranslations = { pt: translated({
                 openToResume: "Abrir para retomar",
                 section: "Seção",
                 sectionNone: "Nenhuma",
+                automationsNone: "Nenhuma",
                 addToSessionTitle: "Adicionar a esta sessão",
                 aHabit: "Uma automação",
                 aHabitDetail: "Quando um turno termina, por agenda…",

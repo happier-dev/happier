@@ -19509,6 +19509,7 @@ const sessionPageTranslations = { pl: translated({
                 openToResume: "Otwórz, aby wznowić",
                 section: "Sekcja",
                 sectionNone: "Brak",
+                automationsNone: "Brak",
                 addToSessionTitle: "Dodaj do tej sesji",
                 aHabit: "Automatyzację",
                 aHabitDetail: "Po zakończeniu tury, według harmonogramu…",

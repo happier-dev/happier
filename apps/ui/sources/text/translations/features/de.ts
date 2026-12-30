@@ -19480,6 +19480,7 @@ const sessionPageTranslations = { de: translated({
                 openToResume: "Zum Fortsetzen öffnen",
                 section: "Abschnitt",
                 sectionNone: "Keiner",
+                automationsNone: "Keine",
                 addToSessionTitle: "Zu dieser Session hinzufügen",
                 aHabit: "Eine Automatisierung",
                 aHabitDetail: "Wenn ein Zug endet, nach Zeitplan…",

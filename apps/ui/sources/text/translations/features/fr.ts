@@ -19514,6 +19514,7 @@ const sessionPageTranslations = { fr: translated({
                 openToResume: "Ouvrir pour reprendre",
                 section: "Section",
                 sectionNone: "Aucune",
+                automationsNone: "Aucune",
                 addToSessionTitle: "Ajouter à cette session",
                 aHabit: "Une automatisation",
                 aHabitDetail: "À la fin d’un tour, selon un horaire…",

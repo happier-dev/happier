@@ -19519,6 +19519,7 @@ const sessionPageTranslations = { ru: translated({
                 openToResume: "Открыть, чтобы возобновить",
                 section: "Раздел",
                 sectionNone: "Нет",
+                automationsNone: "Нет",
                 addToSessionTitle: "Добавить в эту сессию",
                 aHabit: "Автоматизацию",
                 aHabitDetail: "Когда ход завершается, по расписанию…",

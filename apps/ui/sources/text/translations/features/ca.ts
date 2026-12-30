@@ -19477,6 +19477,7 @@ const sessionPageTranslations = { ca: translated({
                 openToResume: "Obre per reprendre",
                 section: "Secció",
                 sectionNone: "Cap",
+                automationsNone: "Cap",
                 addToSessionTitle: "Afegeix a aquesta sessió",
                 aHabit: "Una automatització",
                 aHabitDetail: "Quan acaba un torn, amb horari…",

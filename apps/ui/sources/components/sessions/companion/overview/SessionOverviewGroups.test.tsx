@@ -297,9 +297,9 @@ describe('Session Overview groups', () => {
         state.applyMachines([machine], true, { sourceServerId: runtime.serverId, sourceAccountId: accountId });
         state.markMachineListSettled(runtime.serverId);
         state.applySessions([session(leadId)]);
-        const { SessionHabitsSection } = await import('@/components/sessions/work/SessionSetupSections');
+        const { SessionAutomationsRow } = await import('@/components/sessions/work/SessionSetupSections');
         const screen = await renderScreen(<runtime.Wrapper><Groups demanded />
-            <SessionHabitsSection sessionId={leadId} serverId={runtime.serverId} onOpenEditor={() => {}} /></runtime.Wrapper>);
+            <SessionAutomationsRow sessionId={leadId} serverId={runtime.serverId} onPress={() => {}} /></runtime.Wrapper>);
         try {
             await vi.waitFor(() => expect(screen.findByTestId('workflow-run-row:own-date')).not.toBeNull());
             expect(screen.findByTestId('overview-waiting')).toBeNull();
