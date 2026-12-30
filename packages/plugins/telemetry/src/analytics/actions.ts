@@ -9,7 +9,7 @@ import { readCapturedBotTraffic } from '../store/botTraffic.js';
 import type { CaptureSourceAdmission } from '../actions.js';
 import { resolveDeploymentTelemetryFunnelsV1 } from '@happier-dev/plugin-sdk/database';
 import { readAnalyticsOverview } from './overview.js';
-import { readAnalyticsFunnel, resolveFunnelPatch, selectFunnel } from './funnels.js';
+import { readAnalyticsFunnel, readVersionAnalytics, resolveFunnelPatch, selectFunnel } from './funnels.js';
 import { analyticsReadActionIds, type AnalyticsCaptureReadActionId, type AnalyticsReadActionId } from './actionIds.js';
 
 const schemas = database.TELEMETRY_ANALYTICS_SCHEMAS_V1;
@@ -30,14 +30,16 @@ export function createAnalyticsActions(admitSource: CaptureSourceAdmission): Rec
         return admitSource({ source: { kind: 'environment', serverId, environmentId } }, context, id);
     }
 
-    async function admitProductEvents(input: Address, context: PluginInvocationContext, id: ReadId) {
+    async function admitProductEvents(input: Address & { detail?: { kind: string } }, context: PluginInvocationContext, id: ReadId) {
         const { partition, capabilities, readProductAnalytics } = await admit(input, context, id);
-        const product = id === database.TELEMETRY_FUNNEL_READ_ACTION_ID_V1 ? await readProductAnalytics?.() : undefined;
+        const needsFunnel = id === database.TELEMETRY_FUNNEL_READ_ACTION_ID_V1
+            || (id === database.TELEMETRY_VERSION_COMPARISON_READ_ACTION_ID_V1 && input.detail?.kind === 'way');
+        const product = needsFunnel ? await readProductAnalytics?.() : undefined;
         requireProductEvents(product ? { events: product.eventsEnabled } : capabilities);
         return { partition, product };
     }
 
-    async function selection(input: Address, context: PluginInvocationContext, id: ReadId) {
+    async function selection(input: Address & { detail?: { kind: string } }, context: PluginInvocationContext, id: ReadId) {
         return { ...await admitProductEvents(input, context, id), store: localCaptureBackground.analyticsStore(context) };
     }
 
@@ -169,8 +171,10 @@ export function createAnalyticsActions(admitSource: CaptureSourceAdmission): Rec
                 }),
         [database.databaseActionLocalIdV1(database.TELEMETRY_VERSION_COMPARISON_READ_ACTION_ID_V1)]:
             read(database.TELEMETRY_VERSION_COMPARISON_READ_ACTION_ID_V1, schemas.versionComparison, [],
-                async (input, { store, partition }, context) =>
-                    store.queryVersionComparison({ ...input, partition, readAt: Date.now(), signal: context.signal })),
+                async (input, { store, partition, product }, context) => {
+                    if (input.detail?.kind === 'way' && !product) throw new PluginError({ code: 'deployment_target_role_unavailable' });
+                    return readVersionAnalytics(store, { ...input, partition, readAt: Date.now(), signal: context.signal }, product?.funnel ?? null);
+                }),
         [database.databaseActionLocalIdV1(database.TELEMETRY_GOAL_RATE_READ_ACTION_ID_V1)]:
             read(database.TELEMETRY_GOAL_RATE_READ_ACTION_ID_V1, schemas.goalRate, windowFields,
                 (input, { store, partition }, context) =>

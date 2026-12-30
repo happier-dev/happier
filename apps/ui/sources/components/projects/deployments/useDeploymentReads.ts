@@ -8,7 +8,7 @@ import { selectDeploymentReceiptRetainedHistoryV1 } from '@happier-dev/deploymen
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { createDeploymentActivityOperationReaders } from './deploymentActivityRead';
 import type {
-    DeploymentReadControllerV1, DeploymentReadDemandV1, DeploymentReadLeaseV1, DeploymentReadSnapshotV1,
+    DeploymentReadControllerV1, DeploymentReadDemandV1, DeploymentReadLeaseV1, DeploymentReadSnapshotV1, DeploymentReadResultV1,
     DeploymentReadPageFactsV1, DeploymentReadPageLeaseV1,
     DeploymentCollectionQueryV1, DeploymentHistoryQueryV1, DeploymentAccountDomainPageQueryV1, DeploymentDataServiceQueryV1,
     DeploymentEnvironmentHealthMemberV1, DeploymentEnvironmentHistoryFilterV1, DeploymentActivityItemV1,
@@ -94,9 +94,9 @@ function useDeploymentLease<T>(acquire: ((initialDemand: DeploymentReadDemandV1)
     return useDeploymentSnapshot(useDeploymentLeaseBinding(acquire, demand), demand);
 }
 
-export function useDeploymentVersionComparisonRead(
+export function useDeploymentVersionComparisonRead<T>(
     controller: DeploymentReadControllerV1 | null, environmentId: string | null, source: string | null,
-    comparison: VersionComparisonInputV1 | null, read: Parameters<DeploymentReadControllerV1['acquireVersionComparison']>[3],
+    comparison: VersionComparisonInputV1 | null, read: (input: VersionComparisonInputV1, signal: AbortSignal) => Promise<DeploymentReadResultV1<T>>,
     demand: DeploymentReadDemandV1,
 ) {
     const acquire = React.useMemo(() => controller && environmentId && source && comparison
@@ -109,7 +109,8 @@ type ComparisonSnapshots = ReadonlyMap<string, DeploymentReadSnapshotV1<VersionC
 
 export function useDeploymentVersionComparisonReads(
     controller: DeploymentReadControllerV1 | null, environmentId: string | null, source: string | null,
-    comparisons: ReadonlyMap<string, VersionComparisonInputV1>, read: Parameters<DeploymentReadControllerV1['acquireVersionComparison']>[3],
+    comparisons: ReadonlyMap<string, VersionComparisonInputV1>,
+    read: (input: VersionComparisonInputV1, signal: AbortSignal) => Promise<DeploymentReadResultV1<VersionComparisonResultV1>>,
     demand: DeploymentReadDemandV1,
 ) {
     const acquire = React.useMemo(() => {

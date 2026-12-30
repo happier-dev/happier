@@ -8,7 +8,7 @@ import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createVisitorChanges, createVisitorReading, createVisitorStartNumbers, createVisitorTest, createVisitorTestDates, createVisitorVersion, createVisitorVersionActions, VISITOR_VERSIONS_NOW } from '@/dev/testkit/fixtures/visitorVersionsFixtures';
 
 import { setShare } from './ShareBoard';
-import { versionNow } from './testNow';
+import { testDaysRun, versionNow } from './testNow';
 import type { DeploymentVersionActions, DeploymentVersionDraftView, DeploymentVersionView } from './deploymentVersionViews';
 import type { TestComparison } from './testReading';
 
@@ -233,6 +233,13 @@ describe('a test with visitors', () => {
         expect(list.getTextContent()).toContain(t('visitorVersions.paused'));
         expect(list.getTextContent()).not.toContain(t('visitorVersions.pausedLine'));
         standardCleanup();
+        // Without a last day the page doesn't say that new visitors are still shared out.
+        const open: DeploymentVersionView = { ...paused, test: { ...paused.test!, newVisitorsUntilMs: null, resultOnMs: null } };
+        const undated = await renderScreen(<DeploymentTestView change={change} version={open} actions={createVisitorVersionActions()} counted nowMs={VISITOR_VERSIONS_NOW}
+            onBack={() => {}} onStart={() => {}} onTurnOnInsights={() => {}} onOpenApproval={() => {}} />);
+        expect(undated.getTextContent()).toContain(t('visitorVersions.pausedLine'));
+        expect(undated.getTextContent()).not.toContain(t('visitorVersions.keepsTheirs'));
+
         const later = await show(versionNow(paused, paused.test!.newVisitorsUntilMs!), 'collecting', { pause });
         expect(later.findByTestId('visitor-test.goOnNow')).toBeNull();
         expect(later.getTextContent()).not.toContain(t('visitorVersions.pausedLine'));
@@ -439,6 +446,19 @@ describe('a test with visitors', () => {
         const words = screen.getTextContent();
         expect(words.includes('if no version is clearly better')).toBe(decision === 'automatic');
         expect(words.includes('unless you keep a version')).toBe(decision === 'manual');
+    });
+
+    it('promises counts after a stop only when they are there', async () => {
+        const { newVisitorsUntilMs } = createVisitorTestDates(false);
+        const stopped: DeploymentVersionView = { ...running, test: { ...running.test!, state: 'stopped', endedAtMs: newVisitorsUntilMs! - 86_400_000 } };
+        const kept = await show(stopped, 'stopped');
+        expect(kept.findByTestId('visitor-test.numbers')).not.toBeNull();
+        const words = t('visitorVersions.stoppedAfter', testDaysRun(stopped.test!)!);
+        expect(kept.getTextContent()).toContain(words);
+        const none = await renderScreen(<DeploymentTestView change={change} version={stopped} actions={createVisitorVersionActions()} counted nowMs={VISITOR_VERSIONS_NOW}
+            onBack={() => {}} onStart={() => {}} onTurnOnInsights={() => {}} onOpenApproval={() => {}} />);
+        expect(none.getTextContent()).not.toContain(words);
+        expect(none.getTextContent()).toContain(t('visitorVersions.stoppedTitle'));
     });
 
     it('says that the results kept a version, not that somebody chose it', async () => {

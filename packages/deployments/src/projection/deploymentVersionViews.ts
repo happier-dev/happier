@@ -39,6 +39,7 @@ type DeploymentTestMeasureTitles = Readonly<Record<string, Readonly<{
 export type DeploymentVersionSettledTestReadingV1 = Readonly<{
     state: 'settled';
     comparison: DeploymentVersionCountedResultV1['result'];
+    operands?: VersionComparisonInputV1;
     choice: DeploymentVersionCountedResultV1['choice'];
     interruptedPeriod?: DeploymentVersionCountedResultV1['interruptedPeriod'];
     measures: DeploymentTestMeasureTitles;

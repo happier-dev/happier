@@ -249,13 +249,13 @@ export type DeploymentReadControllerV1 = Readonly<{
     acquireEnvironment(environmentId: string, demand: DeploymentReadDemandV1,
         options?: Readonly<{ health?: boolean | string }>): DeploymentReadLeaseV1<DeploymentEnvironmentReadDetailV1>;
     acquireHistory(environmentId: string, query: DeploymentHistoryQueryV1, demand: DeploymentReadDemandV1): DeploymentReadPageLeaseV1<DeploymentHistoryPageV1>;
-    acquireVersionComparison(
+    acquireVersionComparison<T = VersionComparisonResultV1>(
         environmentId: string,
         source: string,
         comparison: VersionComparisonInputV1,
-        read: (comparison: VersionComparisonInputV1, signal: AbortSignal) => Promise<DeploymentReadResultV1<VersionComparisonResultV1>>,
+        read: (comparison: VersionComparisonInputV1, signal: AbortSignal) => Promise<DeploymentReadResultV1<T>>,
         demand: DeploymentReadDemandV1,
-    ): DeploymentReadLeaseV1<VersionComparisonResultV1>;
+    ): DeploymentReadLeaseV1<T>;
     acquireEnvironmentHistory(
         environment: DeploymentEnvironmentHeaderV1,
         filters: DeploymentEnvironmentHistoryFilterV1,

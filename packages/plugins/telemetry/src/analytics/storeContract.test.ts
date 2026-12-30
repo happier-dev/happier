@@ -1,3 +1,4 @@
+import { AnalyticsVersionComparisonResultV1Schema } from '../../../../protocol/src/deployments/telemetryAnalyticsV1.js';
 import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPostgresqlObservationNormalizer } from '@happier-dev/databases/postgresql';
@@ -191,6 +192,81 @@ function storeContract(open: () => Promise<StoreFixture>) {
         expect(await store.exportEvents({ partition: other, since: first - 2, until: input.evidenceEndsAt, limit: 20 }))
             .toMatchObject({ events: [{ id: 'order' }] });
         expect(checkout.goals[0]?.versions[1]).toMatchObject({ value: 12 });
+    });
+
+    it('reads cumulative test numbers from first assignments and event context', async () => {
+        const { store } = fixture;
+        const day = Date.UTC(2026, 11, 1);
+        const end = day + 5 * dayMs;
+        const visit = (id: string, visitorId: string, version: string, at: number, event: Partial<AnalyticsEventV1> = {},
+            outcome?: 'assigned', testId = 'purchase'): AnalyticsEventV1 => ({
+            id, at: day + at, actorId: visitorId, name: '$pageview', path: '/first',
+            versionContext: [{ kind: 'test', testId, version, visitorId, round: 1, allocationRevision: 1, outcome }], ...event,
+        });
+        await store.ingest(partition, [
+            visit('before', 'a', 'A', 1, { name: 'buy' }),
+            visit('a', 'a', 'A', 2, { device: 'mobile', browser: 'Safari' }, 'assigned'),
+            visit('a-again', 'a', 'A', dayMs + 2, { device: 'desktop', browser: 'Chrome' }, 'assigned'),
+            visit('b', 'b', 'B', dayMs + 2, { device: 'desktop', browser: 'Chrome' }, 'assigned'),
+            visit('c', 'c', 'A', 2 * dayMs + 2, { device: 'tablet', browser: 'Safari' }, 'assigned'),
+            visit('d', 'd', 'A', 3 * dayMs + 2, { device: 'desktop', browser: 'Chrome' }, 'assigned'),
+            visit('e', 'e', 'B', 3 * dayMs + 2, { device: 'mobile', browser: 'Safari' }, 'assigned'),
+            visit('a-page', 'a', 'A', 3 * dayMs + 3, { path: '/checkout' }),
+            visit('a-later-page', 'a', 'A', 3 * dayMs + 4, { path: '/thanks' }),
+            visit('a-buy', 'a', 'A', 4 * dayMs + 1, { name: 'buy' }),
+            visit('different-test', 'f', 'B', 4 * dayMs + 1, { name: 'buy' }, undefined, 'other'),
+        ]);
+        const input = {
+            partition, testId: 'purchase', round: 1, allocationRevision: 1,
+            enrollmentStartsAt: day, enrollmentEndsAt: end - dayMs, evidenceEndsAt: end,
+            readAt: end, state: 'running' as const, mode: 'concurrent' as const,
+            versions: [{ version: 'A', share: 5000, needed: null }, { version: 'B', share: 5000, needed: null }],
+            goal: { id: 'buy', kind: 'rate' as const, unit: 'rate', direction: 'higher' as const, windowMs: 5 * dayMs,
+                minimumEvents: 1, step: { event: 'buy' } },
+            furtherGoals: [{ id: 'view', kind: 'frequency' as const, unit: 'count', direction: 'higher' as const,
+                windowMs: 5 * dayMs, step: { event: '$pageview' } }],
+            limits: [], gaps: [{ reason: 'collector-away' as const, since: day + 2 * dayMs, until: day + 3 * dayMs }],
+        };
+        const before = fixture.queryCount();
+        const all = await store.queryVersionComparison(input);
+        expect(fixture.queryCount() - before).toBe(1);
+        expect(all.goals.map(goal => goal.series?.at(-1)?.versions)).toEqual(all.goals.map(goal => goal.versions));
+        expect(all.goals[0]?.series?.map(point => point.versions[0]?.value)).toEqual([1, 1, 1 / 2, 1 / 3]);
+        expect(all.goals[0]?.series?.[2]).toMatchObject({ evidence: 'unavailable' });
+
+        const phones = await store.queryVersionComparison({ ...input, visitorGroup: 'phones' });
+        const computers = await store.queryVersionComparison({ ...input, visitorGroup: 'computers' });
+        expect(phones.versions.map(row => row.assigned)).toEqual([1, 1]);
+        expect(computers.versions.map(row => row.assigned)).toEqual([1, 1]);
+        expect(phones).toMatchObject({ case: 'exploratory', keepVersion: null, qualifyingVersions: [] });
+
+        expect(AnalyticsVersionComparisonResultV1Schema.safeParse(phones).success).toBe(false);
+        expect(TELEMETRY_ANALYTICS_SCHEMAS_V1.versionComparison.result.safeParse(phones).success).toBe(true);
+        const breakdown = await store.queryVersionBreakdown({ ...input, dimension: 'browser', limit: 10 });
+        expect(breakdown).toMatchObject({ status: 'ready', hasMore: false, rows: [
+            { key: 'Safari', versions: [{ assigned: 2, value: 1 / 2 }, { assigned: 1, value: 0 }] },
+            { key: 'Chrome', versions: [{ assigned: 1, value: 0 }, { assigned: 1, value: 0 }] },
+        ] });
+        expect(await store.queryVersionBreakdown({ ...input, dimension: 'next', limit: 10 })).toMatchObject({
+            rows: [{ key: null }, { key: '/checkout' }],
+        });
+        expect(await store.queryVersionWay({ ...input, steps: [{ event: '$pageview', propertyFilter: { key: 'path', value: '/checkout' } }, { event: 'buy' }] }))
+            .toMatchObject({ status: 'ready', steps: [
+                { versions: [{ reached: 1 }, { reached: 0 }] },
+                { versions: [{ reached: 1 }, { reached: 0 }] },
+            ] });
+        expect(await store.queryTrend({ partition, since: day, until: end, bucketMs: end - day, event: 'buy',
+            filters: [{ kind: 'test', operator: 'is', value: 'purchase' }, { kind: 'version', operator: 'is', value: 'A' }] }))
+            .toMatchObject({ totalEvents: 2 });
+        const stored = JSON.stringify(all);
+        await store.clear(partition);
+        const reopened = AnalyticsVersionComparisonResultV1Schema.parse(JSON.parse(stored));
+        expect(reopened.goals[0]?.series).toEqual(all.goals[0]?.series);
+        expect(AnalyticsVersionComparisonResultV1Schema.safeParse({
+            ...reopened, goals: reopened.goals.map(({ series: _series, ...goal }) => goal),
+        }).success).toBe(true);
+        expect(await store.queryVersionBreakdown({ ...input, dimension: 'browser', limit: 10, savedEvidence: { readAt: end, assigned: 5 } }))
+            .toEqual({ kind: 'breakdown', status: 'no-longer-kept' });
     });
 
     it('keeps the better rate across many assignment days even with fewer orders', async () => {

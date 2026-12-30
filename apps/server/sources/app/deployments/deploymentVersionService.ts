@@ -586,9 +586,13 @@ export async function prepareAdmittedDeploymentVersionCloseInTx(tx: Tx, address:
     if (!next) return null;
     const revision = row.revision + 1;
     const history = row.countedResults === null ? [] : DeploymentVersionCountedResultsV1Schema.parse(row.countedResults);
-    const { goal } = plan.comparison;
+    const { goal } = comparison;
     // Filter operands stay in the private draft after the active plan has been released.
-    const settledReading = goal.step?.propertyFilter ? reading : { ...reading, mainGoal: goal };
+    const settledReading = {
+        ...reading,
+        ...(goal.step?.propertyFilter ? {} : { mainGoal: goal }),
+        ...(hasHostedVersionComparisonFilter(comparison) ? {} : { operands: comparison }),
+    };
     return { accountIds, apply: async () => {
         const applied = await updateDeploymentVersionInTx(tx, row, {
             revision, serving: next, countedPlan: prismaRuntime.DbNull, countedResults: [...history, settledReading],

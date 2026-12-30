@@ -6,9 +6,10 @@ import { liveActivePageLimit, projectAnalyticsExport, type AnalyticsExportEvent 
 import { projectRetention, retentionQuery, type RetentionRow } from './retention.js';
 import { discoveredReferralPostLimit, pageview, projectReferralAttribution, projectReferralChannels, referralAttributionSql, referralChannelSql, resolveReferralPostWindows,
     type ReferralAttributionRow, type ReferralChannelRow } from './attribution.js';
-import { compareVersions, evidenceThrough, withRetentionGap } from './versionComparison.js';
+import { compareVersions, evidenceThrough, withRetentionGap, type VersionComparisonQuery } from './versionComparison.js';
 import { goalRateCohort } from './goalRate.js';
-import { comparisonQuery, versionCohortDayMs } from './versionComparisonQuery.js';
+import { comparisonQuery, versionBreakdownQuery, versionCohortDayMs, versionEvidenceExpired, versionWayQuery,
+    type VersionBreakdownDimension } from './versionComparisonQuery.js';
 import { botTrafficDayMs, botTrafficPageSize, botVisitEvent, productEventPredicate, projectBotTrafficPage, type BotTrafficRow } from './botTraffic.js';
 import { projectWebVitalsPage, selectWebVitalSamples, webVitalEvent, webVitalMetricSql, webVitalPageSize, type WebVitalsRow } from './webVitals.js';
 import { projectVisits, visitMetricsSql, visitPageviewWindow, type AnalyticsVisitMetrics } from './visits.js';
@@ -125,6 +126,35 @@ function matchesStep({ propertyFilter }: AnalyticsFunnelStepV1, index: number, e
     return `${name} AND ${storedProperty(`step${index}_key`)} = {step${index}_value:String}`;
 }
 
+function versionDialect(input: VersionComparisonQuery, dimension?: VersionBreakdownDimension) {
+    const through = evidenceThrough(input);
+    const field = dimension === 'entry' || dimension === 'next' ? undefined : dimension ?? (input.visitorGroup ? 'device' : undefined);
+    const { where, params } = selection({ partition: input.partition, since: input.enrollmentStartsAt, until: through });
+    let bindings = 0;
+    const bind = (value: string | number) => {
+        const name = `comparison${bindings++}`;
+        params[name] = value;
+        return `{${name}:${typeof value === 'string' ? 'String' : 'Int64'}}`;
+    };
+    const dialect = {
+        scope: `SELECT name, path, properties, id AS eventId, ${millisecond} AS sampleAt,
+            ${field ? `${field},` : ''}
+            JSONExtractString(ctx, 'visitorId') AS visitorId, JSONExtractString(ctx, 'version') AS contextVersion,
+            JSONExtractString(ctx, 'outcome') AS outcome
+            FROM (SELECT * FROM analytics_events FINAL WHERE ${where} AND version_context != '')
+            ARRAY JOIN JSONExtractArrayRaw(version_context) AS ctx
+            WHERE JSONExtractString(ctx, 'testId') = ${bind(input.testId)}
+                AND JSONExtractInt(ctx, 'round') = ${bind(input.round)}
+                AND JSONExtractInt(ctx, 'allocationRevision') = ${bind(input.allocationRevision)}`,
+        bind,
+        firstValue: (field: string, window: string) => `tupleElement(FIRST_VALUE(tuple(${field})) OVER (${window}), 1)`,
+        day: (timestamp: string) => `intDiv(${timestamp}, ${versionCohortDayMs}) * ${versionCohortDayMs}`,
+        matches: (step: AnalyticsFunnelStepV1, index: number) => matchesStep(step, index, bind(step.event), params),
+        numericProperty: (key: string) => `toFloat64OrNull(properties[${bind(key)}])`,
+    };
+    return { dialect, params };
+}
+
 function selection(input: AnalyticsWindow & { event?: string }, audience: 'product' | 'bot' = 'product') {
     const params: Bindings = { partition: input.partition, since: input.since, until: input.until };
     const clauses = ['partition = {partition:String}', 'at >= fromUnixTimestamp64Milli({since:Int64})',
@@ -139,9 +169,21 @@ function selection(input: AnalyticsWindow & { event?: string }, audience: 'produ
         params.event = event;
         clauses.push('name = {event:String}');
     }
+    const versionFilters = input.filters?.filter(filter => filter.kind === 'version') ?? [];
     for (const [index, filter] of (input.filters ?? []).entries()) {
         const name = `filter${index}`;
-        if (filter.kind === 'property') {
+        if (filter.kind === 'version') continue;
+        if (filter.kind === 'test') {
+            params[name] = filter.value;
+            const versions = versionFilters.map((version, versionIndex) => {
+                const key = `${name}_version${versionIndex}`;
+                params[key] = version.value;
+                return `AND JSONExtractString(ctx, 'version') ${version.operator === 'is' ? '=' : '!='} {${key}:String}`;
+            });
+            const match = `arrayExists(ctx -> JSONExtractString(ctx, 'kind') = 'test'
+                AND JSONExtractString(ctx, 'testId') = {${name}:String} ${versions.join(' ')}, JSONExtractArrayRaw(version_context))`;
+            clauses.push(filter.operator === 'is' ? match : `NOT ${match}`);
+        } else if (filter.kind === 'property') {
             params[`${name}_key`] = filter.key;
             params[`${name}_value`] = JSON.stringify(filter.value);
             // Map lookup yields the empty string for a missing key. Every scalar encodes to nonempty JSON.
@@ -720,29 +762,37 @@ export function createClickHouseAnalyticsStore(options: {
             if (cutoff !== undefined) input = withRetentionGap(input, cutoff);
             const through = evidenceThrough(input);
             if (through <= input.enrollmentStartsAt) return compareVersions(input, []);
-            const { where, params } = selection({ partition: input.partition, since: input.enrollmentStartsAt, until: through });
-            let bindings = 0;
-            const bind = (value: string | number) => {
-                const name = `comparison${bindings++}`;
-                params[name] = value;
-                return `{${name}:${typeof value === 'string' ? 'String' : 'Int64'}}`;
-            };
-            const querySpec = comparisonQuery(input, {
-                scope: `SELECT name, path, properties, id AS eventId, ${millisecond} AS sampleAt,
-                    JSONExtractString(ctx, 'visitorId') AS visitorId, JSONExtractString(ctx, 'version') AS contextVersion,
-                    JSONExtractString(ctx, 'outcome') AS outcome
-                    FROM (SELECT * FROM analytics_events FINAL WHERE ${where} AND version_context != '')
-                    ARRAY JOIN JSONExtractArrayRaw(version_context) AS ctx
-                    WHERE JSONExtractString(ctx, 'testId') = ${bind(input.testId)}
-                        AND JSONExtractInt(ctx, 'round') = ${bind(input.round)}
-                        AND JSONExtractInt(ctx, 'allocationRevision') = ${bind(input.allocationRevision)}`,
-                bind,
-                day: timestamp => `intDiv(${timestamp}, ${versionCohortDayMs}) * ${versionCohortDayMs}`,
-                matches: (step, index) => matchesStep(step, index, bind(step.event), params),
-                numericProperty: key => `toFloat64OrNull(properties[${bind(key)}])`,
-            });
+            const { dialect, params } = versionDialect(input);
+            const querySpec = comparisonQuery(input, dialect);
             const rows = await query<Parameters<typeof querySpec.project>[0][number]>(querySpec.sql, params, input.signal);
             return compareVersions(input, querySpec.project(rows));
+        },
+        async queryVersionBreakdown(input) {
+            input.signal?.throwIfAborted();
+            const cutoff = retainedSince(input.readAt);
+            if (versionEvidenceExpired(input, cutoff)) return { kind: 'breakdown', status: 'no-longer-kept' };
+            const { dialect, params } = versionDialect(input, input.dimension);
+            const spec = versionBreakdownQuery(input, dialect);
+            type Row = Parameters<typeof spec.project>[0][number] & { assignedAll: number };
+            const rows = await query<Row>(`${spec.sql} SELECT * FROM candidates ORDER BY ${spec.order}`, params, input.signal);
+            if (!input.offset && versionEvidenceExpired(input, cutoff, rows[0]?.assignedAll ?? 0)) {
+                return { kind: 'breakdown', status: 'no-longer-kept' };
+            }
+            return { kind: 'breakdown', status: 'ready', hasMore: rows.length > input.limit,
+                rows: spec.project(rows.slice(0, input.limit)) };
+        },
+        async queryVersionWay(input) {
+            input.signal?.throwIfAborted();
+            const cutoff = retainedSince(input.readAt);
+            if (versionEvidenceExpired(input, cutoff)) return { kind: 'way', status: 'no-longer-kept' };
+            const { dialect, params } = versionDialect(input);
+            const spec = versionWayQuery(input, dialect);
+            type Row = Parameters<typeof spec.project>[0][number];
+            const rows = await query<Row>(spec.sql, params, input.signal);
+            if (versionEvidenceExpired(input, cutoff, rows.reduce((total, row) => total + row.assigned, 0))) {
+                return { kind: 'way', status: 'no-longer-kept' };
+            }
+            return { kind: 'way', status: 'ready', steps: spec.project(rows) };
         },
         async queryGoalRate(input) {
             input.signal?.throwIfAborted();

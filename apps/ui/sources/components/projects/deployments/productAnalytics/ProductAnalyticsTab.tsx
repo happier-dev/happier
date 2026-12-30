@@ -55,6 +55,7 @@ import {
   saveProductFunnel,
 } from './productAnalyticsReads';
 import { useProductAnalyticsRead } from './useProductAnalyticsRead';
+import { useProductTestFields } from './useProductTestFields';
 
 async function deliverProductExportFile(fileName: string, content: string, mimeType: string): Promise<NativeCacheFileShareResult['status']> {
   if (Platform.OS === 'web') {
@@ -135,6 +136,7 @@ export function ProductAnalyticsTab(
   const [receiptFailure, setReceiptFailure] = React.useState<string | null>(null);
   const filterParam = useDestinationParamsSelector(selectProductFilters);
   const filters = React.useMemo(() => readProductFilterRouteParam(filterParam), [filterParam]);
+  const testFields = useProductTestFields(lifetime ?? null, projectSourceId ?? null, environmentId ?? null, filters, active);
   const { push, setParams } = useRouter();
   const setFilters = React.useCallback((next: readonly ProductFilter[]) => {
     setParams({ productFilters: next.length ? JSON.stringify(next) : undefined });
@@ -435,6 +437,7 @@ export function ProductAnalyticsTab(
   return (
     <ProductAnalyticsView
       data={data}
+      testFields={testFields}
       refreshing={presentedRefreshKey !== undefined && overviewPending}
       failure={failure}
       onRetry={props.watchFailure?.retry ?? (() => setAttempt((value) => value + 1))}

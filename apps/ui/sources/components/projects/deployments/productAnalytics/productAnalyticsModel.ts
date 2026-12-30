@@ -282,7 +282,7 @@ export type ProductAnalyticsData = Readonly<{
 /* ------------------------------------------------------------------------------------------------------------------ */
 /* Filters: one condition per dimension, `is` or `is not` (DESIGN "One filter pattern"; BRIEF §12). */
 
-export const PRODUCT_FILTER_DIMENSIONS = ['page', 'source', 'utmSource', 'campaign', 'event', 'device', 'browser', 'os', 'release', 'service'] as const;
+export const PRODUCT_FILTER_DIMENSIONS = ['page', 'source', 'utmSource', 'campaign', 'event', 'device', 'browser', 'os', 'release', 'service', 'test', 'version'] as const;
 export type ProductFilterDimension = (typeof PRODUCT_FILTER_DIMENSIONS)[number];
 const productFilterOperatorSchema = z.enum(['is', 'is_not']);
 const productPropertySelectionFields = {
@@ -316,7 +316,8 @@ export function readProductFilterRouteParam(value: string | undefined): readonly
   if (!value) return noProductFilters;
   try {
     const parsed = productFilterRouteSchema.safeParse(JSON.parse(value));
-    return parsed.success ? parsed.data.reduce(setProductFilter, noProductFilters) : noProductFilters;
+    if (!parsed.success) return noProductFilters;
+    return parsed.data.reduce(setProductFilter, noProductFilters);
   } catch {
     return noProductFilters;
   }
@@ -327,13 +328,15 @@ export function setProductFilter(
   filters: readonly ProductFilter[],
   next: ProductFilter,
 ): readonly ProductFilter[] {
+  if (next.dimension === 'version' && !filters.some(filter => filter.dimension === 'test' && filter.operator === 'is')) return filters;
   const at = filters.findIndex((filter) => filter.dimension === next.dimension);
   if (at < 0) return [...filters, next];
   const current = filters[at]!;
   if (current.operator === next.operator && current.value === next.value
     && (next.dimension !== 'property' || (current.dimension === 'property' && current.key === next.key)))
     return filters;
-  return filters.map((filter, index) => (index === at ? next : filter));
+  const updated = filters.map((filter, index) => (index === at ? next : filter));
+  return next.dimension === 'test' ? removeProductFilter(updated, 'version') : updated;
 }
 
 export function removeProductFilter(
@@ -341,7 +344,7 @@ export function removeProductFilter(
   dimension: ProductFilter['dimension'],
 ): readonly ProductFilter[] {
   return filters.some((filter) => filter.dimension === dimension)
-    ? filters.filter((filter) => filter.dimension !== dimension)
+    ? filters.filter((filter) => filter.dimension !== dimension && !(dimension === 'test' && filter.dimension === 'version'))
     : filters;
 }
 

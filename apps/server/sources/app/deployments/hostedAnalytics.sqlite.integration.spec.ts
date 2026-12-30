@@ -799,6 +799,83 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         }
     });
 
+    it('saves counted operands only for rounds without a property filter', async () => {
+        vi.stubEnv('HAPPIER_FEATURE_AUTOMATIONS__ENABLED', '1');
+        vi.stubEnv('HAPPIER_FEATURE_WORKFLOWS__ENABLED', '1');
+        const f = await fixture(true);
+        await start();
+        await registerDeploymentRoutes(app);
+        const headers = { authorization: `Bearer ${f.token}` };
+        const base = `/v1/deployments/environments/${f.environmentId}/versions`;
+        const write = (key: string, operation: string, input: object) => app.inject({ method: 'POST',
+            url: `${base}/${operation}`, headers, payload: { serverId, environmentId: f.environmentId, key, ...input } });
+        const { runAutomationScheduleWorkerPass } = await import('../automations/automationScheduleWorker');
+        const { claimNextCloudAutomationRun, startCloudAutomationRun } = await import('../automations/automationCloudClaimService');
+        const { executeHostedDeploymentVersionClose } = await import('./deploymentVersionCloseService');
+        const privateValue = 'private-plan-segment';
+        const now = Date.now();
+        const goal = { id: 'goal', kind: 'rate', unit: 'rate', direction: 'higher', windowMs: 60_000,
+            step: { event: 'purchase' } };
+        const versions = [{ version: 'a', share: 5000, needed: 50 }, { version: 'b', share: 5000, needed: 50 }];
+        onAnalyticsRead = async () => new Response('');
+        vi.useFakeTimers({ toFake: ['Date'] });
+        try {
+            for (const [index, filtered] of [true, false].entries()) {
+                const key = filtered ? 'filtered-round' : 'unfiltered-round';
+                const startedAt = now + index * 180_000;
+                const newVisitorsUntilMs = startedAt + 60_000;
+                const resultOnMs = startedAt + 120_000;
+                vi.setSystemTime(startedAt);
+                const saved = await write(key, 'save', { expectedRevision: null, serving: {
+                    versions: [{ id: 'a', value: { kind: 'text', text: 'Original' } },
+                        { id: 'b', value: { kind: 'text', text: 'Alternative' } }],
+                    originalVersionId: 'a', rules: [{ id: 'rollout', kind: 'everyone', versionId: 'a', off: true }],
+                    allowedOrigins: [],
+                } });
+                expect(saved.statusCode, saved.body).toBe(200);
+                const limits = [{ permittedWorsening: 0.1, measure: {
+                    ...goal, id: 'limit:0', direction: 'lower', step: { event: 'error',
+                        ...(filtered ? { propertyFilter: { key: 'plan', value: privateValue } } : {}) },
+                } }];
+                const started = await write(key, 'start', { expectedRevision: 1, ruleId: 'rollout',
+                    shares: [{ versionId: 'a', percent: 50 }, { versionId: 'b', percent: 50 }],
+                    newVisitorsUntilMs, resultOnMs,
+                    counted: { kind: 'hosted', decision: 'manual', comparison: { versions, goal, furtherGoals: [], limits } },
+                });
+                expect(started.statusCode, started.body).toBe(200);
+                if (filtered) {
+                    const active = await db.deploymentVersion.findUniqueOrThrow({ where: {
+                        environmentId_key: { environmentId: f.environmentId, key },
+                    }, select: { countedPlan: true } });
+                    expect(active.countedPlan).toMatchObject({ comparison: { limits } });
+                }
+
+                vi.setSystemTime(resultOnMs);
+                expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ progressed: true, failed: false });
+                const close = await claimNextCloudAutomationRun({ workerId: key });
+                if (close?.jobKind !== 'deployment_version_effect') throw new Error('Expected the counted round close');
+                expect(await startCloudAutomationRun({ workerId: key, runId: close.runId, attempt: close.attempt })).toBe(true);
+                await executeHostedDeploymentVersionClose(close, { workerId: key, signal: new AbortController().signal });
+                const stored = await db.deploymentVersion.findUniqueOrThrow({ where: {
+                    environmentId_key: { environmentId: f.environmentId, key },
+                }, select: { countedPlan: true, countedResults: true } });
+                expect(stored.countedPlan).toBeNull();
+                expect(stored.countedResults).toMatchObject([{ mainGoal: goal, choice: { kind: 'ask' } }]);
+                if (filtered) {
+                    expect(stored.countedResults).toEqual([expect.not.objectContaining({ operands: expect.anything() })]);
+                    expect(JSON.stringify(stored.countedResults)).not.toContain(privateValue);
+                } else {
+                    expect(stored.countedResults).toMatchObject([{ operands: {
+                        goal, versions, limits, round: 1, allocationRevision: 2,
+                        enrollmentStartsAt: startedAt, enrollmentEndsAt: newVisitorsUntilMs, evidenceEndsAt: resultOnMs,
+                    } }]);
+                }
+            }
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it.each(['finish after a worker restarts', 'stop during the read', 'finish with sealed content', 'reject a private measure ID', 'reject a private unit', 'reject a private filter value', 'keep the winner', 'save a private draft after claim', 'finish while enrollment is paused', 'reweight with prior visitors'] as const)('closes counted versions: %s', async mode => {
         vi.stubEnv('HAPPIER_FEATURE_AUTOMATIONS__ENABLED', '1');
         vi.stubEnv('HAPPIER_FEATURE_WORKFLOWS__ENABLED', '1');

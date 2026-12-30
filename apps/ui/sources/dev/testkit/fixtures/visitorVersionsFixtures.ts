@@ -2,7 +2,9 @@ import type { DeploymentVersionRuleV1 } from '@happier-dev/protocol';
 
 import type { DeploymentChangeView, DeploymentVersionActions, DeploymentVersionChoiceView, DeploymentVersionDraftView, DeploymentVersionTestView, DeploymentVersionView } from '@/components/projects/deployments/versions/deploymentVersionViews';
 import { LONG_TEST_WEEKS, type TestStartNumbers } from '@/components/projects/deployments/versions/testPlan';
-import type { DeploymentTestReading, TestComparison } from '@/components/projects/deployments/versions/testReading';
+import type { DeploymentTestReading, TestComparison, TestSeries } from '@/components/projects/deployments/versions/testReading';
+import type { TestPart, TestPartKind } from '@/components/projects/deployments/versions/TestParts';
+import type { TestWayStep } from '@/components/projects/deployments/versions/TestWay';
 
 /** Little Kiln, a small pottery shop: 14 May 2026, 10:00 UTC. */
 export const VISITOR_VERSIONS_NOW = Date.UTC(2026, 4, 14, 10);
@@ -115,24 +117,49 @@ export function createVisitorReading(found: TestComparison['case'], ids: readonl
         const difference = values[index + 1]! - values[0]!;
         return { version, difference, range: { lower: difference - range, upper: difference + range } };
     });
-    const basket = [0.07, 0.071, 0.078, 0.069], orders = [0.024, 0.024, 0.025, 0.023];
-    const winner = found === 'one-winner' || found === 'several-winners' || found.startsWith('limit') ? ids[Math.min(2, ids.length - 1)]! : null;
     const start = VISITOR_VERSIONS_NOW - (over ? 35 : 9) * DAY;
+    // Each day with everybody up to it: wide at first, and at the end what the whole test says.
+    const line = (values: readonly number[], range: number): TestSeries => Array.from({ length: over ? 28 : 9 }, (_, day) => {
+        const left = Math.sqrt((over ? 28 : 9) / (day + 1));
+        return { at: start + day * DAY, versions: ids.map((version, index) => {
+            const value = values[index]! * (1 + (left - 1) * Math.sin(day * 1.7 + index * 2.1) * 0.12);
+            return { version, value, range: { lower: Math.max(0, value - range * left), upper: value + range * left } };
+        }) };
+    });
+    const basket = [0.07, 0.071, 0.078, 0.069], loads = [1240, 1260, 1190, 1250], orders = [0.024, 0.024, 0.025, 0.023];
+    const winner = found === 'one-winner' || found === 'several-winners' || found.startsWith('limit') ? ids[Math.min(2, ids.length - 1)]! : null;
     return {
-        measures: { signup: { title: 'Sign-ups', kind: 'rate' }, basket: { title: 'Put it in the basket', kind: 'rate' }, orders: { title: 'Orders', kind: 'rate' } },
+        measures: { signup: { title: 'Sign-ups', kind: 'rate' }, basket: { title: 'Put it in the basket', kind: 'rate' }, loads: { title: 'Until the page is there', kind: 'latency' }, orders: { title: 'Orders', kind: 'rate' } },
         comparison: {
             readAt: VISITOR_VERSIONS_NOW, case: found, keepVersion: found === 'one-winner' || found === 'several-winners' ? winner : null,
             qualifyingVersions: found === 'several-winners' ? ids.slice(1, 3) : winner ? [winner] : [],
             gaps: found === 'missing-evidence' ? [{ reason: 'monthly-allowance', since: VISITOR_VERSIONS_NOW - 6 * DAY }] : [],
             versions: ids.map((version, index) => ({ version, assigned: n[index]!, displayed: n[index]! - 12, couldntShow: found === 'display-gap' && index === 1 ? 900 : 12 })),
-            goals: [{ ...measured('signup', rates, spread), purpose: 'main', contrasts: contrast(rates, over ? 0.007 : 0.012) },
-                { ...measured('basket', basket, 0.006), purpose: 'exploratory', contrasts: contrast(basket, 0.009) }],
-            limits: [{ ...measured('orders', orders, 0.004), contrasts: ids.slice(1).map((version) => ({ version,
+            goals: [{ ...measured('signup', rates, spread), purpose: 'main', series: line(rates, spread), contrasts: contrast(rates, over ? 0.007 : 0.012) },
+                { ...measured('basket', basket, 0.006), purpose: 'exploratory', series: line(basket, 0.006), contrasts: contrast(basket, 0.009) },
+                { ...measured('loads', loads, 30), unit: 'ms', direction: 'lower', purpose: 'exploratory', series: line(loads, 30), contrasts: contrast(loads, 45) }],
+            limits: [{ ...measured('orders', orders, 0.004), permittedWorsening: 0.005, contrasts: ids.slice(1).map((version) => ({ version,
                 judgment: version === winner && found === 'limit-uncertain' ? 'uncertain' as const : version === winner && found === 'limit-exceeded' ? 'worse' as const : 'within' as const })) }],
             cohorts: Array.from({ length: over ? 28 : 9 }, (_, index) => ({ at: start + index * DAY, evidence: 'known' as const,
                 versions: ids.map((version) => ({ version, assigned: Math.round([250, 251, 285, 252, 288, 287, 215, 251, 250][index % 9]!), waiting: over || index < 2 ? 0 : 40 })) })),
         },
     };
+}
+
+/** Who the visitors of those pages were, by what they used, where they came from and the pages they saw. */
+export function createVisitorTestPart(kind: TestPartKind, ids: readonly string[] = FOUR.map((choice) => choice.id)): TestPart {
+    const rows: Readonly<Record<TestPartKind, readonly (readonly [string | null, number])[]>> = {
+        device: [['mobile', 1290], ['desktop', 960], ['tablet', 119]], browser: [['Safari', 1050], ['Chrome', 890], ['Firefox', 210], ['Edge', 96]], os: [['iOS', 980], ['macOS', 540], ['Android', 430], ['Windows', 320]],
+        referrer: [['instagram.com', 940], [null, 620], ['google.com', 510], ['pinterest.com', 24]], utm_campaign: [[null, 1700], ['spring-letter', 480], ['autumn', 60]],
+        entry: [['/', 1480], ['/shop', 510], ['/bowls/moon', 210]], next: [['/shop', 900], [null, 820], ['/about', 240]],
+    };
+    return { status: 'ready', rows: rows[kind].map(([key, visitors], row) => ({ key, versions: ids.map((version, index) => ({ version, visitors: Math.round(visitors * (1 - index * 0.004)), value: [0.033, 0.038, 0.045, 0.027][index]! * (1.12 - row * 0.09) })) })) };
+}
+
+/** From the page to a sign-up. */
+export function createVisitorTestWay(ids: readonly string[] = FOUR.map((choice) => choice.id)): readonly TestWayStep[] {
+    const step = (id: string, title: string, parts: readonly number[]): TestWayStep => ({ id, title, versions: ids.map((version, index) => ({ version, visitors: Math.round(2369 * parts[index]!) })) });
+    return [step('seen', 'Saw the page', [1, 1, 1, 1]), step('field', 'Pressed the field', [0.121, 0.131, 0.158, 0.112]), step('typed', 'Typed an address', [0.061, 0.068, 0.081, 0.055]), step('signup', 'Sign-ups', [0.033, 0.038, 0.045, 0.027])];
 }
 
 /** The dates of that test. */

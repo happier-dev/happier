@@ -1,3 +1,4 @@
+import { HappierListDetailLayout } from '@happier-dev/plugin-ui/presentation';
 import { resolveDeploymentVersionTestRuleV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import * as React from 'react';
 import { View } from 'react-native';
@@ -21,13 +22,14 @@ import { formatMoment } from '@/utils/datetime/formatMoment';
 import type { DeploymentChangeView, DeploymentVersionActions, DeploymentVersionChoiceView, DeploymentVersionTestView, DeploymentVersionView } from './deploymentVersionViews';
 import { TestDays } from './TestDays';
 import { TestLinks, VersionDesignLink } from './TestLinks';
-import { TestNumbers } from './TestNumbers';
+import { TestNumbers, type TestNumberParts } from './TestNumbers';
+import { TestVersionPane } from './TestVersionPane';
 import { moreAWeek, measureOf, readingTrouble, testAnswer, visitorsPerWeek, type DeploymentTestReading } from './testReading';
 import { TestSteps, testSteps } from './TestSteps';
 import { GoalCheckLine, type GoalCheck } from './GoalCheckLine';
 import { KeptBand } from './KeptBand';
 import { RoundsApart, roundsApart } from './RoundsApart';
-import { choiceByResults, testDayWords, testDaysRun, testPaused, testProgressWords } from './testNow';
+import { choiceByResults, testDayWords, testDaysRun, testPaused, testProgressWords, testWeekdayWords } from './testNow';
 import type { DeploymentTestLink } from './useDeploymentTestLinks';
 import { testVersionChoices } from './testVersionChoices';
 import { useVersionEffect } from './useVersionEffect';
@@ -51,9 +53,13 @@ function closeWords(refusal: DeploymentVersionTestView['countedCloseRefusal']): 
 }
 
 const NO_LINKS: readonly never[] = [];
+// A version opens beside the test where both can be read, and as a page of its own elsewhere.
+const TEST_MIN_WIDTH_PX = 560;
+const VERSION_MIN_WIDTH_PX = 380;
+const TEST_WIDTH_RATIO = 0.62;
 
 /** One test: which versions there are, who gets which, and the one thing to do now. */
-export const DeploymentTestView = React.memo(function DeploymentTestView({ change, version, actions, counted, reading = null, readOnly = false, nowMs, onBack, onStart, onAnotherRound, onChangeShares, onTellMe, told = false, onShare, onTakeOut, links = NO_LINKS, onTurnOnInsights, onOpenApproval, check = null }: Readonly<{
+export const DeploymentTestView = React.memo(function DeploymentTestView({ change, version, actions, counted, reading = null, behind, behindNotKept = false, readOnly = false, nowMs, onBack, onStart, onAnotherRound, onChangeShares, onTellMe, told = false, onShare, onTakeOut, links = NO_LINKS, onTurnOnInsights, onOpenApproval, check = null }: Readonly<{
     change: DeploymentChangeView;
     version: DeploymentVersionView;
     actions: Pick<DeploymentVersionActions, 'pause' | 'stop' | 'keep' | 'turnOff'>;
@@ -61,6 +67,10 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
     counted: boolean;
     /** The newest reading; null when nothing was counted yet. */
     reading?: DeploymentTestReading | null;
+    /** Who the visitors were and how they got there, read when it is looked at. */
+    behind?: TestNumberParts;
+    /** This round was saved without what stands behind its numbers. */
+    behindNotKept?: boolean;
     readOnly?: boolean;
     nowMs: number;
     onBack: () => void;
@@ -101,6 +111,8 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
     }, [awaitingClose, test, testVersions, version.choices, version.serving]);
     const tested = new Set(test?.shares.map(({ versionId }) => versionId));
     const phone = useDeviceType() === 'phone';
+    const [openId, setOpenId] = React.useState<string | null>(null);
+    const closeVersion = React.useCallback(() => setOpenId(null), []);
     const { busy, note, run } = useVersionEffect(environmentName);
     const backControl = usePageBackControl('visitor-test.back', onBack, t('visitorVersions.tests'));
     const inTest = versionTestRuns(version);
@@ -183,18 +195,20 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
         : kept ? more ? t('visitorVersions.moreIfItStays', more) : answer?.description
         : choose ? [answer?.description ?? (test.countedCloseUnavailable ? closeWords(test.countedCloseRefusal) : null), canChoose ? t('visitorVersions.overUntilYouChoose') : null].filter(Boolean).join(' ')
         : running && test ? testProgressWords(test, nowMs, false, roundsApart(version).length > 0) ?? t('visitorVersions.startedAt', { when: formatMoment(test.startedAtMs ?? version.changedAtMs, nowMs) })
-        : stopped ? ran ? t('visitorVersions.stoppedAfter', ran) : t('visitorVersions.stoppedLine', { when: formatMoment(test?.endedAtMs ?? version.changedAtMs, nowMs) })
+        : stopped ? ran && reading ? t('visitorVersions.stoppedAfter', ran) : t('visitorVersions.stoppedLine', { when: formatMoment(test?.endedAtMs ?? version.changedAtMs, nowMs) })
             : t('visitorVersions.readyLine');
     const notes: VersionNote[] = [];
     if (running) {
         const came = reading?.comparison.versions.reduce((sum, entry) => sum + entry.assigned, 0) ?? 0;
         if (reading && found && readingTrouble(reading.comparison)) notes.push({ id: 'trouble', icon: 'warning-circle', text: `${found.title}. ${found.description}` });
-        notes.push({ id: 'chance', icon: 'hourglass', text: [
+        const chance = [
             ...(reading ? [came < 100 ? t('visitorVersions.firstVisitors') : t('visitorVersions.peopleSoFar', { people: formatWithCachedNumberFormatter(Math.round(came / 100) * 100) }),
                 test?.resultOnMs ? t('visitorVersions.chanceUntil', { result: formatDay(test.resultOnMs) }) : t('visitorVersions.chance'),
                 ...(reading.comparison.cohorts.some((cohort) => cohort.versions.some((entry) => entry.waiting > 0)) ? [t('visitorVersions.stripedDays')] : [])] : []),
-            ...(!beforeLastDay ? reading ? [] : [t('visitorVersions.newGetToday')] : [test?.newVisitorsUntilMs ? t(version.testReading?.decision === 'automatic' ? 'visitorVersions.afterLastDayResults' : 'visitorVersions.afterLastDay', { last: formatDay(test.newVisitorsUntilMs) }) : t('visitorVersions.keepsTheirs')]),
-        ].join(' ') });
+            ...(!beforeLastDay ? reading ? [] : [t('visitorVersions.newGetToday')] : [test?.newVisitorsUntilMs ? t(version.testReading?.decision === 'automatic' ? 'visitorVersions.afterLastDayResults' : 'visitorVersions.afterLastDay', { last: formatDay(test.newVisitorsUntilMs) }) : paused ? '' : t('visitorVersions.keepsTheirs')]),
+        ].filter(Boolean).join(' ');
+        // Paused without a last day, the line under the title says it all.
+        if (chance) notes.push({ id: 'chance', icon: 'hourglass', text: chance });
         const limits = reading?.comparison.limits ?? [];
         if (reading && limits.length > 0 && limits.every((limit) => limit.contrasts.length > 0 && limit.contrasts.every((contrast) => contrast.judgment === 'within'))) {
             notes.push({ id: 'limits', icon: 'check-circle', text: t('visitorVersions.withinLimits', { limits: joinList(limits.map((limit) => measureOf(reading, limit.id).title)) }) });
@@ -227,13 +241,23 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
         if (awaitingClose) menu.push(stopRow);
     }
     const perWeek = React.useMemo(() => reading ? visitorsPerWeek(reading.comparison) : null, [reading]);
+    // Beside the days that have come: how long new visitors come in.
+    const days = test?.startedAtMs && test.newVisitorsUntilMs ? Math.max(1, Math.round((test.newVisitorsUntilMs - test.startedAtMs) / 86_400_000)) : 0;
     const steps = testSteps(links);
     const making = steps.includes('hidden') ? links.some((link) => link.kind === 'release') ? 'hidden' as const : 'built' as const : 'ready' as const;
     const grid = React.useMemo(() => phone && over ? [originalId, ...(aboutId === null ? [] : [aboutId])] : undefined, [aboutId, originalId, over, phone]);
     // What nobody gets any more: a value is changed in its flag, code is taken out.
     const typed = kept?.value.kind === 'text' || kept?.value.kind === 'number' || kept?.value.kind === 'page';
     const goBack = () => void run('back', () => actions.turnOff({ environmentId, key, expectedRevision: revision }));
-    return (
+    const kinds = behind?.kinds, partsOf = behind?.parts;
+    const openParts = React.useMemo(() => kinds && partsOf ? [{ kind: kinds.devices, part: partsOf.devices }, { kind: kinds.sources, part: partsOf.sources }] : undefined, [kinds, partsOf]);
+    const keepOpen = canChoose && answer?.keep === 'keep' && openId !== null && tested.has(openId) && reading?.comparison.qualifyingVersions.includes(openId)
+        ? { title: t('visitorVersions.keep', { version: letterOf(openId) }), busy: busy === openId, onPress: () => void keep(openId) } : undefined;
+    const pane = openId === null || !choices.some((choice) => choice.id === openId) ? null : (
+        <TestVersionPane choices={choices} versionId={openId} reading={reading} over={over} replaced={kept !== null && !kept.original} {...(openParts ? { parts: openParts } : {})} onSelect={setOpenId} onClose={closeVersion}
+            {...(behind ? { onOpenProduct: () => behind.onOpenProduct(undefined, openId) } : {})} {...(keepOpen ? { keep: keepOpen } : {})} />
+    );
+    const page = (
         <NavigationBackChromeProvider control={backControl}>
             <ItemList testID="visitor-test" pageColumn="wide">
                 <PageHeader testID="visitor-test.header" title={title} titleStatement alwaysShowTitle alwaysShowBack
@@ -280,21 +304,26 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
                             <RoundButton testID="visitor-test.stay" display="secondary" title={t('visitorVersions.stay')} loading={staying} onPress={() => void stay()} />
                         </View>
                     ) : null}
-                    <VersionLanes testID="visitor-test.version" choices={choices} shares={percents} arriving={arriving} active={takesNew} line={line} weights={weights} winnerId={winnerId} replaced={kept !== null && !kept.original} below={below} foot={designLink} perWeek={perWeek} grid={grid} />
+                    <VersionLanes testID="visitor-test.version" choices={choices} shares={percents} arriving={arriving} active={takesNew} line={line} weights={weights} winnerId={winnerId} replaced={kept !== null && !kept.original} below={below} foot={designLink} perWeek={perWeek} grid={grid} onOpen={setOpenId} openId={openId} />
                     {reading && running && reading.comparison.cohorts.length > 0 ? <TestDays cohorts={reading.comparison.cohorts} startedAtMs={test?.startedAtMs ?? reading.comparison.cohorts[0]!.at}
                         newVisitorsUntilMs={test?.newVisitorsUntilMs ?? null} resultOnMs={test?.resultOnMs ?? null} day={formatDay} /> : null}
                     {readOnly ? null : <RoundsApart version={version} />}
                     {check && kept && !kept.original && !readOnly ? <GoalCheckLine check={check} environmentName={environmentName} /> : null}
                     <VersionNotes notes={notes} />
+                    {reading ? <TestNumbers reading={reading} choices={choices} over={over} winnerId={winnerId} replaced={kept !== null && !kept.original} days={days} day={formatDay} spokenDay={testWeekdayWords} notKept={behindNotKept} {...(behind ? { behind } : {})} /> : null}
                     <TestLinks links={links} />
-                    {reading ? <TestNumbers reading={reading} choices={choices} over={over} /> : null}
                 </View></BareSectionContent></ItemGroup>
             </ItemList>
         </NavigationBackChromeProvider>
     );
+    return (
+        <HappierListDetailLayout testID="visitor-test.layout" minListWidth={TEST_MIN_WIDTH_PX} minDetailWidth={VERSION_MIN_WIDTH_PX} preferredListRatio={TEST_WIDTH_RATIO}
+            listStyle={pane ? styles.beside : undefined} list={page} detail={pane} />
+    );
 });
 
 const styles = StyleSheet.create((theme) => ({
+    beside: { borderRightWidth: 1, borderRightColor: theme.colors.border.default },
     facts: { gap: theme.space.s12 },
     choicePhone: { flexGrow: 1 },
     choiceFirst: { flexBasis: '100%' },

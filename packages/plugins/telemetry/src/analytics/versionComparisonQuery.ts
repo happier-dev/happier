@@ -1,20 +1,21 @@
-import { comparisonMeasures, evidenceThrough, versionCohortDayMs, type VersionCohortRow, type VersionComparisonQuery,
+import { comparisonMeasures, estimateValue, evidenceThrough, versionCohortDayMs, type VersionCohortRow, type VersionComparisonQuery,
     type VersionMeasure } from './versionComparison.js';
 
 type Dialect = {
     scope: string;
     bind(value: string | number): string;
     day(timestamp: string): string;
+    firstValue(field: string, window: string): string;
     matches(step: NonNullable<VersionMeasure['step']>, index: number): string;
     numericProperty(key: string): string;
 };
 type RawRow = Omit<VersionCohortRow, 'measures'> & Record<`${'n' | 'sum' | 'sq' | 'missing'}${number}`, number>;
 
-export function comparisonQuery(input: VersionComparisonQuery, dialect: Dialect) {
+const afterAssignment = 'sampleAt >= assignedAt AND contextVersion = assignedVersion';
+
+function visitorMeasures(measures: readonly VersionMeasure[], dialect: Dialect) {
     const { bind } = dialect;
-    const measures = comparisonMeasures(input);
-    const afterAssignment = 'sampleAt >= assignedAt AND contextVersion = assignedVersion';
-    const visitColumns = measures.flatMap((measure, i) => {
+    return measures.flatMap((measure, i) => {
         if (measure.kind === 'latency' && (measure.step === null || measure.valueProperty === null)) {
             return [`NULLIF(0.0, 0.0) AS value${i}`, `1 AS absent${i}`];
         }
@@ -32,26 +33,42 @@ export function comparisonQuery(input: VersionComparisonQuery, dialect: Dialect)
         return [`CASE WHEN ${missing} THEN NULL ELSE ${value} END AS value${i}`,
             `CASE WHEN ${missing} THEN 1 ELSE 0 END AS absent${i}`];
     });
+}
+
+function attribution(input: VersionComparisonQuery, dialect: Dialect, extra: readonly string[] = []) {
+    const assignmentOrder = 'PARTITION BY visitorId ORDER BY CASE WHEN enrollmentAt IS NOT NULL THEN 0 ELSE 1 END, sampleAt, eventId';
+    const assignment = `outcome = 'assigned' AND sampleAt < ${dialect.bind(input.enrollmentEndsAt)}`;
+    const versions = input.versions.map(({ version }) => dialect.bind(version)).join(', ');
+    return {
+        sql: `WITH scoped AS (${dialect.scope}),
+        enrollment_candidates AS (
+            SELECT *, CASE WHEN ${assignment} THEN sampleAt ELSE NULL END AS enrollmentAt FROM scoped
+        ), attributed AS (
+            SELECT *, MIN(enrollmentAt) OVER (PARTITION BY visitorId) AS assignedAt,
+                FIRST_VALUE(contextVersion) OVER (${assignmentOrder}) AS assignedVersion
+                ${extra.map(field => `, ${dialect.firstValue(field, assignmentOrder)} AS assigned_${field}`).join('')}
+            FROM enrollment_candidates
+        )`,
+        enrolled: `assignedAt IS NOT NULL AND assignedVersion IN (${versions})`,
+    };
+}
+
+export function comparisonQuery(input: VersionComparisonQuery, dialect: Dialect) {
+    const { bind } = dialect;
+    const measures = comparisonMeasures(input);
+    const visitColumns = visitorMeasures(measures, dialect);
+    const attributionQuery = attribution(input, dialect, input.visitorGroup ? ['device'] : []);
     const output = measures.flatMap((_, i) => [
         `COUNT(value${i}) AS n${i}`, `COALESCE(SUM(value${i} * 1.0), 0) AS sum${i}`,
         `COALESCE(SUM((value${i} * 1.0) * value${i}), 0) AS sq${i}`, `SUM(absent${i}) AS missing${i}`,
     ]);
     const through = evidenceThrough(input);
-    const assignment = `outcome = 'assigned' AND sampleAt < ${bind(input.enrollmentEndsAt)}`;
+    const groupDevice = input.visitorGroup && bind(input.visitorGroup === 'phones' ? 'mobile' : 'desktop');
     const windowMs = Math.max(...measures.map(({ windowMs }) => windowMs));
     const cohortFields = ['at', 'version', 'assigned', 'displayed', 'couldntShow', 'waiting',
         ...measures.flatMap((_, i) => [`n${i}`, `sum${i}`, `sq${i}`, `missing${i}`])];
     const statements = `
-        WITH scoped AS (${dialect.scope}),
-        enrollment_candidates AS (
-            SELECT *, CASE WHEN ${assignment} THEN sampleAt ELSE NULL END AS enrollmentAt
-            FROM scoped
-        ), attributed AS (
-            SELECT *, MIN(enrollmentAt) OVER (PARTITION BY visitorId) AS assignedAt,
-                FIRST_VALUE(contextVersion) OVER (PARTITION BY visitorId
-                    ORDER BY CASE WHEN enrollmentAt IS NOT NULL THEN 0 ELSE 1 END, sampleAt, eventId) AS assignedVersion
-            FROM enrollment_candidates
-        ),
+        ${attributionQuery.sql},
         perVisitor AS (
             SELECT visitorId, ${dialect.day('assignedAt')} AS cohortAt, assignedVersion,
                 MAX(CASE WHEN ${afterAssignment} AND outcome = 'shown' THEN 1 ELSE 0 END) AS seen,
@@ -59,7 +76,7 @@ export function comparisonQuery(input: VersionComparisonQuery, dialect: Dialect)
                 MAX(CASE WHEN assignedAt + ${bind(windowMs)} > ${bind(through)} AND ${bind(through)} < ${bind(input.evidenceEndsAt)}
                     THEN 1 ELSE 0 END) AS stillWaiting,
                 ${visitColumns.join(',\n                ')}
-            FROM attributed WHERE assignedAt IS NOT NULL AND assignedVersion IN (${input.versions.map(({ version }) => bind(version)).join(', ')})
+            FROM attributed WHERE ${attributionQuery.enrolled} ${groupDevice ? `AND assigned_device = ${groupDevice}` : ''}
             GROUP BY visitorId, cohortAt, assignedVersion
         ), grouped AS (
         SELECT cohortAt AS at, assignedVersion AS version, COUNT(*) AS assigned,
@@ -77,6 +94,99 @@ export function comparisonQuery(input: VersionComparisonQuery, dialect: Dialect)
                 measures: measures.map((_, i) => ({ n: row[`n${i}`]!, sum: row[`sum${i}`],
                     squares: row[`sq${i}`], missing: row[`missing${i}`] })),
             }));
+        },
+    };
+}
+
+type Detail = NonNullable<VersionComparisonQuery['detail']>;
+export type VersionBreakdownQuery = VersionComparisonQuery & Omit<Extract<Detail, { kind: 'breakdown' }>, 'kind'>;
+export type VersionWayQuery = VersionComparisonQuery & { steps: readonly NonNullable<VersionMeasure['step']>[] };
+export type VersionBreakdownDimension = Extract<Detail, { kind: 'breakdown' }>['dimension'];
+
+export function versionEvidenceExpired(input: VersionComparisonQuery, cutoff: number | undefined, assigned?: number): boolean {
+    return (cutoff !== undefined && cutoff >= input.enrollmentEndsAt)
+        || (assigned === 0 && (input.savedEvidence?.assigned ?? 0) > 0);
+}
+
+type BreakdownRow = { key: string | null; total: number } & Record<`${'assigned' | 'known' | 'sum' | 'missing'}${number}`, number>;
+export function versionBreakdownQuery(input: VersionBreakdownQuery, dialect: Dialect) {
+    const { bind } = dialect;
+    const next = input.dimension === 'next';
+    const field = input.dimension === 'entry' || next ? 'path' : input.dimension;
+    const source = attribution(input, dialect, next ? ['path', 'eventId'] : [field]);
+    const qualifyingPage = `${afterAssignment} AND eventId != assigned_eventId AND
+        (sampleAt > assignedAt OR eventId > assigned_eventId)
+        AND name = '$pageview' AND path IS NOT NULL AND (assigned_path IS NULL OR path != assigned_path)`;
+    const perPage = next ? `, withNext AS (
+        SELECT *, ${dialect.firstValue(`CASE WHEN ${qualifyingPage} THEN path ELSE NULL END`,
+            `PARTITION BY visitorId ORDER BY CASE WHEN ${qualifyingPage} THEN 0 ELSE 1 END, sampleAt, eventId`)} AS segment
+        FROM attributed WHERE ${source.enrolled}
+    )` : '';
+    const columns = visitorMeasures([input.goal], dialect);
+    const byVersion = input.versions.flatMap(({ version }, i) => {
+        const match = `assignedVersion = ${bind(version)}`;
+        return [
+            [`assigned${i}`, `COUNT(CASE WHEN ${match} THEN 1 END)`],
+            [`known${i}`, `COUNT(CASE WHEN ${match} THEN value0 END)`],
+            [`sum${i}`, `COALESCE(SUM(CASE WHEN ${match} THEN value0 * 1.0 END), 0)`],
+            [`missing${i}`, `SUM(CASE WHEN ${match} THEN absent0 ELSE 0 END)`],
+        ] as const;
+    });
+    const sql = `${source.sql}${perPage}, perVisitor AS (
+        SELECT visitorId, assignedVersion, ${next ? 'segment' : `assigned_${field}`} AS segmentKey, ${columns.join(', ')}
+        FROM ${next ? 'withNext' : 'attributed'} WHERE ${source.enrolled}
+        GROUP BY visitorId, assignedVersion, segmentKey
+    ), grouped AS (
+        SELECT segmentKey AS key, COUNT(*) AS total,
+            ${byVersion.map(([name, expression]) => `${expression} AS ${name}`).join(', ')}
+        FROM perVisitor GROUP BY segmentKey
+    ), candidates AS (
+        SELECT *, SUM(total) OVER () AS assignedAll
+        FROM grouped ORDER BY total DESC, key IS NULL, key LIMIT ${bind(input.limit + 1)} OFFSET ${bind(input.offset ?? 0)}
+    )`;
+    return {
+        sql,
+        order: 'total DESC, key IS NULL, key',
+        fields: ['key', 'total', 'assignedAll', ...byVersion.map(([name]) => name)],
+        project(rows: readonly BreakdownRow[]) {
+            return rows.map(row => ({ key: row.key, versions: input.versions.map(({ version }, i) => ({
+                version, assigned: row[`assigned${i}`]!, value: estimateValue({
+                    n: row[`known${i}`]!, sum: row[`sum${i}`]!, missing: row[`missing${i}`]!,
+                }),
+            })) }));
+        },
+    };
+}
+
+type WayRow = { version: string; assigned: number } & Record<`step${number}`, number>;
+export function versionWayQuery(input: VersionWayQuery, dialect: Dialect) {
+    const source = attribution(input, dialect, ['eventId']);
+    const goal = input.goal.step;
+    const goalWindow = dialect.bind(input.goal.windowMs);
+    const steps = input.steps.map((step, index) => {
+        const previous = index ? ` AND position > reached${index - 1}` : '';
+        const match = dialect.matches(step, index);
+        const goalMatch = index === input.steps.length - 1 && goal
+            ? ` AND sampleAt < assignedAt + ${goalWindow} AND (${dialect.matches(goal, input.steps.length)})` : '';
+        return `step_${index} AS (
+            SELECT *, MIN(CASE WHEN (${match})${previous}${goalMatch} THEN position END)
+                OVER (PARTITION BY visitorId) AS reached${index}
+            FROM ${index ? `step_${index - 1}` : 'ordered'}
+        )`;
+    });
+    const counts = input.steps.map((_, i) => `COUNT(reached${i}) AS step${i}`);
+    const sql = `${source.sql}, ordered AS (
+        SELECT *, row_number() OVER (PARTITION BY visitorId ORDER BY sampleAt, eventId) AS position
+        FROM attributed WHERE ${source.enrolled} AND ${afterAssignment} AND (sampleAt > assignedAt OR eventId >= assigned_eventId)
+    ), ${steps.join(', ')}
+    SELECT assignedVersion AS version, COUNT(*) AS assigned, ${counts.join(', ')}
+    FROM step_${steps.length - 1} WHERE position = 1 GROUP BY assignedVersion`;
+    return {
+        sql, project(rows: readonly WayRow[]) {
+            const byVersion = new Map(rows.map(row => [row.version, row]));
+            return input.steps.map((step, i) => ({ step, versions: input.versions.map(({ version }) => ({
+                version, reached: byVersion.get(version)?.[`step${i}`] ?? 0,
+            })) }));
         },
     };
 }

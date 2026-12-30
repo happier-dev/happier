@@ -2,7 +2,7 @@ import { metricPeriodAlignment } from '@happier-dev/plugin-sdk/database';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 as limits, type DaemonDatabase,
     type DaemonDatabaseMigrationReadTransaction, type DaemonDatabaseMigrationTransaction,
     type DaemonDatabaseValue } from '@happier-dev/plugin-sdk/storage';
-import type { AnalyticsBreakdownDimensionV1 } from '@happier-dev/database-protocol';
+import type { AnalyticsBreakdownDimensionV1, AnalyticsFunnelStepV1 } from '@happier-dev/database-protocol';
 import { ANALYTICS_PUBLICATION_CAMPAIGN_KEY } from '@happier-dev/analytics/attribution';
 import { sizedCapturePage } from '../store/capturePage.js';
 import { captureUpsert, writeCaptureRows } from '../store/writeRows.js';
@@ -10,9 +10,10 @@ import { liveActivePageLimit, projectAnalyticsExport, type AnalyticsExportEvent,
 import { projectRetention, retentionQuery, type RetentionRow } from './retention.js';
 import { discoveredReferralPostLimit, pageview, projectReferralAttribution, projectReferralChannels, referralAttributionSql, referralChannelSql, resolveReferralPostWindows,
     type ReferralAttributionRow, type ReferralChannelRow } from './attribution.js';
-import { compareVersions, evidenceThrough, withRetentionGap } from './versionComparison.js';
+import { compareVersions, evidenceThrough, withRetentionGap, type VersionComparisonQuery } from './versionComparison.js';
 import { goalRateCohort } from './goalRate.js';
-import { comparisonQuery, versionCohortDayMs } from './versionComparisonQuery.js';
+import { comparisonQuery, versionBreakdownQuery, versionCohortDayMs, versionEvidenceExpired, versionWayQuery,
+    type VersionBreakdownDimension } from './versionComparisonQuery.js';
 import { botTrafficDayMs, botTrafficPageSize, botVisitEvent, productEventPredicate, projectBotTrafficPage, type BotTrafficRow } from './botTraffic.js';
 import { selectWebVitalSamples, webVitalEvent, webVitalMetricSql, webVitalPageSize, type WebVitalsRow } from './webVitals.js';
 import { projectVisits, visitMetricsSql, visitPageviewWindow, type AnalyticsVisitMetrics } from './visits.js';
@@ -61,6 +62,34 @@ function dimensionValue(dimension: AnalyticsBreakdownDimensionV1) {
     return { sql: column, params: [] };
 }
 
+function versionDialect(input: VersionComparisonQuery, dimension?: VersionBreakdownDimension) {
+    const through = evidenceThrough(input);
+    const field = dimension === 'entry' || dimension === 'next' ? undefined : dimension ?? (input.visitorGroup ? 'device' : undefined);
+    const { where, params } = selection({ partition: input.partition, since: input.enrollmentStartsAt, until: through });
+    const bind = (value: string | number) => {
+        params.push(value);
+        return `?${params.length}`;
+    };
+    const dialect = {
+        scope: `SELECT events.name, events.path, events.properties, events.id AS eventId, events.at AS sampleAt,
+            ${field ? `events.${field},` : ''}
+            ctx.value ->> 'visitorId' AS visitorId, ctx.value ->> 'version' AS contextVersion,
+            ctx.value ->> 'outcome' AS outcome
+            FROM (SELECT * FROM analyticsEvents WHERE ${where} AND versionContext IS NOT NULL) AS events
+            CROSS JOIN json_each(events.versionContext) AS ctx
+            WHERE ctx.value ->> 'testId' = ${bind(input.testId)}
+                AND ctx.value ->> 'round' = ${bind(input.round)}
+                AND ctx.value ->> 'allocationRevision' = ${bind(input.allocationRevision)}`,
+        bind,
+        firstValue: (field: string, window: string) => `FIRST_VALUE(${field}) OVER (${window})`,
+        day: (timestamp: string) => `(${timestamp} / ${versionCohortDayMs}) * ${versionCohortDayMs}`,
+        matches: (step: AnalyticsFunnelStepV1) => matchesStep(bind(JSON.stringify(step))),
+        numericProperty: (key: string) => `(SELECT p.value FROM json_each(properties) p
+            WHERE p.key = ${bind(key)} AND p.type IN ('real', 'integer'))`,
+    };
+    return { dialect, params };
+}
+
 function selection(input: AnalyticsWindow & { event?: string }, audience: 'product' | 'bot' = 'product') {
     const params: DaemonDatabaseValue[] = [input.partition, input.since, input.until];
     const clauses = ['partition = ?', 'at >= ?', 'at < ?'];
@@ -68,15 +97,24 @@ function selection(input: AnalyticsWindow & { event?: string }, audience: 'produ
     const event = audience === 'bot' ? botVisitEvent : input.event;
     if (input.serviceName !== undefined) { clauses.push('serviceName = ?'); params.push(input.serviceName); }
     if (event !== undefined) { clauses.push('name = ?'); params.push(event); }
+    const versionFilters = input.filters?.filter(filter => filter.kind === 'version') ?? [];
     for (const filter of input.filters ?? []) {
-        const value = dimensionValue(filter);
+        if (filter.kind === 'version') continue;
+        if (filter.kind === 'test') {
+            const versions = versionFilters.map(version => `AND (ctx.value ->> 'version') ${version.operator === 'is' ? 'IS' : 'IS NOT'} ?`);
+            const match = `EXISTS (SELECT 1 FROM json_each(versionContext) AS ctx
+                WHERE ctx.value ->> 'kind' = 'test' AND ctx.value ->> 'testId' = ? ${versions.join(' ')})`;
+            clauses.push(filter.operator === 'is' ? match : `NOT ${match}`);
+            params.push(filter.value, ...versionFilters.map(version => version.value));
+            continue;
+        }
         if (filter.kind === 'property') {
             // Compare JSON types too, since SQLite exposes true and 1 as the same SQL integer.
             const match = 'EXISTS (SELECT 1 FROM json_each(properties) p JOIN json_each(?) v ON p.type = v.type AND p.value = v.value WHERE p.key = ?)';
             clauses.push(filter.operator === 'is' ? match : `NOT ${match}`);
             params.push(JSON.stringify([filter.value]), filter.key);
         } else {
-            clauses.push(`${value.sql} ${filter.operator === 'is' ? 'IS' : 'IS NOT'} ?`);
+            clauses.push(`${dimensionValue(filter).sql} ${filter.operator === 'is' ? 'IS' : 'IS NOT'} ?`);
             params.push(filter.value);
         }
     }
@@ -366,26 +404,8 @@ export function createSqliteAnalyticsStore(
             if (cutoff !== undefined) input = withRetentionGap(input, cutoff);
             const through = evidenceThrough(input);
             if (through <= input.enrollmentStartsAt) return compareVersions(input, []);
-            const { where, params } = selection({ partition: input.partition, since: input.enrollmentStartsAt, until: through });
-            const bind = (value: DaemonDatabaseValue) => {
-                params.push(value);
-                return `?${params.length}`;
-            };
-            const query = comparisonQuery(input, {
-                scope: `SELECT events.name, events.path, events.properties, events.id AS eventId, events.at AS sampleAt,
-                    ctx.value ->> 'visitorId' AS visitorId, ctx.value ->> 'version' AS contextVersion,
-                    ctx.value ->> 'outcome' AS outcome
-                    FROM (SELECT * FROM analyticsEvents WHERE ${where} AND versionContext IS NOT NULL) AS events
-                    CROSS JOIN json_each(events.versionContext) AS ctx
-                    WHERE ctx.value ->> 'testId' = ${bind(input.testId)}
-                        AND ctx.value ->> 'round' = ${bind(input.round)}
-                        AND ctx.value ->> 'allocationRevision' = ${bind(input.allocationRevision)}`,
-                bind,
-                day: timestamp => `(${timestamp} / ${versionCohortDayMs}) * ${versionCohortDayMs}`,
-                matches: step => matchesStep(bind(JSON.stringify(step))),
-                numericProperty: key => `(SELECT p.value FROM json_each(properties) p
-                    WHERE p.key = ${bind(key)} AND p.type IN ('real', 'integer'))`,
-            });
+            const { dialect, params } = versionDialect(input);
+            const query = comparisonQuery(input, dialect);
             type CohortPageRow = Parameters<typeof query.project>[0][number] & { hasOlder: 0 | 1 };
             const order = 'at, version';
             const cohortPageSql = `${query.grouped}, candidates AS (
@@ -407,6 +427,36 @@ export function createSqliteAnalyticsStore(
                 }
             }, { signal: input.signal });
             return compareVersions(input, cohorts);
+        },
+        async queryVersionBreakdown(input) {
+            input.signal?.throwIfAborted();
+            const cutoff = retainedSince(input.readAt);
+            if (versionEvidenceExpired(input, cutoff)) return { kind: 'breakdown', status: 'no-longer-kept' };
+            const { dialect, params } = versionDialect(input, input.dimension);
+            const spec = versionBreakdownQuery(input, dialect);
+            type Row = Parameters<typeof spec.project>[0][number] & { assignedAll: number; hasOlder: 0 | 1 };
+            const rows = await database.query<Row>(
+                spec.sql + sizedCapturePage(spec.fields, '?', spec.order),
+                [...params, input.limit, limits.maximumResultBytes], { signal: input.signal },
+            );
+            if (!input.offset && versionEvidenceExpired(input, cutoff, rows[0]?.assignedAll ?? 0)) {
+                return { kind: 'breakdown', status: 'no-longer-kept' };
+            }
+            return { kind: 'breakdown', status: 'ready', hasMore: rows.length > input.limit || rows[0]?.hasOlder === 1,
+                rows: spec.project(rows.slice(0, input.limit)) };
+        },
+        async queryVersionWay(input) {
+            input.signal?.throwIfAborted();
+            const cutoff = retainedSince(input.readAt);
+            if (versionEvidenceExpired(input, cutoff)) return { kind: 'way', status: 'no-longer-kept' };
+            const { dialect, params } = versionDialect(input);
+            const spec = versionWayQuery(input, dialect);
+            type Row = Parameters<typeof spec.project>[0][number];
+            const rows = await database.query<Row>(spec.sql, params, { signal: input.signal });
+            if (versionEvidenceExpired(input, cutoff, rows.reduce((total, row) => total + row.assigned, 0))) {
+                return { kind: 'way', status: 'no-longer-kept' };
+            }
+            return { kind: 'way', status: 'ready', steps: spec.project(rows) };
         },
         async queryGoalRate(input) {
             input.signal?.throwIfAborted();

@@ -2,7 +2,11 @@ import type { DeploymentVersionDraftV1, DeploymentVersionServingV1 } from '@happ
 import { bindDeploymentVersionComparisonV1, projectDeploymentVersionAudiencesV1, type DeploymentVersionReadableItemV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import type { DeploymentVersionReadRowV1, DeploymentVersionSettledTestReadingV1, DeploymentVersionTestReadingV1 } from '@happier-dev/deployments';
 
+import { countedMeasures } from './testReading';
 import { versionForEverybody } from './versionForEverybody';
+
+const comparisonMeasures = ({ goal, furtherGoals, limits }: Pick<NonNullable<DeploymentVersionSettledTestReadingV1['operands']>, 'goal' | 'furtherGoals' | 'limits'>) =>
+    [goal, ...furtherGoals, ...limits.map(({ measure }) => measure)];
 
 export function projectDeploymentVersionReadRow(row: DeploymentVersionReadableItemV1, serving: DeploymentVersionServingV1,
     draft: DeploymentVersionDraftV1 | null): DeploymentVersionReadRowV1 {
@@ -13,26 +17,33 @@ export function projectDeploymentVersionReadRow(row: DeploymentVersionReadableIt
         ? { audience, offFor } : projectDeploymentVersionAudiencesV1(serving, new Map());
     const plan = draft?.testReading;
     const measures = plan?.measures ?? {};
+    const admitted = plan && test && plan.allocationRevision === test.allocationRevision
+        && test.newVisitorsUntilMs !== null && test.resultOnMs !== null
+        ? bindDeploymentVersionComparisonV1(plan.comparison, {
+            testId: test.id, round: test.round, allocationRevision: test.allocationRevision, startedAtMs: test.startedAtMs,
+            newVisitorsUntilMs: test.newVisitorsUntilMs, resultOnMs: test.resultOnMs,
+        })
+        : undefined;
     const settled = countedResults?.find(({ result }) =>
         test?.id === result.testId && test.round === result.round && test.allocationRevision === result.allocationRevision);
     const countedRounds = countedResults?.filter(({ interruptedPeriod, result }) =>
         !interruptedPeriod || result.versions.some(({ assigned }) => assigned > 0),
-    ).map(({ choice, result, interruptedPeriod }): DeploymentVersionSettledTestReadingV1 => ({
-        state: 'settled', choice, comparison: result,
-        ...(interruptedPeriod ? { interruptedPeriod } : {}),
-        measures: plan?.allocationRevision === result.allocationRevision ? measures : {},
-    }));
+    ).map(({ choice, result, interruptedPeriod, mainGoal: savedGoal, operands: saved }): DeploymentVersionSettledTestReadingV1 => {
+        const operands = saved ?? (admitted && admitted.testId === result.testId && admitted.round === result.round
+            && admitted.allocationRevision === result.allocationRevision ? admitted : undefined);
+        return { state: 'settled', choice, comparison: result,
+            ...(interruptedPeriod ? { interruptedPeriod } : {}),
+            ...(operands ? { operands: { ...operands, gaps: result.gaps } } : {}),
+            measures: { ...countedMeasures(operands ? comparisonMeasures(operands) : savedGoal ? [savedGoal] : [], draft?.pageEvents),
+                ...(plan?.allocationRevision === result.allocationRevision ? measures : {}) } };
+    });
     const mainGoal = test?.state === 'finished' || test?.state === 'kept'
         ? plan?.allocationRevision === test.allocationRevision ? plan.comparison.goal : settled?.mainGoal
         : undefined;
     let reading: DeploymentVersionTestReadingV1 | undefined = countedRounds?.find(({ comparison }) =>
         comparison === settled?.result);
-    if (!reading && !countedCloseUnavailable && !countedCloseRefusal && plan && test?.state === 'running'
-        && plan.allocationRevision === test.allocationRevision && test.newVisitorsUntilMs !== null && test.resultOnMs !== null) {
-        reading = { state: 'live', measures, comparison: bindDeploymentVersionComparisonV1(plan.comparison, {
-            testId: test.id, round: test.round, allocationRevision: test.allocationRevision, startedAtMs: test.startedAtMs,
-            newVisitorsUntilMs: test.newVisitorsUntilMs, resultOnMs: test.resultOnMs,
-        }) };
+    if (!reading && !countedCloseUnavailable && !countedCloseRefusal && admitted && test?.state === 'running') {
+        reading = { state: 'live', measures: { ...countedMeasures(comparisonMeasures(admitted), draft?.pageEvents), ...measures }, comparison: admitted };
     }
     const projectedTest = test && {
         ...test, state: test.state === 'finished' ? 'decide' as const : test.state,

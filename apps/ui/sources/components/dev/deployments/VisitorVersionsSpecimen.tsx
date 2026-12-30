@@ -8,19 +8,31 @@ import { DeploymentFlagsView } from '@/components/projects/deployments/versions/
 import { DeploymentFlagView } from '@/components/projects/deployments/versions/DeploymentFlagView';
 import { DeploymentTestsView, deploymentTestEntries } from '@/components/projects/deployments/versions/DeploymentTestsView';
 import { DeploymentTestView } from '@/components/projects/deployments/versions/DeploymentTestView';
+import type { TestNumberParts } from '@/components/projects/deployments/versions/TestNumbers';
 import { openChangeShares } from '@/components/projects/deployments/versions/openChangeShares';
 import { openTestStart } from '@/components/projects/deployments/versions/openTestStart';
 import type { TestMakingFacts } from '@/components/projects/deployments/versions/TestMaking';
 import { ClosedEnvironment } from '@/components/projects/deployments/versions/ClosedEnvironment';
 import { openFlagsRemoval } from '@/components/projects/deployments/versions/openFlagsRemoval';
 import { openFlagWhy } from '@/components/projects/deployments/versions/openFlagWhy';
-import { createManyVisitorFlags, createManyVisitorTests, createVisitorChange, createVisitorChanges, createVisitorDrafts, createVisitorFlags, createVisitorReading, createVisitorStartNumbers, createVisitorTest, createVisitorTestDates, createVisitorVersion, createVisitorVersionActions, VISITOR_VERSIONS_NOW } from '@/dev/testkit/fixtures/visitorVersionsFixtures';
+import { createManyVisitorFlags, createManyVisitorTests, createVisitorChange, createVisitorChanges, createVisitorDrafts, createVisitorFlags, createVisitorReading, createVisitorStartNumbers, createVisitorTest, createVisitorTestDates, createVisitorTestPart, createVisitorTestWay, createVisitorVersion, createVisitorVersionActions, VISITOR_VERSIONS_NOW } from '@/dev/testkit/fixtures/visitorVersionsFixtures';
 
 const VISITOR_ANSWERS = ['one-winner', 'several-winners', 'too-close', 'too-few', 'limit-uncertain', 'limit-exceeded', 'uneven', 'display-gap', 'missing-evidence', 'in-order'] as const;
 export const VISITOR_VERSIONS_STATES = ['test', 'running', 'stopped', 'refused', 'uncounted', 'choose', 'last-visitors', 'four', 'numbers', 'numbers-two', 'start', 'start-slow', 'start-rule', 'start-filter', 'close-pending', 'close-away', 'close-off', 'close-nobody', ...VISITOR_ANSWERS, 'kept', 'tests', 'tests-empty', 'flags', 'flags-empty', 'flags-drafts', 'draft', 'draft-open', 'draft-merged', 'draft-closed', 'draft-refused', 'flag-made', 'flag-made-merged', 'flag', 'flag-half', 'flag-number', 'flag-tested', 'flag-off-tested', 'flag-refused', 'flag-full', 'flag-closed', 'flag-away', 'closed', 'flag-try', 'why', 'removal', 'flags-many', 'tests-many'] as const;
 export type VisitorVersionsSpecimenState = (typeof VISITOR_VERSIONS_STATES)[number];
 
 const NOOP = () => {};
+
+function useSpecimenParts(reading: ReturnType<typeof createVisitorReading> | null): TestNumberParts | undefined {
+    const [group, setGroup] = React.useState<TestNumberParts['group']>('all');
+    const [kinds, setKinds] = React.useState<TestNumberParts['kinds']>({ devices: 'device', sources: 'referrer', pages: 'entry' });
+    return React.useMemo(() => {
+        if (!reading) return undefined;
+        const ids = reading.comparison.versions.map(({ version }) => version);
+        return { group, onGroup: setGroup, grouped: reading, kinds, onKind: (card, kind) => setKinds((current) => ({ ...current, [card]: kind })),
+            parts: { devices: createVisitorTestPart(kinds.devices, ids), sources: createVisitorTestPart(kinds.sources, ids), pages: createVisitorTestPart(kinds.pages, ids) }, way: createVisitorTestWay(ids), onOpenProduct: NOOP };
+    }, [group, kinds, reading]);
+}
 const REFUSED = { status: 'refused', reason: 'noRight', code: 'forbidden', failure: { ok: false, errorCode: 'forbidden', error: 'forbidden' } } as unknown as DeploymentVersionEffectResult;
 
 /** Tests and flags of Insights over fixture data (lab agents-at-work-1227, stories 14 and 15). Presses change only this page. */
@@ -110,6 +122,7 @@ function Body({ state }: Readonly<{ state: VisitorVersionsSpecimenState }>) {
     }));
     const reading = React.useMemo(() => isAnswer(state) ? createVisitorReading(state) : state === 'kept' ? createVisitorReading('one-winner')
         : state === 'numbers' ? createVisitorReading('collecting') : state === 'numbers-two' ? createVisitorReading('collecting', ['original', 'a']) : null, [state]);
+    const behind = useSpecimenParts(reading);
     if (state === 'tests' || state === 'tests-empty') {
         return <DeploymentTestsView entries={state === 'tests' ? deploymentTestEntries(createVisitorChanges(), 'env-production') : []}
             nowMs={VISITOR_VERSIONS_NOW} visible onOpen={NOOP} onNew={NOOP} />;
@@ -124,7 +137,7 @@ function Body({ state }: Readonly<{ state: VisitorVersionsSpecimenState }>) {
             return result;
         } } });
     };
-    return <DeploymentTestView change={change} version={version} counted={counted} reading={reading} onAnotherRound={NOOP} nowMs={VISITOR_VERSIONS_NOW} onBack={NOOP} onTurnOnInsights={NOOP} onOpenApproval={NOOP}
+    return <DeploymentTestView change={change} version={version} counted={counted} reading={reading} {...(behind ? { behind } : {})} onAnotherRound={NOOP} nowMs={VISITOR_VERSIONS_NOW} onBack={NOOP} onTurnOnInsights={NOOP} onOpenApproval={NOOP}
         onStart={() => void start()} onTellMe={NOOP} onShare={NOOP} links={TEST_LINKS}
         check={state === 'kept' ? { goal: 'Sends the sign-up form', counts: 'people', on: { side: 'below', limit: 320 }, onOpen: NOOP } : null}
         onChangeShares={() => openChangeShares({ change, version, reading, onOpenApproval: NOOP, actions: { start: async (input) => {

@@ -27,7 +27,7 @@ export function withRetentionGap(input: VersionComparisonQuery, cutoffExclusive:
 }
 
 export function evidenceThrough(input: VersionComparisonQuery): number {
-    return Math.min(input.evidenceEndsAt, input.readAt);
+    return Math.min(input.evidenceEndsAt, input.readAt, input.savedEvidence?.readAt ?? Infinity);
 }
 
 function wilson(rate: number, n: number, z: number): Range {
@@ -43,9 +43,13 @@ function standardError({ n, sum, squares }: VisitorMoments): number | null {
     return Math.sqrt(Math.max(0, squares - (sum / n) * sum) / (n * (n - 1)));
 }
 
+export function estimateValue({ n, sum, missing }: Omit<VisitorMoments, 'squares'>): number | null {
+    return n && !missing && Number.isFinite(sum) ? sum / n : null;
+}
+
 function estimate(sample: VisitorMoments, rate: boolean, z: number) {
-    const { n, sum, missing } = sample;
-    const value = n && !missing && Number.isFinite(sum) ? sum / n : null;
+    const { n } = sample;
+    const value = estimateValue(sample);
     const error = value === null || rate ? null : standardError(sample);
     const range = value === null ? null : rate ? wilson(value, n, z)
         : error !== null && Number.isFinite(error) && error > 0
@@ -114,7 +118,15 @@ export function compareVersions(input: VersionComparisonQuery, rows: readonly Ve
         version, { counts: counts(version), measures: measures.map(blank) },
     ]));
     const cohorts = new Map<number, VersionComparisonResultV1['cohorts'][number]['versions']>();
-    for (const row of rows) {
+    const z = normalUpperQuantile(rateComparisonAlpha / (input.versions.length - 1));
+    const gaps = input.gaps.filter(gap => gap.since < evidenceThrough(input) && (gap.until ?? Infinity) > input.enrollmentStartsAt);
+    const longestWindowMs = Math.max(...measures.map(({ windowMs }) => windowMs));
+    const evidence = (at: number) => gaps.some(gap => gap.since < at + versionCohortDayMs + longestWindowMs
+        && (gap.until ?? Infinity) > at) ? 'unavailable' as const : 'known' as const;
+    const series: NonNullable<VersionComparisonResultV1['goals'][number]['series']>[] =
+        measures.slice(0, 1 + input.furtherGoals.length).map(() => []);
+    const ordered = [...rows].sort((a, b) => a.at - b.at);
+    for (const [rowIndex, row] of ordered.entries()) {
         const version = byVersion.get(row.version);
         if (!version) continue;
         const unreported = row.assigned - row.displayed - row.couldntShow;
@@ -137,7 +149,16 @@ export function compareVersions(input: VersionComparisonQuery, rows: readonly Ve
         const target = cohort.find(({ version }) => version === row.version)!;
         const main = row.measures[0]!;
         Object.assign(target, { assigned: row.assigned, displayed: row.displayed, couldntShow: row.couldntShow,
-            unreported, waiting: row.waiting, goal: main.n && !main.missing && Number.isFinite(main.sum) ? main.sum / main.n : null });
+            unreported, waiting: row.waiting, goal: estimateValue(main) });
+        if (ordered[rowIndex + 1]?.at !== row.at) {
+            series.forEach((points, index) => {
+                const versions = [...byVersion].map(([version, { measures: totals }]) => {
+                    const { n, value, range } = estimate(totals[index]!, measures[index]!.kind === 'rate', z);
+                    return { version, n, value, range };
+                });
+                points.push({ at: row.at, evidence: evidence(row.at), versions });
+            });
+        }
     }
     const versions = [...byVersion.values()].map(({ counts }) => counts);
     const total = versions.reduce((sum, { assigned }) => sum + assigned, 0);
@@ -146,7 +167,6 @@ export function compareVersions(input: VersionComparisonQuery, rows: readonly Ve
         version, threshold: rateComparisonAlpha / arrivalVersions.length,
         pValue: exactBinomialPValue(byVersion.get(version)!.counts.assigned, total, share / 10_000),
     }));
-    const z = normalUpperQuantile(rateComparisonAlpha / (versions.length - 1));
     const displayEstimates = versions.map(({ displayed, assigned }) =>
         estimate({ n: assigned, sum: displayed, squares: displayed, missing: 0 }, true, z));
     const display = versions.slice(1).map(({ version }, i) => ({
@@ -161,7 +181,7 @@ export function compareVersions(input: VersionComparisonQuery, rows: readonly Ve
             )) };
     });
     const goals = readings.slice(0, 1 + input.furtherGoals.length).map((reading, index) => ({
-        ...reading, purpose: index === 0 ? 'main' as const : 'exploratory' as const,
+        ...reading, purpose: index === 0 ? 'main' as const : 'exploratory' as const, series: series[index]!,
     }));
     const limits = input.limits.map(({ permittedWorsening }, index) => {
         const reading = readings[index + goals.length]!;
@@ -174,7 +194,6 @@ export function compareVersions(input: VersionComparisonQuery, rows: readonly Ve
             return { ...item, judgment };
         }) };
     });
-    const gaps = input.gaps.filter(gap => gap.since < evidenceThrough(input) && (gap.until ?? Infinity) > input.enrollmentStartsAt);
     const [main] = goals;
     const higherIsBetter = main!.direction === 'higher';
     const improved = main!.contrasts.filter(({ range }) => range && (higherIsBetter ? range.lower > 0 : range.upper < 0));
@@ -190,7 +209,7 @@ export function compareVersions(input: VersionComparisonQuery, rows: readonly Ve
     const limitExceeded = improved.some(({ version }) => limits.some(limit =>
         limit.contrasts.find(contrast => contrast.version === version)?.judgment === 'worse'));
     const missing = versions.some(({ assigned }, i) => assigned > 0 && main!.versions[i]!.value === null);
-    const resultCase = input.state === 'stopped' ? 'stopped'
+    const resultCase = input.visitorGroup ? 'exploratory' : input.state === 'stopped' ? 'stopped'
         : input.mode === 'sequential' ? 'in-order'
         : input.readAt < input.enrollmentEndsAt ? 'collecting'
         : input.readAt < input.evidenceEndsAt ? 'last-visitors'
@@ -202,15 +221,11 @@ export function compareVersions(input: VersionComparisonQuery, rows: readonly Ve
         : qualified.length ? qualified.length === 1 ? 'one-winner' : 'several-winners'
         : limitExceeded ? 'limit-exceeded'
         : improved.length ? 'limit-uncertain' : 'too-close';
-    const longestWindowMs = Math.max(...measures.map(({ windowMs }) => windowMs));
     const won = resultCase === 'one-winner' || resultCase === 'several-winners';
     return {
         testId: input.testId, round: input.round, allocationRevision: input.allocationRevision, readAt: input.readAt,
         case: resultCase, keepVersion: won ? best : null, qualifyingVersions: won ? qualified.map(({ version }) => version) : [],
         gaps, versions, arrival, display: input.mode === 'sequential' ? [] : display, goals, limits,
-        cohorts: [...cohorts.entries()].sort(([a], [b]) => a - b).map(([at, versions]) => ({
-            at, evidence: gaps.some(gap => gap.since < at + versionCohortDayMs + longestWindowMs
-                && (gap.until ?? Infinity) > at) ? 'unavailable' : 'known', versions,
-        })),
+        cohorts: [...cohorts].map(([at, versions]) => ({ at, evidence: evidence(at), versions })),
     };
 }

@@ -1,58 +1,77 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 
 import type { DeploymentVersionChoiceView } from './deploymentVersionViews';
-import { measureFigure, measureOf, type DeploymentTestReading } from './testReading';
-import { VersionBadge } from './VersionBadge';
+import { TestGoals, type TestGroup } from './TestGoals';
+import { TestLimits } from './TestLimits';
+import { TEST_PART_CARDS, TestParts, type TestPart, type TestPartKind } from './TestParts';
+import { measureOf, versionBeside, type DeploymentTestReading } from './testReading';
+import { TestWay, type TestWayStep } from './TestWay';
+import { VersionNotes } from './VersionNotes';
 
-type Judgment = Readonly<{ words: string; tone: 'good' | 'bad' | 'plain' }>;
+type CardId = typeof TEST_PART_CARDS[number]['id'];
 
-/** Everything the test counted: goals first, then what must not get worse. */
-export const TestNumbers = React.memo(function TestNumbers({ reading, choices, over }: Readonly<{ reading: DeploymentTestReading; over: boolean; choices: readonly DeploymentVersionChoiceView[] }>) {
-    const { comparison } = reading;
-    const cells = [
-        ...comparison.goals.map((goal) => ({ measured: goal, judge: (id: string): Judgment | null => {
-            const range = goal.contrasts.find((contrast) => contrast.version === id)?.range;
-            if (!over || !range) return null;
-            const up = range.lower > 0, down = range.upper < 0;
-            if (!up && !down) return { words: t('visitorVersions.resClose'), tone: 'plain' };
-            return (goal.direction === 'higher') === up ? { words: t('visitorVersions.better'), tone: 'good' } : { words: t('visitorVersions.worse'), tone: 'bad' };
-        } })),
-        ...comparison.limits.map((limit) => ({ measured: limit, judge: (id: string): Judgment | null => {
-            const judgment = limit.contrasts.find((contrast) => contrast.version === id)?.judgment;
-            if (!judgment) return null;
-            return judgment === 'within' ? { words: t('visitorVersions.limitWithin'), tone: 'plain' }
-                : judgment === 'worse' ? { words: t('visitorVersions.limitWorse'), tone: 'bad' } : { words: t('visitorVersions.limitUnsure'), tone: 'plain' };
-        } })),
-    ];
-    if (cells.length < 2) return null;
+/** What stands behind the numbers of a test, read when it is looked at. */
+export type TestNumberParts = Readonly<{
+    group: TestGroup;
+    onGroup: (group: TestGroup) => void;
+    grouped: DeploymentTestReading | null;
+    kinds: Readonly<Record<CardId, TestPartKind>>;
+    onKind: (card: CardId, kind: TestPartKind) => void;
+    parts: Readonly<Record<CardId, TestPart>>;
+    /** Null without steps that lead to this goal. */
+    way: readonly TestWayStep[] | null;
+    /** Product with this test, and one row or one version of it. */
+    onOpenProduct: (row?: Readonly<{ kind: TestPartKind; key: string | null }>, versionId?: string) => void;
+}>;
+
+const TWO_CARDS_PX = 720;
+
+/** Everything the test counted: one number at a time by the day, then who they were, how they got there, and what must not get worse. */
+export const TestNumbers = React.memo(function TestNumbers({ reading, choices, over, winnerId, replaced, days, day, spokenDay, behind, notKept = false }: Readonly<{
+    reading: DeploymentTestReading;
+    choices: readonly DeploymentVersionChoiceView[];
+    over: boolean;
+    winnerId: string | null;
+    replaced: boolean;
+    /** How many days new visitors come in. */
+    days: number;
+    day: (atMs: number) => string;
+    spokenDay: (atMs: number) => string;
+    behind?: TestNumberParts;
+    /** This round was saved without what stands behind its numbers. */
+    notKept?: boolean;
+}>) {
+    const [width, setWidth] = React.useState(0);
+    const onLayout = React.useCallback((event: LayoutChangeEvent) => setWidth(Math.round(event.nativeEvent.layout.width)), []);
+    const main = reading.comparison.goals.find((goal) => goal.purpose === 'main');
+    if (!main) return null;
+    const measure = { kind: measureOf(reading, main.id).kind, unit: main.unit };
+    const wide = width >= TWO_CARDS_PX;
+    const way = behind?.way && behind.way.length > 1 ? <TestWay steps={behind.way} choices={choices} replaced={replaced} onOpenProduct={() => behind.onOpenProduct()} /> : null;
+    const limits = reading.comparison.limits.length > 0 ? <TestLimits reading={reading} choices={choices} over={over} besideId={winnerId ?? versionBeside(reading.comparison, choices)} replaced={replaced} /> : null;
+    const parts = behind ? TEST_PART_CARDS.map((card) => (
+        <TestParts key={card.id} card={card} kind={behind.kinds[card.id]} onKind={(kind) => behind.onKind(card.id, kind)} part={behind.parts[card.id]} measure={measure} choices={choices} replaced={replaced} onOpenProduct={behind.onOpenProduct} />
+    )) : [];
+    const row = (cards: readonly React.ReactElement[], weights: readonly number[] = []) => cards.length === 0 ? null : (
+        <View style={wide ? styles.row : styles.stack}>
+            {cards.map((card, index) => <View key={card.key ?? index} style={wide ? [styles.half, { flexGrow: weights[index] ?? 1 }] : null}>{card}</View>)}
+        </View>
+    );
+    const whys = [way, limits].filter((card): card is React.ReactElement => card !== null);
+    const early = !over && reading.comparison.cohorts.length < 1;
     return (
-        <View testID="visitor-test.numbers">
+        <View testID="visitor-test.numbers" onLayout={onLayout}>
             <Text variant="heading" emphasis="semiBold" style={styles.title} accessibilityRole="header">{t('visitorVersions.allNumbers')}</Text>
-            <View style={styles.cells}>
-                {cells.map(({ measured, judge }) => {
-                    const { title, kind } = measureOf(reading, measured.id);
-                    return (
-                        <View key={measured.id} style={styles.cell}>
-                            <Text variant="label" emphasis="semiBold" style={styles.name}>{title}</Text>
-                            {choices.map((choice, index) => {
-                                const value = measured.versions.find((version) => version.version === choice.id)?.value ?? null;
-                                const judgment = choice.original ? null : judge(choice.id);
-                                return (
-                                    <View key={choice.id} style={styles.row}>
-                                        <View style={styles.badge}><VersionBadge original={choice.original} index={index} /></View>
-                                        <Text variant="label" emphasis="semiBold" style={styles.value}>{value === null ? t('visitorVersions.noNumbersYet') : measureFigure(kind, measured.unit, value)}</Text>
-                                        {judgment ? <Text variant="body" style={[styles.judgment, judgment.tone === 'good' ? styles.good : judgment.tone === 'bad' ? styles.bad : null]}>{judgment.words}</Text> : null}
-                                    </View>
-                                );
-                            })}
-                        </View>
-                    );
-                })}
+            <View style={styles.stack}>
+                <TestGoals reading={reading} grouped={behind?.grouped ?? null} group={behind?.group ?? 'all'} {...(behind ? { onGroup: behind.onGroup } : {})} choices={choices} over={over} winnerId={winnerId}
+                    days={days} day={day} spokenDay={spokenDay} replaced={replaced} />
+                {notKept && !behind ? <VersionNotes notes={[{ id: 'behind', icon: 'info', text: t('visitorVersions.behindNotKept') }]} /> : null}
+                {early ? null : over ? <>{row(whys, way ? [1.4, 1] : [])}{row(parts)}</> : <>{row(parts.slice(0, 2))}{row([...parts.slice(2), ...whys].slice(0, 2))}{row([...parts.slice(2), ...whys].slice(2))}</>}
             </View>
         </View>
     );
@@ -60,13 +79,7 @@ export const TestNumbers = React.memo(function TestNumbers({ reading, choices, o
 
 const styles = StyleSheet.create((theme) => ({
     title: { color: theme.colors.text.primary, marginBottom: theme.space.s12 },
-    cells: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s16 },
-    cell: { flexGrow: 1, flexShrink: 1, flexBasis: 260, gap: theme.space.s8, padding: theme.space.s16, borderRadius: theme.borderRadius.xl, borderWidth: 1, borderColor: theme.colors.border.default, backgroundColor: theme.colors.edge.cardFill },
-    name: { color: theme.colors.text.primary, marginBottom: theme.space.s2 },
-    row: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, minHeight: 24 },
-    badge: { width: 58, alignItems: 'flex-start' },
-    value: { color: theme.colors.text.primary, fontVariant: ['tabular-nums'] },
-    judgment: { flex: 1, color: theme.colors.text.secondary, textAlign: 'right' },
-    good: { color: theme.colors.state.success.foreground },
-    bad: { color: theme.colors.state.warning.foreground },
+    stack: { gap: theme.space.s16 },
+    row: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s16 },
+    half: { flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0 },
 }));

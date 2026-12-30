@@ -59,6 +59,8 @@ const FILTER_KIND: Readonly<
   os: 'os',
   release: 'release',
   service: 'service',
+  test: 'test',
+  version: 'version',
 };
 
 export function toAnalyticsFilters(filters: readonly ProductFilter[]): Filters {

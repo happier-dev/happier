@@ -64,6 +64,7 @@ import type { ProductEventsEndpoint } from './ProductEventsSnippet';
 import {
   applyProductConditionEdit,
   buildProductConditionModel,
+  type ProductTestFields,
   PRODUCT_STATED_FILTER_DIMENSIONS,
 } from './productFilters';
 import { ProductTrendChart, type ProductChartForm } from './ProductTrendChart';
@@ -112,6 +113,8 @@ export type ProductAnalyticsViewProps = Readonly<{
   /** The time the page reads ages against; the host advances it on its pushes, never on a timer here. */
   now: number;
   filters: readonly ProductFilter[];
+  /** The A/B tests of this Environment and the versions of the chosen one. */
+  testFields?: ProductTestFields;
   onFiltersChange: (filters: readonly ProductFilter[]) => void;
   onCreateView?: (choice: ProductViewChoice) => Promise<'saved' | 'approval' | undefined>;
   readBreakdown?: ReadProductBreakdown;
@@ -423,7 +426,7 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
   const labels = useCollectionConditionEditorLabels();
   // The filter model reads only the page's filter facts, so a Live now tick or a funnel switch never rebuilds it.
   const breakdowns = props.data?.breakdowns;
-  const { readPropertyChoices, readReleaseChoices } = props;
+  const { readPropertyChoices, readReleaseChoices, testFields } = props;
   const [releaseMenuOpen, setReleaseMenuOpen] = React.useState(false);
   const releasePages = useProductChoicePages(releaseMenuOpen ? readReleaseChoices : undefined, selection);
   const releaseChoices = releasePages.choices;
@@ -445,8 +448,8 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
         if (dimension && loaded) shown[dimension] = loaded.list;
       }
     }
-    return buildProductConditionModel(breakdowns && releases ? { breakdowns, releases, surfaces } : null, filters, shown);
-  }, [breakdowns, releases, surfaces, filters, shownCards]);
+    return buildProductConditionModel(breakdowns && releases ? { breakdowns, releases, surfaces } : null, filters, shown, testFields);
+  }, [breakdowns, releases, surfaces, filters, shownCards, testFields]);
   const onConditionChange = React.useCallback(
     (edit: CollectionConditionEdit) => {
       onFiltersChange(applyProductConditionEdit(filters, edit));

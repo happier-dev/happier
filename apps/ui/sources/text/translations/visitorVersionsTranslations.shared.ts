@@ -248,6 +248,73 @@ export type VisitorVersionsCopy = Readonly<{
     questionNoticeBody: string;
     questionNoticeBodyHere: string;
     stripedDays: string;
+    timeNotOver: string;
+    nothingCame: string;
+    theSame: string;
+    slowerBy: string;
+    fasterBy: string;
+    moreBy: string;
+    fewerBy: string;
+    canBeChance: string;
+    somewhereBetween: string;
+    firstNumbers: string;
+    phonesWere: string;
+    computersWere: string;
+    groupChance: string;
+    groupNoAnswer: string;
+    decides: string;
+    toLookAt: string;
+    measureTitle: string;
+    lessIsBetter: string;
+    byDayGiven: string;
+    notWhatDecides: string;
+    whoLabel: string;
+    phones: string;
+    computers: string;
+    tablets: string;
+    rangeOnly: string;
+    fewerVisitors: string;
+    moreVisitors: string;
+    stayedWithin: string;
+    gotWorse: string;
+    notRuledOut: string;
+    limitsToday: string;
+    limitsBefore: string;
+    limitVerdict: string;
+    ofHundredVisitors: string;
+    atMostHead: string;
+    notShown: string;
+    notShownBody: string;
+    devices: string;
+    sources: string;
+    pages: string;
+    deviceKind: string;
+    browser: string;
+    system: string;
+    cameFrom: string;
+    campaign: string;
+    cameInOn: string;
+    wentOnTo: string;
+    typedIn: string;
+    noCampaign: string;
+    leftSite: string;
+    notKnown: string;
+    partsGone: string;
+    partsUnavailable: string;
+    partsEmpty: string;
+    openInProduct: string;
+    onTheWay: string;
+    sawPage: string;
+    behindNotKept: string;
+    oneTest: string;
+    oneVersion: string;
+    wayNote: string;
+    previousVersion: string;
+    nextVersion: string;
+    furtherGoals: string;
+    limitNumber: string;
+    furtherGoalNumber: string;
+    notStartedNumbers: string;
     tellAnswer: string;
     tellWorse: string;
     tellFew: string;
@@ -285,11 +352,6 @@ export type VisitorVersionsCopy = Readonly<{
     newUntilHere: string;
     theResult: string;
     allNumbers: string;
-    better: string;
-    worse: string;
-    limitWithin: string;
-    limitWorse: string;
-    limitUnsure: string;
     goalSentence: string;
     goal: string;
     searchEvents: string;
@@ -553,6 +615,8 @@ export function createVisitorVersionsTranslations(copy: VisitorVersionsCopy) {
             atMostMore: fillTranslation<{ value: string }>(copy.atMostMore),
             atMostSlower: fillTranslation<{ value: string }>(copy.atMostSlower),
             overlap: fillTranslation<{ name: string }>(copy.overlap),
+            limitNumber: fillTranslation<{ number: string }>(copy.limitNumber),
+            furtherGoalNumber: fillTranslation<{ number: string }>(copy.furtherGoalNumber),
             limitTooFew: fillTranslation<{ limit: string; can: string }>(copy.limitTooFew),
             keepsTooShort: fillTranslation<{ time: string }>(copy.keepsTooShort),
             closedTitle: fillTranslation<{ environment: string }>(copy.closedTitle),
@@ -600,6 +664,20 @@ export function createVisitorVersionsTranslations(copy: VisitorVersionsCopy) {
             everybodySince: fillTranslation<{ when: string }>(copy.everybodySince),
             lastAskedIn: fillTranslation<{ environment: string }>(copy.lastAskedIn),
             closedOthers: fillTranslation<{ environment: string }>(copy.closedOthers),
+            slowerBy: fillTranslation<{ amount: string }>(copy.slowerBy),
+            fasterBy: fillTranslation<{ amount: string }>(copy.fasterBy),
+            moreBy: fillTranslation<{ amount: string }>(copy.moreBy),
+            fewerBy: fillTranslation<{ amount: string }>(copy.fewerBy),
+            somewhereBetween: fillTranslation<{ high: string; low: string }>(copy.somewhereBetween),
+            phonesWere: fillTranslation<{ before: string; now: string; version: string }>(copy.phonesWere),
+            computersWere: fillTranslation<{ before: string; now: string; version: string }>(copy.computersWere),
+            measureTitle: fillTranslation<{ goal: string; per: string }>(copy.measureTitle),
+            rangeOnly: fillTranslation<{ high: string; low: string }>(copy.rangeOnly),
+            fewerVisitors: fillTranslation<{ amount: string }>(copy.fewerVisitors),
+            moreVisitors: fillTranslation<{ amount: string }>(copy.moreVisitors),
+            limitsToday: fillTranslation<{ version: string }>(copy.limitsToday),
+            limitsBefore: fillTranslation<{ version: string }>(copy.limitsBefore),
+            limitVerdict: fillTranslation<{ limit: string; verdict: string }>(copy.limitVerdict),
             anewDates: fillTranslation<{ before: string; end: string; result: string }>(copy.anewDates),
             anewPeople: fillTranslation<{ people: string }>(copy.anewPeople),
             roundApart: fillTranslation<{ from: string; to: string }>(copy.roundApart),

@@ -16,6 +16,8 @@ const operator = z.enum(['is', 'is_not']);
 
 const AnalyticsFilterV1Schema = z.union([
     z.strictObject({ kind: z.enum(dimensions), operator, value: z.string() }),
+    z.strictObject({ kind: z.literal('test'), operator, value: text }),
+    z.strictObject({ kind: z.literal('version'), operator, value: text }),
     z.strictObject({ kind: z.literal('property'), key: text, operator, value: scalar }),
 ]);
 const AnalyticsBreakdownDimensionV1Schema = z.union([
@@ -69,7 +71,11 @@ export type AnalyticsEventV1 = ReturnType<typeof AnalyticsIngestBatchV1Schema.pa
 
 const address = { serverId: text, environmentId: text };
 const time = { since: integer, until: integer };
-const selection = { ...time, filters: z.optional(z.array(AnalyticsFilterV1Schema)) };
+const analyticsFilters = z.array(AnalyticsFilterV1Schema).check(z.refine(filters =>
+    !filters.some(filter => filter.kind === 'version') ||
+    filters.filter(filter => filter.kind === 'test').length === 1 &&
+    filters.some(filter => filter.kind === 'test' && filter.operator === 'is')));
+const selection = { ...time, filters: z.optional(analyticsFilters) };
 const maximumPageSize = PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows - 1;
 const page = { limit: positive.check(z.maximum(maximumPageSize)), offset: z.optional(integer) };
 const range = <T extends { since: number; until: number }>() => z.refine<T>(value => value.since < value.until);
@@ -260,7 +266,17 @@ const validComparison = z.refine<z.infer<typeof boundVersionComparison>>((input)
         && input.versions.reduce((sum, version) => sum + version.share, 0) === 10_000
         && new Set(ids).size === ids.length;
 });
-const versionComparisonInput = z.strictObject({ ...address, ...versionComparisonFields }).check(validComparison);
+const versionBreakdownDimension = z.enum(['device', 'browser', 'os', 'referrer', 'utm_campaign', 'entry', 'next']);
+const versionDetailRequest = z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('breakdown'), dimension: versionBreakdownDimension, ...page }),
+    z.strictObject({ kind: z.literal('way') }),
+]);
+const versionComparisonInput = z.strictObject({
+    ...address, ...versionComparisonFields, visitorGroup: z.optional(z.enum(['phones', 'computers'])),
+    detail: z.optional(versionDetailRequest),
+    savedEvidence: z.optional(z.strictObject({ readAt: integer, assigned: integer })),
+}).check(validComparison, z.refine(input => !(input.visitorGroup && input.detail)
+    && (!input.savedEvidence || !!(input.visitorGroup || input.detail))));
 export const AnalyticsBoundVersionComparisonV1Schema = projectZodProtocolSchema(boundVersionComparison.check(validComparison));
 export const AnalyticsVersionComparisonInputV1Schema = projectZodProtocolSchema(versionComparisonInput);
 const versionCounts = { version: text, assigned: integer, displayed: integer, couldntShow: integer, unreported: integer };
@@ -270,22 +286,42 @@ const contrast = { version: text, difference: z.nullable(z.number()), range: ran
 const measureResult = {
     id: text, unit: text, direction: measure.direction, versions: z.array(z.strictObject(estimate)),
 };
-export const AnalyticsVersionComparisonResultV1Schema = projectZodProtocolSchema(z.strictObject({
+const cohortEvidence = z.enum(['known', 'unavailable']);
+const comparisonResult = z.strictObject({
     testId: text, round: integer, allocationRevision: integer, readAt: integer,
     case: z.enum(['collecting', 'last-visitors', 'one-winner', 'several-winners', 'too-close', 'too-few',
-        'limit-uncertain', 'limit-exceeded', 'stopped', 'uneven', 'display-gap', 'missing-evidence', 'in-order']),
+        'limit-uncertain', 'limit-exceeded', 'stopped', 'uneven', 'display-gap', 'missing-evidence', 'in-order', 'exploratory']),
     keepVersion: z.nullable(text), qualifyingVersions: z.array(text), gaps: z.array(versionGap),
     versions: z.array(z.strictObject(versionCounts)),
     arrival: z.array(z.strictObject({ version: text, pValue: z.number(), threshold: z.number() })),
     display: z.array(z.strictObject(contrast)),
-    goals: z.array(z.strictObject({ ...measureResult, purpose: z.enum(['main', 'exploratory']), contrasts: z.array(z.strictObject(contrast)) })),
+    goals: z.array(z.strictObject({
+        ...measureResult, purpose: z.enum(['main', 'exploratory']), contrasts: z.array(z.strictObject(contrast)),
+        series: z.optional(z.array(z.strictObject({ at: integer, evidence: cohortEvidence, versions: measureResult.versions }))),
+    })),
     limits: z.array(z.strictObject({ ...measureResult, permittedWorsening: z.number(),
         contrasts: z.array(z.strictObject({ ...contrast, judgment: z.enum(['within', 'worse', 'uncertain']) })) })),
-    cohorts: z.array(z.strictObject({ at: integer, evidence: z.enum(['known', 'unavailable']),
+    cohorts: z.array(z.strictObject({ at: integer, evidence: cohortEvidence,
         versions: z.array(z.strictObject({ ...versionCounts, waiting: integer, goal: z.nullable(z.number()) })) })),
-}));
+});
+export const AnalyticsVersionComparisonResultV1Schema = projectZodProtocolSchema(comparisonResult.check(
+    z.refine(result => result.case !== 'exploratory'),
+));
 export type VersionComparisonInputV1 = Omit<z.infer<typeof versionComparisonInput>, keyof typeof address>;
-export type VersionComparisonResultV1 = ReturnType<typeof AnalyticsVersionComparisonResultV1Schema.parse>;
+export type VersionComparisonResultV1 = z.infer<typeof comparisonResult>;
+const versionDetailResult = z.union([
+    z.strictObject({ kind: z.literal('breakdown'), status: z.literal('no-longer-kept') }),
+    z.strictObject({ kind: z.literal('way'), status: z.literal('no-longer-kept') }),
+    z.strictObject({ kind: z.literal('way'), status: z.literal('no-funnel') }),
+    z.strictObject({ kind: z.literal('breakdown'), status: z.literal('ready'), hasMore: z.boolean(),
+        rows: z.array(z.strictObject({ key: z.nullable(z.string()), versions: z.array(z.strictObject({
+            version: text, assigned: integer, value: z.nullable(z.number()),
+        })) })) }),
+    z.strictObject({ kind: z.literal('way'), status: z.literal('ready'), steps: z.array(z.strictObject({
+        step: DeploymentTelemetryFunnelStepV1Schema,
+        versions: z.array(z.strictObject({ version: text, reached: integer })),
+    })) }),
+]);
 
 const exportEvent = z.strictObject({
     id: text, at: integer, name: text,
@@ -387,7 +423,7 @@ export const TELEMETRY_ANALYTICS_SCHEMAS_V1 = {
             range: z.nullable(z.strictObject(time).check(range())),
         })),
     },
-    versionComparison: { input: AnalyticsVersionComparisonInputV1Schema, result: AnalyticsVersionComparisonResultV1Schema },
+    versionComparison: { input: AnalyticsVersionComparisonInputV1Schema, result: projectZodProtocolSchema(z.union([comparisonResult, versionDetailResult])) },
     funnelSet: { input: projectZodProtocolSchema(funnelSetInput), result: projectZodProtocolSchema(z.strictObject({ ok: z.literal(true) })) },
 };
 

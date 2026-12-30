@@ -9,7 +9,7 @@ import { resolveAnalyticsRetentionDays } from '@happier-dev/protocol/plugins/dat
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import type { ProjectSourceOwnerV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { readAnalyticsOverview, createAnalyticsEventNormalizer, createAnalyticsIngressBudget, createClickHouseAnalyticsStore,
-    parseAnalyticsIngestBatch, resolveDeploymentTelemetryFunnelsV1, selectFunnel,
+    parseAnalyticsIngestBatch, readVersionAnalytics, resolveDeploymentTelemetryFunnelsV1, selectFunnel,
     TELEMETRY_ANALYTICS_SCHEMAS_V1 as schemas } from '@happier-dev/plugins-telemetry/analytics';
 import { requiresHappierCloudTerms } from '@/app/legal/termsAcceptance';
 import { readHostedAnalyticsIngestConfiguration } from './hostedAnalyticsConfiguration';
@@ -856,6 +856,14 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
             execute: (input: I & { partition: string }, selected: LoadedEnvironment) => Promise<unknown>,
         ) => runWithSnapshot(schema, undefined, execute);
 
+        async function readFunnelDefinition(tx: Tx, loaded: LoadedEnvironment) {
+            const [content] = await readPlainDeploymentContentsInTx(tx, actorAccountId, [{
+                owner: loaded.admission.owner, reference: loaded.row, access: 'read',
+                expectedStoredKind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, open: readDeploymentEnvironmentArtifactV1,
+            }]);
+            return content;
+        }
+
         try {
             switch (operation) {
                 case 'overview': return await run(HostedAnalyticsOverviewInputV1Schema, window =>
@@ -887,17 +895,22 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
                 });
                 case 'goalRate': return await run(schemas.goalRate.input, input =>
                     clickhouse.queryGoalRate({ ...input, readAt: Date.now(), signal }));
-                case 'versionComparison': return await run(schemas.versionComparison.input, input =>
-                    clickhouse.queryVersionComparison({ ...input, readAt: Date.now(), signal }));
+                case 'versionComparison': return await runWithSnapshot(
+                    schemas.versionComparison.input,
+                    (tx, input, loaded) => input.detail?.kind === 'way' ? readFunnelDefinition(tx, loaded) : Promise.resolve(undefined),
+                    (input, _loaded, stored) => {
+                        if (input.detail?.kind === 'way' && (!stored?.ok || !stored.content)) {
+                            throw new HostedAnalyticsQueryRefusal(stored && !stored.ok ? stored.error : 'deployment_content_unavailable');
+                        }
+                        return readVersionAnalytics(clickhouse, { ...input, readAt: Date.now(), signal },
+                            stored?.ok ? stored.content?.telemetryFunnel ?? null : null);
+                    },
+                );
                 case 'funnel': return await runWithSnapshot(
                     HostedAnalyticsFunnelReadInputV1Schema,
                     async (tx, input, loaded) => {
                         if (input.steps) return undefined;
-                        const [content] = await readPlainDeploymentContentsInTx(tx, actorAccountId, [{
-                            owner: loaded.admission.owner, reference: loaded.row, access: 'read',
-                            expectedStoredKind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, open: readDeploymentEnvironmentArtifactV1,
-                        }]);
-                        return content;
+                        return readFunnelDefinition(tx, loaded);
                     },
                     async (input, _loaded, storedContent) => {
                         if (input.steps) return { definition: null, ...await reads.funnel({ ...input, steps: input.steps }) };

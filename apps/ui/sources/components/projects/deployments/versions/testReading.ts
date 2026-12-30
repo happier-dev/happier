@@ -1,10 +1,14 @@
+import type { VersionComparisonInputV1 } from '@happier-dev/database-protocol';
+
 import { t } from '@/text';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
-import type { DeploymentVersionChoiceView } from './deploymentVersionViews';
+import type { DeploymentVersionChoiceView, DeploymentVersionView } from './deploymentVersionViews';
 import { versionLetter } from './versionWords';
 
 type Range = Readonly<{ lower: number; upper: number }>;
+/** One goal by the day visitors were given their version, each day with everybody up to it. */
+export type TestSeries = readonly Readonly<{ at: number; versions: readonly Readonly<{ version: string; value: number | null; range: Range | null }>[] }>[];
 type Measured = Readonly<{
     id: string;
     unit: string;
@@ -16,13 +20,13 @@ type Measured = Readonly<{
 export type TestComparison = Readonly<{
     readAt: number;
     case: 'collecting' | 'last-visitors' | 'one-winner' | 'several-winners' | 'too-close' | 'too-few' | 'limit-uncertain' | 'limit-exceeded'
-        | 'stopped' | 'uneven' | 'display-gap' | 'missing-evidence' | 'in-order';
+        | 'stopped' | 'uneven' | 'display-gap' | 'missing-evidence' | 'in-order' | 'exploratory';
     keepVersion: string | null;
     qualifyingVersions: readonly string[];
     gaps: readonly Readonly<{ reason: 'retention' | 'monthly-allowance' | 'collector-away' | 'rollback' | 'move' | 'answer-refused'; since: number; until?: number }>[];
     versions: readonly Readonly<{ version: string; assigned: number; displayed: number; couldntShow: number }>[];
-    goals: readonly (Measured & Readonly<{ purpose: 'main' | 'exploratory'; contrasts: readonly Readonly<{ version: string; difference: number | null; range: Range | null }>[] }>)[];
-    limits: readonly (Measured & Readonly<{ contrasts: readonly Readonly<{ version: string; judgment: 'within' | 'worse' | 'uncertain' }>[] }>)[];
+    goals: readonly (Measured & Readonly<{ purpose: 'main' | 'exploratory'; series?: TestSeries; contrasts: readonly Readonly<{ version: string; difference: number | null; range: Range | null }>[] }>)[];
+    limits: readonly (Measured & Readonly<{ permittedWorsening: number; contrasts: readonly Readonly<{ version: string; judgment: 'within' | 'worse' | 'uncertain' }>[] }>)[];
     cohorts: readonly Readonly<{ at: number; evidence: 'known' | 'unavailable'; versions: readonly Readonly<{ version: string; assigned: number; waiting: number }>[] }>[];
 }>;
 
@@ -31,11 +35,32 @@ export type TestMeasure = Readonly<{ title: string; kind: 'rate' | 'frequency' |
 /** One reading of a test, with what each of its measures is called. */
 export type DeploymentTestReading = Readonly<{ comparison: TestComparison; measures: Readonly<Record<string, TestMeasure>> }>;
 
+type CountedMeasure = VersionComparisonInputV1['goal'];
+
+/** A test started without words of its own is counted by its events, so their own names stand for its measures. */
+export function countedMeasures(measures: readonly CountedMeasure[], events: DeploymentVersionView['pageEvents'] = []): Readonly<Record<string, TestMeasure>> {
+    return Object.fromEntries(measures.flatMap(({ id, kind, step }) => {
+        if (!step) return [];
+        const path = step.event === '$pageview' ? step.propertyFilter?.value : undefined;
+        return [[id, { kind, title: path !== undefined ? String(path) : events.find(({ name }) => name === step.event)?.meaning ?? step.event }]];
+    }));
+}
+
+/** What a measure is called: never by the id it is stored under. */
+export function measureTitleOf(measures: DeploymentTestReading['measures'] | undefined, id: string): string {
+    const title = measures?.[id]?.title;
+    if (title === '$pageview') return t('visitorVersions.eventPageview');
+    if (title) return title;
+    const number = formatWithCachedNumberFormatter(Number(id.split(':')[1] ?? 0) + 1);
+    return id.startsWith('limit:') ? t('visitorVersions.limitNumber', { number })
+        : id.startsWith('exploratory:') ? t('visitorVersions.furtherGoalNumber', { number }) : t('visitorVersions.goal');
+}
+
 export function measureOf(reading: DeploymentTestReading, id: string): TestMeasure {
-    const named = reading.measures[id];
-    if (named) return named;
+    const title = measureTitleOf(reading.measures, id), named = reading.measures[id];
+    if (named) return named.title === title ? named : { ...named, title };
     const unit = [...reading.comparison.goals, ...reading.comparison.limits].find(measure => measure.id === id)?.unit;
-    return { title: id, kind: unit === 'ms' ? 'latency' : unit === 'count' ? 'frequency' : unit === 'rate' || !unit ? 'rate' : 'amount' };
+    return { title, kind: unit === 'ms' ? 'latency' : unit === 'count' ? 'frequency' : unit === 'rate' || !unit ? 'rate' : 'amount' };
 }
 
 /** "5.0", "€1.24" or "340 ms". */
@@ -111,6 +136,16 @@ function bestVersion(comparison: TestComparison, among: readonly string[]): stri
         if (!best || better(goal!, value, best.value)) best = { id: version, value };
     }
     return best?.id ?? null;
+}
+
+/** The version whose number stands beside today's: the answer's, or the one that is ahead just now. */
+export function versionBeside(comparison: TestComparison, choices: readonly DeploymentVersionChoiceView[]): string | null {
+    return comparison.keepVersion ?? bestVersion(comparison, choices.filter((choice) => !choice.original).map((choice) => choice.id));
+}
+
+/** A measure with what it is counted in: "Sign-ups, of 100". A time says its unit in each figure. */
+export function measureTitle({ title, kind }: TestMeasure): string {
+    return kind === 'latency' ? title : t('visitorVersions.measureTitle', { goal: title, per: measureSuffix(kind, false) });
 }
 
 const GAP_WORDS = {

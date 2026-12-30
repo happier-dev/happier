@@ -14,9 +14,10 @@ import type { DeploymentVersionActions } from './deploymentVersionViews';
 import { openTestTell } from './openTestTell';
 import { useDeploymentVersionNoticePreferences } from './useDeploymentVersionPrivateReads';
 import { openChangeShares } from './openChangeShares';
-import { measureOf } from './testReading';
+import { countedMeasures, measureOf, measureTitleOf } from './testReading';
 import { useDeploymentTestGoalCheck } from './useDeploymentTestGoalCheck';
 import { useDeploymentTestLinks } from './useDeploymentTestLinks';
+import { useDeploymentTestNumbers } from './useDeploymentTestNumbers';
 
 /** One test, with where it was made and the link that shows it to somebody else. What comes next before it starts stands on the draft's and the flag's page. */
 export function DeploymentTestPage({ lifetime, projectSourceId, demand, round, ...view }: Readonly<{
@@ -26,7 +27,7 @@ export function DeploymentTestPage({ lifetime, projectSourceId, demand, round, .
     /** An earlier round of this test is open. */
     round?: number;
     actions: DeploymentVersionActions;
-}> & Omit<React.ComponentProps<typeof DeploymentTestView>, 'actions' | 'links' | 'onShare' | 'onChangeShares' | 'check' | 'onTellMe' | 'told'>) {
+}> & Omit<React.ComponentProps<typeof DeploymentTestView>, 'actions' | 'links' | 'onShare' | 'onChangeShares' | 'check' | 'onTellMe' | 'told' | 'behind' | 'behindNotKept'>) {
     const { scope } = lifetime;
     const { environmentId } = view.version;
     const { key } = view.change;
@@ -40,6 +41,8 @@ export function DeploymentTestPage({ lifetime, projectSourceId, demand, round, .
     }, [copy, environmentId, key, projectSourceId, round, scope]);
     const links = useDeploymentTestLinks(lifetime, { projectSourceId, environmentId }, view.version, demand);
     const { reading = null, readOnly = false } = view;
+    const behind = useDeploymentTestNumbers(lifetime, projectSourceId, view.version, reading, demand);
+    const saved = view.version.test?.reading;
     const goal = reading?.comparison.goals.find((candidate) => candidate.purpose === 'main');
     const decided = view.version.test?.state === 'kept' && !readOnly;
     const check = useDeploymentTestGoalCheck(lifetime, view.version, reading && goal ? measureOf(reading, goal.id).title : null, decided && demand.visible);
@@ -54,12 +57,12 @@ export function DeploymentTestPage({ lifetime, projectSourceId, demand, round, .
             Modal.alert(t('visitorVersions.tellMe'), t('visitorVersions.noRight', { environment: view.version.environmentName }));
         } else {
             openTestTell({ environmentName: view.version.environmentName, choices: notices.choices, resultOnMs: test?.resultOnMs ?? null, save: notices.save,
-                limits: testReading ? testReading.comparison.limits.map(({ measure }) => testReading.measures[measure.id]?.title ?? measure.id)
+                limits: testReading ? testReading.comparison.limits.map(({ measure }) => measureTitleOf({ ...countedMeasures([measure], view.version.pageEvents), ...testReading.measures }, measure.id))
                     : reading ? reading.comparison.limits.map(({ id }) => measureOf(reading, id).title) : [] });
         }
     };
     // A test the Home doesn't count, or an older Home, has nothing to tell.
     const tells = notices.status === 'ready' || notices.status === 'denied' || notices.code === 'counted_filter_requires_plaintext';
-    return <DeploymentTestView {...view} links={links} check={check} onTellMe={testId !== null && tells ? openTell : undefined} told={notices.choices !== null && Object.values(notices.choices).some(Boolean)} onShare={() => void share()}
+    return <DeploymentTestView {...view} {...(behind ? { behind } : {})} behindNotKept={saved?.state === 'settled' && !saved.operands} links={links} check={check} onTellMe={testId !== null && tells ? openTell : undefined} told={notices.choices !== null && Object.values(notices.choices).some(Boolean)} onShare={() => void share()}
         onChangeShares={() => openChangeShares({ change: view.change, version: view.version, reading, actions: view.actions, onOpenApproval: view.onOpenApproval })} />;
 }

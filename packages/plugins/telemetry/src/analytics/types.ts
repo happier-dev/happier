@@ -3,6 +3,7 @@ import type { AnalyticsBreakdownDimensionV1, AnalyticsEventV1, AnalyticsFilterV1
 import type { AnalyticsVisitMetrics } from './visits.js';
 import type { BotTrafficQuery, BotTrafficRow } from './botTraffic.js';
 import type { VersionComparisonQuery, VersionComparisonResultV1 } from './versionComparison.js';
+import type { VersionBreakdownQuery, VersionWayQuery } from './versionComparisonQuery.js';
 import type { WebVitalsQuery, WebVitalsRow } from './webVitals.js';
 
 export type { AnalyticsEventV1, AnalyticsFilterV1, AnalyticsFunnelStepV1 };
@@ -51,6 +52,7 @@ export function projectAnalyticsExport(input: AnalyticsExportInput, events: Anal
 
 export type OverviewBreakdownKind = 'device' | 'service' | 'path' | 'referrer' | 'event' | 'browser';
 
+type VersionDetailResult = Exclude<Result<'versionComparison'>, VersionComparisonResultV1>;
 export interface AnalyticsStore {
     exportEvents(input: AnalyticsExportInput): Promise<Result<'export'>>;
     deleteActor(partition: string, actorId: string): Promise<Result<'deleteActor'>>;
@@ -76,6 +78,8 @@ export interface AnalyticsStore {
     >;
     queryRetention(input: AnalyticsWindow & { dayOffsets?: readonly number[] }): Promise<Result<'retention'>>;
     queryVersionComparison(input: VersionComparisonQuery): Promise<VersionComparisonResultV1>;
+    queryVersionBreakdown(input: VersionBreakdownQuery): Promise<VersionDetailResult>;
+    queryVersionWay(input: VersionWayQuery): Promise<VersionDetailResult>;
     queryGoalRate(input: GoalRateQuery): Promise<Result<'goalRate'>>;
     queryFunnel(input: AnalyticsWindow & { steps: readonly AnalyticsFunnelStepV1[]; bucketMs?: number; rollingWindowDays?: 7 }): Promise<
         Pick<Result<'funnelRead'>, 'steps'> & {

@@ -1,3 +1,4 @@
+import { setProductFilter, type ProductFilter } from './productAnalytics/productAnalyticsModel';
 import { buildDeploymentEnvironmentHref } from './deploymentNavigation';
 import type { TelemetryTabEntry } from './DeploymentTelemetryPanel';
 
@@ -35,6 +36,15 @@ export function deploymentInsightsPath(environment: EnvironmentAddress, lens: De
 export function buildDeploymentInsightsHref(environment: Readonly<{ serverId: string; projectSourceId: string; environmentId: string }>,
     subPath: string): `/deployments/${string}?${string}` {
     return `${buildDeploymentEnvironmentHref(environment)}&deploymentInsights=${encodeURIComponent(subPath)}`;
+}
+
+export function buildDeploymentTestProductHref(environment: Parameters<typeof buildDeploymentInsightsHref>[0],
+    testId: string, versionId?: string, additional?: ProductFilter): ReturnType<typeof buildDeploymentInsightsHref> {
+    let filters: readonly ProductFilter[] = [{ dimension: 'test', operator: 'is', value: testId }];
+    if (versionId !== undefined) filters = setProductFilter(filters, { dimension: 'version', operator: 'is', value: versionId });
+    if (additional && additional.dimension !== 'test' && additional.dimension !== 'version') filters = setProductFilter(filters, additional);
+    const path = deploymentInsightsPath({ id: environment.environmentId, projectSourceId: environment.projectSourceId }, 'product');
+    return `${buildDeploymentInsightsHref(environment, path)}&productFilters=${encodeURIComponent(JSON.stringify(filters))}`;
 }
 
 /** The flag list covers the whole project: a flag opens here when it is here, else in Production, else where it is. */

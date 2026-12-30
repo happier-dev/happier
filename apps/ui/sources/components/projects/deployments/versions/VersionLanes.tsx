@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { View, type LayoutChangeEvent } from 'react-native';
+import { Pressable, View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { Text } from '@/components/ui/text/Text';
@@ -27,7 +27,7 @@ export function shareLine(share: number, takesNew: boolean): VersionLaneLine {
 }
 
 /** All visitors above, the versions below, and as many of them running into each version as it gets. */
-export const VersionLanes = React.memo(function VersionLanes({ choices, shares, arriving = shares, active, line, weights, winnerId, replaced = false, below, foot, perWeek = null, grid, testID }: Readonly<{
+export const VersionLanes = React.memo(function VersionLanes({ choices, shares, arriving = shares, active, line, weights, winnerId, replaced = false, below, foot, perWeek = null, grid, onOpen, openId = null, testID }: Readonly<{
     choices: readonly DeploymentVersionChoiceView[];
     /** In the order of `choices`, out of 100. */
     shares: readonly number[];
@@ -49,6 +49,9 @@ export const VersionLanes = React.memo(function VersionLanes({ choices, shares, 
     perWeek?: number | null;
     /** A phone's answer: two beside each other, these first, and nobody is shared out any more. */
     grid?: readonly string[];
+    /** Shows one version large, with everything counted about it. */
+    onOpen?: (versionId: string) => void;
+    openId?: string | null;
     testID?: string;
 }>) {
     const [width, setWidth] = React.useState(0);
@@ -83,11 +86,14 @@ export const VersionLanes = React.memo(function VersionLanes({ choices, shares, 
                     return (
                         <View key={version.id} testID={testID ? `${testID}.${version.id}` : undefined} style={grid ? { width: half } : [styles.lane, { flexGrow: weights?.[index] ?? 1 }]} accessible={!below && !foot}
                             accessibilityLabel={[versionSpokenName(version, index), words?.text].filter(Boolean).join('. ')}>
-                            <View style={version.id === winnerId ? styles.winner : null}><VersionPicture version={version} /></View>
-                            <View style={[styles.caption, narrow ? styles.captionNarrow : null]}>
-                                <VersionBadge original={version.original} index={index} winner={version.id === winnerId} replaced={replaced} />
-                                {named ? <Text variant="label" emphasis="semiBold" style={styles.name} numberOfLines={1}>{name}</Text> : narrow ? null : share}
-                            </View>
+                            <Pressable testID={testID ? `${testID}.${version.id}.open` : undefined} disabled={!onOpen} onPress={() => onOpen?.(version.id)} accessibilityRole={onOpen ? 'button' : undefined}
+                                accessibilityLabel={onOpen ? versionSpokenName(version, index) : undefined} accessibilityState={onOpen ? { expanded: version.id === openId } : undefined}>
+                                <View style={[version.id === winnerId || version.id === openId ? styles.winner : null, version.id === openId ? styles.open : null]}><VersionPicture version={version} /></View>
+                                <View style={[styles.caption, narrow ? styles.captionNarrow : null]}>
+                                    <VersionBadge original={version.original} index={index} winner={version.id === winnerId} replaced={replaced} />
+                                    {named ? <Text variant="label" emphasis="semiBold" style={styles.name} numberOfLines={1}>{name}</Text> : narrow ? null : share}
+                                </View>
+                            </Pressable>
                             {named || narrow ? share : null}
                             {width > 0 ? below?.(version, index, boxes[index]!.width) : null}
                             {foot ? <View style={[styles.foot, narrow ? styles.footNarrow : null]}>{foot(version, narrow)}</View> : null}
@@ -106,6 +112,7 @@ const styles = StyleSheet.create((theme) => ({
     lanesGrid: { flexWrap: 'wrap', columnGap: GRID_GAP_PX, rowGap: theme.space.s24 },
     lane: { flexShrink: 1, flexBasis: 0, minWidth: 0 },
     winner: { borderRadius: theme.borderRadius.lg + 3, borderWidth: 2, borderColor: theme.colors.state.success.foreground, margin: -3, padding: 1 },
+    open: { borderColor: theme.colors.text.primary },
     caption: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, minHeight: 24, marginTop: theme.space.s10 },
     captionNarrow: { justifyContent: 'center' },
     name: { color: theme.colors.text.primary, flexShrink: 1 },

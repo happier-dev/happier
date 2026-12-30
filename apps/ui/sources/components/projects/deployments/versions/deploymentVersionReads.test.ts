@@ -1,6 +1,7 @@
 import { createDeploymentReadControllerV1, type DeploymentReadTransportV1 } from '@happier-dev/deployments';
 import type { DeploymentVersionServingV1 } from '@happier-dev/protocol';
 import { projectDeploymentVersionReadRow } from './deploymentVersionReadRow';
+import { bindDeploymentVersionComparisonV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { buildDeploymentAccountChangeV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -8,6 +9,7 @@ import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { readDeploymentHomeWake } from '../deploymentHomeWake';
 import { settleDeploymentVersionActionResult } from './deploymentVersionActionResult';
 import type { DeploymentVersionView } from './deploymentVersionViews';
+import { measureOf, type TestComparison } from './testReading';
 
 const scope = { serverId: 'home', accountId: 'owner', projectSourceId: 'source' };
 const shown = { mounted: true, visible: true, focused: true };
@@ -82,7 +84,7 @@ describe('the Deployment Changes page', () => {
         });
     });
 
-    it('keeps earlier visitor counts and the finished goal when the test is reopened', () => {
+    it('reopens counted rounds with safe saved operands or their matching private draft', () => {
         const test = {
             id: 'release-test', ruleId: 'everyone', startedAtMs: 21, newVisitorsUntilMs: 29, resultOnMs: 31,
             allocationRevision: 4, round: 3, state: 'finished', endedAtMs: 31, keptVersionId: null,
@@ -102,21 +104,60 @@ describe('the Deployment Changes page', () => {
             keepVersion: null, qualifyingVersions: [], gaps: [], arrival: [], display: [], goals: [], limits: [], cohorts: [],
             versions: [{ version: 'original', assigned, displayed: assigned, couldntShow: 0, unreported: 0 }],
         });
+        const comparison = {
+            versions: [{ version: 'original', share: 3000, needed: 50 }, { version: 'new', share: 7000, needed: 50 }],
+            goal, furtherGoals: [], limits: [],
+        };
+        const filtered = { ...comparison, furtherGoals: [{ ...goal, id: 'goal:0', step: {
+            event: 'preview', propertyFilter: { key: 'plan', value: 'private-plan-segment' },
+        } }] };
+        const bind = (value: typeof filtered | typeof comparison) => bindDeploymentVersionComparisonV1(value, {
+            testId: test.id, round: test.round, allocationRevision: test.allocationRevision,
+            startedAtMs: test.startedAtMs, newVisitorsUntilMs: test.newVisitorsUntilMs, resultOnMs: test.resultOnMs,
+        });
+        const savedOperands = bind(comparison);
+        const interruptedPeriod = { fromMs: 11, toMs: 21 };
         const row = {
             mayChange: true as const, environmentId: 'production', environmentName: 'Production', production: true,
             key: 'pricing', revision: 5, serving, content: null, changedAtMs: 31, lastAskedOnDay: null,
-            countedResults: [
-                { result: result(1, 0), choice: { kind: 'record' as const }, interruptedPeriod: { fromMs: 1, toMs: 11 } },
-                { result: result(2, 10), choice: { kind: 'record' as const }, interruptedPeriod: { fromMs: 11, toMs: 21 } },
-                { result: result(3, 12), choice: { kind: 'ask' as const }, mainGoal: goal },
-            ],
         };
-        const { environment } = projectDeploymentVersionReadRow(row, serving, null);
-        expect(environment.countedRounds).toMatchObject([
-            { interruptedPeriod: { fromMs: 11, toMs: 21 }, comparison: { round: 2, versions: [{ assigned: 10 }] } },
-            { comparison: { round: 3 } },
-        ]);
-        expect(environment.mainGoal).toEqual(goal);
+        const finishedRound = { result: result(3, 12), choice: { kind: 'ask' as const }, mainGoal: goal };
+        const interrupted = [
+            { result: result(1, 0), choice: { kind: 'record' as const }, interruptedPeriod: { fromMs: 1, toMs: 11 } },
+            { result: result(2, 10), choice: { kind: 'record' as const }, interruptedPeriod },
+        ];
+        for (const [round, draftComparison, expected] of [
+            [{ ...finishedRound, operands: savedOperands }, comparison, savedOperands],
+            [finishedRound, filtered, undefined],
+        ] as const) {
+            const reopened = { ...row, countedResults: [...interrupted, round] };
+            const draft = { title: null, sentence: null, choices: [], testReading: {
+                decision: 'manual' as const, allocationRevision: test.allocationRevision, comparison: draftComparison,
+            } };
+            const withoutDraft = projectDeploymentVersionReadRow(reopened, serving, null).environment;
+            const withDraft = projectDeploymentVersionReadRow(reopened, serving, draft).environment;
+            for (const environment of [withoutDraft, withDraft]) {
+                expect(environment.countedRounds).toMatchObject([
+                    { interruptedPeriod, comparison: { round: 2, versions: [{ assigned: 10 }] } },
+                    { comparison: { round: 3 } },
+                ]);
+                expect(environment.countedRounds?.[0]).not.toHaveProperty('operands');
+                expect(environment.mainGoal).toEqual(goal);
+            }
+            // Started without words of its own: each measure is called after its event, never after its id.
+            expect(measureOf({ comparison: withoutDraft.test!.reading!.comparison as TestComparison, measures: withoutDraft.test!.reading!.measures }, 'goal').title).toBe('signed-up');
+            const withoutDraftReading = withoutDraft.test?.reading;
+            const withDraftReading = withDraft.test?.reading;
+            expect(withoutDraftReading?.state).toBe('settled');
+            expect(withDraftReading).toMatchObject({ state: 'settled', operands: bind(draftComparison) });
+            if (expected) expect(withoutDraftReading).toMatchObject({ operands: expected });
+            else expect(withoutDraftReading).not.toHaveProperty('operands');
+        }
+    });
+
+    it('never calls a measure by the id it is stored under', () => {
+        const nameless = { comparison: { goals: [], limits: [] } as unknown as TestComparison, measures: {} };
+        for (const id of ['goal', 'exploratory:0', 'limit:0']) expect(measureOf(nameless, id).title).not.toContain(id);
     });
 
     it('joins two Environments by key in one demanded page and applies only relevant Home wakes', async () => {

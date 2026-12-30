@@ -175,6 +175,7 @@ export const DeploymentVersionCountedResultsV1Schema = z.array(z.strictObject({
     result: asProtocolZod(AnalyticsVersionComparisonResultV1Schema),
     interruptedPeriod: z.strictObject({ fromMs: time, toMs: time }).optional(),
     mainGoal: z.optional(asProtocolZod(AnalyticsVersionComparisonMeasureV1Schema)),
+    operands: z.optional(asProtocolZod(AnalyticsBoundVersionComparisonV1Schema)),
     choice: z.discriminatedUnion('kind', [
         z.strictObject({ kind: z.literal('ask') }),
         z.strictObject({ kind: z.literal('record') }),

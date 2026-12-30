@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { deploymentFlagEnvironmentId, deploymentInsightsPath, readDeploymentInsightsPath, telemetryTabForInsights } from './deploymentInsightsNavigation';
+import { readProductFilterRouteParam, removeProductFilter } from './productAnalytics/productAnalyticsModel';
+import { buildDeploymentTestProductHref, deploymentFlagEnvironmentId, deploymentInsightsPath, readDeploymentInsightsPath, telemetryTabForInsights } from './deploymentInsightsNavigation';
 
 describe('Insights navigation', () => {
     const environment = { id: 'preview-1', projectSourceId: 'my-project' };
@@ -14,6 +15,21 @@ describe('Insights navigation', () => {
         expect(readDeploymentInsightsPath('enable')).toEqual({ kind: 'enable' });
         expect(readDeploymentInsightsPath('environment/my-project/preview-1/unknown')).toEqual({ kind: 'index' });
         expect(readDeploymentInsightsPath('environment/my-project/preview-1/product/extra')).toEqual({ kind: 'index' });
+    });
+
+    it('reopens Product with the exact test, version and browser values and removes a dependent version with its test', () => {
+        const href = buildDeploymentTestProductHref({
+            serverId: 'home', projectSourceId: environment.projectSourceId, environmentId: environment.id,
+        }, 'question/&', 'changed/2', { dimension: 'browser', operator: 'is', value: 'Mobile Safari' });
+        const params = new URL(href, 'https://example.test').searchParams;
+        expect(readDeploymentInsightsPath(params.get('deploymentInsights')!)).toMatchObject({ lens: 'product', environmentId: environment.id });
+        const filters = readProductFilterRouteParam(params.get('productFilters') ?? undefined);
+        expect(filters).toEqual([
+            { dimension: 'test', operator: 'is', value: 'question/&' },
+            { dimension: 'version', operator: 'is', value: 'changed/2' },
+            { dimension: 'browser', operator: 'is', value: 'Mobile Safari' },
+        ]);
+        expect(removeProductFilter(filters, 'test')).toEqual([{ dimension: 'browser', operator: 'is', value: 'Mobile Safari' }]);
     });
 
     it('opens a flag from the project-wide list in an Environment that has it', () => {
