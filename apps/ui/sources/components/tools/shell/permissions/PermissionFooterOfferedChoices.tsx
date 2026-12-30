@@ -4,7 +4,7 @@ import { OfferedChoices, type OfferedChoiceStandingMenuInput } from '@happier-de
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { useUnistyles } from 'react-native-unistyles';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
-import { Icon } from '@/components/ui/icons/Icon';
+import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
 import { useHomeAccountDisplayName } from '@/components/account/useHomeAccountProfiles';
 import { useSessionSelector } from '@/sync/domains/state/storage';
@@ -44,16 +44,25 @@ function describeOfferedChoice(choice: OfferedPermissionChoice, ownerRequiredRea
   return null;
 }
 
+/** What a lasting grant reaches: a tool, one subcommand, or whatever comes while the Session lasts. */
+function standingChoiceIcon(choice: OfferedPermissionChoice | undefined): IconName {
+  if (choice?.covers === 'subcommand') return 'terminal';
+  return choice?.covers === 'tool' || choice?.scope === 'localPersistent' ? 'wrench' : 'chat';
+}
+
 /**
  * The lasting grants folded behind "Always…": an anchored menu on wide layouts and a sheet on a phone, each row the
  * provider's own words and what its scope means. Choosing one answers through the footer's one choice path.
  */
-function renderStandingMenu(input: OfferedChoiceStandingMenuInput, requestLabel: string | null | undefined) {
+function renderStandingMenu(input: OfferedChoiceStandingMenuInput, requestLabel: string | null | undefined,
+  offered: readonly OfferedPermissionChoice[], iconColor: string) {
+  const iconOf = (id: string) => standingChoiceIcon(offered.find(choice => choice.id === id));
   const heading = t('capabilities.session.toolAsk.alwaysHeading');
   return <DropdownMenu open onOpenChange={(open) => { if (!open) input.onClose(); }}
     // The menu's ordinary close-and-activate defers a frame; the answer runs in this press.
     closeOnSelect={false} onSelect={input.onChoose}
     items={input.choices.map(choice => ({ id: choice.id, testID: `${input.testID}.${choice.id}`, title: choice.label,
+      icon: <Icon name={iconOf(choice.id)} size={ICON_SIZE.sm} color={iconColor} />,
       subtitle: choice.description ?? undefined, disabled: !choice.available, category: heading }))}
     showCategoryTitles
     // Grant labels carry their scope ("…for this folder"); 360 keeps each on one line beside its description.
@@ -79,8 +88,8 @@ export const PermissionFooterOfferedChoices = React.memo(function PermissionFoot
   const standing = React.useMemo(() => ({
     label: t('capabilities.session.toolAsk.alwaysMenu'),
     icon: <Icon name="caret-down" size={12} color={theme.colors.text.secondary} />,
-    renderMenu: (input: OfferedChoiceStandingMenuInput) => renderStandingMenu(input, props.requestLabel),
-  }), [props.requestLabel, theme.colors.text.secondary]);
+    renderMenu: (input: OfferedChoiceStandingMenuInput) => renderStandingMenu(input, props.requestLabel, props.choices, theme.colors.text.secondary),
+  }), [props.choices, props.requestLabel, theme.colors.text.secondary]);
   return <OfferedChoices theme={presentationTheme}
     choices={props.choices.map(choice => {
       const kind = getSessionPermissionChoiceKind(choice);

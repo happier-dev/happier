@@ -14,6 +14,8 @@ import type { SpokenPermissionDecision } from '@/sync/domains/permissions/resolv
 import { resolveSessionPermissionAnswerPolicy, resolveSessionPermissionAnswers, supportsSessionPermissionPersistence,
     type resolveSessionPermissionBehavior } from './sessionPermissionAnswers';
 
+export type PermissionRuleReach = 'tool' | 'subcommand' | 'command';
+
 export type SessionPermissionChoice = Readonly<{
     id: string;
     label: string;
@@ -23,6 +25,8 @@ export type SessionPermissionChoice = Readonly<{
     rulePreview?: string;
     /** What the remembered answer covers, in words; absent when only the producer's own `rulePreview` says it. */
     coverage?: string;
+    /** The reach those words describe: a whole tool, a command with one subcommand, or a whole command. */
+    covers?: PermissionRuleReach;
     allowsFeedback?: boolean;
     availability?: NativePermissionChoiceAvailabilityV1;
     followUp?: NonNullable<NativePermissionChoicesV1['choices'][number]['followUp']>;
@@ -214,16 +218,17 @@ function resolveHappierGrantLabel(choice: NativeChoice): string | null {
  * What a remembered answer covers ("Every git push in this Session"), for the rules Claude's plugin writes: a tool
  * (`Bash`), or a command and its arguments (`Bash(git push:*)`). Any other rule keeps the producer's own words.
  */
-function describeToolRuleCoverage({ response, rulePreview, scope }: Pick<NativeChoice, 'response' | 'rulePreview'> & Readonly<{ scope?: NativeChoice['scope'] }>): string | null {
+function describeToolRuleCoverage({ response, rulePreview, scope }: Pick<NativeChoice, 'response' | 'rulePreview'> & Readonly<{ scope?: NativeChoice['scope'] }>): Readonly<{ coverage: string; covers: PermissionRuleReach }> | null {
     const single = response.allowedTools ? response.allowedTools.length === 1 && response.allowedTools[0] === rulePreview
         : Array.isArray(response.updatedPermissions) && response.updatedPermissions.length === 1;
     const rule = single ? /^([\w-]+)(?:\(([^(),*:]+):\*\))?$/.exec(rulePreview ?? '') : null;
     if (!rule || (scope !== 'session' && scope !== 'localPersistent')) return null;
     const [, tool, command] = rule;
+    const covers = command === undefined ? 'tool' : /\s/.test(command) ? 'subcommand' : 'command';
     const what = command === undefined ? t('capabilities.session.offered.coversTool', { name: tool! })
-        : t(/\s/.test(command) ? 'capabilities.session.offered.coversSubcommand' : 'capabilities.session.offered.coversCommand', { name: command });
-    return scope === 'session' ? t('capabilities.session.offered.coversInSession', { what })
-        : `${what} · ${t('capabilities.session.toolAsk.savedForLater')}`;
+        : t(covers === 'subcommand' ? 'capabilities.session.offered.coversSubcommand' : 'capabilities.session.offered.coversCommand', { name: command });
+    return { covers, coverage: scope === 'session' ? t('capabilities.session.offered.coversInSession', { what })
+        : `${what} · ${t('capabilities.session.toolAsk.savedForLater')}` };
 }
 
 /** An answer in the App's words when its meaning is one the App knows, whichever Agent sent it; else the Agent's own. */
@@ -293,7 +298,7 @@ export function resolveSessionPermissionChoices(input: SessionPermissionChoicesI
                 id: choice.id, label: labels[index]!, decision: choice.decision, scope: choice.scope,
                 ...(choice.scope === 'session' && choice.response.mode !== undefined ? { changesSessionMode: true } : {}),
                 ...(choice.rulePreview !== undefined ? { rulePreview: choice.rulePreview } : {}),
-                ...(coverage !== null ? { coverage } : {}),
+                ...coverage,
                 ...(choice.allowsFeedback !== undefined ? { allowsFeedback: choice.allowsFeedback } : {}),
                 ...(choice.followUp !== undefined ? { followUp: choice.followUp } : {}),
                 ...(choice.followUp && input.mcpTool ? { catalog: { identity: input.mcpTool, source: input.source } } : {}),
@@ -340,7 +345,7 @@ function resolveStoredSessionPermissionChoices(input: SessionPermissionChoicesIn
         const toolRule = (id: SessionPermissionChoice['id'], label: string, identifier: string) => {
             const parsed = parseParenIdentifier(identifier);
             const coverage = describeToolRuleCoverage({ scope: 'session', rulePreview: identifier, response: { approved: true, allowedTools: [identifier] } });
-            choices.push({ id, label, scope: 'session', rulePreview: identifier, ...(coverage !== null ? { coverage } : {}), response: { approved: true, allowedTools: [identifier],
+            choices.push({ id, label, scope: 'session', rulePreview: identifier, ...coverage, response: { approved: true, allowedTools: [identifier],
                 ...(policy.usePermissionUpdates ? { updatedPermissions: [{ type: 'addRules',
                     rules: [parsed ? { toolName: parsed.name, ...(parsed.spec ? { ruleContent: parsed.spec } : {}) } : { toolName: identifier }],
                     behavior: 'allow', destination: 'session' }] } : {}),
