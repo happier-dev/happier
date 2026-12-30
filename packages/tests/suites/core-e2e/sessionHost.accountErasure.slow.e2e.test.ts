@@ -71,7 +71,7 @@ it.skipIf(process.platform !== 'linux')('ends the real Session host on its first
     method: 'POST', headers, body: JSON.stringify({ confirmation: ACCOUNT_ERASURE_CONFIRMATION_V1 }),
   });
   expect(erase.status).toBe(200);
-  expect(AccountErasureResponseV1Schema.parse(await erase.json())).toEqual({ status: 'deleted' });
+  expect(AccountErasureResponseV1Schema.parse(await erase.json())).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
   const { status } = await fetch(`${fixture.server.baseUrl}/v1/auth/ping`, { headers });
   expect(status).toBe(401);
   console.info('[erasure-witness] erased Account readback', { status, host: pid });
