@@ -690,7 +690,7 @@ async function openMuseConversation<SessionId extends string | undefined>(
       const code = 'AGENT_RESUME_PROVIDER_STATE_MISSING';
       throw new PluginError({ code, retryable: false, message: 'Muse no longer has this conversation.',
         details: { failureCause: { code, phase: 'thread_open', failureReason: 'unclassified_provider_error',
-          providerErrorCode: rejection.providerErrorCode, retryable: false } },
+          ...(rejection.providerErrorCode === undefined ? {} : { providerErrorCode: rejection.providerErrorCode }), retryable: false } },
       });
     }
     // Muse MSP's sessionInUse means an existing writer owns this native Session.
