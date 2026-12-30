@@ -6409,6 +6409,7 @@ const es: ConnectedServicesSettingsCopy = {
     setupInstallUnavailable: "Las opciones de instalación no están disponibles.",
     catalogClaude: "Plan Pro o Max. Inicia sesión con un navegador o pega un token de configuración.",
     catalogChatGpt: "Plan Plus, Pro o Team. Inicia sesión con un código o un navegador.",
+    catalogCollabora: "Tu propio servidor para archivos de Word, Excel y PowerPoint. Escribe su dirección.",
     catalogGemini: "Clave de API o una cuenta de servicio de Google Cloud.",
     catalogAnthropic: "Pago por uso, facturado a tu organización de Anthropic.",
     catalogOpenAi: "Pago por uso, facturado a tu organización de OpenAI.",

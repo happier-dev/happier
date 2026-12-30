@@ -6413,6 +6413,7 @@ const zhHans: ConnectedServicesSettingsCopy = {
     setupInstallUnavailable: "安装选项不可用。",
     catalogClaude: "Pro 或 Max 方案。通过浏览器登录，或粘贴 setup token。",
     catalogChatGpt: "Plus、Pro 或 Team 方案。使用代码或浏览器登录。",
+    catalogCollabora: "用于 Word、Excel 和 PowerPoint 文件的自有服务器。输入它的地址。",
     catalogGemini: "API 密钥或 Google Cloud 服务账号。",
     catalogAnthropic: "按用量付费，计入你的 Anthropic 组织。",
     catalogOpenAi: "按用量付费，计入你的 OpenAI 组织。",

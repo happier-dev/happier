@@ -6434,6 +6434,7 @@ const zhHant: ConnectedServicesSettingsCopy = {
     setupInstallUnavailable: "安裝選項無法使用。",
     catalogClaude: "Pro 或 Max 方案。透過瀏覽器登入，或貼上 setup token。",
     catalogChatGpt: "Plus、Pro 或 Team 方案。使用代碼或瀏覽器登入。",
+    catalogCollabora: "用於 Word、Excel 和 PowerPoint 檔案的自有伺服器。輸入它的位址。",
     catalogGemini: "API 金鑰或 Google Cloud 服務帳戶。",
     catalogAnthropic: "依用量付費，計入你的 Anthropic 組織。",
     catalogOpenAi: "依用量付費，計入你的 OpenAI 組織。",

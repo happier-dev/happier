@@ -6526,6 +6526,7 @@ const de: ConnectedServicesSettingsCopy = {
     setupInstallUnavailable: "Installationsoptionen sind nicht verfügbar.",
     catalogClaude: "Pro- oder Max-Abo. Melde dich im Browser an oder füge ein Setup-Token ein.",
     catalogChatGpt: "Plus-, Pro- oder Team-Abo. Melde dich mit einem Code oder im Browser an.",
+    catalogCollabora: "Dein eigener Server für Word-, Excel- und PowerPoint-Dateien. Gib seine Adresse ein.",
     catalogGemini: "API-Schlüssel oder ein Google-Cloud-Dienstkonto.",
     catalogAnthropic: "Zahlung nach Nutzung, abgerechnet über deine Anthropic-Organisation.",
     catalogOpenAi: "Zahlung nach Nutzung, abgerechnet über deine OpenAI-Organisation.",

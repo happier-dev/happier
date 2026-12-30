@@ -13,6 +13,7 @@ export const setupFidelityCopy = {
     setupInstallUnavailable: 'Installation options are unavailable.',
     catalogClaude: 'Pro or Max plan. Sign in with a browser, or paste a setup token.',
     catalogChatGpt: 'Plus, Pro or Team plan. Sign in with a code or a browser.',
+    catalogCollabora: 'Your own server for Word, Excel and PowerPoint files. Enter its address.',
     catalogGemini: 'API key or a Google Cloud service account.',
     catalogAnthropic: 'Pay per use, billed to your Anthropic organization.',
     catalogOpenAi: 'Pay per use, billed to your OpenAI organization.',

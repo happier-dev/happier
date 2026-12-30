@@ -6548,6 +6548,7 @@ const ru: ConnectedServicesSettingsCopy = {
     setupInstallUnavailable: "Варианты установки недоступны.",
     catalogClaude: "Тариф Pro или Max. Войдите через браузер или вставьте токен настройки.",
     catalogChatGpt: "Тариф Plus, Pro или Team. Войдите по коду или через браузер.",
+    catalogCollabora: "Ваш собственный сервер для файлов Word, Excel и PowerPoint. Введите его адрес.",
     catalogGemini: "Ключ API или сервисный аккаунт Google Cloud.",
     catalogAnthropic: "Оплата по факту, счёт получает ваша организация Anthropic.",
     catalogOpenAi: "Оплата по факту, счёт получает ваша организация OpenAI.",

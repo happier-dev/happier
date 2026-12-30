@@ -6514,6 +6514,7 @@ const ca: ConnectedServicesSettingsCopy = {
     setupInstallUnavailable: "Les opcions d’instal·lació no estan disponibles.",
     catalogClaude: "Pla Pro o Max. Inicia sessió amb un navegador o enganxa un token de configuració.",
     catalogChatGpt: "Pla Plus, Pro o Team. Inicia sessió amb un codi o un navegador.",
+    catalogCollabora: "El teu propi servidor per a fitxers de Word, Excel i PowerPoint. Introdueix-ne l’adreça.",
     catalogGemini: "Clau API o un compte de servei de Google Cloud.",
     catalogAnthropic: "Pagament per ús, facturat a la teva organització d’Anthropic.",
     catalogOpenAi: "Pagament per ús, facturat a la teva organització d’OpenAI.",

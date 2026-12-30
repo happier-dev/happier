@@ -6549,6 +6549,7 @@ const fr: ConnectedServicesSettingsCopy = {
     setupInstallUnavailable: "Les options d’installation sont indisponibles.",
     catalogClaude: "Forfait Pro ou Max. Connecte-toi avec un navigateur ou colle un jeton de configuration.",
     catalogChatGpt: "Forfait Plus, Pro ou Team. Connecte-toi avec un code ou un navigateur.",
+    catalogCollabora: "Votre propre serveur pour les fichiers Word, Excel et PowerPoint. Saisissez son adresse.",
     catalogGemini: "Clé API ou compte de service Google Cloud.",
     catalogAnthropic: "Paiement à l’usage, facturé à ton organisation Anthropic.",
     catalogOpenAi: "Paiement à l’usage, facturé à ton organisation OpenAI.",

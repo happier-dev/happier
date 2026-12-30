@@ -26,6 +26,7 @@ function connectionDefinition(): PluginConnectedAccountDefinition {
     return {
     declaration: {
         title,
+        ui: { setup: { catalogDescription: { key: 'connectedServicesSettings.catalogCollabora', fallback: 'Your own server for Word, Excel and PowerPoint files. Enter its address.' } } },
         authentication: { account: accountArtifact, defaultModeId: OFFICE_EDITOR_AUTH_MODE, modes: [{
             id: OFFICE_EDITOR_AUTH_MODE, kind: 'manual', title, outcomeReconciliation: 'none',
             fields: [],

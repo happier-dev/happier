@@ -6473,6 +6473,7 @@ const ja: ConnectedServicesSettingsCopy = {
     setupInstallUnavailable: "インストールの選択肢を取得できません。",
     catalogClaude: "Pro または Max プラン。ブラウザでサインインするか、セットアップトークンを貼り付けます。",
     catalogChatGpt: "Plus、Pro、Team プラン。コードまたはブラウザでサインインします。",
+    catalogCollabora: "Word、Excel、PowerPoint ファイル用の自分のサーバー。そのアドレスを入力します。",
     catalogGemini: "API キーまたは Google Cloud のサービスアカウント。",
     catalogAnthropic: "従量課金。Anthropic の組織に請求されます。",
     catalogOpenAi: "従量課金。OpenAI の組織に請求されます。",
