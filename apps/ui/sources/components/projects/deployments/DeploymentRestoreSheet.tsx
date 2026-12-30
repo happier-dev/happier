@@ -15,7 +15,6 @@ import {
 import { Switch } from '@/components/ui/forms/Switch';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { uploadDeploymentRestoreSource } from '@/sync/domains/transfers/uploadDeploymentRestoreSource';
-import type { BulkTransferFailureResponse } from '@/sync/domains/transfers/runtime/transferRuntime/plumbing/uploadBulkPayloadFromFile';
 import { describeUploadFailure } from '@/components/transfers/describeUploadFailure';
 import { MachineProvisionerSnapshotResultV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { formatProviderPrice, sourceName } from '@/components/ui/presentation/providerCostPresentation';
@@ -112,7 +111,8 @@ type Step =
   | Readonly<{ kind: 'check' }>
   | Readonly<{ kind: 'prepared'; preparation: DeploymentRestorePreparation; input: Extract<DeploymentUiRestoreInput, { mode: 'prepare' }> }>
   | Readonly<{ kind: 'settled'; result: Settled }>;
-type Refusal = Readonly<{ code: string; stale: boolean; failure?: ActionExecuteFailure; uploadFailure?: BulkTransferFailureResponse }>;
+type RestoreUploadFailure = Extract<Awaited<ReturnType<typeof uploadDeploymentRestoreSource>>, { success: false }>;
+type Refusal = Readonly<{ code: string; stale: boolean; failure?: ActionExecuteFailure; uploadFailure?: RestoreUploadFailure }>;
 type RestoreStep = DeploymentRestoreStepV1;
 
 const STEP_ORDER: readonly RestoreStep['id'][] = ['safety', 'stop', 'restore', 'start', 'health'];
