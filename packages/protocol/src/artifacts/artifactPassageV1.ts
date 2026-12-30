@@ -135,14 +135,14 @@ function* paragraphRanges(source: string): Iterable<PassageRangeV1> {
 }
 
 // Recover only a single, plainly delimited sentence. More complex prose can still use exact placement.
-const SINGLE_SENTENCE = /^(?=\S)[^.!?。！？]*[.!?。！？]+["'’”)\]]*$/u;
-const PRECEDING_SENTENCE_END = /(?:[.!?]["'’”)\]]*\s+|[。！？]["'’”)\]]*\s*)$/u;
+const SINGLE_SENTENCE = /^(?=\S)[^.!?\u3002\uFF01\uFF1F]*[.!?\u3002\uFF01\uFF1F]+["'\u2019\u201D)\]]*$/u;
+const PRECEDING_SENTENCE_END = /(?:[.!?]["'\u2019\u201D)\]]*\s+|[\u3002\uFF01\uFF1F]["'\u2019\u201D)\]]*\s*)$/u;
 
 function findRevisedPassageRange(source: string, target: DocPassageRefV1): PassageRangeV1 | null {
   const { prefix, suffix, quote } = target;
   if (prefix === undefined || suffix === undefined || (!prefix && !suffix) || !SINGLE_SENTENCE.test(quote)
     || (prefix && !PRECEDING_SENTENCE_END.test(prefix))
-    || (suffix && !/^\s/u.test(suffix) && !/[。！？]["'’”)\]]*$/u.test(quote))) return null;
+    || (suffix && !/^\s/u.test(suffix) && !/[\u3002\uFF01\uFF1F]["'\u2019\u201D)\]]*$/u.test(quote))) return null;
 
   // Captured context covers the containing paragraph. Match both sides inside one
   // paragraph, including its edge when the selected sentence is first or last.
