@@ -1,5 +1,6 @@
 import type { Tx } from '@/storage/inTx';
 import { getActivePrismaRuntime } from '@/storage/db';
+import { publishedVersionWhere, versionOrder } from './listingSummaries';
 
 const retainedAssetMetadata = {
     publisherAccountId: null,
@@ -76,6 +77,13 @@ export async function purgeCommunityIndexListingInTx(tx: Tx, input: Readonly<{ l
             where: { listingId_version: { listingId: input.listingId, version: input.version } }, select: { version: true },
         });
         if (exact?.version !== input.version) return false;
+        const current = await tx.communityIndexVersion.findFirst({
+            where: { listingId: input.listingId, ...publishedVersionWhere }, orderBy: versionOrder, select: { version: true },
+        });
+        // The operator reviewed this version; the older one that takes its place needs its own review.
+        if (current?.version === input.version) {
+            await tx.communityIndexListing.update({ where: { id: input.listingId }, data: { verified: false }, select: { id: true } });
+        }
     }
     // Retain the immutable version identity so a publisher cannot upload replacement bytes at a purged address.
     // Every published payload is nonempty; zero bytes is the existing row's content-free tombstone.

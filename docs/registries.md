@@ -54,7 +54,8 @@ The public read owner projects a true grant as
 `summary.publisher.verification: 'happier-reviewed'`; false or revoked grants
 omit that field. `publish.ts` clears the grant when the publisher adds a new
 version or changes the publisher name; an identical re-publish and other
-metadata edits keep it. Catalog and listing-detail consumers preserve that projection.
+metadata edits keep it. Purging the newest version clears it too, because an
+older one takes its place; purging an older version keeps it. Catalog and listing-detail consumers preserve that projection.
 The Website's `verifiedLabel` presents it as **Verified** with the existing check
 icon. An absent fact produces no badge or negative verification row. Publisher
 name and linked public profiles do not establish verification, and a listing's

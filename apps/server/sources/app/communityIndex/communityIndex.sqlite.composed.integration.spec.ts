@@ -1442,6 +1442,44 @@ describe('Community Index through the server API', () => {
         }, { authentication: 'real' });
     });
 
+    it('takes the reviewed mark back when purging the newest version puts an older one in its place', async () => {
+        harness.resetEnv({ HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED: 'true' });
+        const [creator, operator] = await Promise.all([
+            db.account.create({ data: { publicKey: 'purge-mark-creator', encryptionMode: 'plain' } }),
+            db.account.create({ data: { publicKey: 'purge-mark-operator', homeRole: 'owner', encryptionMode: 'plain' } }),
+        ]);
+        const [creatorToken, operatorToken] = await Promise.all([creator, operator].map(account =>
+            auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' })));
+        const slug = 'purge-mark-workflow';
+        const listing = `/v1/community-index/listings/${slug}`;
+        const revision = (version: string) => ({ version, payload: freezeRegistryWorkflowV1({ version,
+            definition: { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'wait', id: 'release',
+                document: { text: `Notes ${version}`, references: [], attachments: [] } }] } }) });
+        await withAuthenticatedTestApp(registerCommunityIndexRoutes, async app => {
+            const send = (url: string, payload: object, token = creatorToken) =>
+                app.inject({ method: 'POST', url, headers: bearer(token), payload });
+            expect((await send('/v1/community-index/listings', { slug, kind: 'workflow', title: 'Release notes', summary: 'Publish notes',
+                markdownDescription: '', galleryKeys: [], tags: [], cover: null, category: null, license: 'CC0-1.0',
+                publisherByline: 'Release author', ...revision('1') })).statusCode).toBe(201);
+            for (const version of ['2', '3']) expect((await send(`${listing}/versions`, revision(version))).statusCode).toBe(201);
+            await db.communityIndexListing.update({ where: { slug }, data: { verified: true } });
+            const shown = async () => {
+                const { summary } = (await app.inject(listing)).json();
+                return { version: summary.version, verification: summary.publisher.verification };
+            };
+            const purge = async (version: string) => {
+                const purged = await send(`/v1/community-index/operator/listings/${slug}/purge`, { version, reason: `Remove version ${version}` }, operatorToken);
+                expect(purged.statusCode, purged.body).toBe(200);
+            };
+            // The reviewed version is still the one people get.
+            await purge('1');
+            expect(await shown()).toEqual({ version: '3', verification: 'happier-reviewed' });
+            // Nobody reviewed version 2 for this mark.
+            await purge('3');
+            expect(await shown()).toEqual({ version: '2', verification: undefined });
+        }, { authentication: 'real' });
+    });
+
     it('only stores exact portable Board bytes through native and Directory publication routes', async () => {
         harness.resetEnv({ HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED: 'true' });
         const account = await db.account.create({ data: { publicKey: 'community-wave2-publisher', encryptionMode: 'plain' } });
