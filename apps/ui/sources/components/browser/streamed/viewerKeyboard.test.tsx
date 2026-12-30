@@ -167,6 +167,29 @@ describe('browser viewer geometry and soft keyboard', () => {
         } finally { await hook.unmount(); }
     });
 
+    it('sends the first text and the first Backspace after a browser focused the field at its start', async () => {
+        const sent: string[] = [];
+        const hook = await renderHook(() => useBrowserSoftKeyboard({ enabled: true, manual: true, target: null,
+            sendText: text => sent.push(text), sendKey: key => sent.push(key) }));
+        try {
+            // A browser edits its own field at the caret: at the start as rendered, at the end once the value changes.
+            let value = '\u200b';
+            let caret = 0;
+            const host = { focus: () => {}, blur: () => {}, get value() { return value; },
+                set value(next: string) { if (next !== value) { value = next; caret = next.length; } } };
+            const edit = (from: number, text: string) => {
+                const next = value.slice(0, from) + text + value.slice(caret);
+                if (next === value) return;
+                host.value = next;
+                hook.getCurrent().sentinelProps.onChangeText?.(next);
+            };
+            hook.getCurrent().inputRef(host as unknown as TextInput);
+            act(() => { hook.getCurrent().showKeyboard(); edit(Math.max(0, caret - 1), ''); });
+            act(() => { hook.getCurrent().showKeyboard(); edit(caret, 'Grüße.'); });
+            expect(sent).toEqual(['Backspace', 'Grüße.']);
+        } finally { await hook.unmount(); }
+    });
+
     it('keeps a native keyboard focused across equivalent metadata snapshots', async () => {
         const calls: string[] = [];
         const target: BrowserEditableTargetV1 = { editable: true, inputMode: 'text', secret: false, multiline: false };
