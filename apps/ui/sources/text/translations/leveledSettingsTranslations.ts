@@ -49,6 +49,7 @@ const en = {
   everybodyKeepsTheirs: 'Everybody keeps their own',
   countsHere: 'Counts here',
   setAside: 'Set aside',
+  binding: { members: 'Members can change this', membersHint: 'They start with it and may choose something else.', fixed: 'Fixed', fixedHint: 'It counts for all work in this Team.' },
   chooseMine: 'Choose my own',
   elsewhere: {
     project: 'Session defaults, for you or for everybody who works in it',
@@ -130,6 +131,7 @@ export const leveledSettingsTranslations = {
     everybodyKeepsTheirs: 'Cadascú conserva la seva tria',
     countsHere: 'S’aplica aquí',
     setAside: 'Deixada de banda',
+    binding: { members: 'Els membres ho poden canviar', membersHint: 'Comencen amb això i poden triar una altra cosa.', fixed: 'Fixat', fixedHint: 'Compta per a tota la feina d’aquest equip.' },
     chooseMine: 'Tria la meva',
     elsewhere: {
       project: 'Valors inicials de les sessions, per a tu o per a tothom que hi treballa',
@@ -197,6 +199,7 @@ export const leveledSettingsTranslations = {
     everybodyKeepsTheirs: 'Alle behalten ihre eigene Wahl',
     countsHere: 'Gilt hier',
     setAside: 'Zurückgestellt',
+    binding: { members: 'Mitglieder können das ändern', membersHint: 'Sie beginnen damit und können etwas anderes wählen.', fixed: 'Festgelegt', fixedHint: 'Gilt für alle Arbeit in diesem Team.' },
     chooseMine: 'Selbst wählen',
     elsewhere: {
       project: 'Voreinstellungen für Sessions, für dich oder für alle, die darin arbeiten',
@@ -264,6 +267,7 @@ export const leveledSettingsTranslations = {
     everybodyKeepsTheirs: 'Cada persona conserva su elección',
     countsHere: 'Se aplica aquí',
     setAside: 'Dejada de lado',
+    binding: { members: 'Los miembros pueden cambiarlo', membersHint: 'Empiezan con esto y pueden elegir otra cosa.', fixed: 'Fijado', fixedHint: 'Cuenta para todo el trabajo de este equipo.' },
     chooseMine: 'Elegir la mía',
     elsewhere: {
       project: 'Valores iniciales de las sesiones, para ti o para quienes trabajan en él',
@@ -331,6 +335,7 @@ export const leveledSettingsTranslations = {
     everybodyKeepsTheirs: 'Chacun garde son choix',
     countsHere: 'S’applique ici',
     setAside: 'Mis de côté',
+    binding: { members: 'Les membres peuvent le changer', membersHint: 'Ils commencent avec ce choix et peuvent en prendre un autre.', fixed: 'Fixé', fixedHint: 'Compte pour tout le travail de cette équipe.' },
     chooseMine: 'Faire mon choix',
     elsewhere: {
       project: 'Réglages de départ des sessions, pour vous ou pour tous ceux qui y travaillent',
@@ -398,6 +403,7 @@ export const leveledSettingsTranslations = {
     everybodyKeepsTheirs: 'Ognuno mantiene la propria scelta',
     countsHere: 'Si applica qui',
     setAside: 'Messa da parte',
+    binding: { members: 'I membri possono cambiarlo', membersHint: 'Iniziano con questo e possono scegliere altro.', fixed: 'Fissato', fixedHint: 'Vale per tutto il lavoro in questo team.' },
     chooseMine: 'Scegli la mia',
     elsewhere: {
       project: 'Impostazioni iniziali delle sessioni, per te o per chi ci lavora',
@@ -465,10 +471,11 @@ export const leveledSettingsTranslations = {
     everybodyKeepsTheirs: 'Cada pessoa mantém a própria escolha',
     countsHere: 'Vale aqui',
     setAside: 'Deixada de lado',
+    binding: { members: 'Os membros podem mudar isto', membersHint: 'Começam com isto e podem escolher outra opção.', fixed: 'Fixado', fixedHint: 'Vale para todo o trabalho nesta equipe.' },
     chooseMine: 'Escolher a minha',
     elsewhere: {
       project: 'Predefinições das sessões, para si ou para quem trabalha nele',
-      team: 'Com que começa cada pessoa da equipa',
+      team: 'Com que começa cada pessoa da equipe',
     },
     authored: {
       title: 'Mais definições',
@@ -532,6 +539,7 @@ export const leveledSettingsTranslations = {
     everybodyKeepsTheirs: 'それぞれの設定を使う',
     countsHere: 'ここで適用',
     setAside: '保留',
+    binding: { members: 'メンバーが変更できる', membersHint: 'この値で始まり、別の値も選べます。', fixed: '固定', fixedHint: 'このチームのすべての作業に適用されます。' },
     chooseMine: '自分で選ぶ',
     elsewhere: {
       project: 'セッションの既定値。自分用、またはここで作業する全員用',
@@ -599,6 +607,7 @@ export const leveledSettingsTranslations = {
     everybodyKeepsTheirs: 'Każdy zachowuje swój wybór',
     countsHere: 'Obowiązuje tutaj',
     setAside: 'Odłożone',
+    binding: { members: 'Członkowie mogą to zmienić', membersHint: 'Zaczynają od tego i mogą wybrać coś innego.', fixed: 'Ustalone na stałe', fixedHint: 'Obowiązuje w całej pracy tego zespołu.' },
     chooseMine: 'Wybierz po swojemu',
     elsewhere: {
       project: 'Domyślne ustawienia sesji, dla ciebie albo dla wszystkich, którzy tu pracują',
@@ -666,6 +675,7 @@ export const leveledSettingsTranslations = {
     everybodyKeepsTheirs: 'У каждого свой выбор',
     countsHere: 'Действует здесь',
     setAside: 'Отложено',
+    binding: { members: 'Участники могут это изменить', membersHint: 'Они начинают с этого и могут выбрать другое.', fixed: 'Закреплено', fixedHint: 'Действует для всей работы в этой команде.' },
     chooseMine: 'Выбрать своё',
     elsewhere: {
       project: 'Настройки сессий по умолчанию: для вас или для всех, кто здесь работает',
@@ -733,6 +743,7 @@ export const leveledSettingsTranslations = {
     everybodyKeepsTheirs: '各自保留自己的设置',
     countsHere: '在此生效',
     setAside: '暂不采用',
+    binding: { members: '成员可以更改', membersHint: '成员以此开始，也可以另选。', fixed: '已固定', fixedHint: '对此团队的所有工作生效。' },
     chooseMine: '自己选择',
     elsewhere: {
       project: '会话默认值，仅对你或对在其中工作的所有人',
@@ -800,6 +811,7 @@ export const leveledSettingsTranslations = {
     everybodyKeepsTheirs: '各自保留自己的設定',
     countsHere: '在這裡生效',
     setAside: '暫不採用',
+    binding: { members: '成員可以更改', membersHint: '成員以此開始，也可以另選。', fixed: '已固定', fixedHint: '對這個團隊的所有工作生效。' },
     chooseMine: '自己選擇',
     elsewhere: {
       project: '工作階段預設值，僅對你或對在其中工作的所有人',

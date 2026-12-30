@@ -2,7 +2,7 @@ import { PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protoc
 import { HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-    LEVELED_SESSION_SETTINGS_HTTP_PROJECTION_V1,
+    TEAM_FIXED_SETTINGS_HTTP_PROJECTION_V1,
     teamDirectoryQueryKeyV1,
     type TeamSummaryV1,
     type TeamsListInputV1,
@@ -108,7 +108,7 @@ describe('teamsDirectoryEngine', () => {
             const requestBody = String(request.init?.body);
             const projection = (teamId: string) => {
                 const summary = team(teamId, `Team ${teamId} revision ${revision}`);
-                if (new Headers(request.init?.headers).get('accept') !== LEVELED_SESSION_SETTINGS_HTTP_PROJECTION_V1) {
+                if (new Headers(request.init?.headers).get('accept') !== TEAM_FIXED_SETTINGS_HTTP_PROJECTION_V1) {
                     return summary;
                 }
                 const teamDefaults = { settings: { coordinationHelperQuietReport: { afterMinutes: 10 + revision } } };

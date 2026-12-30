@@ -27,6 +27,8 @@ function describeTeamSetting(team: TeamSummaryV1, target: TeamSettingTarget, mem
   const { homeDefaults, managedDefaults, managedDefaultsRevision, managedDefaultsStatus, managedDefaultsGroupReadScope } = team.policy;
   const context = {
     homeDefaults,
+    primaryTeamId: team.id,
+    teamName: team.name,
     teamDefaults: managedDefaults,
     memberDefaults: { settings: memberSettings },
     groupIds: target.kind === 'group' ? [target.groupId] : team.managedDefaultsGroupIds,

@@ -2,6 +2,7 @@ import { normalizeTeamAuthenticationPolicyV1, type TeamAuthenticationPolicyV1, t
 import { type TeamAuthenticationPolicyComparisonBasisV1 } from '@happier-dev/protocol/teams';
 import type { TeamCapabilitiesV1 } from "@happier-dev/protocol/teams";
 import { countTeamManagedDefaultsEditsV1, replaceStoredSessionDefaultsV1, type ManagedDefaultsV1, type ManagedSessionDefaultsV1, type TeamPolicySetInputV1 } from "@happier-dev/protocol/teams";
+import { isLeveledSettingIdV1, LEVELED_SETTINGS_V1, readLeveledSettingChoiceV1, type LeveledSettingChoicesV1 } from '@happier-dev/protocol/teams';
 import type { TeamSummaryV1 } from '@happier-dev/protocol/teams/projections';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { changeTeamUsageBudgetsV1 } from '@happier-dev/protocol/teams/teamUsageBudgetV1';
@@ -75,7 +76,7 @@ export type TeamPolicyResult =
     | Readonly<{ ok: true; team: TeamSummaryV1 }>
     | Readonly<{ ok: false; error: TeamPolicyError }>;
 
-export type SetTeamPolicyInput = Readonly<Pick<TeamPolicySetInputV1, 'userBrowserExtension' | 'autoApproveSeats' | 'usageBudgets' | 'managedTeamDefaults' | 'managedSettings'> & {
+export type SetTeamPolicyInput = Readonly<Pick<TeamPolicySetInputV1, 'userBrowserExtension' | 'autoApproveSeats' | 'usageBudgets' | 'managedTeamDefaults' | 'managedSettings' | 'managedFixedSetting'> & {
     actorAccountId: string;
     teamId: string;
     env?: NodeJS.ProcessEnv;
@@ -125,6 +126,7 @@ type TeamPolicyPatch = Pick<SetTeamPolicyInput,
     | "managedDefaults"
     | "managedTeamDefaults"
     | "managedSettings"
+    | "managedFixedSetting"
     | "userBrowserExtension"
     | "autoApproveSeats"
     | "usageBudgets"
@@ -142,6 +144,12 @@ async function managedDefaultsAreMemberUsableInTx(tx: Tx, teamId: string, defaul
     return managedPlacementsAudienceInTx(tx, checks);
 }
 
+/** What the Team fixed follows its newer choice, and ends when the choice is taken out. Settings of a newer release stay. */
+function followTeamChoices(fixed: LeveledSettingChoicesV1, settings: LeveledSettingChoicesV1): LeveledSettingChoicesV1 {
+    return Object.fromEntries(Object.entries(fixed).flatMap(([id, value]) =>
+        !isLeveledSettingIdV1(id) ? [[id, value]] : Object.hasOwn(settings, id) ? [[id, settings[id]!]] : []));
+}
+
 /** Policy fields owned by the Team. Scoped Group edits use Group management. */
 export function authorizeTeamPolicyPatch(
     capabilities: TeamCapabilitiesV1,
@@ -156,7 +164,7 @@ export function authorizeTeamPolicyPatch(
     const changesAuthentication = patch.admissionMode !== undefined
         || patch.authenticationPolicy !== undefined;
     const changesTeamDefaults = patch.managedDefaults !== undefined || patch.managedTeamDefaults !== undefined
-        || patch.managedSettings?.target.kind === "team";
+        || patch.managedSettings?.target.kind === "team" || patch.managedFixedSetting !== undefined;
     return (!changesResourcePolicy || capabilities.managePolicy)
         && (!changesAuthentication || capabilities.manageAuthentication)
         && (!changesTeamDefaults || capabilities.manageSettings)
@@ -184,6 +192,7 @@ export async function setTeamPolicyInTx(tx: Tx, input: SetTeamPolicyInput): Prom
     const scopedTeamDefaults = input.managedTeamDefaults;
     const scopedGroupDefaults = input.managedGroupDefaults;
     const sparseEdit = input.managedSettings;
+    const fixedEdit = input.managedFixedSetting;
     const groupId = sparseEdit?.target.kind === "group" ? sparseEdit.target.groupId : scopedGroupDefaults?.teamGroupId;
     if (!authorizeTeamPolicyPatch(context!.capabilities, input) || (groupId !== undefined && !canManageTeamGroups(context!))) {
         // "Archived" is only the honest reason for someone who would otherwise
@@ -235,10 +244,9 @@ export async function setTeamPolicyInTx(tx: Tx, input: SetTeamPolicyInput): Prom
 
     let managedDefaults = input.managedDefaults;
     const changesOtherPolicy = input.userBrowserExtension !== undefined || input.usageBudgets !== undefined;
-    // Sparse edits depend on the same readable settings map the caller observed.
     const storedPolicy = defaultsEdits > 0 || changesOtherPolicy
         ? readStoredTeamPolicyDocument(viewer.team.managedDefaults,
-            sparseEdit === undefined ? { forPreservingReplacement: true } : undefined)
+            sparseEdit === undefined && fixedEdit === undefined ? { forPreservingReplacement: true } : undefined)
         : null;
     const stored = storedPolicy?.managedDefaults;
     if (changesOtherPolicy && managedDefaults === undefined && stored?.status === 'repair_required') {
@@ -249,11 +257,36 @@ export async function setTeamPolicyInTx(tx: Tx, input: SetTeamPolicyInput): Prom
         if (error) return { ok: false, error };
     }
     // A scoped edit preserves the other layers. An unreadable document needs a full replacement.
-    if ((scopedTeamDefaults !== undefined || scopedGroupDefaults !== undefined || sparseEdit !== undefined)
+    if ((scopedTeamDefaults !== undefined || scopedGroupDefaults !== undefined || sparseEdit !== undefined || fixedEdit !== undefined)
         && stored?.status === "repair_required") {
         return { ok: false, error: "invalid_team_input" };
     }
-    if (sparseEdit !== undefined) {
+    if (fixedEdit !== undefined) {
+        if (fixedEdit.expectedRevision !== storedPolicy?.managedDefaultsRevision) {
+            return { ok: false, error: "team_conflict" };
+        }
+        const { settingId } = fixedEdit;
+        if (!isLeveledSettingIdV1(settingId) || !LEVELED_SETTINGS_V1[settingId].settingsTargets.includes('team')) {
+            return { ok: false, error: "invalid_team_input" };
+        }
+        const current: ManagedDefaultsV1 = stored?.defaults ?? { team: {}, groups: {} };
+        const fixedSettings = { ...current.team.fixedSettings };
+        if (fixedEdit.mode === 'fixed') {
+            if (!readLeveledSettingChoiceV1({ [settingId]: fixedEdit.value }, settingId)?.ok) {
+                return { ok: false, error: "invalid_team_input" };
+            }
+            fixedSettings[settingId] = fixedEdit.value;
+        } else {
+            delete fixedSettings[settingId];
+        }
+        // One value per setting: fixing also suggests it, so freeing it later leaves the same value standing.
+        const settings = fixedEdit.mode === 'fixed'
+            ? { ...current.team.settings, [settingId]: fixedEdit.value } : current.team.settings;
+        if (!sameStrictJsonValue(current.team.fixedSettings ?? {}, fixedSettings)
+            || !sameStrictJsonValue(current.team.settings ?? {}, settings ?? {})) {
+            managedDefaults = { ...current, team: { ...current.team, ...(settings === undefined ? {} : { settings }), fixedSettings } };
+        }
+    } else if (sparseEdit !== undefined) {
         if (sparseEdit.expectedRevision !== storedPolicy?.managedDefaultsRevision) {
             return { ok: false, error: "team_conflict" };
         }
@@ -261,7 +294,9 @@ export async function setTeamPolicyInTx(tx: Tx, input: SetTeamPolicyInput): Prom
         const target = sparseEdit.target;
         const selected = target.kind === "team" ? currentDefaults.team : currentDefaults.groups[target.groupId];
         if (!sameStrictJsonValue(selected?.settings ?? {}, sparseEdit.settings)) {
-            const edited = { ...selected, settings: sparseEdit.settings };
+            const edited = { ...selected, settings: sparseEdit.settings,
+                ...(target.kind === "team" && currentDefaults.team.fixedSettings !== undefined
+                    ? { fixedSettings: followTeamChoices(currentDefaults.team.fixedSettings, sparseEdit.settings) } : {}) };
             managedDefaults = target.kind === "team"
                 ? { ...currentDefaults, team: edited }
                 : { ...currentDefaults, groups: { ...currentDefaults.groups, [target.groupId]: edited } };
@@ -384,7 +419,7 @@ export async function setTeamPolicyInTx(tx: Tx, input: SetTeamPolicyInput): Prom
         authenticationPolicy: input.authenticationPolicy == null
             ? input.authenticationPolicy : normalizeTeamAuthenticationPolicyV1(input.authenticationPolicy),
     };
-    const includeManagedDefaultsRevision = sparseEdit === undefined ? undefined : true;
+    const includeManagedDefaultsRevision = sparseEdit !== undefined || fixedEdit !== undefined ? true : undefined;
     const supplied = (Object.keys(next) as (keyof typeof next)[]).filter(key => next[key] !== undefined);
     if (supplied.length === 0) return { ok: false, error: "invalid_team_input" };
     const changed = supplied.filter(key => !sameStrictJsonValue(viewer.team[key], next[key]));

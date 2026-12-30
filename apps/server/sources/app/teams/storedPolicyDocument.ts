@@ -1,10 +1,12 @@
 import type { Prisma } from '@prisma/client';
+import { isRecord } from '@happier-dev/protocol/common/records';
 import { ComputePayerSpendLimitsV1Schema, TeamComputeMemberLimitV1Schema, TeamComputeMemberOverridesV1Schema } from '@happier-dev/protocol/home/governance';
 import { sameStrictJsonValue, StrictJsonValueSchema, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { replaceStoredObject } from '@happier-dev/protocol/json/storedReadSchema';
 import { z } from 'zod/mini';
 import { BrowserUserBrowserExtensionPolicyV1Schema, type BrowserUserBrowserExtensionPolicyV1 } from '@happier-dev/protocol/browser/policy/v1';
 import { ManagedDefaultsV1Schema, readManagedDefaultsV1, replaceStoredSessionDefaultsV1, TeamManagedDefaultsRevisionV1Schema, type ManagedDefaultsV1 } from '@happier-dev/protocol/teams';
+import { LeveledSettingChoicesV1Schema } from '@happier-dev/protocol/teams/leveledSettingsV1';
 import { TeamUsageBudgetV1Schema, type TeamUsageBudgetV1 } from '@happier-dev/protocol/teams/teamUsageBudgetV1';
 
 const StoredTeamPolicyDocumentSchema = z.looseObject({
@@ -68,13 +70,28 @@ export function writeStoredTeamPolicyDocument(raw: unknown, defaults: ManagedDef
         return group === null ? [] : [[id, group]];
     }));
     const team = replaceStoredSessionDefaultsV1(prior.team, defaults?.team ?? null);
+    // An explicit edit removes the carrier with its final entry. Legacy omission preserves it.
+    if (team && defaults?.team.fixedSettings && Object.keys(defaults.team.fixedSettings).length === 0) {
+        delete team.fixedSettings;
+    }
     const previousDefaults = Object.keys(prior).length === 0 ? null : prior;
     const merged = defaults === undefined
         ? previousDefaults
         : replaceStoredObject(ManagedDefaultsV1Schema.shape, prior,
             defaults === null && team === null && Object.keys(groups).length === 0 ? null : { team: team ?? {}, groups });
-    const retained = merged && !Object.hasOwn(merged, 'team') ? { ...merged, team: {}, groups: {} } : merged;
-    const revision = defaults !== undefined && !sameStrictJsonValue(previousDefaults, retained)
+    let retained = merged && !Object.hasOwn(merged, 'team') ? { ...merged, team: {}, groups: {} } : merged;
+    let restoredFixedChoices = false;
+    if (retained && isRecord(retained.team) && Object.hasOwn(retained.team, 'fixedSettings')) {
+        const fixed = LeveledSettingChoicesV1Schema.safeParse(retained.team.fixedSettings);
+        const settings = isRecord(retained.team.settings) ? retained.team.settings : {};
+        // A full save can carry older choices. Keeping the fixed value here also keeps it when freed later.
+        if (fixed.success && Object.entries(fixed.data).some(([id, value]) =>
+            !Object.hasOwn(settings, id) || !sameStrictJsonValue(settings[id], value))) {
+            retained = { ...retained, team: { ...retained.team, settings: { ...settings, ...fixed.data } } };
+            restoredFixedChoices = true;
+        }
+    }
+    const revision = (defaults !== undefined || restoredFixedChoices) && !sameStrictJsonValue(previousDefaults, retained)
         ? managedDefaultsRevision + 1
         : managedDefaultsRevision;
     return (userBrowserExtension === undefined && usageBudgets.length === 0 && computeMemberLimit === undefined && revision === 0 ? retained : {

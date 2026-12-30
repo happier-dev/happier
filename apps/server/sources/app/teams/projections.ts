@@ -3,7 +3,7 @@ import type { Prisma } from "@prisma/client";
 
 import { resolveTeamAdmissionProjectionV1, type TeamSummaryCountsV1, type TeamSummaryV1 } from '@happier-dev/protocol/teams/projections';
 import {
-    isTeamPrincipalRoleV1, LEVELED_SESSION_SETTINGS_HTTP_PROJECTION_V1, projectLegacyManagedSessionDefaultsV1,
+    isTeamPrincipalRoleV1, LEVELED_SESSION_SETTINGS_HTTP_PROJECTION_V1, TEAM_FIXED_SETTINGS_HTTP_PROJECTION_V1, projectLegacyManagedSessionDefaultsV1,
     type TeamCapabilitiesV1, type TeamPolicyV1,
 } from '@happier-dev/protocol/teams';
 import { normalizeTeamAuthenticationPolicyV1, TeamAuthenticationPolicyV1Schema } from '@happier-dev/protocol/auth/entry';
@@ -157,23 +157,26 @@ export function projectTeamPolicyV1(
 
 /** The HTTP representation for predecessor clients with strict managed defaults decoders. */
 export function projectTeamSummaryForWireV1(summary: TeamSummaryV1, accept: string | undefined): TeamSummaryV1 {
-    if (accept === LEVELED_SESSION_SETTINGS_HTTP_PROJECTION_V1 || summary.policy.managedDefaultsRevision !== undefined) {
-        return summary;
-    }
+    if (accept === TEAM_FIXED_SETTINGS_HTTP_PROJECTION_V1) return summary;
     const { managedDefaults, homeDefaults } = summary.policy;
+    const { fixedSettings, ...team } = managedDefaults?.team ?? {};
+    const includeLeveledSettings = accept === LEVELED_SESSION_SETTINGS_HTTP_PROJECTION_V1
+        || summary.policy.managedDefaultsRevision !== undefined;
+    if (includeLeveledSettings && fixedSettings === undefined) return summary;
     if (!managedDefaults && homeDefaults?.settings === undefined) return summary;
     return {
         ...summary,
         policy: {
             ...summary.policy,
+            ...(fixedSettings !== undefined && { managedDefaultsStatus: 'repair_required' }),
             ...(managedDefaults && {
-                managedDefaults: {
-                    team: projectLegacyManagedSessionDefaultsV1(managedDefaults.team),
+                managedDefaults: includeLeveledSettings ? { ...managedDefaults, team } : {
+                    team: projectLegacyManagedSessionDefaultsV1(team),
                     groups: Object.fromEntries(Object.entries(managedDefaults.groups).map(([id, defaults]) =>
                         [id, projectLegacyManagedSessionDefaultsV1(defaults)])),
                 },
             }),
-            ...(homeDefaults?.settings !== undefined && { homeDefaults: projectLegacyManagedSessionDefaultsV1(homeDefaults) }),
+            ...(!includeLeveledSettings && homeDefaults?.settings !== undefined && { homeDefaults: projectLegacyManagedSessionDefaultsV1(homeDefaults) }),
         },
     };
 }

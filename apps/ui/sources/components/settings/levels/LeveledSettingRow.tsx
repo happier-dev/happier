@@ -40,6 +40,7 @@ export function LeveledSettingRow<Id extends LeveledSettingIdV1>(props: Readonly
     const { theme } = useUnistyles();
     const [menuOpen, setMenuOpen] = React.useState(false);
     const [whyOpen, setWhyOpen] = React.useState(false);
+    const [bindingOpen, setBindingOpen] = React.useState(false);
     const { state, words, testID, shared = false } = props;
     if (state.status !== 'ready') return <Item testID={testID} title={props.title} subtitle={props.subtitle} subtitleLines={0}
         detail={state.status === 'loading' ? t('common.loading') : t('common.unavailable')} mode="info" showChevron={false} />;
@@ -63,7 +64,8 @@ export function LeveledSettingRow<Id extends LeveledSettingIdV1>(props: Readonly
         ...(own.state === 'unset' ? [] : [{ id: BACK, title: backTitle, ...(shared && !props.takeOutTitle ? { subtitle: t('leveledSettings.everybodyKeepsTheirs') } : {}) }]),
         ...options.map(option => ({ id: option.id, title: words.field(option.value) })),
     ];
-    const editable = state.canEdit && !counts.lock;
+    const editable = state.canEdit;
+    const { binding } = state;
     const source = shared ? null : unreadable ? t('leveledSettings.source.unreadable') : describeLeveledSettingSource(counts, names);
     const beaten = state.candidates.filter(candidate => candidate.source !== counts.source
         && !(candidate.source === 'default' && 'value' in candidate && shown !== undefined && words.short(candidate.value) === words.short(shown)));
@@ -86,8 +88,24 @@ export function LeveledSettingRow<Id extends LeveledSettingIdV1>(props: Readonly
         if (option) state.choose(option.value);
     };
 
-    const below = !source && !state.failure ? undefined : (
+    const bindingLine = (expanded?: boolean) => <>
+        <Icon name={binding?.fixed ? 'lock' : 'users'} size={14} color={theme.colors.text.secondary} />
+        <Text variant="body" style={styles.sourceText}>{t(binding?.fixed ? 'leveledSettings.binding.fixed' : 'leveledSettings.binding.members')}</Text>
+        {expanded === undefined ? null : <Icon name={expanded ? 'caret-up' : 'caret-down'} size={12} color={theme.colors.text.tertiary} />}
+    </>;
+    const below = !source && !binding && !state.failure ? undefined : (
         <View style={styles.below}>
+            {!binding ? null : editable ? <View style={styles.binding}><DropdownMenu
+                open={bindingOpen} onOpenChange={setBindingOpen} variant="selectable" search={false} rowKind="item"
+                popoverBoundaryRef={props.popoverBoundaryRef} selectedId={binding.fixed ? 'fixed' : 'members'}
+                items={[
+                    { id: 'members', testID: `${testID}.binding:members`, title: t('leveledSettings.binding.members'), subtitle: t('leveledSettings.binding.membersHint') },
+                    { id: 'fixed', testID: `${testID}.binding:fixed`, title: t('leveledSettings.binding.fixed'), subtitle: t('leveledSettings.binding.fixedHint') },
+                ]}
+                trigger={({ open, toggle }) => <HappierPressable testID={`${testID}.binding`} accessibilityRole="button" expanded={open}
+                    disabled={state.saving} onPress={toggle} style={styles.source}>{bindingLine(open)}</HappierPressable>}
+                onSelect={chosenId => { setBindingOpen(false); void binding.setFixed(chosenId === 'fixed'); }} /></View>
+                : <View testID={`${testID}.binding`} style={styles.source}>{bindingLine()}</View>}
             {source ? <HappierPressable testID={`${testID}.source`} accessibilityRole="button" expanded={whyOpen}
                 accessibilityLabel={t('leveledSettings.source.seeWhy', { value: source })} onPress={() => setWhyOpen(open => !open)} style={styles.source}>
                 <Icon name={counts.lock ? 'lock' : 'stack'} size={14} color={theme.colors.text.secondary} />
@@ -135,6 +153,7 @@ const styles = StyleSheet.create((theme) => ({
     below: { gap: theme.space.s12 },
     source: { alignSelf: 'flex-end', flexDirection: 'row', alignItems: 'center', gap: theme.space.s6, minHeight: 24, paddingHorizontal: theme.space.s6, borderRadius: theme.borderRadius.sm },
     sourceText: { color: theme.colors.text.secondary },
+    binding: { alignSelf: 'flex-end' },
     why: { gap: theme.space.s12, paddingTop: theme.space.s4, paddingBottom: theme.space.s12 },
     sentence: { color: theme.colors.text.primary, maxWidth: 620 },
     actions: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8 },

@@ -1191,13 +1191,16 @@ describe('TeamSettingsScreen defaults for members', () => {
             policy: teamPolicyFixture({ managedDefaults: { team: {}, groups }, managedDefaultsStatus: 'available' }),
         });
         let saved: ManagedSessionDefaultsV1 = {};
+        let revision = 0;
         const readTeam = () => ({ ...team, policy: teamPolicyFixture({
-            managedDefaults: { team: saved, groups }, managedDefaultsStatus: 'available',
+            managedDefaults: { team: saved, groups }, managedDefaultsStatus: 'available', managedDefaultsRevision: revision,
         }) });
         const serverId = await addHomeWithTeam(readTeam());
         harness.answer(serverId, TEAM_GET_PATH, { select: () => ({ body: readTeam() }) });
         harness.answer(serverId, TEAM_POLICY_PATH, { select: raw => {
-            saved = TeamPolicySetInputV1Schema.parse(raw).managedTeamDefaults ?? {};
+            const input = TeamPolicySetInputV1Schema.parse(raw);
+            saved = input.managedSettings ? { ...saved, settings: input.managedSettings.settings } : input.managedTeamDefaults ?? {};
+            revision += 1;
             return { body: readTeam() };
         } });
 
@@ -1210,7 +1213,8 @@ describe('TeamSettingsScreen defaults for members', () => {
         await act(async () => quietMenu()!.props.onSelect('5'));
         await vi.waitFor(() => expect(quietMenu()?.props.selectedId).toBe('5'));
         expect(harness.requestsFor(TEAM_POLICY_PATH).map(request => request.input)).toEqual([{
-            v: 1, teamId: 'team-1', managedTeamDefaults: { settings: { coordinationHelperQuietReport: { afterMinutes: 5 } } },
+            v: 1, teamId: 'team-1', managedSettings: { target: { kind: 'team' }, expectedRevision: 0,
+                settings: { coordinationHelperQuietReport: { afterMinutes: 5 } } },
         }]);
 
         await waitForTestId(screen, 'team-new-members-defaults-otherAgents:header');

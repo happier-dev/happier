@@ -11,7 +11,7 @@ import { createServiceAccountTokenIdentityFields } from "@/app/api/routes/connec
 import { NO_TEAM_CAPABILITIES_V1, TeamUsageResponseV1Schema } from "@happier-dev/protocol";
 import {
     LEVELED_SESSION_SETTINGS_HTTP_PROJECTION_V1, ManagedSessionDefaultsV1Schema, TeamPolicyV1Schema, TeamSummaryV1Schema,
-    TEAM_CREDENTIAL_MANUAL_CONNECTED_ACCOUNT_DIRECT_CONTRACT_V1, TEAM_SUMMARIES_READ_BATCH_PATH_V1,
+    TEAM_CREDENTIAL_MANUAL_CONNECTED_ACCOUNT_DIRECT_CONTRACT_V1, TEAM_FIXED_SETTINGS_HTTP_PROJECTION_V1, TEAM_SUMMARIES_READ_BATCH_PATH_V1,
 } from "@happier-dev/protocol/teams";
 import { readPublicFile } from "@/storage/blob/files";
 import { db } from "@/storage/db";
@@ -119,7 +119,7 @@ describe("Team routes (SQLite integration)", () => {
         expect(repaired.json().policy).toMatchObject({ managedDefaults: null, managedDefaultsStatus: "available" });
     });
 
-    it("keeps newer settings when the previous Team editor opens and saves its strict wire shape", async () => {
+    it("keeps newer settings when a previous Team editor saves, even after freeing a fixed value", async () => {
         // Recreate the preceding Team reader by removing only the declarations introduced with leveled settings.
         const { settings: _settings, ...previousDefaultsShape } = ManagedSessionDefaultsV1Schema.shape;
         const { managedDefaultsRevision: _revision, managedDefaultsGroupReadScope: _scope, ...previousPolicyShape } = TeamPolicyV1Schema.shape;
@@ -159,7 +159,8 @@ describe("Team routes (SQLite integration)", () => {
         const accept = LEVELED_SESSION_SETTINGS_HTTP_PROJECTION_V1;
         const current = await post("/v1/teams/get", owner.id, ref, { accept });
         expect(current.statusCode, current.body).toBe(200);
-        expect(TeamSummaryV1Schema.parse(current.json()).policy.managedDefaults).toEqual(currentDefaults);
+        const staleDefaults = TeamSummaryV1Schema.parse(current.json()).policy.managedDefaults!;
+        expect(staleDefaults).toEqual(currentDefaults);
 
         const listInput = { v: 1, scope: "member", archived: "active" };
         const batchInput = { v: 1, teamIds: [team.id] };
@@ -176,6 +177,55 @@ describe("Team routes (SQLite integration)", () => {
         expect(currentBatch.statusCode, currentBatch.body).toBe(200);
         expect(TeamSummaryV1Schema.parse(currentList.json().items[0]).policy.managedDefaults).toEqual(currentDefaults);
         expect(TeamSummaryV1Schema.parse(currentBatch.json().results[0]).policy.managedDefaults).toEqual(currentDefaults);
+
+        const beforeFixed = await post("/v1/teams/get", owner.id, { ...ref, includeManagedDefaultsRevision: true }, { accept });
+        expect(beforeFixed.statusCode, beforeFixed.body).toBe(200);
+        const fixedSettings = { coordinationHelperQuietReport: { afterMinutes: 1 } };
+        const lockAware = { accept: TEAM_FIXED_SETTINGS_HTTP_PROJECTION_V1 };
+        const lock = await post("/v1/teams/policy/set", owner.id, { ...ref, managedFixedSetting: {
+            settingId: "coordinationHelperQuietReport", mode: "fixed", value: fixedSettings.coordinationHelperQuietReport,
+            expectedRevision: TeamSummaryV1Schema.parse(beforeFixed.json()).policy.managedDefaultsRevision,
+        } }, lockAware);
+        expect(lock.statusCode, lock.body).toBe(200);
+        expect(TeamSummaryV1Schema.parse(lock.json()).policy.managedDefaults?.team.fixedSettings).toEqual(fixedSettings);
+
+        const previousRead = await post("/v1/teams/get", owner.id, ref);
+        expect(previousRead.statusCode, previousRead.body).toBe(200);
+        const projectedPolicy = previousSummary.parse(previousRead.json()).policy;
+        expect(projectedPolicy.managedDefaultsStatus).toBe("repair_required");
+        const previousSave = await post("/v1/teams/policy/set", owner.id, { ...ref, managedDefaults: {
+            ...projectedPolicy.managedDefaults!,
+            team: { ...projectedPolicy.managedDefaults!.team, approvalProfileId: "edited-while-fixed" },
+        } });
+        expect(previousSave.statusCode, previousSave.body).toBe(200);
+        const currentRead = await post("/v1/teams/get", owner.id, ref, lockAware);
+        expect(currentRead.statusCode, currentRead.body).toBe(200);
+        expect(TeamSummaryV1Schema.parse(currentRead.json()).policy.managedDefaults).toEqual({
+            ...currentDefaults, team: { ...currentDefaults.team, approvalProfileId: "edited-while-fixed",
+                settings: { ...teamSettings, ...fixedSettings }, fixedSettings },
+        });
+
+        const staleSave = await post("/v1/teams/policy/set", owner.id, { ...ref, managedDefaults: {
+            ...staleDefaults,
+            team: { ...staleDefaults.team, approvalProfileId: "saved-from-stale-editor" },
+        } }, { accept });
+        expect(staleSave.statusCode, staleSave.body).toBe(200);
+        const stillFixed = await post("/v1/teams/get", owner.id, { ...ref, includeManagedDefaultsRevision: true }, lockAware);
+        expect(stillFixed.statusCode, stillFixed.body).toBe(200);
+        const policyBeforeFree = TeamSummaryV1Schema.parse(stillFixed.json()).policy;
+        const free = await post("/v1/teams/policy/set", owner.id, { ...ref, managedFixedSetting: {
+            settingId: "coordinationHelperQuietReport", mode: "member_choice",
+            expectedRevision: policyBeforeFree.managedDefaultsRevision,
+        } }, lockAware);
+        expect(free.statusCode, free.body).toBe(200);
+        const reopened = await post("/v1/teams/get", owner.id, ref, lockAware);
+        expect(reopened.statusCode, reopened.body).toBe(200);
+
+        const freedDefaults = { ...currentDefaults, team: {
+            approvalProfileId: "saved-from-stale-editor", settings: { ...teamSettings, ...fixedSettings },
+        } };
+        expect(TeamSummaryV1Schema.parse(reopened.json()).policy.managedDefaults).toEqual(freedDefaults);
+        expect(policyBeforeFree.managedDefaults).toEqual({ ...freedDefaults, team: { ...freedDefaults.team, fixedSettings } });
     });
 
     it("publishes retained paid Seats only to the billing owner in Team detail", async () => {

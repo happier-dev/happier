@@ -131,11 +131,11 @@ function workLoopPlanTasks(prompt, planSource) {
 const runtimeContinuityReleaseFile =
   process.env.HAPPIER_E2E_FAKE_CLAUDE_RUNTIME_CONTINUITY_RELEASE_FILE || '';
 
-async function waitForRuntimeContinuityReleaseFile() {
+async function waitForRuntimeContinuityReleaseFile(releaseFile = runtimeContinuityReleaseFile) {
   if (!runtimeContinuityReleaseFile) {
     throw new Error('HAPPIER_E2E_FAKE_CLAUDE_RUNTIME_CONTINUITY_RELEASE_FILE is required');
   }
-  while (!fs.existsSync(runtimeContinuityReleaseFile)) {
+  while (!fs.existsSync(releaseFile)) {
     await new Promise((resolveWait) => setTimeout(resolveWait, 10));
   }
 }
@@ -1066,6 +1066,23 @@ async function runSdkStreamUntilEof() {
       emitSdk(createAssistantMessage([{ type: 'text', text: JSON.stringify({
         summary: 'WALK_WORKER_RETURN',
         deliverables: [{ id: 'route', title: 'Route selected' }],
+      }) }]));
+      emitSdk(createResultSuccess());
+      continue;
+    }
+
+    const quietWorker = scenario === 'settings-quiet-helper' && sessionActionIndex < 0
+      && /WALK worker (preset|project|fixed|freed)/u.exec(submittedPrompt)?.[1];
+    if (quietWorker) {
+      if (quietWorker === 'preset' || quietWorker === 'fixed') {
+        await waitForRuntimeContinuityReleaseFile(`${runtimeContinuityReleaseFile}.${quietWorker}.progress`);
+        const progress = createAssistantMessage([{ type: 'text', text: 'WALK_HELPER_PROGRESS' }]);
+        progress.message.id += '-progress';
+        emitSdk(progress);
+      }
+      await waitForRuntimeContinuityReleaseFile(`${runtimeContinuityReleaseFile}.${quietWorker}.finish`);
+      emitSdk(createAssistantMessage([{ type: 'text', text: JSON.stringify({
+        summary: 'WALK_HELPER_FINISHED', deliverables: [],
       }) }]));
       emitSdk(createResultSuccess());
       continue;

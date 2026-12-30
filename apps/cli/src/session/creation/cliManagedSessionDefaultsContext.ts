@@ -143,7 +143,7 @@ export function createCliManagedSessionDefaultsContextLoader(input: Readonly<{
     },
     ...(teamAvailable ? {
       readTeam: async (teamId: string) => {
-        const raw = await getHome().homeDomainAction!({ actionId: 'teams.get', input: { v: 1, teamId }, context,
+        const raw = await getHome().homeDomainAction!({ actionId: 'teams.get', input: { v: 1, teamId, includeManagedDefaultsRevision: true }, context,
           ...(input.signal ? { signal: input.signal } : {}) });
         const failure = ActionExecuteFailureSchema.safeParse(raw);
         return failure.success ? failure.data : TeamSummaryV1Schema.parse(raw);

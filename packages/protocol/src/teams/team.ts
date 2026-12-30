@@ -11,6 +11,7 @@ export {
   type SessionHistoryAccessV1,
   type TeamRoleV1,
 };
+import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { ManagedDefaultsV1Schema, ManagedSessionDefaultsV1Schema } from './managedDefaults.js';
 import { LeveledSettingChoicesV1Schema } from './leveledSettingChoicesV1.js';
 import { TeamUsageBudgetChangeV1Schema } from './teamUsageBudgetV1.js';
@@ -238,12 +239,24 @@ export function countTeamManagedDefaultsEditsV1(input: Readonly<{
   managedTeamDefaults?: unknown;
   managedGroupDefaults?: unknown;
   managedSettings?: unknown;
+  managedFixedSetting?: unknown;
 }>): number {
   return Number(input.managedDefaults !== undefined)
     + Number(input.managedTeamDefaults !== undefined)
     + Number(input.managedGroupDefaults !== undefined)
-    + Number(input.managedSettings !== undefined);
+    + Number(input.managedSettings !== undefined)
+    + Number(input.managedFixedSetting !== undefined);
 }
+
+const TeamFixedSettingEditV1Schema = lazyZodSchema(() => {
+  const basis = { settingId: z.string().check(z.minLength(1)), expectedRevision: TeamManagedDefaultsRevisionV1Schema };
+  return z.discriminatedUnion('mode', [
+    z.strictObject({ ...basis, mode: z.literal('fixed'), value: StrictJsonValueSchema }),
+    z.strictObject({ ...basis, mode: z.literal('member_choice') }),
+  ]);
+});
+const LegacyTeamManagedDefaultsWriteV1Schema = lazyZodSchema(() =>
+  z.extend(ManagedDefaultsV1Schema, { team: ManagedSessionDefaultsV1Schema }));
 
 export const TeamPolicySetInputV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
@@ -260,7 +273,8 @@ export const TeamPolicySetInputV1Schema = lazyZodSchema(() => z.strictObject({
   usageBudgets: z.optional(z.array(TeamUsageBudgetChangeV1Schema).check(z.minLength(1))),
   previousAuthenticationPolicy: z.optional(TeamAuthenticationPolicyComparisonBasisV1Schema),
   authenticationPolicy: z.optional(z.nullable(TeamAuthenticationPolicyV1Schema)),
-  managedDefaults: z.optional(z.nullable(ManagedDefaultsV1Schema)),
+  managedDefaults: z.optional(z.nullable(LegacyTeamManagedDefaultsWriteV1Schema)),
+  managedFixedSetting: z.optional(TeamFixedSettingEditV1Schema),
   managedTeamDefaults: z.optional(ManagedSessionDefaultsV1Schema),
   managedGroupDefaults: z.optional(z.strictObject({
     teamGroupId: TeamIdV1Schema,

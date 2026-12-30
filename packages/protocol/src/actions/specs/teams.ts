@@ -163,6 +163,7 @@ const TEAM_POLICY_INPUT_HINTS = {
   approvalField('managedTeamDefaults', 'Team member defaults', { widget: 'json' }),
   approvalField('managedGroupDefaults', 'Group member defaults', { widget: 'json' }),
   approvalField('managedSettings', 'Member setting choices', { widget: 'json' }),
+  approvalField('managedFixedSetting', 'Team requirement', { widget: 'json' }),
 ] };
 /** The review reads the replaced defaults by the words the Team page uses. */
 const TEAM_POLICY_DEFAULTS_TITLES: Readonly<Record<string, string>> = {
@@ -1197,7 +1198,8 @@ function createTeamActionSpecs(): TeamActionSpecs {
     // replace the stored defaults, so leaving the profile out removes it.
     permissionChangingForInput: input => {
       const patch = readRecord(input);
-      return patch.managedSettings === undefined && countTeamManagedDefaultsEditsV1(patch) > 0;
+      return patch.managedSettings === undefined && patch.managedFixedSetting === undefined
+        && countTeamManagedDefaultsEditsV1(patch) > 0;
     },
     mcp: true,
     voiceClientToolName: 'teams_policy_set',

@@ -24,7 +24,7 @@ import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/
 import { readRetainedAccountSettingsRaw, subscribeRawAccountSettingsKeys, subscribeRawAccountSettingsReadiness } from '@/sync/engine/settings/accountSettingsRawSnapshot';
 import { setHomeSessionDefaults } from '@/sync/ops/home/homeGovernanceOperations';
 import { isTeamActionApprovalPendingError } from '@/sync/ops/teams/teamActionClient';
-import { setTeamPolicy } from '@/sync/ops/teams/teamOperations';
+import { editTeamWorkSetting, setTeamPolicy } from '@/sync/ops/teams/teamOperations';
 import { useActiveServerAccountScope } from '@/sync/store/hooks';
 import { HappyError } from '@/utils/errors/errors';
 
@@ -50,6 +50,8 @@ export type LeveledSettingState<Id extends LeveledSettingIdV1> = Readonly<{
     names: Names;
     canEdit: boolean;
     lock: LeveledSettingDecisionV1<LeveledSettingValueV1<Id>>['lock'];
+    /** Only where this place may bind its value: whether it does, and the way to change that. */
+    binding: Readonly<{ fixed: boolean; setFixed: (fixed: boolean) => Promise<void> }> | null;
     saving: boolean;
     failure: ActionExecuteFailure | null;
     choose: (value: LeveledSettingValueV1<Id>) => Promise<void>;
@@ -158,7 +160,8 @@ export function useLeveledSetting<Id extends LeveledSettingIdV1>(id: Id, place: 
         : home ? 'home' : groupId ? 'group' : 'team';
     const ownDefaults = (me ? context.memberDefaults : project ? projectEditor.defaults
         : home ? context.homeDefaults : groupId ? groupLayer : context.teamDefaults?.team) ?? EMPTY;
-    const choice = readLeveledSettingChoiceV1(ownDefaults.settings, id);
+    const teamFixed = placeSource === 'team' && Object.hasOwn(context.teamDefaults?.team.fixedSettings ?? {}, id);
+    const choice = readLeveledSettingChoiceV1(teamFixed ? context.teamDefaults?.team.fixedSettings : ownDefaults.settings, id);
     const unreadable = ((placeSource === 'team' || placeSource === 'group') && teamRepair)
         || placeSource !== 'group' && Boolean(context.readFailures?.[placeSource]);
     const own: Own<Value> = unreadable || choice?.ok === false ? { state: 'unreadable' }
@@ -188,7 +191,14 @@ export function useLeveledSetting<Id extends LeveledSettingIdV1>(id: Id, place: 
     else if (accountChoice !== UNOBSERVED && (homeDefaults?.data || homeFailure)) status = 'ready';
 
     const homePolicy = governance?.data?.policy;
-    const write = !scope || status !== 'ready' || counts.lock ? null
+    const editTeam = async (edit: Parameters<typeof editTeamWorkSetting>[0]['edit']) => {
+        if (!scope || !team) return;
+        const result = await editTeamWorkSetting({ scope, address: team.address, settingId: id, edit });
+        if (result.kind === 'failed') throw domainFailure(result.failure);
+    };
+    // The Team's own page changes what the Team fixed; everywhere below it that is settled.
+    const locked = counts.lock !== null && !(teamFixed && counts.source === 'team');
+    const write = !scope || status !== 'ready' || locked ? null
         : me ? async (value: Value | undefined) => {
             const { sync } = await import('@/sync/sync');
             const written = await sync.mutateAccountSettingsOnce({
@@ -218,6 +228,8 @@ export function useLeveledSetting<Id extends LeveledSettingIdV1>(id: Id, place: 
                 if (result.kind === 'approval_pending') onApprovalPending?.(result.artifactId);
             } : teamPlace && team?.mutationsAvailable && !teamRepair && (!groupId || group.isCurrent) && memberDefaultsAccess(teamPlace, team.team.capabilities, group.group?.capabilities).editable
                 ? async (value: Value | undefined) => {
+                    if (!groupId) return editTeam(value === undefined ? { kind: 'take_out' }
+                        : { kind: 'choose', value: StrictJsonValueSchema.parse(value) });
                     const defaults = value === undefined ? nextDefaults
                         : { ...ownDefaults, settings: { ...ownDefaults.settings, [id]: StrictJsonValueSchema.parse(value) } };
                     const result = await setTeamPolicy({ scope, address: team.address, ...buildMemberDefaultsPatch(teamPlace, defaults) });
@@ -226,23 +238,29 @@ export function useLeveledSetting<Id extends LeveledSettingIdV1>(id: Id, place: 
 
     const intentKey = JSON.stringify([id, scope?.serverId, scope?.accountId, place?.kind, project?.projectRef.projectKey,
         project?.sourceRef?.sourceId, project?.scope, teamPlace?.teamId, groupId]);
-    type Save = Readonly<{ key: string; intent: Value | undefined; failure: ActionExecuteFailure | null }>;
+    type Save = Readonly<{ key: string; intent: { value: Value | undefined } | { fixed: boolean }; failure: ActionExecuteFailure | null }>;
     const pending = React.useRef<string | null>(null);
     const [savingKey, setSavingKey] = React.useState<string | null>(null);
     const [refusal, setRefusal] = React.useState<Save | null>(null);
-    const save = async (value: Value | undefined) => {
-        if (!write || pending.current || (value === undefined ? own.state === 'unset' : own.state === 'chosen' && sameStrictJsonValue(own.value, value))) return;
+    const save = async (intent: Save['intent']) => {
+        if (!write || pending.current) return;
+        if ('fixed' in intent ? own.state !== 'chosen' || intent.fixed === teamFixed
+            : intent.value === undefined ? own.state === 'unset' : own.state === 'chosen' && sameStrictJsonValue(own.value, intent.value)) return;
         pending.current = intentKey;
         setSavingKey(intentKey);
         setRefusal(null);
         try {
-            if (value !== undefined && !safeParse(LEVELED_SETTINGS_V1[id].schema, value).success) {
+            if ('fixed' in intent) {
+                await editTeam(intent.fixed && own.state === 'chosen' ? { kind: 'fix', value: StrictJsonValueSchema.parse(own.value) } : { kind: 'free' });
+                return;
+            }
+            if (intent.value !== undefined && !safeParse(LEVELED_SETTINGS_V1[id].schema, intent.value).success) {
                 throw createActionExecuteFailureError(makeFailure('invalid_parameters'));
             }
-            await write(value);
+            await write(intent.value);
         } catch (error) {
             if (isTeamActionApprovalPendingError(error)) onApprovalPending?.(error.registration);
-            else setRefusal({ key: intentKey, intent: value, failure: readFailure(error) });
+            else setRefusal({ key: intentKey, intent, failure: readFailure(error) });
         } finally {
             pending.current = null;
             setSavingKey(null);
@@ -251,6 +269,7 @@ export function useLeveledSetting<Id extends LeveledSettingIdV1>(id: Id, place: 
     return {
         status, own, counts, next, candidates: candidatesFor(admittedContext, id, names), names, lock: counts.lock,
         canEdit: write !== null, saving: savingKey === intentKey, failure: refusal?.key === intentKey ? refusal.failure : null,
-        choose: save, reset: () => save(undefined), retry: async () => { if (refusal?.key === intentKey) await save(refusal.intent); },
+        binding: placeSource === 'team' && own.state === 'chosen' ? { fixed: teamFixed, setFixed: fixed => save({ fixed }) } : null,
+        choose: value => save({ value }), reset: () => save({ value: undefined }), retry: async () => { if (refusal?.key === intentKey) await save(refusal.intent); },
     };
 }

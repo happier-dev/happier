@@ -153,6 +153,19 @@ export async function executeQuietReportProjectSetting(params: Readonly<{
   };
   if (actionId === 'settings.get') return describe(row);
   if (failure) return failure;
+  if (scope === 'personal-project') {
+    const { effective } = describe(row);
+    if (effective.source === 'team') {
+      if (effective.status === 'unavailable') return effective.failure;
+      if (effective.status === 'repair_required') {
+        return { ok: false as const, errorCode: 'setting_repair_required', error: 'setting_repair_required', effectAttempted: false };
+      }
+      if (effective.lock) {
+        return { ok: false as const, errorCode: 'setting_fixed_by_team', error: 'setting_fixed_by_team', effectAttempted: false,
+          details: { lock: effective.lock } };
+      }
+    }
+  }
 
   const current = row?.defaults?.settings;
   const settings = changeQuietReportChoice(current, value);
