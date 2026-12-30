@@ -69,7 +69,7 @@ export function WorkCrewScene({ serverId, guest, pieces }: Readonly<{ serverId: 
   if (!useSeededClientSessions(serverId, sessions)) return null;
   const sources = SOURCES[pieces ? 'pieces' : 'plain'];
   return <SessionWorkSourcesProvider value={sources}>
-    <SessionWorkProgress projection={sources.projection!} crew />
+    <SessionWorkProgress projection={sources.projection!} crew rowKeys={null} />
     <SessionCrewTree inner={TREE.roots} groups={GROUPS} roles={ROLES} title="Ship 3.0" sessionId={LEAD_ID} serverId={serverId}
     presented={false} reportsRead leadAgentId="claude" leadStatus={GROUPS.working[0]?.status}
     onOpenItem={noop} onPressWaiting={noop} readRun={() => null} renderArchivedAction={() => null} />

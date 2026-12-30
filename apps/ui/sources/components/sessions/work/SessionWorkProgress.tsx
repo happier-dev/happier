@@ -27,6 +27,8 @@ export const SessionWorkProgress = React.memo(function SessionWorkProgress(props
     projection: WorkProjection;
     /** Only a Crew is counted without pieces: another list counts its agents by state. */
     crew: boolean;
+    /** The helpers whose rows stand below; every helper's where it is null. */
+    rowKeys: ReadonlySet<string> | null;
     used?: React.ReactNode;
 }>) {
     const { pieces, piecesByWorkerKey } = props.projection;
@@ -37,7 +39,7 @@ export const SessionWorkProgress = React.memo(function SessionWorkProgress(props
     const done = String(pieces.filter(({ group }) => group === 'done').length);
     const words = t('stepIn.progress.of', { total: String(pieces.length) });
     // A single piece is its helper's row itself, so blocks begin at two.
-    const states = new Set([...piecesByWorkerKey.values()].filter(own => own.length > 1).flat().map(({ group }) => readBlockState(group)));
+    const states = new Set([...piecesByWorkerKey].filter(([key, own]) => own.length > 1 && (props.rowKeys?.has(key) ?? true)).flatMap(([, own]) => own).map(({ group }) => readBlockState(group)));
     return (
         <View testID="session-work-progress" style={styles.progress}>
             <View style={styles.head}>

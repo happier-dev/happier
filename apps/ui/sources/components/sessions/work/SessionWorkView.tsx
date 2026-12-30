@@ -700,6 +700,9 @@ export const SessionWorkView = React.memo((props: Readonly<{
     const stateGroups = React.useMemo(() => listed && piecesByWorkerKey && piecesByWorkerKey.size > 0 && show === 'everything' && crewTree === null
         ? { ...listed, working: listed.working.filter(item => !isOnWorkPiece({ piecesByWorkerKey }, item.key)), recent: listed.recent.filter(item => !isOnWorkPiece({ piecesByWorkerKey }, item.key)) }
         : listed, [crewTree, listed, piecesByWorkerKey, show]);
+    // The helpers whose rows, with their blocks, this list draws. The Crew draws everyone.
+    const helperRowKeys = React.useMemo(() => crewTree || !stateGroups ? null
+        : new Set(show === 'work' ? [] : [...stateGroups.needsYou, ...stateGroups.working, ...stateGroups.recent].map(({ key }) => key)), [crewTree, show, stateGroups]);
     const recentCount = stateGroups?.recent.length ?? 0;
     const recentFolds = stateGroups !== null && readVisibleWorkItems(stateGroups.recent, RECENT_COLLAPSED_ROWS, recentExpanded).length < recentCount;
     // The digest repeats a Session row only where the lab does: one that needs you. A Working or Recent
@@ -905,7 +908,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
                         <SessionWorkPlanRow sessionId={props.sessionId} serverId={sessionServerId} />
                         <SessionWorkStepsRow sessionId={props.sessionId} serverId={sessionServerId} />
                     </WorkFlatSheet>
-                    {showsList && projection ? <SessionWorkProgress projection={projection} crew={crewTree !== null} /> : null}
+                    {showsList && projection ? <SessionWorkProgress projection={projection} crew={crewTree !== null} rowKeys={helperRowKeys} /> : null}
                     {fullStateGroups ? <WorkGoOnLine groups={crewTree?.groups ?? fullStateGroups} besideCrew={crewTree !== null} /> : null}
                     {crewTree && fullStateGroups && roles && session && sessionServerId ? (
                         <SessionCrewTree
