@@ -1338,6 +1338,9 @@ importers:
       '@zip.js/zip.js':
         specifier: ^2.25.1
         version: 2.25.1
+      acorn:
+        specifier: ^8.19.0
+        version: 8.19.0
       asn1js:
         specifier: 3.0.7
         version: 3.0.7

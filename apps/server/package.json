@@ -165,6 +165,7 @@
     "@types/semver": "^7.7.0",
     "@workos-inc/node": "^10.13.0",
     "@zip.js/zip.js": "^2.25.1",
+    "acorn": "^8.19.0",
     "asn1js": "3.0.7",
     "axios": "^1.22.0",
     "bidi-js": "1.0.3",

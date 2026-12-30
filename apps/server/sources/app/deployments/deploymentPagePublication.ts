@@ -1,4 +1,4 @@
-import { transform } from 'esbuild';
+import { parse } from 'acorn';
 import {
     DeploymentPagePreparationError, deploymentPageFileContentType, deploymentPageFileName,
     mapDeploymentPageRevisionAssets, prepareDeploymentPageFiles, type DeploymentPageDraftFileV1,
@@ -54,15 +54,14 @@ export async function prepareDeploymentPagePublication(
                 if (files.has(name)) continue;
                 const bytes = Buffer.from(decodeBase64(file.bytesBase64));
                 if (file.contentType === 'text/javascript') {
-                    // Parse as a module without executing or serving transformed code.
-                    await transform(utf8.decode(bytes), { loader: 'js', format: 'esm', sourcefile: 'revision.mjs', sourcemap: false });
+                    // Check the syntax without executing it. A packaged Home has no native compiler beside it.
+                    parse(utf8.decode(bytes), { ecmaVersion: 'latest', sourceType: 'module' });
                 }
                 files.set(name, { filename: name, bytes });
             }
         }
     } catch (error) {
-        if (error instanceof Error && Array.isArray(Reflect.get(error, 'errors'))) return deploymentFailure('deployment_invalid');
-        if (error instanceof TypeError || error instanceof DeploymentPagePreparationError) {
+        if (error instanceof SyntaxError || error instanceof TypeError || error instanceof DeploymentPagePreparationError) {
             return deploymentFailure('deployment_invalid');
         }
         throw error;
