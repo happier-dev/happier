@@ -42,6 +42,8 @@ import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/acti
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { normalizeActionsSettingsV1, setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
 import { deriveMessageReactionEqualityTokenV1 } from '@happier-dev/protocol/expressions/reactionEqualityV1';
+import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
+import { markRpcRequestDisposition } from '@happier-dev/sync-client/rpc/rpcDisposition';
 
 const { axiosRequest, axiosGet, axiosPost } = vi.hoisted(() => ({ axiosRequest: vi.fn(), axiosGet: vi.fn(), axiosPost: vi.fn() }));
 // Keep Axios URL resolution real for the credential transport. Substitute the network calls.
@@ -1897,6 +1899,21 @@ describe('Home Discussion resource transport', () => {
     });
     const result = await action({ credentials: caller, serverIdentityId: fixture.homeId })({ actionId: 'discussion.create', input: createInput, context });
     expect(result).toMatchObject({ discussion: { title: 'Title' }, firstMessage: { content } });
+  });
+
+  it.each([
+    { name: 'its Session has no running host', error: () => new RpcError('RPC method not available', RPC_ERROR_CODES.METHOD_NOT_AVAILABLE), errorCode: 'discussions_unavailable' },
+    { name: 'the request never left', error: () => markRpcRequestDisposition(new Error('connect failed'), 'notSent'), errorCode: 'discussions_unavailable' },
+    { name: 'the answer was lost', error: () => markRpcRequestDisposition(new RpcError('RPC call timeout', RPC_ERROR_CODES.OUTCOME_UNKNOWN), 'outcomeUnknown'), errorCode: 'outcome_unknown' },
+  ])('says whether an Agent’s new Discussion can exist when $name', async ({ error, errorCode }) => {
+    const postAgentMessage = vi.fn<NonNullable<Parameters<typeof createDiscussionActionDeps>[0]['postAgentMessage']>>().mockRejectedValue(error());
+    const { caller, homeId, currentnessResponse } = await discussionCreateFixture('plain');
+    axiosRequest.mockImplementation(async (request: { url: string }) => readDiscussionCurrentnessFixture(new URL(request.url))
+      ? { status: 200, data: currentnessResponse } : { status: 200, data: { discussions: [], nextCursor: null } });
+    expect(await action({ credentials: caller, serverIdentityId: homeId, postAgentMessage })({ actionId: 'discussion.create', input: createInput,
+      context: { ...context, surface: 'agent', defaultSessionId: 'agent-session',
+        actionCaller: { kind: 'session', sessionId: 'agent-session', starterDepth: 0, turnDepth: 0 } } })).toMatchObject({ ok: false, errorCode });
+    expect(postAgentMessage).toHaveBeenCalledTimes(1);
   });
 
   it('keeps native approved creation closed when fresh Account currentness is unavailable', async () => {

@@ -21,6 +21,8 @@ import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerpr
 import { bindDiscussionActionHttpRequestV1, discussionActionOutputSchemaV1, hasProtectedDiscussionActionContextV1, prepareDiscussionOwnerTransferRequestV1, projectDiscussionTaskFirstPostV1, readDiscussionCandidatesV1, readDiscussionTaskAnchorV1 } from '@happier-dev/protocol/actions/discussionActionFamily';
 import { internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { isRpcMethodNotAvailableError } from '@happier-dev/protocol/rpcErrors';
+import { readRpcRequestDisposition } from '@happier-dev/sync-client/rpc/rpcDisposition';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import { prepareTaskDiscussionKeyV1, sealDiscussionArtifactWrappedKeyV1 } from '@happier-dev/protocol/discussions/taskKeys';
 import { createCliTaskResourceOptions } from '@/api/client/taskResourceTransport';
@@ -109,6 +111,11 @@ function failure(code: string) {
 /** Preserve definite transport/domain failures across auxiliary reads. */
 class DiscussionRequestError extends Error {
   constructor(readonly code: string) { super(code); }
+}
+
+/** The Session's host never took the message: it wasn't running, or the request didn't leave. Nothing was written. */
+function isUnservedPublication(error: unknown): boolean {
+  return isRpcMethodNotAvailableError(error) || readRpcRequestDisposition(error) === 'notSent';
 }
 
 function projectDiscussionActionFailure(error: unknown) {
@@ -728,7 +735,7 @@ export function createDiscussionActionDeps(options: Readonly<{
             }), publicationOptions));
           } catch (error) {
             if (error instanceof DiscussionRequestError || (error && typeof error === 'object' && 'code' in error && typeof error.code === 'string')) throw error;
-            return failure('outcome_unknown');
+            return failure(isUnservedPublication(error) ? 'discussions_unavailable' : 'outcome_unknown');
           }
           if (!response.ok) return failure(response.error);
           value = response.value;
@@ -855,7 +862,7 @@ export function createDiscussionActionDeps(options: Readonly<{
             }), { ...publicationOptions, ...(taskThread ? { taskThread: { id: taskThread.id, anchor: taskThread.anchor } } : {}) }));
           } catch (error) {
             if (error instanceof DiscussionRequestError || (error && typeof error === 'object' && 'code' in error && typeof error.code === 'string')) throw error;
-            return failure('outcome_unknown');
+            return failure(isUnservedPublication(error) ? 'discussions_unavailable' : 'outcome_unknown');
           }
           if (!response.ok) return failure(response.error);
           value = response.value;
