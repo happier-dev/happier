@@ -70,6 +70,7 @@ import {
   type WorkflowStepPreparer,
   type WorkflowActionExecutor,
 } from './coordinator';
+import { withWorkflowRoleInstructions } from './workflowStepInstructions';
 import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readWorkflowActionApprovalSettlement } from './actionApproval';
 import {
@@ -731,11 +732,6 @@ export function workflowConversationUnavailable(
 function workflowConversationFailure(...args: Parameters<typeof workflowConversationUnavailable>): Extract<WorkflowStepExecutionResult, { kind: 'failed' }> {
   const refusal = workflowConversationUnavailable(...args);
   return { kind: 'failed', code: refusal.code, reasonDetails: refusal.details };
-}
-
-/** Both Session input paths render at the producer; the origin consumes frozen text. */
-export function withWorkflowRoleInstructions(text: string, roleInstructions?: string): string {
-  return roleInstructions ? `${roleInstructions}\n\n${text}` : text;
 }
 
 let cachedReviewModelOutputJsonSchema: ReturnType<typeof zodSchemaToJsonSchemaObject> | undefined;

@@ -642,7 +642,7 @@ export const WorkflowAuthoredInputV1Schema = lazyZodSchema(() => z.strictObject(
   document: WorkflowStepComposerDocumentSchema,
   input: z._default(z.array(StrictJsonValueSchema), []),
   imageInputs: z.optional(z.array(WorkflowArtifactImageInputV1Schema)),
-  /** Producer-rendered origin input, frozen atomically with its admitting correspondence. */
+  /** Exact producer-rendered input, reused on replay. The admitting lifecycle records its offer. */
   renderedText: z.optional(z.string()),
 }));
 export type WorkflowAuthoredInputV1 = z.infer<typeof WorkflowAuthoredInputV1Schema>;

@@ -394,6 +394,106 @@ describe('workflow detached Execution Run step executor', () => {
     }
   });
 
+  it.each(['structure first', 'picture first'] as const)(
+    'replays a pending fresh Run with the whole protected result and its picture (%s)',
+    async (order) => {
+      const accountId = 'account-1';
+      const runId = '44444444-4444-4444-8444-444444444444';
+      const { step, workspace: baseWorkspace } = baseParams();
+      const workspace = { ...baseWorkspace, directory: process.cwd(), checkoutRootPath: process.cwd() };
+      const protectedOpening = 'Original structural opening.';
+      const structure = protectedOpening + ' Structural detail.'.repeat(6100);
+      const picture = { serverId: 'home', artifactId: 'screenshot', revision: { headerVersion: 1, bodyVersion: 1 } };
+      const result = (field: string) => ({
+        kind: 'result' as const, producer: { blockId: 'capture', scope: { kind: 'current' as const } },
+        path: ['data', field], optional: true as const,
+      });
+      const protectedResult = { ...result('structure'), preserveInPrompt: true };
+      const picturedResult = result('pictured');
+      const definition = WorkflowDefinitionV1Schema.parse({
+        version: 1, defaults: { agentTarget: CLAUDE_TARGET },
+        blocks: [
+          { kind: 'code', id: 'capture', timeoutMs: 10_000, input: [],
+            code: `return { outcome: "continue", data: {
+              structure: ${JSON.stringify(protectedOpening)} + ' Structural detail.'.repeat(6100),
+              pictured: 'Rendered detail. '.repeat(6400),
+              picture: ${JSON.stringify(picture)},
+            } };` },
+          { ...step, execution: { conversation: { kind: 'fresh' } },
+            input: [result('omitted'), ...(order === 'structure first'
+              ? [protectedResult, picturedResult] : [picturedResult, protectedResult])],
+            imageInputs: [result('missingPicture'), result('picture')] },
+        ],
+        finalOutput: { kind: 'result', producer: { blockId: step.id, scope: { kind: 'current' } }, path: ['value', 'summary'] },
+      });
+      const storage = createWorkflowRunStorageTestkit({ runId, machineId: workspace.machineId, origin: { kind: 'direct' } });
+      const owner = createWorkflowRunActionOwner({
+        storage, resolveAccountId: async () => accountId, definitions: { get: async () => { throw new Error('Expected inline Workflow'); } },
+        resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+        prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: workspace } }),
+        resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
+      });
+      await owner.execute({
+        actionId: 'workflow.run.start',
+        context: { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
+          runtimeAccountId: accountId, serverId: 'home', serverIdentityId: 'home', callerPermissionMode: 'safe-yolo',
+          externalActionTarget: { kind: 'machine', machineId: workspace.machineId, project: workspace } },
+        input: WorkflowRunStartRequestV1Schema.parse({ runId,
+          executionTarget: { kind: 'detached_run' }, source: { kind: 'inline', definition } }),
+      });
+      const accepted = openWorkflowAcceptedSnapshotStoredEnvelopeV1({
+        mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
+        envelope: parseWorkflowStoredContentEnvelopeV1(storage.acceptedEnvelope()),
+      });
+      if (accepted.kind !== 'available') throw new Error('Expected the accepted Run');
+
+      const store = createInMemoryWorkflowCoordinatorStore();
+      const dispatches: { instructions: string; structuredInput: unknown }[] = [];
+      let localInputId = '';
+      const actionExecutor = createActionExecutor({
+        executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: workspace.machineId }),
+        executionRunStart: async (_sessionId, request) => {
+          dispatches.push({ instructions: request.instructions ?? '', structuredInput: request.structuredInput });
+          localInputId = String(request.localInputId);
+          return { runId: 'native', callId: 'call', sidechainId: 'side' };
+        },
+        executionRunGet: async () => {
+          const { run } = completedRun('native', localInputId, { summary: 'Reviewed' });
+          return { run: { ...run, inputTurns: { ...run.inputTurns,
+            last: { ...run.inputTurns.last, consumedWorkflowImageCount: 1 } } } };
+        },
+      });
+      const executeStep = createWorkflowDetachedExecutionRunStepExecutor({
+        actionExecutor, workDepth: 0, buildActionContext, resolveSharedRunConversation: async () => null,
+        resolveProducerConversation: async () => null,
+      });
+      const run = (interrupt: boolean) => createWorkflowCoordinator({
+        store, executeStep,
+        resolveWorkspace: async ({ step: current }) => {
+          if (interrupt && current.id === step.id) throw new WorkflowRuntimeInterruption();
+          return { ok: true, workspace };
+        },
+      }).run({ ...accepted.content, runId });
+
+      await expect(run(true)).rejects.toBeInstanceOf(WorkflowRuntimeInterruption);
+      const pending = store.list().find(row => row.blockId === step.id);
+      expect(pending).toMatchObject({ lifecycle: 'pending', input: { imageInputs: [picture] } });
+      expect(dispatches).toHaveLength(0);
+
+      const outcome = await run(false);
+      const settled = store.list().find(row => row.blockId === step.id);
+      expect(outcome, JSON.stringify({ outcome, reason: settled?.reason, message: settled?.reasonMessage, dispatches: dispatches.length }))
+        .toMatchObject({ state: 'succeeded', finalOutput: 'Reviewed' });
+      expect(dispatches).toHaveLength(1);
+      const [dispatch] = dispatches;
+      if (!dispatch) throw new Error('Expected native Run dispatch');
+      expect(dispatch.instructions.includes(structure), 'the complete protected structure reached the native Run').toBe(true);
+      expect(dispatch.instructions.split(protectedOpening)).toHaveLength(2);
+      expect(dispatch.instructions).toBe(pending?.input?.renderedText);
+      expect(dispatch.structuredInput).toEqual({ v: 1, workflowImageInputCount: 1 });
+    },
+  );
+
   it('keeps a native Workflow start prompt whole at the limit and classifies an over-limit start before launch', async () => {
     let localInputId = '';
     const sentPrompts: string[] = [];

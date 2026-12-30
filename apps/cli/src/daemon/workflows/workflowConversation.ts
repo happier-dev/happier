@@ -96,7 +96,7 @@ export type WorkflowConversationSelectionResolution =
 
 /** Rejoin is exact-input observation; recovery intent precedes authored continuity. */
 export function resolveWorkflowConversationSelection(params: Readonly<{
-  invocation: WorkflowProgressEnvelopeV1;
+  invocation: Pick<WorkflowProgressEnvelopeV1, 'execution' | 'recovery'>;
   recoveryPreviousExecution?: WorkflowProgressEnvelopeV1['execution'];
   execution: WorkflowStepExecutionSelection;
   conversationBinding?: WorkflowConversationBinding;

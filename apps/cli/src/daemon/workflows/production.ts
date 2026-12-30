@@ -92,7 +92,6 @@ import { TeamSessionCreationPolicyV1Schema, type TeamSessionCreationPolicyV1 } f
 import { WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopeCommitResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { confirmWorkflowRunTeamV1, prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1, runWorkflowRecipientKeyPreparationV1, type WorkflowRunAccountEncryptionV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
-import { renderSessionRoleBlockV1 } from '@happier-dev/protocol/prompts/roles/renderSessionRoleBlockV1';
 import { ReviewStartTerminalValueV1Schema } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
 import { WorkflowRunListResultV1Schema, WorkflowInvocationListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { readWorkflowPullRequestPolicyV1, workflowChildLists, workflowDefinitionInvocationBlocksV1, walkWorkflowBlocks, type WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
@@ -172,7 +171,8 @@ import { createDiscussionActionDeps } from '@/discussions/discussionActionDeps';
 import { createWorkflowDiscussionResultPublisher, WorkflowDiscussionPublicationUnavailable } from './workflowDiscussionPublication';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
 import { createDiscussionReplyReturnPublisher } from '@/discussions/discussionReplyReturnPublisher';
-import { buildWorkflowActionContext, describeWorkflowCallerLimits } from './workflowActionContext';
+import { buildWorkflowActionContext } from './workflowActionContext';
+import { renderWorkflowRoleInstructions } from './workflowStepInstructions';
 import { createWorkflowStepAdmissionWitness, readWorkflowRunConsents, workflowActionUsesStepAdmissionWitness } from './workflowActionAdmission';
 import { deriveWorkflowDiscussionReplyLocalIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { deriveSessionMessageReplyReturnLocalIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
@@ -4155,9 +4155,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         return slot === undefined || !isAcceptedStep(slot);
       });
       // A Session that already exists keeps its own rules.
-      const limits = writesIntoExistingSession ? undefined : describeWorkflowCallerLimits(accepted.authorization);
-      return [role && renderSessionRoleBlockV1({ role, source: 'workflow_step', originKind: 'run_step' }), limits]
-        .filter(Boolean).join('\n\n') || undefined;
+      return renderWorkflowRoleInstructions(role, accepted.authorization, writesIntoExistingSession);
     };
     const detachedRunDeps: WorkflowDetachedExecutionRunStepExecutorDeps = {
       ...params.execution.detachedRun,

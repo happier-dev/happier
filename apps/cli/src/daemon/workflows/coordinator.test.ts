@@ -1569,7 +1569,12 @@ describe('workflow coordinator', () => {
           expect(params.input.text).toContain('Replacement authored work');
           expect(params.input.text).toContain('Replacement value');
           expect(params.input.text).not.toContain(frozenText);
-          expect(params.input.renderedText).toBeUndefined();
+          if (conversation === 'fresh_agent') {
+            expect(params.input.renderedText).toEqual(expect.stringContaining('Replacement value'));
+            expect(params.input.renderedText).not.toContain(frozenText);
+          } else {
+            expect(params.input.renderedText).toBeUndefined();
+          }
         } else {
           expect(params.input.text).toBe(frozenText);
           expect(params.input.renderedText).toBe(frozenText);

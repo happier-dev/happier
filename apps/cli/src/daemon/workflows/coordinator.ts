@@ -60,6 +60,7 @@ import { resolveSessionIdFromInput } from '@happier-dev/protocol/actions/executo
 import { ActionDefinitionV1Schema, type ActionDefinitionV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
 import { withWorkflowStepAdmissionWitness, type WorkflowStepAdmissionWitness } from './workflowActionAdmission';
 import { readStepWorkSessionId } from './workflowActionContext';
+import { renderWorkflowRoleInstructions, renderWorkflowRunStartInstructions } from './workflowStepInstructions';
 import { readAuthoredActionLeaf, readWorkflowStepComputerFact, readWorkflowStepSecretsFact } from './workflowStepSecrets';
 import { resolveWorkflowCanvasDiscussionCreation } from './workflowCanvasDiscussionCreation';
 import type { createActionExecutor, ActionExecuteResult, ActionExecutorContext, ActionPrepareResult, ActionCompletionRun, ActionCompletionOperation, ActionCompletionStateV1 } from '@happier-dev/protocol/actions';
@@ -126,6 +127,7 @@ import { REPORTS_BOARD_DIGEST_ACTION_ID_V1 } from '@happier-dev/protocol/reports
 import type { WorkflowWorkspaceSource } from './resolveWorkflowWorkspace';
 import {
   resolveWorkflowConversationBinding,
+  resolveWorkflowConversationSelection,
   workflowConversationAdmissionKey,
   workflowBodyOwnsConversation,
   type WorkflowConversationBinding,
@@ -5256,6 +5258,21 @@ async function executeStepBlock(
       ...(step.pauseForReview && !isReviewGeneration ? { reviewContext: { runId: context.runId,
         invocationRecordId: admitted.recordId } } : {}),
     });
+    if (!rejoining && step.inputMode !== 'none' && executionTarget.kind === 'detached_run' && input.renderedText === undefined) {
+      const conversation = resolveWorkflowConversationSelection({
+        invocation: admitted,
+        ...(recoveryPrevious?.execution ? { recoveryPreviousExecution: recoveryPrevious.execution } : {}),
+        execution: selectedExecution, conversationBinding, runId: context.runId, executionTarget,
+      });
+      if (conversation.kind === 'select' && conversation.binding.kind === 'fresh') {
+        // A fresh Run's Start text is already determined. Keep it with the same
+        // pending intent as the captured values across preparation interruption.
+        const renderedText = renderWorkflowRunStartInstructions(
+          input, renderWorkflowRoleInstructions(selectedLeaf.role, context.authorization),
+        );
+        if (renderedText !== null) input = { ...input, renderedText };
+      }
+    }
   } catch (error) {
     // No executor or workspace preparation has run at this point.
     if (!rejoining) {

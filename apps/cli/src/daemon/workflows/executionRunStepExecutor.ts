@@ -4,7 +4,7 @@ import { resolveWorkflowStepResultContractV1 } from '@happier-dev/protocol/workf
 import { describeWorkflowStepProviderRefusalV1, describeWorkflowStepSignInRefusalV1, replaceWorkflowRunPoolsV1, selectWorkflowStepSignInGrantsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { ExecutionRunStartFailureDetailsV1Schema, ExecutionRunStartResponseSchema, readExecutionRunStartRunCreation } from '@happier-dev/protocol/execution/runs/responseSchemas';
-import { EXECUTION_RUN_TASK_INSTRUCTIONS_MAX_CHARS, ExecutionRunResumeHandleProviderSessionV1Schema } from '@happier-dev/protocol/execution/runs/startRequest';
+import { ExecutionRunResumeHandleProviderSessionV1Schema } from '@happier-dev/protocol/execution/runs/startRequest';
 import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { HappierStructuredInputV1Schema } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
@@ -42,7 +42,7 @@ import {
 } from './stepExecution';
 import { resolveWorkflowConversationSelection, type WorkflowConversationBinding } from './workflowConversation';
 import type { WorkflowProducerBinding } from './workflowScopeBinding';
-import { withWorkflowRoleInstructions } from './sessionStepExecutor';
+import { renderWorkflowRunStartInstructions, withWorkflowRoleInstructions } from './workflowStepInstructions';
 import { readHeldWorkflowStepAccounts, selectHeldWorkflowStepProvider } from './heldWorkflowStepSession';
 import { holdWorkflowStepInteraction } from './heldStepInteraction';
 import { buildWorkflowActionContext } from './workflowActionContext';
@@ -817,13 +817,6 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
     const resultContract: ExecutionRunResultContractV1 = resolveWorkflowStepResultContractV1(params.step);
     const roleInstructions = params.input.renderedText === undefined ? deps.resolveRoleInstructions?.(params) : undefined;
     const renderedText = params.input.renderedText ?? withWorkflowRoleInstructions(params.input.text, roleInstructions);
-    const renderStartInstructions = () => {
-      const instructionsChars = renderedText.trim().length;
-      if (instructionsChars <= EXECUTION_RUN_TASK_INSTRUCTIONS_MAX_CHARS) return renderedText;
-      const roleChars = instructionsChars - params.input.text.trim().length;
-      const compacted = params.input.compactForInstructions?.(EXECUTION_RUN_TASK_INSTRUCTIONS_MAX_CHARS - roleChars);
-      return compacted == null ? null : withWorkflowRoleInstructions(compacted, roleInstructions);
-    };
     const context = await actionContextFor(deps, params, { localInputId, runtimeSelection });
     const retainApproval = async (actionId: 'execution.run.start' | 'execution.run.send', value: unknown,
       retainedRunId?: string, providerResumeIdentity?: ExecutionRunResumeHandleProviderSessionV1): Promise<boolean> => {
@@ -913,7 +906,7 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
           )) {
           return { kind: 'needs_attention', code: 'continuation_unavailable' };
         }
-        const instructions = renderStartInstructions();
+        const instructions = renderWorkflowRunStartInstructions(params.input, roleInstructions);
         if (instructions === null) return { kind: 'failed', code: 'workflow_input_too_large' };
         await params.beforeInputAdmission(instructions);
         assertWorkflowAdmissionSignal(params.signal);
@@ -948,7 +941,7 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
       if (!lent.ok) return { kind: 'failed', code: lent.code, message: lent.message };
       const { selection } = lent;
       if (!selection.agentTarget) return { kind: 'failed', code: 'target_unavailable' };
-      const instructions = renderStartInstructions();
+      const instructions = renderWorkflowRunStartInstructions(params.input, roleInstructions);
       if (instructions === null) return { kind: 'failed', code: 'workflow_input_too_large' };
       await params.beforeInputAdmission(instructions);
       assertWorkflowAdmissionSignal(params.signal);
