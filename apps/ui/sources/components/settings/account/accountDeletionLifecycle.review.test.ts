@@ -137,6 +137,37 @@ describe('ordinary Account erasure managed-resource review', () => {
         expect(signedOut).toBe(true);
     });
 
+    it('keeps the managed-resource answer across renewed Team item consent', async () => {
+        const resource = { ...createManagedResourceDependencyFixture(), homeId: target.scope.serverId, custodianAccountId: target.scope.accountId };
+        const items = [{ artifactId: 'private-runbook', teamId: 'team', kind: null }];
+        const revokeOauthConnectedAccounts = vi.fn(async () => true);
+        const requests: Record<string, unknown>[] = [];
+        setRuntimeFetch(async (url, init) => {
+            if (new URL(String(url)).pathname !== '/v1/auth/account/delete') return new Response('{}', { status: 404 });
+            requests.push(JSON.parse(String(init?.body)));
+            return requests.length === 1
+                ? Response.json({ error: 'artifact_key_handoff_required', items }, { status: 409 })
+                : Response.json({ status: 'deleted', unconfirmedExternalSteps: [] });
+        });
+        await expect(completeAccountDeletion({ target, reviewedTeamArtifactIds: ['earlier-item'],
+            readManagedResourcePreview: async (reviewedIds?: readonly string[]) => ({ resources: [resource], erasureBlocked: false,
+                hasUnreviewedTeamItems: !reviewedIds?.includes(items[0].artifactId) }),
+            revokeOauthConnectedAccounts,
+            reviewTeamItems: async () => {
+                expect(revokeOauthConnectedAccounts).not.toHaveBeenCalled();
+                return [items[0].artifactId];
+            },
+            deleteCurrentAccount: options => deleteCurrentAccount(credentials, options),
+            logout: async options => { await options?.beforeMutation?.(); return { kind: 'completed' }; },
+            replace: () => {},
+        })).resolves.toEqual({ kind: 'completed', erasure: { status: 'deleted', unconfirmedExternalSteps: [] } });
+        expect(modal.reviews).toHaveLength(1);
+        expect(revokeOauthConnectedAccounts).toHaveBeenCalledOnce();
+        expect(requests).toHaveLength(2);
+        expect(requests[0].managedResourceDispositions).toEqual([expect.objectContaining({ managedId: resource.managedId })]);
+        expect(requests[1]).toEqual({ ...requests[0], reviewedTeamArtifactIds: [items[0].artifactId] });
+    });
+
     it('requires fresh consent for renewed exact native review and completes local teardown only after deleted', async () => {
         const resources = [7, 8].map(revision => ({ ...createManagedResourceDependencyFixture(revision), homeId: target.scope.serverId, custodianAccountId: target.scope.accountId }));
         const requests: unknown[] = [];

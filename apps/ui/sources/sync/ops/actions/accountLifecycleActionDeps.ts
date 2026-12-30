@@ -164,15 +164,26 @@ export function createUiAccountLifecycleAction(account: LazyActionAccountContext
                 });
                 return confirmed ? teamItemsEnding.map(({ artifactId }) => artifactId) : null;
             },
-            readManagedResourcePreview: async () => {
-                const response = await account.request(ACCOUNT_ERASURE_RENTAL_CLOSE_PREVIEW_HTTP_PATH_V1, { signal: context.signal });
+            readManagedResourcePreview: async reviewedTeamArtifactIds => {
+                const teamContentQuery = new URLSearchParams({
+                    teamContentLoss: ACCOUNT_ERASURE_TEAM_CONTENT_LOSS_DETAIL_V1,
+                    teamContentItems: ACCOUNT_ERASURE_TEAM_CONTENT_ITEMS_DETAIL_V1,
+                });
+                const path = confirmManagedResourceRemoval
+                    ? `${ACCOUNT_ERASURE_RENTAL_CLOSE_PREVIEW_HTTP_PATH_V1}&${teamContentQuery}`
+                    : ACCOUNT_ERASURE_RENTAL_CLOSE_PREVIEW_HTTP_PATH_V1;
+                const response = await account.request(path, { signal: context.signal });
                 const preview = response.ok && AccountErasurePreviewResponseV1Schema.safeParse(await response.json());
                 if (!preview || !preview.success || !preview.data.managedResources || preview.data.erasureBlocked === undefined) return null;
                 // The Home refuses an unreviewed store subscription, so nothing may be revoked before that refusal.
                 const storeReviewMissing = Boolean(preview.data.storeCancellations?.length)
                     && !storeCancellationReviewed;
-                const { rentalClose } = preview.data;
+                const { rentalClose, teamEnvironmentsLosingContent } = preview.data;
+                const hasUnreviewedTeamItems = confirmManagedResourceRemoval && teamEnvironmentsLosingContent?.some(
+                    row => 'artifactId' in row && !reviewedTeamArtifactIds?.includes(row.artifactId),
+                );
                 return { resources: preview.data.managedResources, erasureBlocked: preview.data.erasureBlocked || storeReviewMissing,
+                    hasUnreviewedTeamItems,
                     ...(rentalClose ? { prepareRentalPress: async () => {
                         const refuse = (errorCode: string) => createActionExecuteFailureError({
                             ok: false, errorCode, error: errorCode, effectAttempted: false,

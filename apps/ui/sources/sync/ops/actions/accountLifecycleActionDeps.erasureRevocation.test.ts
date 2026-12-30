@@ -7,7 +7,8 @@ import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/acco
 import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountErasureReview';
+import { ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, ACCOUNT_ERASURE_RENTAL_CLOSE_PREVIEW_QUERY_V1,
+  ACCOUNT_ERASURE_TEAM_CONTENT_ITEMS_DETAIL_V1, ACCOUNT_ERASURE_TEAM_CONTENT_LOSS_DETAIL_V1 } from '@happier-dev/protocol/auth/accountErasureReview';
 import { storage } from '@/sync/domains/state/storage';
 import * as currentAuthModule from '@/auth/context/currentAuth';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
@@ -64,6 +65,7 @@ async function eraseWith(rows: unknown[], revoke: (account: unknown) => unknown,
       resolveAccountMode: async () => 'e2ee',
       accountLifetime: { serverId: SERVER, accountId: ACCOUNT, scope: { serverId: SERVER, accountId: ACCOUNT }, isCurrent: () => true },
       assertCurrent: () => {},
+      readArtifactHeaders: async () => [],
       request: async (path: string, init?: RequestInit) => wire?.(path, init) ?? (path.startsWith(ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1)
         ? Response.json({ sharedEnvironments: [], erasureBlocked: false, managedResources: [], ...preview })
         : path === '/v1/account/profile' ? Response.json({ id: ACCOUNT, timestamp: 1, connectedAccountsV4: rows })
@@ -107,6 +109,49 @@ describe('Account deletion upstream revocation notice', () => {
     expect(result).toMatchObject({ ok: true, result: { status: 'deleted', manualRevokeNotice: expect.any(String) } });
   });
 
+  it.each(['decline', 'agree', 'already-reviewed', 'waived'] as const)('handles Team item consent (%s) before revoking OAuth', async scenario => {
+    const item = { artifactId: 'private-runbook', teamId: 'team', kind: null };
+    const steps: string[] = [];
+    const asks = vi.spyOn(Modal, 'confirm').mockImplementation(async () => {
+      steps.push('question');
+      return scenario !== 'decline';
+    });
+    const waived = scenario === 'waived';
+    const consent = waived ? { actionsSettings: { v: 1, approvalWaivedSurfaces: { [ACCOUNT_DELETE_ACTION_ID_V1]: ['ui'] } } }
+      : scenario === 'already-reviewed' ? { accountErasureConsent: { reviewedTeamArtifactIds: [item.artifactId] } } : {};
+    const { result } = await eraseWith([connectedAccount('grant', { kind: 'oauth' })], account => {
+      steps.push('revoke');
+      return { status: 'remoteOnly', remoteStatus: 'remoteRevoked', account };
+    }, ['m-1'], {}, undefined, consent, (path, init) => {
+      const { pathname, searchParams } = new URL(path, 'https://erasure-revocation.example.test');
+      if (pathname === ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1) {
+        if (searchParams.has('rentalClose')) steps.push('preview');
+        const requestedItems = searchParams.get('teamContentLoss') === ACCOUNT_ERASURE_TEAM_CONTENT_LOSS_DETAIL_V1
+          && searchParams.get('teamContentItems') === ACCOUNT_ERASURE_TEAM_CONTENT_ITEMS_DETAIL_V1;
+        return Response.json({ sharedEnvironments: [], managedResources: [], erasureBlocked: false,
+          ...(requestedItems ? { teamEnvironmentsLosingContent: [{ artifactId: item.artifactId, teamName: 'On-call' }] } : {}) });
+      }
+      if (path !== ACCOUNT_ERASURE_HTTP_PATH_V1) return;
+      const body = AccountErasureRequestV1Schema.parse(JSON.parse(String(init?.body)));
+      if (!body.reviewedTeamArtifactIds?.includes(item.artifactId)) {
+        steps.push('refused');
+        return Response.json({ error: 'artifact_key_handoff_required', items: [item] }, { status: 409 });
+      }
+      steps.push('deleted');
+      return Response.json({ status: 'deleted', unconfirmedExternalSteps: [] });
+    });
+
+    expect(steps).toEqual({
+      decline: ['preview', 'refused', 'question'],
+      agree: ['preview', 'refused', 'question', 'preview', 'revoke', 'deleted'],
+      'already-reviewed': ['preview', 'revoke', 'deleted'],
+      waived: ['preview', 'revoke', 'refused', 'question', 'deleted'],
+    }[scenario]);
+    expect(asks).toHaveBeenCalledTimes(scenario === 'already-reviewed' ? 0 : 1);
+    expect(result).toEqual({ ok: true, result: scenario === 'decline' ? { status: 'cancelled' }
+      : { status: 'deleted', unconfirmedExternalSteps: [] } });
+  });
+
   it.each([{ reviewed: false }, { reviewed: true }])(
     'revokes a grant beside a store subscription only after the person reviewed it (reviewed: $reviewed)', async ({ reviewed }) => {
       const storeCancellations = [{ store: 'app_store', url: 'https://apps.apple.com/account/subscriptions' }];
@@ -138,7 +183,9 @@ describe('Account deletion questions', () => {
     const asks = vi.spyOn(Modal, 'confirm');
     const posts: unknown[] = [];
     const { result } = await eraseWith([], () => null, [], {}, undefined, {}, (path, init) => {
-      if (path === `${ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1}?rentalClose=v1`) {
+      const { pathname, searchParams } = new URL(path, 'https://erasure-revocation.example.test');
+      if (pathname === ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1
+        && searchParams.get('rentalClose') === ACCOUNT_ERASURE_RENTAL_CLOSE_PREVIEW_QUERY_V1.rentalClose) {
         return Response.json({ sharedEnvironments: [], managedResources: [], erasureBlocked: false, rentalClose: {
           kind: 'sign', brokerId: 'private-broker', expiresAt,
           rentals: [{ managedId: first, entryDigest: highDigest }, { managedId: second, entryDigest: lowDigest }],

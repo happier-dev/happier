@@ -36,9 +36,10 @@ export async function completeAccountDeletion(params: Readonly<{
     target: ServerAccountScopeLifetime;
     deleteCurrentAccount(options?: DeleteCurrentAccountOptions): Promise<AccountErasureResponseV1>;
     revokeOauthConnectedAccounts?: () => Promise<boolean>;
-    readManagedResourcePreview?: () => Promise<Readonly<{
+    readManagedResourcePreview?: (reviewedTeamArtifactIds?: readonly string[]) => Promise<Readonly<{
         resources: readonly ManagedResourceDependencyV1[];
         erasureBlocked: boolean;
+        hasUnreviewedTeamItems?: boolean;
         prepareRentalPress?: () => Promise<NonNullable<DeleteCurrentAccountOptions['rentalPress']>>;
     }> | null>;
     logout(options?: Readonly<{ beforeMutation?: () => void | Promise<void>; localOnly?: true }>): Promise<AuthCredentialLifecycleResult>;
@@ -73,23 +74,23 @@ export async function completeAccountDeletion(params: Readonly<{
                         let reviewedTeamArtifactIds = params.reviewedTeamArtifactIds;
                         let managedResourceDispositions: DeleteCurrentAccountOptions['managedResourceDispositions'];
                         let rentalPress: DeleteCurrentAccountOptions['rentalPress'];
-                        if (params.revokeOauthConnectedAccounts) {
-                            const preview = await params.readManagedResourcePreview?.().catch(() => null) ?? null;
-                            if (preview) {
-                                if (!params.target.isCurrent()) throw abortError();
-                                if (preview.resources.length && !preview.erasureBlocked) {
-                                    const reviewed = await reviewManagedResources(preview.resources);
-                                    if (!reviewed || !params.target.isCurrent()) throw abortError();
-                                    managedResourceDispositions = reviewed;
-                                }
-                                if (!preview.erasureBlocked) rentalPress = await preview.prepareRentalPress?.();
-                                manualRevokeRequired = preview.erasureBlocked
-                                    || !await params.revokeOauthConnectedAccounts().catch(() => false);
-                            } else {
-                                manualRevokeRequired = true;
-                            }
-                        }
+                        let revocationPending = true;
                         while (true) {
+                            if (revocationPending && params.revokeOauthConnectedAccounts) {
+                                const preview = await params.readManagedResourcePreview?.(reviewedTeamArtifactIds).catch(() => null) ?? null;
+                                if (preview && !preview.erasureBlocked) {
+                                    if (!params.target.isCurrent()) throw abortError();
+                                    if (!managedResourceDispositions && preview.resources.length) {
+                                        const reviewed = await reviewManagedResources(preview.resources);
+                                        if (!reviewed || !params.target.isCurrent()) throw abortError();
+                                        managedResourceDispositions = reviewed;
+                                    }
+                                    rentalPress ??= await preview.prepareRentalPress?.();
+                                }
+                                revocationPending = preview?.erasureBlocked === false && preview.hasUnreviewedTeamItems === true;
+                                manualRevokeRequired = revocationPending || !preview || preview.erasureBlocked
+                                    || !await params.revokeOauthConnectedAccounts().catch(() => false);
+                            }
                             if (!params.target.isCurrent()) throw abortError();
                             try {
                                 erasure = await params.deleteCurrentAccount({
