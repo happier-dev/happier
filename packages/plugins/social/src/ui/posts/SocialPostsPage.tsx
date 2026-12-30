@@ -268,11 +268,11 @@ function mediaLine(parts: readonly SocialPartFacts[]): string | null {
 }
 
 /** A card's recovery, in the card: the one or two verbs its state offers (DESIGN "pair every state with its next action"). */
-function Recovery(
-  props: Readonly<{ post: SocialQueuedPost; intents: SocialPostIntents }>,
+function recovery(
+  t: SocialTranslate,
+  post: SocialQueuedPost,
+  intents: SocialPostIntents,
 ): ReactElement | null {
-  const t = usePluginTranslation();
-  const { post, intents } = props;
   switch (post.attention?.kind) {
     case 'missed':
       return (
@@ -394,6 +394,7 @@ function QueueTab(props: TabProps): ReactElement {
     openKey: detailPost?.id ?? null,
     onOpenChange: key => setSelected(key === null ? null : byKey.get(String(key)) ?? null),
   });
+  const recovers = props.queue.some(post => recovery(t, post, intents) !== null);
   const anatomy = useMemo<CollectionAnatomy<SocialQueuedPost>>(
     () => ({
       // The mark itself, so a plugin with no mark for this network leaves the card no empty mark box.
@@ -463,10 +464,11 @@ function QueueTab(props: TabProps): ReactElement {
             </Stack>
           );
         },
-        footer: {
-          render: (post) => <Recovery post={post} intents={intents} />,
+        // Every card keeps this height, so a queue with nothing to recover reserves none.
+        ...(recovers ? { footer: {
+          render: (post: SocialQueuedPost) => recovery(t, post, intents),
           heightAtNormalText: RECOVERY_HEIGHT,
-        },
+        } } : {}),
       },
       accessibilityLabel: (post) => {
         const words =
@@ -508,11 +510,14 @@ function QueueTab(props: TabProps): ReactElement {
           }
         : {}),
     }),
-    [clock, intents, networkMark, props.narrow, t, theme],
+    [clock, intents, networkMark, props.narrow, recovers, t, theme],
   );
   const rowActions = useCallback(
-    (post: SocialQueuedPost) => ({ accessory: <Recovery post={post} intents={intents} />, accessoryWraps: true }),
-    [intents],
+    (post: SocialQueuedPost) => {
+      const accessory = recovery(t, post, intents);
+      return accessory === null ? {} : { accessory, accessoryWraps: true };
+    },
+    [intents, t],
   );
   return (
     <Collection

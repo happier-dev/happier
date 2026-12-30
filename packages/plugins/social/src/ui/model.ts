@@ -222,11 +222,15 @@ export function socialCalendarDays(
   );
 }
 
-function dayGroupFromDays(days: number): SocialQueueGroupKey {
+/** Monday first, as the calendar's weeks run. */
+const mondayIndex = (utcDay: number) => (new Date(utcDay).getUTCDay() + 6) % 7;
+
+/** `daysLeft`: the days of this week after today, so the queue's weeks are the calendar's. */
+function dayGroupFromDays(days: number, daysLeft: number): SocialQueueGroupKey {
   if (days <= 0) return 'today';
   if (days === 1) return 'tomorrow';
-  if (days < 7) return 'thisWeek';
-  if (days < 14) return 'nextWeek';
+  if (days <= daysLeft) return 'thisWeek';
+  if (days <= daysLeft + 7) return 'nextWeek';
   return 'later';
 }
 
@@ -428,6 +432,8 @@ export function projectSocialQueue(
   );
   const qualifiedAccounts = new Map(input.accounts.map(account => [accountKey(account.id, account.network, account.service?.pluginId), account]));
   const nowDay = startOfDay(input.now, input.timeZone);
+  const today = zonedDate(input.now, input.timeZone);
+  const daysLeft = 6 - mondayIndex(Date.UTC(today.year, today.month - 1, today.day));
   const queued: SocialQueuedPost[] = [];
   for (const post of input.posts) {
     const account = post.service
@@ -450,7 +456,7 @@ export function projectSocialQueue(
       group:
         attention !== null
           ? 'needsYou'
-          : dayGroupFromDays(Math.round((startOfDay(post.scheduledAt, input.timeZone) - nowDay) / DAY)),
+          : dayGroupFromDays(Math.round((startOfDay(post.scheduledAt, input.timeZone) - nowDay) / DAY), daysLeft),
     });
   }
   return queued.sort(
@@ -696,7 +702,6 @@ function dateKeyOfUtcDay(utcDay: number): string {
 export function socialCalendarRange(view: SocialCalendarView, anchor: number, timeZone: string, now = anchor): SocialCalendarRange {
   const { year, month, day } = zonedDate(anchor, timeZone);
   const today = socialCalendarDate(now, timeZone);
-  const mondayIndex = (utcDay: number) => (new Date(utcDay).getUTCDay() + 6) % 7;
   let first: number;
   let last: number;
   if (view === 'month') {

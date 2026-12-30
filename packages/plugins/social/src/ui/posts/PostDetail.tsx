@@ -374,7 +374,7 @@ export function QueuedPostDetail(
       ) : null}
       <Stack gap="small">
         <Heading level={3}>
-          {t('plugins.social.detail.thread', 'Thread')}
+          {post.parts.length > 1 ? t('plugins.social.detail.thread', 'Thread') : t('plugins.social.column.post', 'Post')}
         </Heading>
         <ThreadPreview
           account={post.account}
@@ -528,7 +528,7 @@ export function PublishedPostDetail(
       )}
       <Stack gap="small">
         <Heading level={3}>
-          {t('plugins.social.detail.thread', 'Thread')}
+          {post.parts.length > 1 ? t('plugins.social.detail.thread', 'Thread') : t('plugins.social.column.post', 'Post')}
         </Heading>
         <ThreadPreview
           account={post.account}

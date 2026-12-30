@@ -112,6 +112,14 @@ describe('the Social queue', () => {
     ]);
   });
 
+  it('counts weeks as the calendar does, Monday to Sunday', () => {
+    const at = (day: number) => Date.UTC(2026, 11, day, 9, 0);
+    const posts = [6, 7, 8, 13, 14].map((day) => ({ ...SCHEDULED[0]!, id: `dec-${day}`, scheduledAt: at(day),
+      outcome: null, occurrence: undefined, automationEnabled: true }));
+    expect(projectSocialQueue({ posts, accounts: ACCOUNTS, now: NOW, timeZone: ZONE }).map((post) => [post.id, post.group]))
+      .toEqual([['dec-6', 'thisWeek'], ['dec-7', 'nextWeek'], ['dec-8', 'nextWeek'], ['dec-13', 'nextWeek'], ['dec-14', 'later']]);
+  });
+
   it('names each recovery from its owner\u2019s typed fact, never re-deciding it', () => {
     const byId = new Map(queue.map((post) => [post.id, post.attention]));
     expect(byId.get('missed-dark-mode')).toEqual({
