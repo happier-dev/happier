@@ -384,7 +384,7 @@ function remapPlacementParametersInLayer(layer: DesignLayerV1, oldSuffix: string
     if (changed) layer.styles = styles;
 }
 
-function remapFrameParameter(frame: DesignFrameV1, from: string, to: string): DesignFrameV1 {
+export function remapDesignFrameParameter(frame: DesignFrameV1, from: string, to: string): DesignFrameV1 {
     const oldToken = `${designParameterTokenPrefix}${from}`;
     const newToken = `${designParameterTokenPrefix}${to}`;
     const remapCss = (value: string) => value.replace(/--param-[a-zA-Z0-9_-]+/gu,
@@ -1092,7 +1092,7 @@ export function editDesignWorkLayers(work: DesignWorkV1, frameId: string, operat
     };
     if (parameterRenames.length) {
         nextWork.frames = Object.fromEntries(Object.entries(nextWork.frames).map(([id, original]) => {
-            const renamed = parameterRenames.reduce((frame, edit) => remapFrameParameter(frame, edit.from, edit.to), original);
+            const renamed = parameterRenames.reduce((frame, edit) => remapDesignFrameParameter(frame, edit.from, edit.to), original);
             return [id, renamed === original || id === frameId ? renamed
                 : { ...renamed, frameRevision: Math.max(revision, original.frameRevision + 1) }];
         }));

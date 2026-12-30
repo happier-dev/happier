@@ -10,7 +10,8 @@ import { createDesignPackageAssetV1, type DesignPackageAssetV1, type DesignPacka
 import { DESIGN_RASTER_MIME_TYPES, isRasterImage } from './designMediaImport.js';
 import { designMediaAttributionPatch, readDesignMediaAttribution, setDesignMediaAttribution } from './designUnsplashPhoto.js';
 import {
-    collectDesignLayerSubtree, designImageBindingEdit, designLayerLocks, designPlacementScopedKey, isDesignLayerEditLocked, isDesignParameterRangeValue,
+    collectDesignLayerSubtree, copyDesignLayerParameters, designImageBindingEdit, designLayerLocks, designPlacementScopedKey,
+    isDesignLayerEditLocked, isDesignParameterRangeValue, remapDesignFrameParameter, remapDesignLayerCopy,
     type DesignFrameV1, type DesignLayerEditV1, type DesignLayerTreeV1, type DesignParameterV1, type DesignWorkV1,
 } from './designWorkV1.js';
 
@@ -681,6 +682,58 @@ function fillFrame(plan: TemplateFramePlan, frameId: string, row: ReturnType<typ
     return frame;
 }
 
+function planBulkPlacementFields(frame: DesignFrameV1, declarations: ReadonlyMap<string, DesignParameterV1>) {
+    return Object.entries(frame.layerTree.nodes).flatMap(([rootId, layer]) => {
+        if (!readDesignBlockProvenance(layer)) return [];
+        const baseline = readDesignBlockBaseline(layer);
+        if (!baseline) return [];
+        const suffix = designPlacementScopedKey('', rootId);
+        const scoped = [...declarations.keys()].filter(key => key.endsWith(suffix));
+        const aliases = new Map<string, { key: string; authored: string }>();
+        for (const [id, original] of Object.entries(baseline.tree.nodes)) {
+            const current = frame.layerTree.nodes[id];
+            if (current === undefined) continue;
+            const authored = designBlockParameterKey(original);
+            const renamed = readLocallyRenamedTextParameter(baseline, id, current, declarations);
+            if (authored !== undefined && renamed && !renamed.key.endsWith(suffix)) {
+                aliases.set(id, { key: renamed.key, authored });
+            }
+        }
+        return scoped.length || aliases.size ? [{ rootId, suffix, scoped, aliases }] : [];
+    });
+}
+
+/** Bulk rows are new placements, so each copy can keep its own fields and later Inspector edits. */
+function copyBulkPlacementFields(frame: DesignFrameV1, plans: ReturnType<typeof planBulkPlacementFields>,
+    declarations: ReadonlyMap<string, DesignParameterV1>, filled: ReadonlyMap<string, DesignParameterV1>,
+    copiedKeys: Set<string>, copiedFields: DesignParameterV1[]) {
+    if (!plans.length) return frame;
+    const roots = new Map(plans.map(({ rootId }) => [rootId, globalThis.crypto.randomUUID()]));
+    const ids = Object.keys(frame.layerTree.nodes);
+    const { layerTree } = remapDesignLayerCopy(frame.layerTree, index => {
+        const original = ids[index];
+        return original === undefined ? globalThis.crypto.randomUUID() : roots.get(original) ?? original;
+    });
+    let copy = { ...frame, layerTree };
+    for (const { rootId, suffix, scoped, aliases } of plans) {
+        const root = roots.get(rootId)!;
+        const toScoped = (key: string) => designPlacementScopedKey(key.slice(0, -suffix.length), root);
+        const copies = Object.fromEntries(scoped.map(key => [key, toScoped(key)]));
+        for (const key of scoped) copy = remapDesignFrameParameter(copy, key, copies[key]!);
+        for (const [id, { key, authored }] of aliases) {
+            const layer = copy.layerTree.nodes[roots.get(id) ?? id];
+            if (layer?.kind !== 'element') continue;
+            const scopedKey = toScoped(authored);
+            layer.attributes['data-design-param'] = scopedKey;
+            copies[key] = scopedKey;
+        }
+        const keys = Object.keys(copies);
+        for (const key of keys) copiedKeys.add(key);
+        copiedFields.push(...copyDesignLayerParameters(keys.map(key => filled.get(key) ?? declarations.get(key)!), copies));
+    }
+    return copy;
+}
+
 /** Instantiate the whole batch before the caller writes any new Artifacts. */
 export function applyDesignParameters(work: DesignWorkV1, media: DesignParameterMedia | undefined,
     input: DesignParameterBatchInput, existingAssets: DesignParameterAssets | undefined = media?.assets,
@@ -710,6 +763,11 @@ export function applyDesignParameters(work: DesignWorkV1, media: DesignParameter
     const frameBaselines = new Map([...framePlans].map(([id, plan]) => [id, readFrameBindingBaselines(plan, baselineKeys)]));
     const perRow = output === 'per-row';
     const group = !perRow && rows.length > 1;
+    const retainedFields = new Map(retained.map(parameter => [parameter.key, parameter]));
+    const bulkPlacements = group && retained.length ? new Map([...framePlans].map(([id, plan]) =>
+        [id, planBulkPlacementFields(plan.source, retainedFields)] as const)) : undefined;
+    const copiedKeys = new Set<string>();
+    const copiedFields: DesignParameterV1[] = [];
     const outputWorks: DesignParameterWork[] = [];
     function newWork(title?: string): DesignParameterWork {
         const generated = { title, work: { ...work, viewports: outputViewports, assets: [...work.assets], roots: [], nodes: {}, frames: {},
@@ -741,7 +799,11 @@ export function applyDesignParameters(work: DesignWorkV1, media: DesignParameter
             result.work.roots.push(...children);
         }
         for (const [sourceFrameId, frameId] of ids) {
-            const frame = fillFrame(framePlans.get(sourceFrameId)!, frameId, resolved, rowIndex, ids, frameBaselines.get(sourceFrameId)!);
+            let frame = fillFrame(framePlans.get(sourceFrameId)!, frameId, resolved, rowIndex, ids, frameBaselines.get(sourceFrameId)!);
+            const placements = bulkPlacements?.get(sourceFrameId);
+            if (placements?.length) {
+                frame = copyBulkPlacementFields(frame, placements, retainedFields, resolved.filled, copiedKeys, copiedFields);
+            }
             if (viewport) frame.viewportId = viewport.id;
             const { frameRevision, viewportId, modeId } = frame;
             result.work.frames[frameId] = frame;
@@ -749,6 +811,17 @@ export function applyDesignParameters(work: DesignWorkV1, media: DesignParameter
             result.frames.push({ rowIndex, sourceFrameId, frameId, frameRevision,
                 ...(viewportId === undefined ? {} : { viewportId }), ...(modeId === undefined ? {} : { modeId }) });
         }
+    }
+    if (combined && copiedFields.length) {
+        const selected = new Set([...retained.map(field => field.key).filter(key => !copiedKeys.has(key)),
+            ...copiedFields.map(field => field.key)]);
+        for (const frame of Object.values(combined.work.frames)) {
+            for (const layer of Object.values(frame.layerTree.nodes)) {
+                const key = designBlockParameterKey(layer);
+                if (key !== undefined && copiedKeys.has(key)) selected.add(key);
+            }
+        }
+        combined.work.parameters = includeDesignParameterControllers([...retained, ...copiedFields], selected);
     }
     return outputWorks;
 }

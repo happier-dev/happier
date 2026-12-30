@@ -1381,3 +1381,52 @@ it.each([
         mutationId: 'undo-saved-headline-update', edits: frames.map(({ frameId, inverse }) => ({ frameId, operations: inverse })) }, context);
     expect(readWork('saved').parameters).toEqual(saved.parameters);
 });
+
+it('keeps the next Fill of an untouched Bulk slide independent of its sibling edit', async () => {
+    const { rows, seed, invoke, readWork, context } = setup();
+    const { planDesignPlacementParameterEdit, projectDesignPlacementParameters } = await import('../artifacts/designParameters.js');
+    const originalCaption = 'Original headline';
+    seed('system', { ...system, blocks: [{ id: 'hero', title: 'Hero', revision: 1,
+        parameters: [{ key: 'headline', kind: 'text', label: 'Headline', required: true, defaultValue: originalCaption }],
+        layerTree: importDesignHtml('<h1 data-design-param="headline">Original headline</h1>'),
+    }] });
+    await invoke(ids.insert, { ref: ref('target'), expectedRevision: revision,
+        frameId: 'frame', systemRef: ref('system'), blockId: 'hero' });
+    const key = readWork('target').parameters![0]!.key;
+    const created = await designActions[DESIGN_ACTION_IDS.templateApply].run({
+        ref: ref('target'), revision: rows.get('target')!.revision, title: 'Bulk headlines', output: 'single-work',
+        rows: [{ values: { [key]: 'Personal' } }, { values: { [key]: originalCaption } }],
+    }, context) as { works: { ref: { artifactId: string }; frames: { frameId: string }[] }[] };
+    const [bulk] = created.works;
+    const [first, second] = bulk!.frames.map(frame => frame.frameId);
+    // Keep the grouped result at a distinct Artifact ID when the storage fixture creates the next copy.
+    const bulkId = 'bulk';
+    seed(bulkId, readWork(bulk!.ref.artifactId));
+    const fillSlide = async (frameId: string) => {
+        const filled = await designActions[DESIGN_ACTION_IDS.templateApply].run({
+            ref: ref(bulkId), revision: rows.get(bulkId)!.revision, frameIds: [frameId], title: 'Fill slide', rows: [{ values: {} }],
+        }, context) as { works: { ref: { artifactId: string }; frames: { frameId: string }[] }[] };
+        const [copy] = filled.works;
+        return serializeDesignMarkup(readWork(copy!.ref.artifactId).frames[copy!.frames[0]!.frameId]!.layerTree);
+    };
+    expect(await fillSlide(second!)).toContain('>Original headline</h1>');
+
+    const before = readWork(bulkId);
+    const rootId = before.frames[first!]!.layerTree.roots[1]!;
+    const [field] = projectDesignPlacementParameters(before, first!, rootId);
+    const { operations } = planDesignPlacementParameterEdit(before, first!, rootId, field!.parameter.key, 'Edited headline');
+    const change = await designActions[DESIGN_ACTION_IDS.edit].run({
+        ref: ref(bulkId), expectedRevision: rows.get(bulkId)!.revision, mutationId: 'edit-first-slide',
+        frameId: first!, expectedFrameRevision: before.frames[first!]!.frameRevision, operations,
+    }, context) as { result: { inverse: Parameters<typeof editDesignWorkLayers>[2] } };
+    expect(serializeDesignMarkup(readWork(bulkId).frames[second!]!.layerTree)).toContain('>Original headline</h1>');
+    expect(await fillSlide(second!)).toContain('>Original headline</h1>');
+    expect(await fillSlide(first!)).toContain('>Edited headline</h1>');
+
+    await designActions[DESIGN_ACTION_IDS.edit].run({
+        ref: ref(bulkId), expectedRevision: rows.get(bulkId)!.revision, mutationId: 'undo-first-slide-edit',
+        frameId: first!, expectedFrameRevision: readWork(bulkId).frames[first!]!.frameRevision, operations: change.result.inverse,
+    }, context);
+    expect(await fillSlide(first!)).toContain('>Personal</h1>');
+    expect(await fillSlide(second!)).toContain('>Original headline</h1>');
+});
