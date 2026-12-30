@@ -249,10 +249,14 @@ export const designPanelStartAction = {
                 throw new PluginError({ code: session ? 'session_target_unavailable' : 'design_content_unavailable',
                     message: 'Select Design references on this Home.' });
             }
-            const priorDirections = previousInputs?.mode === mode && Array.isArray(previousInputs.engines)
-                ? readDesignPanelGeneration(previousInputs).directions?.slice(0, previousInputs.engines.length) : undefined;
-            const roundGeneration = generation ?? (previous && note !== undefined
-                ? { directions: designPanelExploreDirections(mode, engines.length, priorDirections) } : {});
+            const priorEngineCount = previousInputs?.mode === mode && Array.isArray(previousInputs.engines)
+                ? previousInputs.engines.length : undefined;
+            const priorGeneration = priorEngineCount === undefined ? undefined : readDesignPanelGeneration(previousInputs);
+            // Recover the assignment that was refused before drawing.
+            const roundGeneration = generation
+                ?? (recoveryRunId && priorEngineCount === engines.length ? priorGeneration : undefined)
+                ?? (previous && note !== undefined
+                    ? { directions: designPanelExploreDirections(mode, engines.length, priorGeneration?.directions?.slice(0, priorEngineCount)) } : {});
             const drawing = engines.map(selectEngine);
             const judging = judgeEngine == null ? [] : [selectEngine(judgeEngine)];
             const [openedKeptParts] = openingKeptParts ? await openingKeptParts : [];

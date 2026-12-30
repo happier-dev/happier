@@ -3800,6 +3800,88 @@ describe('Design Panel journeys from the mounted card', () => {
         expect(executeAction.mock.calls.map(([id]) => id)).toEqual([WORKFLOW_RUN_GET_ACTION_ID_V1]);
     });
 
+    it('draws the fresh Explore assignment after shortening a refused brief', async () => {
+        const seed = createPricingHeroResult();
+        const part = pinned('destination');
+        const target = { ref: part.ref, revision: part.revision,
+            frames: [{ frameId: part.frameId, frameRevision: part.frameRevision }] };
+        const brief = 'Explain the plans';
+        const oversizedNote = 'Rejected wording ' + '"'.repeat(70_000);
+        const runs = new Map<string, Record<string, unknown>>();
+        const first = globalThis.crypto.randomUUID();
+        const rejected = globalThis.crypto.randomUUID();
+        const oversized = globalThis.crypto.randomUUID();
+        const retried = globalThis.crypto.randomUUID();
+        function getRun(requested: string) {
+            const loaded = get({ finished: true, inputs: runs.get(requested) });
+            return requested === oversized
+                ? { ...loaded, run: { ...loaded.run, id: requested, state: 'failed', errorCode: 'workflow_input_too_large' } }
+                : { ...loaded, run: { ...loaded.run, id: requested } };
+        }
+        const context = {
+            plugin: { id: DESIGN_PLUGIN_ID, version: '0.0.0' }, signal: new AbortController().signal,
+            sessionTargetsV1: { targets: [targetSession] },
+            services: { actions: { async execute(id: string, value: { runId: string; inputs: Record<string, unknown> }) {
+                if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return getRun(value.runId);
+                if (id === 'session.board.get') return { layout: null };
+                expect(id).toBe(WORKFLOW_RUN_START_ACTION_ID_V1);
+                runs.set(value.runId, value.inputs);
+                return { kind: 'started' };
+            } } },
+        } as unknown as PluginAccountActionContext;
+        const start = (input: Record<string, unknown>) => designPanelStartAction.run({ sessionId: targetSession.sessionId, ...input }, context);
+        const variants = DESIGN_PANEL_WORKFLOW.definition.blocks.find(block => block.id === 'variants');
+        const draft = variants?.kind === 'loop' ? variants.body.find(block => block.id === 'draft') : undefined;
+        if (draft?.kind !== 'step') throw new Error('Missing drawing step');
+        const task = (id: string) => materializeWorkflowStepInput({
+            document: { text: draft.document.text, references: draft.document.references ?? [], attachments: draft.document.attachments ?? [] },
+            references: draft.input,
+            runtime: {
+                inputs: runs.get(id) as Parameters<typeof materializeWorkflowStepInput>[0]['runtime']['inputs'],
+                item: { index: 0, position: 1, count: 1, value: null },
+                resolveResult: async () => ({ work: JSON.parse(JSON.stringify(seed)) }),
+                resolveWorkspace: async () => { throw new Error('Drawing unexpectedly opened a workspace'); },
+            },
+        });
+        await start({ runId: first, brief, mode: 'approaches', target, engines: ['agent:happier.agent.codex/codex'] });
+        await start({ runId: rejected, previous: { runId: first, round: 1 }, note: '' });
+        const rejectedTask = await task(rejected);
+        const previous = { runId: rejected, round: 2 };
+        await start({ runId: oversized, previous, note: oversizedNote });
+        await expect(task(oversized)).rejects.toMatchObject({ code: 'workflow_input_too_large' });
+
+        const snapshot: ComposerSnapshotV1 = {
+            revision: 1, text: '', ref: { kind: 'session', sessionId: targetSession.sessionId },
+            references: [], attachments: [], layout: 'wrap',
+            capabilities: { text: true, references: true, attachments: true, submit: true },
+            state: { focused: false, editable: true, submittable: true, submitting: false, running: false },
+        };
+        let operations: ReturnType<typeof ComposerTransactionV1Schema.parse>['operations'] = [];
+        const mounted = await mountJourney(oversized, {
+            executeAction: async id => {
+                expect(id).toBe(WORKFLOW_RUN_GET_ACTION_ID_V1);
+                return getRun(oversized);
+            },
+            readComposer: async () => ({ status: 'ready', snapshot }),
+            applyComposer: async (_ref, transaction) => {
+                operations = ComposerTransactionV1Schema.parse(transaction).operations;
+                return { status: 'applied', revision: 2 };
+            },
+            focusComposer: async () => ({ status: 'focused' }),
+        });
+        await mounted.click('Edit Brief');
+        const add = operations.find(op => op.kind === 'attachment.add');
+        const badge = designExploreDispatchContext(DesignExploreAttachmentValueSchema.parse(add?.value.value));
+        expect(operations).toContainEqual({ kind: 'text.set', text: `${brief}\n\n${oversizedNote}` });
+        await start({ runId: retried, previous: badge.previous, mode: badge.mode, note: brief });
+        const recoveredTask = await task(retried);
+        expect(recoveredTask.text).not.toContain('Rejected wording');
+        expect(runs.get(retried)).toMatchObject({ previous, previousBoardItemId: rejected, request: { brief } });
+        expect(recoveredTask.text).not.toBe(rejectedTask.text);
+        expect(runs.get(oversized)?.request).toHaveProperty('directions', expect.any(Array));
+        expect(runs.get(retried)?.request).toHaveProperty('directions', (runs.get(oversized)?.request as { directions: string[] }).directions);
+    });
+
     it('resends a Change parts recovery with the failed round’s accepted overrides', async () => {
         const previous = { runId: globalThis.crypto.randomUUID(), round: 1 };
         const pinnedPart = pinned('destination');
