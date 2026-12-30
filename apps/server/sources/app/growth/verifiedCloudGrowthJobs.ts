@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { isPluginError, PluginError } from '@happier-dev/cli-common/plugins/errors';
-import { WorkflowAcceptedCloudSnapshotV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import { WorkflowAcceptedCloudSnapshotV1Schema, type WorkflowAcceptedCloudSnapshotV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import type { CloudWorkflowTemplateOutput } from '@/app/workflows/settleCloudWorkflowTemplateOutput';
 import { AutomationCloudGrowthLearningTargetSchema, AutomationCloudGscCredentialSchema, AutomationCloudSeoCrawlTargetSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
@@ -62,7 +62,12 @@ export async function freezeCloudGrowthLearningOccurrence(input: Readonly<{
     return accepted ? { kind: entry.kind, target, ...accepted } : null;
 }
 
-export const CloudGrowthLearningOccurrenceSchema = z.strictObject({
+export const CloudGrowthLearningOccurrenceSchema: z.ZodType<{
+    kind: 'social' | 'seo';
+    target: z.infer<typeof AutomationCloudGrowthLearningTargetSchema>;
+    accepted: WorkflowAcceptedCloudSnapshotV1;
+    blockId: string;
+}> = z.strictObject({
     kind: z.enum(['social', 'seo']), target: AutomationCloudGrowthLearningTargetSchema,
     accepted: WorkflowAcceptedCloudSnapshotV1Schema, blockId: z.string().min(1),
 });
