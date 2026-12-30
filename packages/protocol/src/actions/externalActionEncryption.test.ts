@@ -1,3 +1,4 @@
+import { REVIEW_NEW_ROUND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
 import { doesExternalActionConsumeRequesterAccountContentV1, projectExternalActionMachineRuntimeDemandV1, readExternalActionMachineRuntimeDemandV1 } from './actionSpecs.js';
 import { SETTINGS_GET_ACTION_ID_V1 } from './settingsDeclarationActionIdsV1.js';
 import { HELPER_QUIET_REPORT_SETTING_ANCHOR } from './settingsDeclarationGetInputV1.js';
@@ -70,6 +71,79 @@ describe('whole external Action encryption', () => {
     expect(openExternalActionRequestV2({ ...options, envelope: { ...request, designBuildArtifactId: 'design-b' } })).toBeNull();
     const { designBuildArtifactId: _artifactId, ...missing } = { ...request, designBuildArtifactId: 'design-a' };
     expect(openExternalActionRequestV2({ ...options, envelope: missing })).toBeNull();
+  });
+
+  it('binds only the selected Document edition for a Workflow Review New round', () => {
+    const { credentialId: _credentialId, ...root } = binding;
+    const accountRoot = { ...root, actionId: REVIEW_NEW_ROUND_ACTION_ID_V1,
+      authentication: { kind: 'account', tokenEpoch: 1 } } as const;
+    const options = { binding: accountRoot, material, randomBytes,
+      projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 };
+    const subject = { kind: 'document', artifactId: 'release-notes', bodyVersion: 7 };
+    const input = { runId: 'workflow-run', continuedReviewId: 'review', subject };
+    const envelope = sealExternalActionRequestV2({ ...options, input, writePolicy: predecessorPolicy });
+    expect(envelope.reviewDocumentSubject).toEqual(subject);
+    expect(openExternalActionRequestV2({ ...options, envelope })).toEqual({ input });
+    expect(openExternalActionRequestV2({ ...options,
+      envelope: { ...envelope, reviewDocumentSubject: { ...subject, bodyVersion: 8 } } })).toBeNull();
+
+    const signed = ExternalActionExecutionAuthorizationBindingV1Schema.parse({
+      ...accountRoot, machineId: root.target.machineId, installationId: 'installation',
+      custodianAccountId: root.accountId, accountEncryptionMode: 'e2ee',
+      reviewDocumentSubject: subject, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+    });
+    const target = { actionId: accountRoot.actionId, machineId: root.target.machineId };
+    expect(isExternalActionAuthorizationBoundToEnvelope(signed, { ...target, envelope })).toBe(true);
+    expect(isExternalActionAuthorizationBoundToEnvelope({ ...signed, reviewDocumentSubject: { ...subject, bodyVersion: 8 } },
+      { ...target, envelope })).toBe(false);
+
+    const legacy = sealExternalActionRequestV2({ ...options,
+      input: { runId: input.runId }, writePolicy: predecessorPolicy });
+    expect(legacy.reviewDocumentSubject).toBeUndefined();
+    const native = sealExternalActionRequestV2({ ...options,
+      input: { ...input, target: { kind: 'detached' } }, writePolicy: predecessorPolicy });
+    expect(native.reviewDocumentSubject).toEqual(subject);
+    const invalid = sealExternalActionRequestV2({ ...options,
+      input: { subject }, writePolicy: predecessorPolicy });
+    expect(invalid.reviewDocumentSubject).toBeUndefined();
+  });
+
+  it('binds the selected edition of a signed-in Review Workflow replay', () => {
+    const { credentialId, ...root } = binding;
+    const accountRoot = { ...root, actionId: WORKFLOW_RUN_START_ACTION_ID_V1,
+      authentication: { kind: 'account', tokenEpoch: 1 } } as const;
+    const options = { binding: accountRoot, material, randomBytes,
+      projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 };
+    const subject = { kind: 'document', artifactId: 'release-notes', bodyVersion: 7 };
+    const replay = { runId: '60cded38-9ee9-4005-af82-f3cb89d7ddfd', intent: 'another_round', subject };
+    const input = {
+      runId: 'a8c5c6e7-dbb8-40e1-8c43-9cd50b4f2509',
+      source: { kind: 'inline', definition: { blocks: ['replay'] }, replay },
+    };
+    const envelope = sealExternalActionRequestV2({ ...options, input, writePolicy: predecessorPolicy });
+    expect(envelope.reviewDocumentSubject).toEqual(subject);
+    expect(openExternalActionRequestV2({ ...options, envelope })).toEqual({ input });
+    expect(openExternalActionRequestV2({ ...options,
+      envelope: { ...envelope, reviewDocumentSubject: { ...subject, bodyVersion: 8 } } })).toBeNull();
+
+    const signed = {
+      ...accountRoot, machineId: root.target.machineId, installationId: 'installation',
+      custodianAccountId: root.accountId, accountEncryptionMode: 'e2ee',
+      reviewDocumentSubject: subject, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+    };
+    expect(ExternalActionExecutionAuthorizationBindingV1Schema.safeParse(signed).success).toBe(true);
+    expect(ExternalActionExecutionAuthorizationBindingV1Schema.safeParse({ ...signed, custodianAccountId: 'another-account' }).success).toBe(false);
+    const { authentication: _authentication, reviewDocumentSubject, ...tokenRoot } = signed;
+    const scopedToken = { ...tokenRoot, credentialId, principalId: 'principal', grant: {
+      v: 1, actions: { families: [], ids: [WORKFLOW_RUN_START_ACTION_ID_V1] },
+      targets: { machines: [root.target.machineId], sessions: [] }, approve: false, origins: [],
+      models: null, permissionModes: null, create: null,
+    } };
+    expect(ExternalActionExecutionAuthorizationBindingV1Schema.safeParse(scopedToken).success).toBe(true);
+    expect(ExternalActionExecutionAuthorizationBindingV1Schema.safeParse({ ...scopedToken, reviewDocumentSubject }).success).toBe(false);
+    const ordinary = sealExternalActionRequestV2({ ...options, writePolicy: predecessorPolicy,
+      input: { ...input, source: { ...input.source, replay: { runId: replay.runId } } } });
+    expect(ordinary.reviewDocumentSubject).toBeUndefined();
   });
 
   it('binds selected Review comments to token roots while preserving signed-in Account roots', () => {

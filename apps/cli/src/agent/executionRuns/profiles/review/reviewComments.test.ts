@@ -1,3 +1,5 @@
+import { DocPassageRefV1Schema } from '@happier-dev/protocol/artifacts/artifactCollaborationV1';
+import { locateDocPassageV1 } from '@happier-dev/protocol/artifacts/artifactPassageV1';
 import { DEFAULT_AGENT_ID } from '@happier-dev/protocol/agents/defaultAgent';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { readCapturedField } from '@/testkit/http/capturedRequest';
@@ -22,6 +24,7 @@ import {
   deriveReviewCommentStructuralMutationV1,
   splitReviewCommentV1,
   sealReviewCommentSensitiveEnvelopeV1,
+  openReviewCommentSensitiveEnvelopeV1,
   type ReviewCommentCreateRequestV1,
   type ReviewCommentPreparedRecordV1,
   createReviewCommentPrincipalSigningInputV1,
@@ -188,6 +191,72 @@ afterEach(async () => {
 });
 
 describe('canonical review Run comments', () => {
+  it('reopens a Document finding with its original sentence when a later edition removes it', async () => {
+    const quote = 'The switch turns on automatically.';
+    const markdown = `In stand-by, the controller waits. ${quote} Record the result.
+
+Repeat. Repeat.`;
+    const revision = { headerVersion: 4, bodyVersion: 7 };
+    const ref = { kind: 'doc', artifactId: 'release-notes', serverId: 'home-a' };
+    const stored: ReturnType<typeof plainStoredComment>[] = [];
+    vi.mocked(axios.post).mockImplementation(async (_url, body) => {
+      const comment = commentForCreate(body);
+      stored.push(plainStoredComment(comment));
+      return { status: 200, data: { comment, replayed: false } };
+    });
+
+    await expect(service().materialize({ run: { ...run(), intentInput: {
+      reviewReviewerId: 'claude', scope: 'document',
+      subject: { kind: 'document', artifactId: ref.artifactId, bodyVersion: revision.bodyVersion },
+      reviewDocumentEdition: { ref, title: 'Release notes', markdown, revision },
+    } }, reviewedFingerprint: null, findings: [
+      { ...findings[1]!, id: 'precise', evidence: quote },
+      { ...findings[1]!, id: 'ambiguous', evidence: 'Repeat.' },
+    ] })).resolves.toMatchObject({ status: 'materialized', commentIds: ['comment-precise', 'comment-ambiguous'] });
+
+    const [precise, ambiguous] = stored.map(({ structural, sensitiveEnvelope }) => {
+      const opened = openReviewCommentSensitiveEnvelopeV1({ structural, envelope: sensitiveEnvelope, mode: 'plain' });
+      if (opened.status !== 'available') throw new Error('Review finding could not be opened');
+      return opened.comment;
+    });
+    expect(precise).toMatchObject({ anchor: { kind: 'doc_passage', passage: { ref, revision, quote } } });
+    expect(ambiguous).toMatchObject({ anchor: { kind: 'finding', findingId: 'ambiguous' } });
+    const target = DocPassageRefV1Schema.parse(precise?.anchor && 'passage' in precise.anchor ? precise.anchor.passage : undefined);
+    expect(locateDocPassageV1({ target, source: markdown, revision })).toEqual({ state: 'exact', range: target.range });
+    expect(locateDocPassageV1({ target, source: markdown.replace(quote, ''),
+      revision: { ...revision, bodyVersion: revision.bodyVersion + 1 } })).toEqual({ state: 'detached' });
+  });
+
+  it('keeps the same finding on different saved Document editions separately anchored', async () => {
+    const ref = { kind: 'doc', artifactId: 'release-notes', serverId: 'home-a' };
+    const published: ReviewCommentV1[] = [];
+    vi.mocked(axios.post).mockImplementation(async (_url, body) => {
+      const comment = commentForCreate(body);
+      published.push(comment);
+      return { status: 200, data: { comment, replayed: false } };
+    });
+
+    for (const [bodyVersion, quote] of [[7, 'Restart the controller.'], [8, 'Replace the controller.'],
+      [8, 'Replace the controller.']] as const) {
+      await expect(service().materialize({ run: { ...run(), intentInput: {
+        reviewReviewerId: 'claude', scope: 'document',
+        subject: { kind: 'document', artifactId: ref.artifactId, bodyVersion },
+        reviewDocumentEdition: {
+          ref, title: 'Release notes', markdown: quote, revision: { headerVersion: 4, bodyVersion },
+        },
+      } }, reviewedFingerprint: null, findings: [{ ...findings[1]!, evidence: quote }] }))
+        .resolves.toMatchObject({ status: 'materialized' });
+    }
+
+    expect(published).toMatchObject([
+      { anchor: { kind: 'doc_passage', passage: { revision: { bodyVersion: 7 }, quote: 'Restart the controller.' } } },
+      { anchor: { kind: 'doc_passage', passage: { revision: { bodyVersion: 8 }, quote: 'Replace the controller.' } } },
+      { anchor: { kind: 'doc_passage', passage: { revision: { bodyVersion: 8 }, quote: 'Replace the controller.' } } },
+    ]);
+    expect(published[0]?.findingIdentity).not.toEqual(published[1]?.findingIdentity);
+    expect(published[1]?.findingIdentity).toEqual(published[2]?.findingIdentity);
+  });
+
   it('publishes the saved location without attaching current workspace contents', async () => {
     vi.mocked(axios.post).mockImplementation(async (_url, body) => ({ status: 200,
       data: { comment: commentForCreate(body), replayed: false } }));
@@ -2312,3 +2381,22 @@ it.each([
     expect((await records.read(reviewRound.reviewId))?.rounds.map(round => round.state)).toEqual(['failed', 'running']);
   }
 }));
+
+it('retains the saved Document edition when a detached native Review starts another round', async () => {
+  const subject = { kind: 'document' as const, artifactId: 'release-notes', bodyVersion: 1 };
+  const records = createInMemoryReviewRecordPortV1();
+  const { reviewRound } = await records.start({
+    reviewId: 'document-review', title: 'Release notes', subjectKind: 'document', subject,
+    sourceKind: 'direct', reviewerIds: ['step-1-reviewer-1'], startedAt: 1, initialState: 'completed',
+  });
+  const reviewComments = createReviewRunCommentService({
+    cwd: root, scope: { workspace }, execute: async () => ({ items: [], cursor: null }), reviewRecords: records,
+  });
+  await reviewComments.prepareNewRound({ ...run(), sessionId: null, status: 'succeeded', intentInput: {
+    reviewRound, instructions: 'Review the clarity of the release notes.', scope: 'document', subject,
+    reviewers: [{ kind: 'engine', engineId: DEFAULT_AGENT_ID }],
+  } });
+  expect((await records.read(reviewRound.reviewId))?.rounds).toMatchObject([
+    { ordinal: 1, subject }, { ordinal: 2, subject },
+  ]);
+});

@@ -503,6 +503,7 @@ export function createCliActionHost(params: CliActionExecutorParams):
         ? { hostExternalSessionAction: params.hostExternalSessionAction }
         : {}),
       ...accountServerActionPorts,
+      readRestrictedReviewDocumentEdition: authorization => readRequesterReviewKey(authorization)?.documentEdition,
       ...(params.presentUserActionConfirmation ? { presentUserActionConfirmation: params.presentUserActionConfirmation } : {}),
       ...(personalSavedSecretActionExecute ? { personalSavedSecretActionExecute } : {}),
       ...(params.projectWorkerAction ? { projectWorkerAction: params.projectWorkerAction } : {}),

@@ -45,7 +45,7 @@ import { bindExternalActionExecutionAuthorizationHttpPathV1, projectExternalActi
 import { ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/refreshCredential';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionOutputDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
-import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema, ExternalActionRequestEnvelopeV2Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { readExternalActionReviewDocumentSubjectEnvelopeV1, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema, ExternalActionRequestEnvelopeV2Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { projectExternalActionRegistryAppUpdateEnvelopeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1, isExternalActionAuthorizationBoundToEnvelope } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, sealMcpServerCatalogContentV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
@@ -3132,7 +3132,8 @@ describe('captured Account Action response decoding', () => {
         }
     });
 
-    it.each(['allowed', 'off', 'machine sign-in', 'left out', 'unreadable'] as const)('uses the saved setting and Reviewer Role for an encrypted Review on another Account’s Machine (%s)', async saved => {
+    it.each(['allowed', 'off', 'machine sign-in', 'left out', 'unreadable', 'exact Document', 'unavailable exact Document'] as const)(
+        'uses the saved setting and Reviewer Role for an encrypted Review on another Account’s Machine (%s)', async saved => {
         const { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
         const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
         const secret = new Uint8Array(32).fill(71);
@@ -3163,8 +3164,39 @@ describe('captured Account Action response decoding', () => {
         const root = { ...binding, actionId, requestId: 'guest-encrypted-review' };
         const actionPath = `/v1/actions/${actionId}`;
         const authorizationPath = bindExternalActionExecutionAuthorizationHttpPathV1(actionId);
+        const isDocument = saved === 'exact Document' || saved === 'unavailable exact Document';
+        const document = {
+            ref: { kind: 'doc', artifactId: 'private-guest-review-document', serverId: root.serverIdentityId },
+            revision: { headerVersion: 4, bodyVersion: 7 },
+            title: 'Release notes',
+            markdown: 'The reviewer should check the manual rollback.',
+        };
+        const subject = { kind: 'document' as const, artifactId: document.ref.artifactId, bodyVersion: document.revision.bodyVersion };
+        if (isDocument) {
+            const { sealOwnResourceDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
+            const { ArtifactEncryption } = await import('@/sync/encryption/artifactEncryption');
+            const documentKey = new Uint8Array(32).fill(25);
+            const codec = new ArtifactEncryption(documentKey);
+            const selectedIsCurrent = saved === 'exact Document';
+            homes.artifacts(serverId).replaceStoredRow({
+                id: document.ref.artifactId, kind: 'other', ownerAccountId: captured.accountId, access: 'owner',
+                encryptionMode: 'e2ee', publicAudience: 'none', headerVersion: document.revision.headerVersion,
+                bodyVersion: selectedIsCurrent ? subject.bodyVersion : subject.bodyVersion + 1,
+                seq: 1, createdAt: 1, updatedAt: 1,
+                header: await codec.encryptHeader({ v: 1, kind: 'prompt_doc.v2', title: document.title }),
+                body: await codec.encryptBody({ body: JSON.stringify({ v: 1, createdAtMs: 1, updatedAtMs: 1,
+                    markdown: selectedIsCurrent ? document.markdown : 'The newer edition says rollback is automatic.',
+                }) }),
+                dataEncryptionKey: encodeBase64(sealOwnResourceDataKeyEnvelopeV1({ purpose: 'artifact', dataKey: documentKey,
+                    contentRoot: deriveAccountContentRootV2(secret), randomBytes: getRandomBytes })),
+            });
+            if (!selectedIsCurrent) homes.answer(serverId, `GET /v1/artifacts/${subject.artifactId}/revisions/${subject.bodyVersion}`, {
+                status: 404, body: { error: 'Artifact not found' },
+            });
+        }
         const input = {
             target: { kind: 'detached' }, instructions: 'Review the repository.', cwd: '/guest-review',
+            ...(isDocument ? { scope: 'document' as const, subject } : {}),
             reviewers: [{ kind: 'engine', engineId: 'codex', connectedServices: null,
                 ...(saved === 'machine sign-in' ? {} : { runnerAgentTarget: { kind: 'agent',
                     identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } }) }],
@@ -3200,10 +3232,12 @@ describe('captured Account Action response decoding', () => {
             }) } } });
         homes.answer(serverId, authorizationPath, { select: body => {
             const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            const reviewDocumentSubject = readExternalActionReviewDocumentSubjectEnvelopeV1({ actionId, envelope });
             return { body: { v: 1, token: 'home-review-proof',
                 binding: { ...root, machineId, installationId, admittedMachineRole: 'manage',
                     accountEncryptionMode: 'e2ee', custodianAccountId: custodian.accountId,
                     restrictedReviewStartCodec: true,
+                    ...(reviewDocumentSubject ? { reviewDocumentSubject } : {}),
                     requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
                     ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}) },
                 installationRecipient: { ...installationRecipientAnswerFixture(installation, installationId), accessClass: 'full' },
@@ -3211,6 +3245,7 @@ describe('captured Account Action response decoding', () => {
         } });
         const result = { reviewId: 'accepted-review', status: 'started' };
         const received = vi.fn();
+        let installedDocumentEdition: unknown;
         homes.answer(serverId, actionPath, { select: async body => {
             const { envelope, executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             if (!executionAuthorization || envelope.v !== 2) throw new Error('Expected the Home-admitted encrypted Review');
@@ -3240,6 +3275,7 @@ describe('captured Account Action response decoding', () => {
             expect(opened.reviewRoles).toEqual({ changes: { status: 'ready', overrides: { reviewer: changedReviewer } },
                 own: { status: 'ready', entries: [] }, leftOut: [] });
             received(opened.invocation?.requesterPolicy);
+            installedDocumentEdition = opened.restrictedReviewBirth.documentEdition;
             expect(openExternalActionRequestV2({ envelope, binding: encryptionBinding, material: opened.material,
                 projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 })?.input).toEqual(input);
             return { body: prepareExternalActionResponseV2({ request: envelope, binding: encryptionBinding, executedMachineId: machineId,
@@ -3255,7 +3291,10 @@ describe('captured Account Action response decoding', () => {
             expect.soft(dispatched).toMatchObject({ ok: false, errorCode: 'action_disabled', effectAttempted: false });
             expect(homes.requestsFor(authorizationPath)).toHaveLength(0);
             expect(homes.requestsFor(actionPath)).toHaveLength(0);
-        } else if (saved !== 'allowed') {
+        } else if (saved === 'unavailable exact Document') {
+            expect.soft(dispatched).toMatchObject({ ok: false, errorCode: 'artifact_revision_unavailable', effectAttempted: false });
+            expect(homes.requestsFor(actionPath)).toHaveLength(0);
+        } else if (saved !== 'allowed' && saved !== 'exact Document') {
             expect(dispatched).toMatchObject({ ok: false, effectAttempted: false, errorCode: {
                 'machine sign-in': 'requester_agent_credential_isolation_unavailable',
                 'left out': 'role_target_unavailable',
@@ -3271,6 +3310,7 @@ describe('captured Account Action response decoding', () => {
             expect(homes.requestsFor(actionPath)).toHaveLength(0);
         } else {
             expect(dispatched).toEqual({ ok: true, result });
+            if (saved === 'exact Document') expect(installedDocumentEdition).toEqual(document);
             expect(received).toHaveBeenCalledExactlyOnceWith({
                 actionId, requestId: root.requestId, approvalRequired: false,
             });

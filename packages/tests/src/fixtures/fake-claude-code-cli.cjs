@@ -1576,7 +1576,7 @@ async function runSdkStreamUntilEof() {
       continue;
     }
 
-    if (scenario === 'review-json' || scenario === 'incident-workflow') {
+    if ((scenario === 'review-json' && sessionActionIndex < 0) || scenario === 'incident-workflow') {
       if (promptText.includes('Question for the guest conversation:')) {
         emitSdk(createAssistantMessage([{ type: 'text', text: fakeClaudeEchoResponseText(promptText) }]));
         emitSdk(createResultSuccess());

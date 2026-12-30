@@ -26,8 +26,8 @@ export { ReviewRoundBindingV1Schema } from './reviewRoundBindingV1.js';
 export type { ReviewRoundBindingV1 } from './reviewRoundBindingV1.js';
 export { REVIEW_ARTIFACT_KIND_V1 } from '../artifacts/artifactKindV1.js';
 
-import { ReviewRoundStateV1Schema, ReviewSourceKindV1Schema, ReviewSubjectKindV1Schema } from './reviewKindsV1.js';
-import type { ReviewRoundStateV1, ReviewSourceKindV1, ReviewSubjectKindV1 } from './reviewKindsV1.js';
+import { ReviewDocumentSubjectV1Schema, ReviewRoundStateV1Schema, ReviewSourceKindV1Schema, ReviewSubjectKindV1Schema } from './reviewKindsV1.js';
+import type { ReviewDocumentSubjectV1, ReviewRoundStateV1, ReviewSourceKindV1, ReviewSubjectKindV1 } from './reviewKindsV1.js';
 export {
   ReviewRoundStateV1Schema, ReviewSourceKindV1Schema, ReviewSubjectKindV1ProtocolSchema, ReviewSubjectKindV1Schema,
   type ReviewRoundStateV1, type ReviewSourceKindV1, type ReviewSubjectKindV1,
@@ -144,6 +144,7 @@ const ReviewSubjectCoverageV1Schema = z.strictObject({
   && (scope !== 'whole' || filesRead === totalFiles)));
 
 export const ReviewArtifactBodyV1Schema = z.strictObject({ v: z.literal(1), rounds: z.array(z.strictObject({
+  subject: z.optional(ReviewDocumentSubjectV1Schema),
   ordinal: z.number().check(z.int(), z.minimum(1)), comparisonId: z.optional(z.string()),
   comparisonCapture: z.optional(ReviewRoundComparisonCaptureV1Schema),
   reviewedHead: z.optional(z.string().check(z.minLength(1))),
@@ -251,7 +252,7 @@ export interface ReviewArtifactTransportV1 {
   update(input: Readonly<{ artifactId: string; expectedRevision: Revision; header: Readonly<Record<string, unknown>>; body: string; reviewMetadata?: ReviewMetadataWriteV1; signal?: AbortSignal }>): Promise<Readonly<{ ok: true; revision: Revision } | { ok: false; errorCode: string }>>;
 }
 export type ReviewRoundStartV1 = Readonly<{ reviewId: string; title: string; subjectKind: ReviewSubjectKindV1;
-  requestedBy?: ActionActorV1;
+  requestedBy?: ActionActorV1; subject?: ReviewDocumentSubjectV1;
   sourceKind: ReviewSourceKindV1; projectSourceId?: string; projectOwner?: ArtifactOwnerV1;
   workflowId?: string; workflowRunId?: string; comparisonId?: string;
   /** The composed round can run in a child of the source Workflow. */
@@ -364,6 +365,8 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
       const start = async (row: Opened | null, update: ReviewArtifactTransportV1['update']): Promise<ReviewRecordStartResultV1> => {
         if (input.newRound && !row) refused('artifact_not_found');
         const previous = row ? openReviewArtifactV1(row) : null;
+        const previousSubject = previous?.rounds.at(-1)?.subject;
+        if (previous && previousSubject?.artifactId !== input.subject?.artifactId) refused('invalid_parameters');
         const retrySource = input.retryWorkflowRunId && previous?.rounds.find(round => round.runs.some(run =>
           run.kind === 'workflow' && run.runId === input.retryWorkflowRunId));
         const retryFromRuns = retrySource && Object.fromEntries((retrySource.reviewerOutcomes ?? [])
@@ -423,6 +426,7 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
           ...(comparisonSubjectKind ? { comparisonSubjectKind } : {}),
           ...(previous?.implementationRunIds ? { implementationRunIds: previous.implementationRunIds } : {}),
           title: previous?.title ?? input.title, rounds: [...previous?.rounds ?? [], { ordinal,
+            ...(input.subject ? { subject: input.subject } : {}),
             ...(comparisonId ? { comparisonId } : {}),
             ...(input.reviewedHead ? { reviewedHead: input.reviewedHead } : {}),
             ...(input.comparisonCapture ? { comparisonCapture: input.comparisonCapture } : {}), state: reviewMetadata.state, startedAt: input.startedAt,

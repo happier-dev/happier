@@ -113,6 +113,7 @@ import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeD
 import { DeploymentEnvironmentGetInputV1Schema, DeploymentEnvironmentGetResultV1Schema,
     DeploymentEnvironmentListInputV1Schema, DeploymentEnvironmentListResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { createActionExecuteFailureError, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { materializeReviewDocumentEditionV1 } from '@happier-dev/protocol/reviews/reviewKindsV1';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -1535,6 +1536,25 @@ async function readTelemetryCollectorKeyPins(authorization: ExternalActionExecut
 
 /** A Session invocation's one-request key stays in this process between its Home mint and delivery. */
 const sessionInvocationTransportMaterial = new WeakMap<ExternalActionRequestEnvelope, Readonly<{ type: 'dataKey'; machineKey: Uint8Array }>>();
+
+async function readRestrictedReviewDocumentEdition(
+  binding: ExternalActionExecutionAuthorizationV1['binding'],
+  credentials: StoredCredentials | undefined,
+  homeUrl: string,
+  signal?: AbortSignal,
+) {
+  const subject = binding.reviewDocumentSubject;
+  if (!subject) return undefined;
+  const opened = credentials && readAccountIdFromToken(credentials.token) === binding.accountId
+    ? await runWithServerHttpBaseUrl(homeUrl, () => createCredentialedAccountArtifactStore(credentials)
+      .readRevisionContent(subject.artifactId, { bodyVersion: subject.bodyVersion, retainedBodyOnly: true, openBinary: false, signal }))
+      .catch(error => { throw createActionExecuteFailureError(projectRequesterSealFailure(error, signal)); })
+    : null;
+  const edition = await materializeReviewDocumentEditionV1(subject,
+    opened ? { ...opened.artifact, id: opened.artifact.artifactId } : null, { serverId: binding.serverIdentityId, signal });
+  if (!edition.ok) throw createActionExecuteFailureError(edition);
+  return edition.edition;
+}
 
 async function createRestrictedReviewBirth(input: Readonly<{
   contentRoot: Uint8Array;
@@ -3131,9 +3151,11 @@ async function prepareOriginalAccountAction(
       try {
         const account = await phase('account_write_currentness', readAccountStorage);
         if (account.mode !== 'e2ee' || !('contentRoot' in account.material) || !account.material.contentRoot) return fail('requester_account_material_unavailable');
-        restrictedReviewBirth = await createRestrictedReviewBirth({ contentRoot: account.material.contentRoot,
+        const birth = await createRestrictedReviewBirth({ contentRoot: account.material.contentRoot,
           dataKey: restrictedSessionDataKey, accountId: root.accountId, homeId: root.serverIdentityId,
           token: input.credentials.token, serverBaseUrl: homeUrl, signal: input.signal });
+        const documentEdition = await readRestrictedReviewDocumentEdition(root, input.credentials, homeUrl, input.signal);
+        restrictedReviewBirth = documentEdition ? { ...birth, documentEdition } : birth;
         const admittedRestrictedAttachedReview = requestedRestrictedAttachedReview && root.restrictedTarget === true
           && isScopedReviewStartBindingV1(root);
         if (fullGuestReview || scopedReview || admittedRestrictedAttachedReview) {
@@ -4697,8 +4719,9 @@ Promise<Readonly<{ authorization: ExternalActionExecutionAuthorizationV1; envelo
     try {
       const executorKeyPin = input.credentials && typeof reviewInstalled.metadata === 'string'
         ? await readOwnInstalledExecutorKeyPin(reviewInstalled, input.credentials, 'e2ee') : null;
+      const documentEdition = await readRestrictedReviewDocumentEdition(binding, input.credentials, input.serverHttpBaseUrl, input.signal);
       const authorization = sealManagedControllerActionCodecV1({ authorization: minted.authorization, material: reviewMaterial,
-        restrictedReviewBirth, executorKeyPin,
+        restrictedReviewBirth: documentEdition ? { ...restrictedReviewBirth, documentEdition } : restrictedReviewBirth, executorKeyPin,
         ...(input.credentials ? { accountProofKeys: resolveAccountProofKeys(input.credentials) } : {}),
         invocation: { surface: 'agent', authority: 'account_automation', caller: sessionActionOrigin!.caller,
           requesterPolicy: { actionId: REVIEW_START_ACTION_ID_V1, requestId: binding.requestId, approvalRequired: false } },

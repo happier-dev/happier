@@ -8,6 +8,9 @@ import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } f
 import { resolveDetachedRunTargetMachineId, resolveSessionIdFromInput } from '../sessionScope.js';
 import { readReviewRunActionPayload } from '../executionRuns.js';
 import { readActionFailureEnvelope } from '../actionFailureEnvelope.js';
+import { ARTIFACT_GET_ACTION_ID_V1 } from '../../../artifacts/artifactActionIdsV1.js';
+import { ArtifactActionOutputSchemasV1 } from '../../../artifacts/artifactActionsV1.js';
+import { materializeReviewDocumentEditionV1, type ReviewDocumentSubjectV1 } from '../../../reviews/reviewKindsV1.js';
 import type { ReviewRoundComparisonCaptureV1, ReviewRoundStartV1 } from '../../../reviews/reviewArtifactV1.js';
 import type { ReviewCommentListActionRequestV1 } from '../../../reviews/comments/actions.js';
 import { PROJECT_SOURCE_READ_ACTION_ID_V1 } from '../../specs/projectSourcesActionIdsV1.js';
@@ -122,6 +125,21 @@ type RoundActionInvocation = Readonly<{
   data: unknown;
   executeHostChild: (actionId: ActionId, input: unknown, context: ActionExecutorContext) => Promise<ActionExecuteResult>;
 }>;
+
+/** Open the saved operand as the admitted requester, through the Artifact revision owner. */
+export async function readReviewDocumentEditionV1(subject: ReviewDocumentSubjectV1, ctx: ActionExecutorContext,
+  executeHostChild: (actionId: typeof ARTIFACT_GET_ACTION_ID_V1, input: Readonly<{ artifactId: string; revision: { bodyVersion: number } }>,
+    context: ActionExecutorContext) => Promise<ActionExecuteResult>) {
+  const loaded = await executeHostChild(ARTIFACT_GET_ACTION_ID_V1, {
+    artifactId: subject.artifactId, revision: { bodyVersion: subject.bodyVersion },
+  }, ctx);
+  if (!loaded.ok) return loaded;
+  const { artifact } = ArtifactActionOutputSchemasV1[ARTIFACT_GET_ACTION_ID_V1].parse(loaded.result);
+  return materializeReviewDocumentEditionV1(subject, artifact ? { ...artifact, id: artifact.artifactId } : null, {
+    serverId: ctx.serverIdentityId ?? ctx.externalActionExecutionAuthorization?.binding.serverIdentityId,
+    signal: ctx.signal,
+  });
+}
 
 async function readReviewCapture(inv: Pick<RoundActionInvocation, 'executeHostChild'>, request: ScmComparisonCaptureActionInput,
   context: ActionExecutorContext) {
@@ -279,6 +297,7 @@ export async function dispatchReviewRoundAction(inv: RoundActionInvocation): Pro
       if (!review) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
       return { ok: true, result: await prepareReviewHumanRoundV1(review, {
         reviewRecords: records, startedAt: Date.now(), signal: inv.ctx.signal, scope: input.scope,
+        subject: input.subject, readDocumentEdition: subject => readReviewDocumentEditionV1(subject, inv.ctx, inv.executeHostChild),
         workflowRunId: inv.ctx.actionCaller?.kind === 'workflowRun' ? inv.ctx.actionCaller.runId : undefined,
         captureComparison: (request, target) => captureReviewComparisonV1(inv, request, { ...inv.ctx, externalActionTarget: target }),
         captureRange: (request, target) => captureReviewRange(inv, request, { ...inv.ctx, externalActionTarget: target }),
@@ -290,15 +309,18 @@ export async function dispatchReviewRoundAction(inv: RoundActionInvocation): Pro
       const detached = 'target' in input;
       const sessionId = detached ? null : resolveSessionIdFromInput(input, inv.ctx);
       if (!detached && !sessionId) return { ok: false, errorCode: 'session_not_selected', error: 'session_not_selected' };
-      const context = detached ? {
+      const context = {
         ...inv.ctx,
-        executionRunTargetMachineId: resolveDetachedRunTargetMachineId(inv.ctx),
-        reviewNewRoundChoicesReceipt: input.reviewChoicesReceipt,
-      } : inv.ctx;
+        ...(detached ? {
+          executionRunTargetMachineId: resolveDetachedRunTargetMachineId(inv.ctx),
+          reviewNewRoundChoicesReceipt: input.reviewChoicesReceipt,
+        } : {}),
+      };
       const response = await inv.executeHostChild('execution.run.action', { sessionId, runId: input.runId,
         actionId: REVIEW_NEW_ROUND_ACTION_ID_V1, input: { ...(input.fresh === undefined ? {} : { fresh: input.fresh }),
           ...(input.reviewer === undefined ? {} : { reviewer: input.reviewer }),
           ...(input.scope === undefined ? {} : { scope: input.scope }),
+          ...(input.subject === undefined ? {} : { subject: input.subject }),
           ...(input.continuedReviewId === undefined ? {} : { continuedReviewId: input.continuedReviewId }) } }, context);
       if (!response.ok) return response;
       const result = readReviewRunActionPayload(response.result);
@@ -308,6 +330,7 @@ export async function dispatchReviewRoundAction(inv: RoundActionInvocation): Pro
       runId: globalThis.crypto.randomUUID(),
       // Replay admission opens the accepted program and inputs once at their owner.
       source: { kind: 'inline', definition: { blocks: ['replay'] }, replay: { runId: input.runId, intent: 'another_round',
+        ...(input.subject ? { subject: input.subject } : {}),
         ...(input.scope === undefined ? {} : { scope: input.scope }),
         ...(input.reviewerIds ? { reviewerIds: input.reviewerIds } : {}),
         ...(input.reviewers ? { reviewers: input.reviewers } : {}) } },

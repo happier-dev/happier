@@ -1560,8 +1560,9 @@ export function createAccountArtifactStore(params: Readonly<{
   };
   type ReadOptions = Parameters<typeof projectStoredArtifact>[1] & Readonly<{
     ownerOnly?: boolean; bodyVersion?: number; expectedOwner?: ArtifactOwnerV1;
+    retainedBodyOnly?: boolean;
   }>;
-  const canReadStoredArtifact = (stored: StoredArtifact, options?: ReadOptions) => {
+  const canReadStoredArtifact = (stored: StoredArtifactHeader, options?: ReadOptions) => {
     if (options?.ownerOnly && stored.access !== 'owner') return false;
     const expected = options?.expectedOwner;
     if (!expected) return true;
@@ -1573,13 +1574,15 @@ export function createAccountArtifactStore(params: Readonly<{
   const selectArtifactRevision = async (artifactId: string, options?: ReadOptions & Readonly<{
     headerVersion?: number; minimumHeaderVersion?: number;
   }>): Promise<StoredArtifact | null> => {
-    const stored = await readStoredArtifact(artifactId, options);
+    const onlyRetainedBody = options?.retainedBodyOnly === true && options.bodyVersion !== undefined;
+    const current = onlyRetainedBody ? null : await readStoredArtifact(artifactId, options);
+    const stored = onlyRetainedBody ? readStoredHeaderItem((await fetchStoredHeaders([artifactId], options))[0]!) : current;
     if (!stored || !canReadStoredArtifact(stored, options)) return null;
     if ((options?.headerVersion !== undefined && stored.headerVersion !== options.headerVersion)
       || !isArtifactReadHeaderVersionAvailableV1(stored.headerVersion, options?.minimumHeaderVersion)) {
       throw Object.assign(new Error('The exact Artifact header revision is unavailable.'), { code: 'artifact_revision_unavailable' });
     }
-    if (options?.bodyVersion === undefined || stored.bodyVersion === options.bodyVersion) return stored;
+    if (options?.bodyVersion === undefined || current?.bodyVersion === options.bodyVersion) return current;
     const selected = await fetchStoredRevision(artifactId, options.bodyVersion, options);
     return selected && { ...stored, body: selected.body, bodyVersion: selected.bodyVersion, provenance: selected.provenance };
   };

@@ -99,7 +99,7 @@ import { isApiTokenDeploymentVersionAnswerGrantV1, resolveApiTokenDeploymentGran
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { resolveManagedAcquireReviewV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { projectExternalActionSessionPluginChildV1, projectExternalActionProjectSessionDefaultsAdmissionV1, projectExternalActionProjectSourceCheckoutIdV1, projectExternalActionProjectSourceSetupReadV1, projectExternalActionGitHubAppCloneSelectionV1, projectExternalActionInPlaceWorkspaceIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { projectExternalActionSessionPluginChildV1, projectExternalActionProjectSessionDefaultsAdmissionV1, projectExternalActionProjectSourceCheckoutIdV1, projectExternalActionProjectSourceSetupReadV1, projectExternalActionReviewDocumentSubjectV1, projectExternalActionGitHubAppCloneSelectionV1, projectExternalActionInPlaceWorkspaceIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { readExternalActionBindingAuthority, verifyExternalActionMachineRequestV1, type HandoffFiniteCarrierClaimV1Schema, type OwnedHandoffFiniteCarrierClaimV1Schema } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { RPC_METHODS as HANDOFF_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readRestrictedTargetForAccountCustody, resolveEffectiveMachineAccessClassInTx, resolveMachineAdmission } from '@/app/machines/machineAccess';
@@ -1353,6 +1353,12 @@ class AuthModule {
         if (input.projectSourceCheckoutId !== undefined && projectSourceCheckoutId !== input.projectSourceCheckoutId) {
             throw refuse('project_source_checkout');
         }
+        const reviewDocumentSubject = context.input === undefined
+            ? input.reviewDocumentSubject
+            : projectExternalActionReviewDocumentSubjectV1(input.actionId, context.input);
+        if (input.reviewDocumentSubject !== undefined && !sameStrictJsonValue(input.reviewDocumentSubject, reviewDocumentSubject)) {
+            throw refuse('review_document_subject');
+        }
         const projectSourceSetupRead = context.input === undefined
             ? input.projectSourceSetupRead
             : projectExternalActionProjectSourceSetupReadV1(input.actionId, context.input);
@@ -1471,6 +1477,7 @@ class AuthModule {
             ...(quietReportHomeRead ? { quietReportHomeRead } : {}),
             ...(projectSourceCheckoutId === undefined ? {} : { projectSourceCheckoutId }),
             ...(projectSourceSetupRead === undefined ? {} : { projectSourceSetupRead }),
+            ...(reviewDocumentSubject === undefined ? {} : { reviewDocumentSubject }),
             ...(inPlaceWorkspaceId === undefined ? {} : { inPlaceWorkspaceId }),
             ...(gitHubAppCloneSelection === undefined ? {} : { gitHubAppCloneSelection }),
             ...(deploymentChildRoot ? { deploymentChildRoot: true } : {}),

@@ -26,6 +26,7 @@ import { projectWorkflowPluginSourceV1 } from '@happier-dev/protocol/workflows/w
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { ActionExecutorDeps, ActionExecutorContext, WorkflowActionExecuteArgs, PersistedBackendTargetRefV2 } from '@happier-dev/protocol';
+import { readReviewDocumentEditionV1 } from '@happier-dev/protocol/actions/executor/review/rounds';
 import { writePersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { WorkflowStepExecutionSelectionSchema, WorkflowIngressContextV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
 import { resolveExplicitSessionSpawnMachineTarget } from '@happier-dev/protocol/actions/sessionSpawnMachineTarget';
@@ -1350,7 +1351,10 @@ export function createCliWorkflowFamily(
     const startedAtMs = Date.now();
     try {
       const args = { actionId: request.actionId, input: WorkflowRunStartRequestV1Schema.parse(request.input),
-        context: request.context } satisfies WorkflowActionExecuteArgs<'workflow.run.start'>;
+        context: request.context,
+        readReviewDocumentEdition: (subject, context) => readReviewDocumentEditionV1(subject, context, (action, input) =>
+          request.invokeChild({ action, role: action, input })),
+      } satisfies WorkflowActionExecuteArgs<'workflow.run.start'>;
       const resolved = await resolveWorkflowActionArgs(args);
       if ('ok' in resolved) return resolved;
       const execute = await createOwnedWorkflowExecutor(resolved);

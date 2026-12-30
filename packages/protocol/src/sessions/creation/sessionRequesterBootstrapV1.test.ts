@@ -1486,12 +1486,19 @@ describe('requester bootstrap installation confidentiality', () => {
     const homeId = 'srv_review_home';
     const accountId = 'requester';
     const installation = tweetnacl.sign.keyPair();
-    const authorization = (requestId: string, installationId: string) => ExternalActionExecutionAuthorizationV1Schema.parse({
+    const documentEdition = {
+      ref: { kind: 'doc' as const, artifactId: 'document', serverId: homeId },
+      revision: { headerVersion: 3, bodyVersion: 2 },
+      title: 'Release notes', markdown: 'Selected edition text',
+    };
+    const authorization = (requestId: string, installationId: string, document = false) => ExternalActionExecutionAuthorizationV1Schema.parse({
       v: 1, token: 'signed-start', binding: {
         accountId, custodianAccountId: 'custodian', authentication: { kind: 'account', tokenEpoch: 0 },
         serverIdentityId: homeId, machineId: 'machine', installationId, accountEncryptionMode: 'e2ee',
         actionId: 'review.start', requestId, requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine' },
         restrictedReviewStartCodec: true,
+        ...(document ? { reviewDocumentSubject: { kind: 'document', artifactId: documentEdition.ref.artifactId,
+          bodyVersion: documentEdition.revision.bodyVersion } } : {}),
       },
     });
     const { createFirstAccountPqEnrollmentFromRecoverySecretV1 } = await import('../../crypto/accountPqEnrollment.js');
@@ -1530,6 +1537,19 @@ describe('requester bootstrap installation confidentiality', () => {
     });
     expect(open()).toMatchObject({ restrictedReviewBirth, runSignIns, reviewRoles });
     expect(open(seal({}))).not.toHaveProperty('reviewRoles');
+    const documentStart = authorization('review-document', 'installation', true);
+    expect(open(seal({ restrictedReviewBirth: { ...restrictedReviewBirth, documentEdition } }, documentStart)))
+      .toMatchObject({ restrictedReviewBirth: { documentEdition } });
+    expect(() => seal({}, documentStart)).toThrow();
+    expect(() => seal({ restrictedReviewBirth: { ...restrictedReviewBirth, documentEdition: {
+      ...documentEdition, ref: { ...documentEdition.ref, artifactId: 'other-document' },
+    } } }, documentStart)).toThrow();
+    expect(() => seal({ restrictedReviewBirth: { ...restrictedReviewBirth, documentEdition: {
+      ...documentEdition, revision: { ...documentEdition.revision, bodyVersion: 3 },
+    } } }, documentStart)).toThrow();
+    expect(() => seal({ restrictedReviewBirth: { ...restrictedReviewBirth, documentEdition: {
+      ...documentEdition, provenance: { savedBy: 'someone else' },
+    } } }, documentStart)).toThrow();
     expect(open(withSealedBox('other-review', 'installation'))).toBeNull();
     expect(open(withSealedBox('review-press', 'other-installation'), 'other-installation', tweetnacl.sign.keyPair().secretKey)).toBeNull();
   });

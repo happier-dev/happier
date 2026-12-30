@@ -385,7 +385,7 @@ import type {
 } from '../../workflows/actionsV1.js';
 import type { WorkflowAcceptedAuthorizationV1, WorkflowApprovedOperationV1, WorkflowRunStartedByV1 } from '../../workflows/workflowDefinitionV1.js';
 import type { WorkflowActionFailureV1 } from '../../workflows/workflowProgressV1.js';
-import type { WorkflowActionIdV1, WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1 } from '../actionIds.js';
+import type { WorkflowActionIdV1, WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '../actionIds.js';
 import type { ArtifactRevisionV1 } from '../../artifacts/artifactRevisionV1.js';
 
 export type {
@@ -737,6 +737,8 @@ export type ActionExecutorContext = Readonly<{
     workspace: Readonly<{ directory: string; machineId: string }>;
     retain: RetainWorkflowBrowserRules;
   }>;
+  /** Exact Document operand from a Review-owned accepted Workflow. Never Action/RPC input. */
+  workflowReviewDocument?: import('../../workflows/builtins/reviewAndConverge.js').ReviewWorkflowDocumentV1;
   /** Passive Review reads shared by sibling leaves within one live parallel admission. */
   reviewEngineAdmissionReads?: import('./review/engineAdmission.js').ReviewEngineAdmissionReadsV1;
   /** Host-local declaration read for Workflow materialization. Grants no execution authority. */
@@ -1851,6 +1853,10 @@ type WorkflowActionExecuteArgsV1 = {
   } & (TActionId extends 'workflow.definition.capture' ? {
     /** Host-private composition of authorized source reads after family admission; never serialized. */
     captureDefinition?: (context: ActionExecutorContext) => Promise<unknown>;
+  } : TActionId extends typeof WORKFLOW_RUN_START_ACTION_ID_V1 ? {
+    /** Host-private Artifact read using the replay admission's requester. */
+    readReviewDocumentEdition?: (subject: import('../../reviews/reviewKindsV1.js').ReviewDocumentSubjectV1, context: ActionExecutorContext)
+      => ReturnType<typeof import('./review/rounds.js').readReviewDocumentEditionV1>;
   } : TActionId extends typeof WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1 ? {
     /** Expected revision from the already-admitted generic Artifact delete. */
     admittedArtifactDeleteRevision?: ArtifactRevisionV1;
@@ -2046,6 +2052,9 @@ export type MachineSetupApplyPlacement = Readonly<{ machineId: string }>;
 type OpenApprovalDecisionAdmission = Readonly<{ kind: 'local' | 'origin' }> | ActionExecuteFailure | null;
 
 export type ActionExecutorDeps = Readonly<{
+  /** Open the private input already sealed for this installation and admitted Review start. */
+  readRestrictedReviewDocumentEdition?: (authorization: ExternalActionExecutionAuthorizationV1) =>
+    import('../../reviews/reviewKindsV1.js').ReviewDocumentEditionV1 | undefined;
   /** Whether the message this person's turn ran for brought a name for commits. */
   hasRequesterGitIdentity?: (turn: Readonly<{ sessionId: string; accountId: string; messageId: string }>, signal?: AbortSignal) => Promise<boolean>;
   /** Captured Account host prepares one audience of private labels before the declared HTTP effect. */

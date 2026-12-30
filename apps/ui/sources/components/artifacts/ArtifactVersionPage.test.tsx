@@ -1,10 +1,18 @@
 import * as React from 'react';
-import { Platform } from 'react-native';
+import { Platform, Pressable, Text } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 
 import { renderScreen } from '@/dev/testkit';
+import { renderScreenWithHappierUi } from '@/dev/testkit/render/renderInCollectionLayout';
+import { createActionExecutorBoundaryFixture, createUiActionExecutorBoundary } from '@/dev/testkit/fixtures/actionExecutorBoundary';
+import { SESSION_INPUT_PENDING_CODE } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionSendMessage';
+import { sealArtifactPrivateRevisionMetadata } from '@/sync/domains/artifacts/accountArtifactEnvelope';
+import { ModalProvider } from '@/modal';
+import type { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { useArtifactVersion } from './useArtifactVersion';
+import { presentDocumentReviewCorrection } from './presentDocumentReviewCorrection';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
@@ -16,6 +24,7 @@ import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/act
 import { getStorage } from '@/sync/domains/state/storage';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { sync } from '@/sync/sync';
+import { t } from '@/text';
 
 import { NavigationTitleChromeProvider } from '@/components/ui/layout/navigationTitleChrome';
 
@@ -31,7 +40,11 @@ vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
     return createExpoRouterMock({ router: navigation, params: () => navigation.params }).module;
 });
-vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
+// The native recycler needs a measured viewport to render the chooser's rows.
+vi.mock('@legendapp/list/react-native', async () => {
+    const { createLegendListModuleMock } = await import('@/dev/testkit/mocks/legendList');
+    return await createLegendListModuleMock({ renderItems: true, renderItemLimit: 20 });
+});
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 
 import { ArtifactDetailScreen } from '@/app/(app)/artifacts/[id]';
@@ -59,10 +72,23 @@ const reference = (blobId: string, bytes: Uint8Array) => ({ blobId, mime: 'appli
 
 /** A Home holding version 3, with version 2 kept unless `keeps` says it was removed. */
 async function openVersion(input: Readonly<{ v2: string | ReturnType<typeof reference>; v3: string | ReturnType<typeof reference>;
-    blobs?: Readonly<Record<string, Uint8Array>>; keeps?: boolean; bodyVersion?: number; lost?: boolean; held?: boolean }>) {
+    blobs?: Readonly<Record<string, Uint8Array>>; keeps?: boolean; bodyVersion?: number; lost?: boolean; held?: boolean;
+    returns?: Readonly<{ earlier: string; later: string }>;
+    render?: (serverId: string) => React.ReactElement;
+}>) {
+    const provenance = (sessionId: string, bodyVersion: number) => sealArtifactPrivateRevisionMetadata({
+        mode: 'plain', artifactId: 'report', bodyVersion,
+        provenance: {
+            savedBy: { kind: 'agent', accountId: 'owner', sessionId },
+            source: { sessionId, machineId: 'review-machine', path: 'report.md', sha: 'a'.repeat(64) },
+        },
+    });
+    const retainedSource = input.returns ? await provenance(input.returns.earlier, 2) : undefined;
     const head: Artifact = { id: 'report', ownerAccountId: 'owner', access: 'owner', publicAudience: 'none', encryptionMode: 'plain',
         headerVersion: 3, bodyVersion: 3, seq: 3, createdAt: 1, updatedAt: 3_000,
-        header: encodePlainArtifactStoredContent({ kind: typeof input.v3 === 'string' ? 'markdown' : 'artifact.legacy', title: 'Customer update' }),
+        header: encodePlainArtifactStoredContent({ kind: typeof input.v3 === 'string' ? 'markdown' : 'artifact.legacy', title: 'Customer update',
+            ...(input.returns ? { returned: { v: 1, at: 3_000, bodyVersion: 3, by: { kind: 'session', id: input.returns.later } } } : {}) }),
+        ...(input.returns ? { provenance: await provenance(input.returns.earlier, 3) } : {}),
         body: encodePlainArtifactStoredContent({ body: input.v3 }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER };
     const store = createArtifactStoreBoundary({ ownerAccountId: () => 'owner', encryptionMode: 'plain' });
     store.replaceStoredRow(head);
@@ -74,7 +100,10 @@ async function openVersion(input: Readonly<{ v2: string | ReturnType<typeof refe
             if (connection.lost && request.path.startsWith('/v1/artifacts/')) throw new TypeError('Failed to fetch');
             if (request.path === '/v1/artifacts/report') return Response.json(head);
             if (request.path === '/v1/artifacts/report/revisions/2' && input.keeps !== false) return Response.json({
-                bodyVersion: 2, body: encodePlainArtifactStoredContent({ body: input.v2 }), createdAt: 2_000, sizeBytes: 10 });
+                bodyVersion: 2, body: encodePlainArtifactStoredContent({ body: input.v2 }),
+                ...(retainedSource ? { provenance: retainedSource } : {}), createdAt: 2_000, sizeBytes: 10 });
+            if (request.path === '/v1/artifacts/report/revisions/1' && input.returns) return Response.json({
+                bodyVersion: 1, body: encodePlainArtifactStoredContent({ body: 'A version with no source Session.' }), createdAt: 1_000, sizeBytes: 10 });
             if (request.path.startsWith('/v1/artifacts/report/revisions/')) return Response.json({ error: 'Artifact not found' }, { status: 404 });
             const blobId = request.path.split('/blobs/')[1];
             const bytes = blobId ? input.blobs?.[blobId] : undefined;
@@ -93,8 +122,9 @@ async function openVersion(input: Readonly<{ v2: string | ReturnType<typeof refe
     navigation.params = { id: 'report', ...Object.fromEntries(new URL(href, 'https://app').searchParams) };
     const titles: (string | null | undefined)[] = [];
     const publisher = { setTitle: (value: string | null | undefined) => { titles.push(value); }, setPageTitle: () => {} };
-    return { screen: await renderScreen(<NavigationTitleChromeProvider showsTitle publisher={publisher}><ArtifactDetailScreen /></NavigationTitleChromeProvider>),
-        paths, serverId, connection, titles };
+    const screen = input.render ? await renderScreenWithHappierUi(input.render(serverId))
+        : await renderScreen(<NavigationTitleChromeProvider showsTitle publisher={publisher}><ArtifactDetailScreen /></NavigationTitleChromeProvider>);
+    return { screen, paths, serverId, connection, titles };
 }
 
 describe('An Artifact opened at the version its link names', () => {
@@ -172,4 +202,100 @@ describe('An Artifact opened at the version its link names', () => {
         expect(screen.findByTestId('artifact:edit')).not.toBeNull();
         await screen.unmount();
     });
+});
+
+it('confirms correction for the displayed return, retries a lost reply once, and offers the chooser for an edition without a Session', async () => {
+    const earlier = 'earlier-return';
+    const later = 'later-return';
+    const accepted = new Map<string, { sessionId: string; message: string }>();
+    const retries: { sessionId: string; localId: string }[] = [];
+    const drafts: string[] = [];
+    const outcomes: unknown[] = [];
+    const executor = createUiActionExecutorBoundary(createActionExecutorBoundaryFixture({
+        resolveSessionReference: async ({ context: { serverId }, sessionId }) => serverId && (sessionId === earlier || sessionId === later)
+            ? { kind: 'unique', address: { serverId, sessionId } }
+            : { kind: 'none' },
+        // Transport accepted one message, but the App outbox has yet to learn that.
+        sessionSendMessage: async ({ localId, sessionId, message }) => {
+            if (!localId || accepted.size) throw new Error('Expected only one identified handoff');
+            accepted.set(localId, { sessionId, message });
+            return { status: 'outcomeUnknown', localId, code: SESSION_INPUT_PENDING_CODE };
+        },
+        sessionPendingRetry: async ({ input }) => {
+            retries.push(input);
+            return accepted.get(input.localId)?.sessionId === input.sessionId;
+        },
+        sessionAuthoringOpen: async ({ input }) => {
+            if ('seed' in input) drafts.push(input.seed.prompt ?? '');
+            return { kind: 'opened', draftId: 'correction-draft', destination: 'newSession' };
+        },
+    }), 'owner');
+    const text = 'Correct the customer count.';
+
+    function DocumentEdition({ bodyVersion, serverId }: { bodyVersion: number; serverId: string }) {
+        const read = useArtifactVersion('report', bodyVersion);
+        const artifact = read.result?.artifact;
+        const lifetime = read.lifetime;
+        if (!artifact || !lifetime) return null;
+        const execute: ReturnType<typeof useMountedActionExecution>['execute'] = async (actionId, input, operation) => {
+            const result = await (operation?.confirmed ? executor.executeConfirmed : executor.execute)(actionId, input, {
+                surface: 'ui', authority: 'present_user', serverId,
+                actionRequestId: operation?.actionRequestId, signal: operation?.signal,
+            });
+            outcomes.push(result);
+            return result;
+        };
+        return <Pressable testID="correct-open-edition" onPress={() => {
+            void presentDocumentReviewCorrection({
+                artifact, lifetime, execute, text,
+                confirmation: ({ sessionId }) => ({ title: sessionId ?? 'New Session', confirmText: 'Send' }),
+            });
+        }}><Text>{String(artifact.body)}</Text></Pressable>;
+    }
+    const show = (bodyVersion: number, serverId: string) => <ModalProvider><DocumentEdition bodyVersion={bodyVersion} serverId={serverId} /></ModalProvider>;
+    const { screen, serverId } = await openVersion({ v2: 'Two customers replied.', v3: 'Nine customers replied.',
+        returns: { earlier, later }, render: serverId => show(2, serverId) });
+    try {
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Two customers replied.'));
+        await screen.pressByTestIdAsync('correct-open-edition');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('web-modal-confirm')).not.toBeNull());
+        expect(screen.getTextContent()).toContain(earlier);
+        expect(screen.getTextContent()).not.toContain(later);
+        expect(accepted.size).toBe(0);
+
+        await screen.pressByTestIdAsync('web-modal-confirm');
+        await waitForHomeGovernance(() => expect(outcomes).toHaveLength(1));
+        expect(accepted.size, JSON.stringify(outcomes)).toBe(1);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('common.retry')));
+        expect(screen.findByTestId('web-modal-confirm')).not.toBeNull();
+        expect([...accepted.values()]).toEqual([{ sessionId: earlier, message: expect.stringContaining(text) }]);
+        expect([...accepted.values()][0]?.message).toContain(artifactViewRoute('report', { serverId, bodyVersion: 2 }));
+
+        await screen.pressByTestIdAsync('web-modal-confirm');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('web-modal-confirm')).toBeNull());
+        expect(retries).toEqual([{ sessionId: earlier, localId: [...accepted.keys()][0] }]);
+
+        await screen.update(show(1, serverId));
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('A version with no source Session.'));
+        await screen.pressByTestIdAsync('correct-open-edition');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('transcript-send-to-session-option-new-session'), screen.getTextContent()).not.toBeNull());
+        expect(screen.findByTestId('web-modal-confirm')).toBeNull();
+        await screen.pressByTestIdAsync('transcript-send-to-session-option-new-session');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('web-modal-confirm')).not.toBeNull());
+        await screen.pressByTestIdAsync('web-modal-confirm');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('web-modal-confirm')).toBeNull());
+        expect(drafts).toEqual([expect.stringContaining(artifactViewRoute('report', { serverId, bodyVersion: 1 }))]);
+        expect(accepted.size).toBe(1);
+
+        await screen.update(show(3, serverId));
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Nine customers replied.'));
+        await screen.pressByTestIdAsync('correct-open-edition');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('web-modal-confirm')).not.toBeNull());
+        expect(screen.getTextContent()).toContain(later);
+        expect(screen.getTextContent()).not.toContain(earlier);
+        await screen.pressByTestIdAsync('web-modal-cancel');
+        expect(accepted.size).toBe(1);
+    } finally {
+        await screen.unmount();
+    }
 });

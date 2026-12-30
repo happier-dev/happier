@@ -25,6 +25,7 @@ import { resolveDetachedRunTargetMachineId, resolveSessionIdFromInput, resolveSe
 import { readOtherPersonRecordRefusal } from '../sessionListAccess.js';
 import { resolveExecutionRunLaunchOrigin, buildExecutionRunCallOptions, checkDetachedExecutionRunProtocolV2, normalizeExecutionBackendOptionValue, readReviewRunActionPayload, readFanoutStartError, fanoutStarts, readFanoutPlace, classifyExecutionRunStartFailure } from '../executionRuns.js';
 import { readRecord, hasOwn } from '../../../inputs/inputRecords.js';
+import type { ReviewDocumentEditionV1 } from '../../../reviews/reviewKindsV1.js';
 import { deriveAdmittedDetachedReviewIdV1, isSealedLimitedTokenReviewBindingV1, mergeReviewSessionConfigOptionsV1, readLimitedTokenReviewWorkflowV1, requiresReviewWorkflowCompositionV1, reviewReviewerIdForSelectionV1, reviewReviewerIdsForStartV1, reviewTranscriptReviewerIdsForStartV1, ReviewEngineReviewerSelectionV1Schema, ReviewStartInputSchema, type ReviewStartInput } from '../../../reviews/reviewStart.js';
 import { SESSION_TRANSCRIPT_GET_MAX_LIMIT, SessionTranscriptGetResultSchema } from '../../specs/session/transcript.js';
 import { createPermissionPolicyResult, resolveAgentExecutionRunPermission } from '../callerContext.js';
@@ -39,7 +40,7 @@ import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } f
 import { isOwnWorkflowStepV1, readInitiatingActionCallerV1 } from '../../invocationAuthority.js';
 import type { CoreInvocation, DispatchFacts, PreparedCoreAdmission } from '../coreInvocation.js';
 import { createActionExecuteFailureError, projectActionFailureCauseV1 } from '../../actionExecutionResult.js';
-import { captureReviewComparisonV1, dispatchReviewRoundAction, readReviewSessionStatusV1, resolveReviewComparisonTargetV1, resolveReviewProjectSourceV1 } from './rounds.js';
+import { captureReviewComparisonV1, dispatchReviewRoundAction, readReviewDocumentEditionV1, readReviewSessionStatusV1, resolveReviewComparisonTargetV1, resolveReviewProjectSourceV1 } from './rounds.js';
 import type { ScmComparison } from '../../../scm/comparison.js';
 import { isWorkspacePathWithinRootV1 } from '../../../workspaces/workspaceRefResolutionV1.js';
 import { SCM_OPERATION_ERROR_CODES, ScmStatusSnapshotResponseSchema } from '../../../scm/index.js';
@@ -550,11 +551,34 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
               details: { reason: admission.reason, actionId: effect } };
           }
         }
+        const documentSubject = reviewInput.subject;
+        const isDocumentWorkflowReviewer = ctx.actionCaller?.kind === 'workflowRun'
+          && reviewInput.reviewRoundSettlement === 'workflow' && Boolean(reviewInput.reviewReviewerId);
+        if (documentSubject && reviewInput.reviewRound && !isDocumentWorkflowReviewer) {
+          return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:review.start' };
+        }
+        const workflowDocument = isDocumentWorkflowReviewer ? ctx.workflowReviewDocument : undefined;
+        let reviewedDocument: ReviewDocumentEditionV1 | undefined = workflowDocument && documentSubject
+          && workflowDocument.subject.artifactId === documentSubject.artifactId
+          && workflowDocument.subject.bodyVersion === documentSubject.bodyVersion ? workflowDocument.edition : undefined;
+        if (documentSubject && !reviewInput.reviewRound) {
+          const authorization = ctx.externalActionExecutionAuthorization;
+          if (authorization?.binding.restrictedReviewStartCodec) {
+            reviewedDocument = deps.readRestrictedReviewDocumentEdition?.(authorization);
+            if (!reviewedDocument) {
+              return { ok: false, errorCode: 'artifact_revision_unavailable', error: 'artifact_revision_unavailable' };
+            }
+          } else {
+            const document = await readReviewDocumentEditionV1(documentSubject, ctx, executeHostChild);
+            if (!document.ok) return document;
+            reviewedDocument = document.edition;
+          }
+        }
         const needsWorkflowProject = workflowComposition && reviewReviewerIdsForStartV1(reviewInput).length > 0;
         let initialComparison: ScmComparison | undefined;
         let comparisonCwd = reviewInput.cwd ?? (sessionId && sessionId !== ctx.defaultSessionId ? undefined : ctx.agentStartContext?.baseline.directory);
         comparisonCwd ??= ctx.externalActionTarget?.kind === 'machine' ? ctx.externalActionTarget.project?.directory : undefined;
-        const sourceStatusRead = !reviewInput.reviewRound && sourceSessionId && deps.sessionStatusGet
+        const sourceStatusRead = !documentSubject && !reviewInput.reviewRound && sourceSessionId && deps.sessionStatusGet
           ? readReviewSessionStatusV1(ctx, sourceSessionId, executeHostChild, true) : undefined;
         // A Workflow's Review of a named Session happens where that Session works. The Run keeps its own folder when it
         // lies in the Session's, for example a worktree.
@@ -583,7 +607,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
           return status.data.snapshot;
         };
         const [resolvedSource, sourceSessionStatus] = await Promise.all([
-          importInput || reviewInput.reviewRound ? undefined : resolveReviewComparisonSourceV1(reviewInput, readComparisonSnapshot),
+          importInput || documentSubject || reviewInput.reviewRound ? undefined : resolveReviewComparisonSourceV1(reviewInput, readComparisonSnapshot),
           sourceStatusRead,
         ]);
         let selectedSource = resolvedSource;
@@ -602,7 +626,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
         const comparisonTarget = needsComparison || needsWorkflowProject
           ? await resolveReviewComparisonTargetV1(deps, ctx, placeSessionId, actionId, executeHostChild,
             placeSessionId === sourceSessionId ? sourceSessionStatus : undefined) : undefined;
-        if ((needsComparison || needsWorkflowProject) && !comparisonCwd) await readComparisonSnapshot(needsComparison);
+        if (!documentSubject && (needsComparison || needsWorkflowProject) && !comparisonCwd) await readComparisonSnapshot(needsComparison);
         if (needsComparison && (!comparisonCwd || !comparisonTarget)) {
           return { ok: false, errorCode: 'workspace_unavailable', error: 'workspace_unavailable' };
         }
@@ -645,7 +669,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
               ...(reviewInput.comparisonId ? { comparisonId: reviewInput.comparisonId } : {}),
               ...(sourceSessionId ? { sessionId: sourceSessionId } : {}) }, ctx, reviewInput) : undefined,
           readAdmittedTranscript(),
-          reviewInput.reviewRound ? undefined
+          documentSubject || reviewInput.reviewRound ? undefined
             : resolveReviewProjectSourceV1(deps, ctx, sourceSessionId, serverId ?? undefined, comparisonCwd, executeHostChild, sourceSessionStatus),
           workflowComposition ? readReviewReviewerIdentitiesV1(reviewInput, ctx, executeHostChild) : undefined,
         ]);
@@ -668,7 +692,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
           selectedSource = initialComparison.source;
           reviewInput = { ...reviewInput, source: initialComparison.source, comparisonId: initialComparison.id };
         }
-        const subjectKind = reviewInput.scmPullRequestReviewScope ? 'pull_request'
+        const subjectKind = documentSubject ? 'document' : reviewInput.scmPullRequestReviewScope ? 'pull_request'
           : reviewInput.comparisonId ? 'comparison' : 'repository';
         const comparisonCapture = reviewInput.comparisonId && selectedSource && comparisonCwd && comparisonTarget
           ? { target: comparisonTarget, input: { cwd: comparisonCwd, source: selectedSource,
@@ -751,10 +775,11 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
           const composedRunId = readLimitedTokenReviewWorkflowV1(signedStart)?.runId ?? globalThis.crypto.randomUUID();
           const startedAt = Date.now();
           const executableReviewerIds = reviewReviewerIdsForStartV1(reviewInput);
-          const reviewStart: Omit<ReviewRoundStartV1, 'title' | 'startedAt' | 'signal'> = { reviewId: signedReviewId ?? globalThis.crypto.randomUUID(),
+          const reviewStart: Omit<ReviewRoundStartV1, 'startedAt' | 'signal' | 'title'> & { title?: string } = { reviewId: signedReviewId ?? globalThis.crypto.randomUUID(),
               ...(requestedBy ? { requestedBy } : {}),
               ...project,
               subjectKind,
+              ...(documentSubject && reviewedDocument ? { subject: documentSubject, title: reviewedDocument.title } : {}),
               sourceKind: creatingWorkflowRunId ? 'workflow' : 'direct',
               ...(ctx.actionCaller?.kind === 'workflowRun' ? { workflowId: ctx.actionCaller.workflowId } : {}),
               // A calling Workflow already exists; the composed run is linked after start commits.
@@ -791,9 +816,10 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
               reviewedFingerprint: null, results: [] } };
           }
           const { buildReviewStepsWorkflowV1 } = await import('../../../workflows/builtins/reviewAndConverge.js');
-          const title = preparedReviewTitleV1(reviewInput, initialComparison, comparisonCapture?.input.source, comparisonCwd);
+          const title = reviewedDocument?.title ?? preparedReviewTitleV1(reviewInput, initialComparison, comparisonCapture?.input.source, comparisonCwd);
           const built = buildReviewStepsWorkflowV1(reviewInput, reviewRound, initialComparison, comparisonCapture?.input,
-            transcript?.ok ? transcript.instructions : undefined, title);
+            transcript?.ok ? transcript.instructions : undefined, title,
+            reviewedDocument);
           // The child Workflow consumes the same resolved Machine/workspace as
           // this Review; retain the original signed target for every effect.
           // A saved diff lies with the Session it was taken from; reviewers find it through their Run's origin.
@@ -911,6 +937,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
           reviewers: _reviewers,
           steps: _steps,
           savedReviewDocument: _savedReviewDocument,
+          reviewDocumentEdition: _reviewDocumentEdition,
           reviewRetryFromRunId,
           ...reviewIntentInput
         } = reviewInput;
@@ -972,6 +999,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
             ...(requestedBy ? { requestedBy } : {}),
             ...project,
             subjectKind,
+            ...(documentSubject && reviewedDocument ? { subject: documentSubject, title: reviewedDocument.title } : {}),
             sourceKind: creatingWorkflowRunId ? 'workflow' : 'direct',
             ...(ctx.actionCaller?.kind === 'workflowRun' ? { workflowId: ctx.actionCaller.workflowId } : {}),
             ...(creatingWorkflowRunId ? { workflowRunId: creatingWorkflowRunId } : {}),
@@ -1050,6 +1078,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
                   ...intentInputBase, engineId, reviewers: [selection],
                   engines: { [engineId]: selectedOptions ?? {} },
                   reviewRound, reviewReviewerId: reviewerId,
+                  ...(reviewedDocument ? { reviewDocumentEdition: reviewedDocument } : {}),
                   reviewRoundSettlement: reviewInput.reviewRoundSettlement ?? (engineIds.length === 1 ? 'execution' : 'workflow'),
                   ...(importInput ? { savedReviewDocument: importInput.document } : {}),
                   ...(continueSingleReview ? { outputs: ['walkthrough'], narrator } : {}),

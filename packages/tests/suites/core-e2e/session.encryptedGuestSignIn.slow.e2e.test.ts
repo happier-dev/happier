@@ -5,6 +5,9 @@ import { dirname, join, resolve } from 'node:path';
 import { describe, expect, it, onTestFailed, onTestFinished } from 'vitest';
 import { installBundledPluginUiDeclarationsForTests, installPersonFirstUseAnswerBoundary, installPersonTransientConfirmationBoundary } from '@happier-tests/ui-action-client';
 import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
+import { ActionExecuteResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { PROMPT_DOC_ARTIFACT_KIND_V2 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { HomeGovernanceProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
 import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { ProviderConnectionIdSchema, normalizeCustomProviderTemplateV1 } from '@happier-dev/protocol/providers';
@@ -31,12 +34,14 @@ import { SESSION_FOLLOW_GUEST_SOURCE_KEY_ROUTE_V1, SessionFollowGuestSourceKeyRe
 import { SetSessionFollowSourceResponseSchema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
 import { deriveSessionFollowInputLocalIdV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { prepareSavedSecretResourceCreateForOperation } from '../../../../apps/cli/src/settings/secrets/hydrateSavedSecretCatalog';
 import { enrollProjectDaemonHome, startProjectDaemonFixture, type ProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { createIsolatedFakeClaudeControlShim, fakeClaudeEchoResponseText, readFakeClaudeLogEvents, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
 import { CLAUDE_ACCOUNT_SERVICE as SERVICE, connectClaudeAccountForReconnect, connectEncryptedClaudeAccount, readClaudeSignInDeclaration } from '../../src/testkit/encryptedClaudeAccount';
+import { addFriend, setUsername } from '../../src/testkit/socialFriends';
 import { fetchJson } from '../../src/testkit/http';
 import { joinSessionStart } from '../../src/testkit/joinSessionStart';
 import { listPendingQueueV2 } from '../../src/testkit/pendingQueueV2';
@@ -145,7 +150,8 @@ async function shareComputer(scenario: 'auth-refused-while-stale-key' | 'echo-us
       ...(guestJourney?.mode ? { HAPPIER_SERVER_LOG_FORMAT: 'json' } : {}),
       ...(plainOwner ? { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } : {}),
       ...(plainGuest ? { HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain' } : {}),
-      ...(guestJourney?.plainOwner || guestJourney?.providers ? { HAPPIER_FEATURE_PROVIDERS__ENABLED: '1' } : {}),
+      ...(guestJourney?.plainOwner || guestJourney?.providers || plainGuest && scenario === 'review-json'
+        ? { HAPPIER_FEATURE_PROVIDERS__ENABLED: '1' } : {}),
     } });
   onTestFinished(() => fixture.stop());
   const mixedModeGuest = guestJourney?.plainOwner ? await fixture.createAccount('guest') : undefined;
@@ -1836,6 +1842,161 @@ it.each([
     const invocations = (await readFakeClaudeLogEvents(agent.logPath)).filter(event => event.type === 'invocation' && event.mode === 'sdk');
     expect(invocations.filter(event => Array.isArray(event.argv) && event.argv.includes(modelId)).length).toBeGreaterThanOrEqual(2);
   }, { confirmation: 'direct' });
+}, 480_000);
+
+it.each([
+  { mode: 'e2ee', caller: 'App' }, { mode: 'plain', caller: 'App' },
+  { mode: 'e2ee', caller: 'Agent' }, { mode: 'plain', caller: 'Agent' },
+] as const)('reviews the guest’s selected Document edition in $mode from $caller', async ({ mode, caller }) => {
+  const workspaceDir = createRunDirs({ runLabel: 'core' }).testDir(`guest-document-review-${randomUUID()}`);
+  await mkdir(workspaceDir, { recursive: true });
+  const shared = await shareComputer('review-json', workspaceDir, { mode });
+  const { owner, guest, machine, agent, fixture } = shared;
+  const ownerId = accountIdOf(owner);
+  const guestId = accountIdOf(guest);
+  expect(guestId).not.toBe(ownerId);
+  const principal = { kind: 'account', accountId: guestId } as const;
+  await setUsername(fixture.server.baseUrl, owner.auth.token, 'document_review_owner');
+  await setUsername(fixture.server.baseUrl, guest.auth.token, 'document_review_guest');
+  await addFriend(fixture.server.baseUrl, owner.auth.token, guestId);
+  await addFriend(fixture.server.baseUrl, guest.auth.token, ownerId);
+
+  const save = async (author: Person, name: string, selectHead: boolean) => {
+    const header = { v: 1, kind: PROMPT_DOC_ARTIFACT_KIND_V2, title: `Release notes from ${name}` };
+    const first = `The ${name} edition says the switch is manual.`;
+    const second = `The ${name} edition says the switch is automatic.`;
+    const body = (markdown: string, updatedAtMs: number) => JSON.stringify({ v: 1, markdown, createdAtMs: 1, updatedAtMs });
+    const { artifactId, revision } = ArtifactActionOutputSchemasV1['artifact.create'].parse(
+      await accept(author, 'artifact.create', { header, body: body(first, 1) }),
+    );
+    const { revision: head } = ArtifactActionOutputSchemasV1['artifact.update'].parse(
+      await accept(author, 'artifact.update', { artifactId, header, expectedRevision: revision, body: body(second, 2) }),
+    );
+    return {
+      selected: selectHead ? second : first,
+      other: selectHead ? first : second,
+      body: selectHead ? body(second, 2) : body(first, 1),
+      subject: { kind: 'document', artifactId, bodyVersion: (selectHead ? head : revision).bodyVersion } as const,
+    };
+  };
+  const hostDocument = await save(owner, 'host', false);
+  const guestDocument = await save(guest, 'guest', true);
+  const { machineId } = machine.target;
+  const access = MachineAccessGrantsListResponseV1Schema.parse(await accept(guest, 'machines.access.grants.list', {
+    ...machine.target, includeAccessClass: true,
+  }));
+  expect(access.access).toMatchObject({
+    custodian: { accountId: ownerId }, resourceMode: mode, accessState: 'ready', effectiveAccessClass: 'full',
+  });
+  const modelSelection = mode === 'plain' ? await (async () => {
+    const connectionId = ProviderConnectionIdSchema.parse('pc_guest_document_review');
+    const { secretRef } = PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1['secrets.create'].parse(
+      await accept(guest, 'secrets.create', { name: 'Guest Provider key', kind: 'apiKey', value: randomUUID() }),
+    );
+    const modelId = 'guest-document-review-model';
+    expect(await accept(guest, 'providers.connections.create_custom', {
+      action: 'createCustom', connectionId, savedSecretId: secretRef, enable: true, manualModels: [{ id: modelId }],
+      // The manual catalog and stand-in Agent never call this address.
+      template: normalizeCustomProviderTemplateV1({
+        name: 'Guest Provider', protocol: 'anthropic', baseUrl: 'https://1.1.1.1', catalog: 'manual', credentialStyle: 'bearer',
+      }),
+    })).toMatchObject({ status: 'success' });
+    expect(await accept(guest, 'providers.connections.enabled.set', {
+      action: 'setEnabled', scope: 'machine', enabled: true, connectionId, machineId,
+    })).toMatchObject({ status: 'success' });
+    return { v: 2, updatedAt: Date.now(), ref: {
+      source: 'account_provider_connection', agentTargetKey: buildBackendTargetKeyV2(agentTarget), providerConnectionId: connectionId, modelId,
+    } } as const;
+  })() : undefined;
+  const reviewers = [{ kind: 'engine' as const, engineId: 'claude', runnerAgentTarget: agentTarget,
+    ...(modelSelection ? { modelSelection: {
+      agentTargetKey: modelSelection.ref.agentTargetKey,
+      providerConnectionId: modelSelection.ref.providerConnectionId,
+      modelId: modelSelection.ref.modelId,
+    } } : { connectedServices: shared.connectedServices }),
+  }];
+  const options = { executionRunTargetMachineId: machineId,
+    externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory: workspaceDir } } } as const;
+  const runAsGuest = <Result>(run: (execute: Execute) => Promise<Result>) =>
+    guest.withPersonActionClient(run, { surface: 'coreAction', confirmation: 'direct' });
+  // The encrypted requester opens the edition on their own computer and sends the admitted start to the shared one.
+  const usesOwnSource = caller === 'Agent' && mode === 'e2ee';
+  const sourceAgent = usesOwnSource ? await createIsolatedFakeClaudeControlShim({
+    testDir: join(shared.testDir, 'source-agent'), captureEnvironmentKeys: [], logFullStdin: true, scenario: 'echo-user-text',
+  }) : agent;
+  const sourceMachine = usesOwnSource
+    ? await fixture.enrollDaemon(guest, { workspaceDir, env: { HAPPIER_CLAUDE_PATH: sourceAgent.executablePath } })
+    : machine;
+  const agentSessionId = caller === 'Agent'
+    ? await runAsGuest(execute => guestCalls(execute, { ...shared, machine: sourceMachine }).start({
+      creationKey: randomUUID(), permissionMode: 'yolo', ...(modelSelection ? { modelSelection } : {}),
+    }, true))
+    : undefined;
+  onTestFailed(() => {
+    console.info('Document Review Home requests', fixture.requestProxy?.entries()
+      .filter(({ path }) => /^\/v1\/(artifacts|reviews|actions)(?:\/|$)/u.test(path))
+      .map(({ method, path, statusCode }) => ({ method, path: path.split('?')[0], statusCode })).slice(-30));
+  });
+  const start = async (execute: Execute, subject: typeof hostDocument.subject) => {
+    const input = {
+      target: { kind: 'detached' }, cwd: workspaceDir, scope: 'document', subject, reviewers,
+      instructions: 'Review the clarity of the release notes.', ...(agentSessionId ? { machineId } : {}),
+    };
+    if (!agentSessionId) return execute('review.start', input, options);
+    const requestId = randomUUID();
+    const sent = SessionMessageSendResultV1Schema.parse(await guestCalls(execute, shared).act('session.message.send', {
+      sessionId: agentSessionId, reply: 'none',
+      message: `SESSION_MCP_ACTION_JSON:${JSON.stringify({ requestId, actionId: 'review.start', input })}`,
+    }));
+    expect(['accepted', 'alreadyAccepted'], JSON.stringify(sent)).toContain(sent.status);
+    await waitForFakeClaudeUserText(sourceAgent.logPath, prompt => prompt.includes(requestId), { timeoutMs: 65_000 });
+    let outcome: unknown;
+    await waitFor(async () => {
+      const match = (await readFakeClaudeLogEvents(sourceAgent.logPath)).find(event =>
+        event.type === 'session_mcp_action_result' && event.requestId === requestId);
+      outcome = match?.result;
+      return match !== undefined;
+    }, { timeoutMs: 120_000, intervalMs: 1_000, context: 'the guest Agent receives its Review start result' });
+    return ActionExecuteResultSchema.parse(outcome);
+  };
+  const readPrompts = async () => (await readFakeClaudeLogEvents(agent.logPath).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  })).flatMap(event => event.type === 'sdk_stdin' ? [String(event.userText)] : []);
+  const refusesHost = async () => {
+    const promptsBefore = (await readPrompts()).filter(prompt => prompt.includes(hostDocument.selected));
+    const refused = await runAsGuest(execute => start(execute, hostDocument.subject));
+    expect(refused, JSON.stringify(refused)).toMatchObject({ ok: false, errorCode: 'artifact_revision_unavailable' });
+    expect((await readPrompts()).filter(prompt => prompt.includes(hostDocument.selected))).toEqual(promptsBefore);
+  };
+  const reviewsSelectedEdition = (document: typeof guestDocument) => runAsGuest(async execute => {
+    const { artifactId, bodyVersion } = document.subject;
+    expect(await execute('artifact.get', { artifactId, revision: { bodyVersion } }))
+      .toMatchObject({ ok: true, result: { artifact: { body: document.body } } });
+    const started = await start(execute, document.subject);
+    if (!started.ok) throw new Error(`Authorized Document Review refused: ${JSON.stringify(started)}`);
+    const review = readReviewStartActionResultV1(started.result, { reviewers });
+    if (review.kind !== 'native' || review.runs.length !== 1 || !review.reviewRound) {
+      throw new Error(`Edition Review did not admit its Run: ${JSON.stringify(review)}`);
+    }
+    const [run] = review.runs;
+    const waited = await execute('execution.run.wait', {
+      runId: run!.runId, condition: 'terminal', timeoutSeconds: 30,
+    }, options);
+    expect(waited, JSON.stringify(waited)).toMatchObject({ ok: true, result: { status: 'succeeded' } });
+    const prompts = await readPrompts();
+    expect(prompts.some(prompt => prompt.includes(document.selected))).toBe(true);
+    expect(prompts.some(prompt => prompt.includes(document.other))).toBe(false);
+  });
+
+  await reviewsSelectedEdition(guestDocument);
+  await refusesHost();
+  const artifactId = hostDocument.subject.artifactId;
+  expect(await owner.executeReviewed('artifact.access.grants.set', { artifactId, principal, accessLevel: 'view' }))
+    .toMatchObject({ ok: true });
+  await reviewsSelectedEdition(hostDocument);
+  expect(await owner.executeReviewed('artifact.access.grants.remove', { artifactId, principal })).toMatchObject({ ok: true });
+  await refusesHost();
 }, 480_000);
 
 it.each(['e2ee', 'plain'] as const)('starts a detached Review with the guest’s Saved Secret Preset (%s)', async mode => {

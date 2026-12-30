@@ -79,7 +79,7 @@ import { projectExternalActionPendingResetStartEnvelopeAdmissionV1, projectExter
     projectExternalActionRegistryAppUpdateEnvelopeAdmissionV1,
     projectExternalActionProjectSessionDefaultsEnvelopeAdmissionV1,
     projectExternalActionProjectSourceCheckoutEnvelopeIdV1,
-    readExternalActionProjectSourceSetupEnvelopeV1,
+    readExternalActionProjectSourceSetupEnvelopeV1, readExternalActionReviewDocumentSubjectEnvelopeV1,
     projectExternalActionGitHubAppCloneEnvelopeSelectionV1,
     projectExternalActionDiscussionEnvelopeOperandsV1, projectExternalActionSessionBatchEnvelopeOperandsV1, isExternalActionWorkflowActionIdV1,
     projectExternalActionContributedActionEnvelopeV1, projectExternalActionTeamQuotaEnvelopeResourceIdV1, readExternalActionSessionDirectTeamModelV1,
@@ -1152,6 +1152,7 @@ export function registerExternalActionRoutes(
             let projectSessionDefaultsAdmission: ExternalActionExecutionAuthorizationBindingV1['projectSessionDefaultsAdmission'];
             let projectSourceCheckoutId: ExternalActionExecutionAuthorizationBindingV1['projectSourceCheckoutId'];
             let projectSourceSetupRead: ExternalActionExecutionAuthorizationBindingV1['projectSourceSetupRead'];
+            let reviewDocumentSubject: ExternalActionExecutionAuthorizationBindingV1['reviewDocumentSubject'];
             let gitHubAppCloneSelection: ExternalActionExecutionAuthorizationBindingV1['gitHubAppCloneSelection'];
             let discussionOperands: ReturnType<typeof projectExternalActionDiscussionEnvelopeOperandsV1>;
             let sessionBatchOperands: ReturnType<typeof projectExternalActionSessionBatchEnvelopeOperandsV1> = {};
@@ -1183,6 +1184,7 @@ export function registerExternalActionRoutes(
                 projectSessionDefaultsAdmission = projectExternalActionProjectSessionDefaultsEnvelopeAdmissionV1({
                     actionId: actionId.data, envelope: body.data.envelope });
                 projectSourceSetupRead = readExternalActionProjectSourceSetupEnvelopeV1({ actionId: actionId.data, envelope: body.data.envelope });
+                reviewDocumentSubject = readExternalActionReviewDocumentSubjectEnvelopeV1({ actionId: actionId.data, envelope: body.data.envelope });
                 projectSourceCheckoutId = projectExternalActionProjectSourceCheckoutEnvelopeIdV1({
                     actionId: actionId.data, envelope: body.data.envelope });
                 gitHubAppCloneSelection = projectExternalActionGitHubAppCloneEnvelopeSelectionV1({
@@ -1652,6 +1654,7 @@ export function registerExternalActionRoutes(
                     ...(projectSessionDefaultsAdmission ? { projectSessionDefaultsAdmission } : {}),
                     ...(projectSourceCheckoutId === undefined ? {} : { projectSourceCheckoutId }),
                     ...(projectSourceSetupRead === undefined ? {} : { projectSourceSetupRead }),
+                    ...(reviewDocumentSubject === undefined ? {} : { reviewDocumentSubject }),
                     ...(gitHubAppCloneSelection === undefined ? {} : { gitHubAppCloneSelection }),
                     ...(terminalSession ? { terminalSession } : {}),
                     ...(managedAdmission ? { managedAdmission } : {}),

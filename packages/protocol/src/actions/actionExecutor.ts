@@ -93,7 +93,7 @@ import { dispatchMachineManaged } from './executor/machine/managed.js';
 import { dispatchAgentsSubagents1, dispatchAgentsSubagents2 } from './executor/agents/subagents.js';
 import { dispatchReviewDispatch1, dispatchReviewDispatch2, readOtherPersonReviewRefusal, reviewScopeForInput } from './executor/review/dispatch.js';
 import { prepareReviewEngineAdmissionV1 } from './executor/review/engineAdmission.js';
-import { readAcceptedReviewReplayScmTargetV1 } from './executor/review/rounds.js';
+import { readAcceptedReviewReplayScmTargetV1, readReviewDocumentEditionV1 } from './executor/review/rounds.js';
 export { readAcceptedReviewReplayScmTargetV1 };
 import { dispatchRunsDispatch1, dispatchRunsDispatch2 } from './executor/runs/dispatch.js';
 import { dispatchAgentsAcp, projectAcpUpsertRefusal } from './executor/agents/acp.js';
@@ -7983,7 +7983,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
               return workflowAction({ actionId: workflowId, input: (parsed.data as z.infer<(typeof WorkflowActionInputSchemasV1)[typeof workflowId]>),
                 ...common, context: withOrdinaryChildAction(ctx) });
             case 'workflow.run.start':
-              return workflowAction({ actionId: workflowId, input: (parsed.data as z.infer<(typeof WorkflowActionInputSchemasV1)[typeof workflowId]>), ...common });
+              return workflowAction({ actionId: workflowId, input: (parsed.data as z.infer<(typeof WorkflowActionInputSchemasV1)[typeof workflowId]>), ...common,
+                readReviewDocumentEdition: (subject, caller) => readReviewDocumentEditionV1(subject, caller, executeHostChild) });
             case WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1:
               return workflowAction({ actionId: workflowId, input: (parsed.data as z.infer<(typeof WorkflowActionInputSchemasV1)[typeof workflowId]>), ...common });
             case 'workflow.run.list':

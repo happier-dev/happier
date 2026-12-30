@@ -137,7 +137,7 @@ export function isExecutionRunTranscriptCustodyError(error: unknown): boolean {
 
 export function projectExecutionRunTranscriptIntentInput(intentInput: unknown): unknown {
   if (intentInput && typeof intentInput === 'object' && !Array.isArray(intentInput)) {
-    const { comparison: _comparison, ...selector } = intentInput as Record<string, unknown>;
+    const { comparison: _comparison, reviewDocumentEdition: _reviewDocumentEdition, ...selector } = intentInput as Record<string, unknown>;
     return selector;
   }
   return intentInput;

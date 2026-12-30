@@ -2967,13 +2967,17 @@ async function executeHostAction(
         // The native selection has an exact Account even for a passive read.
         // Keep all caller authority and address the one signed read to that Account.
         context = { ...context, serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId };
-        const { shareMountedEntryReviewGet } = await import('@/sync/engine/reviews/detail');
-        result = await shareMountedEntryReviewGet(lifetime, linkedReview.reviewId, selection, includeContentArtifact =>
-            execute(includeContentArtifact ? { ...linkedReview, includeContentArtifact: true } : linkedReview));
-        if (result.ok && isPluginActionInputRecord(result.result)) {
-            // The first caller asked for metadata. Only the host opens the bundled record.
-            const { contentArtifact: _hostRecord, contentArtifactUnchanged: _hostValidator, ...metadata } = result.result;
-            result = { ...result, result: metadata };
+        if (linkedReview.roundOrdinal !== undefined) {
+            result = await execute(linkedReview);
+        } else {
+            const { shareMountedEntryReviewGet } = await import('@/sync/engine/reviews/detail');
+            result = await shareMountedEntryReviewGet(lifetime, linkedReview.reviewId, selection, includeContentArtifact =>
+                execute(includeContentArtifact ? { ...linkedReview, includeContentArtifact: true } : linkedReview));
+            if (result.ok && isPluginActionInputRecord(result.result)) {
+                // The first caller asked for metadata. Only the host opens the bundled record.
+                const { contentArtifact: _hostRecord, contentArtifactUnchanged: _hostValidator, ...metadata } = result.result;
+                result = { ...result, result: metadata };
+            }
         }
     } else result = await execute(input.input);
     if (result.ok) {

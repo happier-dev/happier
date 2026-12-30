@@ -75,7 +75,7 @@ import { ScmCommitOidSchema } from '@happier-dev/protocol/scm/commitPublication'
 import { TriagePullRequestReviewTargetV1Schema } from '@happier-dev/triage-protocol/v1';
 import { projectWorkflowRepositoryDefinitionV1, resolveWorkflowDefinitionRefV1, type WorkflowResolvedRepositoryDefinitionV1 } from '@happier-dev/protocol/workflows/workflowDefinitionResolverV1';
 import type { WorkflowRepositoryDefinitionGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
-import { bindReviewWorkflowTurnScopeV1, REVIEW_AND_CONVERGE_BUILTIN_ID } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
+import { bindReviewWorkflowTurnScopeV1, readAdmittedReviewWorkflowDocumentV1, REVIEW_AND_CONVERGE_BUILTIN_ID } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
 import { deriveWorkflowDestinationsV1 } from '@happier-dev/protocol/workflows/workflowDestinationsV1';
 import { placeWorkflowPoolRunV1, WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { countWorkflowStepsV1, rewriteWorkflowBlockReferences } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
@@ -4531,6 +4531,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       target: durableStore.createInteractionPersistenceTarget(key),
       logPrefix: `[WORKFLOW ${claim.runId}]`,
     });
+    const reviewDocument = readAdmittedReviewWorkflowDocumentV1(accepted);
     const coordinator = createWorkflowCoordinator({
       serverId: params.execution.serverId,
       browserAccountId: initial.keyCensus.ownerAccountId,
@@ -4679,6 +4680,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
               resolveReviewServices: params.execution.detachedRun.actionExecutor.resolveReviewServices,
               serverId: params.execution.serverIdentityId ?? params.execution.serverId,
               readTryItView: params.execution.readTryItView,
+              ...(input.params.sourceKey === '$root' && reviewDocument ? { reviewDocument } : {}),
             });
           },
           ...(params.execution.sessionInput ? { sessionInput: params.execution.sessionInput } : {}),

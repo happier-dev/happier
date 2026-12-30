@@ -31,6 +31,10 @@ export function readReturnedBodyVersionV1(returned: Pick<ArtifactReturnedV1, 'bo
   return returned.bodyVersion ?? ARTIFACT_RETURNED_BODY_VERSION_V1;
 }
 
+export function readReturnedSessionIdV1(returned: Pick<ArtifactReturnedV1, 'by'>): string | undefined {
+  return returned.by.kind === 'session' ? returned.by.id : returned.by.sessionId;
+}
+
 /** What the host that commits a report hands the publisher beside the file. Never part of an Action's input. */
 export type ArtifactReturnPublicationV1 = Readonly<{
   returned: ArtifactReturnedV1;

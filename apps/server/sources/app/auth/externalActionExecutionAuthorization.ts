@@ -8,7 +8,7 @@ import {
     SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1, isSharedArtifactFolderActionIdV1,
 } from '@happier-dev/protocol/prompts/library/artifactFolderActionIdsV1';
 import { ARTIFACT_SHARED_FOLDER_ACTION_OPERATIONS_V1 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
-import { readExternalSessionCloudActionScopeV1, createDeploymentEnvironmentContentArtifactIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { readExternalSessionCloudActionScopeV1, createDeploymentEnvironmentContentArtifactIdV1, isReviewDocumentEditionRootActionIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ACCOUNT_UPGRADE_REQUIRED_REASON, PRESET_NEEDS_MANAGING_COMPUTER_REASON, PQ_ACCOUNT_FOREIGN_MACHINE, createAccountUpgradeRequiredFailure, createPqAccountForeignMachineFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { ARTIFACT_DESIGN_BUILD_UPLOAD_PATH_V1 } from '@happier-dev/protocol/artifacts/artifactDesignBuildUploadV1';
@@ -2733,6 +2733,7 @@ async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizat
     const sourceSetupRead = isSourceSetupRequirementsHttpPurpose(binding, effectActionId, proof);
     const sibling = {
         sourceSetupRead,
+        reviewDocumentRead: isReviewDocumentEditionHttpPurpose(binding, effectActionId, proof),
         artifactCurrentRead: effectActionId === ARTIFACT_GET_ACTION_ID_V1
             && isArtifactCurrentReadParentActionIdV1(binding.actionId)
             && readArtifactGetHttpPurpose(proof) !== null,
@@ -2804,7 +2805,7 @@ async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizat
         || setupPreparationRead || createPreparationEffect || movePreparationEffect || domainAlertsDefaults || Boolean(targetRetentionPurpose)
         || reviewedMachineSetupChild || reviewedSessionAgentReadinessChild || reviewedSetupRead || reviewedDomainEffect
         || teardownDomainContinuation || membershipDomainContinuation || prepareSession !== null || deploymentWorkspaceRead || reviewedManagedAcquirePurpose
-        || sibling.projectPrepareReview || sibling.projectExecutionPoolRead || sibling.sourceSetupRead || sibling.projectSetupSet || sibling.machineSetupPlanRead || sibling.reviewWorkflowAction || sibling.reviewScmPreparation || sibling.reviewTeamVisibility || machineGrantSetRead;
+        || sibling.reviewDocumentRead || sibling.projectPrepareReview || sibling.projectExecutionPoolRead || sibling.sourceSetupRead || sibling.projectSetupSet || sibling.machineSetupPlanRead || sibling.reviewWorkflowAction || sibling.reviewScmPreparation || sibling.reviewTeamVisibility || machineGrantSetRead;
     // A child the Run start already names keeps its own rule.
     // Detail's signed URL names the read operand. The signed target still names the Run's computer.
     const tokenMachineDetail = binding.actionId === WORKFLOW_RUN_START_ACTION_ID_V1
@@ -2832,7 +2833,7 @@ async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizat
     const usesRootCredential = klipyMediaPurpose === true || managedProvisionerCatalog || managedExecWake !== undefined || deploymentReferenceServices || databaseReadAccessBindings || telemetryFunnelEnvironmentUpdate || Boolean(rolloutRecoveryScope) || sibling.docDecision || templateDeployEffect || sibling.deploymentRead || sibling.projectSessionDefaults || sibling.quietReportHomeRead || movePreparationEffect || domainAlertsDefaults
         || reviewedSetupRead || sibling.registryRead || sibling.secondOpinion || sibling.memory || sibling.memoryAttachment || reviewedManagedAcquirePurpose || sibling.machineSetupPlanRead
         || sibling.declaredEffect || sibling.environmentInventory || sibling.personalUsage || sibling.personalSavedSecret || sibling.connectedCredentialPromotion
-        || sibling.publicProfile || sibling.artifactCurrentRead || prepareSession !== null || deploymentWorkspaceRead
+        || sibling.publicProfile || sibling.artifactCurrentRead || sibling.reviewDocumentRead || prepareSession !== null || deploymentWorkspaceRead
         || sibling.sourceSetupRead || sibling.projectSetupSet || sibling.projectPrepareReview || sibling.reviewWorkflowAction || sibling.reviewScmPreparation || machineGrantSetRead;
     const analyticsWorkbenchRead = isAnalyticsWorkbenchHttpRead(binding, effectActionId, proof);
     const usesPublicRootCredential = sibling.teamUsage || sibling.docDiscussion || sibling.docRead || analyticsWorkbenchRead;
@@ -3683,6 +3684,18 @@ function isArtifactRevisionGetHttpPurpose(proof: ExternalActionExecutionRequestP
             && match[1] === encodeURIComponent(artifactId)
             && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, { id: artifactId, bodyVersion }));
     } catch { return false; }
+}
+
+function isReviewDocumentEditionHttpPurpose(binding: ExternalActionExecutionAuthorizationBindingV1, effectActionId: string,
+    proof: ExternalActionExecutionRequestProof): boolean {
+    const subject = binding.reviewDocumentSubject;
+    if (!isReviewDocumentEditionRootActionIdV1(binding.actionId) || effectActionId !== ARTIFACT_GET_ACTION_ID_V1 || !subject) return false;
+    if (isAccountEncryptionCurrentnessHttpRead(proof)) return true;
+    if (proof.path === `/v1/artifacts/${encodeURIComponent(subject.artifactId)}/revisions/${subject.bodyVersion}`) {
+        return isArtifactRevisionGetHttpPurpose(proof);
+    }
+    return isArtifactHeadersBatchHttpPurpose(proof)
+        && sameManagedInput(proof.body, { artifactIds: [subject.artifactId], projection: 'headers' });
 }
 
 /** The artifact.get transport: current detail or header reads, or one exact retained body revision. */
@@ -7659,6 +7672,8 @@ export async function verifyExternalActionDomainExecutionRequest(
             onRefusal: (phase, failure) => { accountHttpRefusal = phase; accountHttpFailure = failure; } })) {
             return refuse(accountHttpRefusal ?? 'workflow_run_purpose', accountHttpFailure);
         }
+    } else if (verified.signedChildPurpose.sibling.reviewDocumentRead) {
+        // The signed Review operand selects one exact Artifact edition. Its route owns requester access.
     } else if ((isWorkflowRunActionIdV1(verified.binding.actionId) || verified.signedChildPurpose.sibling.reviewWorkflowAction)
         && !admittedReadRootRequesterGet) {
         if (!isWorkflowRunActionHttpPurpose(verified, proof) && !isWorkflowStepActionHttpPurpose(verified, proof)

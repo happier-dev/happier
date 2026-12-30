@@ -23,7 +23,7 @@ import { projectExternalActionHandoffAdmissionV1, projectExternalActionPendingRe
     projectExternalActionDeploymentMetadataEnvelopeEnvironmentIdV1, projectExternalActionDeploymentMetadataEnvelopeReceiptIdV1,
     projectExternalActionRegistryAppUpdateEnvelopeAdmissionV1,
     projectExternalActionProjectSessionDefaultsEnvelopeAdmissionV1, projectExternalActionProjectSourceCheckoutEnvelopeIdV1,
-    readExternalActionProjectSourceSetupEnvelopeV1, projectExternalActionGitHubAppCloneEnvelopeSelectionV1,
+    readExternalActionProjectSourceSetupEnvelopeV1, readExternalActionReviewDocumentSubjectEnvelopeV1, projectExternalActionGitHubAppCloneEnvelopeSelectionV1,
     projectExternalActionContributedActionEnvelopeV1, projectExternalActionTeamQuotaEnvelopeResourceIdV1,
     projectExternalActionDeploymentReadEnvelopeAdmissionV1, projectExternalActionDiscussionEnvelopeOperandsV1, projectExternalActionSessionBatchEnvelopeOperandsV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { SOCKET_RPC_EVENTS } from "@happier-dev/protocol/socketRpc";
@@ -795,6 +795,7 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
         let projectSessionDefaultsAdmission: ExternalActionExecutionAuthorizationV1['binding']['projectSessionDefaultsAdmission'];
         let projectSourceCheckoutId: ExternalActionExecutionAuthorizationV1['binding']['projectSourceCheckoutId'];
         let projectSourceSetupRead: ExternalActionExecutionAuthorizationV1['binding']['projectSourceSetupRead'];
+        let reviewDocumentSubject: ExternalActionExecutionAuthorizationV1['binding']['reviewDocumentSubject'];
         let gitHubAppCloneSelection: ExternalActionExecutionAuthorizationV1['binding']['gitHubAppCloneSelection'];
         let discussionOperands: ReturnType<typeof projectExternalActionDiscussionEnvelopeOperandsV1>;
         let sessionBatchOperands: ReturnType<typeof projectExternalActionSessionBatchEnvelopeOperandsV1> = {};
@@ -822,6 +823,7 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                 projectSessionDefaultsAdmission = projectExternalActionProjectSessionDefaultsEnvelopeAdmissionV1({ actionId: request.actionId, envelope: request.envelope });
                 projectSourceCheckoutId = projectExternalActionProjectSourceCheckoutEnvelopeIdV1({ actionId: request.actionId, envelope: request.envelope });
                 projectSourceSetupRead = readExternalActionProjectSourceSetupEnvelopeV1({ actionId: request.actionId, envelope: request.envelope });
+                reviewDocumentSubject = readExternalActionReviewDocumentSubjectEnvelopeV1({ actionId: request.actionId, envelope: request.envelope });
                 gitHubAppCloneSelection = projectExternalActionGitHubAppCloneEnvelopeSelectionV1({ actionId: request.actionId, envelope: request.envelope });
                 discussionOperands = projectExternalActionDiscussionEnvelopeOperandsV1({ actionId: request.actionId, envelope: request.envelope });
                 sessionBatchOperands = projectExternalActionSessionBatchEnvelopeOperandsV1({ actionId: request.actionId, envelope: request.envelope });
@@ -938,6 +940,7 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                 ...(projectSessionDefaultsAdmission ? { projectSessionDefaultsAdmission } : {}),
                 ...(projectSourceCheckoutId === undefined ? {} : { projectSourceCheckoutId }),
                 ...(projectSourceSetupRead === undefined ? {} : { projectSourceSetupRead }),
+                ...(reviewDocumentSubject === undefined ? {} : { reviewDocumentSubject }),
                 ...(gitHubAppCloneSelection === undefined ? {} : { gitHubAppCloneSelection }),
                 ...discussionOperands,
                 ...sessionBatchOperands,

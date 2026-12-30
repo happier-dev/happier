@@ -187,7 +187,10 @@ export function computeReviewContentArtifactTagV1(
 ): string {
   return computeCanonicalDomainSeparatedHexDigest('happier.review.content-artifact.v1', [createCanonicalJsonSigningInput(header)]);
 }
-export const ReviewGetHttpBodyV1Schema = z.strictObject({ reviewId: id });
+export const ReviewGetHttpBodyV1Schema = z.strictObject({
+  reviewId: id,
+  roundOrdinal: z.optional(ordinal),
+});
 export const ReviewGetRequestV1Schema = z.extend(ReviewGetHttpBodyV1Schema, {
   includeContentArtifact: z.optional(z.literal(true)),
   includeHeaderArtifact: z.optional(z.literal(true)),

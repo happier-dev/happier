@@ -65,6 +65,7 @@ import {
   projectExternalActionQuietReportHomeReadV1,
   projectExternalActionProjectSourceCheckoutIdV1,
   projectExternalActionProjectSourceSetupReadV1,
+  projectExternalActionReviewDocumentSubjectV1,
   projectExternalActionInPlaceWorkspaceIdV1,
   projectExternalActionGitHubAppCloneSelectionV1,
   projectExternalActionTerminalSessionEnvelopeIdV1,
@@ -325,6 +326,7 @@ export function sealExternalActionRequestV2(params: RequestSealOptions & Readonl
   const projectSessionDefaultsAdmission = projectExternalActionProjectSessionDefaultsAdmissionV1(payload.actionId, payload.input);
   const quietReportHomeRead = projectExternalActionQuietReportHomeReadV1(payload.actionId, payload.input);
   const projectSourceSetupRead = projectExternalActionProjectSourceSetupReadV1(payload.actionId, payload.input);
+  const reviewDocumentSubject = projectExternalActionReviewDocumentSubjectV1(payload.actionId, payload.input);
   const projectSourceCheckoutId = projectExternalActionProjectSourceCheckoutIdV1(payload.actionId, payload.input);
   const inPlaceWorkspaceId = 'credentialId' in params.binding && payload.target.kind === 'machine'
     ? projectExternalActionInPlaceWorkspaceIdV1(payload.actionId, payload.input) : undefined;
@@ -381,6 +383,7 @@ export function sealExternalActionRequestV2(params: RequestSealOptions & Readonl
     ...(quietReportHomeRead ? { quietReportHomeRead } : {}),
     ...(projectSourceCheckoutId === undefined ? {} : { projectSourceCheckoutId }),
     ...(projectSourceSetupRead === undefined ? {} : { projectSourceSetupRead }),
+    ...(reviewDocumentSubject === undefined ? {} : { reviewDocumentSubject }),
     ...(inPlaceWorkspaceId === undefined ? {} : { inPlaceWorkspaceId }),
     ...(gitHubAppCloneSelection === undefined ? {} : { gitHubAppCloneSelection }),
     ...(payload.actionId === 'approval.request.decide'
@@ -531,6 +534,8 @@ export function openExternalActionRequestV2(params: Readonly<{
       envelope.quietReportHomeRead)) return refused();
     if (projectExternalActionProjectSourceCheckoutIdV1(decoded.data.actionId, decoded.data.input)
       !== envelope.projectSourceCheckoutId) return refused();
+    if (!sameStrictJsonValue(projectExternalActionReviewDocumentSubjectV1(decoded.data.actionId, decoded.data.input),
+      envelope.reviewDocumentSubject)) return refused();
     if (!sameStrictJsonValue(projectExternalActionProjectSourceSetupReadV1(decoded.data.actionId, decoded.data.input),
       envelope.projectSourceSetupRead)) return refused();
     phase = 'in_place_workspace_admission';

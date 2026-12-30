@@ -12,6 +12,7 @@ import { ReviewFindingSchema } from './ReviewFinding.js';
 import { ExecutionRunStartResponseSchema, type ExecutionRunPublicState } from '../execution/runs/responseSchemas.js';
 import { WorkflowRunStartResultV1Schema } from '../workflows/actionsV1.js';
 import { ExecutionRunActionResponseSchema } from '../execution/runs/index.js';
+import { ReviewDocumentSubjectV1Schema } from './reviewKindsV1.js';
 import { ReviewNewRoundScopeV1Schema } from './reviewNewRoundScopeV1.js';
 export { ReviewNewRoundRefusalV1Schema, type ReviewNewRoundRefusalV1, type ReviewNewRoundScopeV1 } from './reviewNewRoundScopeV1.js';
 
@@ -122,6 +123,7 @@ export const ReviewNativeNewRoundInputV1Schema = lazyZodSchema(() => z.strictObj
   /** Another Agent or model reads this round, starting fresh. Omission repeats the Run's own reviewer. */
   reviewer: z.optional(ReviewReviewerChangeV1Schema),
   scope: z.optional(ReviewNewRoundScopeV1Schema),
+  subject: z.optional(ReviewDocumentSubjectV1Schema),
   /** Legacy input retained for older clients and saved approvals. */
   costConsent: z.optional(z.boolean()),
   /** The Review the person continues. Only the device that sends the request reads it, to pick that Discussion's key. */
@@ -130,10 +132,12 @@ export const ReviewNativeNewRoundInputV1Schema = lazyZodSchema(() => z.strictObj
 
 /** Person-only records and explicit native routing share the existing Workflow replay Action. */
 export const ReviewNewRoundInputV1Schema = lazyZodSchema(() => z.union([
-  z.strictObject({ reviewId: z.string().check(z.minLength(1)), scope: z.optional(ReviewNewRoundScopeV1Schema) }),
+  z.strictObject({ reviewId: z.string().check(z.minLength(1)), scope: z.optional(ReviewNewRoundScopeV1Schema),
+    subject: ReviewNativeNewRoundInputV1Schema.shape.subject }),
   z.strictObject({ runId: z.string().check(z.minLength(1)), costConsent: z.optional(z.boolean()),
     continuedReviewId: ReviewNativeNewRoundInputV1Schema.shape.continuedReviewId,
     scope: z.optional(ReviewNewRoundScopeV1Schema),
+    subject: z.optional(ReviewDocumentSubjectV1Schema),
     /** Retry only these admitted reviewers in a new round; earlier findings carry over by identity. */
     reviewerIds: z.optional(z.array(z.string().check(z.minLength(1))).check(z.minLength(1))),
     /** New options or another Agent per reviewer id; the others run as before. */

@@ -2,6 +2,7 @@ import type { WorkflowRunReviewEntry } from '@/notifications/activity/dispatchWo
 import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/protocol/actions/externalActionLimits';
 import { readWorkflowActionOutputSchemaV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { readAdmittedReviewWorkflowDocumentV1 } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
 import { validateExecutionRunProfileResult } from '@happier-dev/protocol/execution/runs/resultContract';
 import { classifyWorkflowReviewEntryV1, applyWorkflowInvocationFactV1, isTerminalWorkflowInvocationLifecycleV1, WorkflowInvocationFactResultV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowRunSummaryV1Schema, WORKFLOW_SESSION_QUOTA_WAIT_REASON } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { resolveWorkflowInvocationStructureV1, type WorkflowInvocationBindingRowV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
@@ -423,6 +424,7 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
       }, params.requesterWorkAttributionV1);
       params.signal?.throwIfAborted();
       // The reply stays in its Session: while the Review can't be reached, the step stays open for the next recovery.
+      const reviewDocument = resolved.sourceKey === '$root' ? readAdmittedReviewWorkflowDocumentV1(accepted) : undefined;
       const materialized = await materializeAuthorizedWorkflowSessionReview({
         params: { input, workspace, step, runId, invocationRecordId, invocation: invocation.progress,
           ...(accepted.origin?.originSessionId ? { originSessionId: accepted.origin.originSessionId } : {}) },
@@ -431,7 +433,7 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
           : typeof observation.result === 'string' ? observation.result : '',
         ...(observation.kind === 'failed' ? { interruption: { code: observation.code,
           ...(observation.runtimeIssueV1 ? { runtimeIssueV1: observation.runtimeIssueV1 } : {}) } } : {}),
-      }, context, { ...params.sessionReview, resolveReviewServices: params.resolveReviewServices }).catch((error: unknown) => {
+      }, context, { ...params.sessionReview, resolveReviewServices: params.resolveReviewServices, reviewDocument }).catch((error: unknown) => {
         params.signal?.throwIfAborted();
         logger.warn('[workflowRecovery] Review unavailable; the reviewer step remains open', { runId, error });
         return null;

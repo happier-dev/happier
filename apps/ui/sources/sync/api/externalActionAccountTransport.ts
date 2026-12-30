@@ -122,7 +122,8 @@ import { openRunStartChoicesReceiptV1, readReviewRoundStartSelectionV1, sealRevi
 import { projectArmedWorkflowLaunchFactsV1, projectWorkflowMaterializationLaunchFacts } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { readWorkflowStartRunIdV1, requiresWorkflowRunBirthV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1, parseActionExecuteFailure, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1, parseActionExecuteFailure, projectActionFailureCauseV1, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { withActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import type { ActionRequiredAuthority } from '@happier-dev/protocol/actions/metadata';
@@ -136,7 +137,7 @@ import { PROVIDER_MODEL_PROJECTION_ACTION_ID_V1 } from '@happier-dev/protocol/pr
 import { requesterProviderConnectionReaderV1 } from '@happier-dev/protocol/providers/providerActionOwnershipV1';
 import { openSelectedProviderCredentialsV1, selectProviderConnectionForActionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
 import { readProviderCatalogForAction } from '@/sync/engine/settings/providerCatalogEngine';
-import { captureLazyActionAccountContext, withActionAccountRequestSignal, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { artifactContentUnavailable, captureLazyActionAccountContext, withActionAccountRequestSignal, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { parseTokenPayload } from '@/utils/auth/parseToken';
 import { isLegacyHomeAccountToken } from '@/auth/context/credentialAuthority';
@@ -2504,10 +2505,39 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 if (!contentRoot) return failure('requester_account_material_unavailable');
                 const dataKey = restrictedSessionDataKey ?? getRandomBytes(32);
                 if (encryptedReviewStart) {
-                    restrictedReviewBirth = await createGuestReviewBirth({
+                    const birth = await createGuestReviewBirth({
                         contentRoot, dataKey, randomBytes: getRandomBytes, request: account.request,
                         homeId: root.serverIdentityId, accountId: root.accountId, signal: params.signal, assertCurrent: account.assertCurrent,
                     });
+                    const subject = root.reviewDocumentSubject;
+                    if (subject) {
+                        let artifact;
+                        try {
+                            artifact = await account.readArtifact(subject.artifactId, {
+                                revision: { bodyVersion: subject.bodyVersion }, prepareRecipientKeys: false, signal: params.signal,
+                            });
+                            if (artifact?.isDecrypted === false) throw artifactContentUnavailable(artifact);
+                        } catch (error) {
+                            account.assertCurrent();
+                            params.signal?.throwIfAborted();
+                            const refused = parseActionExecuteFailure(error);
+                            if (refused) return refused;
+                            const code = readActionErrorCodeV1(error);
+                            if (!code) throw error;
+                            return readActionFailureEnvelope({ ...readRecord(error),
+                                ok: false, errorCode: code, error: code, effectAttempted: false }) ?? failure(code);
+                        }
+                        const { materializeReviewDocumentEditionV1 } = await import('@happier-dev/protocol/reviews/reviewKindsV1');
+                        const edition = await materializeReviewDocumentEditionV1(subject,
+                            artifact?.isDecrypted && artifact.bodyVersion !== undefined ? {
+                                id: artifact.id, header: artifact.rawHeader ?? null, body: artifact.body ?? null,
+                                revision: { headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion },
+                            } : null, { serverId: root.serverIdentityId, signal: params.signal });
+                        if (!edition.ok) return edition;
+                        restrictedReviewBirth = { ...birth, documentEdition: edition.edition };
+                    } else {
+                        restrictedReviewBirth = birth;
+                    }
                     if (!root.sessionActionOrigin && !root.sessionActionSource && !root.workflowActionOrigin) {
                         const { readInitialReviewRunSignInsInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
                         const reviewSignIns = await readInitialReviewRunSignInsInContext(account, params.input,

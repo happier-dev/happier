@@ -1457,6 +1457,17 @@ when that Run waits for the person; with an older Home a later round reads as
 running. Earlier strict development readers refuse the new field, so load
 matching 0.3 Home, daemon and App builds. No stored data changes.
 
+## Exact Review round reads (unreleased 0.3)
+
+`review.get` accepts an optional `roundOrdinal` in the Action and its Home POST
+body. It returns the requested round's reviewer requests and verdicts in
+`human`. The Review summary and admitted Artifact still describe the whole
+Review. Requests with no ordinal retain the current attention and all verdicts.
+An ordinal beyond the admitted rounds returns `review_round_not_admitted`.
+Historical rounds have no live attention or verdict submission. Earlier strict
+development readers require a matching 0.3 Home and Action caller for explicit
+ordinals. The stored formats keep their existing shapes.
+
 ## Saved Review decoder discovery (unreleased 0.3)
 
 The saved Review picker sends `requireNativeStartReadiness: false` on

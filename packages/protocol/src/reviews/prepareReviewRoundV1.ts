@@ -3,6 +3,8 @@ import type { ScmLogListRequest, ScmLogListResponse } from '../scm/index.js';
 import { ScmCommitOidSchema } from '../scm/commitPublication.js';
 import { isFirstPartyGitScmBackendId } from '../scm/backendIdentity.js';
 import type { ScmComparisonCaptureInput, ScmComparisonCaptureOutput } from '../scm/diffSummary.js';
+import { createActionExecuteFailureError, type ActionExecuteFailure } from '../actions/actionExecutionResult.js';
+import type { ReviewDocumentSubjectV1 } from './reviewKindsV1.js';
 import { RpcError } from '../rpc/errors.js';
 import { isJsonObject } from '../json/strictJsonValue.js';
 import { isPersonOnlyReviewRoundV1, readReviewRoundRangeV1, type ReviewArtifactV1, type ReviewRecordPortV1, type ReviewRecordStartResultV1,
@@ -160,6 +162,8 @@ export async function prepareReviewHumanRoundV1(review: ReviewArtifactV1, deps: 
   readPullRequestHead?: (input: Parameters<ReadRoundPullRequestHead>[0], target: ReviewRoundComparisonCaptureV1['target']) => Promise<string | null>;
   readHistory?: (input: ScmLogListRequest, target: ReviewRoundComparisonCaptureV1['target']) => Promise<ScmLogListResponse>;
   scope?: ReviewNewRoundScopeV1;
+  subject?: ReviewDocumentSubjectV1;
+  readDocumentEdition?: (subject: ReviewDocumentSubjectV1) => Promise<{ ok: true } | ActionExecuteFailure>;
   startedAt: number;
   signal?: AbortSignal;
 }>): Promise<ReviewPreparedRoundV1> {
@@ -167,6 +171,14 @@ export async function prepareReviewHumanRoundV1(review: ReviewArtifactV1, deps: 
   if (!previous) throw new RpcError('invalid_parameters', 'invalid_parameters');
   if (!isPersonOnlyReviewRoundV1(previous)) {
     throw new RpcError('Agents took part in this Review. Continue it by its Run: pass runId, and sessionId if the Run belongs to a Session.', 'invalid_parameters');
+  }
+  const subject = deps.subject ?? previous.subject;
+  if (deps.subject) {
+    if (previous.subject?.artifactId !== deps.subject.artifactId || !deps.readDocumentEdition) {
+      throw new RpcError('invalid_parameters', 'invalid_parameters');
+    }
+    const loaded = await deps.readDocumentEdition(deps.subject);
+    if (!loaded.ok) throw createActionExecuteFailureError(loaded);
   }
   const retained = previous.comparisonCapture;
   const pullRequest = readReviewPullRequestCaptureV1(review)?.source;
@@ -193,7 +205,9 @@ export async function prepareReviewHumanRoundV1(review: ReviewArtifactV1, deps: 
   }
   const { reviewRound } = await deps.reviewRecords.start({ reviewId: review.reviewId, title: review.title,
     ...(deps.workflowRunId ? { workflowRunId: deps.workflowRunId } : {}),
-    subjectKind: (newCommits || comparison?.source.kind === 'pullRequest') ? 'pull_request' : comparison ? 'comparison' : 'repository',
+    subjectKind: subject ? 'document' : (newCommits || comparison?.source.kind === 'pullRequest') ? 'pull_request'
+      : comparison ? 'comparison' : 'repository',
+    ...(subject ? { subject } : {}),
     sourceKind: 'direct', reviewerIds: [], reviewedHead: readReviewedHead(comparison),
     ...(comparison && retained ? { comparisonId: comparison.id, comparisonCapture: { ...retained,
       input: { ...retained.input, source: comparison.source, comparisonId: comparison.id } } } : {}),
@@ -214,7 +228,7 @@ function readRetriedReviewerIds(previousRoundContext: unknown, roster: readonly 
 
 type ReviewRoundPreparationInputV1 = Omit<ReviewPrepareRoundInputV1, 'reviewRound'> & (
   | Pick<ReviewPrepareRoundInputV1, 'reviewRound'>
-  | Readonly<{ reviewStart: Omit<ReviewRoundStartV1, 'title' | 'startedAt' | 'signal'> }>
+  | Readonly<{ reviewStart: Omit<ReviewRoundStartV1, 'startedAt' | 'signal' | 'title'> & { title?: string } }>
 );
 
 const FULL_OID = /^[0-9a-f]{40,64}$/i;
@@ -309,10 +323,12 @@ export async function prepareReviewRoundV1(input: ReviewRoundPreparationInputV1,
   const isInitialAdmission = 'reviewStart' in input;
   const isNewRound = !isInitialAdmission && input.previousRoundContext !== undefined && input.previousRoundContext !== null;
   const newCommits = isNewRound && readRecord(input.previousRoundContext).scope === 'new_commits';
-  if (newCommits && (input.reviewInput.scope === 'repository' || !deps.comparisonTarget)) refuseNewCommits('baseline_unavailable');
+  const subject = input.reviewInput.subject;
+  if (newCommits && (subject || input.reviewInput.scope === 'repository' || !deps.comparisonTarget)) refuseNewCommits('baseline_unavailable');
   let pinnedRound: ReviewArtifactV1['rounds'][number] | undefined;
   let scopeInventory: RangeCapture['scopeInventory'] | undefined;
-  if ((!isInitialAdmission && !comparison && input.reviewInput.comparisonId) || (isNewRound && input.reviewInput.scope !== 'repository')) {
+  if (!subject && ((!isInitialAdmission && !comparison && input.reviewInput.comparisonId)
+    || (isNewRound && input.reviewInput.scope !== 'repository'))) {
     let source = input.comparisonCapture?.source ?? comparison?.source ?? await resolveReviewComparisonSourceV1(input.reviewInput);
     const { comparisonId: retainedCaptureId, ...captureOptions } = input.comparisonCapture ?? {};
     let comparisonId = isNewRound ? undefined : input.reviewInput.comparisonId ?? retainedCaptureId;
@@ -368,7 +384,8 @@ export async function prepareReviewRoundV1(input: ReviewRoundPreparationInputV1,
   const tryItReviewerIds = reviewTryItReviewerIdsForStartV1(input.reviewInput);
   const retried = isNewRound ? readRetriedReviewerIds(input.previousRoundContext, roster) : undefined;
   const retryWorkflowRunId = retried ? readRecord(input.previousRoundContext).runId : undefined;
-  const title = preparedReviewTitleV1(input.reviewInput, comparison, comparisonCapture?.source, comparisonCapture?.cwd ?? deps.cwd);
+  const title = ('reviewStart' in input ? input.reviewStart.title : undefined)
+    ?? preparedReviewTitleV1(input.reviewInput, comparison, comparisonCapture?.source, comparisonCapture?.cwd ?? deps.cwd);
   const started = 'reviewStart' in input ? await deps.reviewRecords.start({ ...input.reviewStart,
     title, tryItReviewerIds,
     subjectKind: comparison?.source.kind === 'pullRequest' ? 'pull_request' : input.reviewStart.subjectKind,
@@ -377,7 +394,9 @@ export async function prepareReviewRoundV1(input: ReviewRoundPreparationInputV1,
   }) : pinnedRound ? { reviewRound: { reviewId: input.reviewRound.reviewId, roundOrdinal: pinnedRound.ordinal },
     updateHandle: undefined, retryFromRuns: undefined } : isNewRound ? await deps.reviewRecords.start({
     reviewId: input.reviewRound.reviewId, title,
-    subjectKind: (newCommits || comparison?.source.kind === 'pullRequest') ? 'pull_request' : comparison ? 'comparison' : 'repository',
+    subjectKind: subject ? 'document' : (newCommits || comparison?.source.kind === 'pullRequest') ? 'pull_request'
+      : comparison ? 'comparison' : 'repository',
+    ...(subject ? { subject } : {}),
     sourceKind: deps.sourceKind ?? 'workflow', reviewedHead: readReviewedHead(comparison),
     ...(deps.workflowRunId ? { workflowRunId: deps.workflowRunId } : {}),
     reviewerIds: retried ?? roster, tryItReviewerIds, replayOfRoundOrdinal: input.reviewRound.roundOrdinal,
@@ -391,7 +410,12 @@ export async function prepareReviewRoundV1(input: ReviewRoundPreparationInputV1,
     startedAt: deps.startedAt, newRound: true, signal: deps.signal,
   }) : { reviewRound: input.reviewRound, updateHandle: undefined, retryFromRuns: undefined };
   const reviewRound = started.reviewRound;
-  const earlierFindings = isNewRound && deps.listComments ? await readEarlierFindings(reviewRound.reviewId, deps.listComments) : [];
+  const previousRunId = readRecord(input.previousRoundContext).runId;
+  const previousDocumentSubject = subject && deps.previousReview?.rounds.find(round => round.runs
+    .some(run => run.kind === 'workflow' && run.runId === previousRunId))?.subject;
+  const editionChanged = previousDocumentSubject && subject?.bodyVersion !== previousDocumentSubject.bodyVersion;
+  const earlierFindings = isNewRound && !editionChanged && deps.listComments
+    ? await readEarlierFindings(reviewRound.reviewId, deps.listComments) : [];
   const skipped = retried ? roster.filter(id => !retried.includes(id)) : [];
   return { reviewRound, ...((isInitialAdmission || (isNewRound && deps.sourceKind === 'direct'))
     ? { updateHandle: started.updateHandle } : {}),

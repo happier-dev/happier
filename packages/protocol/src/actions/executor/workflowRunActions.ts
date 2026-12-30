@@ -539,10 +539,10 @@ export async function prepareWorkflowReplaySourceV1(params: Readonly<{
   const { definition, frozenChildren } = accepted;
   const inputs = readWorkflowReplayInputsV1(replay, accepted.inputs, params.request?.inputs);
   const reviewers = replay?.intent === 'another_round' ? replay.reviewers : undefined;
-  let changedReview: ReturnType<typeof import('../../workflows/builtins/reviewAndConverge.js').changeReviewStepsWorkflowV1> = null;
+  let changedReview: ReturnType<typeof import('../../workflows/builtins/reviewAndConverge.js').rebuildReviewStepsWorkflowV1> = null;
   if (reviewers) {
-    const { changeReviewStepsWorkflowV1 } = await import('../../workflows/builtins/reviewAndConverge.js');
-    changedReview = changeReviewStepsWorkflowV1({ inputs, title: accepted.metadata?.title }, reviewers);
+    const { rebuildReviewStepsWorkflowV1 } = await import('../../workflows/builtins/reviewAndConverge.js');
+    changedReview = rebuildReviewStepsWorkflowV1({ inputs, origin: accepted.origin, title: accepted.metadata?.title }, reviewers);
     if (!changedReview) throw workflowError('invalid_input');
   }
   const namedSessionIds = changedReview
@@ -1811,9 +1811,25 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         throw workflowError('invalid_input');
       }
       const previousInputs = replayInputs;
+      const selectedSubject = replayRequest.subject;
+      let document;
+      if (selectedSubject) {
+        const previousSubject = ReviewStartInputSchema.safeParse(previousInputs.reviewInput).data?.subject;
+        if (previousSubject?.artifactId !== selectedSubject.artifactId || replayRequest.scope === 'new_commits'
+          || replayRequest.reviewerIds || prepareRound?.kind !== 'action' || prepareRound.actionId !== REVIEW_PREPARE_ROUND_ACTION_ID_V1) {
+          throw workflowError('invalid_input');
+        }
+        if (previousSubject.bodyVersion !== selectedSubject.bodyVersion) {
+          if (!replaySource.accepted.origin?.reviewRoundAdmitted || !args.readReviewDocumentEdition)
+            throw workflowError('run_access_denied');
+          const opened = await args.readReviewDocumentEdition(selectedSubject, args.context);
+          if (!opened.ok) throw createActionExecuteFailureError(opened);
+          document = { subject: selectedSubject, edition: opened.edition };
+        }
+      }
       // Existing authorized invocation readers own paging, encryption and exact attempts.
       // Only committed results are included; private held drafts and execution credentials never become context.
-      const graph = workflowReadsPreviousRoundOutcomes([replaySource.accepted.definition,
+      const graph = !document && workflowReadsPreviousRoundOutcomes([replaySource.accepted.definition,
         ...Object.values(replaySource.accepted.frozenChildren)])
         ? await readInvocationGraph(replayRequest.runId, replaySource, args.context.signal) : undefined;
       const outcomes = graph ? [...graph.values()]
@@ -1829,11 +1845,12 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           state: replaySource.snapshot.run.state, outcomes,
           ...(replayRequest.scope === undefined ? {} : { scope: replayRequest.scope }),
           ...(replayRequest.reviewerIds ? { reviewerIds: replayRequest.reviewerIds } : {}) }) };
-      if (replayRequest.reviewers) {
-        // Another engine is a new choice: its program is admitted like any start, in the place of the round before.
-        const { bindReviewWorkflowPreparedScopeV1, changeReviewStepsWorkflowV1 } = await import('../../workflows/builtins/reviewAndConverge.js');
+      if (replayRequest.reviewers || document) {
+        // A changed program is admitted like any start, in the place of the round before.
+        const { bindReviewWorkflowPreparedScopeV1, rebuildReviewStepsWorkflowV1 } = await import('../../workflows/builtins/reviewAndConverge.js');
         const { accepted } = replaySource;
-        const changed = changeReviewStepsWorkflowV1({ inputs: previousInputs, title: accepted.metadata?.title }, replayRequest.reviewers);
+        const changed = rebuildReviewStepsWorkflowV1({ inputs: previousInputs, origin: accepted.origin, title: accepted.metadata?.title },
+          replayRequest.reviewers, document);
         if (!changed) throw workflowError('invalid_input');
         const { replay: _replay, ...inlineSource } = rawSource.kind === 'inline' ? rawSource : { kind: 'inline' as const };
         const start = { ...args, context: { ...args.context,
@@ -2631,8 +2648,9 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const originActionsSettings = args.context.actionsSettings ? { ...args.context.actionsSettings } : undefined;
       const reviewRequest = reviewedRoot?.actionId === REVIEW_START_ACTION_ID_V1
         ? ReviewStartInputSchema.safeParse(resolvedInputs.reviewInput) : undefined;
-      const admitsTryIt = rebuiltRound?.reviewRoundAdmitted
-        || reviewRequest?.success && reviewTryItReviewerIdsForStartV1(reviewRequest.data).length > 0;
+      const reviewRoundAdmitted = rebuiltRound?.reviewRoundAdmitted
+        || reviewRequest?.success && (reviewRequest.data.subject !== undefined
+          || reviewTryItReviewerIdsForStartV1(reviewRequest.data).length > 0);
       const personAdmittedShellCommand = readApprovingAccountId(args.context, combined?.parent ?? args) === accountId
         || !combined && !reviewedRoot && directPersonSurface && args.context.authority === 'present_user'
           && !args.context.externalActionCredential && authenticatedStarter?.requester.accountId === accountId;
@@ -2674,7 +2692,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         executionTarget,
         workspaceTarget: preparedWorkspace.workspaceTarget,
         origin: { kind: 'direct', ...(originSessionId ? { originSessionId } : {}),
-          ...(admitsTryIt ? { reviewRoundAdmitted: true as const } : {}),
+          ...(reviewRoundAdmitted ? { reviewRoundAdmitted: true as const } : {}),
           ...(discussionOrigin ? { discussion: discussionOrigin } : {}),
           ...(runStarter ? { authenticatedStarterV1: runStarter } : {}),
           actionPolicy: { ...(runStarterSurface ? { surface: runStarterSurface } : {}),

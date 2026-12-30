@@ -144,9 +144,12 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
     if (newRound && !newRound.success) {
       return { ok: false, errorCode: 'execution_run_invalid_action_input', error: 'Invalid new-round input' };
     }
+    const changedDocumentEdition = newRound?.data.subject !== undefined
+      && ReviewStartInputSchema.safeParse(run.intentInput).data?.subject?.bodyVersion !== newRound.data.subject.bodyVersion;
+    const freshReview = newRound?.data.fresh || changedDocumentEdition;
     const continuity = resolveReviewRunContinuityV1(current, newRound?.success
-      // Another Agent or model never continues what the previous one held.
-      ? { kind: 'new_round', fresh: newRound.data.fresh || newRound.data.reviewer !== undefined } : { kind: 'follow_up' });
+      ? { kind: 'new_round', fresh: freshReview || newRound.data.reviewer !== undefined }
+      : { kind: 'follow_up' });
     if (!continuity.ok) return continuity;
     const continueRetained = continuity.continuity === 'continues' && !continuity.savedWork;
     const reviewCustody = {
@@ -170,11 +173,13 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
         engineId: reviewer.engineId, engines: { [reviewer.engineId]: reviewer.options ?? {} } };
       const round = { ...run, ...(changedInput ? { intentInput: changedInput } : {}), requesterReviewPorts: undefined, ...reviewCustody };
       let preparedReview: Awaited<ReturnType<ReviewRunCommentService['prepareNewRound']>>;
-      try { preparedReview = await args.reviewComments.prepareNewRound(round, args.reviewRoundCapture, newRound.data.scope); }
+      try {
+        preparedReview = await args.reviewComments.prepareNewRound(round, args.reviewRoundCapture, newRound.data.scope, newRound.data.subject);
+      }
       catch (error) {
         return readActionFailureEnvelope(error) ?? projectActionFailure(error, args.runId, 'action_failed');
       }
-      const { linkRun, ...prepared } = preparedReview;
+      const { reviewInput, linkRun, reviewDocumentEdition, ...prepared } = preparedReview;
       let started: ExecutionRunStartResult;
       try {
         const { reviewRetryFromRunId: _previousRetry, savedReviewDocument: _savedReviewDocument, ...roundInput } = readRecord(round.intentInput);
@@ -183,16 +188,18 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
         const previousInput = run.intentInput && typeof run.intentInput === 'object' ? run.intentInput : {};
         const previousRoundContext = {
           reviewRound: 'reviewRound' in previousInput ? previousInput.reviewRound : null,
-          reviewFindings: newRound.data.fresh ? null : readRetainedReviewFindings(run),
+          reviewFindings: freshReview ? null : readRetainedReviewFindings(run),
         };
         started = await args.startRun({ ...retainedStart, ...retainedStartContext,
           sessionId: run.sessionId, intent: 'review', backendTarget: run.backendTarget,
           ...changedSelection,
           ...(reviewer?.profileId ? { profileId: reviewer.profileId, profileSourceCustody: reviewer.profileSourceCustody } : {}),
-          instructions: run.instructions,
+          instructions: reviewDocumentEdition ? reviewInput.instructions : run.instructions,
           ...(newRound.data.scope === 'new_commits' && prepared.scmReviewScope
             ? { preparedReviewScmScope: prepared.scmReviewScope } : {}),
           intentInput: { ...roundInput,
+            ...(reviewInput.subject ? { subject: reviewInput.subject } : {}),
+            ...(reviewDocumentEdition ? { reviewDocumentEdition } : {}),
             ...prepared, previousRoundContext, reviewRoundSettlement: 'execution',
             ...(continuity.savedWork ? { reviewRetryFromRunId: run.runId } : {}) },
           ...(run.runtimeSettings?.accountSettings ? { accountSettings: run.runtimeSettings.accountSettings } : {}),

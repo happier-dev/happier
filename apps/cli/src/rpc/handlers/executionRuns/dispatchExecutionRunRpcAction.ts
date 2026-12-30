@@ -11,6 +11,7 @@ import { resolveExecutionRunLaunchAuthority } from '@/agent/runtime/bridges/exec
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import { startsEncryptedForeignRunV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isAdmittedReviewStartBindingV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { readReviewDocumentEditionV1 } from '@happier-dev/protocol/actions/executor/review/rounds';
 import { readReviewEngineRunSelectionV1 } from '@happier-dev/protocol/actions/executor/review/engineRunSelection';
 import { ReviewNativeNewRoundInputV1Schema } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
 import { isSealedLimitedTokenReviewIdV1, type ReviewEngineReviewerSelectionV1, type ReviewStartInput } from '@happier-dev/protocol/reviews/reviewStart';
@@ -1673,6 +1674,17 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       }
       const reviewRoundCapture = parsed.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1 && reviewContext && !callingRunRequester ? {
         signal: opts?.signal,
+        readDocumentEdition: async (subject: Parameters<typeof readReviewDocumentEditionV1>[0]): ReturnType<typeof readReviewDocumentEditionV1> => {
+          const authorization = reviewContext.callerInputAuthorization ?? reviewContext.externalActionExecutionAuthorization;
+          const reader = authorization ? authorization.requesterAccountExecutor
+            : canUseInstalledAccount ? await params.context.resolveOwnAccountActionExecutor?.(opts?.signal) : undefined;
+          if (!reader) return { ok: false, errorCode: 'requester_account_context_unavailable', error: 'requester_account_context_unavailable' };
+          const { rpcSessionAuthorization: _ownerReceipt, ...ownContext } = reviewContext;
+          const editionContext = authorization ? { ...reviewContext, externalActionExecutionAuthorization: authorization }
+            : { ...ownContext, serverIdentityId: ownContext.serverIdentityId ?? params.context.readHomeServerIdentityId?.() };
+          return await readReviewDocumentEditionV1(subject, editionContext,
+            (action, input, context) => reader.execute(action, input, context));
+        },
         // A signed request reads with its own Account executor. An unsigned one reads with this
         // Session's Account only when the round was admitted to that sign-in above.
         readPullRequestComparisonPage: createPullRequestComparisonPageReader(async (action, input) => {

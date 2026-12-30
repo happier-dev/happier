@@ -5,7 +5,7 @@ import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { readDatabaseErrorCode } from "@/storage/transactionErrors";
 import { readArtifactStorageEnv } from "@/app/features/catalog/readFeatureEnv";
 import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
-import { acquireArtifactPublicationLocksInTx, projectArtifactHistoryWritersInTx, projectArtifactRevisionMetadata, readArtifactForCallerInTx, readArtifactHeaderForCallerInTx, resolveArtifactAudienceInTx } from "./artifactAccessService";
+import { acquireArtifactPublicationLocksInTx, projectArtifactHistoryWritersInTx, projectArtifactRevisionMetadata, readArtifactForCallerInTx, readArtifactHeaderForCallerInTx, readBodiesForAdmittedArtifactHeadersInTx, resolveArtifactAudienceInTx } from "./artifactAccessService";
 import { deleteArtifactRevisionsOutsideKeepSetInTx, readArtifactStorageUsageInTx, readProjectPinnedArtifactBodyVersionsInTx, storageSize, storageSql, storedDateTimestamp } from "./artifactStorageService";
 import { portableQueryChunks, portableQueryMaxChunkSize } from "@/storage/portableQueryChunks";
 import { getArtifactKindPolicyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
@@ -33,6 +33,15 @@ async function captureArtifactBodyRevisionsInTx(tx: Tx, input: Readonly<{
     const read = await readArtifactForCallerInTx(tx, { ...input, projection: "headers",
         captureHistoryWriterBasis: input.bodyVersion === undefined ? value => { basis = value; } : undefined });
     if (!read.ok) return read;
+    if (input.bodyVersion === read.artifact.bodyVersion) {
+        // The current body and the admitted version are read in the same snapshot.
+        const [current] = await readBodiesForAdmittedArtifactHeadersInTx(tx, new Map([[input.artifactId, read.artifact]]));
+        if (!current) return { ok: false as const, error: 'artifact_content_unavailable' as const };
+        return { ok: true as const, revisions: [{
+            bodyVersion: current.bodyVersion, body: current.body, provenance: current.provenance, createdAt: current.updatedAt,
+            sizeBytes: current.body.byteLength + (current.provenance?.byteLength ?? 0),
+        }], retentionCount: readArtifactStorageEnv(await readHomeEffectiveEnv({ tx })).revisionRetentionCount };
+    }
     const revisions = await tx.artifactRevision.findMany({
         where: { artifactId: input.artifactId, bodyVersion: input.bodyVersion },
         orderBy: { bodyVersion: "desc" },

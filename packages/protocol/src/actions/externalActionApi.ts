@@ -10,7 +10,7 @@ import { isWorkflowMachineVitalsReadActionIdV1 } from './specs/machineVitalsActi
 import { ExternalActionActionIdV1Schema, type ExternalActionActionIdV1 } from './externalActionRequestId.js';
 import { isOriginalAccountSessionSpawnCustodyV1, isOriginalSessionInputExternalActionCustody } from './externalActionBindingAuthority.js';
 import { AutomationRunNowSocialTargetSchema } from '../automations/automationApiV3.js';
-import { EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID, REVIEW_START_ACTION_ID_V1, isBackgroundRunRequestV1, isKeptRunContinuationActionIdV1 } from './actionIds.js';
+import { EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, isBackgroundRunRequestV1, isKeptRunContinuationActionIdV1 } from './actionIds.js';
 import { PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1 } from '../providers/providerActionIdsV1.js';
 import { isExternalSessionCloudReadActionIdV1 } from './actionIds.js';
 import { requestsExternalSessionCloudAccountV1 } from '../sessions/external/sourceCatalog.js';
@@ -55,6 +55,7 @@ import { AccessibleMachineAccessV1Schema, MachineAccessClassV1Schema, MachineCus
 import { ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { MachineInstallationIdentifierSchema, MachineInstallationProofV1Schema, MachineInstallationPublicIdentityV1Schema, MachineInstallationPublicKeySchema, MachineInstallationRecipientPublicationV1Schema, MachineInstallationXWingKeySignatureV1Schema, MachineInstallationXWingPublicKeySchema } from '../machines/identity/installationKeySchemas.js';
 import { WorkflowDirectRunAdmissionIdV1Schema } from '../workflows/workflowIdsV1.js';
+import { WorkflowRunStartRequestV1Schema, readWorkflowFullReplayRequestV1 } from '../workflows/actionsV1.js';
 import { WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID } from './workflowTriggerActionIds.js';
 export { MachineNpmProfileAdmissionResponseV1Schema as ExternalActionMachineNpmProfileAdmissionResponseV1Schema } from '../machines/machineAccessV1.js';
 import { ManagedMachineRefReadV1Schema } from '../machines/managed/managedMachineV1.js';
@@ -180,6 +181,8 @@ import {
   readActionAutomationNoticesV1,
   type ActionExecuteResult,
 } from './actionExecutionResult.js';
+import { ReviewDocumentSubjectV1Schema } from '../reviews/reviewKindsV1.js';
+import { ReviewNewRoundInputV1Schema } from '../reviews/reviewRoundActionsV1.js';
 import { StrictJsonValueSchema, sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import {
@@ -1220,6 +1223,7 @@ export const ExternalActionRequestEnvelopeV2Schema = lazyZodSchema(() => z.stric
   quietReportHomeRead: z.optional(QuietReportHomeReadAdmissionV1Schema),
   projectSourceCheckoutId: z.optional(ProjectAccountWorkspaceRefKeyV1Schema.shape.id),
   projectSourceSetupRead: z.optional(ProjectSourcesReadInputV1Schema),
+  reviewDocumentSubject: z.optional(ReviewDocumentSubjectV1Schema),
   /** Opaque row selector for an encrypted PAT spawn. The Workspace address stays sealed. */
   inPlaceWorkspaceId: z.optional(ProjectAccountWorkspaceRefKeyV1Schema.shape.id),
   gitHubAppCloneSelection: z.optional(GitHubAppCloneSelectionV1Schema),
@@ -1599,6 +1603,40 @@ export function projectExternalActionProjectSessionDefaultsEnvelopeAdmissionV1(i
   return input.envelope.projectSessionDefaultsAdmission === undefined ? undefined
     : (input.actionId === PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1 ? ProjectSessionDefaultsGetInputV1Schema
       : ProjectSessionDefaultsAdmissionV1Schema).parse(input.envelope.projectSessionDefaultsAdmission);
+}
+
+export function isReviewDocumentEditionRootActionIdV1(actionId: string): boolean {
+  return actionId === REVIEW_START_ACTION_ID_V1 || actionId === REVIEW_NEW_ROUND_ACTION_ID_V1
+    || actionId === WORKFLOW_RUN_START_ACTION_ID_V1;
+}
+
+/** Sign the exact saved edition, keeping its Document content in Artifact storage. */
+export function projectExternalActionReviewDocumentSubjectV1(actionId: string, input: unknown) {
+  if (actionId === WORKFLOW_RUN_START_ACTION_ID_V1) {
+    const source = readRecord(readRecord(input)?.source);
+    if (readRecord(source?.replay)?.subject === undefined) return undefined;
+    const start = WorkflowRunStartRequestV1Schema.safeParse(input);
+    const replay = start.success ? readWorkflowFullReplayRequestV1(start.data.source) : undefined;
+    return replay?.intent === 'another_round' ? replay.subject : undefined;
+  }
+  if (actionId === REVIEW_NEW_ROUND_ACTION_ID_V1) {
+    const round = ReviewNewRoundInputV1Schema.safeParse(input);
+    return round.success ? round.data.subject : undefined;
+  }
+  if (actionId !== REVIEW_START_ACTION_ID_V1 || input === null || typeof input !== 'object') return undefined;
+  const subject = Reflect.get(input, 'subject');
+  return subject === undefined ? undefined : ReviewDocumentSubjectV1Schema.parse(subject);
+}
+
+export function readExternalActionReviewDocumentSubjectEnvelopeV1(input: Readonly<{
+  actionId: string; envelope: ExternalActionRequestEnvelope;
+}>) {
+  if (input.envelope.v === 1) return projectExternalActionReviewDocumentSubjectV1(input.actionId, input.envelope.input);
+  const subject = input.envelope.reviewDocumentSubject;
+  if (subject !== undefined && !isReviewDocumentEditionRootActionIdV1(input.actionId)) {
+    throw new TypeError('The Document edition belongs to a Review start or New round');
+  }
+  return subject;
 }
 
 /** A signed Setup read carries only the selected Home and server-visible Source identity. */
@@ -2176,6 +2214,7 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     quietReportHomeRead: z.optional(QuietReportHomeReadAdmissionV1Schema),
     projectSourceCheckoutId: z.optional(ProjectAccountWorkspaceRefKeyV1Schema.shape.id),
     projectSourceSetupRead: z.optional(ProjectSourcesReadInputV1Schema),
+    reviewDocumentSubject: z.optional(ReviewDocumentSubjectV1Schema),
     inPlaceWorkspaceId: z.optional(ProjectAccountWorkspaceRefKeyV1Schema.shape.id),
     gitHubAppCloneSelection: z.optional(GitHubAppCloneSelectionV1Schema),
     /** Home admitted this foreign terminal session once; later pages re-present this root. */
@@ -2324,6 +2363,15 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
   if (value.quietReportHomeRead && (value.actionId !== SETTINGS_GET_ACTION_ID_V1
     || value.quietReportHomeRead.serverId !== value.serverIdentityId)) {
     context.addIssue({ code: 'custom', path: ['quietReportHomeRead'], message: 'A Quiet Report read binds its selected Home.' });
+  }
+  if (value.reviewDocumentSubject !== undefined && !isReviewDocumentEditionRootActionIdV1(value.actionId)) {
+    context.addIssue({ code: 'custom', path: ['reviewDocumentSubject'], message: 'The Document edition belongs to a Review start or New round.' });
+  }
+  if (value.reviewDocumentSubject !== undefined && value.actionId === WORKFLOW_RUN_START_ACTION_ID_V1
+    && (!('authentication' in value) || value.authentication.kind !== 'account'
+      || value.accountId !== value.custodianAccountId)) {
+    context.addIssue({ code: 'custom', path: ['reviewDocumentSubject'],
+      message: 'A Review Workflow New round opens its selected edition on the requester’s own Machine.' });
   }
   const setupRead = value.projectSourceSetupRead;
   if (setupRead ? value.actionId !== PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1

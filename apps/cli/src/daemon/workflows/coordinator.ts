@@ -34,6 +34,7 @@ import { resolveWorkflowInvocationStructureV1, resolveWorkflowRetainedConversati
 import { createWorkflowAuthoredOccurrenceLocatorV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import { isWorkflowNotSetUpCodeV1, WORKFLOW_NOT_SET_UP, WORKFLOW_TESTS_FAILED } from '@happier-dev/protocol/workflows/workflowOperationErrorCodeV1';
 import { readWorkflowStartReviewedProfiles, type WorkflowStartReviewedProfile } from '@happier-dev/protocol/actions/executor/workflowRunApproval';
+import { readAdmittedReviewWorkflowDocumentV1 } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
 import type { SessionInputAttention } from '@/session/services/sessionInputAttention';
 import {
   BROWSER_REQUEST_UNANSWERED, browserMissFailure, settlePreparedBrowserRules, type RetainedWorkflowBrowserRules,
@@ -1522,6 +1523,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
           runId, source, definition, authoredDefinition, inputs, executionTarget, materializedLeaves, frozenChildren, frozenChildrenSavedBy,
           seed, selectedTestScopes,
           workDepth, sourceKey: '$root', authorization, originSessionId, heldOrigin, origin, automationCause,
+          workflowReviewDocument: readAdmittedReviewWorkflowDocumentV1({ inputs, origin }),
           startReviewedProfiles: readWorkflowStartReviewedProfiles({ source, origin, authoredDefinition, approvedOperation }),
           ...(hasApprovedOperation === undefined ? {} : { hasApprovedOperation }),
           rootOwnerKey: root.conversationOwnerKey,
@@ -1764,6 +1766,7 @@ type ExecutionContext = Readonly<{
   browserPreparationScope: ExecutionContext['browserPreparations']['root'];
   dispatchedBrowserSets: Map<string, Parameters<NonNullable<ActionExecutorContext['browserRequestRulesRun']>['retain']>[3]>;
   admissionGate: KeyedAdmissionGate;
+  workflowReviewDocument?: ActionExecutorContext['workflowReviewDocument'];
   reviewEngineAdmissionReads?: () => NonNullable<ActionExecutorContext['reviewEngineAdmissionReads']>;
   holds: WorkflowReviewHolds;
   turnObservation: { fromStart: boolean; unresolvedLeaves: number; ids: Set<string> };
@@ -4520,6 +4523,8 @@ async function executeActionBlock(
           }
         },
       } : {}),
+      ...(actionId === REVIEW_START_ACTION_ID_V1 && context.sourceKey === '$root' && context.workflowReviewDocument
+        ? { workflowReviewDocument: context.workflowReviewDocument } : {}),
       ...(actionId === REVIEW_START_ACTION_ID_V1 && context.reviewEngineAdmissionReads
         ? { reviewEngineAdmissionReads: context.reviewEngineAdmissionReads() } : {}),
       ...(selected.admittedPresetSecretBindingsV1 ? { admittedPresetSecretBindingsV1: selected.admittedPresetSecretBindingsV1 } : {}),

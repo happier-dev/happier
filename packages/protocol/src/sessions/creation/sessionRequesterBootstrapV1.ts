@@ -1,3 +1,4 @@
+import { ReviewDocumentEditionV1Schema } from '../../reviews/reviewKindsV1.js';
 import { requiresWorkflowRunBirthV1 } from '../../workflows/workflowInvocationIdentityV1.js';
 import { TELEMETRY_COLLECTOR_OWNER_OPEN_REQUIRED_V1 } from '../../deployments/deploymentTelemetryV1.js';
 import { isWorkflowMachineVitalsReadActionIdV1 } from '../../actions/specs/machineVitalsActionIdsV1.js';
@@ -608,6 +609,7 @@ const reviewDataKeyShape = () => ({
 });
 const RestrictedReviewBirthV1Schema = lazyZodSchema(() => z.strictObject({
   ...reviewDataKeyShape(), recipientFingerprint: ContentPublicKeyFingerprintSchema,
+  documentEdition: z.optional(ReviewDocumentEditionV1Schema),
 }));
 /** One Discussion's key for the Review that runs on the other computer; it counts for this Discussion only. */
 export const ReviewRunKeyV1Schema = lazyZodSchema(() => z.strictObject({
@@ -768,8 +770,17 @@ const ManagedControllerCodecPlaintextV1Schema = lazyZodSchema(() => z.strictObje
   workspaceSyncRows: z.optional(WorkspaceSyncRequestRowsV1Schema),
 }).check(z.refine(admitsWorkspaceSyncRowsV1), z.refine(({ authorization: { binding }, restrictedWorkflowBirth }) =>
   (isRestrictedWorkflowStartBindingV1(binding) && binding.accountEncryptionMode === 'e2ee') === (restrictedWorkflowBirth !== undefined)),
-z.refine(({ authorization, restrictedReviewBirth }) =>
-  (authorization.binding.restrictedReviewStartCodec === true) === (restrictedReviewBirth !== undefined)),
+z.refine(({ authorization: { binding }, restrictedReviewBirth }) => {
+  if ((binding.restrictedReviewStartCodec === true) !== (restrictedReviewBirth !== undefined)) return false;
+  if (!restrictedReviewBirth) return true;
+  const { documentEdition } = restrictedReviewBirth;
+  const { reviewDocumentSubject } = binding;
+  return reviewDocumentSubject
+    ? documentEdition?.ref.artifactId === reviewDocumentSubject.artifactId
+      && documentEdition.ref.serverId === binding.serverIdentityId
+      && documentEdition.revision.bodyVersion === reviewDocumentSubject.bodyVersion
+    : documentEdition === undefined;
+}),
 z.refine(({ authorization: { binding }, backgroundStartMode, accountKeyProof, guestWorkProofs, guestWorkKey, runSignIns }) =>
   (backgroundStartMode === 'plain') === isPlainRestrictedBackgroundStartBindingV1(binding)
     && (backgroundStartMode !== 'plain' || (runSignIns !== undefined

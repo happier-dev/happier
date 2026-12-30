@@ -171,17 +171,19 @@ async function readCurrentReviewRequestStateInTx(tx: Tx, actorAccountId: string,
     return result;
 }
 
-async function readHumanRowsInTx(tx: Tx, input: HumanReadInput): Promise<ReadonlyMap<string, HumanRows>> {
+type AdmittedHumanRound = Readonly<{ ordinal: number; historical: boolean }>;
+
+async function readHumanRowsInTx(tx: Tx, input: HumanReadInput, round?: AdmittedHumanRound): Promise<ReadonlyMap<string, HumanRows>> {
     const result = new Map<string, HumanRows>();
     if (input.reviews.length === 0) return result;
     const counts = input.facts === undefined ? await readAdmittedReviewCountsInTx(tx, input.reviews.map(row => row.reviewId)) : undefined;
     const allKnownRounds = input.reviews.every(access =>
-        input.facts?.has(access.reviewId) || access.currentRoundOrdinal !== undefined,
+        round !== undefined || input.facts?.has(access.reviewId) || access.currentRoundOrdinal !== undefined,
     );
     for (const accesses of portableQueryChunks({ values: input.reviews, bindingsPerValue: allKnownRounds ? 2 : 1 })) {
         const reviewIds = accesses.map(access => access.reviewId);
         const knownRoundOf = (access: ReviewAccessCapability): number | undefined =>
-            input.facts?.get(access.reviewId)?.currentRoundOrdinal ?? access.currentRoundOrdinal;
+            round?.ordinal ?? input.facts?.get(access.reviewId)?.currentRoundOrdinal ?? access.currentRoundOrdinal;
         const missingMetadataIds = accesses
             .filter(access => knownRoundOf(access) === undefined)
             .map(access => access.reviewId);
@@ -204,7 +206,7 @@ async function readHumanRowsInTx(tx: Tx, input: HumanReadInput): Promise<Readonl
                 eligibleAccounts: { select: { accountId: true } } },
         });
         const verdictRows = await tx.reviewVerdict.findMany({
-            where: { reviewId: { in: reviewIds } },
+            where: { reviewId: { in: reviewIds }, ...(round ? { roundOrdinal: round.ordinal } : {}) },
             orderBy: [{ roundOrdinal: 'asc' }, { accountId: 'asc' }],
             select: { reviewId: true, accountId: true, roundOrdinal: true, verdict: true, content: true, revision: true, submittedAt: true },
         });
@@ -219,7 +221,8 @@ async function readHumanRowsInTx(tx: Tx, input: HumanReadInput): Promise<Readonl
             if (!metadata) throw Object.assign(new Error('review_not_found'), { code: 'review_not_found' });
             const pendingDecisionCount = input.facts?.get(access.reviewId)?.pendingDecisionCount ?? counts?.get(access.reviewId)?.needsDecision ?? 0;
             result.set(access.reviewId, await projectHumanRows(tx, { actorAccountId: input.actorAccountId, access,
-                currentRoundOrdinal: metadata.currentRoundOrdinal,
+                roundOrdinal: metadata.currentRoundOrdinal,
+                historical: round?.historical === true,
                 pendingDecisionCount,
                 audience: new Set(audiences.get(access.reviewId) ?? []),
                 requestRows: requestsById.get(access.reviewId) ?? [], verdictRows: verdictsById.get(access.reviewId) ?? [] }));
@@ -229,14 +232,14 @@ async function readHumanRowsInTx(tx: Tx, input: HumanReadInput): Promise<Readonl
 }
 
 async function projectHumanRows(tx: Tx, input: Readonly<{
-    actorAccountId: string; access: ReviewAccessCapability; currentRoundOrdinal: number; pendingDecisionCount: number;
+    actorAccountId: string; access: ReviewAccessCapability; roundOrdinal: number; historical?: boolean; pendingDecisionCount: number;
     audience: ReadonlySet<string>;
     requestRows: readonly Readonly<{ id: string; roundOrdinal: number; principal: unknown; required: boolean;
         eligibleAccounts: readonly Readonly<{ accountId: string }>[] }>[];
     verdictRows: readonly Readonly<{ accountId: string; roundOrdinal: number; verdict: string; content: unknown; revision: number; submittedAt: Date }>[];
 }>): Promise<HumanRows> {
     const { requestRows, verdictRows } = input;
-    const currentRequests = requestRows.filter(row => row.roundOrdinal === input.currentRoundOrdinal);
+    const currentRequests = requestRows.filter(row => row.roundOrdinal === input.roundOrdinal);
     const principals = currentRequests.map(row => {
         const principal = parseStoredPrincipalRef(row.principal);
         const emptyRequiredGroup = row.required && row.eligibleAccounts.length === 0 && principal.kind === 'group'
@@ -262,13 +265,16 @@ async function projectHumanRows(tx: Tx, input: Readonly<{
     const verdicts = verdictRows.map(row => ({ accountId: row.accountId, roundOrdinal: row.roundOrdinal,
         verdict: row.verdict as ReviewVerdictV1['verdict'], content: row.content === null ? undefined : parseStoredContentEnvelope(row.content),
         submittedAt: row.submittedAt.getTime(), revision: row.revision }));
-    const canRead = true;
-    const canDecide = hasResourceAccessLevelV1(input.access.level, 'edit');
     const needsYou = projectReviewNeedsYouV1({ reviewId: input.access.reviewId,
-        roundOrdinal: input.currentRoundOrdinal, actorAccountId: input.actorAccountId, canRead, canDecide,
-        pendingDecisionCount: input.pendingDecisionCount, requests: currentRequests.map(request => ({ roundOrdinal: request.roundOrdinal, required: request.required,
-            eligibleAccountIds: request.eligibleAccounts.map(account => account.accountId) })),
-        verdicts });
+        roundOrdinal: input.roundOrdinal, canRead: true,
+        canDecide: !input.historical && hasResourceAccessLevelV1(input.access.level, 'edit'),
+        pendingDecisionCount: input.pendingDecisionCount,
+        ...(input.historical ? { requestState: NO_CURRENT_REQUEST } : {
+            actorAccountId: input.actorAccountId,
+            requests: currentRequests.map(request => ({ roundOrdinal: request.roundOrdinal, required: request.required,
+                eligibleAccountIds: request.eligibleAccounts.map(account => account.accountId) })),
+            verdicts,
+        }) });
     return { requests, verdicts, needsYou };
 }
 
@@ -278,9 +284,10 @@ export async function readAdmittedReviewHumanStateInTx(tx: Tx, input: Readonly<{
     access: ReviewAccessCapability;
     /** Already read by the composed detail owner in this admitted snapshot. */
     facts?: AdmittedReviewAttentionFact;
+    round?: AdmittedHumanRound;
 }>): Promise<ReviewHumanStateV1> {
     const rows = (await readHumanRowsInTx(tx, { actorAccountId: input.actorAccountId, reviews: [input.access],
-        facts: input.facts === undefined ? undefined : new Map([[input.access.reviewId, input.facts]]) })).get(input.access.reviewId)!;
+        facts: input.facts === undefined ? undefined : new Map([[input.access.reviewId, input.facts]]) }, input.round)).get(input.access.reviewId)!;
     return { reviewId: input.access.reviewId,
         roundOrdinal: rows.needsYou.roundOrdinal, requests: [...rows.requests], verdicts: [...rows.verdicts],
         needsYou: rows.needsYou };
@@ -373,7 +380,7 @@ export async function setAdmittedReviewersInTx(tx: Tx, input: Readonly<{
     const rows = await projectHumanRows(tx, {
         actorAccountId: input.actorAccountId,
         access: input.access,
-        currentRoundOrdinal: current.currentRoundOrdinal,
+        roundOrdinal: current.currentRoundOrdinal,
         pendingDecisionCount: counts.get(input.access.reviewId)?.needsDecision ?? 0,
         audience: new Set(audience),
         requestRows: nextRequestRows,
@@ -458,7 +465,7 @@ export async function submitAdmittedReviewVerdictInTx(tx: Tx, input: Readonly<{
     const rows = await projectHumanRows(tx, {
         actorAccountId: input.actorAccountId,
         access: input.access,
-        currentRoundOrdinal: metadata.currentRoundOrdinal,
+        roundOrdinal: metadata.currentRoundOrdinal,
         pendingDecisionCount: counts.get(input.access.reviewId)?.needsDecision ?? 0,
         audience: new Set(audience),
         requestRows: [...requestRows, ...added],

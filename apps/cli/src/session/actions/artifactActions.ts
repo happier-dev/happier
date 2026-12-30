@@ -74,12 +74,15 @@ export function createCliArtifactActions(params: Readonly<{
           || setupDecision || args.context.artifactBinaryTransfer?.expectedHomeServerId !== undefined));
     const effectAuthorization = args.actionId === 'doc.edit.accept' || args.actionId === 'doc.edit.decline'
       || useRequesterEffectAuthorization ? resolveAuthorization : undefined;
+    const reviewDocumentRead = args.actionId === 'artifact.get'
+      && args.context.externalActionExecutionAuthorization?.binding.reviewDocumentSubject !== undefined;
     const setupReplayChild = approvedReplayActionId === PROJECT_SETUP_SET_ACTION_ID_V1
       && isProjectSetupSetChildActionIdV1(args.actionId);
-    const readAuthorization = params.signedPluginArtifact || args.context.artifactBinaryTransfer?.scheduledMediaHandoff
-      || args.context.artifactBinaryTransfer?.expectedHomeServerId !== undefined ? effectAuthorization
-      : args.actionId === 'artifact.get' && approvedReplayActionId
-      && approvedReplayActionId !== args.actionId && !setupReplayChild ? undefined : effectAuthorization;
+    const readAuthorization = reviewDocumentRead ? resolveAuthorization
+      : params.signedPluginArtifact || args.context.artifactBinaryTransfer?.scheduledMediaHandoff
+        || args.context.artifactBinaryTransfer?.expectedHomeServerId !== undefined ? effectAuthorization
+        : args.actionId === 'artifact.get' && approvedReplayActionId
+          && approvedReplayActionId !== args.actionId && !setupReplayChild ? undefined : effectAuthorization;
     signal?.throwIfAborted();
     try {
       if ((args.context.externalActionCredential || args.context.externalActionExecutionAuthorization) && !resolveAuthorization) {
@@ -162,6 +165,7 @@ export function createCliArtifactActions(params: Readonly<{
             const result = await params.store.readRevisionContent(input.artifactId, {
               signal, projectSourceId: input.projectSourceId,
               bodyVersion: input.revision?.bodyVersion, minimumHeaderVersion: input.revision?.headerVersion, openBinary: !!opened,
+              ...(reviewDocumentRead ? { retainedBodyOnly: true } : {}),
               ...(readAuthorization ? { authorizationHeaders: readAuthorization(args.context, args.actionId) } : {}),
             });
             const artifact = result ? projectArtifactDocumentV1(result.artifact, result.artifact.bodySavedBy) : null;

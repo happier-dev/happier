@@ -687,6 +687,10 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
     readMachineMetadataSnapshot: params.deps?.readMachineMetadataSnapshot,
     sessionId: null,
     ...(sessionDelete ? { sessionDelete } : {}),
+    ...(externalAction ? { resolveOwnAccountActionExecutor: async () => ({
+      execute: (actionId, input, context) => externalAction.executor.execute(
+        actionId as Parameters<typeof externalAction.executor.execute>[0], input, context),
+    }) } : {}),
     ...(params.deps?.actionOperations?.attachOwner ? { attachActionOperationOwner: params.deps.actionOperations.attachOwner } : {}),
     budgetRegistry: executionBudgetRegistry,
     ...(params.deps?.readRequesterNativeOfferedModel

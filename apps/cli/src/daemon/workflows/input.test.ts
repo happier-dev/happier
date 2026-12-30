@@ -4,6 +4,8 @@ import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/run-
 import { AutomationConversationOccurrenceEvidenceV1Schema, deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { WorkflowValueReferenceSchema } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { WorkflowActionFieldBindingV1Schema } from '@happier-dev/protocol/workflows/workflowLeafV1';
+import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
+import { buildReviewStepsWorkflowV1 } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
 import { readDiscussionContextBlockV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import { z } from 'zod';
 import { validateWorkflowDefinition } from '@happier-dev/protocol/workflows/workflowValidationV1';
@@ -43,6 +45,27 @@ const runtime: WorkflowValueResolutionRuntime = {
     return { directory: '/worktrees/analyze/packages/app', checkoutRootPath: '/worktrees/analyze' };
   }),
 };
+
+it('passes the admitted Document to the existing prompt owner and refuses a partial edition', async () => {
+  const subject = { kind: 'document', artifactId: 'release-notes', bodyVersion: 1 };
+  const review = ReviewStartInputSchema.parse({ scope: 'document', subject, instructions: 'Review the release notes.',
+    reviewers: [{ kind: 'engine', engineId: 'codex' }] });
+  const round = { reviewId: 'review', roundOrdinal: 1 };
+  const edition = JSON.stringify({ title: 'Release notes', markdown: `Opening ${'context '.repeat(200)}Closing` });
+  const built = buildReviewStepsWorkflowV1(review, round, undefined, undefined, undefined, 'Release notes', edition);
+  const stage = built.definition.blocks.find(block => block.kind === 'parallel');
+  const leaf = stage?.kind === 'parallel' ? stage.branches[0]?.blocks[0] : undefined;
+  if (leaf?.kind !== 'action') throw new Error('Expected the native reviewer');
+  const binding = WorkflowActionFieldBindingV1Schema.parse(leaf.input?.instructions);
+  if (binding.kind !== 'text') throw new Error('Expected reviewer instructions');
+  const promptRuntime = { ...runtime, inputs: built.inputs, resolveResult: async () => ({ reviewRound: round }) };
+  await expect(resolveWorkflowActionFieldBinding(binding, promptRuntime, undefined, 'plain')).resolves.toContain(edition);
+  const prompt = await materializeWorkflowStepInput({ document: { ...binding.document, attachments: [] },
+    references: binding.input.map(reference => WorkflowValueReferenceSchema.parse(reference)),
+    compactForRunStart: true, runtime: promptRuntime });
+  expect(prompt.values).toContain(edition);
+  expect(prompt.compactForInstructions?.(edition.length - 1)).toBeNull();
+});
 
 it('binds a recurring metric series Action range from its accepted schedule point', async () => {
   const binding = WorkflowActionFieldBindingV1Schema.parse({ kind: 'metric_series_range',

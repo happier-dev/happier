@@ -20,7 +20,7 @@ import { AuthoredAgentParticipantSelectionV1Schema, ExecutableSessionParticipant
 import { ReviewRequestedReviewerInputV1Schema } from './reviewHumanV1.js';
 import { ReviewRoundBindingV1Schema } from './reviewRoundBindingV1.js';
 import { ReviewFindingSeveritySchema } from './reviewFindingClassification.js';
-import { ReviewEngineIdSchema, type ReviewEngineId } from './reviewKindsV1.js';
+import { ReviewDocumentSubjectV1Schema, ReviewEngineIdSchema, type ReviewEngineId } from './reviewKindsV1.js';
 import { agentRoutingIdAddressesContributionIdentityV1, buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '../plugins/contributionIdentity.js';
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES_V1 } from '../generated/agents/bundledAgentIdentitiesV1.js';
 import { isSessionModelRefSourceBound } from '../providers/selection/v2.js';
@@ -54,7 +54,7 @@ export const ReviewBaseSchema = lazyZodSchema(() => z.union([
 ]));
 export type ReviewBase = z.infer<typeof ReviewBaseSchema>;
 
-export { ReviewEngineIdSchema, type ReviewEngineId } from './reviewKindsV1.js';
+export { ReviewDocumentSubjectV1Schema, type ReviewDocumentSubjectV1, ReviewEngineIdSchema, type ReviewEngineId } from './reviewKindsV1.js';
 
 const ReviewJsonInputSchema = lazyZodSchema(() => asProtocolZod(defineProtocolJsonValue()));
 export const ReviewEngineInputSchema = lazyZodSchema(() => z.record(z.string(), ReviewJsonInputSchema));
@@ -383,7 +383,9 @@ export const ReviewStartInputFieldsSchema = lazyZodSchema(() => z.looseObject({
     // Accepted on older Review inputs and approval artifacts.
     newRoundCostConsent: z.optional(z.nullable(z.boolean())),
     instructions: z.string().check(z.trim(), z.minLength(1)),
-    scope: z._default(ReviewScopeSchema, 'changes'),
+    subject: z.optional(ReviewDocumentSubjectV1Schema),
+    // The explicit scope makes older hosts refuse a Document request before any SCM work.
+    scope: z._default(z.union([ReviewScopeSchema, z.literal('document')]), 'changes'),
     sourceSession: z.optional(ActionSessionAddressV1Schema),
     outputs: z.optional(ReviewOutputSelectionSchema.shape.outputs),
     comparisonId: z.optional(z.string().check(z.minLength(1))),
@@ -424,6 +426,15 @@ export const ReviewStartInputFieldsSchema = lazyZodSchema(() => z.looseObject({
     });
     if ('engineIds' in value) {
       ctx.addIssue({ code: 'custom', path: ['engineIds'], message: 'Choose the review roster through reviewers' });
+    }
+    if ((value.scope === 'document') !== Boolean(value.subject)) {
+      ctx.addIssue({ code: 'custom', path: ['subject'], message: 'A Document Review requires its saved edition and Document scope.' });
+    }
+    if (value.subject && (value.changeType !== 'uncommitted'
+      || value.base.kind !== 'none' || value.headRef || value.comparisonId || value.scmReviewScope
+      || value.scmPullRequestReviewScope || value.selectedPaths || value.selectedFiles || value.source
+      || value.sourceSession || value.outputs?.includes('walkthrough') || value.narrator || value.then === 'fix')) {
+      ctx.addIssue({ code: 'custom', path: ['subject'], message: 'A saved Document edition is reviewed on its own.' });
     }
     if (hasConflictingReviewScope(value)) {
       ctx.addIssue({ code: 'custom', path: ['scope'], message: 'Repository reviews cannot be restricted to selected files, a captured comparison or pull request' });

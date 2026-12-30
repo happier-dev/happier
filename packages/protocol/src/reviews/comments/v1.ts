@@ -1,3 +1,4 @@
+import { DocPassageRefV1Schema } from '../../artifacts/artifactCollaborationV1.js';
 import { ReviewTryItStepRefV1Schema } from '../reviewTryItV1.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
@@ -91,6 +92,7 @@ export const ReviewCommentActorKindV1Schema = lazyZodSchema(() => z.union(
 const ReviewCommentAnchorSideV1Schema = lazyZodSchema(() => z.enum(['before', 'after']));
 
 export const ReviewCommentAnchorV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({ kind: z.literal('doc_passage'), passage: DocPassageRefV1Schema }),
   z.strictObject({
     kind: z.literal('line'),
     filePath: z.string().check(z.minLength(1)),

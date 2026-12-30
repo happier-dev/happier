@@ -1616,7 +1616,8 @@ describe('Review read Actions through authenticated HTTP', () => {
             { roundOrdinal: 2, hasOpenFinding: null, requiredRepliesSettled: true, changesRequested: true },
         ]));
         const executor = createActionExecutor(createAccountServerActionDeps({ token, serverId: origin, serverHttpBaseUrl: origin }));
-        const read = () => executor.execute('review.get', { reviewId },
+        const read = (roundOrdinal?: number) => executor.execute('review.get',
+            { reviewId, ...(roundOrdinal === undefined ? {} : { roundOrdinal }) },
             { surface: 'cli', authority: 'present_user', serverId: origin, bypassApprovals: true });
         const opened = await read();
         expect(opened).toMatchObject({ ok: true, result: {
@@ -1628,6 +1629,12 @@ describe('Review read Actions through authenticated HTTP', () => {
         } });
         expect(opened).not.toHaveProperty('result.reviewFindings');
         await db.reviewVerdict.create({ data: { reviewId, roundOrdinal: 2, accountId: owner.id, verdict: 'request_changes' } });
+        expect(await read(1)).toMatchObject({ ok: true, result: {
+            review: { currentRoundOrdinal: 2 },
+            human: { roundOrdinal: 1, requests: [], verdicts: [{ roundOrdinal: 1, verdict: 'approve' }],
+                needsYou: { needsYou: false, pendingDecisions: false } },
+        } });
+        expect(await read(3)).toMatchObject({ ok: false, errorCode: 'review_round_not_admitted' });
         await db.reviewComment.update({ where: { id: pending.id }, data: { reviewTriageStatus: 'reject' } });
         expect(await read()).toMatchObject({ ok: true, result: {
             review: { state: 'completed', counts: {

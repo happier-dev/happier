@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { readArtifactReturnedV1, readReturnedBodyVersionV1, type ArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
+import { readArtifactReturnedV1, readReturnedBodyVersionV1, readReturnedSessionIdV1, type ArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { createProjectAnchorOfKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 
 import { useArtifactInventoryRead } from '@/components/artifacts/useArtifactInventoryRead';
@@ -86,7 +86,7 @@ export function useReturnedResults(scope: ReturnedResultsScope, { enabled, reuse
                 if (typeof header.projectKey !== 'string'
                     || resolveProject(artifactServerId, header.projectKey) !== project) continue;
             } else {
-                const returningSessionId = returned.by.kind === 'session' ? returned.by.id : returned.by.sessionId;
+                const returningSessionId = readReturnedSessionIdV1(returned);
                 if (sessionId !== returned.forSessionId && sessionId !== returningSessionId) continue;
                 if (!areServerProfileIdentifiersEquivalent(artifactServerId, serverId)) continue;
             }

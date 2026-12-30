@@ -14,7 +14,7 @@ import { AGENT_TURN_OUTPUT_LIMIT_PREVIEW } from '@happier-dev/protocol/sessions/
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ReviewCommentWorkspaceV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import { createWorkflowActionRequestIdV1 } from '@happier-dev/protocol/workflows/workflowSessionScopeV1';
-import { REVIEW_WORKFLOW_TRANSCRIPT_INPUT } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
+import { REVIEW_WORKFLOW_TRANSCRIPT_INPUT, type ReviewWorkflowDocumentV1 } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
 import { isWorkflowJsonObject } from './workflowValues';
 
 import { createSessionReviewAnswerRunRef } from '@/agent/reviews/normalize/sessionReviewAnswer';
@@ -100,6 +100,7 @@ export async function materializeAuthorizedWorkflowSessionReview(
     serverId: string;
     actionExecutor: Pick<RpcActionExecutor, 'execute'>;
     resolveReviewServices?: (context?: ActionExecutorContext) => Promise<CliReviewServices>;
+    reviewDocument?: ReviewWorkflowDocumentV1;
     readTryItView?: ReadReviewTryItViewFacts;
   }>,
 ): Promise<WorkflowStepExecutionResult> {
@@ -117,7 +118,7 @@ export async function materializeAuthorizedWorkflowSessionReview(
   if (!owner) return { kind: 'failed', code: 'review_comment_session_unavailable' };
   const agentId = resolveAgentIdFromSessionMetadata(owner.metadata);
   if (!agentId) return { kind: 'failed', code: 'review_engine_unavailable' };
-  return await materializeWorkflowSessionReview({ ...input, context, comments: services.comments,
+  return await materializeWorkflowSessionReview({ ...input, context, comments: services.comments, reviewDocument: deps.reviewDocument,
     readTryItView: deps.readTryItView,
     readTryItTurn: async () => {
       const projection = await fetchSessionTurnsProjection({
@@ -147,6 +148,7 @@ export async function materializeAuthorizedWorkflowSessionReview(
 export async function materializeWorkflowSessionReview(input: RetainedWorkflowSessionReviewInput & Readonly<{
   context: ActionExecutorContext;
   comments: NonNullable<ActionExecutorDeps['reviewCommentAction']>;
+  reviewDocument?: ReviewWorkflowDocumentV1;
   reviewRecords?: ReviewRecordPortV1;
   readTryItView?: ReadReviewTryItViewFacts;
   readTryItTurn?: () => Promise<ReviewTryItReportV1['sourceTurn']>;
@@ -170,7 +172,8 @@ export async function materializeWorkflowSessionReview(input: RetainedWorkflowSe
       return result.success && result.data.success && result.data.capturedFile?.path === path
         ? result.data.capturedFile : null;
     } : undefined;
-  const intentInput = { reviewRound, inlineThreshold, ...(comparisonId ? { comparisonId } : {}), ...(comparison ? { comparison } : {}) };
+  const intentInput = { reviewRound, inlineThreshold, ...(comparisonId ? { comparisonId } : {}), ...(comparison ? { comparison } : {}),
+    ...(input.reviewDocument ? { subject: input.reviewDocument.subject, reviewDocumentEdition: input.reviewDocument.edition } : {}) };
   const { interruption } = input;
   const rawText = interruption
     ? completeInterruptedReviewOutput(input.rawText, AGENT_TURN_OUTPUT_LIMIT_PREVIEW) : input.rawText;

@@ -54,6 +54,7 @@ export async function readAdmittedReviewGetInTx(tx: Tx, input: Readonly<{
     actorAccountId: string;
     authentication?: SessionAccessAuthentication;
     reviewId: string;
+    roundOrdinal?: number;
     includeContentArtifact: boolean;
     includeFindings?: boolean;
     includeHeaderArtifact?: boolean;
@@ -65,10 +66,17 @@ export async function readAdmittedReviewGetInTx(tx: Tx, input: Readonly<{
         includeContentArtifact: input.includeContentArtifact && !deferContentBody,
         includeHeaderArtifact: input.includeHeaderArtifact || deferContentBody });
     if (!access) throw await reviewNotFoundInTx(tx, input);
+    const currentRoundOrdinal = access.detail.metadata.currentRoundOrdinal;
+    const roundOrdinal = input.roundOrdinal;
+    // The round writer admits every ordinal in sequence from one.
+    if (roundOrdinal !== undefined && roundOrdinal > currentRoundOrdinal) {
+        throw Object.assign(new Error('review_round_not_admitted'), { code: 'review_round_not_admitted' });
+    }
     const countsById = await readAdmittedReviewCountsInTx(tx, [access.reviewId]);
     const human = await readAdmittedReviewHumanStateInTx(tx, { actorAccountId: input.actorAccountId, access,
+        round: roundOrdinal === undefined ? undefined : { ordinal: roundOrdinal, historical: roundOrdinal < currentRoundOrdinal },
         facts: {
-            currentRoundOrdinal: access.detail.metadata.currentRoundOrdinal,
+            currentRoundOrdinal,
             pendingDecisionCount: countsById.get(access.reviewId)?.needsDecision ?? 0,
         } });
     const review = projectAdmittedReviewDetail(access, countsById.get(access.reviewId) ?? { total: 0, needsDecision: 0 });
@@ -167,6 +175,7 @@ export function registerReviewReadRoutes(app: Fastify) {
                 actorAccountId: request.userId,
                 authentication: readSessionAccessAuthenticationFromRequest(request),
                 reviewId: request.body.reviewId,
+                roundOrdinal: request.body.roundOrdinal,
                 includeContentArtifact: !!request.query[REVIEW_GET_CONTENT_ARTIFACT_QUERY_V1],
                 includeFindings: request.admittedInternalActionId === REVIEW_GET_ACTION_ID_V1
                     || request.headers.accept === REVIEW_GET_FINDINGS_HTTP_PROJECTION_V1,

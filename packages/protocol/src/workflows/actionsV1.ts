@@ -24,6 +24,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { lazyActionSpecRecord } from '../actions/lazyActionSpecValue.js';
 import { z } from '../zodRuntimePolicy.js';
 import { ReviewNewRoundScopeV1Schema } from '../reviews/reviewNewRoundScopeV1.js';
+import { ReviewDocumentSubjectV1Schema } from '../reviews/reviewKindsV1.js';
 import { ArtifactHttpReadV1Schema } from '../artifacts/artifactAccessV1.js';
 import { ArtifactOwnerV1Schema } from '../artifacts/artifactOwnerV1.js';
 import { WorkflowDestinationsV1Schema } from './workflowDestinationsV1.js';
@@ -212,6 +213,7 @@ export const WorkflowRunSourceV1Schema = lazyZodSchema(() => z.discriminatedUnio
       /** Historical Review replay input, accepted and ignored. */
       costConsent: z.optional(z.boolean()),
       scope: z.optional(ReviewNewRoundScopeV1Schema),
+      subject: z.optional(ReviewDocumentSubjectV1Schema),
       /** Another round of a Review that retries only these reviewers. */
       reviewerIds: z.optional(z.array(z.string().check(z.minLength(1))).check(z.minLength(1))),
       /** Another round of a Review with another engine per reviewer id; the Review owner reads the choices. */
@@ -240,6 +242,9 @@ export const WorkflowRunSourceV1Schema = lazyZodSchema(() => z.discriminatedUnio
     }
     if ((source.replay?.reviewerIds ?? source.replay?.reviewers) !== undefined && source.replay?.intent !== 'another_round') {
       context.addIssue({ code: 'custom', path: ['replay', 'reviewerIds'], message: 'Retrying reviewers starts another round' });
+    }
+    if (replay?.subject !== undefined && replay.intent !== 'another_round') {
+      context.addIssue({ code: 'custom', path: ['replay', 'subject'], message: 'A Document edition requires another Review round' });
     }
     if (replay?.scope !== undefined && replay.intent !== 'another_round') {
       context.addIssue({ code: 'custom', path: ['replay', 'scope'], message: 'A Review scope requires another round' });

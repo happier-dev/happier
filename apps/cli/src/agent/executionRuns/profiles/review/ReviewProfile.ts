@@ -5,6 +5,7 @@ import { readSavedReviewDocument } from './savedReviewDocument';
 import { SCM_PULL_REQUEST_REVIEW_SCOPE_INPUT_KEY } from '@happier-dev/protocol/reviews/scmPullRequestScope';
 import { REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ReviewRoundBindingV1Schema } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { ReviewDocumentSubjectV1Schema } from '@happier-dev/protocol/reviews/reviewStart';
 import { ScmComparisonSchema } from '@happier-dev/protocol/scm/comparison';
 import { ReviewFindingsV2Schema } from '@happier-dev/protocol/messages/structured/reviewFindingsV2';
 import { ReviewModelOutputV1Schema } from '@happier-dev/protocol/reviews/reviewModelOutputV1';
@@ -67,6 +68,7 @@ export const ReviewProfile: ExecutionRunIntentProfile = bindScmExecutionRunProfi
     delete existing.metadata;
     delete existing.resultGenerator;
     delete existing.resultBaseRevision;
+    if (ReviewDocumentSubjectV1Schema.safeParse(existing.subject).success) return { intentInput: existing };
     // The comparison identity is the sole caller selector; reread its machine evidence.
     let captured = typeof existing.comparisonId === 'string'
       ? await readCapturedScmComparison({ cwd, comparisonId: existing.comparisonId, ...(sessionId ? { sessionId } : {}) }) : null;
