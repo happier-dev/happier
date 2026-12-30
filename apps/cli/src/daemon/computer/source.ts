@@ -6,7 +6,7 @@ import { computerTargetKeyV1, resolveComputerAccess, withComputerPngNativeGeomet
 import { normalizeBrowserActiveTargetRect, BrowserActiveTargetV1Schema } from '@happier-dev/protocol/browser/events/activeTarget';
 import type { ComputerTargetV1, ComputerInputOperationV1, ComputerActionResultV1, ComputerAccessV1, BrowserActiveTargetV1, ComputerControlStatusResponseV1, ComputerCaptureGeometryV1, ComputerAccessibilityNodeV1, MachineLiveStreamControlSidebandV1, SessionImageMediaReferenceV1 } from '@happier-dev/protocol';
 import type { ComputerClipboardOperationV1, ComputerClipboardResultV1, ComputerInputRequestV1, ComputerProviderIdV1, ComputerSourceIdentityV1 } from '@happier-dev/protocol/computer/v1';
-import { createManagedComputerDriver, type ComputerDriverInputResult } from './driver/managedComputerDriver';
+import { ComputerDriverError, createManagedComputerDriver, type ComputerDriverInputResult } from './driver/managedComputerDriver';
 import { createSurfaceInputControl, type SurfaceInputControl } from '../surfaces/inputControl';
 import { createSimulatorFrameProducerCaptureAdapter } from '../devices/simulator/capture/adapter';
 import type { MachineLiveStreamCaptureAdapter } from '../peer/mediation/stream/captureAdapter';
@@ -112,14 +112,15 @@ export function createComputerCaptureSource({ previousInputControl, ...input }: 
       const epoch = control.getStatus().controlEpoch;
       const native = await getDriver();
       signal?.throwIfAborted();
-      const capture = { ...await native.capture(input.target, { signal }), provider };
+      const { capture, binding } = await native.prepareCapture(input.target, { signal });
       signal?.throwIfAborted();
       if (closed) throw new Error('capture_source_unavailable');
+      if (!control.observe(epoch)) throw new ComputerDriverError('stale_capture');
+      native.bindCapture(binding);
       modelCaptureId = capture.captureId;
       modelCapture = { geometry: capture.geometry, accessibility: capture.accessibility };
-      control.observe(epoch);
       publish(capture);
-      return capture;
+      return { ...capture, provider };
     } finally { if (requestedBy === 'agent') { agentCaptures -= 1; publishStatus(); } }
   }
   function observeFrame(): Promise<void> {
@@ -280,10 +281,12 @@ export function createComputerCaptureSource({ previousInputControl, ...input }: 
             if (control.getStatus().controlEpoch !== epoch) { failInput('stale_capture'); return; }
             let captureId: string | null = null;
             if (operation.kind === 'click' || operation.kind === 'move' || operation.kind === 'drag' || operation.kind === 'wheel') {
-              const observation = await (await getDriver()).capture(input.target, { includeAccessibility: false });
+              const native = await getDriver();
+              const { capture, binding } = await native.prepareCapture(input.target, { includeAccessibility: false });
               if (stopped) return;
-              if (!control.observe(epoch) || JSON.stringify(observation.geometry) !== JSON.stringify(viewedGeometry)) { failInput('stale_capture'); return; }
-              captureId = observation.captureId;
+              if (JSON.stringify(capture.geometry) !== JSON.stringify(viewedGeometry) || !control.observe(epoch)) { failInput('stale_capture'); return; }
+              native.bindCapture(binding);
+              captureId = capture.captureId;
             }
             const outcome = await execute(captureId, operation, 'human');
             if (outcome.status === 'failed') failInput(outcome.code);

@@ -10,7 +10,7 @@ import {
 } from '@happier-dev/protocol/computer/v1';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ComputerDesktopConnection } from './desktop';
-import type { ManagedComputerDriver } from './driver/managedComputerDriver';
+import { ComputerDriverCaptureBindingSchema, type ManagedComputerDriver } from './driver/managedComputerDriver';
 
 const id = z.string().check(z.minLength(1));
 export const MemberComputerRequestSchema = z.discriminatedUnion('kind', [
@@ -19,7 +19,8 @@ export const MemberComputerRequestSchema = z.discriminatedUnion('kind', [
   z.strictObject({ id, kind: z.literal('driver.open'), driverId: id, executableId: id, provider: ComputerProviderIdV1Schema }),
   z.strictObject({ id, kind: z.literal('listTargets'), driverId: id, includeThumbnails: z.optional(z.boolean()) }),
   z.strictObject({ id, kind: z.literal('checkPermissions'), driverId: id }),
-  z.strictObject({ id, kind: z.literal('capture'), driverId: id, target: ComputerTargetV1Schema, includeAccessibility: z.optional(z.boolean()) }),
+  z.strictObject({ id, kind: z.literal('capture.prepare'), driverId: id, target: ComputerTargetV1Schema, includeAccessibility: z.optional(z.boolean()) }),
+  z.strictObject({ id, kind: z.literal('capture.bind'), driverId: id, binding: ComputerDriverCaptureBindingSchema }),
   z.strictObject({ id, kind: z.literal('captureFrame'), driverId: id, target: ComputerTargetV1Schema,
     maxImageDimension: z.optional(z.number().check(z.int(), z.nonnegative())) }),
   z.strictObject({ id, kind: z.literal('input'), driverId: id, target: ComputerTargetV1Schema,
@@ -46,6 +47,7 @@ const frameSchema = z.strictObject({
 const captureSchema = z.extend(frameSchema, { captureId: id, accessibility: z.strictObject({
   nodes: z.array(ComputerAccessibilityNodeV1Schema), complete: z.boolean(), degradedReason: z.optional(z.string()),
 }) });
+const preparedCaptureSchema = z.strictObject({ capture: captureSchema, binding: ComputerDriverCaptureBindingSchema });
 export const memberComputerUnavailable = () => new PluginError({ code: 'computer_display_unavailable', message: 'Member desktop is unavailable' });
 type RequestOperation = MemberComputerRequest extends infer R ? R extends MemberComputerRequest ? Omit<R, 'id'> : never : never;
 
@@ -137,13 +139,29 @@ export function createMemberComputerRuntimeChannel(pipes: Readonly<{
       await request({ kind: 'driver.open', driverId, executableId, provider: parameters.provider });
       let closePromise: Promise<void> | undefined;
       // Only what the request has fields for crosses the pipe; a local cancel signal stays here.
-      return {
+      const driver: ManagedComputerDriver = {
         async listTargets(options) { return ComputerTargetsListResponseV1Schema.shape.targets.parse(
           await request({ kind: 'listTargets', driverId, includeThumbnails: options?.includeThumbnails })); },
         async checkPermissions() { return ComputerGrantStatusV1Schema.parse(await request({ kind: 'checkPermissions', driverId })); },
         async capture(target, options) {
-          const { pngBase64, ...capture } = captureSchema.parse(await request({ kind: 'capture', driverId, target, includeAccessibility: options?.includeAccessibility }));
-          return { ...capture, png: Buffer.from(pngBase64, 'base64') };
+          const { capture, binding } = await driver.prepareCapture(target, options);
+          options?.signal?.throwIfAborted();
+          driver.bindCapture(binding);
+          return capture;
+        },
+        async prepareCapture(target, options) {
+          options?.signal?.throwIfAborted();
+          const prepared = preparedCaptureSchema.parse(await request({
+            kind: 'capture.prepare', driverId, target, includeAccessibility: options?.includeAccessibility,
+          }));
+          options?.signal?.throwIfAborted();
+          const { pngBase64, ...capture } = prepared.capture;
+          return { capture: { ...capture, png: Buffer.from(pngBase64, 'base64') }, binding: prepared.binding };
+        },
+        bindCapture(binding) {
+          if (terminal) throw terminal;
+          // The pipe delivers this write before any subsequent input request on this driver.
+          void request({ kind: 'capture.bind', driverId, binding }).catch(fail);
         },
         async captureFrame(target, options) {
           const { pngBase64, ...frame } = frameSchema.parse(await request({ kind: 'captureFrame', driverId, target, maxImageDimension: options?.maxImageDimension }));
@@ -158,6 +176,7 @@ export function createMemberComputerRuntimeChannel(pipes: Readonly<{
         },
         close() { return closePromise ??= request({ kind: 'close', driverId }).then(() => undefined); },
       };
+      return driver;
     },
     dispose,
   };

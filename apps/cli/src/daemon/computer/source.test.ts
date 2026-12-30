@@ -23,6 +23,76 @@ function deferred<T>() {
 }
 
 describe.skipIf(process.platform !== 'linux')('computer source status projection', () => {
+  it('refuses a late picture after Hand Back while the fresh picture and live viewer keep working', async () => {
+    const oldEntered = deferred<void>();
+    const oldReply = deferred<ReturnType<typeof observation>>();
+    const liveEntered = deferred<void>();
+    const liveReply = deferred<ReturnType<typeof observation>>();
+    const picture = (captureId: string, width: number) => {
+      const result = observation();
+      const png = Buffer.from(result.content[0]!.data, 'base64');
+      png.writeUInt32BE(width, 16);
+      return { content: [{ type: 'image', mimeType: 'image/png', data: png.toString('base64') }],
+        structuredContent: { ...result.structuredContent, capture_id: captureId, screenshot_width: width } };
+    };
+    const first = picture('viewer-first', 180);
+    const old = picture('before-hand-back', 100);
+    const fresh = picture('after-hand-back', 200);
+    const live = picture('viewer-next', 220);
+    let agentReads = 0;
+    let viewerReads = 0;
+    native.call.mockImplementation(async ({ name, arguments: args }, transport) => {
+      if (name === 'check_permissions') return { structuredContent: { x11: true, xsend_event: true } };
+      if (name !== 'get_window_state') return { structuredContent: { effect: 'unverifiable' } };
+      if (transport === native.instances[1]) {
+        if (viewerReads++ === 0) return first;
+        liveEntered.resolve(undefined);
+        return liveReply.promise;
+      }
+      if (args.display_only !== true && agentReads++ === 0) {
+        oldEntered.resolve(undefined);
+        return oldReply.promise;
+      }
+      return fresh;
+    });
+    const source = createComputerCaptureSource({ sessionId: 'late-picture', target, executablePath: '/managed/cua-driver' });
+    const frames: string[] = [];
+    const streamId = 'late-picture';
+    const viewer = await source.adapter.start({ streamId, streamFamily: 'screen',
+      sourceMachineId: 'machine', targetMachineId: 'machine', caps: {},
+      startRequest: { v: 1, streamId, streamFamily: 'screen', sourceId: source.sourceId,
+        codecId: 'image.frame.v1', routeKind: 'loopback_direct', sourceMachineId: 'machine', targetMachineId: 'machine' },
+      startedAtMs: 0, expiresAtMs: 60_000, nowMs: () => 0,
+      offerFrame(frame) {
+        if (frame.payloadKind === 'image_keyframe') frames.push(frame.payloadBase64);
+        return { ok: true };
+      }, applyControl: () => ({ ok: true }), emitReceipt() {} });
+    if (!viewer.ok) throw new Error(viewer.reasonCode);
+    const nextFrame = (eventId: string) => viewer.session.applySidebandControl?.({
+      v: 1, streamId, sourceId: source.sourceId, eventId, kind: 'request_keyframe',
+    });
+    try {
+      const late = source.observe().catch((error: unknown) => error);
+      await oldEntered.promise;
+      await source.interrupt();
+      expect(source.handBack()).toBe(true);
+      nextFrame('fresh-demand');
+      await liveEntered.promise;
+      const accepted = await source.observe();
+      expect(accepted).toMatchObject({ captureId: 'after-hand-back', geometry: { captureWidth: 200 } });
+      expect(frames).toEqual([first.content[0]!.data, fresh.content[0]!.data]);
+      nextFrame('live-demand');
+      oldReply.resolve(old);
+      expect.soft(await late).toMatchObject({ code: 'stale_capture' });
+      expect.soft(frames).toEqual([first.content[0]!.data, fresh.content[0]!.data]);
+      expect(await source.input(accepted.captureId, { kind: 'press', key: 'Return' }, 'agent'))
+        .toMatchObject({ status: 'dispatched' });
+      expect(native.tools.filter(tool => tool.name === 'press_key')).toMatchObject([{ arguments: { key: 'Return' } }]);
+      liveReply.resolve(live);
+      await vi.waitFor(() => expect(frames).toEqual([first.content[0]!.data, fresh.content[0]!.data, live.content[0]!.data]));
+    } finally { oldReply.resolve(old); liveReply.resolve(live); await viewer.session.stop(); await source.close(); }
+  });
+
   it.each([
     [1440, 900, { kind: 'click', x: 220, y: 540 }, 'click', { x: 317, y: 485 }],
     [2560, 1440, { kind: 'move', x: 1000, y: 0 }, 'move_cursor', { x: 2559, y: 0 }],

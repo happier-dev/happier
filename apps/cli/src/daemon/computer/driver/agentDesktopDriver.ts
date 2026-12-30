@@ -54,9 +54,7 @@ export async function createAgentDesktopComputerDriver(params: Readonly<{ displa
   let closing = false;
   let closePromise: Promise<void> | undefined;
   const pending = new Set<Promise<Readonly<{ output: Buffer; code: number | null }>>>();
-  type Binding = Readonly<{ captureId: string; target: ComputerTargetV1; geometry: ComputerDriverCapture['geometry'];
-    refs: ReadonlySet<string>; focusedRef?: string }>;
-  let binding: Binding | undefined;
+  let binding: Parameters<ManagedComputerDriver['bindCapture']>[0] | undefined;
 
   function execute(executablePath: string, args: readonly string[], input?: string) {
     if (closing) return Promise.reject(new ComputerDriverError('driver_unavailable'));
@@ -159,32 +157,43 @@ export async function createAgentDesktopComputerDriver(params: Readonly<{ displa
     visit(data.tree);
     return { nodes, complete: data.complete, focusedRef };
   };
-  const capture: ManagedComputerDriver['capture'] = async (target, options) => {
+  const prepareCapture: ManagedComputerDriver['prepareCapture'] = async (target, options) => {
     const signal = options?.signal;
     signal?.throwIfAborted();
     assertTarget(target);
+    const frame = await screenshot(target, undefined, signal);
+    // A failed AX observation keeps usable vision with an explicit degraded reason.
+    let accessibility: ComputerDriverCapture['accessibility'] = { nodes: [], complete: false };
+    let focusedRef: string | undefined;
+    if (options?.includeAccessibility !== false) {
+      try {
+        const tree = await snapshot(target, signal);
+        focusedRef = tree.focusedRef;
+        accessibility = { nodes: tree.nodes, complete: tree.complete };
+      } catch (error) {
+        if (!(error instanceof ComputerDriverError) || error.code === 'driver_unavailable' || error.code === 'driver_result_invalid' || error.code === 'target_mismatch') throw error;
+        accessibility = { nodes: [], complete: false, degradedReason: error.code };
+      }
+    }
+    signal?.throwIfAborted();
+    const captureId = randomUUID();
+    return { capture: { ...frame, captureId, accessibility }, binding: {
+      captureId, target, geometry: frame.geometry, elementTokens: Object.fromEntries(accessibility.nodes.map(node => [node.id, node.id])),
+      ...(focusedRef ? { focusedRef } : {}),
+    } };
+  };
+  const bindCapture: ManagedComputerDriver['bindCapture'] = accepted => { binding = accepted; };
+  const capture: ManagedComputerDriver['capture'] = async (target, options) => {
+    options?.signal?.throwIfAborted();
+    assertTarget(target);
     const previousBinding = binding;
     try {
-      const frame = await screenshot(target, undefined, signal);
-      // A failed AX observation keeps usable vision with an explicit degraded reason.
-      let accessibility: ComputerDriverCapture['accessibility'] = { nodes: [], complete: false };
-      let focusedRef: string | undefined;
-      if (options?.includeAccessibility !== false) {
-        try {
-          const tree = await snapshot(target, signal);
-          focusedRef = tree.focusedRef;
-          accessibility = { nodes: tree.nodes, complete: tree.complete };
-        } catch (error) {
-          if (!(error instanceof ComputerDriverError) || error.code === 'driver_unavailable' || error.code === 'driver_result_invalid' || error.code === 'target_mismatch') throw error;
-          accessibility = { nodes: [], complete: false, degradedReason: error.code };
-        }
-      }
-      signal?.throwIfAborted();
-      const captureId = randomUUID();
-      binding = { captureId, target, geometry: frame.geometry, refs: new Set(accessibility.nodes.map(node => node.id)), ...(focusedRef ? { focusedRef } : {}) };
-      return { ...frame, captureId, accessibility };
+      const prepared = await prepareCapture(target, options);
+      options?.signal?.throwIfAborted();
+      bindCapture(prepared.binding);
+      return prepared.capture;
     } catch (error) {
-      signal?.throwIfAborted();
+      options?.signal?.throwIfAborted();
       if (binding === previousBinding) binding = undefined;
       throw error;
     }
@@ -202,7 +211,7 @@ export async function createAgentDesktopComputerDriver(params: Readonly<{ displa
       const grounded = operation.kind !== 'press' && operation.kind !== 'type';
       if ((captureId !== null || grounded) && (!observed || observed.captureId !== captureId
         || computerTargetKeyV1(observed.target) !== computerTargetKeyV1(target))) return { status: 'failed', code: stale };
-      if (operation.kind === 'element' && !observed?.refs.has(operation.elementId)) return { status: 'failed', code: 'computer_element_stale' };
+      if (operation.kind === 'element' && (!observed || !Object.hasOwn(observed.elementTokens, operation.elementId))) return { status: 'failed', code: 'computer_element_stale' };
       const point = (x: number, y: number) => {
         if (!observed || !Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0
           || x >= observed.geometry.captureWidth || y >= observed.geometry.captureHeight) throw new ComputerDriverError('point_outside_capture');
@@ -279,6 +288,8 @@ export async function createAgentDesktopComputerDriver(params: Readonly<{ displa
       return { capture: grant(report.screen_recording.state), input: grant(report.accessibility.state) };
     },
     capture,
+    prepareCapture,
+    bindCapture,
     captureFrame: (target, options) => screenshot(target, options?.maxImageDimension),
     input,
     async clipboard(target, operation, context) {
