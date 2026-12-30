@@ -368,8 +368,8 @@ export const SessionResourcesBody = React.memo(function SessionResourcesBody(pro
               ceiling={owner?.ceiling} onCopyCommand={selected.row.level === 'proven' ? controller.copy : null}
               onOpenSession={null} {...(page ? { onBack: back, backLabel: t('session.rightPanel.tabs.resources'),
                 // One Back (lab r3 `tab-detail` at 390), named for the Resources page it returns to.
-                head: { title: processTitle ?? t('machineProcesses.phone.back'),
-                  description: [selectedIdentity?.identity, machineName].filter(Boolean).join(' · ') },
+                head: { title: processTitle ?? t('machineProcesses.phone.back'), ...(connection === 'live' ? { facts: pageFacts }
+                  : { description: [selectedIdentity?.identity, machineName].filter(Boolean).join(' · ') }) },
                 notice: connection === 'live' ? undefined : pageFacts } : { contained: true })} />
           ) : (
             <>

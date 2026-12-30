@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { RoundButton, RoundButtonSizeScope } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
@@ -11,6 +11,7 @@ import { ListPresentationProvider } from '@/components/ui/lists/listPresentation
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
+import { useIsBottomSheet } from '@/modal/components/card/sheetDragDismiss';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import { t } from '@/text';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
@@ -65,6 +66,7 @@ type DialogProps = CustomModalInjectedProps &
 function ProcessConfirmDialog(props: DialogProps) {
   const { theme } = useUnistyles();
   const { content, onResolve, onClose } = props;
+  const phoneSheet = useIsBottomSheet();
   const [recheck, setRecheck] = React.useState<
     ProcessRecheck | 'checking' | null
   >(content.recheck ? 'checking' : null);
@@ -111,6 +113,7 @@ function ProcessConfirmDialog(props: DialogProps) {
       {content.facts.length > 0 ? (
         // Facts about the one thing being killed (lab r3 `tab-killtree`): label and value parted by hairlines. The
         // body owns its inset, so the rows stand on the paragraphs' edge and end on the buttons'.
+        <View style={styles.facts}>
         <ListPresentationProvider value="page" pageInsets="contained">
         <ItemGroupDefaultSurfaceProvider value="flat">
         <ItemGroup header="none" rows="facts">
@@ -122,16 +125,18 @@ function ProcessConfirmDialog(props: DialogProps) {
               mode="info"
               showChevron={false}
               density="compact"
+              titleStyle={styles.factLabel}
               detailStyle={[styles.factValue, fact.mono ? styles.mono : null]}
             />
           ))}
         </ItemGroup>
         </ItemGroupDefaultSurfaceProvider>
         </ListPresentationProvider>
+        </View>
       ) : null}
       {evidence ? (
         <View style={styles.evidence}>
-          <Icon name="check" size={14} color={theme.colors.text.primary} />
+          <View style={styles.evidenceMark}><Icon name="check" size={14} color={theme.colors.text.primary} /></View>
           <View style={styles.evidenceText}>
             <Text style={styles.evidenceTitle}>{evidence.title}</Text>
             <Text style={styles.paragraph}>{evidence.detail}</Text>
@@ -157,6 +162,8 @@ function ProcessConfirmDialog(props: DialogProps) {
             </Text>
           ) : null}
         </View>
+        {/* A phone sheet's actions stand at the touch height, as in every sheet's footer. */}
+        <RoundButtonSizeScope size={phoneSheet ? 'sheet' : 'normal'} presentation="uniform">
         <RoundButton
           testID={`${content.testID}-cancel`}
           size="normal"
@@ -174,6 +181,7 @@ function ProcessConfirmDialog(props: DialogProps) {
           disabled={blocked}
           onPress={() => resolve('confirm')}
         />
+        </RoundButtonSizeScope>
       </View>
       {content.alternative && note ? (
         <Text
@@ -225,14 +233,25 @@ const styles = StyleSheet.create((theme) => ({
     paddingBottom: theme.space.s12,
   },
   paragraph: {
-    ...Typography.variant('reading'),
+    ...Typography.variant('body'),
     color: theme.colors.text.secondary,
+  },
+  // Ruled above the first fact and under the last (lab r3 `tab-kill`).
+  facts: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderColor: theme.colors.border.subtle,
+  },
+  factLabel: {
+    ...Typography.variant('body'),
   },
   // Values end on the buttons' edge (lab r3b `tab-kill`).
   factValue: {
+    ...Typography.variant('body'),
     textAlign: 'right',
   },
   mono: {
+    ...Typography.variant('meta'),
     ...Typography.mono(),
   },
   evidence: {
@@ -240,12 +259,15 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.space.s8,
     alignItems: 'flex-start',
   },
+  // The mark stands on the first line's middle.
+  evidenceMark: {
+    marginTop: theme.space.s2,
+  },
   evidenceText: {
     flex: 1,
-    gap: theme.space.s2,
   },
   evidenceTitle: {
-    ...Typography.variant('reading', 'medium'),
+    ...Typography.variant('body', 'medium'),
     color: theme.colors.text.primary,
   },
   // On a phone the note or gentler way stands above two buttons that share the width (lab r3b `tab-kill`, 390).

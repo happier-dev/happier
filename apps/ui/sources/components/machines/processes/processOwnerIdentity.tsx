@@ -60,6 +60,17 @@ export function describeProcessIdentity(
 const COMMAND_TITLED_ROLES: ReadonlySet<NonNullable<ProcessRowV1['role']>> = new Set(['test_runner', 'type_checker']);
 
 /**
+ * What a runtime starts from an installed package is that program to the person ("vitest run payments", not "node" and
+ * a folder): a runner by its own name, anything else from its package's name on. A script of the person's own stays whole.
+ */
+function installedProgram({ command, role }: Pick<ProcessRowV1, 'role' | 'command'>): string | null {
+  const installed = /^\S+\s+[^\s"]*[\\/]node_modules[\\/](?:@[^\\/]+[\\/])?([^\s"]+)(.*)$/s.exec(command?.trim() ?? '');
+  if (!installed) return null;
+  const [, program, args] = installed;
+  return (role && COMMAND_TITLED_ROLES.has(role) ? program.replace(/^.*[\\/]/, '').replace(/\.[cm]?js$/, '') : program) + args;
+}
+
+/**
  * A row where its command has no line of its own (Session Resources' list, lab r3 `tab-live`): the title is what the
  * person recognises, and the line under it says what it is, with no word said twice. A catalog name or browser engine
  * titles the row; a runner the person started, or a process with no known role, is titled by its command as delivered
@@ -71,7 +82,7 @@ export function describeProcessListIdentity(
   const role = row.role ? t(`machineProcesses.roles.${row.role}`) : null;
   if (row.browserEngine) return { title: describeProcessTitle(row), identity: null };
   // Where the program is installed says nothing here and pushes out what it runs; the process's own page keeps the whole command.
-  const command = row.command?.trim().replace(/^("?)[^\s"]*[\\/](?=[^\s"\\/])/, '$1') || null;
+  const command = installedProgram(row) ?? (row.command?.trim().replace(/^("?)[^\s"]*[\\/](?=[^\s"\\/])/, '$1') || null);
   const title = row.displayName
     ?? ((!row.role || COMMAND_TITLED_ROLES.has(row.role)) && command ? command : row.name);
   const same = (a: string, b: string) => a.localeCompare(b, undefined, { sensitivity: 'accent' }) === 0;

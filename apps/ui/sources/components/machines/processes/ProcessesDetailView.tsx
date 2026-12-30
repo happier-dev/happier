@@ -1,6 +1,7 @@
 import * as React from 'react';
 
 import { MachineTabSubHead } from '@/components/machines/page/MachineTabSubHead';
+import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { t } from '@/text';
@@ -20,9 +21,10 @@ export function ProcessesDetailView({ onBack, backLabel, notice, contained, head
   /** The body stands on the page's text edge without a head of its own (a side pane, whose band names the process). */
   contained?: boolean;
   /**
-   * The pushed Session Resources page's title and subtitle. Machine tab details use the default subhead.
+   * The pushed Session Resources page's title and the facts under it, which its body stands on one edge with (lab r3
+   * `tab-detail`, 390). Machine tab details use the default subhead.
    */
-  head?: Readonly<{ title: string; description?: string | null }>;
+  head?: Readonly<{ title: string; description?: string | null; facts?: React.ReactNode }>;
 }>) {
   const body = <ProcessDetail {...detail} />;
   if (!onBack && !contained) return body;
@@ -31,11 +33,13 @@ export function ProcessesDetailView({ onBack, backLabel, notice, contained, head
       {onBack ? (
         <MachineTabSubHead title={head?.title ?? describeProcessTitle(detail.row)} description={head?.description ?? null}
           notice={notice} placement={head ? 'page' : 'tab'}
-          back={{ label: backLabel ?? t('machineProcesses.phone.back'), onPress: onBack, testID: 'machine-processes-back' }} />
+          back={{ label: backLabel ?? t('machineProcesses.phone.back'), onPress: onBack, testID: 'machine-processes-back' }}>
+          {head?.facts}
+        </MachineTabSubHead>
       ) : null}
       <ItemGroup surface="none" header="none">
         <ListPresentationProvider value="page" pageInsets="contained">
-          {body}
+          {head ? <BareSectionContent>{body}</BareSectionContent> : body}
         </ListPresentationProvider>
       </ItemGroup>
     </>

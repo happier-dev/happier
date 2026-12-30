@@ -55,6 +55,16 @@ describe('describeProcessListIdentity', () => {
   ])('leaves out the folder a program is installed in: %s', (command, title) => {
     expect(describeProcessListIdentity(processRow('p:7', 'o', { name: 'node', command })).title).toBe(title);
   });
+  // What a runtime starts from an installed package is that program to the person who ran it (lab r3 `tab-live`).
+  it.each([
+    ['test_runner', 'node /home/mira/shop/node_modules/vitest/vitest.mjs run payments', 'vitest run payments'],
+    ['type_checker', '/usr/bin/node /home/mira/shop/node_modules/.bin/../typescript/bin/tsc --noEmit --watch', 'tsc --noEmit --watch'],
+    ['type_checker', '"C:\\Tools\\node.exe" C:\\shop\\node_modules\\typescript\\bin\\tsc --noEmit', 'tsc --noEmit'],
+    [undefined, 'node /home/mira/shop/node_modules/@acme/worker/dist/index.js --once', 'worker/dist/index.js --once'],
+    ['test_runner', 'node /srv/app/scripts/test.js', 'node /srv/app/scripts/test.js'],
+  ] as const)('names an installed program by itself, not by its folder (%s): %s', (role, command, title) => {
+    expect(describeProcessListIdentity(processRow('p:8', 'o', { name: 'node', command, ...(role ? { role } : {}) })).title).toBe(title);
+  });
   it('keeps a catalog name as the title with only its role underneath', () => {
     expect(describeProcessListIdentity(processRow('p:3', 'o', { name: 'vite', role: 'dev_server', displayName: 'Vite' })))
       .toEqual({ title: 'Vite', identity: 'Dev server' });
