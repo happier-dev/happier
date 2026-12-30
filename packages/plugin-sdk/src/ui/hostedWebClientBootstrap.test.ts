@@ -394,7 +394,9 @@ describe('hosted-web UI client bootstrap', () => {
             value: { identity, frameOrigin: 'null', hostOrigin: 'https://host.test' },
         });
         vi.stubGlobal('window', harness.realm);
-        onTestFinished(() => vi.unstubAllGlobals());
+        onTestFinished(() => {
+            vi.unstubAllGlobals();
+        });
         expect(installHostedWebPluginUiHostApiClientBootstrap(harness.realm)).toBe(true);
         hostPort.postMessage(readyAcknowledgementMessage());
         hostPort.postMessage(bootstrapMessage({ origin: 'null', payload: {
