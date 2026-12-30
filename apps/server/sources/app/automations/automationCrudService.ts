@@ -3685,7 +3685,7 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
                 } : {}),
                 ...(cause === null
                     ? { originKind: "direct", automationId: null, causeKind: null }
-                    : encodeAutomationRunCause(cause)),
+                    : encodeAutomationRunCause(cause, row.causeScheduleTimezone)),
             },
             set: {
                 ...(preserveAcknowledgement ? { originDeliveryAckRevision: row.revision + 1 } : {}),

@@ -49,6 +49,7 @@ function createRun(state: AutomationRunItem["state"]): AutomationRunItem {
         causeEventPluginId: null,
         causeEventLocalId: null,
         causeScheduledFor: now,
+        causeScheduleTimezone: null,
         causeSessionLifecycleEvent: null,
         causeSourceSessionId: null,
         causeSourceTurnId: null,

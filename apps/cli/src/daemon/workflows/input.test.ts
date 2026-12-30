@@ -248,6 +248,24 @@ describe('workflow input materialization', () => {
     expect(resolved.text).toContain('addressing_message');
     expect(resolved.displayText === 'Answer').toBe(true);
   });
+  it('binds a previous calendar month from the admitted due instant and prefers its zone to the reviewed fallback', () => {
+    const scheduledFor = Date.parse('2027-01-01T00:30:00Z');
+    const definition = { inputs: [{ name: 'period', valueType: 'json' as const, required: true,
+      defaultFrom: { kind: 'previous_calendar_month' as const, timeZone: 'America/Los_Angeles' } }] };
+    const admittedSchedule = { at: scheduledFor, timeZone: 'Europe/Amsterdam' };
+    const december = { startDate: '2026-12-01', endDate: '2026-12-31' };
+    const november = { startDate: '2026-11-01', endDate: '2026-11-30' };
+    expect(bindAutomationWorkflowInputs({ definition, evidence: {}, admittedSchedule })).toEqual({ period: december });
+    expect(bindAutomationWorkflowInputs({ definition, evidence: {}, admittedSchedule: { at: scheduledFor, timeZone: null } }))
+      .toEqual({ period: november });
+    expect(bindAutomationWorkflowInputs({ definition, evidence: { period: november }, admittedSchedule })).toEqual({ period: november });
+    expect(bindAutomationWorkflowInputs({ definition, evidence: {}, constants: { period: november } })).toEqual({ period: november });
+    expect(() => bindAutomationWorkflowInputs({ definition, evidence: { scheduledFor } }))
+      .toThrowError('missing_required_input');
+    const withoutReviewedZone = { inputs: [{ ...definition.inputs[0]!, defaultFrom: { kind: 'previous_calendar_month' as const } }] };
+    expect(() => bindAutomationWorkflowInputs({ definition: withoutReviewedZone, evidence: {}, admittedSchedule: { at: scheduledFor, timeZone: null } }))
+      .toThrowError('missing_required_input');
+  });
   it('leaves required Session context defaults for canonical materialization and resolves qualified input paths', async () => {
     const definition = { inputs: [{ name: 'reviewSession', valueType: 'json' as const, required: true,
       inputType: { hostType: 'session' as const }, defaultFrom: 'origin_session' as const }] };

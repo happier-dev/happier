@@ -27,6 +27,7 @@ import {
 import { readActiveAutomationRunsByTriggerId } from "./automationActiveRuns";
 import { matchesAutomationKeptStartPlacement, readAutomationKeptStartGrant } from "./automationKeptStart";
 import { publishSpentScheduleAssignmentChangesInTx } from "./automationAssignmentService";
+import { resolveAutomationScheduleOccurrenceTimezone } from "@happier-dev/protocol/automations/automationSchedule";
 import { computeNextDueAtForAutomation, isCanonicalScheduleKind } from "./automationSchedulingService";
 import type { AutomationListItem, AutomationRunItem, AutomationScheduleKind } from "./automationTypes";
 import { AUTOMATION_RUN_RELEASED_STATES, isReleasedAutomationRunState, isTerminalAutomationRunState } from "./automationTypes";
@@ -348,7 +349,7 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
         if (
             !trigger
             || trigger.revision !== candidate.expectedRevision
-            || trigger.scheduleKind === null
+            || !isCanonicalScheduleKind(trigger.scheduleKind)
             || trigger.nextRunAt === null
             || trigger.nextRunAt.getTime() !== candidate.expectedNextRunAt.getTime()
         ) {
@@ -366,6 +367,7 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
         return [{
             trigger,
             triggerId,
+            scheduleKind: trigger.scheduleKind,
             scheduledFor,
             occurrenceKey,
             oneOpen,
@@ -426,6 +428,7 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
                 automationId: item.trigger.automationId,
                 now: params.now,
                 queuedRunDisposition: item.queuedRunDisposition,
+                scheduleTimezone: resolveAutomationScheduleOccurrenceTimezone(item.scheduleKind, item.trigger.timezone),
                 cause: {
                     kind: "trigger",
                     triggerId: item.triggerId,

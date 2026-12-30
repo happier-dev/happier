@@ -137,7 +137,7 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 it("lets the same cancel owner settle a queued Run before Workflow custody", async () => {
-    Object.assign(row, { originKind: "automation", automationId: "automation", causeKind: "manual", causeOccurredAt: now,
+    Object.assign(row, { originKind: "automation", automationId: "automation", causeKind: "manual", causeOccurredAt: now, causeScheduleTimezone: null,
         state: "queued", workflowCustodyState: null, workflowAcceptedSnapshotEnvelope: null,
         executionDispatchState: null, startedAt: null, claimedByMachineId: null, leaseExpiresAt: null });
     children = [];
@@ -154,7 +154,7 @@ it("lets the same cancel owner settle a queued Run before Workflow custody", asy
 it("keeps Cloud Run cancellation on the Automation control surface", async () => {
     Object.assign(row, { originKind: "automation", automationId: "automation", cloudJobKind: "social_publish",
         triggerId: "trigger", causeKind: "trigger", causeTriggerKind: "schedule",
-        causeTriggerRevision: 1, causeOccurredAt: now, causeScheduledFor: now, occurrenceKey: "A".repeat(43),
+        causeTriggerRevision: 1, causeOccurredAt: now, causeScheduledFor: now, causeScheduleTimezone: null, occurrenceKey: "A".repeat(43),
         state: "queued", workflowCustodyState: null, workflowAcceptedSnapshotEnvelope: null,
         assignments: [], claimedByMachineId: null, leaseExpiresAt: null });
     children = [];

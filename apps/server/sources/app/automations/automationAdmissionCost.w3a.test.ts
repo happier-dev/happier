@@ -184,6 +184,7 @@ function makeInsertedRunRow(data: Record<string, unknown>, id = "run-admitted-1"
         causeEventPluginId: data.causeEventPluginId ?? null,
         causeEventLocalId: data.causeEventLocalId ?? null,
         causeScheduledFor: data.causeScheduledFor ?? null,
+        causeScheduleTimezone: data.causeScheduleTimezone ?? null,
         causeSessionLifecycleEvent: data.causeSessionLifecycleEvent ?? null,
         causeSourceSessionId: data.causeSourceSessionId ?? null,
         causeSourceTurnId: data.causeSourceTurnId ?? null,

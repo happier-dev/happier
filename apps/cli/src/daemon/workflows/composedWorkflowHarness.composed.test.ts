@@ -5277,14 +5277,25 @@ describe('composed Automation workflow claim and optional receipt', () => {
     expect(claimClient.startRun).not.toHaveBeenCalled();
   });
 
-  it.each([['plain', false], ['e2ee', false], ['plain', true], ['e2ee', true]] as const)(
-    'settles a scheduled fieldless Wait across Account cursor writes and a fresh daemon claim (%s; saved=%s)', async (mode, savedSource) => {
+  it.each([
+    { mode: 'plain', savedSource: false }, { mode: 'e2ee', savedSource: false },
+    { mode: 'plain', savedSource: true }, { mode: 'e2ee', savedSource: true },
+    { mode: 'plain', savedSource: true, calendar: true },
+  ] as const)(
+    'settles a scheduled Wait across Account cursor writes and a fresh daemon claim ($mode; saved=$savedSource; previous calendar month=$calendar)',
+    async ({ mode, savedSource, ...schedule }) => {
+    const calendar = 'calendar' in schedule;
+    const period = { startDate: '2025-12-01', endDate: '2025-12-31' };
     const runId = '98989898-9898-4989-8989-989898989898';
     const directory = await projectDirectory();
-    const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [
+    const definition: WorkflowDefinitionV1 = { version: 1, inputs: calendar
+      ? [{ name: 'period', valueType: 'json', required: true,
+        defaultFrom: { kind: 'previous_calendar_month', timeZone: 'America/Los_Angeles' } }]
+      : [], defaults: calendar ? retainedConversationDefaults() : {}, blocks: [
       { kind: 'wait', id: 'approval', execution: {}, document: { text: 'Continue', references: [], attachments: [] } },
+      ...(calendar ? [step('work', { input: [{ kind: 'input', name: 'period' }] })] : []),
     ] };
-    const scheduledFor = 1_714_000_000_000;
+    const scheduledFor = calendar ? Date.parse('2026-01-01T00:30:00Z') : 1_714_000_000_000;
     const { encryption, admissionCensus, accountSecret, enrolled, homeId } = await createDirectRunKeyFixture(mode, null);
     const token = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
     const credentials: StoredCredentials = { token, encryption: mode === 'plain' ? null
@@ -5381,6 +5392,7 @@ describe('composed Automation workflow claim and optional receipt', () => {
           causeWorkDepth: 0, cause, automationEvidenceEnvelope: null, triggerId: cause.triggerId, triggerRetired: false },
         automation: { id: row.id, name: row.name, enabled: row.enabled, workflowDefinitionId: row.workflowDefinitionId },
         accountCurrentness: encryption.witness,
+        ...(calendar && parentAttempt === 1 ? { admittedScheduleTimezone: 'Europe/Amsterdam' } : {}),
       });
       const claimClient = createAutomationClaimClient({ token, createPublisherHeader: async () => null });
       const executeClaim = async () => {
@@ -5422,9 +5434,21 @@ describe('composed Automation workflow claim and optional receipt', () => {
       expect(kit.acceptedEnvelope()).toBe(admittedEnvelope);
       expect(kit.operations().filter(operation => operation === 'accepted-snapshot.resolve')).toHaveLength(1);
       expect(kit.rowById(held.id)?.index).toMatchObject({ lifecycle: 'completed', attempt: '0' });
-      expect(kit.rows()).toHaveLength(2);
-      expect(kit.resultEnvelope()).toBeNull();
-      expect(sessionInput.enqueue).not.toHaveBeenCalled();
+      if (calendar) {
+        expect(sessionInput.enqueue).toHaveBeenCalledOnce();
+        const prompt = String(sessionInput.enqueue.mock.calls[0]?.[0]?.text ?? '');
+        expect(prompt).toContain(period.startDate);
+        expect(prompt).toContain(period.endDate);
+        const reopened = WorkflowActionOutputSchemasV1['workflow.run.get'].parse(await owner.execute({
+          actionId: 'workflow.run.get', input: { runId, includeUsage: false },
+          context: { surface: 'ui', authority: 'present_user', callerPermissionMode: 'yolo' },
+        }));
+        expect(reopened.acceptedContext?.inputs).toEqual({ period });
+      } else {
+        expect(kit.rows()).toHaveLength(2);
+        expect(kit.resultEnvelope()).toBeNull();
+        expect(sessionInput.enqueue).not.toHaveBeenCalled();
+      }
       if (savedSource) {
         const accepted = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ ...runCrypto,
           binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
@@ -5433,6 +5457,87 @@ describe('composed Automation workflow claim and optional receipt', () => {
           revision: { headerVersion: 1, bodyVersion: 1 }, savedBy: { kind: 'person', accountId } } } });
       }
     } finally { get?.mockRestore(); post?.mockRestore(); }
+  });
+
+  it.each([
+    { due: '2026-01-01T00:30:00Z', timeZone: 'Europe/Amsterdam', startDate: '2025-12-01', endDate: '2025-12-31' },
+    { due: '2026-02-01T08:30:00Z', timeZone: 'America/Los_Angeles', startDate: '2026-01-01', endDate: '2026-01-31' },
+    { due: '2026-01-01T00:30:00Z', timeZone: 'Europe/Amsterdam', startDate: '2025-12-01', endDate: '2025-12-31', runNow: true },
+    { due: '2026-01-01T00:30:00Z', timeZone: null, startDate: '2025-11-01', endDate: '2025-11-30', runNow: true },
+  ])('binds the previous calendar month from the admitted instant $due (zone $timeZone, Run now $runNow)',
+    async ({ due, timeZone, startDate, endDate, runNow }) => {
+    const runId = '99999999-9999-4999-8999-999999999999';
+    const directory = await projectDirectory();
+    const scheduledFor = Date.parse(due);
+    const definition: WorkflowDefinitionV1 = {
+      version: 1,
+      inputs: [{ name: 'period', valueType: 'json', required: true,
+        defaultFrom: { kind: 'previous_calendar_month', timeZone: 'America/Los_Angeles' } }],
+      defaults: retainedConversationDefaults(),
+      blocks: [step('work', { input: [{ kind: 'input', name: 'period' }] })],
+      finalOutput: { kind: 'result', producer: { blockId: 'work', scope: { kind: 'current' } }, path: [] },
+    };
+    const cause = AutomationRunCauseSchema.parse(runNow ? { kind: 'manual', invokedAt: scheduledFor } : {
+      kind: 'trigger',
+      triggerId: 'trigger-1',
+      triggerKind: 'schedule',
+      triggerRevision: 4,
+      occurrenceKey: deriveAutomationOccurrenceKeyV1({
+        triggerId: 'trigger-1',
+        evidence: { v: 1, kind: 'schedule', scheduledFor },
+      }),
+      occurredAt: scheduledFor,
+      evidence: { scheduledFor },
+    });
+    const kit = createWorkflowRunStorageTestkit({
+      runId, machineId, origin: { kind: 'automation', automationId: 'automation-1' },
+    });
+    const sessionInput = sessionInputBoundary();
+    const coordinate = workflowDaemonProcess({ storage: kit, sessionInput, directory });
+    const claimClient = { startRun: vi.fn(), heartbeatRun: vi.fn(async (request: { leaseDurationMs: number }) => Date.now() + request.leaseDurationMs), succeedRun: vi.fn(), failRun: vi.fn() };
+    await executeClaimedRun({
+      machineId, claimClient,
+      heartbeatMs: 60_000, leaseDurationMs: 120_000, coordinateWorkflowRun: coordinate as never,
+      claimed: {
+        protocol: 'v3',
+        accountCurrentness: currentness,
+        admittedScheduleTimezone: timeZone,
+        automation: { id: 'automation-1', workflowDefinitionId: null, scopeSessionId: null },
+        run: {
+          id: runId,
+          automationId: 'automation-1',
+          attempt: 0, leaseExpiresAt: Date.now() + 120_000,
+          revision: 0,
+          causeWorkDepth: 0,
+          origin: { kind: 'automation', automationId: 'automation-1' },
+          recipeKind: 'workflow-v2',
+          executionInputEnvelope: JSON.stringify({
+            t: 'plain',
+            v: AutomationStoredWorkflowDefinitionV2Schema.parse({
+              inlineDefinition: definition, workspace: { directory }, executionTarget: { kind: 'session' },
+            }),
+          }),
+          automationEvidenceEnvelope: null,
+          cause,
+          triggerId: cause.kind === 'trigger' ? cause.triggerId : null,
+        },
+      } as never,
+    });
+
+    expect(sessionInput.enqueue).toHaveBeenCalledOnce();
+    const sentText = String(sessionInput.enqueue.mock.calls[0]?.[0]?.text ?? '');
+    expect(leafLabel(sentText)).toBe('work');
+    expect(sentText).toContain(startDate);
+    expect(sentText).toContain(endDate);
+    expect(rowFor(kit, 'work')?.lifecycle).toBe('completed');
+    expect(kit.run().state).toBe('succeeded');
+    const owner = createWorkflowRunActionOwner({ resolveAccountId: async () => accountId, storage: kit,
+      definitions: { get: vi.fn() }, resolveEncryption: async () => ({ kind: 'available', witness: currentness }) });
+    const reopened = WorkflowActionOutputSchemasV1['workflow.run.get'].parse(await owner.execute({
+      actionId: 'workflow.run.get', input: { runId, includeUsage: false },
+      context: { surface: 'ui', authority: 'present_user', callerPermissionMode: 'yolo' },
+    }));
+    expect(reopened.acceptedContext?.inputs).toEqual({ period: { startDate, endDate } });
   });
 
   it('admits a scheduled zero-input one-prompt workflow through the canonical binder into its literal child input', async () => {

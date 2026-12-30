@@ -13,7 +13,8 @@ import {
     type AutomationSessionLifecyclePolicy,
     type AutomationSessionLifecycleSubjectV1,
 } from '@happier-dev/protocol/automations/automationSessionLifecycle';
-import { projectFollowEventConditionPickerV1, resolveDefaultAutomationOverlapPolicyV1, type AutomationOverlapPolicyV1, type AutomationTriggerDefinitionInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
+import { projectFollowEventConditionPickerV1, resolveDefaultAutomationOverlapPolicyV1, type AutomationOverlapPolicyV1, type AutomationScheduleTriggerInput, type AutomationTriggerDefinitionInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
+import { resolveAutomationScheduleOccurrenceTimezone } from '@happier-dev/protocol/automations/automationSchedule';
 import { sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { TriggerTargetV1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import type { WorkflowBlock, WorkflowDefinitionV1, WorkflowSessionAuthoringSelection } from '@happier-dev/protocol/workflows/workflowV1';
@@ -198,15 +199,24 @@ export type TriggerFormValue = ExecutableTriggerFormValue | ObservationOnlyTrigg
 
 /** Trigger input presentation delegates ordinary fields to the shared authoring owner. */
 export function projectSessionTriggerWorkflowInputFields(
-    params: Parameters<typeof projectWorkflowRunInputFields>[0] & Readonly<{ when: TriggerWhenValue; manual?: boolean }>,
+    params: Omit<Parameters<typeof projectWorkflowRunInputFields>[0], 'admittedScheduleTimezone'> & Readonly<{
+        when?: TriggerWhenValue;
+        schedules?: readonly AutomationScheduleTriggerInput['schedule'][];
+        manual?: boolean;
+    }>,
 ): readonly WorkflowRunInputFieldState[] {
-    const inputs = (params.when.kind === 'prComment' || params.when.kind === 'ciFailed') && params.when.deadline === undefined
+    const { when } = params;
+    const inputs = (when?.kind === 'prComment' || when?.kind === 'ciFailed') && when.deadline === undefined
         ? params.inputs.filter(input => input.name !== 'prUpdate' || input.valueType !== 'json')
         : params.inputs;
     // The admitted lifecycle occurrence supplies its own Session. Keep an
     // explicit value, but do not turn the editor's context into a saved input.
-    const deferOriginSessionDefault = params.deferOriginSessionDefault || (!params.manual && isSessionLifecycleWhen(params.when));
-    return projectWorkflowRunInputFields({ ...params, inputs, deferOriginSessionDefault,
+    const deferOriginSessionDefault = params.deferOriginSessionDefault || (!params.manual && when !== undefined && isSessionLifecycleWhen(when));
+    const zones = params.manual ? undefined : params.schedules?.map(schedule =>
+        resolveAutomationScheduleOccurrenceTimezone(schedule.kind, 'timezone' in schedule ? schedule.timezone : null));
+    // A shared input can stay blank only if every schedule can provide it. A zoneless schedule needs the Workflow fallback.
+    const admittedScheduleTimezone = zones?.includes(null) ? null : zones?.[0];
+    return projectWorkflowRunInputFields({ ...params, inputs, deferOriginSessionDefault, admittedScheduleTimezone,
         originSession: deferOriginSessionDefault ? undefined : params.originSession });
 }
 

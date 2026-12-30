@@ -1,3 +1,4 @@
+import { previousCalendarMonth } from '@happier-dev/protocol/automations/automationSchedule';
 import { MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
 import { sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { isWorkflowSeriesCondition, readWorkflowValuePathV1, WorkflowArtifactImageInputV1Schema, type WorkflowArtifactImageInputV1, type WorkflowAuthoredResultReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
@@ -110,13 +111,17 @@ export function bindAutomationWorkflowInputs(params: Readonly<{
   definition: Pick<WorkflowDefinitionV1, 'inputs'>;
   evidence: Readonly<Record<string, WorkflowJsonValue>>;
   constants?: Readonly<Record<string, WorkflowJsonValue>>;
+  admittedSchedule?: Readonly<{ at: number; timeZone: string | null }>;
 }>): Readonly<Record<string, WorkflowJsonValue>> {
   const bound: Record<string, WorkflowJsonValue> = {};
   for (const input of params.definition.inputs) {
     const hasSuppliedValue = Object.prototype.hasOwnProperty.call(params.evidence, input.name);
     const hasConstant = params.constants !== undefined && Object.prototype.hasOwnProperty.call(params.constants, input.name);
     const value = hasSuppliedValue ? params.evidence[input.name]
-      : hasConstant ? params.constants![input.name] : input.default;
+      : hasConstant ? params.constants![input.name]
+        : typeof input.defaultFrom === 'object' && params.admittedSchedule
+          ? previousCalendarMonth(params.admittedSchedule.at, params.admittedSchedule.timeZone ?? input.defaultFrom.timeZone)
+          : input.default;
     if (value === undefined) {
       if (input.required && input.defaultFrom !== 'origin_session') throw new WorkflowInputResolutionError('missing_required_input');
       continue;

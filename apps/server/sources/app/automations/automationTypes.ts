@@ -345,6 +345,7 @@ export type AutomationRunItem = Readonly<{
     causeEventPluginId: string | null;
     causeEventLocalId: string | null;
     causeScheduledFor: Date | null;
+    causeScheduleTimezone: string | null;
     causeSessionLifecycleEvent: AutomationSessionLifecycleEvent | null;
     causeSourceSessionId: string | null;
     causeSourceTurnId: string | null;

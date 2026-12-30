@@ -8018,6 +8018,37 @@ to discard unknown fields before sealing the next attempt. New writes and
 recovery controls remain strict. Existing 0.3 Runs need no migration; reload
 the executing CLI/daemon and refresh the app for its local recovery Action.
 
+The scheduler stores the due occurrence's zone in nullable
+`AutomationRun.causeScheduleTimezone` alongside the due instant. Cron uses the
+schedule's effective zone, including its UTC default. Interval schedules keep
+their stored zone when usable. One-time schedules store an absolute instant and
+have no schedule zone. The additive PostgreSQL, SQLite and MySQL migrations leave
+existing rows null and add only the column. Apply the migration before starting
+the new Home. The Run cause wire format and occurrence identity stay the same.
+
+A worker that understands the schedule zone opts in to the existing V3 claim
+with `x-happier-automation-claim-schedule-zone: 1`. A new Home returns
+`admittedScheduleTimezone` on a scheduled Automation claim or a saved Workflow
+Run now, including a signed claim replay. Null supplies known absence and allows
+an authored fallback.
+An absent field means an older Home could not provide admission evidence. The
+worker then requires explicitly supplied dates for that input. Older workers
+receive their unchanged response shape.
+
+A Workflow can declare a required JSON input with
+`defaultFrom: { kind: 'previous_calendar_month', timeZone?: string }`. The saved
+Workflow chooses an optional reviewed zone. An explicit value wins. Otherwise,
+the worker uses the admitted instant and zone. For a schedule date, that is the
+original due time and its schedule zone. For a saved Workflow Run now, that is
+the time of admission and the common zone of its saved schedules. Without a
+zone from admission, the worker uses the Workflow's reviewed zone. The accepted
+snapshot fixes the inclusive local `startDate` and `endDate` (`YYYY-MM-DD`).
+Retry and Run detail read those accepted inputs. With no available instant or
+zone the existing missing-input refusal applies. A manual start can supply
+explicit dates through the same declared input. Older readers of definitions reject the
+new value on the existing `defaultFrom` property before starting a Run.
+
+
 The retained Automation V3 Run list and detail carry optional
 `workflowRunState` for Workflow-owned Runs. History, Inbox and latest-run
 presentation use this canonical state; the retained Automation `state` vocabulary

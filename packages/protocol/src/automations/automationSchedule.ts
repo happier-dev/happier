@@ -1,3 +1,4 @@
+import type { AutomationRunCause } from './automationRunCause.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 
@@ -20,6 +21,51 @@ export type AutomationScheduleFields = Readonly<{
   timezone: string | null;
   scheduledAt: Date | null;
 }>;
+
+export function resolveAutomationCronTimezone(timezone?: string | null): string {
+  return timezone?.trim() || 'UTC';
+}
+
+/** The schedule zone available to defaults at an occurrence's due instant. */
+export function resolveAutomationScheduleOccurrenceTimezone(
+  scheduleKind: AutomationScheduleFields['scheduleKind'],
+  timezone?: string | null,
+): string | null {
+  if (scheduleKind === 'cron') return resolveAutomationCronTimezone(timezone);
+  if (scheduleKind === 'once') return null;
+
+  // Retained intervals can store arbitrary text because their cadence is elapsed time.
+  const intervalZone = timezone?.trim();
+  if (!intervalZone) return null;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: intervalZone });
+    return intervalZone;
+  } catch {
+    return null;
+  }
+}
+
+/** The frozen instant used for calendar defaults on a schedule date or saved Run now. */
+export function readAutomationCalendarInputTime(cause: AutomationRunCause | undefined): number | undefined {
+  if (cause?.kind === 'manual') return cause.invokedAt;
+  return cause?.kind === 'trigger' && cause.triggerKind === 'schedule' ? cause.evidence.scheduledFor : undefined;
+}
+
+/** The whole calendar month before the one an instant falls in, as that zone's own dates. */
+export function previousCalendarMonth(at: number, timeZone: string | undefined): Readonly<{ startDate: string; endDate: string }> | undefined {
+  if (timeZone === undefined) return undefined;
+  const due = new Date(at);
+  if (!Number.isFinite(due.getTime())) return undefined;
+  const localMonth = new Intl.DateTimeFormat('en-US', { timeZone, calendar: 'iso8601', year: 'numeric', month: 'numeric' })
+    .formatToParts(due);
+  const year = Number(localMonth.find(part => part.type === 'year')?.value);
+  const month = Number(localMonth.find(part => part.type === 'month')?.value);
+  const day = new Date(0);
+  day.setUTCFullYear(year, month - 2, 1);
+  const startDate = day.toISOString().slice(0, 10);
+  day.setUTCFullYear(year, month - 1, 0);
+  return { startDate, endDate: day.toISOString().slice(0, 10) };
+}
 
 type AutomationScheduleValue = z.infer<typeof AutomationOnceScheduleSchema>
   | Readonly<{ kind: 'cron'; scheduleExpr: string; timezone?: string | null }>

@@ -250,6 +250,7 @@ async function runInstalledManagedFirstStart(input: PrivateFirstStartTransport &
       return await input.coordinate({ runId, automationId: automation.id, automationName: automation.name,
         attempt: run.attempt, expectedRevision: run.revision, accountCurrentness: claim.accountCurrentness,
         definitionEnvelope: run.executionInputEnvelope ?? undefined, automationCause: run.cause, causeWorkDepth: run.causeWorkDepth,
+        admittedScheduleTimezone: claim.admittedScheduleTimezone,
         ...(run.invokedByOwner ? { invokedByOwner: true as const } : {}),
         scopeSessionId: automation.scopeSessionId, workflowDefinitionId: automation.workflowDefinitionId,
         ...(observationReservation ? { deriveObservationReservationKey: () => decodeBase64(observationReservation.key) } : {}),

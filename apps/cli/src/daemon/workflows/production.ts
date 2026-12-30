@@ -1,3 +1,4 @@
+import { readAutomationCalendarInputTime } from '@happier-dev/protocol/automations/automationSchedule';
 import type { WorkflowRunReviewEntry } from '@/notifications/activity/dispatchWorkflowRunUpdateNotification';
 import { readWorkflowLocatorRepairTargetV1 } from '@happier-dev/protocol/workflows/workflowLocatorRepairV1';
 import { WorkflowSkippedReasonV1Schema } from '@happier-dev/protocol/workflows/workflowSkippedReasonV1';
@@ -3296,8 +3297,13 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         }), ...(deploymentOccurrence.kind === 'available' ? {
           sha: deploymentOccurrence.occurrence.sha, requestKey: deploymentOccurrence.occurrence.requestKey,
         } : {}), ...(expectedHeadSha === undefined ? {} : { expectedHeadSha }) });
+        const calendarInputTime = readAutomationCalendarInputTime(cause);
         inputs = bindAutomationWorkflowInputs({ definition: source.definition, evidence: occurrenceSeed,
-          constants: storedDefinition.data.inputs });
+          constants: storedDefinition.data.inputs,
+          ...(calendarInputTime !== undefined && claim.admittedScheduleTimezone !== undefined
+            ? { admittedSchedule: { at: calendarInputTime, timeZone: claim.admittedScheduleTimezone } }
+            : {}),
+        });
       } catch (error) {
         return refuse('inputs', error instanceof WorkflowInputResolutionError ? error.code : 'content_unavailable');
       }

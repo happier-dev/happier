@@ -29,7 +29,6 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
-import { projectWorkflowRunInputFields } from '@/sync/domains/workflows/workflowAuthoring';
 import { parseWorkflowInputTextDraft } from '@/sync/domains/workflows/workflowInputText';
 import { t } from '@/text';
 import { resolvePluginEventSourceFailureCopy, resolvePluginExecutionOriginReasonDetail } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
@@ -56,7 +55,14 @@ import {
 import { useSessionLifecycleScopeNames } from './useSessionLifecycleScopeNames';
 import { readOfflineTriggerEventName } from './readOfflineTriggerEventName';
 import { readTriggerScheduleHold } from './scheduleHoldPresentation';
-import { isSessionLifecycleWhen, carryPullRequestApprovalProfile, readScheduleWhen, readTriggerWhen, type TriggerWhenValue } from './sessionTriggerForm';
+import {
+    carryPullRequestApprovalProfile,
+    isSessionLifecycleWhen,
+    projectSessionTriggerWorkflowInputFields,
+    readScheduleWhen,
+    readTriggerWhen,
+    type TriggerWhenValue,
+} from './sessionTriggerForm';
 import { presentSpentOnceSchedule } from './triggerSchedule';
 import { FieldSelect } from './TriggerPopover';
 import { TriggerApprovalHostContext } from './triggerApprovalHost';
@@ -92,6 +98,7 @@ import {
     isSameWorkflowTriggerPlace,
     isWorkflowTriggerDraftDirty,
     projectWorkflowTriggerRows,
+    type WorkflowScheduleTrigger,
     type WorkflowTriggerDraft,
     type WorkflowTriggerRowModel,
     type WorkflowTriggerSetContextDraft,
@@ -324,6 +331,10 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
     const router = useRouter();
     const readPreviewDefinition = useEventCallback(() => props.definitionSource?.get() ?? props.definition);
     const rows = React.useMemo(() => projectWorkflowTriggerRows(props.set, props.draft), [props.draft, props.set]);
+    const schedules = React.useMemo(() => {
+        const schedules = rows.map(row => row.schedule?.schedule);
+        return schedules.every(schedule => schedule !== undefined) ? schedules : undefined;
+    }, [rows]);
     const activeLifetime = useActiveServerAccountScopeLifetime();
     const lifetime = props.accountLifetime === undefined ? activeLifetime : props.accountLifetime;
     const folderSeeds = useSavedFolderEditSeeds(props.set, lifetime);
@@ -862,6 +873,10 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
     const eachRunPlacement = rows.length > 0 ? readWorkflowRunPresetPlacement(runsOn) : null;
     const eachRunCost = eachRunPlacement ? <View style={styles.runsOn}>
         <WorkflowRunComputerLine testID={`${props.testIDPrefix}-trigger-computer-cost`} placement={eachRunPlacement} scheduled={scheduledRuns} /></View> : null;
+    const setInputs = rows.length > 0
+        ? <WorkflowTriggerSetInputs {...props} machineId={runsOn?.machineId ?? null} bringsSession={bringsSession} schedules={schedules}
+            nextRunAt={rows.length === 1 && props.set?.enabled ? readNextRunAt(rows[0]!) : null} />
+        : null;
     if (props.presentation === 'sentence') {
         return (
             <View ref={scheduleAnchor} collapsable={false}>
@@ -877,7 +892,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                         scheduledRuns={scheduledRuns}
                         allowRestrictedSchedule={allowRestrictedSchedule}
                         onChange={(project) => change(editWorkflowTriggerDraft(props.draft, { kind: 'setContext', context: { project } }))} /> : eachRunCost)}
-                {rows.length > 0 ? <WorkflowTriggerSetInputs {...props} machineId={runsOn?.machineId ?? null} bringsSession={bringsSession} /> : null}
+                {setInputs}
                 {rows.length > 0 ? testsRow : null}
                 {sessionRows.length === 0 && sharedRows.length === 0 && sharedReadFailure === null && rows.length === 0 ? null : (
                     <ItemGroup header="none" surface="none">{sessionRows}{sharedRows}{sharedReadFailure}{rows.length === 0 ? null
@@ -914,7 +929,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
             ) : eachRunCost)}
             {setStateCard ?? <WorkflowTriggerCustodyField testIDPrefix={props.testIDPrefix} custody={shownCustody} />}
             {scheduleNotice}
-            {rows.length > 0 ? <WorkflowTriggerSetInputs {...props} machineId={runsOn?.machineId ?? null} bringsSession={bringsSession} /> : null}
+            {setInputs}
             {rows.length > 0 ? testsRow : null}
             {after ? (
                 <ItemGroup header="none" surface="none">
@@ -1087,6 +1102,9 @@ function WorkflowTriggerSetInputs(props: WorkflowTriggerSectionProps & Readonly<
     machineId: string | null;
     /** Every trigger in the set brings its own Session, which wins over a value given here. */
     bringsSession: boolean;
+    schedules?: readonly WorkflowScheduleTrigger['schedule'][];
+    /** The one saved schedule's next date; several triggers have no single one. */
+    nextRunAt: number | null;
 }>): React.ReactElement | null {
     const values: Readonly<Record<string, JsonValue>> = props.draft.context?.inputs ?? props.set?.context?.inputs ?? EMPTY_INPUTS;
     // Text as it was typed, so a value that can't be used yet stays in its field.
@@ -1100,8 +1118,8 @@ function WorkflowTriggerSetInputs(props: WorkflowTriggerSectionProps & Readonly<
         const entry = textEntries[input.name];
         return entry?.valueType === input.valueType ? [[input.name, entry.text] as const] : [];
     })), [inputs, textEntries]);
-    const fields = React.useMemo(() => projectWorkflowRunInputFields({ inputs, definition, values, rawTextValues }),
-        [inputs, definition, values, rawTextValues]);
+    const fields = React.useMemo(() => projectSessionTriggerWorkflowInputFields({ inputs, definition, values, rawTextValues, schedules: props.schedules }),
+        [inputs, definition, values, rawTextValues, props.schedules]);
     if (!fields.some(field => isWorkflowPersonInput(field.definition))) return null;
     const changeValue = (name: string, value: JsonValue | undefined) => {
         const { [name]: _previous, ...rest } = values;
@@ -1111,7 +1129,7 @@ function WorkflowTriggerSetInputs(props: WorkflowTriggerSectionProps & Readonly<
     return (
         <View style={styles.setInputs}>
             <React.Suspense fallback={null}>
-                <LazyWorkflowRunInputs flush fields={fields} values={values} rawTextValues={rawTextValues} pending={false}
+                <LazyWorkflowRunInputs flush fields={fields} nextRunAt={props.nextRunAt} values={values} rawTextValues={rawTextValues} pending={false}
                     machineId={props.machineId} serverId={props.accountLifetime?.scope.serverId ?? null}
                     prefix={`${props.testIDPrefix}-trigger-input`}
                     onChangeText={(name, text) => {

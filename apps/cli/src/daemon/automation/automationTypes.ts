@@ -63,6 +63,7 @@ export type AutomationV3ClaimedRunPayload =
     protocol: 'v3';
     run: AutomationV3ClaimedRun;
     automation: AutomationV3ClaimedAutomation;
+    admittedScheduleTimezone?: string | null;
     workflowSnapshot?: AutomationV3WorkerWorkflowSnapshot;
     restrictedRunGrant?: HostedRestrictedRunDeliveryV2;
     keptStart?: AutomationKeptStartClaimV1;
@@ -76,6 +77,7 @@ export type AutomationV3ClaimedRunPayload =
     protocol: 'v3';
     run: DirectWorkflowV3ClaimedRun;
     automation: null;
+    admittedScheduleTimezone?: never;
     keptStart?: never;
     pressedWorkflowStart?: ExternalActionExecutionAuthorizationV1;
     workflowRunProviderSignIns?: WorkflowRunProviderSignInsV1;

@@ -85,6 +85,7 @@ import {
   buildWorkflowRunStartInputs,
   firstBlockingWorkflowIssue,
   projectWorkflowRunInputFields,
+  readPreviousMonthDefault,
   readWorkflowBlockShape,
   type WorkflowRunInputFieldState,
   toWorkflowRunDefinition,
@@ -98,6 +99,7 @@ import {
   resolveWorkflowInputTitle,
 } from '../presentation/workflowBuiltinInputPresentation';
 import { formatWorkflowInputValue } from '@/sync/domains/workflows/workflowInputText';
+import { describePeriod, WorkflowMonthField } from './WorkflowMonthField';
 import {
   describeWorkflowCommandBlockedReason,
   describeWorkflowInputRepair,
@@ -632,6 +634,7 @@ export function WorkflowRunComposer(
   const fields = React.useMemo(() => {
     const projected = projectWorkflowRunInputFields({
       inputs: props.inputs, definition: props.definition, values, rawTextValues, originSession: props.originSession,
+      startsByHandAt: Date.now(),
     });
     if (!pullRequestReview || retained || values[pullRequestReview.composition] !== undefined
       || rawTextValues[pullRequestReview.composition] !== undefined) return projected;
@@ -1051,7 +1054,9 @@ export function WorkflowRunComposer(
                     })
                   : inputsMissingFields.length > 1
                     ? t('workflows.start.needed', { count: inputsMissingFields.length })
-                    : t('workflows.start.inputs'),
+                    // The month that was filled in is the one thing to check before Start, so the chip reads it.
+                    : remaining.length === 1 && remaining[0]!.value !== undefined && readPreviousMonthDefault(remaining[0]!.definition) !== null
+                      ? describePeriod(remaining[0]!.value) : t('workflows.start.inputs'),
               title: t('workflows.start.inputs'),
               testID: `${prefix}-inputs-chip`,
               revision: JSON.stringify([values, rawTextValues, locked]),
@@ -1679,6 +1684,8 @@ export function WorkflowRunInputs(
     fields: readonly WorkflowRunInputFieldState[];
     values: WorkflowRunComposerProps['values'];
     rawTextValues: Readonly<Record<string, string>>;
+    /** The schedule's next date, so a month taken from it can be named. */
+    nextRunAt?: number | null;
     onChangeText: (name: string, text: string) => void;
     onChangeValue: (name: string, value: JsonValue | undefined) => void;
     pending: boolean;
@@ -1805,6 +1812,9 @@ export function WorkflowRunInputs(
                 </FieldItem>
               );
             }
+            if (readPreviousMonthDefault(definition) !== null)
+              return <WorkflowMonthField key={definition.name} testID={id} hint={hint} field={field} nextRunAt={props.nextRunAt ?? null}
+                problem={repair} disabled={props.pending} theme={selectTheme} onChange={value => props.onChangeValue(definition.name, value)} />;
             if (isWorkflowChoiceInput(definition)) {
               const listed = resolveOptions(hint);
               const available = field.filledByOriginSession

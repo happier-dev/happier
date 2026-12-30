@@ -799,7 +799,7 @@ async function collectWorkflowSourceInputsV1(definitions: ReadonlyMap<string, Wo
           try {
             // Ordinary data may still depend on a prior invocation. Only
             // Session context defaults must be concrete at parent admission.
-            const contextFields = child.inputs.filter(field => field.defaultFrom
+            const contextFields = child.inputs.filter(field => field.defaultFrom === 'origin_session'
               || field.inputType && 'hostType' in field.inputType && field.inputType.hostType === 'agentParticipant');
             Object.assign(inputs, await resolveWorkflowContextInputsV1({ definition: { ...child, inputs: contextFields },
               inputs: Object.fromEntries(contextFields.filter(field => Object.hasOwn(inputs, field.name)).map(field => [field.name, inputs[field.name]!])),
@@ -1278,10 +1278,10 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
     // source Session as an exact admitted default in its executable definition.
     if (purpose === 'run' && sourceKey !== '$root' && input.context.origin?.originSessionId
       && definition.inputs.some(field => field.defaultFrom === 'origin_session')) {
-      const defaults = await resolveWorkflowContextInputsV1({ definition: { inputs: definition.inputs.filter(field => field.defaultFrom) }, inputs: {},
+      const defaults = await resolveWorkflowContextInputsV1({ definition: { inputs: definition.inputs.filter(field => field.defaultFrom === 'origin_session') }, inputs: {},
         originSessionId: input.context.origin.originSessionId, resolveSessionTarget });
       definition = { ...definition, inputs: definition.inputs.map(field => {
-        if (!field.defaultFrom) return field;
+        if (field.defaultFrom !== 'origin_session') return field;
         const { defaultFrom: _defaultFrom, ...declared } = field;
         return { ...declared, required: false, default: defaults[field.name]! };
       }) };
@@ -1623,7 +1623,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
             throw workflowInputErrorV1(sessionInputName, 'invalid_input');
           }
           boundSessions = { inputName: sessionInputName, targets,
-            ...(declaration.defaultFrom ? { defaultFrom: declaration.defaultFrom } : {}) };
+            ...(declaration.defaultFrom === 'origin_session' ? { defaultFrom: declaration.defaultFrom } : {}) };
         }
         const sessionTargets = boundSessions;
         const readProducerItem = (item: WorkflowBoundItem | undefined) => {

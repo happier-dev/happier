@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 
+import { act } from 'react-test-renderer';
 import { renderScreen } from '@/dev/testkit';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createAnsweredMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -9,6 +10,8 @@ import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '
 import { ActionIdSchema, getActionSpec } from '@happier-dev/protocol/actions';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { Item } from '@/components/ui/lists/Item';
+import { HappierInputField } from '@happier-dev/plugin-ui/presentation';
+import { previousCalendarMonth } from '@happier-dev/protocol/automations/automationSchedule';
 import { getStorage } from '@/sync/domains/state/storage';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { t } from '@/text';
@@ -156,4 +159,29 @@ it.each([
     expect(screen.getTextContent().includes(t('workflows.start.computerOffline', { machine: 'Studio' }))).toBe(says);
     await screen.pressByTestIdAsync('workflow-run-inputs-run');
     expect(onRun).toHaveBeenCalledTimes(1);
+});
+
+it('fills in last month for a Workflow started by hand, and takes another month', async () => {
+    const definition = createWorkflowDefinitionFixture({ inputs: [{ name: 'period', valueType: 'json', required: true,
+        defaultFrom: { kind: 'previous_calendar_month', timeZone: 'UTC' } }] });
+    const onRun = vi.fn();
+    function Start() {
+        const [values, setValues] = React.useState<React.ComponentProps<typeof WorkflowRunComposer>['values']>({});
+        return <WorkflowRunComposer inputs={definition.inputs} values={values}
+            onChangeValues={setValues} onRun={onRun} onCancel={() => {}} />;
+    }
+    const screen = await renderScreen(<Start />);
+    const lastMonth = previousCalendarMonth(Date.now(), 'UTC')!;
+    const before = previousCalendarMonth(Date.parse(lastMonth.startDate), 'UTC')!;
+    await screen.pressByTestIdAsync('workflow-run-inputs-run');
+    expect(onRun.mock.calls[0]?.[0]).toEqual({ period: lastMonth });
+    const reading = (month: typeof before) => new Intl.DateTimeFormat('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(new Date(month.startDate));
+    expect(screen.getTextContent()).toContain(reading(lastMonth));
+    await screen.pressByTestIdAsync('workflow-run-inputs-inputs-chip');
+    const field = () => screen.root.findByType(HappierInputField);
+    expect(field().props.options.map((option: { label: string }) => option.label)[0])
+        .toBe(reading(lastMonth));
+    await act(async () => { field().props.onChange(JSON.stringify(before)); });
+    await screen.pressByTestIdAsync('workflow-run-inputs-run');
+    expect(onRun.mock.calls[1]?.[0]).toEqual({ period: before });
 });

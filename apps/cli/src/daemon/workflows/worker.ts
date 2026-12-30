@@ -38,6 +38,7 @@ export function toWorkflowClaimForCoordination(claim: AutomationClaimedRunPayloa
     automationEvidenceEnvelope: claim.run.automationEvidenceEnvelope,
     ...(claim.run.triggerDefinitionEnvelope === undefined ? {} : { triggerDefinitionEnvelope: claim.run.triggerDefinitionEnvelope }),
     automationCause: claim.run.cause,
+    ...(claim.admittedScheduleTimezone === undefined ? {} : { admittedScheduleTimezone: claim.admittedScheduleTimezone }),
     ...(claim.run.invokedByOwner ? { invokedByOwner: true } : {}),
   };
 }
@@ -118,6 +119,8 @@ export type WorkflowClaimForCoordination = Readonly<{
   triggerDefinitionEnvelope?: string | null;
   /** Automation origin only: immutable bounded cause captured at admission. */
   automationCause?: AutomationRunCause;
+  /** Omitted by older Homes. Present null means the admission had no recorded zone. */
+  admittedScheduleTimezone?: string | null;
   /** Manual cause only: the Run's owner pressed Run now. The accepted snapshot keeps it. */
   invokedByOwner?: true;
   /** Exact live coordinator callback; the incumbent worker remains its owner. */

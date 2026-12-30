@@ -33,6 +33,7 @@ function createOriginReader(params: Readonly<{
         originKind: 'automation',
         causeKind: 'manual',
         causeOccurredAt: new Date(1),
+        causeScheduleTimezone: null,
         createdAt: new Date(1),
       }),
     },

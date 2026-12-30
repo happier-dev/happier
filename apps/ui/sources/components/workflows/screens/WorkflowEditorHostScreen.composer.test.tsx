@@ -1,3 +1,4 @@
+import { HappierInputField } from '@happier-dev/plugin-ui/presentation';
 import 'fake-indexeddb/auto';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import * as React from 'react';
@@ -5841,6 +5842,48 @@ describe('editor workflow composer', () => {
             expect(corrected.revision.bodyVersion).toBeGreaterThan(saved.revision.bodyVersion);
             expect(corrected.definition.blocks[0]).toMatchObject({ document: { text: 'Corrected Workflow prompt' } });
             expect(startRequests()).toEqual([]);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it.each(['card', 'sentence'] as const)('shows which schedule inputs need a value in the full editor (%s)', async (layout) => {
+        viewport.width = 390;
+        const definitionId = '8fab3a81-5e64-4000-8000-000000000001';
+        await seedSavedDefinition(definitionId, { ...savedAgentDefinition(), inputs: [{
+            name: 'period', valueType: 'json', required: true, defaultFrom: { kind: 'previous_calendar_month' },
+        }] });
+        const screen = await renderScreen(<AppPaneProvider><WorkflowEditorHostScreen source={{ kind: 'saved', definitionId }} /></AppPaneProvider>);
+        try {
+            await waitForHomeGovernance(() => expect(screen.findByTestId('workflow-editor-when')).not.toBeNull());
+            await openWhenItRuns(screen);
+            const card = readWhenItRunsTriggers(screen);
+            await act(async () => card.onChangeDraft(editWorkflowTriggerDraft(card.draft, {
+                kind: 'add', clientId: 'daily', trigger: { kind: 'schedule', enabled: true,
+                    schedule: { kind: 'cron', scheduleExpr: '0 9 * * *', everyMs: null, timezone: 'Europe/Amsterdam' } },
+            })));
+            if (layout === 'sentence') await screen.pressByTestIdAsync('workflow-editor-view:sentence');
+            const section = () => {
+                const node = screen.root.findAllByType(WorkflowTriggerSection).find(candidate =>
+                    (candidate.props.presentation === 'sentence') === (layout === 'sentence'));
+                if (!node) throw new Error('Missing selected trigger layout');
+                return node;
+            };
+            const period = () => section().findAllByType(HappierInputField).filter(node => node.props.testID === 'workflow-editor-trigger-input-period');
+            const states = (key: string) => section().findAll(node => node.props.children === key);
+            await waitForHomeGovernance(() => expect(period()).toHaveLength(1));
+            // The schedule gives each date its month, so nothing is asked for.
+            expect.soft(period()[0]?.props.value).toBe('previous-month');
+            expect.soft(states('workflows.start.required')).toHaveLength(0);
+            expect.soft(states('workflows.inputs.previousMonthHint').length).toBeGreaterThan(0);
+
+            const { draft, onChangeDraft } = section().props;
+            await act(async () => onChangeDraft(editWorkflowTriggerDraft(draft, {
+                kind: 'add', clientId: 'once', trigger: { kind: 'schedule', enabled: true,
+                    schedule: { kind: 'once', scheduledAt: Date.UTC(2032, 0, 1, 0, 30) } },
+            })));
+            expect(period()[0]?.props.value).toBeUndefined();
+            expect(states('workflows.start.required').length).toBeGreaterThan(0);
         } finally {
             await screen.unmount();
         }

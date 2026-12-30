@@ -1,3 +1,4 @@
+import { readAutomationCalendarInputTime } from '@happier-dev/protocol/automations/automationSchedule';
 import { decodeStoredText } from '@/storage/storedContent';
 import { persistentMachineWhere } from "@/app/machines/machineSelection";
 import { createHash } from "node:crypto";
@@ -113,10 +114,11 @@ type AutomationClaimResult = Readonly<{
     keptStart?: AutomationV3WorkerClaimResponse["keptStart"];
     workflowRunProviderSignIns?: AutomationV3WorkerClaimResponse["workflowRunProviderSignIns"];
     claimRefusal?: "automation_rearm_required" | PressedWorkflowSignInsRefusal;
-    /** Exact frozen V3 wire payload when this result rejoins a receipt. */
+    /** Signed receipt result, with private material and admitted schedule zone from the same Run. */
     receiptReplay?: Readonly<{
         run: AutomationV3WorkerClaimedRun;
         automation: AutomationV3WorkerClaimedAutomation | null;
+        admittedScheduleTimezone: string | null;
     }>;
     [PROJECTED_V3_CLAIM_RESULT]?: ProjectedAutomationV3ClaimReceiptResult;
 }>;
@@ -351,10 +353,18 @@ function parseAutomationClaimReceiptResultV2(
 export function toAutomationV3WorkerClaimResponse(
     result: AutomationClaimResult,
     accountId?: string,
+    includeAdmittedScheduleTimezone = false,
 ): AutomationV3WorkerClaimResponse {
     const projected = projectAutomationV3ClaimReceiptResult(result, accountId);
+    const cause = projected.run && projected.run.automationId !== null ? projected.run.cause : undefined;
+    const hasCalendarInputTime = readAutomationCalendarInputTime(cause) !== undefined
+        && (cause?.kind !== 'manual' || projected.run?.recipeKind === 'workflow-v2');
+    const admittedScheduleTimezone = result.receiptReplay ? result.receiptReplay.admittedScheduleTimezone : result.run?.causeScheduleTimezone;
     return {
         run: projected.run,
+        ...(includeAdmittedScheduleTimezone && hasCalendarInputTime
+            ? { admittedScheduleTimezone: admittedScheduleTimezone ?? null }
+            : {}),
         automation: projected.automation,
         accountCurrentness: projected.run ? result.accountCurrentness : null,
         ...(projected.run && result.restrictedRunGrant ? { restrictedRunGrant: result.restrictedRunGrant } : {}),
@@ -952,8 +962,8 @@ async function resolveClaimReceiptTx(params: Readonly<{
         ))
     ) return { run: null, accountCurrentness: null };
     // A newer lease attempt supersedes the old claim authority. Read only the
-    // attempt and the canonical recipe envelope from the live row; every other
-    // response field still comes from the frozen receipt so normal
+    // attempt, canonical recipe envelope and immutable schedule zone from the live row.
+    // The projected claim comes from the frozen receipt so normal
     // state/revision/settlement changes cannot rewrite the result of the
     // original signed request. The envelope is not stored in the receipt (its
     // canonical owner is the transition-managed Run row), so replay validates
@@ -966,6 +976,7 @@ async function resolveClaimReceiptTx(params: Readonly<{
         },
         select: {
             attempt: true,
+            causeScheduleTimezone: true,
             executionInputEnvelope: true,
             admittedPresetPlacement: true,
             triggerEvidenceEnvelope: true,
@@ -1044,6 +1055,7 @@ async function resolveClaimReceiptTx(params: Readonly<{
                     triggerDefinitionEnvelope: readAdmittedTriggerDefinition(currentAttempt.admittedPresetPlacement),
                 }),
             automation,
+            admittedScheduleTimezone: currentAttempt.causeScheduleTimezone,
         },
     };
 }

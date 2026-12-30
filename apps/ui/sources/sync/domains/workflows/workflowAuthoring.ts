@@ -31,6 +31,8 @@ import { findWorkflowStepRefusingSessionV1 } from '@happier-dev/protocol/workflo
 import { normalizeAuthoredExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
 import { validateInputFieldSchema } from '@happier-dev/protocol/inputs/runtime';
 import { selectWorkflowLexicalScope, type WorkflowLexicalScope, type WorkflowReferenceScope } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import { previousCalendarMonth } from '@happier-dev/protocol/automations/automationSchedule';
+import { readDeviceTimeZone } from '@/utils/datetime/cachedIntlFormatters';
 import { workflowBlockReferenceLabel, workflowParallelBranchLabel } from './workflowBlockLabel';
 export { bindWorkflowSessionConversation, resolveWorkflowSessionBinding } from './workflowAuthoringSessionBinding';
 import { parseWorkflowInputTextDraft } from './workflowInputText';
@@ -546,9 +548,16 @@ export type WorkflowRunInputFieldState = Readonly<{
   minimumItemsNeeded?: number;
   /** The start fills this Session in when it happens; a chosen one still wins. */
   filledByOriginSession?: true;
+  /** Each scheduled start fills in the month before it, read in this zone; a chosen month still wins. */
+  filledByScheduleInZone?: string;
   /** A step works somewhere else with this choice, so an existing Session can't be it. */
   needsNewAgent?: true;
 }>;
+
+/** The input's own rule when each start takes the calendar month before it; null for every other input. */
+export function readPreviousMonthDefault(definition: Pick<WorkflowInputDefinition, 'defaultFrom'>) {
+  return typeof definition.defaultFrom === 'object' ? definition.defaultFrom : null;
+}
 
 /**
  * Projects the Run-now sheet in authored declaration order. Required status
@@ -565,31 +574,38 @@ export function projectWorkflowRunInputFields(params: Readonly<{
   originSession?: ActionSessionAddressV1;
   /** A Session-creation trigger binds this context only after the Session is born. */
   deferOriginSessionDefault?: boolean;
+  /** A schedule can bind this default using its zone, or using the Workflow fallback when null. */
+  admittedScheduleTimezone?: string | null;
+  /** A start by hand at this moment: a month the Workflow takes from its start is filled in and stays editable. */
+  startsByHandAt?: number;
 }>): readonly WorkflowRunInputFieldState[] {
   const values = resolveWorkflowContextInputDefaultsV1({ inputs: [...params.inputs] },
     Object.fromEntries(Object.entries(params.values).filter((entry): entry is [string, JsonValue] => entry[1] !== undefined)),
     params.originSession);
   return params.inputs.map((definition): WorkflowRunInputFieldState => {
     const filledByOriginSession = params.deferOriginSessionDefault === true && definition.defaultFrom === 'origin_session';
+    const previousMonth = readPreviousMonthDefault(definition);
+    const filledByScheduleInZone = previousMonth === null || params.admittedScheduleTimezone === undefined ? undefined
+      : params.admittedScheduleTimezone ?? previousMonth.timeZone;
+    const requiresValue = definition.required && !filledByOriginSession && filledByScheduleInZone === undefined;
     const needsNewAgent = params.definition !== undefined && definition.inputType !== undefined && 'hostType' in definition.inputType
       && definition.inputType.hostType === 'agentParticipant' && findWorkflowStepRefusingSessionV1(params.definition, definition.name) !== undefined;
-    const filled = { ...(filledByOriginSession ? { filledByOriginSession } as const : {}), ...(needsNewAgent ? { needsNewAgent } as const : {}) };
+    const filled = { ...(filledByOriginSession ? { filledByOriginSession } as const : {}),
+      ...(filledByScheduleInZone === undefined ? {} : { filledByScheduleInZone }), ...(needsNewAgent ? { needsNewAgent } as const : {}) };
     const rawText = params.rawTextValues?.[definition.name];
     const draft = rawText === undefined ? null : parseWorkflowInputTextDraft(definition, rawText);
     if (draft?.invalid) return { definition, value: undefined, blocking: true, errorCode: 'invalid_input', ...filled };
     const supplied = draft === null ? values[definition.name] : draft.value;
-    const value = supplied === undefined ? definition.default : supplied;
-    if (value === undefined) {
-      return {
-        definition,
-        value,
-        blocking: definition.required && !filledByOriginSession,
-        errorCode: definition.required && !filledByOriginSession ? 'missing_required_input' : null,
-        ...(definition.required && !filledByOriginSession && definition.minItems !== undefined
-          ? { minimumItemsNeeded: definition.minItems } : {}),
-        ...filled,
-      };
-    }
+    const value = supplied !== undefined ? supplied : previousMonth !== null && params.startsByHandAt !== undefined
+      ? previousCalendarMonth(params.startsByHandAt, previousMonth.timeZone ?? readDeviceTimeZone() ?? undefined) : definition.default;
+    if (value === undefined) return {
+      definition,
+      value,
+      blocking: requiresValue,
+      errorCode: requiresValue ? 'missing_required_input' : null,
+      ...(requiresValue && definition.minItems !== undefined ? { minimumItemsNeeded: definition.minItems } : {}),
+      ...filled,
+    };
     const matchesValueType = definition.valueType === 'json'
       || (definition.valueType === 'string' && typeof value === 'string')
       || (definition.valueType === 'number' && typeof value === 'number')

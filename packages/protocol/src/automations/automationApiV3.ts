@@ -46,7 +46,7 @@ import { AutomationOccurrenceKeyV1Schema } from './automationOccurrenceV1.js';
 import { AutomationTriggerInstallationOccurrenceV1Schema } from './automationEventTriggerEvidence.js';
 import { AutomationIdV1Schema } from './automationIdV1.js';
 import { AutomationTriggerDispositionEntryV1Schema } from './automationTriggerDispositionV1.js';
-import { AutomationOnceScheduleSchema } from './automationSchedule.js';
+import { AutomationOnceScheduleSchema, readAutomationCalendarInputTime } from './automationSchedule.js';
 import {
   AutomationAccountCurrentnessWitnessV1Schema,
   AutomationEventPayloadV1Schema,
@@ -1664,6 +1664,7 @@ export type AutomationV3WorkerClaimedAutomation = z.infer<
 
 /** Only clients that accept the additive claim projection send this header. */
 export const AUTOMATION_V3_WORKFLOW_CLAIM_SNAPSHOT_HEADER = 'x-happier-workflow-claim-snapshot';
+export const AUTOMATION_V3_CLAIM_SCHEDULE_ZONE_HEADER = 'x-happier-automation-claim-schedule-zone';
 
 const AutomationV3WorkerWorkflowSnapshotSchema = lazyZodSchema(() => z.strictObject({
   run: WorkflowRunSummaryV1Schema,
@@ -1724,6 +1725,8 @@ export type AutomationKeptStartStoredClaimV1 = z.infer<typeof AutomationKeptStar
 export const AutomationV3WorkerClaimResponseSchema = lazyZodSchema(() => z.strictObject({
   run: z.nullable(AutomationV3WorkerClaimedRunSchema),
   automation: z.nullable(AutomationV3WorkerClaimedAutomationSchema),
+  /** Negotiated zone for a schedule date or saved Workflow Run now. Null permits the Workflow fallback. */
+  admittedScheduleTimezone: z.optional(z.nullable(IDENTIFIER_SCHEMA)),
   /** The exact fresh Workflow state at the returned claim revision, when requested and available. */
   workflowSnapshot: z.optional(AutomationV3WorkerWorkflowSnapshotSchema),
   /** Returned only to the installed Restricted guest for the exact admitted hosted Run. */
@@ -1745,6 +1748,12 @@ export const AutomationV3WorkerClaimResponseSchema = lazyZodSchema(() => z.stric
       path: ['accountCurrentness'],
       message: 'A worker claim contains Account currentness with its Run and an Automation only for Automation origin',
     });
+  }
+  const run = value.run;
+  const cause = run && run.automationId !== null ? run.cause : undefined;
+  if (value.admittedScheduleTimezone !== undefined
+      && (readAutomationCalendarInputTime(cause) === undefined || (cause?.kind === 'manual' && run?.recipeKind !== 'workflow-v2'))) {
+    context.addIssue({ code: 'custom', path: ['admittedScheduleTimezone'], message: 'The admitted zone belongs to a schedule date or saved Workflow Run now' });
   }
   const snapshot = value.workflowSnapshot;
   const restricted = value.restrictedRunGrant;

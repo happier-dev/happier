@@ -537,8 +537,15 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
     const workflow = useTriggerWorkflowDefinition(!observationOnly && then.kind === 'runWorkflow' ? then.ref : null,
         props.libraryWorkflowsAvailable !== false, props.accountLifetime);
     const inlineDefinition = props.showThen !== false && !observationOnly && then.kind === 'kept' && then.target.kind === 'inline' ? then.target.definition : null;
+    const trigger = React.useMemo(() => props.manual || props.creatingSession || contextualWhen === null ? null
+        : buildTriggerDefinition({ when: contextualWhen, enabled, sessionId: props.sessionId }), [props.manual, props.creatingSession, props.sessionId, contextualWhen, enabled]);
+    const initialTrigger = React.useMemo(() => props.creatingSession ? buildInitialTriggerDefinition({ when, enabled }) : null,
+        [props.creatingSession, when, enabled]);
+    const displayedTrigger = props.creatingSession ? initialTrigger : trigger;
+    const schedule = displayedTrigger?.kind === 'schedule' ? displayedTrigger.schedule : undefined;
     const inputFields = React.useMemo(() => projectSessionTriggerWorkflowInputFields({
         when,
+        schedules: schedule === undefined ? undefined : [schedule],
         inputs: inlineDefinition?.inputs ?? workflow.definition?.inputs ?? [],
         definition: inlineDefinition ?? workflow.definition ?? undefined,
         values: then.kind === 'runWorkflow' || then.kind === 'kept' ? then.inputs : {},
@@ -548,7 +555,7 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
         } } : {}),
         deferOriginSessionDefault: props.creatingSession === true,
         manual: props.manual,
-    }), [when, inlineDefinition, workflow.definition, then, rawInputText, props.sessionId, props.creatingSession, props.manual, originServerId]);
+    }), [when, schedule, inlineDefinition, workflow.definition, then, rawInputText, props.sessionId, props.creatingSession, props.manual, originServerId]);
     const changeThen = (next: TriggerThenValue) => {
         if (next.kind !== then.kind || (next.kind === 'runWorkflow' && then.kind === 'runWorkflow' && next.ref !== then.ref)) {
             setRawInputText({});
@@ -559,11 +566,6 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
             ? { ...next, input: { ...actionDefault.input, ...next.input } } : next);
     };
 
-    const trigger = React.useMemo(() => props.manual || props.creatingSession || contextualWhen === null ? null
-        : buildTriggerDefinition({ when: contextualWhen, enabled, sessionId: props.sessionId }), [props.manual, props.creatingSession, props.sessionId, contextualWhen, enabled]);
-    const initialTrigger = React.useMemo(() => props.creatingSession ? buildInitialTriggerDefinition({ when, enabled }) : null,
-        [props.creatingSession, when, enabled]);
-    const displayedTrigger = props.creatingSession ? initialTrigger : trigger;
     const sessionScoped = triggerScope === 'session';
     const showThen = props.showThen ?? true;
     const needsTarget = showThen && !observationOnly;
@@ -959,6 +961,7 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
                                         serverId={props.serverId ?? null}
                                         directory={props.directory ?? null}
                                         workflowFields={inputFields}
+                                        nextRunAt={nextRunAt}
                                         rawInputText={rawInputText}
                                         onChangeInputText={(name, text) => setRawInputText((current) => ({ ...current, [name]: text }))}
                                         onChangeInputValue={(name, value) => {
@@ -1185,6 +1188,8 @@ export function ThenRows(props: Readonly<{
     serverId: string | null;
     directory: string | null;
     workflowFields: readonly WorkflowRunInputFieldState[];
+    /** The next date this schedule falls on, as its Home computed it. */
+    nextRunAt?: number | null;
     rawInputText: Readonly<Record<string, string>>;
     onChangeInputText: (name: string, text: string) => void;
     onChangeInputValue: (name: string, value: JsonValue | undefined) => void;
@@ -1288,7 +1293,7 @@ export function ThenRows(props: Readonly<{
                         />
                     )}
                     <React.Suspense fallback={null}>
-                        <LazyWorkflowRunInputs fields={props.workflowFields} values={then.inputs} rawTextValues={props.rawInputText}
+                        <LazyWorkflowRunInputs fields={props.workflowFields} nextRunAt={props.nextRunAt} values={then.inputs} rawTextValues={props.rawInputText}
                             optionsConsumer={then.ref === null ? undefined : { kind: 'workflow', workflow: then.ref }}
                             onChangeText={props.onChangeInputText} onChangeValue={props.onChangeInputValue}
                             pending={props.pending} machineId={props.machineId} serverId={props.serverId}
@@ -1298,7 +1303,7 @@ export function ThenRows(props: Readonly<{
             );
         case 'kept':
             return then.target.kind !== 'inline' ? null : <React.Suspense fallback={null}>
-                <LazyWorkflowRunInputs fields={props.workflowFields}
+                <LazyWorkflowRunInputs fields={props.workflowFields} nextRunAt={props.nextRunAt}
                     values={then.inputs} rawTextValues={props.rawInputText} onChangeText={props.onChangeInputText}
                     onChangeValue={props.onChangeInputValue} pending={props.pending} machineId={props.machineId}
                     serverId={props.serverId} prefix={`${props.testID}-input`} />

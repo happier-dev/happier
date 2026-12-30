@@ -4,7 +4,7 @@ import tweetnacl from "tweetnacl";
 
 import { createAccountWorkflowTriggerActions } from "@happier-dev/protocol/actions";
 import {
-    AutomationDefinitionDetailSchema, AutomationDefinitionDetailsResponseSchema,
+    AUTOMATION_V3_CLAIM_SCHEDULE_ZONE_HEADER, AutomationDefinitionDetailSchema, AutomationDefinitionDetailsResponseSchema,
     AutomationV3RunDetailSchema, AutomationV3RunListResponseSchema, AutomationV3RunMutationResponseSchema, AutomationV3WorkerClaimResponseSchema,
 } from "@happier-dev/protocol/automations/automationApiV3";
 import { sealAutomationMissedIssueEvidenceEnvelopeV1 } from "@happier-dev/protocol/automations/automationEventTriggerEvidence";
@@ -143,79 +143,114 @@ describe("Automation current transport and retained 0.2 data", () => {
         }, { authentication: "real" });
     });
 
-    it("admits and replays one bodyless Run now using a Home-issued signed Account request", async () => {
-        const account = await db.account.create({ data: { encryptionMode: "plain" } });
-        const installationId = randomUUID();
-        const installation = tweetnacl.sign.keyPair();
-        const machine = await db.machine.create({ data: {
-            id: randomUUID(), accountId: account.id, installationId, active: true,
-            installationPublicKey: new Uint8Array(installation.publicKey),
-            metadata: encodePlainMachineStoredContent({ host: "test-host", platform: "linux",
-                happyCliVersion: "test", homeDir: "/home/test", happyHomeDir: "/home/test/.happier" }),
-            dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, "base64"),
-        } });
-        const automation = await db.automation.create({ data: {
-            accountId: account.id, name: "Run saved Workflow", enabled: true,
-            templateVersion: 1, templateCiphertext: workflowRecipe("detached_run"),
-            assignments: { create: { machineId: machine.id, enabled: true } },
-        } });
-        const token = await createAccountTokenForTests(account.id, { kind: "account", authority: "present_user", signIn: "new" });
-        const actionId = "workflow.trigger.run_now";
-        const target = { kind: "machine" as const, machineId: machine.id };
-        const input = { automationId: automation.id, idempotencyKey: randomUUID() };
-        await withAuthenticatedTestApp(app => {
-            registerExternalActionRoutes(app);
-            automationRoutes(app);
-        }, async app => {
-            const minted = await app.inject({
-                method: "POST", url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
-                headers: { authorization: `Bearer ${token}` },
-                payload: { v: 1, machineId: machine.id, envelope: {
-                    v: 1, requestId: randomUUID(), target, input, idempotencyKey: input.idempotencyKey,
-                } },
-            });
-            expect(minted.statusCode, minted.body).toBe(200);
-            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
-            expect(authorization.binding).toMatchObject({ accountId: account.id,
-                automationId: automation.id, idempotencyKey: input.idempotencyKey });
-            const path = `/v3/automations/${automation.id}/run-now`;
-            const request = {
-                method: "POST" as const, url: path,
-                headers: {
-                    "idempotency-key": input.idempotencyKey,
-                    [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,
-                    [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: actionId,
-                    [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
-                    [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({
-                        authorizationToken: authorization.token, effectActionId: actionId, target, installationId,
-                        requestId: authorization.binding.requestId, method: "POST", path,
-                        idempotencyKey: input.idempotencyKey, privateKey: installation.secretKey,
-                    }),
-                },
-            };
-            vi.stubEnv("HAPPIER_FEATURE_WORKFLOWS__ENABLED", "0");
-            try {
-                const refused = await app.inject(request);
-                expect(refused.statusCode, refused.body).toBe(409);
-                expect(refused.json()).toEqual({ error: "feature_disabled" });
-            } finally {
-                vi.unstubAllEnvs();
-            }
-            const first = await app.inject(request);
-            expect(first.statusCode, first.body).toBe(200);
-            const admitted = AutomationV3RunMutationResponseSchema.parse(first.json());
-            vi.stubEnv("HAPPIER_FEATURE_WORKFLOWS__ENABLED", "0");
-            try {
-                const replay = await app.inject(request);
-                expect(replay.statusCode, replay.body).toBe(200);
-                expect(AutomationV3RunMutationResponseSchema.parse(replay.json()).run.id).toBe(admitted.run.id);
-            } finally {
-                vi.unstubAllEnvs();
-            }
-            expect(await db.automationRun.count({ where: { automationId: automation.id } })).toBe(1);
-            // A signed Action may come from an Agent or a token, so it never counts as the person's press.
-            expect(await db.automationRun.findUniqueOrThrow({ where: { id: admitted.run.id } })).toMatchObject({ causeKind: "manual", causeInvokedByOwner: null });
-        }, { authentication: "real" });
+    it.each([
+        { scheduleKind: "cron", timezone: "Europe/Amsterdam" },
+        { scheduleKind: "once", timezone: null },
+    ] as const)("freezes a saved $scheduleKind Run now at the signed Action's admission", async ({ scheduleKind, timezone }) => {
+        const invokedAt = Date.parse("2027-01-01T00:30:00Z");
+        vi.setSystemTime(invokedAt);
+        try {
+            const account = await db.account.create({ data: { encryptionMode: "plain" } });
+            const installationId = randomUUID();
+            const installation = tweetnacl.sign.keyPair();
+            const machine = await db.machine.create({ data: {
+                id: randomUUID(), accountId: account.id, installationId, active: true,
+                installationPublicKey: new Uint8Array(installation.publicKey),
+                metadata: encodePlainMachineStoredContent({ host: "test-host", platform: "linux",
+                    happyCliVersion: "test", homeDir: "/home/test", happyHomeDir: "/home/test/.happier" }),
+                dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, "base64"),
+            } });
+            const automation = await db.automation.create({ data: {
+                accountId: account.id, name: "Run saved Workflow", enabled: true,
+                templateVersion: 1, templateCiphertext: workflowRecipe("detached_run"),
+                assignments: { create: { machineId: machine.id, enabled: true } },
+                triggers: { create: { kind: "schedule", enabled: true, revision: 1, scheduleKind, timezone,
+                    ...(scheduleKind === "cron" ? { scheduleExpr: "0 9 1 * *" } : { scheduledAt: new Date(invokedAt + 86_400_000) }) } },
+            } });
+            const token = await createAccountTokenForTests(account.id, { kind: "account", authority: "present_user", signIn: "new" });
+            const actionId = "workflow.trigger.run_now";
+            const target = { kind: "machine" as const, machineId: machine.id };
+            const input = { automationId: automation.id, idempotencyKey: randomUUID() };
+            await withAuthenticatedTestApp(app => {
+                registerExternalActionRoutes(app);
+                automationRoutes(app);
+            }, async app => {
+                const minted = await app.inject({
+                    method: "POST", url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                    headers: { authorization: `Bearer ${token}` },
+                    payload: { v: 1, machineId: machine.id, envelope: {
+                        v: 1, requestId: randomUUID(), target, input, idempotencyKey: input.idempotencyKey,
+                    } },
+                });
+                expect(minted.statusCode, minted.body).toBe(200);
+                const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
+                expect(authorization.binding).toMatchObject({ accountId: account.id,
+                    automationId: automation.id, idempotencyKey: input.idempotencyKey });
+                const path = `/v3/automations/${automation.id}/run-now`;
+                const request = {
+                    method: "POST" as const, url: path,
+                    headers: {
+                        "idempotency-key": input.idempotencyKey,
+                        [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,
+                        [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: actionId,
+                        [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
+                        [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({
+                            authorizationToken: authorization.token, effectActionId: actionId, target, installationId,
+                            requestId: authorization.binding.requestId, method: "POST", path,
+                            idempotencyKey: input.idempotencyKey, privateKey: installation.secretKey,
+                        }),
+                    },
+                };
+                vi.stubEnv("HAPPIER_FEATURE_WORKFLOWS__ENABLED", "0");
+                try {
+                    const refused = await app.inject(request);
+                    expect(refused.statusCode, refused.body).toBe(409);
+                    expect(refused.json()).toEqual({ error: "feature_disabled" });
+                } finally {
+                    vi.unstubAllEnvs();
+                }
+                const first = await app.inject(request);
+                expect(first.statusCode, first.body).toBe(200);
+                const admitted = AutomationV3RunMutationResponseSchema.parse(first.json());
+                await db.automationTrigger.updateMany({ where: { automationId: automation.id },
+                    data: { scheduleKind: "cron", scheduleExpr: "0 12 1 * *", timezone: "UTC", scheduledAt: null, revision: 2 } });
+                vi.setSystemTime(invokedAt + 1_000);
+                vi.stubEnv("HAPPIER_FEATURE_WORKFLOWS__ENABLED", "0");
+                try {
+                    const replay = await app.inject(request);
+                    expect(replay.statusCode, replay.body).toBe(200);
+                    expect(AutomationV3RunMutationResponseSchema.parse(replay.json()).run.id).toBe(admitted.run.id);
+                } finally {
+                    vi.unstubAllEnvs();
+                }
+                const claimPath = "/v3/automations/runs/claim";
+                const payload = { machineId: machine.id, scope: "workflow", leaseDurationMs: 30_000 };
+                const proof = createSignedPluginInstallationPublisherHeader({
+                    machineId: machine.id, installationId, keyPair: installation, path: claimPath, body: payload, nonce: randomUUID(),
+                });
+                const claim = (supportsZone: boolean) => app.inject({ method: "POST", url: claimPath, payload, headers: {
+                    authorization: `Bearer ${token}`,
+                    [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: proof,
+                    ...(supportsZone ? { [AUTOMATION_V3_CLAIM_SCHEDULE_ZONE_HEADER]: "1" } : {}),
+                } });
+                const firstClaim = await claim(true);
+                expect(firstClaim.statusCode, firstClaim.body).toBe(200);
+                const claimed = AutomationV3WorkerClaimResponseSchema.parse(firstClaim.json());
+                expect(claimed).toMatchObject({ admittedScheduleTimezone: timezone,
+                    run: { id: admitted.run.id, triggerId: null, cause: { kind: "manual", invokedAt } } });
+                const replayedClaim = await claim(true);
+                expect(replayedClaim.statusCode, replayedClaim.body).toBe(200);
+                expect(replayedClaim.json()).toMatchObject({ admittedScheduleTimezone: timezone, run: firstClaim.json().run });
+                const legacyClaim = await claim(false);
+                expect(legacyClaim.statusCode, legacyClaim.body).toBe(200);
+                expect(legacyClaim.json()).not.toHaveProperty("admittedScheduleTimezone");
+                expect(await db.automationRun.count({ where: { automationId: automation.id } })).toBe(1);
+                // A signed Action may come from an Agent or a token, so it never counts as the person's press.
+                expect(await db.automationRun.findUniqueOrThrow({ where: { id: admitted.run.id } })).toMatchObject({ causeKind: "manual", causeInvokedByOwner: null });
+            }, { authentication: "real" });
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it("tells the claiming computer that the person pressed Run now themselves, and nobody else", async () => {

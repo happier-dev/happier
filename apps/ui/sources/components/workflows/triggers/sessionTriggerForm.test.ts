@@ -21,6 +21,7 @@ import {
     readSessionAttentionFilterOptions,
     readSessionAttentionKindFilter,
     readSessionNumericThresholdFilter,
+    readScheduleWhen,
     readTriggerThen,
     readTriggerWhen,
     readWorkflowTriggerSetForm,
@@ -32,6 +33,42 @@ import {
 const selection = { agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } };
 
 describe('session trigger form', () => {
+    it('keeps schedule-derived periods unset at save while preserving explicitly supplied periods', () => {
+        const schedule = { kind: 'interval', scheduleExpr: null, everyMs: 3_600_000, timezone: 'Europe/Amsterdam' } as const;
+        const when = readScheduleWhen(schedule);
+        const declarations = [{ name: 'period', valueType: 'json', required: true,
+            defaultFrom: { kind: 'previous_calendar_month' } }] as const;
+        const alternate = { startDate: '2025-02-01', endDate: '2025-02-28' };
+        const read = (values: Readonly<Record<string, typeof alternate>>, manual = false, rawTextValues?: Record<string, string>) =>
+            projectSessionTriggerWorkflowInputFields({ when, schedules: [schedule], inputs: declarations, values, manual, rawTextValues });
+        const automatic = read({});
+        expect(automatic[0]).toMatchObject({ blocking: false, value: undefined });
+        expect(buildSessionTriggerWorkflowInputs({ when, fields: automatic, declarations: [...declarations], retainedInputs: {} })).toEqual({});
+        const manual = read({}, true);
+        expect(manual[0]).toMatchObject({ blocking: true, errorCode: 'missing_required_input' });
+        expect(read({ period: alternate }, true)[0]).toMatchObject({ blocking: false, value: alternate });
+        const explicit = read({ period: alternate });
+        expect(buildSessionTriggerWorkflowInputs({ when, fields: explicit, declarations: [...declarations], retainedInputs: {} }))
+            .toEqual({ period: alternate });
+        expect(read({}, false, { period: '{' })[0]).toMatchObject({ blocking: true, errorCode: 'invalid_input' });
+    });
+
+    it.each([
+        { kind: 'once', scheduledAt: Date.UTC(2032, 0, 1, 0, 30) },
+        { kind: 'interval', scheduleExpr: null, everyMs: 3_600_000, timezone: null },
+    ] as const)('requires a value or a Workflow fallback for a zoneless $kind', (schedule) => {
+        const when = readScheduleWhen(schedule);
+        const base = { name: 'period', valueType: 'json', required: true } as const;
+        const read = (timeZone?: string) => projectSessionTriggerWorkflowInputFields({
+            when,
+            schedules: [schedule],
+            inputs: [{ ...base, defaultFrom: { kind: 'previous_calendar_month', timeZone } }],
+            values: {},
+        })[0];
+        expect(read()).toMatchObject({ value: undefined, blocking: true, errorCode: 'missing_required_input' });
+        expect(read('America/Los_Angeles')).toMatchObject({ value: undefined, blocking: false, errorCode: null });
+    });
+
     it('preserves a saved PR watch deadline while changing unrelated fields', () => {
         const deadline = { kind: 'once' as const, scheduledAt: 1_800_000_000_000 };
         const pullRequest = { repository: 'happier-dev/happier', number: 42 };

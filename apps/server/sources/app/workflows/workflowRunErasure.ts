@@ -13,7 +13,7 @@ import { readWorkflowRunOwnerCurrentnessInTx } from './workflowRunAccess';
 const RELEASED_PERSONAL_START = {
     originKind: 'direct', automationId: null, automationScopeCaptured: false, automationScopeSessionId: null,
     triggerId: null, causeKind: null, causeTriggerKind: null, causeTriggerRevision: null,
-    causeEventPluginId: null, causeEventLocalId: null, causeOccurredAt: null, causeScheduledFor: null,
+    causeEventPluginId: null, causeEventLocalId: null, causeOccurredAt: null, causeScheduledFor: null, causeScheduleTimezone: null,
     causeSessionLifecycleEvent: null, causeSourceSessionId: null, causeSourceTurnId: null, causeSourceProjectId: null,
     causeRunLifecycleEvidenceJson: null, causeActionEvidenceJson: null, causePluginEventEvidenceJson: null, causeOriginRunId: null,
     causeSessionLifecycleRequestId: null, causeSessionLifecycleRequestKind: null, causeSessionLifecycleAttentionKind: null,

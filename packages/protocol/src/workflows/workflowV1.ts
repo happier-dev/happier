@@ -85,8 +85,21 @@ export const WorkflowInputDefinitionSchema = lazyZodSchema(() => z.strictObject(
   enum: z.optional(z.array(z.string()).check(z.minLength(1))),
   required: z.boolean(),
   default: zMini.optional(StrictJsonValueSchema),
-  /** Bind the real source Session at admission; never a fabricated origin. */
-  defaultFrom: z.optional(z.literal('origin_session')),
+  /** Resolve the declared context at admission, before the accepted snapshot is written. */
+  defaultFrom: z.optional(z.union([
+    z.literal('origin_session'),
+    z.strictObject({
+      kind: z.literal('previous_calendar_month'),
+      timeZone: z.optional(z.string().check(z.refine(timeZone => {
+        try {
+          new Intl.DateTimeFormat('en-US', { timeZone });
+          return true;
+        } catch {
+          return false;
+        }
+      }))),
+    }),
+  ])),
   description: z.optional(z.string()),
   presentation: z.optional(z.strictObject({
     title: z.optional(PluginLocalizedStringV2Schema),
@@ -104,9 +117,13 @@ export const WorkflowInputDefinitionSchema = lazyZodSchema(() => z.strictObject(
     || value.inputType.hostType !== 'agentParticipant')) {
     ctx.addIssue({ code: 'custom', path: ['multiple'], message: 'Participant lists require the executable participant input type' });
   }
-  if (value.defaultFrom && (value.default !== undefined || value.valueType !== 'json'
+  if (value.defaultFrom === 'origin_session' && (value.default !== undefined || value.valueType !== 'json'
     || !value.inputType || !('hostType' in value.inputType) || value.inputType.hostType !== 'session')) {
     ctx.addIssue({ code: 'custom', path: ['defaultFrom'], message: 'A Session context default requires a typed Session input without a literal default' });
+  }
+  if (typeof value.defaultFrom === 'object' && (!value.required || value.valueType !== 'json'
+    || value.default !== undefined || value.inputType)) {
+    ctx.addIssue({ code: 'custom', path: ['defaultFrom'], message: 'A prior month default requires a named, required JSON input without a literal default' });
   }
   if (value.inputType && (value.optionsSourceId || value.enum)) {
     ctx.addIssue({ code: 'custom', path: ['inputType'], message: 'A typed input uses its declared options owner' });

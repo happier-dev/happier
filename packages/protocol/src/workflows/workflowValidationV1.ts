@@ -1101,7 +1101,7 @@ function validateLeafInputContract(
     const value = values[input.name];
     if (!Object.hasOwn(values, input.name)) {
       // The start fills an input with a context default (the Session that started it).
-      if (input.required && input.defaultFrom === undefined) state.issues.push(issue('invalid_input', joinPath(path, 'input', input.name),
+      if (input.required && input.defaultFrom !== 'origin_session') state.issues.push(issue('invalid_input', joinPath(path, 'input', input.name),
         `Input "${input.name}" needs a binding.`, leaf.id));
     } else if (input.required && typeof value === 'string' && value.trim().length === 0) {
       state.issues.push(issue('invalid_input', joinPath(path, 'input', input.name),

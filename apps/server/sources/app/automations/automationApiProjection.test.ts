@@ -209,6 +209,7 @@ function eventRun() {
         causeEventPluginId: "com.example.github",
         causeEventLocalId: "issue-opened",
         causeScheduledFor: null,
+        causeScheduleTimezone: null,
         causeSessionLifecycleEvent: null,
         causeSourceSessionId: null,
         causeSourceTurnId: null,
@@ -309,6 +310,7 @@ function scheduledRun() {
         causeTriggerRevision: 1,
         causeOccurredAt: SCHEDULE_DUE_AT,
         causeScheduledFor: SCHEDULE_DUE_AT,
+        causeScheduleTimezone: null,
         occurrenceKey: SCHEDULE_OCCURRENCE_KEY,
         dueAt: SCHEDULE_DUE_AT,
         executionInputEnvelope: frozenV2ExecutionInput({

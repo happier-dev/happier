@@ -1139,6 +1139,17 @@ skips the missing hour in spring and repeats the local **02:00** hour in autumn,
 with a separate occurrence at each offset. An hourly interval keeps one hour
 of elapsed time between occurrences.
 
+In unreleased 0.3 development source, a Workflow input can use the previous
+calendar month. The scheduled Run uses the original due time and the schedule's
+time zone. A one-time or zoneless interval schedule can supply the month when the
+Workflow declares a fallback zone. **Run now** on a saved Automation uses the
+time you started the Run and the zone of its saved schedule. If the saved schedules
+have different zones, or there is no schedule zone, it uses the Workflow's fallback
+zone. When there is no zone available, fill in the required date input.
+Choose **Previous month** as an input's **Default** to set this up; the schedule then
+names the month its next date will use. When you run the Workflow yourself, last month
+is filled in and you can choose another one.
+
 In unreleased 0.3 development source, a one-time schedule saves one absolute
 instant. Choose a date and time, or enter a relative delay such as **in 20 min**;
 the delay is resolved when you confirm the trigger. Save the Workflow to keep

@@ -7,6 +7,9 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { createSessionFixture, renderScreen } from '@/dev/testkit';
 import { reportCollectionLayout } from '@/dev/testkit/harness/collectionLayoutHarness';
 import { act } from 'react-test-renderer';
+import { previousCalendarMonth } from '@happier-dev/protocol/automations/automationSchedule';
+import { HappierInputField } from '@happier-dev/plugin-ui/presentation';
+import { FieldItem } from '@/components/ui/forms/FieldItem';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installRealActionExecutorModuleLoader, serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -23,6 +26,8 @@ import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessio
 import { getVitestNodeBuiltin } from '@/dev/vitestNodeBuiltins';
 import type { ActionInputForm } from '@/components/plugins/actions/actionInputForm';
 
+const lastMonth = (at: number) => previousCalendarMonth(at, 'UTC')!;
+const monthField = (screen: Awaited<ReturnType<typeof renderScreen>>) => screen.root.findByType(HappierInputField);
 const machineRpc = vi.fn<(request: SocketRpcRequestPayload) => unknown>();
 // Home and machine transports enter through static imports; hoist the genuine
 // Socket.IO SDK boundary before those owners, then configure its replies below.
@@ -381,6 +386,58 @@ describe('Run a workflow trigger inputs', () => {
                 then: { kind: 'runWorkflow', ref: null, inputs: {} } }} workflowOptions={[]} onSubmit={submit} />);
         await reopened.pressByTestIdAsync('saved-once-submit');
         expect(submit.mock.calls[3]?.[1].trigger).toEqual(definition);
+    });
+    it('requires an explicit period on a one-time trigger without a Workflow fallback zone', async () => {
+        const { readScheduleWhen } = await import('./sessionTriggerForm');
+        const submit = vi.fn<ExistingTriggerSubmit>(async () => {});
+        const schedule = { kind: 'once', scheduledAt: Date.UTC(2032, 0, 1, 0, 30) } as const;
+        const definition = WorkflowDefinitionV1Schema.parse({
+            version: 1,
+            defaults: {},
+            inputs: [{ name: 'period', valueType: 'json', required: true,
+                defaultFrom: { kind: 'previous_calendar_month' } }],
+            blocks: [{
+                kind: 'step', id: 'report', document: { text: 'Write the report', references: [], attachments: [] },
+                input: [], result: { kind: 'text' },
+            }],
+        });
+        const screen = await renderScreen(<TriggerPopover testID="once-period" anchorRef={React.createRef()}
+            onRequestClose={vi.fn()} whenKinds={['schedule']} sessionId={null} workflowOptions={[]} onSubmit={submit}
+            initial={{ when: readScheduleWhen(schedule), enabled: true,
+                then: { kind: 'kept', target: { kind: 'inline', definition }, inputs: {} } }} />);
+        expect(screen.findByTestId('once-period-submit')?.props.disabled).toBe(true);
+        const period = lastMonth(Date.now());
+        await act(async () => { monthField(screen).props.onChange(JSON.stringify(period)); });
+        await screen.pressByTestIdAsync('once-period-submit');
+        expect(submit.mock.calls[0]?.[1]).toMatchObject({ trigger: { kind: 'schedule', schedule }, inputs: { period } });
+    });
+    it('names the month the next date uses, and lets a person fix one', async () => {
+        const { t } = await import('@/text');
+        const { readScheduleWhen } = await import('./sessionTriggerForm');
+        const next = [Date.UTC(2027, 0, 1, 0, 30), Date.UTC(2027, 2, 1, 8)];
+        home.answer(serverId, 'POST /v3/automations/query', { body: { status: 'ready', nextRunAt: next[1] } });
+        const definition = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {},
+            inputs: [{ name: 'period', valueType: 'json', required: true, defaultFrom: { kind: 'previous_calendar_month', timeZone: 'America/Los_Angeles' } }],
+            blocks: [{ kind: 'step', id: 'report', document: { text: 'Write the report', references: [], attachments: [] }, input: [], result: { kind: 'text' } }] });
+        const submit = vi.fn<ExistingTriggerSubmit>(async () => {});
+        const screen = await renderScreen(<TriggerPopover testID="monthly-period" anchorRef={React.createRef()} onRequestClose={vi.fn()}
+            whenKinds={['schedule']} sessionId={null} workflowOptions={[]} onSubmit={submit} savedNextRunAt={next[0]}
+            initial={{ when: readScheduleWhen({ kind: 'cron', scheduleExpr: '30 1 * * 5', everyMs: null, timezone: 'Europe/Amsterdam' }), enabled: true,
+                then: { kind: 'kept', target: { kind: 'inline', definition }, inputs: {} } }} />);
+        await vi.waitFor(() => expect(monthField(screen).props.value).toBe('previous-month'));
+        const said = () => screen.findAllByType(FieldItem).find(item => item.props.label === 'Period')?.props.supportingText;
+        // It is already the new year in the schedule's zone, not yet in the Workflow's own.
+        expect(said()).toBe(t('workflows.inputs.usesMonth', { month: 'December 2026' }));
+        await screen.pressByTestIdAsync('monthly-period-repeat:daily');
+        await vi.waitFor(() => expect(said()).toBe(t('workflows.inputs.usesMonth', { month: 'February 2027' })));
+        await screen.pressByTestIdAsync('monthly-period-submit');
+        expect(submit.mock.calls[0]?.[1].inputs ?? {}).toEqual({});
+        const fixed = lastMonth(Date.now());
+        await act(async () => { monthField(screen).props.onChange(JSON.stringify(fixed)); });
+        expect(said()).toBeUndefined();
+        await screen.pressByTestIdAsync('monthly-period-submit');
+        expect(submit.mock.calls[1]?.[1]).toMatchObject({ inputs: { period: fixed } });
+        await screen.unmount();
     });
     it.each(['found', 'refused'] as const)('names the preset another member’s computer manages when the schedule is refused (%s)', async answer => {
         const { createPlainManagedMachinePresetFixture } = await import('@/dev/testkit/fixtures/machineProvisionerFixtures');

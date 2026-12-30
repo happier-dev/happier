@@ -4053,6 +4053,7 @@ model AutomationRun {
     causeEventLocalId String?
     causeOccurredAt    DateTime?
     causeScheduledFor DateTime?
+    causeScheduleTimezone String?
     causeSessionLifecycleEvent AutomationSessionLifecycleEvent?
     causeSourceSessionId String?
     causeSourceTurnId String?

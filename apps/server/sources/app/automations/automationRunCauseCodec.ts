@@ -1,3 +1,4 @@
+import { readAutomationCalendarInputTime } from '@happier-dev/protocol/automations/automationSchedule';
 import { decodeStoredText } from '@/storage/storedContent';
 import { MAX_AUTOMATION_OCCURRED_AT_MS } from '@happier-dev/protocol/automations/automationOccurredAtV1';
 import {
@@ -291,6 +292,14 @@ function required<T>(value: T | null, field: string): T {
     return value;
 }
 
+function checkStoredScheduleTimezone(timezone: string | null): string | null {
+    // The schedule owner resolves the occurrence zone; the row retains its spelling.
+    if (timezone !== null && !isCanonicalIdentifier(timezone)) {
+        throw new Error("Automation Run cause has invalid causeScheduleTimezone");
+    }
+    return timezone;
+}
+
 /** The sole physical-row to immutable cause decoder. */
 export function decodeAutomationRunCause(row: AutomationCauseRow): AutomationRunCause;
 export function decodeAutomationRunCause(row: CauseRow): AutomationRunCause | null;
@@ -300,6 +309,7 @@ export function decodeAutomationRunCause(row: CauseRow): AutomationRunCause | nu
         throw new Error("Automation Run has invalid origin correspondence");
     }
     if (row.causeKind === "manual") {
+        checkStoredScheduleTimezone(row.causeScheduleTimezone);
         return parseAutomationRunCause({
             kind: "manual",
             invokedAt: (row.causeOccurredAt ?? row.createdAt).getTime(),
@@ -322,6 +332,7 @@ export function decodeAutomationRunCause(row: CauseRow): AutomationRunCause | nu
         occurredAt: required(row.causeOccurredAt, "causeOccurredAt").getTime(),
     };
     if (row.causeTriggerKind === "schedule") {
+        checkStoredScheduleTimezone(row.causeScheduleTimezone);
         return parseAutomationRunCause({
             ...common,
             triggerKind: "schedule",
@@ -420,8 +431,12 @@ export function retainedV2OriginKindForRun(run: CauseRow): "scheduled" | "manual
 }
 
 /** The immutable cause projection used for both Run insertion and stored-row equality. */
-export function encodeAutomationRunCause(causeInput: AutomationRunCause) {
+export function encodeAutomationRunCause(causeInput: AutomationRunCause, scheduleTimezone: string | null = null) {
     const cause = parseAutomationRunCause(causeInput);
+    if (scheduleTimezone !== null && readAutomationCalendarInputTime(cause) === undefined) {
+        throw new Error("Only a schedule or manual cause can store causeScheduleTimezone");
+    }
+    const causeScheduleTimezone = checkStoredScheduleTimezone(scheduleTimezone);
     if (cause.kind === "manual") {
         return {
             triggerId: null,
@@ -432,6 +447,7 @@ export function encodeAutomationRunCause(causeInput: AutomationRunCause) {
             causeEventPluginId: null,
             causeEventLocalId: null,
             causeScheduledFor: null,
+            causeScheduleTimezone,
             causeSessionLifecycleEvent: null,
             causeSourceSessionId: null,
             causeSourceTurnId: null,
@@ -458,6 +474,7 @@ export function encodeAutomationRunCause(causeInput: AutomationRunCause) {
             causeEventPluginId: null,
             causeEventLocalId: null,
             causeScheduledFor: null,
+            causeScheduleTimezone: null,
             causeSessionLifecycleEvent: null,
             causeSourceSessionId: null,
             causeSourceTurnId: null,
@@ -485,6 +502,7 @@ export function encodeAutomationRunCause(causeInput: AutomationRunCause) {
             ? cause.evidence.originRunId ?? null : null,
         causeOccurredAt: new Date(cause.occurredAt),
         causeScheduledFor: cause.triggerKind === "schedule" ? new Date(cause.evidence.scheduledFor) : null,
+        causeScheduleTimezone,
         causeEventPluginId: cause.triggerKind === "pluginEvent"
             ? cause.evidence.eventRef.pluginId
             : null,

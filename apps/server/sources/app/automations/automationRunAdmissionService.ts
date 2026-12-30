@@ -1,3 +1,4 @@
+import { resolveAutomationScheduleOccurrenceTimezone } from '@happier-dev/protocol/automations/automationSchedule';
 import { derivePrivateProvisionBrokerIdsV1, namesPrivateProvisionBrokerArmV1, type PrivateProvisionBrokerPressV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import type { Prisma } from "@prisma/client";
 import { hasKeptScheduleSignIn } from "@/app/auth/accountSignIns";
@@ -178,6 +179,8 @@ export type AutomationRunAdmissionRequest = Readonly<{
     sourceSessionMachineId?: string;
     now: Date;
     cause: AutomationRunCause;
+    /** Effective calendar zone for the occurrence already selected by the scheduler. */
+    scheduleTimezone?: string | null;
     triggerEvidenceEnvelope?: string | null;
     executionTriggerEvidenceEnvelope?: string | null;
     workflowSubject?: WorkflowRunTriageSubjectIndexV1;
@@ -967,7 +970,7 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
         }
     }
     const dueAt = scheduledFor === undefined ? request.now : new Date(scheduledFor);
-    const causeFields = encodeAutomationRunCause(cause);
+    const causeFields = encodeAutomationRunCause(cause, request.scheduleTimezone);
     const cloudLearning = !terminal ? params.admission.cloudLearning : undefined;
     const scheduledRunId = !terminal && scheduledPreset ? pinnedRunId ?? randomUUID() : null;
     const runId = pinnedRunId ?? scheduledRunId ?? (cloudLearning || (!botPaused && request.replyHandoff) ? randomUUID() : null);
@@ -1521,6 +1524,23 @@ export async function admitAutomationRunsTx(params: Readonly<{
         const parsed = parsedTemplatesById.get(automation.id);
         return parsed?.kind === "workflow" ? [[automation.id, parsed.recipe] as const] : [];
     }));
+    const manualWorkflowIds = [...new Set(eligibleAdmissions.flatMap(({ request, cause }) =>
+        cause.kind === "manual" && workflowRecipes.has(request.automationId) ? [request.automationId] : []))];
+    const savedSchedules = await collectTxChunks(
+        automationPortableQueryChunks({ values: manualWorkflowIds, bindingsPerValue: 1, fixedBindings: 1 }),
+        chunk => params.tx.automationTrigger.findMany({
+            where: { automationId: { in: [...chunk] }, kind: "schedule", deletedAt: null },
+            select: { automationId: true, scheduleKind: true, timezone: true },
+        }),
+    );
+    // Run now identifies the saved Automation. Its schedules supply a zone when they agree.
+    const manualScheduleZones = new Map<string, string | null>();
+    for (const { automationId, scheduleKind, timezone } of savedSchedules) {
+        if (scheduleKind === null) continue;
+        const zone = resolveAutomationScheduleOccurrenceTimezone(scheduleKind, timezone);
+        const previous = manualScheduleZones.get(automationId);
+        manualScheduleZones.set(automationId, previous === undefined || previous === zone ? zone : null);
+    }
     const placedAdmissions = eligibleAdmissions.map(({ request, cause, position }) => {
         const placement = workflowRecipes.get(request.automationId)?.placement;
         const machineId = placement === "source_session"
@@ -1531,7 +1551,10 @@ export async function admitAutomationRunsTx(params: Readonly<{
         const poolSelection = pool && (readAutomationMachinePoolSelection(params.presetPoolSelections?.get(request.automationId), pool)
             ?? params.onUnpreparedPool?.()
             ?? { kind: 'pool_unavailable' as const, ...pool, code: 'pool_no_available_machine' as const });
-        return { request: { ...request, runTargetMachineId: poolSelection?.kind === 'pool_computer' ? poolSelection.machineId : machineId },
+        return { request: { ...request, runTargetMachineId: poolSelection?.kind === 'pool_computer' ? poolSelection.machineId : machineId,
+            ...(cause.kind === "manual" && workflowRecipes.has(request.automationId)
+                ? { scheduleTimezone: manualScheduleZones.get(request.automationId) ?? null }
+                : {}) },
             cause, placement, position, poolSelection };
     });
     const pausedSessionRows = await collectTxChunks(
