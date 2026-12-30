@@ -303,21 +303,20 @@ async function fetchGitHubReleases(params: Readonly<{
   githubToken?: string;
   fetchImpl?: FetchImpl;
   signal?: AbortSignal;
-  maxPages?: number;
 }>): Promise<readonly unknown[]> {
   const repo = params.githubRepo.trim();
   if (!repo) throw new Error('[github] githubRepo is required');
-  // GitHub allows 100 rows per page. Search older releases unless the vendor
-  // defines a smaller release feed.
-  // https://docs.github.com/en/rest/releases/releases#list-releases (2026-11-15)
+  // GitHub allows 100 rows per page and rejects requests beyond its first 1,000 results.
+  // https://docs.github.com/en/rest/releases/releases#list-releases
   const pageSize = 100;
+  const lastGitHubPage = Math.ceil(1_000 / pageSize);
   const releases: unknown[] = [];
   for (let page = 1; ; page += 1) {
     const url = `${(params.apiBaseUrl ?? 'https://api.github.com').replace(/\/$/, '')}/repos/${repo}/releases?per_page=${pageSize}&page=${page}`;
     const rows = await fetchGitHubReleaseJson({ ...params, url, context: '[github] failed to list releases' });
     if (!Array.isArray(rows)) throw new Error('[github] invalid release list response');
     releases.push(...rows);
-    if (rows.length < pageSize || page === params.maxPages) return releases;
+    if (rows.length < pageSize || page === lastGitHubPage) return releases;
   }
 }
 

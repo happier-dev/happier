@@ -58,6 +58,26 @@ describe('managed guest CLI release selection', () => {
     expect(fixture.credentials.every((value) => value === undefined)).toBe(true);
   });
 
+  it.each([
+    { publishedVersion: undefined },
+    { publishedVersion: '0.3.0-alpha.1227' },
+  ])('uses the available GitHub results for alpha ($publishedVersion)', async ({ publishedVersion }) => {
+    vi.stubEnv('HAPPIER_FIRST_PARTY_RELEASE_API_BASE_URL', undefined);
+    const fetchImpl: typeof fetch = async (url) => {
+      const page = Number(new URL(String(url)).searchParams.get('page'));
+      if (page > 10) return new Response('Only the first 1000 results are available.', { status: 422 });
+      const rows = Array.from({ length: 100 }, (_, index) => release(`0.2.${(page - 1) * 100 + index}`));
+      if (page === 10 && publishedVersion) rows[99] = release(publishedVersion, { prerelease: true });
+      return Response.json(rows);
+    };
+    const resolution = resolveManagedGuestCliRelease({ channel: 'alpha', line: '0.3', githubToken: '', fetchImpl });
+    if (publishedVersion) {
+      await expect(resolution).resolves.toEqual({ versionId: publishedVersion });
+    } else {
+      await expect(resolution).rejects.toMatchObject({ code: 'managed_guest_cli_release_unavailable' });
+    }
+  });
+
   it('orders numeric prereleases within the Home line', async () => {
     await releaseMirror([[release('0.3.0-preview.9'), release('0.3.0-preview.10'), release('0.3.0-dev.9'), release('0.3.0-dev.10'), release('0.4.0-preview.20')]]);
     await expect(resolveManagedGuestCliRelease({ channel: 'preview', line: '0.3' })).resolves.toEqual({ versionId: '0.3.0-preview.10' });
