@@ -1,7 +1,6 @@
 import { useState } from 'react';
 import { View } from 'react-native';
 import { Path } from 'react-native-svg';
-import type { PluginDeclarativeCountedGroupStateV1 } from '@happier-dev/plugin-sdk/ui';
 
 import type { HappierUiTheme } from '../../environment/types.js';
 import { HappierDecorativeSvg } from '../content/DecorativeSvg.js';
@@ -13,16 +12,19 @@ import { HappierText } from '../text/Text.js';
 import { formatHappierDataValue } from './dataModel.js';
 import { HAPPIER_DATA_METRICS, useHappierDataTextStyles, type HappierDataTextStyles } from './dataText.js';
 
+/** How far a group is; the declarative renderer hands in the declared state, so its type holds the two together. */
+export type HappierCountedGroupState = 'known' | 'needsYou' | 'asks';
+
 export type HappierCountedGroup = Readonly<{
   name: string;
   count: number;
   example?: string;
-  state: PluginDeclarativeCountedGroupStateV1;
+  state: HappierCountedGroupState;
 }>;
 
 /** The host's words; amounts arrive already written in the reader's locale. */
 export type HappierCountedGroupsWords = Readonly<{
-  states: Readonly<Record<PluginDeclarativeCountedGroupStateV1, string>>;
+  states: Readonly<Record<HappierCountedGroupState, string>>;
   total: (count: string) => string;
   /** Said only when a mark stands for more than one item. */
   markUnit: (count: string) => string;
@@ -77,7 +79,7 @@ function Marks(props: Readonly<{ count: number; perLine: number; color: string; 
   </HappierDecorativeSvg>;
 }
 
-function State(props: Readonly<{ state: PluginDeclarativeCountedGroupStateV1; word: string; theme: HappierUiTheme; text: HappierDataTextStyles }>) {
+function State(props: Readonly<{ state: HappierCountedGroupState; word: string; theme: HappierUiTheme; text: HappierDataTextStyles }>) {
   const { theme, text } = props;
   const needsYou = props.state === 'needsYou';
   const color = needsYou ? resolveHappierToneTextColor(theme, 'attention') : theme.colors.secondaryText;
