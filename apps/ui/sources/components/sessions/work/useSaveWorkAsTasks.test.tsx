@@ -133,7 +133,9 @@ async function setup() {
         return {
             ok: true,
             result: InternalTaskPlanCreateAppliedSchema.parse({
-                status: 'plan_applied', scope: { serverId, accountId }, jobTaskId: 'job',
+                status: 'plan_applied', scope: { serverId, accountId },
+                // One piece is a Task of its own: no job stands above it.
+                ...(plan.tasks.length > 1 ? { jobTaskId: 'job' } : {}),
                 tasks: plan.tasks.map(task => ({ planTaskId: task.id, taskId: `saved-${task.id}` })),
             }),
         };
@@ -161,8 +163,8 @@ async function setup() {
     return { home, lead, next, mount, success, listed };
 }
 
-function savedText(counts: { count: number; needsYou: number; review: number; working: number; open: number }) {
-    return t('session.planOutput.workSaved', counts);
+function savedText(counts: { count: number; needsYou: number; review: number; working: number; open: number }, job = counts.count > 1) {
+    return t('session.planOutput.workSaved', { ...counts, job });
 }
 
 it('writes all Work parts as they stand and shows the counts, including the waiting helper', async () => {
@@ -221,6 +223,7 @@ it('checks a lost reply using the original offer without writing a second time',
     expect(read).not.toHaveBeenCalled();
     await screen.pressByTestIdAsync(CHECK);
     await vi.waitFor(() => expect(screen.lineText()).toContain(savedText({ count: 1, needsYou: 0, review: 0, working: 1, open: 0 })));
+    expect(screen.lineText()).not.toContain(savedText({ count: 1, needsYou: 0, review: 0, working: 1, open: 0 }, true));
     expect(read.mock.calls).toEqual([write.mock.calls[0]]);
     expect(list).toHaveBeenCalledTimes(1);
     expect(write).toHaveBeenCalledTimes(1);

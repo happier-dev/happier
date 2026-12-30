@@ -68,7 +68,7 @@ function SaveWorkOnce(props: Readonly<{
         onAdded();
     }, [added, onAdded]);
     return (
-        <WorkTasksSaved counts={counts} leadName={leadName} state={state} onSave={props.onAgain} onCheck={async () => { await check(); }}
+        <WorkTasksSaved counts={counts} job={saved?.jobTaskId !== undefined} leadName={leadName} state={state} onSave={props.onAgain} onCheck={async () => { await check(); }}
             onOpen={openHref ? () => router.push(openHref as never) : undefined}
             onSaveAsNew={async () => { await saveAsNew(); }} onClose={props.onClose} />
     );

@@ -89,7 +89,7 @@ export function useWorkHelperPause(item: WorkItem, props: Readonly<{ name: strin
 }
 
 const styles = StyleSheet.create(theme => ({
-    line: { alignItems: 'flex-start', gap: theme.space.s8 },
+    line: { alignSelf: 'stretch', alignItems: 'flex-start', gap: theme.space.s8 },
     inset: { paddingBottom: theme.space.s10, paddingLeft: HAPPIER_WORK_PANE_METRICS.rowTitleInsetPx, paddingRight: HAPPIER_WORK_PANE_METRICS.rowInsetPx },
     row: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s6 },
     panel: { alignSelf: 'stretch', paddingHorizontal: 13, paddingTop: 11, paddingBottom: theme.space.s12, borderRadius: 12, backgroundColor: theme.colors.surface.inset },

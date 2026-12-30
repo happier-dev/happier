@@ -17,6 +17,8 @@ export type WorkTasksCounts = Readonly<{ needsYou: number; review: number; worki
 export function WorkTasksSaved(props: Readonly<{
     /** Null: everything here is a Task already, and nothing was written. */
     counts: WorkTasksCounts | null;
+    /** Whether they stand under one job, whose new work can be paused. A single piece is a Task of its own. */
+    job: boolean;
     /** Who leads: the answer stands under its name, like one from the field below. */
     leadName: string;
     state: PlanTaskSaveState;
@@ -32,7 +34,7 @@ export function WorkTasksSaved(props: Readonly<{
     // While the answer is unknown the line stays: closing it would invite a second save.
     const pending = counts !== null && (state.kind === 'unsaved' || state.kind === 'saving' || state.kind === 'unsure' || state.kind === 'checking');
     const said = counts === null ? t('session.planOutput.workAlreadySaved')
-        : state.kind === 'saved' ? t('session.planOutput.workSaved', { count, ...counts }) : null;
+        : state.kind === 'saved' ? t('session.planOutput.workSaved', { count, ...counts, job: props.job }) : null;
     return (
         <WorkFootTray testID="work-tasks-saved">
             {said ? (

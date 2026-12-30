@@ -25,7 +25,7 @@ export function WorkTasksSavedSpecimen(props: Readonly<{ scene: string | null }>
     return (
         <ScrollView contentContainerStyle={styles.page}>
             {(props.scene ? [props.scene] : WORK_TASKS_SCENES).map(scene => (
-                <WorkTasksSaved key={scene} counts={STATES[scene] ? COUNTS : null} leadName="Claude" state={STATES[scene] ?? { kind: 'unsaved' }}
+                <WorkTasksSaved job key={scene} counts={STATES[scene] ? COUNTS : null} leadName="Claude" state={STATES[scene] ?? { kind: 'unsaved' }}
                     onSave={noop} onCheck={noop} onOpen={noop} onSaveAsNew={noop} onClose={noop} />
             ))}
         </ScrollView>

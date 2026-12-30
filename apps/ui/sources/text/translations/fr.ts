@@ -10976,9 +10976,9 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       saveWorkAsTasks: 'Enregistrer comme tâches',
       workGoesOn: 'Ce qui est en cours continue. Ensuite, tu peux mettre le nouveau travail en pause',
       workAlreadySaved: 'Tout cela est déjà enregistré comme tâches. Rien n’a été ajouté.',
-      workSaved: ({ count, needsYou, review, working, open }: { count: number; needsYou: number; review: number; working: number; open: number }) => {
+      workSaved: ({ count, needsYou, review, working, open, job }: { count: number; needsYou: number; review: number; working: number; open: number; job: boolean }) => {
           const stands = [needsYou > 0 && (needsYou === 1 ? `${needsYou} a besoin de toi` : `${needsYou} ont besoin de toi`), review > 0 && `${review} à relire`, working > 0 && `${working} en cours`, open > 0 && `${open} à commencer`].filter(Boolean).join(', ');
-          return `Enregistré en ${count === 1 ? '1 tâche' : `${count} tâches`}, en l’état : ${stands}. Rien ne recommence. Tu peux maintenant mettre le nouveau travail en pause.`;
+          return `Enregistré en ${count === 1 ? '1 tâche' : `${count} tâches`}, en l’état : ${stands}. Rien ne recommence.${job ? ' Tu peux maintenant mettre le nouveau travail en pause.' : ''}`;
       },
       savedWorkJobDeleted: 'Le travail enregistré à partir de celui-ci a été supprimé',
       checkSave: 'Vérifier l’enregistrement',

@@ -11133,9 +11133,9 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       saveWorkAsTasks: 'Guardar como tareas',
       workGoesOn: 'Lo que está en marcha continúa. Después puedes pausar el trabajo nuevo',
       workAlreadySaved: 'Todo esto ya está guardado como tareas. No se añadió nada.',
-      workSaved: ({ count, needsYou, review, working, open }: { count: number; needsYou: number; review: number; working: number; open: number }) => {
+      workSaved: ({ count, needsYou, review, working, open, job }: { count: number; needsYou: number; review: number; working: number; open: number; job: boolean }) => {
           const stands = [needsYou > 0 && (needsYou === 1 ? `${needsYou} te necesita` : `${needsYou} te necesitan`), review > 0 && `${review} por revisar`, working > 0 && `${working} en marcha`, open > 0 && `${open} por empezar`].filter(Boolean).join(', ');
-          return `Guardado como ${count === 1 ? '1 tarea' : `${count} tareas`}, tal como está: ${stands}. Nada vuelve a empezar. Ahora puedes pausar el trabajo nuevo.`;
+          return `Guardado como ${count === 1 ? '1 tarea' : `${count} tareas`}, tal como está: ${stands}. Nada vuelve a empezar.${job ? ' Ahora puedes pausar el trabajo nuevo.' : ''}`;
       },
       savedWorkJobDeleted: 'El trabajo guardado a partir de esto se eliminó',
       checkSave: 'Comprobar guardado',
