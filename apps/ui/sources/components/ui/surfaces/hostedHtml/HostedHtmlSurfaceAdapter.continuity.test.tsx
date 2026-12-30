@@ -324,6 +324,43 @@ it('delivers the existing intrinsic height to a replacement presenter without re
     expect(observations.frames.at(-1)!.html).toBe(frame.html);
 });
 
+it('asks for room for the line that says a Work page needs permission', async () => {
+    let refuse: ((code: 'action_disabled') => void) | undefined;
+    const runtime: CallerHostedHtmlRuntime = {
+        serverIdentityId: 'home-a', accountId: 'account-a', accountEncryptionMode: 'plain', hostOrigin: 'https://app.example.com',
+        admittedHostMethods: ['context', 'watchContext', 'readResource', 'watchResource', 'openResource'],
+        createRequestController: (_publish, mount) => {
+            refuse = mount?.onWorkRefusal;
+            return { handleRequest: async () => null, dispose: () => undefined };
+        },
+        lifetime: { isCurrent: () => true, onRetire: () => ({ dispose: () => undefined }) },
+    };
+    const heights: number[] = [];
+    const screen = await renderScreen(<HostedHtmlSurfaceAdapter sessionId="session-a" title="work" recordRevision="revision-a"
+        approvalSubject="work" source={artifactHtmlBundleFromBodyV1('<main>work</main>')}
+        requestedCapabilities={{ network: 'none', hostMethods: ['readResource', 'watchResource'], resources: [{ hostRead: 'session.work.get', input: {} }] }}
+        target={{ kind: 'session', sessionId: 'session-a' }} runtime={runtime} testID="work-html"
+        onIntrinsicHeightChange={height => { heights.push(height); }} />);
+    const frame = await waitForCallerFrame();
+    const encoded = String(frame.html).match(/Object\.freeze\((\{.*?\})\),writable:false/)?.[1];
+    if (!encoded) throw new Error('expected_inline_frame_bootstrap');
+    const { identity } = JSON.parse(encoded) as { identity: { instanceId: string; mountNonce: string } };
+    const transport = frame.webMessageBridge as Readonly<{
+        onMessage: (event: MessageEvent, receipt: { consumeTransientActivation(): boolean }) => unknown;
+    }>;
+    await act(async () => {
+        for (const [sequence, kind, payload] of [[1, 'ready', { ready: true }], [2, 'heightChanged', { height: 130 }]] as const) {
+            await transport.onMessage({ data: { version: 1, identity, sequence, kind, payload }, origin: 'null' } as MessageEvent,
+                { consumeTransientActivation: () => false });
+        }
+        await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+        refuse?.('action_disabled');
+    });
+    const line = screen.tree.root.findAll(node => node.props.testID === 'work-html-work-line' && typeof node.props.onLayout === 'function')[0];
+    await act(async () => { line?.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 300, height: 88 } } }); });
+    expect(heights).toEqual([130, 218]);
+});
+
 it('bootstraps caller HTML with the canonical host environment before reveal', async () => {
     const runtime: CallerHostedHtmlRuntime = {
         serverIdentityId: 'home-a', accountId: 'account-a', accountEncryptionMode: 'plain', hostOrigin: 'https://app.example.com',

@@ -24,6 +24,7 @@ import { useUiSurfaceRendererMount } from '@/components/plugins/hostApi/useUiSur
 import { HostedFrameHost } from '@/components/ui/surfaces/framed/HostedFrameHost';
 import { UiSurfaceRendererHost } from '@/components/ui/surfaces/UiSurfaceRendererHost';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { useBodyHeightWithLine } from '@/components/ui/surfaces/useBodyHeightWithLine';
 import { t } from '@/text';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 import type { HostedInlineDocumentFrameUnavailableCode } from '@/components/plugins/hostedWeb/hostedInlineDocumentFrameTypes';
@@ -261,10 +262,11 @@ function CallerHostedHtmlSurface(props: CallerHostedHtmlSurfaceProps): React.Rea
     const nativeWork = sessionWork && Platform.OS !== 'web' && props.runtime.openSessionWork
         ? <Item title={t('sessionBoard.item.workOpen')} testID={`${props.testID}-open-work`} onPress={props.runtime.openSessionWork} />
         : null;
-    const reportHeight = React.useRef(props.onIntrinsicHeightChange);
-    reportHeight.current = props.onIntrinsicHeightChange;
+    const { reportBodyHeight, onLineLayout } = useBodyHeightWithLine(props.onIntrinsicHeightChange, refusal !== null || nativeWork !== null);
+    const reportHeight = React.useRef(reportBodyHeight);
+    reportHeight.current = reportBodyHeight;
     const heightReporter = React.useMemo(() => createHostedFrameIntrinsicHeightReporter({
-        publish: (height) => reportHeight.current?.(height),
+        publish: (height) => reportHeight.current(height),
         scheduleFrame: (callback) => requestAnimationFrame(callback),
         cancelFrame: (handle) => cancelAnimationFrame(handle),
     }), [mount.identity]);
@@ -273,8 +275,8 @@ function CallerHostedHtmlSurface(props: CallerHostedHtmlSurfaceProps): React.Rea
         // The physical document can outlive its presenter. A replacement needs
         // its published room even when the guest's dimensions have not changed.
         const height = heightReporter.readPublishedHeight();
-        if (height !== null && mount.isCurrent()) props.onIntrinsicHeightChange?.(height);
-    }, [heightReporter, mount.isCurrent, props.onIntrinsicHeightChange]);
+        if (height !== null && mount.isCurrent()) reportBodyHeight(height);
+    }, [heightReporter, mount.isCurrent, reportBodyHeight]);
     const { boardActionContentWrittenByViewer, contentFromAnotherPerson } = props;
     const createRequestController = props.runtime.createRequestController;
     const requestController = React.useMemo(
@@ -536,8 +538,8 @@ function CallerHostedHtmlSurface(props: CallerHostedHtmlSurfaceProps): React.Rea
     if (!bridge || !bridgeConfig || !bootstrapConfig || !securityPolicy) return null;
 
     const hostedHtmlRenderer = () => (
-        <>
-          <View style={widgetViewportHeight === undefined ? CALLER_SURFACE_STYLE : { height: widgetViewportHeight }}>
+        <View style={widgetViewportHeight === undefined ? CALLER_SURFACE_STYLE : { height: widgetViewportHeight }}>
+          <View style={CALLER_SURFACE_STYLE}>
           <HostedFrameHost
             title={props.title}
             bundle={prepared.frameSource.bundle}
@@ -555,11 +557,13 @@ function CallerHostedHtmlSurface(props: CallerHostedHtmlSurfaceProps): React.Rea
             bridge={bridgeConfig}
           />
           </View>
-          {nativeWork}
-          {refusal && <SurfaceStateCard testID={`${props.testID}-work-permission`} kind="denied" size="line" title={t('sessionBoard.item.workNeedsPermission')}
+          {(nativeWork || refusal) && <View testID={`${props.testID}-work-line`} onLayout={onLineLayout}>
+            {nativeWork}
+            {refusal && <SurfaceStateCard testID={`${props.testID}-work-permission`} kind="denied" size="line" title={t('sessionBoard.item.workNeedsPermission')}
               action={{ label: t('sessionBoard.item.workPermissionSettings'), onPress: () => router.push('/settings/actions/session.work.get') }}
               secondaryAction={{ label: t('common.retry'), onPress: lifecycle.reload }} />}
-        </>
+          </View>}
+        </View>
     );
     return (
         <UiSurfaceRendererHost
