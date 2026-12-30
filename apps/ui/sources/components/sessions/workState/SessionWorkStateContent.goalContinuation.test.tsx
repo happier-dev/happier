@@ -9,6 +9,7 @@ import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/ac
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 import { SessionWorkStateContent } from './SessionWorkStateContent';
+import { AgentInputActionMenuSubmenuContext } from '@/components/sessions/agentInput/selection/agentInputActionMenuSubmenu';
 import { storage } from '@/sync/domains/state/storageStore';
 import { getActiveServerSnapshot, upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
@@ -157,13 +158,14 @@ function goalControlElement(params: Readonly<{
     snapshot?: SessionWorkStateSnapshot;
     onSetGoal?: Mock;
     onClearGoal?: Mock;
+    requestClose?: Mock;
 }>) {
     return <SessionWorkStateContent
         open
         snapshot={params.snapshot ?? goalSnapshot()}
         editableGoal
         showEmptyGoalControls
-        requestClose={vi.fn()}
+        requestClose={params.requestClose ?? vi.fn()}
         onSetGoal={params.onSetGoal ?? vi.fn(async () => ({ ok: true }))}
         onClearGoal={params.onClearGoal ?? vi.fn(async () => ({ ok: true }))}
         continuation={{
@@ -211,6 +213,36 @@ describe('the Goal control: one continuation owner (FIN 04 §5.5, 07 S16c)', () 
         execute.mockReset();
         confirm.mockReset();
         alert.mockReset();
+    });
+
+    it('closes the whole + menu once the Goal is saved and goes back to it on Cancel', async () => {
+        installTriggerHost([]);
+        const returnToMenu = vi.fn();
+        const requestClose = vi.fn();
+        const onSetGoal = vi.fn(async () => ({ ok: true }));
+        const inMenu = (snapshot: SessionWorkStateSnapshot) => (
+            <AgentInputActionMenuSubmenuContext.Provider value={{ returnToMenu, onSurfacePointerChange: () => {} }}>
+                {goalControlElement({ nativeGoalOwner: false, snapshot, onSetGoal, requestClose })}
+            </AgentInputActionMenuSubmenuContext.Provider>
+        );
+        let tree!: renderer.ReactTestRenderer;
+        await act(async () => { tree = renderer.create(inMenu({ ...goalSnapshot(), primaryItemId: null, items: [] })); });
+        renderedTrees.push(tree);
+
+        await act(async () => findByTestId(tree, 'session-goal-cancel-button', 'onPress').props.onPress());
+        expect(returnToMenu).toHaveBeenCalledTimes(1);
+        expect(requestClose).not.toHaveBeenCalled();
+
+        await act(async () => { tree.unmount(); });
+        await act(async () => { tree = renderer.create(inMenu({ ...goalSnapshot(), primaryItemId: null, items: [] })); });
+        renderedTrees.splice(renderedTrees.length - 1, 1, tree);
+        await act(async () => findByTestId(tree, 'session-goal-objective-input', 'onChangeText').props.onChangeText('Every retry state has customer copy'));
+        await act(async () => findByTestId(tree, 'session-goal-save-button', 'onPress').props.onPress());
+        expect(onSetGoal).toHaveBeenCalledTimes(1);
+        await act(async () => { tree.update(inMenu(goalSnapshot())); });
+
+        expect(requestClose).toHaveBeenCalledTimes(1);
+        expect(returnToMenu).toHaveBeenCalledTimes(1);
     });
 
     it('offers Retry when the first Keep going read fails and recovers the enabled switch', async () => {

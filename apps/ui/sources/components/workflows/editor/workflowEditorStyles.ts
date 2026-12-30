@@ -1146,6 +1146,7 @@ export const workflowEditorStyles = StyleSheet.create((theme) => ({
     numberValue: {
         flexGrow: 0,
         flexBasis: 'auto',
+        width: 88,
     },
 }));
 

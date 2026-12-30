@@ -82,7 +82,10 @@ export function useSessionWorkStateGoalController(params: Readonly<{
     continuation?: SessionGoalContinuationContext | null;
     /** The opening control already names the goal's state (the work-state badge's `namesGoalStatus`). */
     goalStatusShownByAnchor?: boolean;
+    /** Cancel or a dismissal: where the person came from (the + menu, when a row of it opened this). */
     onRequestClose: () => void;
+    /** The work here is done or has moved elsewhere: closes everything it was opened from. */
+    onDone?: () => void;
     onSetGoal?: (request: SessionWorkStateGoalSetRequest, signal?: AbortSignal) => Promise<SessionWorkStateGoalOperationResult>;
     onClearGoal?: (signal?: AbortSignal) => Promise<SessionWorkStateGoalOperationResult>;
 }>): Readonly<{ content: React.ReactNode; guardedRequestClose: () => Promise<void>; dirty: boolean }> {
@@ -113,7 +116,7 @@ export function useSessionWorkStateGoalController(params: Readonly<{
         goal,
         enabled: open && continuation !== null && renderGoalControls,
     });
-    const goalStart = useSessionGoalStart({ standing, start, onStarted: params.onRequestClose });
+    const goalStart = useSessionGoalStart({ standing, start, onStarted: params.onDone ?? params.onRequestClose });
     const [draftObjective, setDraftObjective] = React.useState(goal?.title ?? '');
     const savedBudget = typeof goal?.tokenBudget === 'number' ? Math.trunc(goal.tokenBudget) : null;
     const [budgetEnabled, setBudgetEnabled] = React.useState(savedBudget !== null);
@@ -139,6 +142,7 @@ export function useSessionWorkStateGoalController(params: Readonly<{
     }, [goal?.title, open]);
 
     const onRequestClose = params.onRequestClose;
+    const onDone = params.onDone ?? onRequestClose;
     const onSetGoal = params.onSetGoal;
     const onClearGoal = params.onClearGoal;
     // A dismissed surface no longer owns completion UI for its outstanding request. The RPC may
@@ -157,13 +161,16 @@ export function useSessionWorkStateGoalController(params: Readonly<{
         };
     }, [open]);
 
-    const closeGoalControl = React.useCallback(() => {
+    const releaseGoalControl = React.useCallback(() => {
         mutationLifetimeRef.current.active = false;
         mutationLifetimeRef.current.cancellation.abort();
         setBusy(false);
         setConfirmation(IDLE_GOAL_CONFIRMATION);
-        onRequestClose();
-    }, [onRequestClose]);
+    }, []);
+    const closeGoalControl = React.useCallback(() => {
+        releaseGoalControl();
+        onDone();
+    }, [onDone, releaseGoalControl]);
 
     // Confirmation: once the work-state signature moves off the captured baseline, the mutation has
     // been observed natively — close the popover and drop the pending state.
@@ -204,8 +211,10 @@ export function useSessionWorkStateGoalController(params: Readonly<{
             );
             if (!discard) return;
         }
-        if (lifetime.active) closeGoalControl();
-    }, [closeGoalControl, dirty]);
+        if (!lifetime.active) return;
+        releaseGoalControl();
+        onRequestClose();
+    }, [dirty, onRequestClose, releaseGoalControl]);
 
     const runGoalMutation = React.useCallback(async (request: SessionWorkStateGoalSetRequest) => {
         if (!onSetGoal) return;
