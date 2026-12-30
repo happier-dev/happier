@@ -14,6 +14,7 @@ import {
 } from "@happier-dev/protocol/actions/actionSpecs";
 import {
     COMMUNITY_INDEX_ACTION_IDS_V1,
+    SESSION_TRANSCRIPT_GET_ACTION_ID_V1,
     SESSION_SUBAGENTS_GET_ACTION_ID,
     SESSION_SUBAGENTS_LIST_ACTION_ID,
     SUPPORTER_RING_SET_ACTION_ID_V1,
@@ -30,6 +31,10 @@ import { SIDE_CHAT_ACTION_IDS } from "@happier-dev/protocol/actions/sideChatActi
 import { isActionExecutableFromStandaloneMcp } from "@happier-dev/protocol/actions/actionToolExposure";
 import { isHomeDomainActionIdV1 } from "@happier-dev/protocol/actions/homeDomainActionFamily";
 import { WORKFLOW_ACTION_IDS_V1, WorkflowActionOutputSchemasV1 } from "@happier-dev/protocol/workflows/actionsV1";
+import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1";
+import { buildEmbedParentGrantV1, EmbedConfigV1Schema } from "@happier-dev/protocol/embed";
+import { SessionTranscriptGetSemanticSuccessSchema } from "@happier-dev/protocol/actions/specs/session/transcript";
+import { extractSemanticTranscriptItemFromDecryptedPayload } from "../../../../../../cli/src/session/services/transcript/extractSemanticTranscriptItem";
 import { createActionExecutor, prepareExternalActionResponseEnvelopeV1 } from "@happier-dev/protocol/actions";
 import {
     buildAccountStoredContentCompatibilityHttpHeadersV1,
@@ -187,6 +192,86 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
             await auth.revokeApiToken({ accountId: account.id, tokenId: full.tokenId });
             const revoked = await call(full.token, USAGE_PRICE_ACTION_IDS.get, {});
             expect(revoked.statusCode, revoked.body).toBe(401);
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("keeps the transcript continuation when a visitor's Action answer omits an event", async () => {
+        const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+        const session = await db.session.create({
+            data: { accountId: owner.id, tag: crypto.randomUUID(), encryptionMode: "plain", active: true, metadata: "{}" },
+        });
+        const embedConfig = EmbedConfigV1Schema.parse({
+            v: 1, ui: { attachments: false }, newChat: null, organization: { folderId: null, tagIds: [] }, style: null,
+        });
+        const parent = await auth.createApiToken({
+            accountId: owner.id, tokenId: crypto.randomUUID(), label: await preparePlainAccountApiTokenLabel(owner.id, "Chat"),
+            embedConfig, grant: buildEmbedParentGrantV1({ send: false, approve: false, changeModel: false, models: null,
+                permissionModes: null, sites: ["https://embed.test"], create: null }, embedConfig),
+        });
+        const accountKey = await auth.createApiToken({
+            accountId: owner.id, tokenId: crypto.randomUUID(), label: await preparePlainAccountApiTokenLabel(owner.id, "Transcript"),
+        });
+        const actionId = SESSION_TRANSCRIPT_GET_ACTION_ID_V1;
+        const extract = (id: string, seq: number, messageRole: "agent" | "event", decrypted: unknown, includeRaw: boolean) =>
+            extractSemanticTranscriptItemFromDecryptedPayload({
+                decrypted, row: { id, seq, createdAt: seq, messageRole }, index: seq - 1,
+                options: { mode: "transcript", includeEvents: true, includeRaw },
+            }).item;
+        const event = { role: "agent", content: { type: "event", data: { type: "message", message: "Started helper helper-7" } } };
+        const assistant = { role: "agent", content: { type: "text", text: "The answer" } };
+        const page = {
+            ok: true as const, sessionId: session.id, hasMore: true, nextCursor: "3",
+            diagnostics: { rawRowsScanned: 3, pagesFetched: 1, scanLimitReached: false, payloadTruncations: 0 },
+        };
+        // Build the Machine's success payload at its semantic reader and replace only the remote delivery boundary.
+        const app = createComposedParityApp(async ({ actionId: dispatchedAction, envelope }) => ({
+            kind: "response",
+            prepared: prepareExternalActionResponseEnvelopeV1({
+                v: 1, actionId: dispatchedAction, requestId: envelope.requestId,
+                execution: { ok: true, result: { ...page, items: [
+                    extract("event-text", 1, "event", event, false),
+                    extract("event-raw", 2, "event", event, true),
+                    extract("answer", 3, "agent", assistant, false),
+                ] } },
+            }),
+        }));
+        registerAccountApiTokenManagementRoutes(app);
+        sessionRoutes(app);
+        const headers = (token: string) => ({
+            authorization: `Bearer ${token}`,
+            ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
+        });
+        const input = { sessionId: session.id, includeEvents: true };
+        const callHttp = async (token: string) => {
+            const response = await app.inject({
+                method: "POST", url: `/v1/actions/${actionId}`, headers: headers(token),
+                payload: { v: 1, requestId: crypto.randomUUID(), input },
+            });
+            expect(response.statusCode, response.body).toBe(200);
+            const { execution } = response.json();
+            expect(execution).toMatchObject({ ok: true });
+            return SessionTranscriptGetSemanticSuccessSchema.parse(execution.result);
+        };
+        try {
+            const endpoint = await app.listen({ port: 0, host: "127.0.0.1" });
+            const sdk = connect({ endpoint, token: parent.token });
+            const visitor = await sdk.embed.createCredential({ sessionId: session.id, expiresInSeconds: 600,
+                embedPublicKey: Buffer.alloc(XWING_DRAFT11_PUBLIC_KEY_BYTES).toString("base64url") }).finally(() => sdk.close());
+
+            await expect(callHttp(accountKey.token)).resolves.toMatchObject({ ...page, items: [
+                { id: "event-text", text: "Started helper helper-7" },
+                { id: "event-raw", raw: event },
+                { id: "answer", text: "The answer" },
+            ] });
+            const http = await callHttp(visitor.token);
+            const mcp = await callMcpAction(app, visitor.token, actionId, input);
+            expect(mcp.failed, JSON.stringify(mcp.body)).toBe(false);
+            expect([http, SessionTranscriptGetSemanticSuccessSchema.parse(mcp.body)]).toMatchObject([
+                { ...page, items: [{ id: "answer", text: "The answer" }] },
+                { ...page, items: [{ id: "answer", text: "The answer" }] },
+            ]);
         } finally {
             await app.close();
         }

@@ -403,6 +403,9 @@ export function isRequesterAppSessionAccessActionIdV1(actionId: string): boolean
 export const SESSION_STORED_CONVERSATION_READ_ACTION_IDS_V1 = [
   SESSION_TRANSCRIPT_GET_ACTION_ID_V1, 'session.events.get', 'session.history.get', SESSION_RECENT_MESSAGES_GET_ACTION_ID_V1,
 ] as const;
+export const PERSISTED_TRANSCRIPT_READ_ACTION_IDS_V1 = [
+  'transcript.page', 'transcript.readAfter',
+] as const;
 export const SESSION_INPUT_HANDOFF_ACTION_ID_V1 = 'session.input.handoff' as const;
 export const SESSION_ACCESS_CONTEXT_SET_ACTION_ID_V1 = 'session.access.context.set' as const;
 export const SESSION_PUBLIC_LINK_CREATE_ACTION_ID_V1 = 'session.public_link.create' as const;

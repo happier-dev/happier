@@ -9,7 +9,7 @@ import { ACCOUNT_STORED_CONTENT_SESSION_TURN_WAITING_PROTOCOL_VERSION } from '@h
 import { appliesDurableMessageAppends, consumesSessionLatestMessage, consumesSessionPersonalEvents, readSessionSocketConsumption } from '@/app/api/socket/sessionConsumption';
 import { readAccountStoredContentCompatibilityForSocketData } from '@/app/clientCompatibility/accountStoredContentCompatibility';
 import { projectSessionTurnWaitingCompatibility } from '@/app/clientCompatibility/sessionTurnWaitingCompatibility';
-import { projectExecutionRunUpdateForVisitor, projectSessionUpdateBodyForVisitor, readVisitorChoicesKey } from '@/app/session/access/embedVisitorFailureProjection';
+import { needsFullVisitorTranscriptMessage, projectExecutionRunUpdateForVisitor, projectSessionUpdateBodyForVisitor, readVisitorChoicesKey } from '@/app/session/access/embedVisitorFailureProjection';
 import { readEmbedVisitorSender } from '@/app/session/access/sessionAccessAuthentication';
 import { log } from '@/utils/logging/log';
 import type { SocketRoomEventName } from './socketRoomEmitter';
@@ -201,21 +201,23 @@ export function projectSessionDeliveryForSocket(
                 body = record.body as typeof body;
                 payload = record;
             }
+            const visitorTranscript = readEmbedVisitorSender(data.apiTokenPrincipal) && needsFullVisitorTranscriptMessage(body.message);
             const decision = classifySessionEventDelivery({ event: body.t === 'new-message' ? 'new-message' : 'message-updated', consumption: readSessionSocketConsumption(data, sessionId) });
             if (decision.delivery === 'hint' && body.delivery === 'full'
                 && !(body.t === 'new-message' && consumesSessionLatestMessage(data, sessionId)
                     && isSessionListPreviewMessage(body.message as SessionMessageV1))) {
                 // Protected forwarding carries the canonical producer's already-serialized full row.
-                return projectOncePerDelivery(hintProjectionByDelivery, record, () => {
-                    const { append: _append, ...fullBody } = body;
-                    return { ...record, body: { ...fullBody, delivery: 'hint', message: buildSessionMessageObservationFactsV1(body.message as SessionMessageV1) } };
+                const hintSource = visitorTranscript ? projectPayloadForSocket(data, record) as typeof record : record;
+                return projectOncePerDelivery(hintProjectionByDelivery, hintSource, () => {
+                    const { append: _append, ...fullBody } = hintSource.body as typeof body;
+                    return { ...record, body: { ...fullBody, delivery: 'hint', message: buildSessionMessageObservationFactsV1(fullBody.message as SessionMessageV1) } };
                 });
             }
             const append = body.append;
             if (append !== undefined) {
                 // A revision's producer append: only what changed reaches a consumer that applies
                 // it against the named base; every other full-body consumer keeps the full row.
-                if (appliesDurableMessageAppends(data) && isMessageUpdateAppend(append)) {
+                if (!visitorTranscript && appliesDurableMessageAppends(data) && isMessageUpdateAppend(append)) {
                     return projectPayloadForSocket(data, projectOncePerDelivery(deltaProjectionByDelivery, record, () => {
                         const { append: _append, ...fullBody } = body;
                         return {

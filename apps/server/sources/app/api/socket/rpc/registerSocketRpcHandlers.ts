@@ -96,6 +96,7 @@ import { mintAdmittedFiniteTransferCarrier } from '@/app/machines/peer/mediation
 import { mintWorkspaceSyncSeedCarrier } from '@/app/machines/peer/mediation/mintWorkspaceSyncSeedCarrier';
 import { resolveSessionAccessForOperation, type SessionAccessOperationDecision } from "@/app/session/access/sessionAccess";
 import type { HomeCloudRequester } from '@/app/session/cloud/homeCloudRequester';
+import { projectTranscriptReadResultForEmbedVisitor } from "@/app/session/access/embedVisitorFailureProjection";
 import { readSessionAccessAuthenticationFromSocket } from "@/app/session/access/sessionAccessAuthentication";
 import {
     isCurrentSessionInputMachineTargetInTx,
@@ -3153,9 +3154,13 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 }
             }
             const workspaceSyncSeedCarrier = forwarded.ok ? await mintSeedCarrier?.() : undefined;
-            callback?.(forwarded.ok && ("transportAcknowledgement" in forwarded || workspaceSyncSeedCarrier)
-                ? { ok: true, result: forwarded.result, ...(workspaceSyncSeedCarrier ? { workspaceSyncSeedCarrier } : {}) }
-                : forwarded);
+            const transcriptActionId = methodSessionAuthorization?.actionId;
+            const response = forwarded.ok && viewer && requestAuthentication.sentByEmbedVisitor && transcriptActionId
+                ? { ...forwarded, result: projectTranscriptReadResultForEmbedVisitor(transcriptActionId, forwarded.result) }
+                : forwarded;
+            callback?.(response.ok && ("transportAcknowledgement" in response || workspaceSyncSeedCarrier)
+                ? { ok: true, result: response.result, ...(workspaceSyncSeedCarrier ? { workspaceSyncSeedCarrier } : {}) }
+                : response);
         } catch (error) {
             if (scheduledProjectFilesCopy) {
                 callback?.({ ...workflowProjectFilesCopyRefused, ...(forwardStartedAt === undefined ? { effectAttempted: false } : {}) });

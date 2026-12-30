@@ -675,6 +675,8 @@ const AgentEventSchema = lazyZodSchema(() => z.pipe(z.discriminatedUnion('type',
   z.looseObject({
       type: z.literal('message'),
       message: z.string(),
+      // A projected transcript only needs to know whether the waiting line stands.
+      visitorWaitV1: z.optional(z.unknown()),
       // Presentation-only source Ask/Send record. Keep the informational text
       // readable when an unknown/malformed sidecar is ignored; its reader owns
       // strict admission before offering any result or operation identity.

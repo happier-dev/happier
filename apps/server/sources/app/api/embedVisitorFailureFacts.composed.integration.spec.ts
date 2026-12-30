@@ -1,3 +1,11 @@
+import { getGeneratedSessionEventNoticePrefix } from '@happier-dev/protocol/sessions/messages/sessionWorkEventV1';
+import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import { buildSessionStopTranscriptEventV1, readSessionStopTranscriptRecordV1 } from '@happier-dev/protocol/machines/guard/sessionGuardStateV1';
+import { buildMessageUpdatedUpdate } from '@/app/events/eventRouter';
+import { SESSION_FOLLOW_WAKE_EVENT_MESSAGE } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import Fastify from "fastify";
 import { randomUUID } from "node:crypto";
 import { Server } from "socket.io";
@@ -131,6 +139,97 @@ describe("what an Embed's visitor reads about a failed answer", () => {
                     content: { type: "acp", provider: "codex", data: { type: "message", message: text } },
                     meta: { source: "runtime", runtimeIssueCode: issue.code, runtimeIssueSource: issue.source, runtimeIssueV1: issue, runtimeIssueProvider: "codex", runtimeIssueProviderTurnId: "MARK-TURN" } }) } });
             expect(row.statusCode, row.body).toBe(200);
+            const hidden = { type: "message", message: "sample-workstation" };
+            const wait = { type: "agent-quota-wait", serviceId: "happier.agent.codex/openai-codex",
+                profileId: "sample-profile", resetAtMs: 1_800_000_000_000, reason: "usage_limit" };
+            const wake = { type: "message", message: SESSION_FOLLOW_WAKE_EVENT_MESSAGE };
+            const unfamiliarPayload = { role: "agent", content: { type: "sample-notice", detail: "sample-unfamiliar" } };
+            const insertNotice = async (localId: string, value: object) => {
+                const result = await app.inject({ method: "POST", url: `/v2/sessions/${sessionId}/messages`, headers: asOwner,
+                    payload: { localId, messageRole: "event", content: content(value) } });
+                expect(result.statusCode, result.body).toBe(200);
+                return db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId, localId } } });
+            };
+            const createEvent = (suffix: string, data: Readonly<{ type: string }>) => {
+                const localId = getGeneratedSessionEventNoticePrefix(data) + suffix;
+                return insertNotice(localId, { role: "agent", content: { type: "event", id: localId, data } });
+            };
+            const hiddenRow = await createEvent("sample-event", hidden);
+            const unfamiliarRow = await insertNotice(getGeneratedSessionEventNoticePrefix(hidden) + "next-event", unfamiliarPayload);
+            await createEvent("wait-event", wait);
+            const wakeRow = await createEvent("wake-event", wake);
+            const stop = await createEvent("sample-stop", buildSessionStopTranscriptEventV1({
+                v: 1, rule: "idle_sessions", status: "requested", at: 123, idleMs: 456,
+            }));
+            const page = async (query: string, token = visitor.token) => {
+                const result = await app.inject({ method: "GET", url: `/v1/sessions/${sessionId}/messages?${query}`, headers: headers(token) });
+                expect(result.statusCode, result.body).toBe(200);
+                return result.json();
+            };
+            const first = await page(`afterSeq=${hiddenRow.seq - 1}&limit=2`);
+            expect(first).toMatchObject({ hasMore: true, nextAfterSeq: hiddenRow.seq + 1 });
+            const next = await page(`afterSeq=${first.nextAfterSeq}&limit=2`);
+            expect(next.messages.map((entry: { seq: number }) => entry.seq)).toEqual([wakeRow.seq - 1, wakeRow.seq]);
+            expect(next.messages[1].content.v.content.data).toEqual(wake);
+            const before = await page(`beforeSeq=${wakeRow.seq - 1}&limit=2`);
+            expect(before.messages.map((entry: { seq: number }) => entry.seq).sort()).toEqual([hiddenRow.seq, hiddenRow.seq + 1]);
+            expect.soft(JSON.stringify(before)).not.toContain(hidden.message);
+            const stopPage = await page(`messageSeq=${stop.seq}`);
+            expect(readSessionStopTranscriptRecordV1(stopPage.messages[0].content.v.content.data))
+                .toEqual({ v: 1, rule: "idle_sessions", status: "requested", at: 123 });
+            const ownerPage = await page(`afterSeq=${hiddenRow.seq - 1}`, signed);
+            expect(ownerPage.messages[0].content.v.content.data).toEqual(hidden);
+
+            const liveMessage = (updates: unknown[], id: string, type = "new-message") => updates.map(update =>
+                (update as { body?: { t?: string; message?: { id: string } } }).body)
+                .find(body => body?.t === type && body.message?.id === id)?.message;
+            await vi.waitFor(() => {
+                expect(liveMessage(visitorUpdates, wakeRow.id)).toMatchObject({ seq: wakeRow.seq });
+                expect(liveMessage(ownerUpdates, hiddenRow.id)).toMatchObject({ content: { v: { content: { data: hidden } } } });
+            });
+            expect.soft(JSON.stringify(first)).not.toContain(hidden.message);
+            expect.soft(JSON.stringify(first)).not.toContain(unfamiliarPayload.content.detail);
+            expect.soft(liveMessage(visitorUpdates, unfamiliarRow.id)).toMatchObject({
+                seq: unfamiliarRow.seq, content: { t: "plain", v: { content: { data: { type: "message", message: "" } } } },
+            });
+            expect.soft(JSON.stringify(next.messages[0])).not.toContain(wait.profileId);
+            expect.soft(JSON.stringify(liveMessage(visitorUpdates, hiddenRow.id))).not.toContain(hidden.message);
+            expect.soft(JSON.stringify(await page(`messageSeq=${hiddenRow.seq}`))).not.toContain(hidden.message);
+            const byLocal = await app.inject({ method: "GET", url: `/v2/sessions/${sessionId}/messages/by-local-id/${encodeURIComponent(hiddenRow.localId!)}`, headers: headers(visitor.token) });
+            expect(byLocal.statusCode, byLocal.body).toBe(200);
+            expect.soft(byLocal.body).not.toContain(hidden.message);
+
+            const machine = await db.machine.create({ data: {
+                id: randomUUID(), accountId: owner.id, installationId: randomUUID(), active: true,
+                metadata: encodePlainMachineStoredContent({ host: "fixture", platform: "linux", happyCliVersion: "test",
+                    homeDir: "/home/test", happyHomeDir: "/home/test/.happier" }),
+                dataEncryptionKey: Buffer.from(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)),
+            } });
+            await db.accessKey.create({ data: { accountId: owner.id, machineId: machine.id, sessionId, data: "fixture-access" } });
+            await listen({ token: signed, clientType: "session-scoped", sessionId, machineId: machine.id });
+            const publisher = sockets.at(-1)!;
+            const method = `${sessionId}:${RPC_METHODS.TRANSCRIPT_READ_AFTER}`;
+            const pageFromComputer = { projection: "openedMessagesV1" as const, items: ownerPage.messages, nextCursor: String(hiddenRow.seq), truncated: false };
+            publisher.on(SOCKET_RPC_EVENTS.REQUEST, (_request, respond) => respond(pageFromComputer));
+            await new Promise<void>(resolve => {
+                publisher.once(SOCKET_RPC_EVENTS.REGISTERED, () => resolve());
+                publisher.emit(SOCKET_RPC_EVENTS.REGISTER, { method });
+            });
+            const rpcPage = await sockets[0]!.emitWithAck(SOCKET_RPC_EVENTS.CALL, { method, params: { maxItems: 2, projection: "openedMessagesV1" } });
+            expect(rpcPage).toMatchObject({ ok: true, result: { nextCursor: pageFromComputer.nextCursor } });
+            expect.soft(JSON.stringify(rpcPage)).not.toContain(hidden.message);
+            expect.soft(JSON.stringify(rpcPage)).not.toContain(unfamiliarPayload.content.detail);
+
+            const revisedContent = content(unfamiliarPayload);
+            await eventRouter.emitUpdate({ userId: owner.id,
+                payload: buildMessageUpdatedUpdate({ ...wakeRow, content: revisedContent }, sessionId, 20, randomUUID(), {
+                    append: { content: revisedContent, base: { updatedAt: wakeRow.updatedAt.getTime(), length: 0 } },
+                }),
+                recipientFilter: { type: "all-interested-in-session", sessionId },
+            });
+            await vi.waitFor(() => expect(liveMessage(visitorUpdates, wakeRow.id, "message-updated")).toMatchObject({
+                seq: wakeRow.seq, content: { t: "plain", v: { content: { data: { type: "message", message: "" } } } },
+            }));
             const pending = await app.inject({ method: "POST", url: `/v2/sessions/${sessionId}/pending`, headers: headers(visitor.token), payload: {
                 localId: "visitor-input", messageRole: "user", content: content({ role: "user", content: { type: "text", text: "hello" } }) } });
             expect(pending.statusCode, pending.body).toBe(200);

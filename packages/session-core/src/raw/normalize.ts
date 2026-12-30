@@ -10,6 +10,10 @@ import { readEmptyCanonicalTurnDiffToolCallId, shouldSuppressEmptyCanonicalTurnD
 import { SessionForkVisualOriginV1Schema } from '@happier-dev/protocol/sessions/board/forkVisualCopies';
 import { readSentSessionInputUserTextV1 } from '@happier-dev/protocol/prompts/systemPromptBaseV1';
 import { ACP_REPLAY_IMPORT_LOCAL_ID_PREFIX, EXTERNAL_SESSION_HISTORICAL_IMPORT_LOCAL_ID_PREFIX } from '@happier-dev/protocol/sessions/external/historicalImportIdentity';
+import { readSessionStopTranscriptRecordV1 } from '@happier-dev/protocol/machines/guard/sessionGuardStateV1';
+import { readMultiProviderPoolSwitchV1, readSessionTransitionDivider } from '@happier-dev/protocol/sessions/agentTransitionDivider';
+import { SESSION_FOLLOW_WAKE_EVENT_MESSAGE } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
+import { readSessionMessageInvocationV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageInvocationV1';
 import { TranscriptRawAgentEventV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { readTranscriptPeerSenderV1, type TranscriptPeerSenderV1 } from '@happier-dev/protocol/sessions/messages/transcriptPeerSenderV1';
@@ -272,6 +276,53 @@ export function isRawTranscriptEventRecord(input: unknown): input is RawTranscri
 
 export function readRawTranscriptEventPayload({ content }: RawTranscriptEventEnvelope): unknown {
     return (content.type === 'event' ? content : content.data).data;
+}
+
+type VisitorTranscriptEventVisibility = 'visible' | 'hidden' | 'waiting' | 'settled';
+
+const OWNER_EVENT_TYPES: ReadonlySet<AgentEvent['type']> = new Set<AgentEvent['type']>([
+    'connected-service-account-switch', 'connected-service-account-switch-attempt', 'connected-service-account-switch-deferral',
+    'connected-service-account-switch-deferral-completed', 'connected-service-account-switch-deferral-superseded',
+    'connected-service-runtime-auth-recovery', 'agent-quota-wait', 'agent-quota-recovered', 'limit-reached', 'agent-state-sharing-degraded',
+    'terminal-composer-draft-blocked',
+]);
+
+/** A wait before one of these is over: the limit or sign-in is back, or another account took over. */
+const SETTLES_WAIT: ReadonlySet<AgentEvent['type']> = new Set<AgentEvent['type']>([
+    'agent-quota-recovered', 'connected-service-runtime-auth-recovery', 'connected-service-account-switch',
+]);
+
+/**
+ * Whether an event row is the owner's alone, so that a visitor's frame doesn't draw it. The computer's own sentences
+ * (a missing plugin, a terminal that didn't open, a link to billing) can name anything of the owner's; only the
+ * records among them that the App words by itself stay.
+ */
+export function classifyVisitorTranscriptEvent(event: AgentEvent, localId?: string | null): VisitorTranscriptEventVisibility {
+    if (event.type === 'message' && event.message === ''
+        && (event.visitorWaitV1 === 'waiting' || event.visitorWaitV1 === 'settled')) return event.visitorWaitV1;
+    if (event.type === 'agent-quota-wait' || event.type === 'limit-reached'
+        || (event.type === 'terminal-composer-draft-blocked' && event.reason === 'idle_draft_guard')
+        || (event.type === 'connected-service-runtime-auth-recovery' && event.status !== 'recovered')) return 'waiting';
+    if (SETTLES_WAIT.has(event.type)) return 'settled';
+    if (event.type === 'mcp-binding-usage' || event.type === 'prompt-composition') return 'hidden';
+    return isOwnerOnlyEvent(event, localId) ? 'hidden' : 'visible';
+}
+
+export function isOwnerOnlyEvent(event: AgentEvent, localId: string | null | undefined): boolean {
+    // Without a value for every change the row falls back to the computer's sentence; a launch option can hold a folder.
+    if (event.type === 'runtime-config-outcome') return !event.changes?.length
+        || event.changes.some(change => change.key === 'launchOption' || (change.effective ?? change.requested ?? null) === null);
+    if (event.type !== 'message') return OWNER_EVENT_TYPES.has(event.type);
+    const row = { localId: localId ?? null, event };
+    if (readSessionTransitionDivider(row)) return readMultiProviderPoolSwitchV1(row) !== null;
+    return event.message !== SESSION_FOLLOW_WAKE_EVENT_MESSAGE
+        && readSessionStopTranscriptRecordV1(event) === null && readSessionMessageInvocationV1(event) === null;
+}
+
+/** Use the same retained-event reader as the raw transcript normalizer. */
+export function readStoredRawTranscriptEvent(raw: RawTranscriptEventEnvelope): AgentEvent | null {
+    const parsed = storedAgentEventSchema.safeParse(readRawTranscriptEventPayload(raw));
+    return parsed.success ? parsed.data : null;
 }
 
 function readExplicitAgentEvent(raw: RawRecord) {
