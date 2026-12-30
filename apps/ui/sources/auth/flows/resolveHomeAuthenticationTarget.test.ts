@@ -100,7 +100,7 @@ describe('resolveHomeAuthenticationTarget', () => {
 
     it.each([
         { authority: 'current_connection_observation', entered: 'https://named.example.test:8443', useCanonical: false,
-            endpoint: 'https://named.example.test:8443', certificate: 'https://named.example.test:8443' },
+            endpoint: 'https://named.example.test:8443', certificate: 'https://named.example.test', requiresConfirmation: true },
         { authority: 'advisory', entered: 'https://named.example.test:8443', useCanonical: false,
             endpoint: 'https://named.example.test:8443', certificate: 'https://named.example.test:8443' },
         { authority: 'current_connection_observation', entered: 'http://127.0.0.1:3033', useCanonical: false,

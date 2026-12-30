@@ -2363,28 +2363,40 @@ export function buildHomeConnectionDescriptorForProfile(profile: ServerProfile):
 }
 
 /** Project sign-in and certificate destinations from the saved Home's chosen address. */
-export function resolveSavedHomeAuthenticationAddresses(profile: ServerProfile): Readonly<{
+export function resolveSavedHomeAuthenticationAddresses(
+    profile: ServerProfile,
+    currentObservation?: (endpointUrl: string) => HomeConnectionDescriptorV1 | undefined,
+): Readonly<{
     endpointUrl: string;
     certificateTarget: HomeCertificateTarget;
+    certificateTargetFromObservation?: true;
 }> {
     const endpointUrl = resolveSavedProfileConnectionAddress(profile);
     const selection = readHomeAddressSelection(profile);
-    const advisoryOnly = profile.descriptorProvenance === 'advisory-only';
-    const descriptor = buildHomeConnectionDescriptorForProfile(profile);
+    const savedDescriptor = buildHomeConnectionDescriptorForProfile(profile);
+    const observed = currentObservation?.(endpointUrl);
+    const useObservation = observed !== undefined && observed.homeServerIdentityId === profile.serverIdentityId
+        && comparableUrlKey(observed.canonicalServerUrl) === comparableUrlKey(profile.canonicalServerUrl ?? profile.serverUrl)
+        && (!savedDescriptor || observed.revision > savedDescriptor.revision);
+    const descriptor = useObservation ? observed : savedDescriptor;
+    const advisoryOnly = profile.descriptorProvenance === 'advisory-only' && !useObservation;
     const keptEnteredAddress = selection?.enteredUrl === endpointUrl
         && (!selection.useCanonical || selection.canonicalServerUrl === endpointUrl);
     const declaredCertificateTarget = descriptor ? resolveHomeCertificateTarget({ descriptor }) : null;
+    const applicationUrlWasKept = isKeptHomeAddress(profile, endpointUrl);
     const useKeptHttps = keptEnteredAddress && resolveHomeClientCertificateOrigin(endpointUrl) !== null
         && (advisoryOnly || (endpointUrl !== selection.canonicalServerUrl
             && (!descriptor || declaredCertificateTarget?.status !== 'ready'
                 || (normalizeUrl(declaredCertificateTarget.applicationUrl) === normalizeUrl(descriptor.canonicalServerUrl)
-                    && resolveHomeCarrierPreferredTransport(descriptor) === 'https'))));
+                    && resolveHomeCarrierPreferredTransport(descriptor) === 'https'
+                    && (!applicationUrlWasKept || descriptor.endpoints.length > 1)))));
     return {
         endpointUrl,
+        ...(useObservation && !useKeptHttps ? { certificateTargetFromObservation: true as const } : {}),
         certificateTarget: resolveHomeCertificateTarget({
             applicationUrl: advisoryOnly && !useKeptHttps ? null : endpointUrl,
             descriptor: useKeptHttps ? null : descriptor,
-            applicationUrlWasKept: isKeptHomeAddress(profile, endpointUrl),
+            applicationUrlWasKept,
         }),
     };
 }

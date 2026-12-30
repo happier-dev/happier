@@ -363,7 +363,12 @@ async function runExecutableHomeAuthentication(
 > {
     const request = options.request;
     if (request.authority.purpose !== 'home') return;
-    const resolvedTarget = resolveHomeAuthenticationTarget(request.authority.target);
+    const homeTarget = request.authority.target;
+    const resolveTarget = () => resolveHomeAuthenticationTarget(homeTarget, request.execution.kind === 'mtls'
+        && options.verifiedServerFeatures ? {
+            verified: options.verifiedServerFeatures, ...homeTransportFields(options.transport),
+        } : undefined);
+    const resolvedTarget = resolveTarget();
     if (!resolvedTarget || options.signal?.aborted) return;
     const isPersonalHome = isPersonalHomeAuthenticationTarget(request.authority.target);
     if (options.accountContinuation?.homeServerIdentityId !== undefined
@@ -676,9 +681,8 @@ async function runExecutableHomeAuthentication(
             return { kind: 'certificate_failed', reason: 'no_https_address', gatewayUrl: applicationUrl };
         }
         const certificateTarget = { status: 'ready' as const, applicationUrl };
-        const homeTarget = request.authority.target;
         const targetIsCurrent = () => {
-            const current = resolveHomeAuthenticationTarget(homeTarget);
+            const current = resolveTarget();
             const currentTarget = current?.certificateTarget;
             return current?.serverId === resolvedTarget.serverId
                 && current.serverIdentityId === resolvedTarget.serverIdentityId
@@ -880,7 +884,8 @@ async function runExecutableHomeAuthentication(
             return;
         }
         if (needsBrowserHandoff) {
-            if (needsGatewayConfirmation) {
+            if (needsGatewayConfirmation
+                || (resolvedTarget.certificateTargetFromObservation && applicationUrl !== resolvedTarget.endpointUrl)) {
                 const identity = await verifyHomeEndpointIdentity({
                     canonicalServerUrl: resolvedTarget.canonicalServerUrl,
                     runtimeOrigin: applicationUrl,

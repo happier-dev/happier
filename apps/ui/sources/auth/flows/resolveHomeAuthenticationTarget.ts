@@ -9,6 +9,7 @@ import {
 } from '@happier-dev/protocol/auth/keyChallenge';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
+import { resolveCurrentVerifiedServerFeaturesSnapshotForTarget } from '@/sync/api/capabilities/serverFeaturesClient';
 
 import {
     getServerProfileById,
@@ -19,6 +20,7 @@ import {
 export type ResolvedHomeAuthenticationTarget = Readonly<{
     endpointUrl: string;
     certificateTarget: HomeCertificateTarget;
+    certificateTargetFromObservation?: true;
     canonicalServerUrl: string;
     /**
      * The address fact this flow did not receive from the endpoint it is about to
@@ -33,7 +35,11 @@ export type ResolvedHomeAuthenticationTarget = Readonly<{
     serverIdentityId: string;
 }>;
 
-export function resolveHomeAuthenticationTarget(target: HomeTargetInput): ResolvedHomeAuthenticationTarget | null {
+export function resolveHomeAuthenticationTarget(
+    target: HomeTargetInput,
+    featureObservation?: Omit<Parameters<typeof resolveCurrentVerifiedServerFeaturesSnapshotForTarget>[0],
+        'endpointUrl' | 'serverId' | 'serverIdentityId'>,
+): ResolvedHomeAuthenticationTarget | null {
     if (target.kind === 'saved_profile') {
         const profile = getServerProfileById(target.profileRef);
         const serverIdentityId = String(profile?.serverIdentityId ?? '').trim();
@@ -41,7 +47,10 @@ export function resolveHomeAuthenticationTarget(target: HomeTargetInput): Resolv
         const canonicalServerUrl = String(profile?.canonicalServerUrl ?? addressAnchorUrl).trim();
         if (!profile || !serverIdentityId || !addressAnchorUrl || !canonicalServerUrl) return null;
         return {
-            ...resolveSavedHomeAuthenticationAddresses(profile),
+            ...resolveSavedHomeAuthenticationAddresses(profile, featureObservation && (endpointUrl =>
+                resolveCurrentVerifiedServerFeaturesSnapshotForTarget({
+                    ...featureObservation, endpointUrl, serverId: profile.id, serverIdentityId,
+                })?.features.homeConnectionDescriptor)),
             canonicalServerUrl,
             addressAnchorUrl,
             serverId: profile.id,

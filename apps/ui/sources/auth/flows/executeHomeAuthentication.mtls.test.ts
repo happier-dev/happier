@@ -590,7 +590,8 @@ describe('executeHomeAuthentication native mTLS', () => {
         try {
             const home = await adoptHomeProfile({
                 descriptor: { v: 1, homeServerIdentityId: 'srv_kept_certificate_home', revision: 1,
-                    canonicalServerUrl: own + suffix, endpoints: [{ kind: 'https', url: own }] },
+                    canonicalServerUrl: own + suffix,
+                    endpoints: [{ kind: 'https', url: own }, { kind: 'https', url: kept }] },
                 source: 'url',
                 descriptorAuthority: 'current_connection_observation',
                 addressSelection: { serverIdentityId: 'srv_kept_certificate_home', enteredUrl: kept, canonicalServerUrl: own, useCanonical: false },
@@ -958,7 +959,11 @@ describe('executeHomeAuthentication native mTLS', () => {
         )).value).toBeNull();
     });
 
-    it.each(['asked', 'unattended'] as const)('uses the mixed Home gateway only when %s', async decision => {
+    it.each([
+        { decision: 'asked', topology: 'mixed' },
+        { decision: 'unattended', topology: 'mixed' },
+        { decision: 'unattended', topology: 'https-only' },
+    ] as const)('uses the $topology Home gateway only when asked ($decision)', async ({ decision, topology }) => {
         const serverIdentityId = 'srv_mixed_certificate_gateway';
         const gateway = 'https://named-gateway.example.test:8443/happier';
         const kept = 'https://kept-gateway.example.test:9443/other';
@@ -985,7 +990,9 @@ describe('executeHomeAuthentication native mTLS', () => {
         });
         const home = await adoptHomeProfile({
             descriptor: { v: 1, homeServerIdentityId: serverIdentityId, revision: 1, canonicalServerUrl: gateway,
-                endpoints: [{ kind: 'https', url: gateway }, { kind: 'iroh', endpointId: 'a'.repeat(64) }] },
+                endpoints: [{ kind: 'https', url: gateway },
+                    ...(topology === 'mixed' ? [{ kind: 'iroh' as const, endpointId: 'a'.repeat(64) }] : []),
+                ] },
             source: 'url',
             descriptorAuthority: 'current_connection_observation',
             addressSelection: { serverIdentityId, enteredUrl: kept, canonicalServerUrl: gateway, useCanonical: false },
@@ -1136,14 +1143,14 @@ describe('executeHomeAuthentication native mTLS', () => {
         }
     });
 
-    it('never sends the certificate chosen for a kept address to the address the Home names', async () => {
+    it('uses the certificate bound to the kept advertised address', async () => {
         const serverIdentityId = 'srv_kept_native_certificate';
         const named = 'https://named-native.example.test';
         const kept = `${named}:8443`;
         boundary.approvedCertificateOrigin.current = new URL(kept).origin;
         const home = await adoptHomeProfile({
             descriptor: { v: 1, homeServerIdentityId: serverIdentityId, revision: 1, canonicalServerUrl: named,
-                endpoints: [{ kind: 'https', url: named }] },
+                endpoints: [{ kind: 'https', url: named }, { kind: 'https', url: kept }] },
             source: 'url',
             descriptorAuthority: 'current_connection_observation',
             addressSelection: { serverIdentityId, enteredUrl: kept, canonicalServerUrl: named, useCanonical: false },

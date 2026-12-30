@@ -42,9 +42,12 @@ const authMock = vi.hoisted(() => ({
 }));
 
 const serverFetchMock = vi.hoisted(() => vi.fn());
-const homeLocation = vi.hoisted(() => ({ url: 'https://relay.example.test', explicit: false }));
+const homeLocation = vi.hoisted((): { url: string; explicit: boolean; kept?: boolean; canonicalUrl?: string } => ({
+    url: 'https://relay.example.test', explicit: false,
+}));
 const modalAlertMock = vi.hoisted(() => vi.fn());
 const modalAlertAsyncMock = vi.hoisted(() => vi.fn<IModal['alertAsync']>(async () => {}));
+const gatewayConfirm = vi.hoisted(() => vi.fn<IModal['confirm']>());
 const modalShowMock = vi.hoisted(() => vi.fn<IModal['show']>(() => 'modal-id'));
 const trackAccountCreatedMock = vi.hoisted(() => vi.fn());
 const activeServerSwitchMock = vi.hoisted(() => vi.fn(async () => 'switched' as const));
@@ -56,7 +59,7 @@ function buildWelcomeFeaturesResponse() {
         ...response,
         capabilities: {
             ...response.capabilities,
-            server: { canonicalServerUrl: homeLocation.url },
+            server: { canonicalServerUrl: homeLocation.canonicalUrl ?? homeLocation.url },
             serverIdentity: { serverIdentityId: 'srv_home_a' },
             auth: {
                 ...response.capabilities.auth,
@@ -210,7 +213,7 @@ vi.mock('react-native-keyboard-controller', () => ({}));
 
 vi.mock('@/modal', async () => {
     const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
-    return createModalModuleMock({ spies: { show: modalShowMock, alert: modalAlertMock, alertAsync: modalAlertAsyncMock } }).module;
+    return createModalModuleMock({ spies: { confirm: gatewayConfirm, show: modalShowMock, alert: modalAlertMock, alertAsync: modalAlertAsyncMock } }).module;
 });
 
 vi.mock('@/sync/domains/server/activeServerSwitch', async (importOriginal) => {
@@ -296,8 +299,12 @@ vi.mock('@/sync/domains/server/serverProfiles', async (importOriginal) => {
             id: 'server-a',
             name: 'Example Home',
             serverUrl: homeLocation.url,
-            canonicalServerUrl: homeLocation.url,
+            canonicalServerUrl: homeLocation.canonicalUrl ?? homeLocation.url,
             serverIdentityId: 'srv_home_a',
+            ...(homeLocation.kept ? { addressSelection: {
+                enteredUrl: homeLocation.url, canonicalServerUrl: homeLocation.canonicalUrl ?? homeLocation.url, useCanonical: false,
+                selectedBy: 'person', serverIdentityId: 'srv_home_a',
+            } } : {}),
         } : null,
     };
 });
@@ -323,7 +330,8 @@ vi.mock('@/encryption/libsodium.lib', () => ({
 
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-    return createTextModuleMock({ translate: (key: string) => key });
+    return createTextModuleMock({ translate: (key, values) => key === 'homesJourneys.certificate.gatewayQuestionBody'
+        ? String(values?.address) : key });
 });
 
 describe('PreAuthOnboardingWizardEntry shell integration', () => {
@@ -334,6 +342,8 @@ describe('PreAuthOnboardingWizardEntry shell integration', () => {
         routerMocks.params = {};
         homeLocation.url = 'https://relay.example.test';
         homeLocation.explicit = false;
+        delete homeLocation.kept;
+        delete homeLocation.canonicalUrl;
         previousAuthHistory = onboardingAuthHistoryState.read('completed');
         // This suite exercises the returning-user shell; first-time entry belongs to the Journey host suite.
         onboardingAuthHistoryState.set('completed', true);
@@ -379,6 +389,56 @@ describe('PreAuthOnboardingWizardEntry shell integration', () => {
         routerMocks.push.mockClear();
         routerMocks.replace.mockClear();
         routerMocks.back.mockClear();
+    });
+
+    it.each([
+        { kept: false, gatewayIsCanonical: false },
+        { kept: true, gatewayIsCanonical: false },
+        { kept: true, gatewayIsCanonical: true },
+    ])('starts the Welcome certificate shortcut at the advertised gateway (kept: $kept, canonical gateway: $gatewayIsCanonical)', async ({ kept, gatewayIsCanonical }) => {
+        const gateway = 'https://gateway.example.test:8443';
+        homeLocation.explicit = true;
+        homeLocation.kept = kept;
+        homeLocation.canonicalUrl = gatewayIsCanonical ? gateway : homeLocation.url;
+        gatewayConfirm.mockReset();
+        gatewayConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+        serverFetchMock.mockImplementation(async (path: string) => {
+            if (path !== '/v1/features') return new Response(null, { status: 404 });
+            const features = buildWelcomeFeaturesResponse();
+            return Response.json({
+                ...features,
+                capabilities: { ...features.capabilities, auth: { ...features.capabilities.auth,
+                    methods: [{ id: 'mtls', actions: [{ id: 'login', mode: 'keyless', enabled: true }] }],
+                } },
+                homeConnectionDescriptor: {
+                    v: 1, revision: 1, homeServerIdentityId: 'srv_home_a', canonicalServerUrl: homeLocation.canonicalUrl,
+                    endpoints: [{ kind: 'https', url: gateway }],
+                },
+            });
+        });
+        const navigate = vi.fn<(url: string) => void>();
+        const browser = await installBrowserRuntimeForTests({ url: 'https://app.example.test/', onNavigate: navigate });
+        try {
+            const { PreAuthOnboardingWizardEntry } = await import('./PreAuthOnboardingWizardEntry');
+            const screen = await renderScreen(<PreAuthOnboardingWizardEntry />);
+            const shortcut = () => ['welcome-mtls-login', 'welcome-mtls-primary', 'welcome-way-mtls']
+                .find(id => screen.findByTestId(id));
+            await vi.waitFor(() => expect(shortcut()).toBeDefined());
+            expect(gatewayConfirm).not.toHaveBeenCalled();
+            expect(navigate).not.toHaveBeenCalled();
+            expect(serverFetchMock.mock.calls.some(([path]) => path === '/v1/auth/mtls/start')).toBe(false);
+            await screen.pressByTestIdAsync(shortcut()!);
+            if (kept) {
+                expect(gatewayConfirm).toHaveBeenCalledWith('homesJourneys.certificate.gatewayQuestion', gateway, expect.anything());
+                expect(navigate).not.toHaveBeenCalled();
+                await screen.pressByTestIdAsync(shortcut()!);
+            }
+            await vi.waitFor(() => expect(navigate).toHaveBeenCalledOnce());
+            const start = new URL(navigate.mock.calls[0]![0]);
+            expect(start.origin + start.pathname).toBe(gateway + '/v1/auth/mtls/start');
+        } finally {
+            browser.restore();
+        }
     });
 
     it('opens the public Home step inside the welcome pane', async () => {
