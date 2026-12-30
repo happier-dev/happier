@@ -4,12 +4,13 @@ import type { ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machine
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
 import { readManagedLaunchName } from '@/components/approvals/approvalReferenceReading';
+import { controllerRequired } from '@/components/settings/machines/managed/managedCreationPresentation';
 import { isManagedMachineAsleep, type ManagedMachineCreationProgress } from '@/components/settings/machines/managed/managedMachineCreation';
 import { presentManagedCreationRun } from '@/components/settings/machines/managed/managedCreationProgressPresentation';
 import { isManagedMachineResourceAbsent } from '@/components/settings/machines/managed/managedMachineResource';
 import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
 import { presentWorkflowRunMachineWait } from '@/components/work/status/workflowWorkStatusFacts';
-import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
+import { useMachinePresenceSummary, type MachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { readManagedMachineIncludedHours, type ManagedMachineIncludedHoursV1 } from '@/sync/ops/machines/managedMachineReadBasis';
 import { t } from '@/text';
 
@@ -65,15 +66,13 @@ function readComputerStartProgress(machine: ManagedMachineReadSnapshotV1): Manag
 }
 
 /** The current wait for a Run's cloud computer, including a Start interrupted by Suspend. */
-export function describeComputerStart(machine: ManagedMachineReadSnapshotV1): string | null {
+export function describeComputerStart(machine: ManagedMachineReadSnapshotV1, controller: MachinePresenceSummary): string | null {
     const progress = readComputerStartProgress(machine);
     if (!progress) return null;
     const name = readManagedLaunchName(machine) ?? t('common.machine');
     if (machine.desired === 'stop') return t('workflows.run.waitsForMachineOnline', { machine: name });
-    if (progress.kind === 'acquiring' && machine.controller && !machine.submittedNativeEffect) {
-        return t('managedMachines.controller.requiredUnnamed');
-    }
     if (isManagedMachineAsleep(machine)) return t('managedWake.starting', { machine: name });
+    if (progress.kind === 'acquiring' && controller.presenceOnline === false) return controllerRequired(controller.name);
     const start = presentManagedCreationRun(name, progress);
     return start ? joinHappierFacts(start.title, start.steps.find(step => step.state === 'running' && step.id !== 'create')?.label) : null;
 }
@@ -94,11 +93,12 @@ export function useWorkflowRunComputerStart(serverId: string | null | undefined,
     const homes = React.useMemo(() => runId && serverId ? [serverId] : [], [runId, serverId]);
     const { machinesByServerId } = useManagedMachineInventory(homes);
     const machine = runId && serverId ? machinesByServerId[serverId]?.find(row => row.creationRequestId === runId) : undefined;
+    const controller = useMachinePresenceSummary(serverId, machine?.controller?.machineId);
     const noRoom = queued?.errorCode === WORKFLOW_RUN_PRESET_LIMIT_WAIT_V1 ? t('workflows.run.waitsForPresetRoom') : null;
     if (waiting?.machineId && assigned.name) {
         const reachable = assigned.reachability === 'unknown' ? undefined : assigned.reachability === 'reachable';
         const start = queued && assigned.nativeState === 'starting' ? t('managedWake.starting', { machine: assigned.name }) : null;
         return presentWorkflowRunMachineWait(waiting.state, { reachable, name: assigned.name, start }) ?? noRoom;
     }
-    return machine ? describeComputerStart(machine) : noRoom;
+    return machine ? describeComputerStart(machine, controller) : noRoom;
 }

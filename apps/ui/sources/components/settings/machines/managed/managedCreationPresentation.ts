@@ -23,6 +23,10 @@ import { managedControlRetentionIntents } from './managedRetentionPresentation';
 import { isManagedControllerCandidate } from '@/sync/domains/machines/identity/filterVisibleMachines';
 export { isManagedMachineResourceAbsent } from './managedMachineResource';
 
+export function controllerRequired(name: string | null | undefined): string {
+    return name == null ? t('managedMachines.controller.requiredUnnamed') : t('managedMachines.controller.required', { controller: name });
+}
+
 export function canPresentManagedMachineControl(
     accountId: string | undefined,
     machine: Pick<ManagedMachineReadSnapshotV1, 'custodianAccountId'>,

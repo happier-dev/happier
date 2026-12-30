@@ -6,6 +6,7 @@ import { publishPresentationNotice } from '@/components/sessions/presentation/pr
 import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { isArtifactInventoryLoaded } from '@/sync/domains/artifacts/artifactInventory';
+import { useMachinePresenceSummaries } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { EMPTY_STORAGE_SCOPE } from '@/sync/domains/state/storageSubscriptions';
 import { useStorage } from '@/sync/domains/state/storage';
@@ -70,6 +71,8 @@ export function useWorkflowRunsStartingComputer(serverId: string | null | undefi
         const run = readStartingRun(machine);
         return run && (workflow === undefined || run.workflow === workflow) ? [{ machine, run }] : [];
     }), [machines, workflow]);
+    const controllerIds = React.useMemo(() => starting.map(({ machine, run }) => run.errorCode ? '' : machine.controller?.machineId ?? ''), [starting]);
+    const controllers = useMachinePresenceSummaries(serverId, controllerIds);
     const asking = React.useMemo(() => starting.filter(({ machine, run }) =>
         run.errorCode === 'approval_required' && machine.enrolledMachineId), [starting]);
     const openQuestions = useStorage(useShallow(state => {
@@ -131,13 +134,13 @@ export function useWorkflowRunsStartingComputer(serverId: string | null | undefi
                     line: t('workflows.destination.now.newComputerAsks'), detail: t('workflows.destination.now.newComputerAsksWhere') }
                     : run.errorCode ? { state: 'failed', mark: describeWorkflowRunState('failed'), line: describeFailure(run.errorCode, 'start') }
                     : { state: 'queued', mark: describeWorkflowRunState('claimed'),
-                        line: describeComputerStart(machine) ?? describeWorkflowRunState('queued').label }),
+                        line: describeComputerStart(machine, controllers[index]!) ?? describeWorkflowRunState('queued').label }),
                 route: run.errorCode === 'approval_required' ? '/inbox?view=needs_you' : `/settings/machines/managed/${encodeURIComponent(machine.id)}?serverId=${encodeURIComponent(serverId!)}`,
                 ...(run.errorCode ? {} : { cancel: () => fireAndForget(cancel(machine, run.runId), { tag: 'workflowRunComputer.cancel' }) }),
                 cancelling: cancelling === machine.id,
             }];
         });
-    }, [awaitingQuestion, cancel, cancelling, keys, known, openQuestions, readTitle, serverId, starting]);
+    }, [awaitingQuestion, cancel, cancelling, controllers, keys, known, openQuestions, readTitle, serverId, starting]);
 }
 
 function describeFailure(rawCode: string, scope?: 'start'): string {

@@ -89,7 +89,7 @@ import { describeManagedLifecycleState, describeManagedNativePower, resolveManag
 import { answerManagedCreationEstablish } from './managedCreationPrompt';
 import { useMachineRecovery } from '@/hooks/machine/useMachineRecovery';
 import { isMachineVisibleForSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
-import { canPresentManagedMachineControl, canStartManagedMachine, managedConfirmedAbsenceState, managedCreationState, readManagedStartRefusalCode, currentManagedCreationOperation, isManagedMachineBeingDeleted, describeManagedComputerKeyUnavailable, describeManagedCreation, isManagedMachineDefinitelyAbsent, isManagedMachineResourceAbsent, managedReceiptPowerIntents, readManagedInstallationPrompt, isManagedGuestPayloadStale, buildManagedInstallationRetryInput, isAssignedManagedController, readManagedDeletionController, type ManagedCreationContext } from './managedCreationPresentation';
+import { canPresentManagedMachineControl, canStartManagedMachine, controllerRequired, managedConfirmedAbsenceState, managedCreationState, readManagedStartRefusalCode, currentManagedCreationOperation, isManagedMachineBeingDeleted, describeManagedComputerKeyUnavailable, describeManagedCreation, isManagedMachineDefinitelyAbsent, isManagedMachineResourceAbsent, managedReceiptPowerIntents, readManagedInstallationPrompt, isManagedGuestPayloadStale, buildManagedInstallationRetryInput, isAssignedManagedController, readManagedDeletionController, type ManagedCreationContext } from './managedCreationPresentation';
 import { openInboxMachineSignInTarget, useInboxMachineSignInItems } from '@/hooks/inbox/useInboxMachineSignInItems';
 import type { InboxMachineSignInTarget } from '@/components/inbox/inboxItems';
 import { describeMachineSignInRefusal } from '@/components/inbox/cards/MachineSignInConfirm';
@@ -148,10 +148,6 @@ const PENDING_READ = Object.freeze({ kind: 'loading' } as const);
 function controllerNameOrPending(controller: Parameters<typeof getMachineDisplayName>[0], list: Parameters<typeof getMachineDisplayName>[1] | null): string | null | undefined {
     if (controller ? isMachineDisplayHydrating(controller) : !list) return null;
     return getMachineDisplayName(controller, list ?? []) ?? undefined;
-}
-
-function controllerRequired(name: string | null | undefined): string {
-    return name == null ? t('managedMachines.controller.requiredUnnamed') : t('managedMachines.controller.required', { controller: name });
 }
 
 export function ManagedMachineSections(props: SectionProps) {

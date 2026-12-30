@@ -64,7 +64,8 @@ it('follows the computer made for a waiting Run through each step as the Home pu
         retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false, ...over });
     const resource = { contributionRef: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, value: { id: 'vm-one' } };
     const preset = { id: 'preset', revision: 1, contentEncryptionMode: 'plain' as const };
-    let current = row({});
+    const controller = { machineId: 'external-controller', installationId: 'its-installation' };
+    let current = row({ controller });
     const homes = await serveAccountHomes({
         homes: [{ key: 'a', serverUrl: 'https://run-computer-start.test', serverIdentityId: homeId, accountId: 'owner' }],
         route: request => request.path === '/v1/machines/managed/actions/list' ? Response.json({ machines: [current] })
@@ -84,9 +85,16 @@ it('follows the computer made for a waiting Run through each step as the Home pu
         const other = await renderHook(() => useWorkflowRunComputerStart(serverId, { ...waiting, id: 'run-2' }, true));
         const running = await renderHook(() => useWorkflowRunComputerStart(serverId, { ...waiting, state: 'running' }, true));
         await waitForHomeGovernance(() => expect(shown.getCurrent()).toBe(starting));
-        const controller = { machineId: 'external-controller', installationId: 'its-installation' };
-        await push(row({ controller }));
-        await waitForHomeGovernance(() => expect(shown.getCurrent()).toBe(t('managedMachines.controller.requiredUnnamed')));
+        const showController = (active: boolean) => act(async () => {
+            const at = Date.now();
+            getStorage().getState().applyMachines([createMachineFixture({ id: controller.machineId,
+                installationId: controller.installationId, updatedAt: at, active, activeAt: active ? at : at - 3_600_000,
+                metadata: { ...createMachineFixture().metadata!, displayName: 'Manager' } })]);
+        });
+        await showController(false);
+        await waitForHomeGovernance(() => expect(shown.getCurrent()).toBe(t('managedMachines.controller.required', { controller: 'Manager' })));
+        await showController(true);
+        await waitForHomeGovernance(() => expect(shown.getCurrent()).toBe(starting));
         await push(row({ controller, submittedNativeEffect: { requestId: waiting.id, intentRevision: 1, intent: 'start', controller } }));
         await waitForHomeGovernance(() => expect(shown.getCurrent()).toBe(starting));
         await push(row({ allocation: 'bound', resource }));
