@@ -2,18 +2,21 @@ import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
-import type { AgentAcpRuntimeOptions, AgentSessionRuntime, AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentAcpRuntimeOptions, AgentSessionRuntime, AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createAntigravityAgentRuntime } from '../../../../../../../packages/plugins/antigravity/src/agent/runtime/factory';
 import { createAntigravityExternalSessionsContribution } from '../../../../../../../packages/plugins/antigravity/src/agent/cliPrint/externalSessions';
 import { PLUGIN_MANIFEST as ANTIGRAVITY_MANIFEST } from '../../../../../../../packages/plugins/antigravity/src/manifest';
 import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
+import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { createExternalSessionsInvocationFixture } from '@/testkit/backends/externalSessionFixtures';
 import { createPublicAcpSession, type PublicAcpComposerDependencies } from './createPublicAcpSession';
 
-it('reopens the native conversation in the selected isolated profile', async () => {
+it('uses the selected isolated profile for conversation history and native error evidence', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'antigravity-retained-'));
   const profile = join(await realpath(cwd), 'isolated');
   const nativeId = 'c3424f60-c173-4a2b-9011-5df2e911e44f';
+  const warning = 'Individual quota reached. Resets in 2h.';
+  const warningChunk = `\n⚠ ${warning}\n`;
   const script = writeAcpTestAgentScript({ dir: cwd, fileName: 'agy.mjs', source: `
     import { mkdirSync, writeFileSync } from 'node:fs';
     import { join } from 'node:path';
@@ -33,6 +36,20 @@ it('reopens the native conversation in the selected isolated profile', async () 
           { id: 'b', type: 'PLANNER_RESPONSE', text: 'Isolated reply' },
         ];
         writeFileSync(join(logs, 'transcript_full.jsonl'), rows.map(row => JSON.stringify(row) + '\\n').join(''));
+      }
+      if (request.method === 'session/prompt') {
+        const sessionId = request.params.sessionId;
+        const conversations = join(profile, 'antigravity-cli', 'conversations');
+        mkdirSync(conversations, { recursive: true });
+        writeFileSync(join(conversations, sessionId + '.db'), 'invalid sqlite database');
+        for (const text of ['Partial response.', ${JSON.stringify(warningChunk)}]) {
+          process.stdout.write(JSON.stringify({
+            jsonrpc: '2.0', method: 'session/update', params: {
+              sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } },
+            },
+          }) + '\\n');
+        }
+        result = { stopReason: 'end_turn' };
       }
       process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) + '\\n');
     }
@@ -78,6 +95,18 @@ it('reopens the native conversation in the selected isolated profile', async () 
       ] } });
     await rm(join(brainDir, nativeId, '.system_generated', 'logs', 'transcript_full.jsonl'));
     expect(await reader.resolveLinkIdentity(request)).toMatchObject({ ok: false, code: 'candidate_not_found' });
+
+    const events: AgentSessionRuntimeEvent[] = [];
+    const watch = session.watch(event => { events.push(event); });
+    try {
+      await session.send({ inputIds: ['prompt'], input: { text: 'Reply' }, delivery: { kind: 'newTurn', turnId: 'turn' } });
+      await expect.poll(() => events.some(event => event.kind === 'turn-failed' || event.kind === 'turn-complete')).toBe(true);
+      const failure = events.find(event => event.kind === 'turn-failed');
+      expect(failure?.diagnostic).toMatchObject({ code: 'acp_turn_failed', message: warning });
+      const issue = classifyPrimarySessionRuntimeIssue({ provider: 'antigravity', cause: 'session_error', error: failure?.diagnostic });
+      expect(issue).toMatchObject({ source: 'agent_session_error', sanitizedPreview: warning });
+      expect(issue).not.toHaveProperty('usageLimit');
+    } finally { watch.dispose(); }
   } finally {
     try { await session?.dispose(); } finally { await rm(cwd, { recursive: true, force: true }); }
   }
