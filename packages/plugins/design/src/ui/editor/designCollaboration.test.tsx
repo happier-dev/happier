@@ -811,6 +811,61 @@ describe('Design collaboration', () => {
         expect(onComment.mock.calls[2]?.[4]).toBeUndefined();
     });
 
+    it.each(['Alex', 'Bella'])('reopens a guest reply after a lost response and posts to %s', async finalGuest => {
+        const work = createPricingWork();
+        const frameId = 'pricing-page';
+        const layerId = layerIdByName(work, frameId, 'Start a Team');
+        const guest = (id: string, name: string) => ({
+            id, createdAt: 1, hidden: false, author: 'guest' as const,
+            content: { parts: [{ t: 'text' as const, text: 'Looks good' }], publicReview: { name, pin: { frameId, nodeId: layerId } } },
+        });
+        const first = guest('first-guest', 'Alex');
+        const second = guest('second-guest', 'Bella');
+        const comments = projectDesignLinkReview([first, { ...second, replyTo: first.id }],
+            { artifactId: 'work-1', shareId: 'share-1' }, work);
+        let stored = { text: '' };
+        const request: NonNullable<PluginUiHostApi['deviceState']> = async mutation => {
+            if (mutation.operation === 'update') stored = { ...stored, ...mutation.set };
+            return { status: 'ready', value: stored };
+        };
+        const onComment = vi.fn<NonNullable<DesignCanvasEditorProps['onComment']>>()
+            .mockResolvedValueOnce({ accepted: false, outcomeUnknown: true })
+            .mockResolvedValueOnce({ accepted: true });
+        const editor = await mount({ work, chrome: 'touch', comments, initialSelection: null, onComment,
+            commentDraftDevice: { request, key: 'pricing-draft' } });
+        onTestFinished(editor.unmount);
+        const pin = editor.container.querySelector<HTMLButtonElement>('.dce-pin')!;
+        const thread = () => editor.container.querySelector('.dce-thread')!;
+        const recipient = () => thread().querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')!;
+        const choose = async (name: string) => {
+            await act(async () => recipient().click());
+            const option = [...thread().querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')]
+                .find(item => item.textContent?.trim() === name);
+            await act(async () => option!.click());
+        };
+
+        await act(async () => pin.click());
+        await choose('Bella');
+        await writeNote(thread(), 'Thanks for your feedback.');
+        await act(async () => editor.button('Post comment')!.click());
+        await choose('Alex');
+        if (finalGuest === 'Bella') await choose('Bella');
+        await act(async () => editor.button('Cancel')!.click());
+        await act(async () => pin.click());
+        expect(recipient().getAttribute('aria-label')).toBe(finalGuest);
+        await act(async () => editor.button('Post comment')!.click());
+
+        const [submitted, retried] = onComment.mock.calls;
+        expect(submitted?.[4]).toBe(second.id);
+        if (finalGuest === 'Bella') expect(retried).toEqual(submitted);
+        else {
+            expect(retried?.[1]).toBe(submitted?.[1]);
+            expect(retried?.[4]).toBeUndefined();
+            expect(retried?.[5]).not.toBe(submitted?.[5]);
+        }
+        expect(thread().querySelector('textarea')?.value).toBe('');
+    });
+
     it('keeps the existing reply when a sticker retry opens its thread', async () => {
         const work = createPricingWork();
         const frameId = 'pricing-page';
@@ -949,7 +1004,8 @@ describe('Design collaboration', () => {
         }
     });
 
-    it('retries an unconfirmed root at its original destination after posting a sticker', async () => {
+    it.each(['unknown before sticker', 'unknown after sticker', 'accepted after sticker'] as const)(
+        'reopens a root comment and keeps its destination when the answer is %s', async answer => {
         const work = createPricingWork();
         const frameId = 'pricing-page';
         const layerId = layerIdByName(work, frameId, 'Start a Team');
@@ -963,8 +1019,9 @@ describe('Design collaboration', () => {
             if (mutation.operation === 'update') drafts.set(mutation.key, { ...(drafts.get(mutation.key) ?? mutation.initial), ...mutation.set });
             return { status: 'ready', value: drafts.get(mutation.key) ?? null };
         };
+        const first = Promise.withResolvers<{ accepted: boolean; outcomeUnknown?: true }>();
         const onComment = vi.fn<NonNullable<DesignCanvasEditorProps['onComment']>>()
-            .mockResolvedValueOnce({ accepted: false, outcomeUnknown: true })
+            .mockImplementationOnce(() => first.promise)
             .mockResolvedValueOnce({ accepted: true, threadId: thread.id })
             .mockResolvedValueOnce({ accepted: true });
         const props = { work, chrome: 'touch' as const, initialFeedback: { frameId, layerId, audience: 'discussion' as const },
@@ -975,16 +1032,36 @@ describe('Design collaboration', () => {
             await writeNote(editor.container.querySelector('.dce-thread')!, 'Retry this root.');
             await act(async () => editor.button('Post comment')!.click());
             expect(onComment.mock.calls[0]?.[2]).toBeNull();
-            await act(async () => editor.button('Add expression')!.click());
-            expect(editor.container.querySelector('textarea')?.value).toBe('');
+            if (answer === 'unknown before sticker') {
+                await act(async () => first.resolve({ accepted: false, outcomeUnknown: true }));
+            }
         } finally {
             await editor.unmount();
         }
         const reopened = await mount(props);
-        onTestFinished(reopened.unmount);
-        expect(reopened.container.querySelector('textarea')?.value).toBe('Retry this root.');
-        await act(async () => reopened.button('Post comment')!.click());
-        expect(onComment.mock.calls[2]).toEqual(onComment.mock.calls[0]);
+        try {
+            expect(reopened.container.querySelector('textarea')?.value).toBe('Retry this root.');
+            await act(async () => reopened.button('Add expression')!.click());
+            expect(onComment.mock.calls[1]?.[1]).toMatchObject({ text: '', expressions: [refusedMedia[0]] });
+            if (answer === 'unknown after sticker') {
+                await act(async () => first.resolve({ accepted: false, outcomeUnknown: true }));
+            } else if (answer === 'accepted after sticker') {
+                await act(async () => first.resolve({ accepted: true }));
+            }
+            expect(reopened.container.querySelector('textarea')?.value).toBe('');
+        } finally {
+            await reopened.unmount();
+        }
+        const root = await mount(props);
+        onTestFinished(root.unmount);
+        if (answer === 'accepted after sticker') {
+            expect(root.container.querySelector('textarea')?.value).toBe('');
+            expect(root.button('Post comment')?.disabled).toBe(true);
+        } else {
+            expect(root.container.querySelector('textarea')?.value).toBe('Retry this root.');
+            await act(async () => root.button('Post comment')!.click());
+            expect(onComment.mock.calls[2]).toEqual(onComment.mock.calls[0]);
+        }
     });
 
     it('addresses the first note of someone who can only look to the design, and leaves the agent as their other choice', async () => {

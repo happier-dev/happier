@@ -513,7 +513,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   type Discussion = {
     first: DiscussionOpenedMessageV1;
     canvas?: Parameters<typeof projectDesignDiscussionRead>[5];
-    messages: Map<string, ReturnType<typeof projectDesignDiscussionMessage> & { order: number }>;
+    messages: Map<string, ReturnType<typeof projectDesignDiscussionMessage> & { order: number; reactionWriteStart?: number }>;
     throughSeq?: number;
     /** The newest message the Discussion list has reported. */
     listedSeq?: number;
@@ -861,11 +861,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         const result = await readDesignDiscussionMessages(input.executeAction, ref.serverId,
           { discussionId, ...(afterSeq === undefined ? {} : { afterSeq }) }, signal);
         if (!active() || !result) return;
-        let changed = false;
-        for (const message of result.messages) changed = storeMessage(discussion, message, order) || changed;
         discussion.throughSeq = Math.max(discussion.throughSeq ?? 0, result.throughSeq);
         if (readAll) { readOnOpen = false; discussion.readAtChange = change; }
-        if (changed) { projectDiscussion(discussion); render(); }
+        storeReadMessages(discussion, result.messages, order, signal);
       } catch (error) {
         const message = await refusalText(error, say('plugins.design.ui.thisDiscussionCouldNotBe', 'This discussion could not be opened.'));
         if (active()) input.onStatus(message);
@@ -900,13 +898,13 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return () => { lifetime.abort(); void dispose?.(); };
   }
 
-  function storeMessage(discussion: Discussion, message: DiscussionOpenedMessageV1, order = ++messageOrder) {
+  function storeMessage(discussion: Discussion, message: DiscussionOpenedMessageV1, order = ++messageOrder, reactionWriteStart?: number) {
     const present = discussion.messages.get(message.id);
     if (present && present.order > order) return false;
     const disposition = present?.row.docEditProposalDispositionV1;
     // A read begun before the local decision can return the earlier open state.
     if (disposition && disposition.state !== 'open' && message.docEditProposalDispositionV1?.state === 'open') return false;
-    discussion.messages.set(message.id, { ...projectDesignDiscussionMessage(message, input.selfAccountId), order });
+    discussion.messages.set(message.id, { ...projectDesignDiscussionMessage(message, input.selfAccountId), order, reactionWriteStart });
     if (continuation?.ref.discussion.discussionId === discussion.first.discussionId) {
       const content = message.content;
       const target = content && 'kind' in content && content.kind === 'canvas_edit_proposal' ? content.proposal.target : undefined;
@@ -926,6 +924,23 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return true;
   }
 
+  function storeReadMessages(discussion: Discussion, rows: readonly DiscussionOpenedMessageV1[], order: number, signal: AbortSignal) {
+    let changed = false;
+    const conflicts: number[] = [];
+    for (const row of rows) {
+      const current = discussion.messages.get(row.id);
+      if (current && current.order > order && current.reactionWriteStart !== undefined
+          && current.reactionWriteStart < order
+          && !pluginJsonValuesEqual(current.row.reactions ?? [], row.reactions ?? [])) {
+        conflicts.push(row.seq);
+      }
+      changed = storeMessage(discussion, row, order) || changed;
+    }
+    if (changed) { projectDiscussion(discussion); render(); }
+    // A read begun during a reaction save may have seen either side of the edit.
+    if (conflicts.length) void refreshEditedMessages(discussion, conflicts, signal);
+  }
+
   async function refreshEditedMessages(discussion: Discussion, sequences: readonly number[], signal: AbortSignal) {
     const { ref } = artifactBasis();
     const { discussionId } = discussion.first;
@@ -936,12 +951,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const pages = await Promise.all(selections.map(async selection => DiscussionReadResultV1Schema.parse(
         await input.executeAction('discussion.read', selection, { signal }))));
       if (!active()) return;
-      let changed = false;
-      for (const page of pages) {
-        if (page.serverId !== ref.serverId || page.discussionId !== discussionId) continue;
-        for (const row of page.messages) changed = storeMessage(discussion, row, order) || changed;
-      }
-      if (changed) { projectDiscussion(discussion); render(); }
+      const rows = pages.flatMap(page => page.serverId === ref.serverId && page.discussionId === discussionId ? page.messages : []);
+      storeReadMessages(discussion, rows, order, signal);
     } catch (error) {
       if (active()) input.onStatus(errorMessage(error, say('plugins.design.ui.thisDiscussionCouldNotBeRefreshed', 'This discussion could not be refreshed.')));
     }
@@ -1015,27 +1026,40 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const mutate = input.expressionHost?.mutateDiscussionReaction;
     const viewer = input.selfAccountId;
     const inDiscussion = discussion?.messages.has(messageId);
-    const inLinkReview = linkReview.some(review => review.discussionId === discussionId
-      && review.comments.some(comment => comment.id === messageId));
-    if ((!inDiscussion && !inLinkReview) || !mutate || !viewer) return;
+    const linkComment = linkReview.find(review => review.discussionId === discussionId)
+      ?.comments.find(comment => comment.id === messageId);
+    if ((!inDiscussion && !linkComment) || !mutate || !viewer) return;
+    const writeStart = ++messageOrder;
     try {
       const result = await mutate({ discussionId, messageId, change }, { signal: observationSignal });
       if (!root || observationSignal.aborted) return;
       if (!result.ok) throw new PluginError({ code: result.errorCode });
       const currentDiscussion = discussions.get(discussionId);
-      const row = currentDiscussion?.messages.get(messageId)?.row;
-      if (currentDiscussion && row) {
-        storeMessage(currentDiscussion, { ...row, reactions: result.reactions });
-        projectDiscussion(currentDiscussion);
+      const current = currentDiscussion?.messages.get(messageId);
+      if (currentDiscussion && current) {
+        if (current.order <= writeStart) {
+          storeMessage(currentDiscussion, { ...current.row, reactions: result.reactions }, ++messageOrder, writeStart);
+          projectDiscussion(currentDiscussion);
+        } else if (!pluginJsonValuesEqual(current.row.reactions ?? [], result.reactions)) {
+          void refreshEditedMessages(currentDiscussion, [current.row.seq], observationSignal);
+        }
       }
-      if (inLinkReview) {
-        // The signed-in Discussion response carries Account facts. Keep the separately admitted guest projection.
-        const mine = result.reactions.filter(reaction => reaction.actorId === viewer).map(reaction => ({ ...reaction, mine: true }));
-        linkReview = linkReview.map(review => review.discussionId === discussionId ? { ...review,
-          comments: review.comments.map(comment => comment.id === messageId ? { ...comment,
-            reactions: [...(comment.reactions ?? []).filter(reaction => !reaction.mine), ...mine] } : comment),
-        } : review);
-        projected = undefined;
+      if (linkComment) {
+        const review = linkReview.find(review => review.discussionId === discussionId);
+        const comment = review?.comments.find(comment => comment.id === messageId);
+        if (review && comment) {
+          // The signed-in receipt carries Account facts. Guest facts belong to the link review.
+          const mine = result.reactions.filter(reaction => reaction.actorId === viewer).map(reaction => ({ ...reaction, mine: true }));
+          if (comment === linkComment) {
+            linkReview = linkReview.map(entry => entry === review ? { ...entry,
+              comments: entry.comments.map(row => row === comment ? { ...row,
+                reactions: [...(row.reactions ?? []).filter(reaction => !reaction.mine), ...mine] } : row),
+            } : entry);
+            projected = undefined;
+          } else if (!pluginJsonValuesEqual((comment.reactions ?? []).filter(reaction => reaction.mine), mine)) {
+            void refreshLinkReviewComments(review.link, discussionId, undefined, observationSignal);
+          }
+        }
       }
       render();
     } catch (error) {

@@ -582,6 +582,7 @@ type FeedbackDraft = DesignCommentDraft & Readonly<{
     audience?: DesignFeedbackTarget;
     localId?: string;
     commentTarget?: CommentTarget;
+    submittedLinkReplyTo?: string;
     standalonePost?: StandalonePost;
     outcomeUnknown?: true;
 }>;
@@ -600,6 +601,10 @@ function readFeedbackDraft(stored: Record<string, unknown> | undefined, linkThre
     const localId = audience && typeof stored?.localId === 'string' ? stored.localId : undefined;
     const commentTarget = localId && !linkThread
         ? CanvasDiscussionNoteV1Schema.shape.target.safeParse(stored?.commentTarget).data : undefined;
+    const storedRecipient = stored?.submittedLinkReplyTo;
+    // Older drafts kept only the current choice; a saved null represents the first guest.
+    const submittedLinkReplyTo = linkThread && localId && storedRecipient !== null
+        ? (typeof storedRecipient === 'string' ? storedRecipient : linkReplyTo) : undefined;
     const post = stored?.standalonePost;
     const expression = isRecord(post) ? readStoredDraftExpressions(post.parts)[0] : undefined;
     const standalonePost: StandalonePost | undefined = expression && isRecord(post) && typeof post.localId === 'string' ? {
@@ -608,7 +613,7 @@ function readFeedbackDraft(stored: Record<string, unknown> | undefined, linkThre
         linkReplyTo: linkThread && typeof post.linkReplyTo === 'string' ? post.linkReplyTo : undefined,
         itemEncryptionMode: post.itemEncryptionMode === 'plain' || post.itemEncryptionMode === 'e2ee' ? post.itemEncryptionMode : undefined,
     } : undefined;
-    return { text, expressions, linkReplyTo, audience, localId, commentTarget, standalonePost,
+    return { text, expressions, linkReplyTo, audience, localId, commentTarget, submittedLinkReplyTo, standalonePost,
         outcomeUnknown: localId && stored?.outcomeUnknown === true ? true : undefined };
 }
 /** Who reads it, always true and read from nowhere: no share list, no counts. */
@@ -751,7 +756,7 @@ export function DesignCommentPopover(props: {
             set: { text: next.text, expressions: draftParts(next), audience: next.audience ?? null,
                 localId: next.localId ?? null, commentTarget: next.commentTarget ?? null, outcomeUnknown: next.outcomeUnknown ?? null,
                 ...(!props.thread ? { itemEncryptionMode: hasContent ? itemEncryptionMode ?? null : null } : {}),
-                ...(linkThread ? { linkReplyTo: next.linkReplyTo ?? null } : {}),
+                ...(linkThread ? { linkReplyTo: next.linkReplyTo ?? null, submittedLinkReplyTo: next.submittedLinkReplyTo ?? null } : {}),
             },
         });
     }
@@ -781,11 +786,12 @@ export function DesignCommentPopover(props: {
         if (!draftReadable) return;
         const previous = latestDraft.current;
         const audience = change.text || change.expressions?.length ? destination : undefined;
-        const sameComment = previous.text === change.text && previous.linkReplyTo === change.linkReplyTo
+        const sameComment = previous.text === change.text
             && pluginJsonValuesEqual(previous.expressions ?? [], change.expressions ?? []);
         const next: FeedbackDraft = { ...change, audience,
             localId: sameComment ? previous.localId : undefined,
             commentTarget: sameComment ? previous.commentTarget : undefined,
+            submittedLinkReplyTo: sameComment ? previous.submittedLinkReplyTo : undefined,
             standalonePost: previous.standalonePost,
             outcomeUnknown: sameComment ? previous.outcomeUnknown : undefined,
         };
@@ -898,9 +904,12 @@ export function DesignCommentPopover(props: {
             submitted = { ...submitted, expressions: [standalone], audience: 'comment' };
             standalone = undefined;
         }
+        // A dismissed root stays in its own composer while its submission is in flight.
+        const markRootUnconfirmed = !telling && !standalone && !threadId && !submitted.outcomeUnknown;
         let post: StandalonePost | undefined;
         try {
-            const localId = replay?.localId ?? ((!standalone && submitted.localId) || globalThis.crypto.randomUUID());
+            const reuseId = !standalone && (!linkThread || submitted.submittedLinkReplyTo === submitted.linkReplyTo);
+            const localId = replay?.localId ?? (reuseId ? submitted.localId : undefined) ?? globalThis.crypto.randomUUID();
             const commentTarget = replay ? replay.commentTarget : telling || linkThread ? undefined
                 : (!standalone ? submitted.commentTarget : undefined) ?? props.readCommentTarget?.();
             const recipient = replay ? replay.linkReplyTo : submitted.linkReplyTo;
@@ -908,8 +917,10 @@ export function DesignCommentPopover(props: {
             if (standalone) post = replay ?? { expression: standalone, localId, commentTarget, linkReplyTo: recipient, itemEncryptionMode: mode };
             if (!telling) {
                 if (!standalone) {
-                    const alreadyStored = submitted.localId === localId && submitted.commentTarget === commentTarget;
-                    submitted = { ...submitted, audience: 'comment', localId, commentTarget };
+                    const outcomeUnknown = markRootUnconfirmed || (reuseId && submitted.outcomeUnknown) ? true : undefined;
+                    const alreadyStored = submitted.localId === localId && submitted.commentTarget === commentTarget
+                        && submitted.outcomeUnknown === outcomeUnknown;
+                    submitted = { ...submitted, audience: 'comment', localId, commentTarget, outcomeUnknown, submittedLinkReplyTo: recipient };
                     latestDraft.current = submitted;
                     if (!alreadyStored || draftSaveFailed) {
                         try {
@@ -938,9 +949,9 @@ export function DesignCommentPopover(props: {
                 };
                 const settled = await settleDraft(async () => {
                     if (replay && !(await clearStandalonePost(replay.localId))) return false;
-                    const { same } = await readSubmittedDraft(submitted, !standalone);
+                    const { same, draft: kept } = await readSubmittedDraft(submitted, !standalone);
                     if (!same) return true;
-                    if (standalone && !threadId && created && props.onThreadCreated && submitted.outcomeUnknown) {
+                    if (standalone && !threadId && created && props.onThreadCreated && kept.outcomeUnknown) {
                         showDraft(emptyDraft);
                         return true;
                     }
@@ -954,7 +965,7 @@ export function DesignCommentPopover(props: {
                             showDraft(reply);
                             return true;
                         }
-                        const written = await writeDraft(submitted, destination);
+                        const written = await writeDraft(kept, destination);
                         if (written?.status !== 'ready') return false;
                     }
                     if (!standalone || (!threadId && created && props.onThreadCreated)) {
@@ -965,16 +976,16 @@ export function DesignCommentPopover(props: {
                 }, commentSettled);
                 if (composer.current && created) props.onThreadCreated?.(created);
                 if (settled) commentSettled();
-            } else if (!telling && !standalone && result?.outcomeUnknown) {
-                const marked: FeedbackDraft = { ...submitted, outcomeUnknown: true };
-                showDraft(marked);
+            } else if (!telling && !standalone && result && (result.outcomeUnknown || markRootUnconfirmed)) {
+                const outcomeUnknown = result.outcomeUnknown ? true : undefined;
+                showDraft({ ...submitted, outcomeUnknown });
                 await settleDraft(async () => {
-                    const { same } = await readSubmittedDraft(submitted);
-                    if (!same || !draftDevice || !draftKey) return true;
-                    const kept = await draftDevice({ operation: 'update', scope: 'plugin', key: draftKey,
-                        initial: emptyDraft, set: { outcomeUnknown: true },
+                    const { same, draft: kept } = await readSubmittedDraft(submitted);
+                    if (!same || kept.outcomeUnknown === outcomeUnknown || !draftDevice || !draftKey) return true;
+                    const saved = await draftDevice({ operation: 'update', scope: 'plugin', key: draftKey,
+                        initial: emptyDraft, set: { outcomeUnknown: outcomeUnknown ?? null },
                     });
-                    return kept.status === 'ready';
+                    return saved.status === 'ready';
                 });
             } else if (post && result?.outcomeUnknown && !replay) {
                 await settleDraft(async () => {

@@ -342,6 +342,68 @@ it.each(['remove', 'add'] as const)('reopens a Discussion after a reply and an o
     }
 });
 
+it.each([
+    { latestFirst: false, withdrawn: false },
+    { latestFirst: false, withdrawn: true },
+    { latestFirst: true, withdrawn: false },
+    { latestFirst: true, withdrawn: true },
+])('keeps the newer reaction read (newer answers first: $latestFirst, withdrawn: $withdrawn)', async ({ latestFirst, withdrawn }) => {
+    const id = 'discussion-a';
+    const target = storedMessage(id, 2);
+    const discussion = { ...storedSummary(id), messageSeq: 3 };
+    const { titleContent, keyReadiness, encryptionMode, dataEncryptionKey, taskKey } = discussion;
+    const reaction = { kind: 'unicode', emoji: '👍' } as const;
+    const fact = (actorId: string) => {
+        const identity = { targetKind: 'discussion_message', targetId: target.id, actorId } as const;
+        return { ...identity, equalityToken: deriveMessageReactionEqualityTokenV1(identity, reaction, null),
+            encryptedPayload: { t: 'plain', v: reaction } } as const;
+    };
+    const first = fact('account-first');
+    const second = fact('account-second');
+    const finalFacts = withdrawn ? [] : [first, second];
+    const reads = [createDeferred<Response>(), createDeferred<Response>()];
+    let requested = 0;
+    const batch = (reactions: readonly typeof first[], text: string) => response({ discussions: [{
+        discussionId: id, titleContent, keyContext: { keyReadiness, encryptionMode, dataEncryptionKey, taskKey },
+        messages: [{ ...target, ...(reactions.length ? { reactions } : {}),
+            content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text }] } } }],
+    }] });
+    const repository = createDiscussionRepository({ scope, address, client: httpClient(async (path, init) => {
+        if (path === `/v1/discussions/${id}`) return response({ discussion });
+        if (path === '/v1/discussions/messages/read') return reads[requested++]!.promise;
+        return messagePageResponse(init, discussion, { messages: [storedMessage(id, 1), target, storedMessage(id, 3)],
+            hasMoreOlder: false, messageSeq: 3 });
+    }) });
+    const publish = (cursor: number) => publishMountedDiscussionChanges({ ...scope, afterCursor: cursor - 1, changes: [{
+        cursor, kind: 'discussion', entityId: id, changedAt: cursor,
+        hint: { v: 1, discussions: true, changes: { resource: true },
+            messageChanges: { latestSeq: 2, previous: [], previousResourceCursor: cursor - 1 } },
+    }] });
+    const readTarget = () => repository.getSnapshot().threads[id]?.messages.find(row => row.id === target.id);
+    const seen = () => readTarget()?.reactions?.map(row => row.actorId) ?? [];
+    const leave = repository.mount({ discussionId: id });
+    try {
+        await repository.refreshDiscussion(id);
+        publish(2);
+        await vi.waitFor(() => expect(requested).toBe(1));
+        publish(3);
+        await vi.waitFor(() => expect(requested).toBe(2));
+        if (latestFirst) {
+            reads[1]!.resolve(batch(finalFacts, 'Newer text'));
+            await flushHookEffects();
+            reads[0]!.resolve(batch([first], 'Earlier text'));
+        } else {
+            reads[0]!.resolve(batch([first], 'Earlier text'));
+            await vi.waitFor(() => expect(seen()).toEqual([first.actorId]));
+            reads[1]!.resolve(batch(finalFacts, 'Newer text'));
+        }
+        await flushHookEffects();
+        expect(seen()).toEqual(finalFacts.map(row => row.actorId));
+        expect(readTarget()?.content).toMatchObject({ parts: [{ t: 'text', text: 'Newer text' }] });
+        expect(requested).toBe(2);
+    } finally { leave(); repository.clear(); }
+});
+
 it.each(['add', 'remove'] as const)('keeps an accepted reaction %s when an older exact read settles', async operation => {
     const id = 'discussion-a';
     const target = storedMessage(id, 2);
@@ -469,7 +531,8 @@ it.each(['add', 'withdraw'] as const)('settles a peer %s when a mounted exact re
     }
 });
 
-it.each([true, false])('keeps both reactions when a mutation and newer read overlap (committed before read: %s)', async committedBeforeRead => {
+it.each(['peer before receipt', 'peer after receipt', 'only withdrawal', 'add then withdrawal', 'peer observation then withdrawal'] as const)(
+    'settles a delayed reaction save across %s', async sequence => {
     const id = 'discussion-a';
     const target = storedMessage(id, 2);
     const reaction = { kind: 'unicode', emoji: '👍' } as const;
@@ -484,6 +547,8 @@ it.each([true, false])('keeps both reactions when a mutation and newer read over
     const held = createDeferred<Response>();
     const sent = createDeferred<void>();
     const discussion = { ...storedSummary(id), messageSeq: 2 };
+    let current = sequence === 'peer before receipt' ? both : sequence === 'peer after receipt' ? [b] : [];
+    let corrections = 0;
     let mutationAnswered = false;
     const repository = createDiscussionRepository({ scope, address, client: httpClient(async (path, init) => {
         if (path === `/v1/discussions/${id}`) return response({ discussion });
@@ -491,21 +556,35 @@ it.each([true, false])('keeps both reactions when a mutation and newer read over
             sent.resolve();
             return held.promise;
         }
-        const reactions = mutationAnswered || committedBeforeRead ? both : [b];
-        return messagePageResponse(init, discussion, { messages: [storedMessage(id, 1), { ...target, reactions: path.includes('messageId=') ? reactions : [] }],
-            hasMoreOlder: false, messageSeq: 2 });
+        if (mutationAnswered && path.includes('messageId=')) corrections++;
+        const reactions = path.includes('messageId=') ? current : [];
+        return messagePageResponse(init, discussion, {
+            messages: [storedMessage(id, 1), { ...target, ...(reactions.length ? { reactions } : {}) }],
+            hasMoreOlder: false, messageSeq: 2,
+        });
     }) });
-    const actors = () => repository.getSnapshot().threads[id]?.messages.find(row => row.id === target.id)?.reactions?.map(row => row.actorId);
+    const actors = () => repository.getSnapshot().threads[id]?.messages.find(row => row.id === target.id)
+        ?.reactions?.map(row => row.actorId) ?? [];
+    const open = () => repository.openMessage(message(2, null, id).messageRef);
     try {
         await repository.refreshDiscussion(id);
         const accepted = repository.mutateReaction(id, target.id, { operation: 'add', reaction });
         await sent.promise;
-        await repository.openMessage(message(2, null, id).messageRef);
-        expect(actors()).toEqual((committedBeforeRead ? both : [b]).map(row => row.actorId));
+        if (sequence === 'add then withdrawal') {
+            current = [a];
+            await open();
+            current = [];
+        } else if (sequence === 'peer observation then withdrawal') {
+            current = both;
+        }
+        await open();
+        expect(actors()).toEqual(current.map(row => row.actorId));
         mutationAnswered = true;
-        held.resolve(response({ facts: committedBeforeRead ? [a] : both }));
-        expect(await accepted).toMatchObject({ kind: 'succeeded', value: both.map(row => ({ actorId: row.actorId })) });
-        await vi.waitFor(() => expect(actors()).toEqual(both.map(row => row.actorId)));
+        current = sequence.startsWith('peer ') && sequence !== 'peer observation then withdrawal' ? both : [];
+        held.resolve(response({ facts: sequence === 'peer after receipt' ? both : [a] }));
+        expect.soft(await accepted).toMatchObject({ kind: 'succeeded', value: current.map(row => ({ actorId: row.actorId })) });
+        expect.soft(actors()).toEqual(current.map(row => row.actorId));
+        expect(corrections).toBe(1);
     } finally {
         repository.clear();
     }
@@ -581,6 +660,48 @@ it.each(['catch-up-pending', 'socket'] as const)('keeps Workflow and Account-onl
         }
         expect(requests).toEqual([]);
     } finally { leave(); repository.clear(); }
+});
+
+it('refreshes an older ordinary reply and notifies a summary watcher after snapshot recovery', async () => {
+    const id = 'discussion-a';
+    const target = storedMessage(id, 2);
+    const discussion = { ...storedSummary(id), messageSeq: 3 };
+    const { titleContent, keyReadiness, encryptionMode, dataEncryptionKey, taskKey } = discussion;
+    const reaction = { kind: 'unicode', emoji: '👍' } as const;
+    const identity = { targetKind: 'discussion_message', targetId: target.id, actorId: 'account-peer' } as const;
+    const fact = { ...identity, equalityToken: deriveMessageReactionEqualityTokenV1(identity, reaction, null),
+        encryptedPayload: { t: 'plain', v: reaction } } as const;
+    const rows = [storedMessage(id, 1), target, storedMessage(id, 3)];
+    let edited: DiscussionMessagesResponseV1['messages'][number] = target;
+    let exact = 0;
+    const repository = createDiscussionRepository({ scope, address, client: httpClient(async (path, init) => {
+        if (path === `/v1/discussions/${id}`) return response({ discussion });
+        if (path === '/v1/discussions/messages/read') {
+            exact++;
+            const requested: { messages: readonly { messageId: string }[] } = JSON.parse(String(init?.body));
+            const ids = new Set(requested.messages.map(row => row.messageId));
+            return response({ discussions: [{ discussionId: id, titleContent,
+                keyContext: { keyReadiness, encryptionMode, dataEncryptionKey, taskKey },
+                messages: rows.map(row => row.id === target.id ? edited : row).filter(row => ids.has(row.id)),
+            }] });
+        }
+        return messagePageResponse(init, discussion, { messages: path.includes('afterSeq=') ? [] : rows, hasMoreOlder: false, messageSeq: 3 });
+    }) });
+    const summaryWatcher = vi.fn();
+    const leave = repository.mount({ discussionId: id });
+    const leaveSummary = repository.mount({ discussionId: id, projection: 'summary' });
+    const unsubscribe = repository.subscribeSummaryObservation(id, summaryWatcher);
+    try {
+        await repository.refreshDiscussion(id);
+        edited = { ...target, reactions: [fact] };
+        publishHomeAccountChange(scope.serverId, undefined, { source: 'catch-up-pending' });
+        await vi.waitFor(() => {
+            expect(repository.getSnapshot().threads[id]?.messages.find(row => row.id === target.id)?.reactions)
+                .toMatchObject([{ actorId: identity.actorId }]);
+        });
+        expect(summaryWatcher).toHaveBeenCalledOnce();
+        expect(exact).toBe(1);
+    } finally { unsubscribe(); leaveSummary(); leave(); repository.clear(); }
 });
 
 it('shares snapshot attention with the mounted thread instead of rereading its occurrence', async () => {

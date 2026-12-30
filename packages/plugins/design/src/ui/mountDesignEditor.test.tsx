@@ -2332,7 +2332,7 @@ describe('hosted Design editor mounted observation', () => {
         expect(host.querySelector('[aria-label="Add reaction :celebrate:, 1"] img')?.getAttribute('alt')).toBe(':celebrate:');
     });
 
-    it.each(['a later read', 'a local toggle'])('keeps the reaction from %s when an older read finishes', async newer => {
+    it.each(['a later read', 'a local toggle', 'a withdrawal before the save answers', 'a withdrawal that answers after the save'] as const)('keeps the reaction from %s when an older read finishes', async newer => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
         document.body.append(host);
@@ -2360,9 +2360,16 @@ describe('hosted Design editor mounted observation', () => {
             { ...comment(3, 'Thanks.'), reactions: [] },
         ];
         type MutateReaction = NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['mutateDiscussionReaction']>;
+        const overlappingSave = newer.startsWith('a withdrawal');
+        const save = Promise.withResolvers<void>();
+        let holdSave = overlappingSave;
         const mutateDiscussionReaction = vi.fn<MutateReaction>(async ({ change }) => {
             const reactions = change.operation === 'add' ? [peer, mine] : [peer];
             rows[1] = { ...rows[1]!, reactions };
+            if (holdSave) {
+                holdSave = false;
+                await save.promise;
+            }
             return { ok: true, reactions };
         });
         const olderRead = Promise.withResolvers<void>();
@@ -2402,14 +2409,22 @@ describe('hosted Design editor mounted observation', () => {
         const bothThumbs = () => host.querySelector<HTMLButtonElement>('[aria-label="Remove reaction 👍, 2"]');
         expect(peerThumbs(), host.dataset.status).not.toBeNull();
 
+        if (overlappingSave) {
+            await act(async () => peerThumbs()!.click());
+            expect(mutateDiscussionReaction).toHaveBeenCalledOnce();
+            // The same viewer removed their reaction on another device while the first save was held.
+            rows[1] = { ...rows[1]!, reactions: [peer] };
+        }
         if (newer === 'a later read') rows[1] = { ...rows[1]!, reactions: [peer, mine] };
         rows[2] = { ...rows[2]!, reactions: [celebration] };
-        holdNextRead = true;
+        holdNextRead = newer !== 'a withdrawal before the save answers';
         await act(async () => changed([2, 3]));
         if (newer === 'a later read') {
             rows[1] = { ...rows[1]!, reactions: [peer] };
             await act(async () => changed([2]));
             expect(peerThumbs()).not.toBeNull();
+        } else if (overlappingSave) {
+            await act(async () => save.resolve());
         } else {
             await act(async () => peerThumbs()!.click());
             expect(bothThumbs()).not.toBeNull();
@@ -2417,12 +2432,12 @@ describe('hosted Design editor mounted observation', () => {
 
         await act(async () => olderRead.resolve());
         expect(host.querySelector('[aria-label="Add reaction 🎉, 1"]')).not.toBeNull();
-        const current = newer === 'a later read' ? peerThumbs() : bothThumbs();
+        const current = newer === 'a local toggle' ? bothThumbs() : peerThumbs();
         expect(current).not.toBeNull();
         await act(async () => current!.click());
         expect(mutateDiscussionReaction).toHaveBeenLastCalledWith({
-            discussionId, messageId: 'comment-2', change: newer === 'a later read'
-                ? { operation: 'add', reaction: thumbs } : { operation: 'remove', equalityToken: mine.equalityToken },
+            discussionId, messageId: 'comment-2', change: newer === 'a local toggle'
+                ? { operation: 'remove', equalityToken: mine.equalityToken } : { operation: 'add', reaction: thumbs },
         }, expect.anything());
     });
 
@@ -2614,7 +2629,12 @@ describe('hosted Design editor mounted observation', () => {
         };
         let pushReviewChange: ((messageSeqs?: readonly number[]) => void) | undefined;
         const reviewReads = new Map<number, Promise<unknown>>();
-        const mutateDiscussionReaction = vi.fn(async () => ({ ok: true as const, reactions: [] }));
+        const heldReaction = Promise.withResolvers<void>();
+        let holdReaction = false;
+        const mutateDiscussionReaction = vi.fn(async () => {
+            if (holdReaction) await heldReaction.promise;
+            return { ok: true as const, reactions: [] };
+        });
         const executeAction = vi.fn(async (id: string, input: unknown) => {
             if (id === 'discussion.list') return emptyDiscussions;
             if (id === DESIGN_ACTION_IDS.previewList) return { previews: [{ artifactId: 'preview-1', frozenAt: 2 }, { artifactId: 'older-preview', frozenAt: 1 }] };
@@ -2778,11 +2798,18 @@ describe('hosted Design editor mounted observation', () => {
         expect(guestRoster?.textContent).not.toContain('Another guest');
         expect([...guestRoster!.querySelectorAll('.dce-av')].map(face => face.textContent)).toContain('JR');
         await act(async () => addLinkReaction.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+        holdReaction = true;
         await act(async () => removeGuestCommentReaction?.click());
         expect(mutateDiscussionReaction).toHaveBeenCalledWith({ discussionId: 'review', messageId: 'c1', change: {
             operation: 'remove', equalityToken: 'B'.repeat(42) + 'A',
         } }, expect.anything());
-        expect(host.querySelector('.dce-thread [aria-label="Add reaction 👍, 1"]')).not.toBeNull();
+        // The owner reacted again on another device before the removal receipt arrived.
+        reviewReads.set(1, Promise.resolve([guest]));
+        await act(async () => pushReviewChange?.([1]));
+        holdReaction = false;
+        await act(async () => heldReaction.resolve());
+        expect(host.querySelector('.dce-thread [aria-label="Remove reaction 👍, 2"]')).not.toBeNull();
+        reviewReads.clear();
         await act(async () => pushReviewChange?.([1]));
         expect(executeAction).toHaveBeenLastCalledWith('artifact.public_link.comments.list', {
             artifactId: 'preview-1', shareId: 'share-1', messageSeq: 1,
