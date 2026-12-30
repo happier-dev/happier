@@ -1526,8 +1526,14 @@ export async function admitAutomationRunsTx(params: Readonly<{
         const parsed = parsedTemplatesById.get(automation.id);
         return parsed?.kind === "workflow" ? [[automation.id, parsed.recipe] as const] : [];
     }));
-    const manualWorkflowIds = [...new Set(eligibleAdmissions.flatMap(({ request, cause }) =>
-        cause.kind === "manual" && workflowRecipes.has(request.automationId) ? [request.automationId] : []))];
+    const manualWorkflowIds = [...new Set(eligibleAdmissions.flatMap(({ request, cause }) => {
+        const workflow = workflowRecipes.get(request.automationId)?.workflow;
+        if (cause.kind !== "manual" || !workflow) return [];
+        const inline = workflow.t === "plain" ? workflow.v.inlineDefinition : undefined;
+        // Only a calendar input can use the schedule zone. Named or encrypted definitions are opened later.
+        if (inline && !inline.inputs.some(input => typeof input.defaultFrom === "object")) return [];
+        return [request.automationId];
+    }))];
     const savedSchedules = await collectTxChunks(
         automationPortableQueryChunks({ values: manualWorkflowIds, bindingsPerValue: 1, fixedBindings: 1 }),
         chunk => params.tx.automationTrigger.findMany({
