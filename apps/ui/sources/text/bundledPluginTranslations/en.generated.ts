@@ -11112,6 +11112,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.actions.unreadable": "These actions were written by a newer version of Happier, so they were left untouched.",
   "plugins.triage.surface.actions.untitledSession": "Untitled Session",
   "plugins.triage.surface.actions.withAgent": "{action} with {agent}",
+  "plugins.triage.surface.actions.workOnOwn": "Work on my own…",
   "plugins.triage.surface.actions.workspace.pullRequest": "A prepared review worktree",
   "plugins.triage.surface.actions.workspace.referenceOnly": "No working copy",
   "plugins.triage.surface.actions.workspace.repository": "The project I pick",
