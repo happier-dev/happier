@@ -4671,6 +4671,8 @@ const artifactsBrowserTranslations = { ru: {
             accountTitle: 'Хранилище артефактов заполнено',
             documentTitle: 'Слишком большой для сохранения',
             accountBody: ({ used, limit }) => `Использовано ${used} из ${limit} с учётом версий. Удалите или экспортируйте ненужные артефакты, чтобы сохранять новые.`,
+            accountRefusedTitle: 'Недостаточно места для артефактов',
+            accountRefusedBody: ({ needed, limit }) => `После сохранения будет занято ${needed} при лимите ${limit} с учётом версий. Удалите или экспортируйте ненужные артефакты.`,
             documentBody: ({ size, limit, editsPreserved }) => `Получится ${size}; в одном артефакте помещается до ${limit}.${editsPreserved === false ? '' : ' Ваши правки сохранены.'}`,
         },
         conflict: {

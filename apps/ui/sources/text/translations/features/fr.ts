@@ -4694,6 +4694,8 @@ const artifactsBrowserTranslations = { fr: {
             accountTitle: 'Le stockage des artefacts est plein',
             documentTitle: 'Trop volumineux pour être enregistré',
             accountBody: ({ used, limit }) => `${used} utilisés sur ${limit}, versions comprises. Supprime ou exporte les artefacts inutiles pour en enregistrer de nouveaux.`,
+            accountRefusedTitle: 'Pas assez de stockage pour les artefacts',
+            accountRefusedBody: ({ needed, limit }) => `Cet enregistrement porterait le total à ${needed} pour une limite de ${limit}, versions comprises. Supprimez ou exportez les artefacts inutiles.`,
             documentBody: ({ size, limit, editsPreserved }) => `Il ferait ${size} ; chaque artefact peut contenir jusqu’à ${limit}.${editsPreserved === false ? '' : ' Tes modifications sont conservées.'}`,
         },
         conflict: {

@@ -4667,6 +4667,8 @@ const artifactsBrowserTranslations = { it: {
             accountTitle: 'Lo spazio per gli artefatti è pieno',
             documentTitle: 'Troppo grande per essere salvato',
             accountBody: ({ used, limit }) => `${used} di ${limit} usati, versioni incluse. Elimina o esporta gli artefatti che non ti servono più per salvarne di nuovi.`,
+            accountRefusedTitle: 'Spazio insufficiente per gli artefatti',
+            accountRefusedBody: ({ needed, limit }) => `Salvando arriveresti a ${needed}; il tuo limite è ${limit}, versioni incluse. Elimina o esporta gli artefatti che non ti servono più.`,
             documentBody: ({ size, limit, editsPreserved }) => `Occuperebbe ${size}; ogni artefatto può contenere fino a ${limit}.${editsPreserved === false ? '' : ' Le tue modifiche sono ancora qui.'}`,
         },
         conflict: {

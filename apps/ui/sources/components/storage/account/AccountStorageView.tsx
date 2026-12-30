@@ -299,6 +299,7 @@ export function AccountStorageBody(
       {limit?.state === 'full' ? (
         <ArtifactQuotaNotice
           testID="storage:quota"
+          standing="full"
           placement="page-section"
           quota={{
             budget: 'account',

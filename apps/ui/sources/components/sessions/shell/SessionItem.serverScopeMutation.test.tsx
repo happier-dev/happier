@@ -711,13 +711,13 @@ describe('SessionItem server-scoped mutations', () => {
             context: { confirmed: true } }).then(() => null, error => error);
         expect(failure).toBeInstanceOf(HappyError);
         expect(failure.code).toBe('quota_exceeded');
-        expect(failure.message).toContain(budget === 'document' ? 'Too large to save' : 'Artifact storage is full');
+        expect(failure.message).toContain(budget === 'document' ? 'Too large to save' : 'Not enough Artifact storage');
         expect(failure.message).toContain(budget === 'document' ? 'each artifact can hold up to' : 'versions included');
         const used = formatHappierDataBytes(2048, { kind: 'storage' });
         const limit = formatHappierDataBytes(1024, { kind: 'storage' });
         expect(failure.message).toContain(budget === 'document'
             ? `This would be ${used}; each artifact can hold up to ${limit}.`
-            : `${used} of ${limit} used`);
+            : `would bring you to ${used}; your limit is ${limit}`);
         expect(failure.message).not.toContain('Your edits are still here');
         if (budget === 'document') {
             const { describeArtifactQuota } = await import('@/components/artifacts/ArtifactQuotaNotice');

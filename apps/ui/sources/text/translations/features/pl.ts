@@ -4672,6 +4672,8 @@ const artifactsBrowserTranslations = { pl: {
             accountTitle: 'Miejsce na artefakty jest pełne',
             documentTitle: 'Za duży, aby zapisać',
             accountBody: ({ used, limit }) => `Użyto ${used} z ${limit}, wliczając wersje. Usuń lub wyeksportuj niepotrzebne artefakty, aby zapisywać nowe.`,
+            accountRefusedTitle: 'Za mało miejsca na artefakty',
+            accountRefusedBody: ({ needed, limit }) => `Po zapisaniu zajętość wyniosłaby ${needed}; Twój limit to ${limit}, wliczając wersje. Usuń lub wyeksportuj niepotrzebne artefakty.`,
             documentBody: ({ size, limit, editsPreserved }) => `Miałby ${size}; każdy artefakt mieści do ${limit}.${editsPreserved === false ? '' : ' Twoje zmiany wciąż tu są.'}`,
         },
         conflict: {

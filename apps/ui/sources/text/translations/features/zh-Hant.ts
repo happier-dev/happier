@@ -4584,6 +4584,8 @@ const artifactsBrowserTranslations = { 'zh-Hant': {
             accountTitle: '成品儲存空間已滿',
             documentTitle: '太大，無法儲存',
             accountBody: ({ used, limit }) => `已用 ${used} / ${limit}（含版本）。刪除或匯出不再需要的成品即可儲存新的成品。`,
+            accountRefusedTitle: '成品儲存空間不足',
+            accountRefusedBody: ({ needed, limit }) => `儲存後將占用 ${needed}（含版本），超過上限 ${limit}。請刪除或匯出不再需要的成品。`,
             documentBody: ({ size, limit, editsPreserved }) => `將達到 ${size}；每個成品最多 ${limit}。${editsPreserved === false ? '' : '你的編輯仍然保留。'}`,
         },
         conflict: {

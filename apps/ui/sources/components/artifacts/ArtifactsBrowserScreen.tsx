@@ -586,7 +586,7 @@ function BrowserHeader(props: Readonly<{
                 {props.toolbar}
                 {/* Under the toolbar, on the grid's edges (lab A8): it blocks saving, not finding. */}
                 {overQuota ? (
-                    <ArtifactQuotaNotice testID="artifacts:quota" placement="inline" quota={{ budget: 'account', usedBytes: limit.usedBytes, limitBytes: limit.limitBytes }}
+                    <ArtifactQuotaNotice testID="artifacts:quota" placement="inline" standing="full" quota={{ budget: 'account', usedBytes: limit.usedBytes, limitBytes: limit.limitBytes }}
                         usageAction={usageAction} />
                 ) : null}
             </> : undefined}

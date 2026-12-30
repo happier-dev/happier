@@ -4618,6 +4618,8 @@ const artifactsBrowserTranslations = { ja: {
             accountTitle: 'アーティファクトの保存容量がいっぱいです',
             documentTitle: '大きすぎて保存できません',
             accountBody: ({ used, limit }) => `バージョンを含めて ${limit} 中 ${used} を使用しています。新しく保存するには、不要なアーティファクトを削除またはエクスポートしてください。`,
+            accountRefusedTitle: 'アーティファクトの保存容量が足りません',
+            accountRefusedBody: ({ needed, limit }) => `保存するとバージョンを含めて ${needed} になり、上限の ${limit} を超えます。不要なアーティファクトを削除またはエクスポートしてください。`,
             documentBody: ({ size, limit, editsPreserved }) => `${size} になります。1 つのアーティファクトは最大 ${limit} までです。${editsPreserved === false ? '' : '編集内容はそのまま残っています。'}`,
         },
         conflict: {

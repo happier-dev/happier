@@ -4659,6 +4659,8 @@ const artifactsBrowserTranslations = { ca: {
             accountTitle: 'L’emmagatzematge d’artefactes és ple',
             documentTitle: 'Massa gran per desar',
             accountBody: ({ used, limit }) => `${used} de ${limit} usats, versions incloses. Suprimeix o exporta els artefactes que ja no necessitis per desar-ne de nous.`,
+            accountRefusedTitle: 'No hi ha prou espai per als artefactes',
+            accountRefusedBody: ({ needed, limit }) => `En desar-ho arribaries a ${needed}; el teu límit és ${limit}, versions incloses. Suprimeix o exporta els artefactes que ja no necessitis.`,
             documentBody: ({ size, limit, editsPreserved }) => `Ocuparia ${size}; cada artefacte admet fins a ${limit}.${editsPreserved === false ? '' : ' Els teus canvis encara hi són.'}`,
         },
         conflict: {

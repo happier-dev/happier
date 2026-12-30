@@ -4563,6 +4563,8 @@ const artifactsBrowserTranslations = { 'zh-Hans': {
             accountTitle: '工件存储已满',
             documentTitle: '太大，无法保存',
             accountBody: ({ used, limit }) => `已用 ${used} / ${limit}（含版本）。删除或导出不再需要的工件即可保存新的工件。`,
+            accountRefusedTitle: '工件存储空间不足',
+            accountRefusedBody: ({ needed, limit }) => `保存后将占用 ${needed}（含版本），超过上限 ${limit}。请删除或导出不再需要的工件。`,
             documentBody: ({ size, limit, editsPreserved }) => `将达到 ${size}；每个工件最多 ${limit}。${editsPreserved === false ? '' : '你的编辑仍然保留。'}`,
         },
         conflict: {

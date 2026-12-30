@@ -4671,6 +4671,8 @@ const artifactsBrowserTranslations = { de: {
             accountTitle: 'Der Artefaktspeicher ist voll',
             documentTitle: 'Zu groß zum Speichern',
             accountBody: ({ used, limit }) => `${used} von ${limit} belegt, Versionen eingeschlossen. Lösche oder exportiere Artefakte, die du nicht mehr brauchst, um neue zu speichern.`,
+            accountRefusedTitle: 'Nicht genug Artefaktspeicher',
+            accountRefusedBody: ({ needed, limit }) => `Mit dem Speichern kämst du auf ${needed}; dein Limit ist ${limit}, Versionen eingeschlossen. Lösche oder exportiere Artefakte, die du nicht mehr brauchst.`,
             documentBody: ({ size, limit, editsPreserved }) => `Das wären ${size}; jedes Artefakt fasst bis zu ${limit}.${editsPreserved === false ? '' : ' Deine Änderungen sind noch da.'}`,
         },
         conflict: {

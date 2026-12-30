@@ -4554,6 +4554,8 @@ const artifactsBrowserTranslations = { es: {
             accountTitle: 'El almacenamiento de artefactos está lleno',
             documentTitle: 'Demasiado grande para guardar',
             accountBody: ({ used, limit }) => `${used} de ${limit} usados, versiones incluidas. Elimina o exporta los artefactos que ya no necesites para guardar otros nuevos.`,
+            accountRefusedTitle: 'No hay suficiente almacenamiento de artefactos',
+            accountRefusedBody: ({ needed, limit }) => `Al guardar esto llegarías a ${needed}; tu límite es ${limit}, versiones incluidas. Elimina o exporta los artefactos que ya no necesites.`,
             documentBody: ({ size, limit, editsPreserved }) => `Ocuparía ${size}; cada artefacto admite hasta ${limit}.${editsPreserved === false ? '' : ' Tus cambios siguen aquí.'}`,
         },
         conflict: {
