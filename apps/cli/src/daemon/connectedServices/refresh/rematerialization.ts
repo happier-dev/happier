@@ -73,9 +73,10 @@ export type CanonicalGroupStateForRematerialization = Readonly<{
   generation: number;
 }> | null | undefined;
 
-/** Rewrites group selections before rematerialization. Null skips a settled group without an active profile. */
+/** Null skips a settled group for the credential being renewed. Undefined keeps a blocked target pending. */
 export async function canonicalizeTargetSelectionsForRematerialization(input: Readonly<{
   target: SpawnTarget;
+  credentialServiceId: ConnectedServiceId;
   resolveCanonicalGroupState: (group: Readonly<{
     serviceId: ConnectedServiceId;
     groupId: string;
@@ -91,7 +92,9 @@ export async function canonicalizeTargetSelectionsForRematerialization(input: Re
     }
     const canonical = await input.resolveCanonicalGroupState({ serviceId, groupId: selection.groupId });
     if (canonical === undefined) return undefined;
-    if (!canonical?.activeProfileId) return null;
+    if (!canonical?.activeProfileId) {
+      return serviceId === input.credentialServiceId ? null : undefined;
+    }
     canonicalProfileIds.set(serviceId, canonical.activeProfileId);
     if (
       canonical.activeProfileId === selection.activeProfileId

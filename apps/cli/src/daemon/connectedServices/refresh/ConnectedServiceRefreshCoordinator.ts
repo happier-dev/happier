@@ -2218,6 +2218,7 @@ export class ConnectedServiceRefreshCoordinator {
       // moves meanwhile would otherwise make every remaining target look superseded.
       const target = await canonicalizeTargetSelectionsForRematerialization({
         target: rawTarget,
+        credentialServiceId: binding.serviceId,
         resolveCanonicalGroupState: async (input) =>
           await this.refreshCanonicalGroupStateForRefresh(input, this.params.now(), delivery?.signal),
       });
@@ -2231,7 +2232,7 @@ export class ConnectedServiceRefreshCoordinator {
             providerId: rawTarget.agentId,
             severity: 'blocking',
             serviceId: binding.serviceId,
-            reason: 'Canonical connected-service group state was unavailable during credential distribution.',
+            reason: 'Canonical connected-service group state blocked credential distribution.',
             credentialRefreshFailure: {
               category: 'unknown',
               providerErrorCode: 'canonical_group_state_unavailable',

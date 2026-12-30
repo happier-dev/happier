@@ -868,7 +868,7 @@ afterEach(() => {
     }));
   });
 
-  it.each(['direct-only', 'pool-unavailable', 'pool-missing', 'pool-unselected'] as const)(
+  it.each(['direct-only', 'pool-unavailable', 'pool-missing', 'pool-unselected', 'unrelated-pool-missing'] as const)(
     'rematerializes available targets on credential replacement (%s)', async (groupState) => {
     const baseDir = await mkdtemp(join(tmpdir(), 'happier-connected-services-external-update-'));
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-connected-services-server-external-update-'));
@@ -964,7 +964,36 @@ afterEach(() => {
     registerDirectTarget(123);
     if (groupState === 'pool-unavailable') registerDirectTarget(125);
 
-    if (groupState !== 'direct-only') {
+    if (groupState === 'unrelated-pool-missing') {
+      coordinator.registerSpawnTarget({
+        pid: 124,
+        agentId: 'opencode',
+        sessionId: 'session-mixed',
+        connectedServicesBindingsRaw: {
+          v: 1,
+          bindingsByServiceId: {
+            'openai-codex': { source: 'connected', profileId: 'work' },
+            'claude-subscription': { source: 'connected', selection: 'group', groupId: 'claude-pool', profileId: 'work' },
+          },
+        },
+        connectedServiceSelectionsEnv: {
+          [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
+            kind: 'profile',
+            serviceId: 'openai-codex',
+            profileId: 'work',
+            credentialRevision: `csr_${'b'.repeat(22)}`,
+          }, {
+            kind: 'group',
+            serviceId: 'claude-subscription',
+            groupId: 'claude-pool',
+            activeProfileId: 'work',
+            fallbackProfileId: 'work',
+            generation: 1,
+          }]),
+        },
+        materializationKey: 'session-mixed',
+      });
+    } else if (groupState !== 'direct-only') {
       coordinator.registerSpawnTarget({
         pid: 124,
         agentId: 'codex',
@@ -993,6 +1022,10 @@ afterEach(() => {
     if (groupState === 'pool-unavailable') {
       await expect(delivery).rejects.toBe(applicationFailure);
       await expect(coordinator.handleExternalCredentialUpdate(update)).rejects.toMatchObject({
+        diagnostic: { providerErrorCode: 'canonical_group_state_unavailable' },
+      });
+    } else if (groupState === 'unrelated-pool-missing') {
+      await expect(delivery).rejects.toMatchObject({
         diagnostic: { providerErrorCode: 'canonical_group_state_unavailable' },
       });
     } else {
