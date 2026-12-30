@@ -99,6 +99,7 @@ export default {
       html: `${wall.html}${facts([
         ['Restoring never erases', 'It saves the old content as a new version. The one you didn’t like stays in History, below it.'],
         ['You see where it came from', 'Saved by you, saved by an agent session, or an accepted suggestion: History says it beside every version. <a href="/features/office-files#versions">Word, Excel and PowerPoint files have versions, too</a>'],
+        ['Open or share exactly one', 'An older version opens on a page of its own. Compare it with the latest, download it, or share just that one: people get a copy of it, and your later edits stay with you.'],
         ['How many are kept', 'The server operator sets the limit. History keeps the newest versions and spaces out the older ones.'],
       ])}`,
       mount: wall.mount,
@@ -135,6 +136,7 @@ export default {
       lede: 'Save from a chat, a file or anything an agent built. The original stays where it is, just as it was.',
       html: `${copier.html}${facts([
         ['Ask the agent to keep it', 'The plan, report or app lands in your Artifacts, named and versioned, and every later save adds a version. It is marked <b>Saved by agent session</b>, so you always get back to the chat it came from.'],
+        ['What an agent gives back is kept', 'Files and pages an agent lists in its report are kept by themselves. They open in the version it gave back, even when the agent is gone and its computer is off. <b>All results</b> lists every one that came back to a session.'],
         ['Save any file from your machines', `<b>Save as Artifact…</b> in ${a('/features/files', 'Files')} takes Markdown, code, PDFs and images. People read the copy on any device, without access to the machine. The saved copy shows the original path and the date it was copied. Select the path to return to the file when you can open its Session or Project.`],
         ['Keep what an agent drew', `Save any chart, table or HTML app, make it your own ${a('/features/boards', 'widget')} for Home, a Project or a board, copy it into another session or share it by link. The session keeps its own.`],
       ])}`,
@@ -221,6 +223,10 @@ export default {
         [
           'Can an agent change my document on its own?',
           'No. An agent can suggest an edit and reply to comments. The change only lands when someone who can edit accepts it.',
+        ],
+        [
+          'What if I change a result an agent gave me?',
+          'Your change becomes a new version. All results still opens the one the agent gave back, says which version is the latest, and lets you compare the two.',
         ],
         [
           'What happens to a comment when the text changes?',
