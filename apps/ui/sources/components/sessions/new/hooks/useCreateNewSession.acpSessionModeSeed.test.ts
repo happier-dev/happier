@@ -945,7 +945,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     'agent', 'linked', 'refused', 'confirmation', 'account-mismatch',
     'docked-fix-start', 'docked-add-instructions', 'docked-investigate', 'docked-refused', 'docked-plain',
     'docked-fix-review', 'docked-add-instructions-review', 'docked-walkthrough',
-    'docked-task', 'docked-task-deferred-input-refused', 'docked-task-home-input-rejected',
+    'docked-task', 'docked-task-deferred-input-refused', 'docked-task-file-input-refused', 'docked-task-home-input-rejected',
     'docked-task-home-release-refused', 'docked-task-home-input-unknown', 'docked-task-conflict', 'docked-task-claimed', 'docked-task-claimed-handoff', 'docked-task-hold', 'docked-task-lost-reply',
   ] as const)('settles a New Session draft with an ordinary Triage Action (%s)', async scenario => {
     const docked = scenario.startsWith('docked-');
@@ -958,7 +958,8 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     const handoff = scenario === 'docked-task-claimed-handoff' ? {
       reachedTake: createDeferred<void>(), finishTake: createDeferred<void>(),
     } : undefined;
-    const deferredInputRefused = scenario === 'docked-task-deferred-input-refused';
+    const fileInputRefused = scenario === 'docked-task-file-input-refused';
+    const deferredInputRefused = scenario === 'docked-task-deferred-input-refused' || fileInputRefused;
     const competingTake = scenario === 'docked-task-conflict';
     const alreadyClaimed = scenario === 'docked-task-claimed' || handoff !== undefined;
     const takeRefusal = alreadyClaimed ? 'task_claimed' : competingTake ? 'task_version_conflict'
@@ -1406,8 +1407,17 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
         nativeSpawnReview.respond = reviewCopy !== undefined;
         const { newSessionBackgroundLaunches } = await import('../modules/newSessionBackgroundLaunches');
         if (handoff) newSessionBackgroundLaunches.resetForTests();
+        const { followUpSpawnedSessionWithServerScope } = await import('@/sync/runtime/orchestration/serverScopedRpc/followUpSpawnedSession');
+        // A file that travels over the computer is uploaded into the new Session, which then gets its message.
+        const fileSend = {
+          initialMessage: 'skip', afterCreated: ({ sessionId, effectiveSpawnServerId, launchAttempt }) => followUpSpawnedSessionWithServerScope({
+            sessionId, targetServerId: effectiveSpawnServerId, initialMessageText: editedRequest,
+            messageLocalId: launchAttempt.attachmentMessageLocalId,
+          }),
+        } satisfies Parameters<ReturnType<typeof useCreateNewSession>['handleCreateSession']>[0];
+        const openSend = { afterSend: 'open' as const, ...(fileInputRefused ? fileSend : {}) };
         await act(async () => {
-          const creation = hook.getCurrent().handleCreateSession(docked && !startsAnother ? { afterSend: 'open' } : undefined);
+          const creation = hook.getCurrent().handleCreateSession(docked && !startsAnother ? openSend : undefined);
           if (handoff) {
             await handoff.reachedTake.promise;
             hook.getCurrent().handOffLaunchToBackground();
@@ -1469,13 +1479,14 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
           expect(taskRows.get('todo.task-1')?.value).not.toHaveProperty('attemptBinding');
           expect(admittedMessages).toEqual([]);
           expect(modalAlertSpy.mock.calls.flat().join(' ')).toContain('session_access_forbidden');
+          expect(modalAlertSpy.mock.calls.flat()).toContain('newSession.initialInputRejectedTitle');
           expect(promptStore.getPrompt()).toBe(editedRequest);
           const retainedDraft = readNewSessionDraftFromRepository({ scope, draftId });
           expect(retainedDraft?.composerAttachmentSeeds?.find(seed => seed.attachmentLocalId === 'entry')?.value)
             .toMatchObject({ value: { entryRef } });
           expect(retainedDraft?.postCreateAction).toMatchObject({ intent: { input: { take: { expectedVersion: 6 } } } });
           expect(router.replace).not.toHaveBeenCalled();
-          await act(async () => { await hook.getCurrent().handleCreateSession({ afterSend: 'open' }); });
+          await act(async () => { await hook.getCurrent().handleCreateSession(openSend); });
           expect(taskRows.get('todo.task-1')?.version).toBe(7);
           expect(admittedMessages).toEqual([expect.objectContaining({
             body: expect.objectContaining({ content: { t: 'plain', v: expect.objectContaining({

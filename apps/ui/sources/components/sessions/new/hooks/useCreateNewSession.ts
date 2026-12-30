@@ -1087,6 +1087,9 @@ export function useCreateNewSession(params: Readonly<{
         const submittedComposer = beforeFirstMessage && submittedDraftScope && submittedDraftId
             ? getSessionComposerDraftSnapshot(submittedDraftScope, { kind: 'newSession', draftId: submittedDraftId })?.composer
             : undefined;
+        const giveBackAfterRefusal = async (error: unknown, onRefusal?: () => Promise<boolean>) => {
+            if (onRefusal && isSessionInputClearlyRefusedV1(parseActionExecuteFailure(error))) await onRefusal();
+        };
         const deliverDeferredFirstMessage = async (input: Readonly<{
             sessionId: string;
             serverId: string;
@@ -1107,7 +1110,7 @@ export function useCreateNewSession(params: Readonly<{
                     ...(review ? { happier: { kind: 'review_comments.v1', payload: { sessionId: input.sessionId, comments: review.comments } } } : {}),
                 },
             }).catch(async (error: unknown) => {
-                if (onRefusal && isSessionInputClearlyRefusedV1(parseActionExecuteFailure(error))) await onRefusal();
+                await giveBackAfterRefusal(error, onRefusal);
                 throw error;
             });
         };
@@ -2387,17 +2390,22 @@ export function useCreateNewSession(params: Readonly<{
                             const prerequisite = deferredTaskInput
                                 ? startTask.took ? startTask.taken : await settleSeededAction()
                                 : undefined;
-                            await opts?.afterCreated?.({
-                                sessionId, sessionTarget: { ...executionAccountScope, sessionId },
-                                effectiveSpawnServerId: resolvedTargetServerId, launchAttempt: createdAttempt,
-                                signal: sourceDraftCancellation.signal,
+                            const releaseRefusedInput = prerequisite && (async () => {
+                                if (!await prerequisite.releaseStartPrerequisite()) return false;
+                                endLaunchAttempt(attempt.attemptId);
+                                return true;
                             });
-                            if (deferredTaskInput) {
-                                const releaseRefusedInput = prerequisite && (async () => {
-                                    if (!await prerequisite.releaseStartPrerequisite()) return false;
-                                    endLaunchAttempt(attempt.attemptId);
-                                    return true;
+                            try {
+                                await opts?.afterCreated?.({
+                                    sessionId, sessionTarget: { ...executionAccountScope, sessionId },
+                                    effectiveSpawnServerId: resolvedTargetServerId, launchAttempt: createdAttempt,
+                                    signal: sourceDraftCancellation.signal,
                                 });
+                            } catch (error) {
+                                await giveBackAfterRefusal(error, releaseRefusedInput);
+                                throw error;
+                            }
+                            if (deferredTaskInput) {
                                 const text = initialMessage === null ? null : readFirstMessageTitle(initialMessage)?.body ?? initialMessage;
                                 if (!pictureDrafts.length) {
                                     await deliverDeferredFirstMessage({
@@ -3785,6 +3793,11 @@ export function useCreateNewSession(params: Readonly<{
                             alert: launchDialogs.alert,
                         });
                         const prerequisite = beforeFirstMessage ? await settleSeededAction() : undefined;
+                        const releaseRefusedInput = prerequisite && (async () => {
+                            if (!await prerequisite.releaseStartPrerequisite()) return false;
+                            endLaunchAttempt(launchAttempt.attemptId);
+                            return true;
+                        });
                         if (beforeFirstMessage) await runBuiltInPostSpawnFollowUp();
                         try {
                             await opts?.afterCreated?.({
@@ -3796,15 +3809,15 @@ export function useCreateNewSession(params: Readonly<{
                             });
                         } catch (error) {
                             deferredTemplateDeliveryFailed = Boolean(opts?.deferredTemplateFirstMessage) && !cancellation.signal.aborted;
+                            // A template keeps its first message in the new Session, so the work stays there too.
+                            if (!opts?.deferredTemplateFirstMessage) await giveBackAfterRefusal(error, releaseRefusedInput);
                             throw error;
                         }
                         if (beforeFirstMessage) {
                             await deliverDeferredFirstMessage({
                                 sessionId: createdSessionId, serverId: resolvedTargetServerId, localId: launchAttempt.firstTurnLocalId,
                                 text: titleDirective?.body ?? initialMessageText,
-                            }, prerequisite && (async () => {
-                                if (await prerequisite.releaseStartPrerequisite()) endLaunchAttempt(launchAttempt.attemptId);
-                            }));
+                            }, releaseRefusedInput);
                         } else if (hasSeededPostCreateAction) await settleSeededAction();
                     } catch (error) {
                         postSpawnFollowUpError = error;
@@ -4006,7 +4019,8 @@ export function useCreateNewSession(params: Readonly<{
                             }, true);
                         } else {
                             launchDialogs.alert(
-                                t('common.error'),
+                                t(invalidatedLaunchUserAttemptIdRef.current === launchAttempt.attemptId
+                                    ? 'newSession.initialInputRejectedTitle' : 'common.error'),
                                 postSpawnFollowUpError instanceof Error ? postSpawnFollowUpError.message : t('common.error'),
                             );
                         }
