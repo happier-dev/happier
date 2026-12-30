@@ -9,7 +9,7 @@ import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../tasks/entryR
 import { SESSION_DATA_KEY_ENVELOPE_BYTES_V1 } from '../sessions/encryption/sessionDataKeyEnvelopes.js';
 
 describe('Task resource selected reads', () => {
-  it('returns only an admitted parent’s children and retains unreadable coverage for its owner', async () => {
+  it.each([true, false])('lists children only when the parent is readable and retains unreadable coverage (readable=%s)', async parentReadable => {
     const parent = { ownerAccountId: 'owner', taskId: 'parent' };
     const todos = new Map<string, ReturnType<typeof createTodoItemV1>>([
       ['child', { ...createTodoItemV1({ id: 'child', title: 'Child' }, 1), parentId: parent.taskId }],
@@ -20,6 +20,7 @@ describe('Task resource selected reads', () => {
       }),
     ]);
     const envelope = encodeBase64(new Uint8Array(SESSION_DATA_KEY_ENVELOPE_BYTES_V1));
+    if (parentReadable) todos.set(parent.taskId, createTodoItemV1({ id: parent.taskId, title: 'Phase' }, 1));
     const tasks = Array.from(todos.keys(), taskId => ({
       ownerAccountId: taskId === 'others-child' ? 'other' : 'owner', taskId,
       content: { t: 'encrypted', k: 'task', c: taskId }, version: 1, access: 'view',
@@ -40,7 +41,9 @@ describe('Task resource selected reads', () => {
       },
       resources: {
         accountId: 'reader', requireCurrent() {},
-        request: async () => ({ status: 200, body: { tasks, unavailableTasks } }),
+        request: async ({ path }) => new URL(path, 'http://home').searchParams.has('selection')
+          ? { status: 200, body: { tasks: tasks.filter(task => task.taskId === parent.taskId), selectionApplied: true } }
+          : { status: 200, body: { tasks, unavailableTasks } },
         crypto: {
           randomBytes: () => new Uint8Array(32), openKey: async () => new Uint8Array(32),
           open: async taskId => { opened.push(taskId); return todos.get(taskId); },
@@ -50,9 +53,10 @@ describe('Task resource selected reads', () => {
         },
       },
     });
-    expect(result).toMatchObject({ status: 'ok', todos: [{ id: 'child', ownerAccountId: 'owner' }],
+    expect(result).toMatchObject({ status: 'ok',
+      todos: parentReadable ? [{ id: 'child', ownerAccountId: 'owner', parentId: parent.taskId }] : [],
       unavailableTasks: [unavailableTasks[0]] });
-    expect(opened).toHaveLength(999);
+    expect(opened).toHaveLength(parentReadable ? 1_000 : 999);
     expect(opened).not.toContain('others-child');
     expect(reads).toEqual([TODO_LABEL_CATALOG_KEY_V1]);
   });
@@ -172,8 +176,7 @@ describe('Task resource selected reads', () => {
       },
     });
     expect(result).toMatchObject({ status: 'applied', todo: { id: 'task',
-      ...(readable ? { readiness: { ready: false, reason: 'blocker_not_terminal' } } : {}) } });
-    if (!readable) expect(result).not.toHaveProperty('todo.readiness');
+      readiness: { ready: false, reason: readable ? 'blocker_not_terminal' : 'blocker_unreadable' } } });
     expect(opened).toEqual(readable ? ['task', 'blocker'] : ['task']);
   });
 });

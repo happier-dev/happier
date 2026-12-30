@@ -137,7 +137,9 @@ export function readTriageTaskProgressV1(
   if (blocker !== null) return { label: blocker, ...(readiness?.ready === false && readiness.reason === 'on_hold'
     && children?.completed !== undefined && children.total > 0 ? { done: { completed: children.completed, total: children.total } } : {}) };
   if (relations === null) return null;
-  if (children !== undefined && children.total > 0) {
+  // A count of only the listed children, without their completeness, is not the job's total.
+  const countKnown = children?.completed !== undefined || children?.complete === true || children?.entries?.length !== children?.total;
+  if (children !== undefined && children.total > 0 && countKnown) {
     return children.completed === undefined
       ? { label: text('plugins.triage.tasks.progress.subtasks', '{total} sub-tasks', { total: children.total }) }
       : { label: text('plugins.triage.tasks.progress.done', '{completed} of {total}', { completed: children.completed, total: children.total }),

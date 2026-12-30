@@ -810,6 +810,25 @@ describe('Internal Task Action revisions', () => {
     expect(task.current()).toMatchObject({ version: 4, todo: { title: 'Edited title', state: 'completed', results: firstResults } });
   });
 
+  it('refuses caller-asserted acceptance even for the current reviewable return', async () => {
+    const task = linkedTaskFixture();
+    await expect(task.transition(1, 'ready_for_review', { kind: 'result', finish: { prRef: task.prRef, requireAccept: true } }))
+      .resolves.toMatchObject({ status: 'applied', todo: { version: 2, state: 'ready_for_review' } });
+    const executor = createActionExecutor({
+      internalTaskAction: async ({ actionId, input }) => executeInternalTaskAction({
+        actionId, input, scope: task.scope, port: task.port, requireCurrent() {}, createId: () => 'task',
+      }),
+    } as ActionExecutorDeps);
+    const before = task.current();
+    await expect(executor.execute('tasks.internal.transition', { taskId: 'task', expectedVersion: 2,
+      claim: { kind: 'accept', returnVersion: 2, reviewId: 'review', roundId: 'round',
+        acceptedBy: { kind: 'person', accountId: 'reviewer' } },
+    }, { surface: 'cli', authority: 'present_user' })).resolves.toMatchObject({
+      ok: true, result: { status: 'refused', reason: 'task_review_evidence_required' },
+    });
+    expect(task.current()).toEqual(before);
+  });
+
   it.each(['merge-first', 'accept-first'] as const)('joins required deployment and acceptance once with %s', async order => {
     const task = linkedTaskFixture();
     const deployTo = { environmentId: 'production', projectSourceId: 'project-source' };

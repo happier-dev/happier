@@ -151,14 +151,17 @@ async function readTask(localRef: TriageSourceEntryLocalRefV1, context: TaskRead
 }
 
 /** All projections join owner-relative parent ids; unreadable siblings leave membership unknown. */
-function indexChildren(list: TaskList, parents: readonly Task[]): ReadonlyMap<string, readonly Task[]> {
+type TaskChildren = Readonly<{ tasks: readonly Task[]; complete: boolean }>;
+
+function indexChildren(list: TaskList, parents: readonly Task[]): ReadonlyMap<string, TaskChildren> {
   const unavailableOwners = new Set(list.unavailableTasks?.map(task => task.ownerAccountId));
-  const childrenByParent = new Map<string, Task[]>(parents
-    .filter(task => !unavailableOwners.has(ownerOf(task, list)))
-    .map(task => [taskKey(task.id, ownerOf(task, list)), []]));
+  const childrenByParent = new Map<string, { tasks: Task[]; complete: boolean }>(parents.map(task => {
+    const owner = ownerOf(task, list);
+    return [taskKey(task.id, owner), { tasks: [], complete: !unavailableOwners.has(owner) }];
+  }));
   if (parents.length > 0) for (const task of list.todos) {
     const parentId = task.parentId;
-    if (parentId !== undefined) childrenByParent.get(taskKey(parentId, ownerOf(task, list)))?.push(task);
+    if (parentId !== undefined) childrenByParent.get(taskKey(parentId, ownerOf(task, list)))?.tasks.push(task);
   }
   return childrenByParent;
 }
@@ -171,7 +174,7 @@ export function projectInternalTaskSessionDisplayV1(taskId: string, title: strin
   };
 }
 
-function observation(task: Task, list: Pick<TaskList, 'scope'>, children?: readonly Task[],
+function observation(task: Task, list: Pick<TaskList, 'scope'>, children?: TaskChildren,
 ): Extract<TriageGetResultV1, { kind: 'present' }> {
   const title = projectTriageDisplayTextV1(task.title);
   const dueDate = taskDueDate(task);
@@ -199,8 +202,10 @@ function observation(task: Task, list: Pick<TaskList, 'scope'>, children?: reado
       ...(task.state === 'completed' && task.completedAt !== undefined ? { completedAtMs: task.completedAt } : {}),
       relations: { ...(task.parentId === undefined ? {} : { parent: ref(task.parentId) }),
         blockedBy: (task.blockedBy ?? []).map(blocker => blockerRef(blocker, ownerAccountId, list.scope.accountId)),
-        ...(children === undefined ? {} : { children: { total: children.length, completed: children.filter(child => child.done).length,
-          entries: children.map(child => ref(child.id)), complete: true } }) },
+        ...(children && (children.complete || children.tasks.length > 0) ? { children: {
+          total: children.tasks.length, entries: children.tasks.map(child => ref(child.id)),
+          ...(children.complete ? { completed: children.tasks.filter(child => child.done).length, complete: true as const } : {}),
+        } } : {}) },
       ...(title.truncated ? { projectionTruncated: true } : {}),
     },
     viewer: { involvement: [...(assignee === list.scope.accountId ? ['assignee' as const] : []),
@@ -320,7 +325,7 @@ export async function getInternalTask(input: TriageGetInputV1, context: TriageDa
   const relations = prefetchedRelations !== undefined && owner === knownOwner && task.id === input.localRef.entryId
     ? prefetchedRelations
     : await readChildren(owner, task.id);
-  const children = relations === null || relations.unavailableTasks?.length ? undefined : relations.todos;
+  const children = relations === null ? undefined : { tasks: relations.todos, complete: !relations.unavailableTasks?.length };
   const holder = task.readiness?.ready === false && task.readiness.reason === 'on_hold' && task.readiness.taskId !== task.id
     ? task.readiness.taskId : undefined;
   let holderTask: Task | undefined;
@@ -344,7 +349,7 @@ export async function getInternalTask(input: TriageGetInputV1, context: TriageDa
 }
 
 function taskGetResult(task: Task, list: Pick<TaskList, 'scope'>, localRef: TriageSourceEntryLocalRefV1,
-  children?: readonly Task[], sessionLinks?: InternalTaskDetailDataV1['sessionLinks'], holderTask?: Task): TriageGetPresentV1 {
+  children?: TaskChildren, sessionLinks?: InternalTaskDetailDataV1['sessionLinks'], holderTask?: Task): TriageGetPresentV1 {
   const owner = ownerOf(task, list);
   const assignee = task.owner;
   return { ...observation(task, list, children), localRef, taskFields: {
@@ -392,7 +397,7 @@ export async function getInternalTasks(inputs: readonly TriageGetInputV1[], cont
   const unavailable = new Map(list?.unavailableTasks?.map(task => [taskKey(task.taskId, task.ownerAccountId), task]));
   const selected = inputs.map(input => list === null ? undefined
     : byId.get(taskKey(input.localRef.entryId, internalTaskOwnerAccountIdV1(input.localRef, list.scope.accountId) ?? '')));
-  const children = list === null ? new Map<string, readonly Task[]>()
+  const children = list === null ? new Map<string, TaskChildren>()
     : indexChildren(list, selected.filter((task): task is Task => task !== undefined));
   return inputs.map((input, index): InternalTaskBatchResultV1 => {
     if (!isInternalTaskConfiguredInstanceV1(input.instance) || !admitsRef(input.localRef)) return {

@@ -12,6 +12,8 @@ describe('a task row\'s Progress hint', () => {
     expect(read({ blockedBy: [ref], children: { total: 5, completed: 3 } })).toBe('3 of 5');
     expect(read({ children: { total: 5, completed: 3 } })).toBe('3 of 5');
     expect(read({ children: { total: 4 } })).toBe('4 sub-tasks');
+    // Only the readable ones were counted: no number is shown as if it were all of them.
+    expect(read({ children: { total: 1, entries: [ref] } })).toBeNull();
     expect(read({ parent: ref })).toBe('Sub-task');
     expect(read({})).toBeNull();
     expect(read(null)).toBeNull();

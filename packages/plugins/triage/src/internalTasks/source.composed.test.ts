@@ -315,6 +315,25 @@ describe('registered internal Happier task source', () => {
       ]);
     }, list);
   });
+  it('shows readable children of a shared phase when another Task from its owner is waiting for a key', async () => {
+    const sharedRef = internalTaskLocalRefV1(predecessor.id, 'other');
+    const parent = { ...predecessor, state: 'unstarted', ownerAccountId: 'other', group: true };
+    const child = { ...parent, id: 'child', parentId: parent.id, group: undefined };
+    const children = { total: 1, entries: [{ source, ...sharedRef, entryId: child.id }] };
+    await withSource(async kit => {
+      const scan = TriageScanResultV1Schema.parse(await kit.invokeAction('internal/tasks/scan-v1', {
+        v: 1, instance, page: { kind: 'initial', limit: 20 },
+      }));
+      if (scan.kind !== 'complete') throw new Error('Expected the end of the partially readable scan');
+      const scannedParent = scan.observations.find(row => row.localRef.entryId === parent.id);
+      const detail = TriageGetResultV1Schema.parse(await kit.invokeAction('internal/tasks/get-v1', { v: 1, instance, localRef: sharedRef }));
+      if (scannedParent?.kind !== 'present' || detail.kind !== 'present') throw new Error('Expected the readable shared phase');
+      expect(scannedParent.snapshot.relations?.children).toEqual(children);
+      expect(detail.snapshot.relations?.children).toEqual(children);
+    }, { status: 'ok', scope, todos: [parent, child], undoneOrder: [], completedOrder: [],
+      unavailableTasks: [{ ownerAccountId: 'other', taskId: 'key-pending', error: 'task_content_unavailable', reason: 'recipient_key_pending' }] });
+  });
+
   it('keeps an unassigned personal task unclaimed on list and detail even when its creator is known', async () => {
     await withSource(async (kit, calls) => {
       const scan = TriageScanResultV1Schema.parse(await kit.invokeAction('internal/tasks/scan-v1', {
