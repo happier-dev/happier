@@ -3,11 +3,16 @@ import { bytesToHex } from '@noble/hashes/utils.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import type { WorkflowDefinitionV1 } from './workflowV1.js';
 import type { ActionId } from '../actions/actionIds.js';
-import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { REVIEW_NEW_ROUND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '../actions/workflowTriggerActionIds.js';
 import { isDeploymentBackupConfigureNativeAdmissionV1 } from '../deployments/deploymentCandidatePublicationV1.js';
 import type { ExternalActionExecutionAuthorizationBindingV1, ReviewedActionChildHttpProofV1 } from '../actions/externalActionApi.js';
 import { BACKUP_RECEIVER_SETUP_CHILDREN_V1, MACHINE_SETUP_APPLY_ACTION_ID_V1, MACHINE_SETUP_UPDATES_ROLLOUT_ACTION_ID_V1, isMachineSetupCombinedActionIdV1 } from '../machines/managed/actionIdsV1.js';
+
+/** A whole Review round has one continuation address in its source Run's Home. */
+export function deriveReviewContinuationRunIdV1(sourceRunId: string, documentVersion?: unknown): string {
+  return deriveWorkflowReplacementId([REVIEW_NEW_ROUND_ACTION_ID_V1, sourceRunId, ...(documentVersion === undefined ? [] : [documentVersion])]);
+}
 
 /** Home and the combined Setup producer bind storage to the same original invocation. */
 export function deriveMachineSetupCombinedRunIdV1(input: Readonly<{

@@ -639,7 +639,7 @@ async function readWorkingTreeComparisonIndex(rootPath: string, options: { index
  */
 export async function readCurrentWholeWorkingTreeComparison(input: Readonly<{
   cwd: string; area?: ScmDiffArea; registry?: ScmBackendRegistry;
-}>): Promise<Readonly<{ id: string; hasStagedChanges?: boolean }> | undefined> {
+}>): Promise<Readonly<{ id: string; treeOid: string; hasStagedChanges?: boolean }> | undefined> {
   const context = await resolveGitCheckpointBackendContext({ cwd: input.cwd });
   const rootPath = context?.detection.rootPath;
   if (!context || !rootPath) return undefined;
@@ -659,7 +659,7 @@ export async function readCurrentWholeWorkingTreeComparison(input: Readonly<{
   }
   const id = buildScmComparisonIdentity({ source: { kind: 'workingTree', ...(input.area ? { area: input.area } : {}) },
     repositoryRootPath: rootPath, beforeOid: input.area === 'pending' ? indexOid : before, afterOid: pending.treeSha, indexOid });
-  return { id, ...(input.area === 'pending' && headTreeOid ? { hasStagedChanges: headTreeOid !== indexOid } : {}) };
+  return { id, treeOid: pending.treeSha, ...(input.area === 'pending' && headTreeOid ? { hasStagedChanges: headTreeOid !== indexOid } : {}) };
 }
 
 export async function captureScmComparison(input: CaptureScmComparisonInput): Promise<CapturedScmComparison> {
@@ -785,6 +785,16 @@ async function captureComparison(input: CaptureScmComparisonInput): Promise<Capt
       before = mergeBase.stdout.trim();
     } else if (source.kind === 'commit') {
       ({ before, after } = await readCommitComparisonEndpoints(rootPath, source.commit, source.parent));
+    } else if (source.baseOid) {
+      // A correction can commit and leave more edits pending. Compare the exact
+      // resulting tree with the Review's retained base across both kinds of change.
+      before = source.baseOid;
+      after = await snapshot();
+      const read = await readGitComparisonFiles({ cwd: rootPath, before, after });
+      files = [...read.files];
+      reasons.push(...read.reasons);
+      enumerationComplete = read.enumerationComplete;
+      if (!read.enumerationComplete) state = files.length ? 'incomplete' : 'unavailable';
     } else {
       ({ before, commitTarget } = await readWorkingTreeComparisonBase(rootPath, () => input.captureCommitTarget
         ? input.captureCommitTarget(rootPath)

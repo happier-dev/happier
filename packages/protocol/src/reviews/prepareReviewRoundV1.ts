@@ -328,7 +328,7 @@ export async function prepareReviewRoundV1(input: ReviewRoundPreparationInputV1,
   let pinnedRound: ReviewArtifactV1['rounds'][number] | undefined;
   let scopeInventory: RangeCapture['scopeInventory'] | undefined;
   if (!subject && ((!isInitialAdmission && !comparison && input.reviewInput.comparisonId)
-    || (isNewRound && input.reviewInput.scope !== 'repository'))) {
+    || (isNewRound && !input.afterCorrection && input.reviewInput.scope !== 'repository'))) {
     let source = input.comparisonCapture?.source ?? comparison?.source ?? await resolveReviewComparisonSourceV1(input.reviewInput);
     const { comparisonId: retainedCaptureId, ...captureOptions } = input.comparisonCapture ?? {};
     let comparisonId = isNewRound ? undefined : input.reviewInput.comparisonId ?? retainedCaptureId;
@@ -383,7 +383,7 @@ export async function prepareReviewRoundV1(input: ReviewRoundPreparationInputV1,
   const roster = reviewReviewerIdsForStartV1(input.reviewInput);
   const tryItReviewerIds = reviewTryItReviewerIdsForStartV1(input.reviewInput);
   const retried = isNewRound ? readRetriedReviewerIds(input.previousRoundContext, roster) : undefined;
-  const retryWorkflowRunId = retried ? readRecord(input.previousRoundContext).runId : undefined;
+  const replayWorkflowRunId = isNewRound ? readRecord(input.previousRoundContext).runId : undefined;
   const title = ('reviewStart' in input ? input.reviewStart.title : undefined)
     ?? preparedReviewTitleV1(input.reviewInput, comparison, comparisonCapture?.source, comparisonCapture?.cwd ?? deps.cwd);
   const started = 'reviewStart' in input ? await deps.reviewRecords.start({ ...input.reviewStart,
@@ -400,7 +400,8 @@ export async function prepareReviewRoundV1(input: ReviewRoundPreparationInputV1,
     sourceKind: deps.sourceKind ?? 'workflow', reviewedHead: readReviewedHead(comparison),
     ...(deps.workflowRunId ? { workflowRunId: deps.workflowRunId } : {}),
     reviewerIds: retried ?? roster, tryItReviewerIds, replayOfRoundOrdinal: input.reviewRound.roundOrdinal,
-    ...(typeof retryWorkflowRunId === 'string' ? { retryWorkflowRunId } : {}),
+    ...(typeof replayWorkflowRunId === 'string' ? { replayWorkflowRunId } : {}),
+    ...(retried ? { retryReviewerOutcomes: true } : {}),
     ...(await deps.readReviewerIdentities?.(input.reviewInput) ?? reviewReviewerIdentitiesForStartV1(input.reviewInput)),
     ...(comparison ? { comparisonId: comparison.id } : {}),
     ...(comparison && comparisonCapture && deps.comparisonTarget ? { comparisonCapture: {

@@ -94,6 +94,7 @@ export async function sendWorkflowHomeOriginInput(params: Readonly<{
     const workflowRequester = { ...retained.requester, workflowInvocation: {
         v: 2 as const, kind: 'workflow_invocation' as const, runId,
         invocationRecordId: input.invocationRecordId, workDepth: depth.workDepth + 1,
+        ...(input.turnPurpose === undefined ? {} : { turnPurpose: input.turnPurpose }),
     } };
     const startOperationId = retained.sendMetadata?.runtime?.cloudBrokerStartOperationId;
     const admission = startOperationId

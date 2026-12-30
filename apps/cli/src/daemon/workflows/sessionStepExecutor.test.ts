@@ -1941,7 +1941,11 @@ describe('workflow Session step executor', () => {
             });
           }
 
-          const signedRound = await replayExecutor.execute('review.new_round', { runId }, {
+          const agentRoundId = agentRound.ok ? readRecord(readRecord(agentRound.result).run).id : undefined;
+          if (typeof agentRoundId !== 'string') throw new Error('Review round did not identify its admitted Run');
+          stores.get(agentRoundId)!.requestControl('cancelled');
+
+          const signedRound = await replayExecutor.execute('review.new_round', { runId: agentRoundId }, {
             ...signedPerson('cli', 'review.new_round', 'signed-cli-new-round'),
             actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: {
               'review.new_round': ['cli'], 'workflow.run.start': ['cli'],

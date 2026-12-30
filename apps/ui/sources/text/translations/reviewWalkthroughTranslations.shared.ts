@@ -351,6 +351,7 @@ export type ReviewWalkthroughTranslations = {
         summaryPlaceholder: string;
         newRound: string;
         copyFixPrompt: string;
+        handOver?: string;
         newRoundDescription: string;
         newRoundPullRequestDescription: string;
         newRoundNote: (params: Readonly<{ round: number }>) => string;
@@ -845,6 +846,7 @@ export const en: ReviewWalkthroughTranslations = {
         summaryPlaceholder: 'Add a summary (optional)',
         newRound: 'New round',
         copyFixPrompt: 'Copy fix prompt',
+        handOver: 'Hand over',
         newRoundDescription: 'The reviewers read the updated code in this review.',
         newRoundPullRequestDescription: 'The reviewers read what is pushed to the pull request.',
         newRoundNote: ({ round }) => `Round ${round} verdicts stay visible, marked round ${round}, and no longer count. Findings are matched against round ${round}: new, still there or not found. You decide what is fixed.`,

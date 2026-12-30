@@ -614,7 +614,8 @@ export { hasUnresolvedValue as hasUnresolvedWorkflowValueV1 };
 /** A fixer gets the prepared findings prompt or asks an existing Session to fix directly. */
 function mayFixReviewFindings(definition: WorkflowDefinitionV1, leaf: WorkflowLeafV1, preparedFindings: ReadonlySet<string>,
   frames: readonly WorkflowResolvedInputsV1[], origin: WorkflowBindingContext['origin'], purpose: 'run' | 'definition'): boolean {
-  if (leaf.kind === 'step') return leaf.input.some(reference => reference.kind === 'result'
+  // Improve hands each group's prompt to its own correction step; the host names those steps.
+  if (leaf.kind === 'step') return origin?.reviewCorrectionStepIds?.includes(leaf.id) || leaf.input.some(reference => reference.kind === 'result'
     && reference.path.length === 1 && reference.path[0] === 'prompt' && preparedFindings.has(reference.producer.blockId));
   if (leaf.kind !== 'action') return false;
   if (leaf.actionId === REVIEW_APPLY_ACTION_ID_V1) return !Object.hasOwn(leaf.input, 'destination');
@@ -626,7 +627,7 @@ function mayFixReviewFindings(definition: WorkflowDefinitionV1, leaf: WorkflowLe
     // An optional input the person left out is a known absence once the Run starts.
     if (purpose === 'run' && then.kind === 'input' && !Object.hasOwn(inputs, then.name)) return false;
     return bindWorkflowLeafInputsV1(definition, { id: leaf.id, input: { then } }, { inputs, origin }, purpose)
-      .some(bound => bound.then === 'fix' || hasUnresolvedValue(bound.then));
+      .some(bound => bound.then === 'fix' || bound.then === 'improve' || hasUnresolvedValue(bound.then));
   });
 }
 

@@ -196,7 +196,10 @@ export function createWorkflowOriginDeliveryReader(options: WorkflowOriginOwnerO
               const authored = WorkflowAuthoredInputV1Schema.parse(row.progress.input);
               if (authored.renderedText === undefined) throw new Error('workflow_delivery_input_not_frozen');
               steps.push({ localInputId, text: authored.renderedText,
-                workDepth: accepted.workDepth, workflowInvocation: { runId: run.id, invocationRecordId: row.index.id }, ...startedBy });
+                workDepth: accepted.workDepth, workflowInvocation: {
+                  runId: run.id, invocationRecordId: row.index.id,
+                  ...(authored.turnPurpose === undefined ? {} : { turnPurpose: authored.turnPurpose }),
+                }, ...startedBy });
             }
             invocationCursor = typeof rowPage.nextCursor === 'string' ? rowPage.nextCursor : undefined;
           } while (invocationCursor && !signal.aborted);
@@ -292,7 +295,8 @@ export function createWorkflowOriginContextInputPort(options: WorkflowOriginInpu
       failed ||= page.incomplete;
       for (const step of page.steps) {
         try {
-          offers.set(step.localInputId, step.workflowInvocation);
+          const { runId, invocationRecordId } = step.workflowInvocation;
+          offers.set(step.localInputId, { runId, invocationRecordId });
           if (!await observeDispatch(step.localInputId, signal)) steps.push(step);
         } catch (error) {
           if (signal.aborted) throw error;

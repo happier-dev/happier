@@ -168,6 +168,16 @@ export const ReviewArtifactBodyV1Schema = z.strictObject({ v: z.literal(1), roun
 export type ReviewArtifactBodyV1 = z.infer<typeof ReviewArtifactBodyV1Schema>;
 export type ReviewArtifactV1 = Readonly<z.infer<typeof ReviewArtifactHeaderV1Schema> & ReviewArtifactBodyV1>;
 
+export function readLatestReviewRoundForWorkflowV1(review: ReviewArtifactV1 | null | undefined,
+  workflowRunId: string): ReviewArtifactV1['rounds'][number] | undefined {
+  if (!review) return undefined;
+  for (let index = review.rounds.length - 1; index >= 0; index -= 1) {
+    const round = review.rounds[index];
+    if (round?.runs.some(run => run.kind === 'workflow' && run.runId === workflowRunId)) return round;
+  }
+  return undefined;
+}
+
 /** A Workflow reference records the round's source. Executable reviewers and their Runs determine how it repeats. */
 export function isPersonOnlyReviewRoundV1(round: Pick<ReviewArtifactBodyV1['rounds'][number], 'reviewerIds' | 'runs'>): boolean {
   return round.reviewerIds.length === 0 && round.runs.every(run => run.kind === 'workflow');
@@ -264,7 +274,7 @@ export type ReviewRoundStartV1 = Readonly<{ reviewId: string; title: string; sub
   partialTranscriptReviewerIds?: readonly string[];
   tryItReviewerIds?: readonly string[];
   replayOfRoundOrdinal?: number;
-  retryWorkflowRunId?: string; signal?: AbortSignal }>;
+  replayWorkflowRunId?: string; retryReviewerOutcomes?: true; signal?: AbortSignal }>;
 export type ReviewRoundSettlementV1 = Readonly<ReviewRoundBindingV1 & {
   outcome: Exclude<ReviewRoundStateV1, 'running'>; finishedAt: number; runs: readonly ReviewRunReferenceV1[];
   /** Reserved composed Workflow whose launch was never attempted. */
@@ -367,13 +377,14 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
         const previous = row ? openReviewArtifactV1(row) : null;
         const previousSubject = previous?.rounds.at(-1)?.subject;
         if (previous && previousSubject?.artifactId !== input.subject?.artifactId) refused('invalid_parameters');
-        const retrySource = input.retryWorkflowRunId && previous?.rounds.find(round => round.runs.some(run =>
-          run.kind === 'workflow' && run.runId === input.retryWorkflowRunId));
+        const workflowReplaySource = input.replayWorkflowRunId
+          ? readLatestReviewRoundForWorkflowV1(previous, input.replayWorkflowRunId) : undefined;
+        const retrySource = input.retryReviewerOutcomes ? workflowReplaySource : undefined;
         const retryFromRuns = retrySource && Object.fromEntries((retrySource.reviewerOutcomes ?? [])
           .flatMap(outcome => outcome.runId && outcome.outcome !== 'completed' && input.reviewerIds.includes(outcome.reviewerId)
             ? [[outcome.reviewerId, outcome.runId]] : []));
-        const replaySource = input.replayOfRoundOrdinal === undefined ? undefined
-          : previous?.rounds.find(round => round.ordinal === input.replayOfRoundOrdinal);
+        const replaySource = workflowReplaySource ?? (input.replayOfRoundOrdinal === undefined ? undefined
+          : previous?.rounds.find(round => round.ordinal === input.replayOfRoundOrdinal));
         const partialTranscriptReviewerIds = (input.partialTranscriptReviewerIds ?? replaySource?.partialTranscriptReviewerIds)
           ?.filter(id => input.reviewerIds.includes(id));
         const tryItReviewerIds = input.tryItReviewerIds?.filter(id => input.reviewerIds.includes(id));

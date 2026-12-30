@@ -14,8 +14,18 @@ import { MENTION_KIND_V1, buildMentionRefForKindV1 } from '../../runtime/input/m
 import { formatInlineReferenceTokenV1 } from '../../runtime/input/inlineReferenceTokenV1.js';
 import { REVIEW_FINDINGS_VERIFY_ONLY_INSTRUCTIONS_V1 } from '../../reviews/reviewFindingsApplyInputV1.js';
 import { REVIEW_PREPARE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '../../actions/actionIds.js';
+import { walkWorkflowBlocks } from '../workflowV1.js';
 import { rewriteWorkflowBlockReferences } from '../workflowDefinitionEditV1.js';
+import { buildReviewCorrectionStepV1 } from './implementReviewFindings.js';
 import { document, input, literal, result } from './definitionParts.js';
+
+export const REVIEW_WORKFLOW_AUTOMATIC_FIX_ROUNDS_INPUT_V1 = 'automaticFixRounds';
+export const REVIEW_WORKFLOW_IMPROVE_EVALUATIONS_INPUT_V1 = 'improveEvaluations';
+
+/** One initial Review (or settled replay seed), followed by the allowed correction cycles. */
+export function reviewImproveEvaluationCountV1(input: Pick<ReviewStartInput, 'automaticFixRounds'>): number {
+  return 1 + (input.automaticFixRounds ?? 3);
+}
 
 export const REVIEW_WORKFLOW_TRANSCRIPT_INPUT = 'transcriptInput';
 // Workflow materialization already preserves the original request when compacting context.
@@ -51,7 +61,7 @@ function reviewerLeafRunsWhenV1(reviewerId: string): WorkflowCondition {
 /** True when every requested reviewer has a leaf that a retry can skip around; older graphs cannot. */
 export function supportsReviewReviewerRetryV1(definition: WorkflowDefinitionV1, reviewerIds: readonly string[]): boolean {
   const retryable = new Set<string>();
-  for (const block of definition.blocks) {
+  for (const block of walkWorkflowBlocks(definition.blocks)) {
     if (block.kind !== 'parallel') continue;
     for (const branch of block.branches) for (const leaf of branch.blocks) {
       if ((leaf.kind === 'action' || leaf.kind === 'step') && leaf.onlyWhen !== undefined) retryable.add(leaf.id);
@@ -62,13 +72,14 @@ export function supportsReviewReviewerRetryV1(definition: WorkflowDefinitionV1, 
 
 /** Native reviewer leaves use the paths admitted by the same step that supplies their capture. */
 export function bindReviewWorkflowPreparedScopeV1(definition: WorkflowDefinitionV1): WorkflowDefinitionV1 {
-  const prepare = definition.blocks[0];
-  if (prepare?.kind !== 'action' || prepare.actionId !== REVIEW_PREPARE_ROUND_ACTION_ID_V1) return definition;
+  const prepareIds = new Set([...walkWorkflowBlocks(definition.blocks)].flatMap(block =>
+    block.kind === 'action' && block.actionId === REVIEW_PREPARE_ROUND_ACTION_ID_V1 ? [block.id] : []));
+  if (prepareIds.size === 0) return definition;
   const keep = <T>(value: T): T => value;
   const bind = (block: WorkflowBlock): WorkflowBlock => {
     if (block.kind === 'action' && block.actionId === REVIEW_START_ACTION_ID_V1) {
       const { comparisonId, selectedFiles: _oldFiles, ...input } = block.input;
-      if (comparisonId?.kind === 'result' && comparisonId.producer.blockId === prepare.id
+      if (comparisonId?.kind === 'result' && prepareIds.has(comparisonId.producer.blockId)
         && comparisonId.path?.length === 1 && comparisonId.path[0] === 'comparisonId') {
         return { ...block, input: { ...input, comparisonId,
           selectedPaths: { ...comparisonId, path: ['scmReviewScope', 'selectedPaths'] },
@@ -84,7 +95,7 @@ export function bindReviewWorkflowPreparedScopeV1(definition: WorkflowDefinition
 export function buildReviewStepsWorkflowV1(inputToSave: ReviewStartInput, reviewRound: ReviewRoundBindingV1,
   comparison?: ScmComparison, comparisonCapture?: ScmComparisonCaptureInput, transcriptInput?: string,
   /** What the Review reads; a reviewer Session is titled after it, beside the person's other Sessions. */
-  title?: string, edition?: string | ReviewDocumentEditionV1): Readonly<{ definition: WorkflowDefinitionV1; inputs: Record<string, JsonValue> }> {
+  title?: string, edition?: string | ReviewDocumentEditionV1): Readonly<{ definition: WorkflowDefinitionV1; inputs: Record<string, JsonValue>; correctionStepIds?: readonly string[] }> {
   const reviewInput = omitLegacyReviewCostFieldsV1(inputToSave);
   const documentEdition = edition === undefined ? undefined : StrictJsonValueSchema.parse(edition);
   const legacyDocumentEdition = typeof edition === 'string';
@@ -124,7 +135,7 @@ export function buildReviewStepsWorkflowV1(inputToSave: ReviewStartInput, review
     namedSessions.set(name, position);
     return sessionNames.filter(other => other === name).length > 1 ? `${name} · ${position}` : name;
   };
-  const { reviewers: _reviewers, steps: _steps, then: _then, reviewRound: _round,
+  const { reviewers: _reviewers, steps: _steps, then: _then, automaticFixRounds: _rounds, reviewRound: _round,
     reviewReviewerId: _reviewerId, reviewRetryFromRunId: _retryRunId,
     reviewRoundSettlement: _settlement, sessionId: _sessionId, outputs, narrator, ...sharedInput } = reviewInput;
   // A single Agent walks through its own findings. Several share one walkthrough after the last of them has finished.
@@ -219,6 +230,44 @@ Pass checkerShare: ${JSON.stringify(share)} on every reviews.comments.list reque
     onFailure: { then: 'continue' },
     input: { target: literal({ kind: 'detached' }), runId: result('settle', ['reviewRunIds', 0]), reviewRunIds: result('settle', ['reviewRunIds']),
       comparisonId: result('prepare', ['comparisonId']), ...(narrator ? { narrator: literal(narrator) } : {}) } });
+  if (reviewInput.then === 'improve') {
+    const evaluations = REVIEW_WORKFLOW_IMPROVE_EVALUATIONS_INPUT_V1;
+    declarations.push({ name: evaluations, valueType: 'number', required: true });
+    inputs[evaluations] = reviewImproveEvaluationCountV1(reviewInput);
+    const loopId = 'improve';
+    const correctionId = 'fix-group';
+    const previous = { kind: 'previous_iteration', loopBlockId: loopId } as const;
+    const groups = result('findings', ['groups'], previous);
+    const [prepare, ...pass] = blocks;
+    if (prepare?.kind !== 'action') throw new Error('Review round preparation must be an Action');
+    const hasComparison = { kind: 'exists', value: result('prepare', ['comparisonId']) } as const;
+    const improve: WorkflowBlock = {
+      kind: 'loop', id: loopId, name: 'Improve',
+      repetition: {
+        kind: 'evaluate', history: 'none', maxIterations: { kind: 'input', name: evaluations },
+        evaluator: { kind: 'action', id: 'findings', name: 'Decide whether to fix confirmed findings', actionId: 'review.apply',
+          input: { reviewId: result('prepare', ['reviewRound', 'reviewId']),
+            roundOrdinal: result('prepare', ['reviewRound', 'roundOrdinal']), destination: literal('improve'),
+            workUnchanged: { ...result('prepare', ['unchanged']), optional: true },
+            correctionCommentIds: { ...result('findings', ['correctionCommentIds'], previous), optional: true },
+            retryReviewers: { kind: 'input', name: 'previousRoundContext', path: ['reviewerIds'] } },
+        },
+      },
+      body: [
+        { kind: 'loop', id: 'groups', name: 'For each group of findings', onlyWhen: { kind: 'exists', value: groups },
+          repetition: { kind: 'items', items: groups, execution: 'sequential', failurePolicy: 'fail_stop' },
+          body: [buildReviewCorrectionStepV1(correctionId, { kind: 'item', field: 'value', path: ['prompt'] })] },
+        { ...prepare, input: { ...prepare.input, previousCorrection: { ...result('prepare', ['reviewRound'], previous), optional: true } } },
+        ...pass.map(block => {
+          if (block.kind !== 'action' && block.kind !== 'parallel') throw new Error('Invalid Review pass block');
+          return { ...block, onlyWhen: block.onlyWhen === undefined ? hasComparison
+            : { kind: 'all' as const, conditions: [hasComparison, block.onlyWhen] } };
+        }),
+      ],
+    };
+    return { definition: { version: 1, defaults: {}, inputs: declarations, blocks: [improve], finalOutput: result(loopId, ['outcome']) },
+      inputs, correctionStepIds: [correctionId] };
+  }
   if (reviewInput.then === 'fix') blocks.push({ kind: 'action', id: 'review-result', name: 'Read the persisted Review result', actionId: 'review.get',
     input: { reviewId: result('prepare', ['reviewRound', 'reviewId']) } });
   if (reviewInput.then === 'fix') blocks.push({ kind: 'action', id: 'fix', name: 'Fix accepted findings once', actionId: 'review.apply',
@@ -260,6 +309,7 @@ function startReview(withSteps: boolean): WorkflowActionLeafV1 {
   return { kind: 'action', id: withSteps ? 'review-steps' : 'review', name: 'Review the changes', actionId: 'review.start', input: {
     sessionId: { kind: 'input', name: 'reviewSession', path: ['sessionId'] },
     reviewers: input('reviewers'), instructions: input('focus'), then: input('then'),
+    automaticFixRounds: input(REVIEW_WORKFLOW_AUTOMATIC_FIX_ROUNDS_INPUT_V1),
     steps: withSteps ? input('steps') : { kind: 'text', document: {
       text: `[{"kind":"review","reviewers":${starterReferences[0]!.token},"instructions":${starterReferences[1]!.token}}]`,
       references: starterReferences,
@@ -285,7 +335,7 @@ export function bindReviewWorkflowTurnScopeV1(
   return { ...definition, blocks: definition.blocks.map(bind) };
 }
 
-/** New starts run the selected steps once; saved historical graphs retain their own loop. */
+/** Dispatch the chosen Review behavior through the Review Action. */
 export const REVIEW_AND_CONVERGE_WORKFLOW_V1: WorkflowDefinitionV1 = {
   version: 1, defaults: {},
   inputs: [
@@ -298,7 +348,8 @@ export const REVIEW_AND_CONVERGE_WORKFLOW_V1: WorkflowDefinitionV1 = {
         report: { key: 'workflows.builtins.reviewAndConverge.inputs.thenReport', fallback: 'Report findings' },
         fix: { key: 'workflows.builtins.reviewAndConverge.inputs.thenFix', fallback: 'Fix accepted findings' },
       },
-    }, valueType: 'string', required: false, default: 'report', enum: ['report', 'fix'] },
+    }, valueType: 'string', required: false, default: 'report', enum: ['report', 'fix', 'improve'] },
+    { name: REVIEW_WORKFLOW_AUTOMATIC_FIX_ROUNDS_INPUT_V1, valueType: 'number', required: false },
     { name: 'focus', presentation: { title: { key: 'workflows.builtins.reviewAndConverge.inputs.focus', fallback: 'What to focus on' } }, valueType: 'string', required: false, default: 'Review the changes made in this session.' },
   ],
   blocks: [{ kind: 'if', id: 'review-composition', name: 'Run the selected Review steps',

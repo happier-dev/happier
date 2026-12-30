@@ -332,6 +332,10 @@ export const WorkflowAcceptedOriginV1Schema = lazyZodSchema(() => z.strictObject
   actionRequestAttributionV1: z.optional(ActionRequestAttributionV1Schema),
   /** The Review owner started this round with the accepted Workflow inputs. */
   reviewRoundAdmitted: z.optional(z.literal(true)),
+  /** A continued Improve Run corrects the settled Review of this admitted source Run. */
+  reviewImproveSource: z.optional(z.strictObject({ runId: WorkflowRunIdV1Schema, reviewId: z.string().check(z.minLength(1)) })),
+  /** Root correction leaves in the host-generated Improve Workflow. */
+  reviewCorrectionStepIds: z.optional(z.array(WorkflowBlockIdSchema)),
   /** Authenticated direct starter; a participant supplies its real persona later. */
   authenticatedStarterV1: z.optional(z.strictObject({
     requestRef: ActionRequestAttributionV1Schema.shape.requestRef,

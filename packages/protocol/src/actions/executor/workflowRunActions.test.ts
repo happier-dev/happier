@@ -3,7 +3,10 @@ import {
   WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1,
 } from '../actionIds.js';
 import { ExternalActionTargetV1Schema } from '../externalActionTargetV1.js';
-import { WorkflowDefinitionUpdateRequestV1Schema } from '../../workflows/actionsV1.js';
+import { WorkflowDefinitionUpdateRequestV1Schema, WorkflowRunStartResultV1Schema } from '../../workflows/actionsV1.js';
+import { ARTIFACT_GET_ACTION_ID_V1 } from '../../artifacts/artifactActionIdsV1.js';
+import { ArtifactActionInputSchemasV1 } from '../../artifacts/artifactActionsV1.js';
+import { PROMPT_DOC_ARTIFACT_KIND_V2 } from '../../artifacts/artifactKindV1.js';
 import { WorkflowDefinitionV1Schema } from '../../workflows/workflowV1.js';
 import { readWorkflowLocatorRepairSearchStepV1, workflowLocatorRepairSearchRunIdV1 } from '../../workflows/workflowLocatorRepairV1.js';
 import { storeWorkflowStepResult } from '../../workflows/workflowResultFieldsV1.js';
@@ -16,7 +19,7 @@ import { roleInstructionsFromTextV1 } from '../../prompts/roles/roleInstructions
 import { describe, expect, it, vi } from 'vitest';
 import { sealAutomationRunFailureDetailStoredEnvelopeV1 } from '../../automations/automationRunFailureDetailStoredContent.js';
 import { invokeHostAdmittedSignedReviewedChildV1 } from './deploymentRoleChild.js';
-import { deriveBackupReceiverSetupRunIdV1 } from '../../workflows/workflowInvocationIdentityV1.js';
+import { deriveBackupReceiverSetupRunIdV1, deriveWorkflowReplacementId } from '../../workflows/workflowInvocationIdentityV1.js';
 import { BACKUP_RECEIVER_SETUP_CHILDREN_V1, MACHINE_SETUP_APPLY_ACTION_ID_V1, MACHINE_SETUP_PLAN_ACTION_ID_V1 } from '../../machines/managed/actionIdsV1.js';
 import { MACHINE_VITALS_GET_ACTION_ID_V1 } from '../specs/machineVitalsActionIdsV1.js';
 import { projectDeploymentNativeAdmissionV1 } from '../../deployments/deploymentCandidatePublicationV1.js';
@@ -3560,6 +3563,178 @@ definition:
     ]) await expect(prepare(caller)).rejects.toMatchObject({ code: 'approval_required' });
     await expect(prepare(context, false)).rejects.toMatchObject({ code: 'approval_required' });
   });
+  it('reuses one Review continuation across simultaneous starts, a lost reply and another Account', async () => {
+    const snapshots = new Map<string, ReturnType<typeof runSnapshot>>();
+    const records = createInMemoryReviewRecordPortV1();
+    const firstPublished = Promise.withResolvers<void>();
+    const releaseReplies = Promise.withResolvers<void>();
+    const bothArrived = Promise.withResolvers<void>();
+    let simultaneousAdmissions = 0;
+    let holdReplies = false;
+    let loseReply = false;
+    let sharedSourceId: string | undefined;
+    let unreadableSourceId: string | undefined;
+    const client = (accountId: string) => {
+      const storageError = (code: string) => Object.assign(new Error(code), { code });
+      const owner = createWorkflowAccountRunActionOwner({
+        ...ownerDeps({ execute: async operation => {
+          if (operation.operation === 'get') {
+            const snapshot = snapshots.get(operation.runId);
+            if (!snapshot || operation.runId === unreadableSourceId) throw storageError('run_not_found');
+            if (snapshot.run.ownerAccountId === accountId) return snapshot;
+            if (snapshot.run.id !== sharedSourceId) throw storageError('run_not_found');
+            return { ...snapshot, keyCensus: { ...snapshot.keyCensus, access: 'view' } };
+          }
+          if (operation.operation === 'invocations.list') return { invocations: [] };
+          if (operation.operation !== 'admit') throw new Error('unexpected_storage_operation');
+          if (holdReplies) {
+            simultaneousAdmissions += 1;
+            if (simultaneousAdmissions === 2) bothArrived.resolve();
+            await bothArrived.promise;
+          }
+          // Home atomically claims each Run id across Accounts. A different
+          // accepted envelope or owner gets the existing typed conflict.
+          if (snapshots.has(operation.runId)) throw storageError('currentness_conflict');
+          const snapshot = runSnapshot();
+          snapshot.run = { ...snapshot.run, id: operation.runId, ownerAccountId: accountId };
+          snapshot.keyCensus = { ...snapshot.keyCensus, runId: operation.runId, ownerAccountId: accountId };
+          snapshot.acceptedEnvelope = String(operation.acceptedEnvelope);
+          snapshots.set(operation.runId, snapshot);
+          if (holdReplies) {
+            firstPublished.resolve();
+            await releaseReplies.promise;
+          }
+          if (loseReply) {
+            loseReply = false;
+            throw storageError('ETIMEDOUT');
+          }
+          return { kind: 'created', run: snapshot.run };
+        } }),
+        resolveAccountId: async () => accountId,
+        prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: {
+          machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo',
+        } } }),
+        resolveMaterializationContext: async () => ({ effects: {
+          resolveTargetAvailability: async () => true,
+          resolveSessionTarget: async value => ({ address: ActionSessionAddressV1Schema.parse(value), machineId: 'machine-a' }),
+          readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))),
+        } }),
+      });
+      const executor = createActionExecutor({
+        reviewRecords: () => records,
+        artifactAction: async ({ input }) => {
+          const { artifactId, revision } = ArtifactActionInputSchemasV1[ARTIFACT_GET_ACTION_ID_V1].parse(input);
+          const bodyVersion = revision?.bodyVersion ?? 1;
+          return { artifact: {
+            artifactId, ownerAccountId: accountId, access: 'owner', publicAudience: 'none',
+            header: { v: 1, title: 'Release notes', kind: PROMPT_DOC_ARTIFACT_KIND_V2 },
+            body: JSON.stringify({ v: 1, markdown: `Edition ${bodyVersion}.`, createdAtMs: 1, updatedAtMs: 2 }),
+            revision: { headerVersion: 1, bodyVersion }, seq: 1, createdAt: 1, updatedAt: 2,
+          } };
+        },
+        sessionStatusGet: async ({ sessionId }) => ({ session: { id: sessionId, createdAt: 1, updatedAt: 1,
+          active: true, activeAt: 1, encryption: null, path: '/repo', machineId: 'machine-a' } }),
+        workflowAction: createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, runs: owner }),
+      });
+      const context: ActionExecutorContext = {
+        surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, callerPermissionMode: 'default',
+        serverId: 'home', serverIdentityId: 'home', runtimeAccountId: accountId,
+        defaultSessionId: 'origin-1', defaultSessionMachineId: 'machine-a',
+        externalActionTarget: { kind: 'machine', machineId: 'machine-a', project: { machineId: 'machine-a', directory: '/repo' } },
+        actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: {
+          'review.start': ['cli'], 'review.new_round': ['cli'], 'workflow.run.start': ['cli'],
+        } }),
+      };
+      return { executor, context };
+    };
+    const author = client('account-1');
+    const start = await author.executor.execute('review.start', { sessionId: 'origin-1', cwd: '/repo',
+      scope: 'repository', instructions: 'Review the changes.', reviewers: [
+        { kind: 'engine', engineId: 'codex' }, { kind: 'session', session: { sessionId: 'origin-1', serverId: 'home' } },
+      ],
+    }, author.context);
+    expect(start, JSON.stringify(start)).toMatchObject({ ok: true });
+    const [source] = snapshots.values();
+    if (!source) throw new Error('source_review_missing');
+    source.run.state = 'succeeded';
+    sharedSourceId = source.run.id;
+    const expectedId = deriveWorkflowReplacementId(['review.new_round', source.run.id]);
+    const read = ({ executor, context }: ReturnType<typeof client>, id: string) =>
+      executor.execute('workflow.run.get', { runId: id, includeUsage: false }, context);
+    const again = ({ executor, context }: ReturnType<typeof client>, id: string, scope?: 'new_commits') =>
+      executor.execute('review.new_round', { runId: id, ...(scope ? { scope } : {}) }, context);
+
+    await expect(read(author, expectedId)).resolves.toMatchObject({ ok: false, errorCode: 'run_not_found' });
+    holdReplies = true;
+    const concurrent = Promise.all([again(author, source.run.id), again(client('account-1'), source.run.id, 'new_commits')]);
+    try {
+      await Promise.race([firstPublished.promise, concurrent]);
+      expect.soft(await read(author, expectedId)).toMatchObject({ ok: true, result: { run: { id: expectedId, state: 'queued' } } });
+    } finally { releaseReplies.resolve(); }
+    const results = await concurrent;
+    holdReplies = false;
+    for (const result of results) expect.soft(result).toMatchObject({ ok: true, result: { run: { id: expectedId } } });
+    expect.soft([...snapshots.keys()]).toEqual([source.run.id, expectedId]);
+
+    const guest = client('guest');
+    await expect(read(guest, source.run.id)).resolves.toMatchObject({ ok: true, result: { run: { id: source.run.id } } });
+    await expect(read(guest, expectedId)).resolves.toMatchObject({ ok: false, errorCode: 'run_not_found' });
+    expect.soft(await again(guest, source.run.id)).toMatchObject({ ok: false, errorCode: 'currentness_conflict' });
+    expect.soft([...snapshots.keys()]).toEqual([source.run.id, expectedId]);
+
+    const continuation = snapshots.get(expectedId);
+    if (!continuation) throw new Error('derived_continuation_missing');
+    continuation.run.state = 'succeeded';
+    await expect(read(author, expectedId)).resolves.toMatchObject({ ok: true, result: { run: { id: expectedId, state: 'succeeded' } } });
+    await expect(again(client('account-1'), source.run.id)).resolves.toMatchObject({
+      ok: true, result: { run: { id: expectedId, state: 'succeeded' }, admission: 'existing' },
+    });
+    const childId = deriveWorkflowReplacementId(['review.new_round', expectedId]);
+    loseReply = true;
+    await expect(again(author, expectedId)).resolves.toMatchObject({ ok: false, errorCode: 'workflow_outcome_unresolved' });
+    await expect(read(author, childId)).resolves.toMatchObject({ ok: true, result: { run: { id: childId, state: 'queued' } } });
+    unreadableSourceId = expectedId;
+    await expect.soft(again(client('account-1'), expectedId)).resolves.toMatchObject({
+      ok: true, result: { run: { id: childId }, admission: 'existing' },
+    });
+
+    const child = snapshots.get(childId);
+    if (!child) throw new Error('continued_review_missing');
+    child.run.state = 'succeeded';
+    sharedSourceId = childId;
+    const guestFirstId = deriveWorkflowReplacementId(['review.new_round', childId]);
+    await expect(again(guest, childId)).resolves.toMatchObject({
+      ok: true, result: { run: { id: guestFirstId, ownerAccountId: 'guest' }, admission: 'created' },
+    });
+    await expect(again(author, childId)).resolves.toMatchObject({ ok: false, errorCode: 'currentness_conflict' });
+    expect([...snapshots.keys()]).toEqual([source.run.id, expectedId, childId, guestFirstId]);
+
+    const subject = { kind: 'document', artifactId: 'release-notes', bodyVersion: 1 };
+    const reviewDocument = (then: 'report' | 'improve') => author.executor.execute('review.start', { sessionId: 'origin-1', cwd: '/repo',
+      scope: 'document', subject, then, instructions: 'Review the Document.', reviewers: [
+        { kind: 'engine', engineId: 'codex' }, { kind: 'session', session: { sessionId: 'origin-1', serverId: 'home' } },
+      ],
+    }, author.context);
+    const refused = await reviewDocument('improve');
+    expect.soft(refused).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+    expect.soft(snapshots.size).toBe(4);
+    const documentStart = await reviewDocument('report');
+    expect(documentStart, JSON.stringify(documentStart)).toMatchObject({ ok: true });
+    const documentRun = [...snapshots.values()].at(-1)!.run;
+    documentRun.state = 'succeeded';
+    const readEdition = async (bodyVersion: number) => {
+      const next = await author.executor.execute('review.new_round',
+        { runId: documentRun.id, subject: { ...subject, bodyVersion } }, author.context);
+      if (!next.ok) throw new Error(JSON.stringify(next));
+      const { run } = WorkflowRunStartResultV1Schema.parse(next.result);
+      expect.soft(snapshots.get(run.id)?.acceptedEnvelope).toContain(`Edition ${bodyVersion}.`);
+      return run.id;
+    };
+    const secondEdition = await readEdition(2);
+    expect(await readEdition(2)).toBe(secondEdition);
+    expect(await readEdition(3)).not.toBe(secondEdition);
+  });
+
   it.each(['person', 'absent', 'forged-projection', 'expired', 'agent'] as const)(
     'retains only the authenticated person through a composed Review for contained approvals (%s)', async caller => {
     let acceptedEnvelope = '';
@@ -3682,11 +3857,11 @@ definition:
         previousRoundContext: { scope: 'new_commits', runId: priorRunId },
       } } });
       const writesBefore = childRunId;
-      await expect(executor.execute('review.new_round', { runId: priorRunId,
+      await expect(executor.execute('review.new_round', { runId: writesBefore,
         reviewers: { 'step-1-reviewer-99': { kind: 'engine', engineId: 'opencode' } } }, roundContext))
         .resolves.toMatchObject({ ok: false, errorCode: 'invalid_input' });
       expect(childRunId).toBe(writesBefore);
-      const kept = await executor.execute('review.new_round', { runId: priorRunId,
+      const kept = await executor.execute('review.new_round', { runId: writesBefore,
         reviewers: { 'step-1-reviewer-1': { kind: 'options', options: {} } } }, roundContext);
       expect(kept, JSON.stringify(kept)).toMatchObject({ ok: true });
       const keptRound = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',

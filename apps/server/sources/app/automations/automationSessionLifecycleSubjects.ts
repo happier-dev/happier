@@ -183,7 +183,7 @@ const SESSION_LIFECYCLE_CANDIDATE_SELECT = {
     subjectKey: true,
     sourceSessionId: true,
     sourceTurnId: true,
-    automation: { select: { accountId: true, enabled: true, scopeSessionId: true } },
+    automation: { select: { accountId: true, enabled: true, scopeSessionId: true, workflowDefinitionId: true } },
 } as const;
 export type SessionLifecycleCandidateRow = Prisma.AutomationTriggerGetPayload<{
     select: typeof SESSION_LIFECYCLE_CANDIDATE_SELECT;

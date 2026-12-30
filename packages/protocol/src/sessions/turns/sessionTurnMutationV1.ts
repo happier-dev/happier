@@ -1,3 +1,4 @@
+import { WorkflowTurnPurposeV1Schema } from '../../workflows/workflowTurnPurposeV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { asProtocolZod } from "../../plugins/actions/internalProtocolZodAdapter.js";
@@ -15,6 +16,7 @@ import { SessionWorkDepthV1Schema } from '../creation/sessionCreateOriginV1.js';
 import { SessionUserActionRequiredRequestKindV1Schema } from '../userActionRequiredOccurrenceV1.js';
 import { SessionTurnLifecycleStatusV1Schema } from './sessionTurnLifecycleStatusV1.js';
 import { AutomationSessionLifecycleFactsSchema } from '../../automations/automationSessionLifecycle.js';
+export { WorkflowTurnPurposeV1Schema } from '../../workflows/workflowTurnPurposeV1.js';
 export { SessionTurnLifecycleStatusV1Schema } from './sessionTurnLifecycleStatusV1.js';
 export type { SessionTurnLifecycleStatusV1 } from './sessionTurnLifecycleStatusV1.js';
 
@@ -22,7 +24,9 @@ export const SessionTurnInitiatorV1Schema = lazyZodSchema(() => z.enum(['user', 
 export const SessionTurnWorkflowInvocationV1Schema = lazyZodSchema(() => z.strictObject({
   runId: ExecutionRunIdSchema,
   invocationRecordId: z.string().check(z.minLength(1), z.maxLength(SessionIndexedIdentifierMaxLengthV1)),
+  turnPurpose: z.optional(WorkflowTurnPurposeV1Schema),
 }));
+export type SessionTurnWorkflowInvocationV1 = z.infer<typeof SessionTurnWorkflowInvocationV1Schema>;
 export const SessionTurnFactsV1Schema = lazyZodSchema(() => z.object({
   initiator: SessionTurnInitiatorV1Schema,
   workDepth: SessionWorkDepthV1Schema,

@@ -42,7 +42,7 @@ export { DeploymentShaApprovalInputV1Schema, WorkflowApprovedOperationStepV1Sche
 import { projectWorkflowProducerResultApprovalStep } from './workflowTriggerConsent.js';
 export { projectWorkflowTriggerConsentSteps } from './workflowTriggerConsent.js';
 export { prepareApiTokenDeploymentAuthoring, type ApiTokenDeploymentAuthoringHost } from './apiTokenDeploymentAuthoring.js';
-import { deriveBackupReceiverSetupRunIdV1, deriveWorkflowReplacementId } from '../../workflows/workflowInvocationIdentityV1.js';
+import { deriveBackupReceiverSetupRunIdV1, deriveReviewContinuationRunIdV1, deriveWorkflowReplacementId } from '../../workflows/workflowInvocationIdentityV1.js';
 import { isSharedRequesterActionV1, readAccountChangeRefusalV1, readActionPrincipalAccountIdV1, readAuthenticatedActionRequesterAccountIdV1 } from '../actionRequestAttributionV1.js';
 import { readWorkflowRunDisplayMetadataV1, readWorkflowRunSourceSavedByV1 } from '../../workflows/workflowRunDisplayMetadataV1.js';
 import { z as zodMiniCore0 } from '../../zodRuntimePolicy.js';
@@ -467,6 +467,16 @@ function readStoredAcceptedContent(runId: string, snapshot: Pick<ReturnType<type
   if (!envelope) throw workflowError('content_unavailable');
   const opened = openWorkflowRunAcceptedContentStoredEnvelopeV1({
     ...openMode(enc), binding: { v: 1, purpose: 'accepted_snapshot', accountId: snapshot.keyCensus.ownerAccountId, runId }, envelope,
+  });
+  if (opened.kind !== 'available') throw workflowError(workflowStoredContentReadErrorCodeV1(opened));
+  return opened.content;
+}
+
+function readStoredFinalResult(runId: string, accountId: string, enc: WorkflowRunEncryptionV1, resultEnvelope: string) {
+  const envelope = parseWorkflowStoredContentEnvelopeV1(resultEnvelope);
+  if (!envelope) throw workflowError('content_unavailable');
+  const opened = openWorkflowFinalResultStoredEnvelopeV1({
+    ...openMode(enc), binding: { v: 1, purpose: 'final_result', accountId, runId }, envelope,
   });
   if (opened.kind !== 'available') throw workflowError(workflowStoredContentReadErrorCodeV1(opened));
   return opened.content;
@@ -1688,6 +1698,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
 
   type RebuiltReviewRound = Readonly<{
     reviewRoundAdmitted?: true;
+    reviewImproveSource?: NonNullable<WorkflowAcceptedSnapshotV1['origin']>['reviewImproveSource'];
+    correctionStepIds?: readonly string[];
     reviewedRoot: ReturnType<typeof readHostReviewedChildRootV1>;
     sourceSavedBy?: null;
   }>;
@@ -1706,7 +1718,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     // A new Workflow admits its own leaves; the caller's leaf stamp belongs
     // only to dispatch of the original admitted Action.
     const { agentStartWorkDepth: _parentStartDepth, agentStartWorkspaceWrites: _parentWorkspaceWrites,
-      reviewReviewerLaunchInputs: _parentReviewLaunchInputs, workflowStartProject: _workflowStartProject,
+      reviewReviewerLaunchInputs: _parentReviewLaunchInputs, workflowStartProject: _workflowStartProject, workflowReviewCorrectionStepIds,
       prepareManagedWorkflowStartProject, prepareWorkflowStartRepository, workflowStartSessionScope, ...caller } = args.context;
     const combinedPlacement = combined && await resolveWorkflowCombinedRunPlacementV1(
       combined, args.input.runId, deps.readCombinedRunHost, deps.normalizeAbsolutePath);
@@ -1724,6 +1736,10 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     // Only its exact host-issued continuation can add that runtime default.
     if (input.managedProjectFiles && readHostReviewedChildOperationV1(args.context,
       args.actionId, input)?.parent.actionId !== args.actionId) throw workflowError('run_access_denied');
+    const reviewedSourceRunId = reviewedRoot?.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1
+      && reviewedRoot.input.reviewerIds === undefined ? reviewedRoot.input.runId : undefined;
+    const reviewContinuationSourceRunId = typeof reviewedSourceRunId === 'string'
+      && input.runId === deriveReviewContinuationRunIdV1(reviewedSourceRunId, readRecord(reviewedRoot?.input.subject).bodyVersion) ? reviewedSourceRunId : undefined;
     const rawSource = input.source;
     const proposal = args.context.approvedActionReplay?.workflowProposalInputs;
     const replayRequest = rawSource.kind === 'inline' ? rawSource.replay : undefined;
@@ -1744,6 +1760,11 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       || (executionAdmission && (input.origin || input.onComplete || input.subject))) throw workflowError('invalid_input');
     const inputSource = readWorkflowRunMaterializationSourceV1(rawSource);
     const fullReplay = readWorkflowFullReplayRequestV1(rawSource);
+    if (fullReplay && reviewContinuationSourceRunId !== undefined) {
+      // The accepted continuation owns the result even if the source cannot be reopened.
+      try { return await projectExisting(); }
+      catch (error) { if (!isNotFound(error)) throw error; }
+    }
     const replaySource = fullReplay
       ? await readAccepted(fullReplay.runId, args.context.signal, undefined, undefined, { readReplaySource: true }) : undefined;
     const seededSource = seedAddress && fromOccurrencePath
@@ -1790,13 +1811,15 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const replayInputs = replaySource
       ? readWorkflowReplayInputsV1(fullReplay, replaySource.accepted.inputs, input.inputs, input.runId)
       : undefined;
-    const prepareRound = replaySource?.accepted.authoredDefinition.blocks[0];
-    const startsAnotherRound = replayRequest?.intent === 'another_round'
-      || (prepareRound?.kind === 'action' && prepareRound.actionId === REVIEW_PREPARE_ROUND_ACTION_ID_V1
-        && prepareRound.input.previousRoundContext?.kind === 'input'
-        && prepareRound.input.previousRoundContext.name === WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1
-        && prepareRound.input.reviewRound?.kind === 'input'
-        && ReviewRoundBindingV1Schema.safeParse(replaySource?.accepted.inputs[prepareRound.input.reviewRound.name]).success);
+    const reviewRoundInput = replaySource && walkWorkflowBlocks(replaySource.accepted.authoredDefinition.blocks).flatMap(block =>
+      block.kind === 'action' && block.actionId === REVIEW_PREPARE_ROUND_ACTION_ID_V1
+      && block.input.previousRoundContext?.kind === 'input'
+      && block.input.previousRoundContext.name === WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1
+      && block.input.reviewRound?.kind === 'input' ? [block.input.reviewRound.name] : [])[0];
+    const reviewBinding = reviewRoundInput === undefined ? undefined
+      : ReviewRoundBindingV1Schema.safeParse(replaySource?.accepted.inputs[reviewRoundInput]).data;
+    const startsAnotherRound = replayRequest?.intent === 'another_round' || reviewBinding !== undefined;
+    let reviewImproveSource = rebuiltRound?.reviewImproveSource;
     const originalInputs = proposal ? WorkflowRunStartRequestV1Schema.shape.inputs.parse(proposal.original) : undefined;
     const originalStartInputs = proposal && replaySource
       ? readWorkflowReplayInputsV1(fullReplay, replaySource.accepted.inputs, originalInputs, input.runId) : originalInputs;
@@ -1816,7 +1839,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       if (selectedSubject) {
         const previousSubject = ReviewStartInputSchema.safeParse(previousInputs.reviewInput).data?.subject;
         if (previousSubject?.artifactId !== selectedSubject.artifactId || replayRequest.scope === 'new_commits'
-          || replayRequest.reviewerIds || prepareRound?.kind !== 'action' || prepareRound.actionId !== REVIEW_PREPARE_ROUND_ACTION_ID_V1) {
+          || replayRequest.reviewerIds || reviewRoundInput === undefined) {
           throw workflowError('invalid_input');
         }
         if (previousSubject.bodyVersion !== selectedSubject.bodyVersion) {
@@ -1825,6 +1848,25 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           const opened = await args.readReviewDocumentEdition(selectedSubject, args.context);
           if (!opened.ok) throw createActionExecuteFailureError(opened);
           document = { subject: selectedSubject, edition: opened.edition };
+        }
+      }
+      const continuationInputs: Record<string, JsonValue> = {};
+      if (readRecord(previousInputs.reviewInput).then === 'improve') {
+        const { REVIEW_WORKFLOW_IMPROVE_EVALUATIONS_INPUT_V1: evaluationLimit, reviewImproveEvaluationCountV1 } =
+          await import('../../workflows/builtins/reviewAndConverge.js');
+        const reviewInput = typeof previousInputs[evaluationLimit] === 'number'
+          ? ReviewStartInputSchema.safeParse(previousInputs.reviewInput).data : undefined;
+        const continuationReview = reviewInput ? reviewBinding : undefined;
+        if (reviewInput && replaySource.accepted.origin?.reviewImproveSource) {
+          continuationInputs[evaluationLimit] = reviewImproveEvaluationCountV1(reviewInput);
+        }
+        if (replayRequest.intent === 'another_round' && replayRequest.scope !== 'new_commits'
+          && !replayRequest.reviewerIds && replaySource.snapshot.resultEnvelope && continuationReview) {
+          const { result } = readStoredFinalResult(replayRequest.runId, replaySource.accountId, replaySource.enc, replaySource.snapshot.resultEnvelope);
+          if (result.kind === 'json' && readRecord(result.value).kind === 'exhausted') {
+            continuationInputs[evaluationLimit] = reviewImproveEvaluationCountV1({ automaticFixRounds: 1 });
+            reviewImproveSource = { runId: replayRequest.runId, reviewId: continuationReview.reviewId };
+          }
         }
       }
       // Existing authorized invocation readers own paging, encryption and exact attempts.
@@ -1840,7 +1882,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           ...(progress.result === undefined ? {} : { result: progress.result }),
           ...(progress.reason === undefined ? {} : { reason: progress.reason }),
         })) : [];
-      startInputs = { ...previousInputs,
+      startInputs = { ...previousInputs, ...continuationInputs,
         [WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1]: StrictJsonValueSchema.parse({ runId: replayRequest.runId,
           state: replaySource.snapshot.run.state, outcomes,
           ...(replayRequest.scope === undefined ? {} : { scope: replayRequest.scope }),
@@ -1859,12 +1901,14 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         }, input: WorkflowActionInputSchemasV1['workflow.run.start'].parse({ ...input, executionTarget: accepted.executionTarget,
           source: { ...inlineSource, definition: replayRequest.scope === 'new_commits'
             ? bindReviewWorkflowPreparedScopeV1(changed.definition) : changed.definition },
-          inputs: { ...changed.inputs, [WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1]: startInputs[WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1]! },
+          inputs: { ...changed.inputs, ...continuationInputs, [WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1]: startInputs[WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1]! },
           ...(accepted.metadata ? { metadata: accepted.metadata } : {}),
           ...(accepted.roleOverrides ? { roleOverrides: accepted.roleOverrides } : {}),
         }) };
         // The rebuilt program has new slots. Its parent request and prior source provenance were already opened.
         const round: RebuiltReviewRound = { reviewedRoot,
+          ...(reviewImproveSource ? { reviewImproveSource } : {}),
+          ...(accepted.origin?.reviewCorrectionStepIds && changed.correctionStepIds ? { correctionStepIds: changed.correctionStepIds } : {}),
           ...(accepted.origin?.reviewRoundAdmitted ? { reviewRoundAdmitted: true } : {}),
           ...(accepted.source.kind === 'inline' && accepted.source.sourceSavedBy === null ? { sourceSavedBy: null } : {}) };
         return await (approvalOnly ? prepareStart(start, ingressContext, combined, true, approvalPresentationDeps!, round)
@@ -1959,13 +2003,17 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const rootConfirmation = args.context.externalActionExecutionAuthorization?.binding.workflowRequesterConfirmation;
     const requesterConfirmation = rootConfirmation?.runId === input.runId ? rootConfirmation : undefined;
     let replayAccepted: ReturnType<typeof WorkflowAcceptedSnapshotV1Schema.parse> | undefined;
-    const projectExisting = async (snapshot?: ReturnType<typeof parseSnapshot>) => {
-      const existing = await readAccepted(
-        input.runId,
-        args.context.signal,
-        admittedTarget?.machineId,
-        snapshot,
-      );
+    async function projectExisting(snapshot?: ReturnType<typeof parseSnapshot>): Promise<PreparedStart> {
+      const existing = await readAccepted(input.runId, args.context.signal,
+        reviewContinuationSourceRunId === undefined ? admittedTarget?.machineId : undefined, snapshot);
+      if (reviewContinuationSourceRunId !== undefined) {
+        const previousRound = readRecord(existing.accepted.inputs[WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1]);
+        if (existing.snapshot.keyCensus.access !== 'owner' || previousRound.runId !== reviewContinuationSourceRunId
+          || previousRound.reviewerIds !== undefined) throw workflowError('currentness_conflict');
+        assertRunResourceRestriction(args.context, { machineId: existing.accepted.machineId,
+          project: existing.accepted.workspaceTarget.project }, deps.normalizeAbsolutePath);
+        return preparedExisting(existing);
+      }
       const existingSeed = 'executionSeed' in existing.accepted ? existing.accepted.executionSeed : undefined;
       const sameSeed = existingSeed?.kind === executionAdmission?.kind
         && sameStrictJsonValue(existingSeed?.fromOccurrencePath, fromOccurrencePath)
@@ -2060,6 +2108,9 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         if (!sameStrictJsonValue(witnessed.approvedOperation, existing.accepted.approvedOperation)) throw workflowError('run_access_denied');
       }
       await assertAcceptedAuthorizationCurrent(existing.accepted.authorization, args.context.signal, deps.isAcceptedAuthorizationCurrent);
+      return preparedExisting(existing);
+    }
+    function preparedExisting(existing: Awaited<ReturnType<typeof readAccepted>>): PreparedStart {
       const result = WorkflowActionOutputSchemasV1['workflow.run.start'].parse({ run: { ...existing.snapshot.run,
         origin: projectAcceptedOrigin(existing.accepted.origin, existing.snapshot.run.origin) }, admission: 'existing',
         ...(existing.accepted.testSelection ? { testSelection: existing.accepted.testSelection } : {}) });
@@ -2069,7 +2120,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           () => existing.accepted.visibleTeamId, context.signal);
         return result;
       } };
-    };
+    }
     // Resolve the independent Account reads together and reuse this invocation's
     // mode witness for preparation, sealing and admission.
     const [enc, accountId] = await Promise.all([
@@ -2095,7 +2146,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         if (preparation.success) admissionCensus = preparation.data.keyCensus;
         else return await projectExisting(parseSnapshot(raw));
       } else if (executionAdmission || enc.witness.mode !== 'plain'
-        || reviewedRoot?.actionId !== REVIEW_START_ACTION_ID_V1) {
+        || (reviewedRoot?.actionId !== REVIEW_START_ACTION_ID_V1 && reviewContinuationSourceRunId === undefined)) {
         try { return await projectExisting(); }
         catch (error) { if (!isNotFound(error)) throw error; }
       }
@@ -2625,7 +2676,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         // requester. Retain the origin location without editing the prior Run.
         const { actionRequestAttributionV1: _priorCause, authenticatedStarterV1: _priorStarter,
           startApprovedBy: _priorApproval, invokedByOwner: _priorPress, outsideStartSourceKind: _priorOutsideStart, newSessionApprovalProfileId: _priorSessionDefault,
-          reviewRoundAdmitted, ...origin } = replaySnapshot.origin ?? { kind: 'direct' as const };
+          reviewRoundAdmitted, reviewImproveSource: _previousImproveSource, ...origin } = replaySnapshot.origin ?? { kind: 'direct' as const };
         const { approvalProfileId: _priorProfile, approvalProfileSource: _priorProfileSource,
           approvalProfileTeamOrGroupDerived: _priorDerivedProfile, ...actionPolicy } = origin.actionPolicy
           ?? { authority: args.context.authority ?? 'account_automation' as const };
@@ -2633,6 +2684,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         replaySnapshot = { ...base, ...(replacementTarget ? {
           machineId: preparedWorkspace.workspaceTarget.project.machineId, workspaceTarget: preparedWorkspace.workspaceTarget,
         } : {}), origin: { ...origin,
+          ...(reviewImproveSource ? { reviewImproveSource } : {}),
           ...(reviewRoundAdmitted && startsAnotherRound && (input.inputs === undefined
             || sameStrictJsonValue(input.inputs, replaySnapshot.inputs)) ? { reviewRoundAdmitted } : {}),
           actionPolicy: { ...actionPolicy,
@@ -2648,6 +2700,9 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const originActionsSettings = args.context.actionsSettings ? { ...args.context.actionsSettings } : undefined;
       const reviewRequest = reviewedRoot?.actionId === REVIEW_START_ACTION_ID_V1
         ? ReviewStartInputSchema.safeParse(resolvedInputs.reviewInput) : undefined;
+      const correctionStepIds = rebuiltRound ? rebuiltRound.correctionStepIds
+        : source.kind === 'inline' && reviewedRoot?.actionId === REVIEW_START_ACTION_ID_V1
+          ? workflowReviewCorrectionStepIds : undefined;
       const reviewRoundAdmitted = rebuiltRound?.reviewRoundAdmitted
         || reviewRequest?.success && (reviewRequest.data.subject !== undefined
           || reviewTryItReviewerIdsForStartV1(reviewRequest.data).length > 0);
@@ -2693,6 +2748,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         workspaceTarget: preparedWorkspace.workspaceTarget,
         origin: { kind: 'direct', ...(originSessionId ? { originSessionId } : {}),
           ...(reviewRoundAdmitted ? { reviewRoundAdmitted: true as const } : {}),
+          ...(reviewImproveSource ? { reviewImproveSource } : {}),
+          ...(correctionStepIds ? { reviewCorrectionStepIds: [...correctionStepIds] } : {}),
           ...(discussionOrigin ? { discussion: discussionOrigin } : {}),
           ...(runStarter ? { authenticatedStarterV1: runStarter } : {}),
           actionPolicy: { ...(runStarterSurface ? { surface: runStarterSurface } : {}),
@@ -5629,12 +5686,9 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       let result: unknown;
       let finalProducer: ReturnType<typeof projectWorkflowFinalResultProducerV1> | undefined;
       if (snapshot.resultEnvelope) {
-        const envelope = parseWorkflowStoredContentEnvelopeV1(snapshot.resultEnvelope);
-        const opened = envelope && openWorkflowFinalResultStoredEnvelopeV1({ ...openMode(enc), binding: { v: 1, purpose: 'final_result', accountId, runId: args.input.runId }, envelope });
-        if (!opened) throw workflowError('content_unavailable');
-        if (opened.kind !== 'available') throw workflowError(workflowStoredContentReadErrorCodeV1(opened));
-        result = opened.content.result.value;
-        finalProducer = projectWorkflowFinalResultProducerV1(opened.content, args.input.runId);
+        const opened = readStoredFinalResult(args.input.runId, accountId, enc, snapshot.resultEnvelope);
+        result = opened.result.value;
+        finalProducer = projectWorkflowFinalResultProducerV1(opened, args.input.runId);
       }
       const usage = !wantsUsage
         ? undefined
@@ -5864,16 +5918,13 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       }
       await prepareRunRecipients(args.input.runId, resolved.encryption, census,
         () => readSealedTeamId(args.input.runId, resolved.encryption, census.ownerAccountId, args.context.signal), args.context.signal);
-      const envelope = parseWorkflowStoredContentEnvelopeV1(raw.resultEnvelope);
-      const opened = envelope && openWorkflowFinalResultStoredEnvelopeV1({ ...openMode(resolved.encryption), binding: { v: 1, purpose: 'final_result', accountId: census.ownerAccountId, runId: args.input.runId }, envelope });
-      if (!opened) throw workflowError('content_unavailable');
-      if (opened.kind !== 'available') throw workflowError(workflowStoredContentReadErrorCodeV1(opened));
+      const opened = readStoredFinalResult(args.input.runId, census.ownerAccountId, resolved.encryption, raw.resultEnvelope);
       if (automaticObservation) {
-        const producer = projectWorkflowFinalResultProducerV1(opened.content, args.input.runId);
-        return { ...automaticObservation, finalResult: opened.content,
+        const producer = projectWorkflowFinalResultProducerV1(opened, args.input.runId);
+        return { ...automaticObservation, finalResult: opened,
           ...(producer.kind === 'same_run' ? { resultId: producer.recordId } : {}) };
       }
-      return WorkflowActionOutputSchemasV1[args.actionId].parse({ ...base, result: opened.content.result.value });
+      return WorkflowActionOutputSchemasV1[args.actionId].parse({ ...base, result: opened.result.value });
     }
     if (args.actionId === 'workflow.run.invocations.list') {
       try {

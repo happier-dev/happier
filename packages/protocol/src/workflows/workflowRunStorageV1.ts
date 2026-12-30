@@ -1,3 +1,4 @@
+import { WorkflowTurnPurposeV1Schema } from './workflowTurnPurposeV1.js';
 import { SerializedUsageCostUsdSchema } from '../usage/usageMoney.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -135,6 +136,7 @@ export const WorkflowRunHomeOriginInputV1Schema = lazyZodSchema(() => z.strictOb
   invocationRecordId: WorkflowInvocationRecordIdSchema,
   text: z.string().check(z.minLength(1)),
   permissionMode: z.optional(asProtocolZod(AgentPermissionIntentV1Schema)),
+  turnPurpose: z.optional(WorkflowTurnPurposeV1Schema),
 }));
 export type WorkflowRunHomeOriginInputV1 = z.infer<typeof WorkflowRunHomeOriginInputV1Schema>;
 

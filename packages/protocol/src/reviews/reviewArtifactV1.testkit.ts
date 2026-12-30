@@ -1,7 +1,10 @@
 import {
   createReviewRecordPortV1,
+  openReviewArtifactV1,
+  ReviewArtifactBodyV1Schema,
   ReviewMetadataV1Schema,
   ReviewMetadataWriteV1Schema,
+  type ReviewArtifactBodyV1,
   type ReviewArtifactTransportV1,
   type ReviewMetadataV1,
   type ReviewRecordPortV1,
@@ -10,6 +13,7 @@ import {
 /** Replace only Artifact persistence; Review admission, content and settlement stay real. */
 export function createInMemoryReviewRecordPortV1(options: Readonly<{ beforeCreate?: () => void }> = {}): ReviewRecordPortV1 & Readonly<{
   readMetadata(reviewId: string): ReviewMetadataV1 | null;
+  editBody(reviewId: string, edit: (body: ReviewArtifactBodyV1) => ReviewArtifactBodyV1): void;
   readTransportCounts(): Readonly<{ reads: number; creates: number; updates: number }>;
 }> {
   type Row = NonNullable<Awaited<ReturnType<ReviewArtifactTransportV1['read']>>> & {
@@ -83,5 +87,13 @@ export function createInMemoryReviewRecordPortV1(options: Readonly<{ beforeCreat
     },
   });
   return { ...records, readMetadata: reviewId => rows.get(reviewId)?.reviewMetadata ?? null,
+    editBody: (reviewId, edit) => {
+      const row = rows.get(reviewId);
+      if (!row) throw new Error('Review fixture record is unavailable');
+      const { rounds } = openReviewArtifactV1(row);
+      const body = ReviewArtifactBodyV1Schema.parse(edit({ v: 1, rounds }));
+      rows.set(reviewId, { ...row, body: JSON.stringify(body),
+        revision: { ...row.revision, bodyVersion: row.revision.bodyVersion + 1 } });
+    },
     readTransportCounts: () => ({ ...counts }) };
 }

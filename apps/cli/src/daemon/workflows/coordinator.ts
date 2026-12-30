@@ -325,6 +325,8 @@ export type WorkflowStepExecutor = (params: Readonly<{
   workflowApprovalProfileSource?: WorkflowMaterializedLeafV1['approvalProfileSource'];
   startReviewedProfile?: WorkflowStartReviewedProfile;
   step: WorkflowStep;
+  /** Purpose retained by the invocation that admitted this turn. */
+  turnPurpose?: WorkflowAuthoredInputV1['turnPurpose'];
   /** Role projected by the same source-qualified materialized leaf as execution selection. */
   role?: WorkflowMaterializedLeafV1['role'];
   admittedPresetSecretBindingsV1?: WorkflowMaterializedLeafV1['admittedPresetSecretBindingsV1'];
@@ -5471,8 +5473,14 @@ async function executeStepBlock(
     }
     throw error;
   }
+  // A retry or reconnect keeps the original invocation's purpose, including its absence.
+  const priorInput = admitted.input ?? previousAttempt?.input;
+  const turnPurpose = priorInput ? priorInput.turnPurpose
+    : isOriginInput && context.sourceKey === '$root' && context.origin?.reviewCorrectionStepIds?.includes(step.id)
+      ? 'improve_fix' : undefined;
   const authoredInput: WorkflowAuthoredInputV1 = {
     document: persistedInput?.document ?? effectiveStep.document,
+    ...(turnPurpose === undefined ? {} : { turnPurpose }),
     input: [...input.values],
     ...(input.imageInputs === undefined ? {} : { imageInputs: [...input.imageInputs] }),
     ...(input.renderedText === undefined ? {} : { renderedText: input.renderedText }),
@@ -5506,7 +5514,8 @@ async function executeStepBlock(
       assertWorkflowAbortSignal(context);
       try {
         admitted = await context.deps.store.commitFact({ key, lifecycle: 'admitting', execution: correspondence,
-          input: { ...authoredInput, renderedText }, resultContract: step.result,
+          input: { ...authoredInput, renderedText },
+          resultContract: step.result,
           ...(replyParent ? { discussionReplyTo: replyParent } : {}) });
         durableExecution = correspondence;
       } catch (error) {
@@ -5671,6 +5680,7 @@ async function executeStepBlock(
       ...(selectedLeaf.approvalProfileSource ? { workflowApprovalProfileSource: selectedLeaf.approvalProfileSource } : {}),
       startReviewedProfile: context.startReviewedProfiles?.get(effectiveStep.id),
       step: effectiveStep,
+      ...(turnPurpose === undefined ? {} : { turnPurpose }),
       ...(selectedLeaf.role ? { role: selectedLeaf.role } : {}),
       ...(selectedLeaf.admittedPresetSecretBindingsV1 ? { admittedPresetSecretBindingsV1: selectedLeaf.admittedPresetSecretBindingsV1 } : {}),
       ...(selectedLeaf.initialTriggers?.length ? { initialTriggers: selectedLeaf.initialTriggers } : {}),

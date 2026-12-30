@@ -27,6 +27,8 @@ import { createWorkflowRunActionOwner } from '@/session/actions/workflowRunActio
 import { createTurnInputFixture } from '@/testkit/backends/latestTurnInputs';
 import { resolveReopenedTurnRequester } from '@/testkit/backends/resolveReopenedTurnRequester';
 import { createTurnRequester } from '../turn/turnRequester';
+import { stampTurnFacts } from '../turn/stampTurnFacts';
+import { WorkflowOriginDaemonResultSchema } from '../process/workflowOriginDaemonProtocol';
 import { createWorkflowOriginContextInputPort, createWorkflowOriginDeliveryReader } from './workflowOriginInput';
 import { createSessionFollowWakeSignal, publishSessionFollowWakeInvalidation } from '../follow/sessionFollowWakeSignal';
 
@@ -569,7 +571,7 @@ describe('origin workflow current-state pull', () => {
     }
   });
 
-  it.each(['available', 'protected-host', 'missing', 'wrong-run', 'made-from-public-key'] as const)('opens only the census-bound Run key for an E2EE origin (%s)', async (keyState) => {
+  it.each(['available', 'protected-host', 'wrong-account', 'missing', 'wrong-run', 'made-from-public-key'] as const)('opens only the census-bound Run key for an E2EE origin (%s)', async (keyState) => {
     const contentRoot = randomBytes(32);
     const publicKey = await deriveAccountXWingDraft11PublicKey(contentRoot);
     const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
@@ -611,19 +613,22 @@ describe('origin workflow current-state pull', () => {
     const operations: string[] = [];
     const localInputId = deriveWorkflowSessionInputLocalIdV2({ purpose: 'invocation', runId, invocationRecordId: 'step' });
     const stepIndex = { ...producerIndex, id: 'step', lifecycle: 'admitting' };
+    const stepInput = { document: { text: 'Authored input', references: [], attachments: [] }, input: [],
+      renderedText: 'Frozen protected input', turnPurpose: 'improve_fix' as const };
     const stepEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
       ...prepared.runCrypto, randomBytes,
       binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: stepIndex.id,
         sequence: stepIndex.sequence, parentRecordId: stepIndex.parentRecordId, memberOrdinal: stepIndex.memberOrdinal, attempt: stepIndex.attempt },
       progress: { kind: 'happier.workflow-progress.v1', blockKind: 'step',
         invocationPath: { blockId: 'work', scope: [] }, attempt: '0', logicalInvocationRecordId: stepIndex.id,
-        input: { document: { text: 'Authored input', references: [], attachments: [] }, input: [], renderedText: 'Frozen protected input' },
+        input: stepInput,
         resultContract: { kind: 'text' }, execution: { kind: 'session', sessionId: 'origin', localInputId },
       },
     }));
-    let stepPending = keyState === 'protected-host';
+    let stepPending = keyState === 'protected-host' || keyState === 'wrong-account';
     let acknowledgedRevision = 0;
-    const ownerOptions = { accountId, originSessionId: 'origin', machineId: 'machine',
+    const ownerOptions = { accountId: keyState === 'wrong-account' ? 'another-account' : accountId,
+      originSessionId: 'origin', machineId: 'machine',
       resolveEncryption: async () => encryption,
       // Only the storage network boundary is replaced; recipient-key opening and all codecs are real.
       storage: { execute: async (operation: import('@/daemon/workflows/workflowRunStorageClient').WorkflowRunStorageOperation) => {
@@ -648,6 +653,7 @@ describe('origin workflow current-state pull', () => {
           contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(producer) } };
         throw new Error('unexpected origin mutation');
        } }, onError: (error: unknown) => { errors.push(error); } };
+    const owner = createWorkflowOriginDeliveryReader(ownerOptions);
     const hostAccountReads: string[] = [];
     const port = createWorkflowOriginContextInputPort({
       ...dispatchBoundary,
@@ -662,13 +668,33 @@ describe('origin workflow current-state pull', () => {
           }
           throw new Error('protected Session cannot read Account Workflow content');
         } },
-        admittedOwner: createWorkflowOriginDeliveryReader(ownerOptions),
+        admittedOwner: {
+          ...owner,
+          readPage: async (cursor, signal) => {
+            const page = await owner.readPage(cursor, signal);
+            const transferred = WorkflowOriginDaemonResultSchema.parse({ kind: 'page', ...page });
+            if (transferred.kind !== 'page') throw new Error('expected daemon delivery page');
+            return transferred;
+          },
+        },
       } : {}),
     });
     const signal = new AbortController().signal;
+    if (keyState === 'wrong-account') {
+      expect(await port.take(signal)).toBeNull();
+      expect(errors).toEqual([expect.objectContaining({ message: 'workflow_delivery_binding_mismatch' })]);
+      expect(operations).toEqual(['delivery.pull', 'run-key.census']);
+      return;
+    }
     if (keyState === 'protected-host') {
-      expect(await port.take(signal)).toMatchObject({ kind: 'workflow_step', localInputId,
-        text: 'Frozen protected input', workflowInvocation: { runId, invocationRecordId: stepIndex.id } });
+      const step = await port.take(signal);
+      expect(errors).toEqual([]);
+      expect(step).toMatchObject({ kind: 'workflow_step', localInputId, text: 'Frozen protected input' });
+      if (step?.kind !== 'workflow_step') throw new Error('expected correction input');
+      expect(stampTurnFacts({ sessionWorkDepth: 0, hostContextOnly: true,
+        workflowInvocation: step.workflowInvocation, workflowWorkDepth: step.workDepth })).toMatchObject({
+        initiator: 'workflow', workflowInvocation: { runId, invocationRecordId: stepIndex.id, turnPurpose: 'improve_fix' },
+      });
       expect(await port.isWorkflowStepDeliverable({ localInputId })).toBe(true);
       stepPending = false;
     }

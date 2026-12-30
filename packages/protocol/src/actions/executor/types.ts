@@ -555,6 +555,8 @@ export type ActionWorkflowRunCaller = Readonly<{
   /** Saved definition identity frozen by Run admission; absent for unsaved sources. */
   workflowId?: string;
   authorization: WorkflowAcceptedAuthorizationV1;
+  /** Exact source accepted for a root Improve continuation. */
+  reviewImproveSource?: NonNullable<import('../../workflows/workflowDefinitionV1.js').WorkflowAcceptedOriginV1['reviewImproveSource']>;
   /** Exact person retained in the accepted origin; never a Session or an authority grant. */
   authenticatedStarterV1?: NonNullable<import('../../workflows/workflowDefinitionV1.js').WorkflowAcceptedOriginV1['authenticatedStarterV1']>;
   /** The admitted person's Session Action policy, without present-person authority. */
@@ -1246,6 +1248,8 @@ export type ActionExecutorContext = Readonly<{
 
   /** Host-resolved placement for an internal Workflow start or an enrolled Run's own step; the signed Action target remains unchanged. */
   workflowStartProject?: import('../../workflows/workflowWorkspaceV1.js').WorkflowProjectTargetV1;
+  /** Root correction leaves supplied by the Review host for its exact Workflow child. */
+  workflowReviewCorrectionStepIds?: readonly string[];
   /** Enrolled host preparation for a new managed Run, consumed only after checking for an accepted start. */
   prepareManagedWorkflowStartProject?: () => Promise<Readonly<{
     project: import('../../workflows/workflowWorkspaceV1.js').WorkflowProjectTargetV1;

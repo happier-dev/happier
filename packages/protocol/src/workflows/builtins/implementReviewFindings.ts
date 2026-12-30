@@ -1,7 +1,7 @@
 import { normalizeScmRepoRootRelativePath } from '../../scm/pathScope.js';
 import { buildReviewFindingsVerifyInstructionsV1 } from '../../reviews/reviewFindingsApplyInputV1.js';
-import type { WorkflowAuthoredProducerRef } from '../workflowReferenceV1.js';
-import { WorkflowDefinitionV1Schema, walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, type WorkflowBlock, type WorkflowDefinitionV1 } from '../workflowV1.js';
+import type { WorkflowAuthoredProducerRef, WorkflowValueReference } from '../workflowReferenceV1.js';
+import { WorkflowDefinitionV1Schema, walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, type WorkflowBlock, type WorkflowDefinitionV1, type WorkflowStep } from '../workflowV1.js';
 import { document, literal, result } from './definitionParts.js';
 
 /** Git paths are repository-relative. A root file or a finding without a file belongs to the root group. */
@@ -32,6 +32,16 @@ export function readImplementReviewFindingsWorkflowReviewV1(definition: Workflow
   return reviewIds.size === 1 ? reviewIds.values().next().value : undefined;
 }
 
+const implementFindings = document('Carry out the prepared verification and fix request for this group of findings.');
+
+export function buildReviewCorrectionStepV1(id: string, prompt: WorkflowValueReference): WorkflowStep {
+  return {
+    kind: 'step', id, name: 'Implement the findings', result: { kind: 'text' },
+    document: implementFindings, input: [prompt],
+    execution: { conversation: { kind: 'origin_session' }, workspace: { kind: 'project_checkout' } },
+  };
+}
+
 export function buildImplementReviewFindingsWorkflowV1(params: Readonly<{
   reviewId: string;
   groups: readonly (readonly string[])[];
@@ -52,7 +62,7 @@ export function buildImplementReviewFindingsWorkflowV1(params: Readonly<{
     : { kind: 'new_worktree', source: { kind: 'original' } } as const;
   const work: WorkflowBlock[] = [{
     kind: 'step', id: 'fix', name: 'Implement the findings', result: { kind: 'text' },
-    document: document('Carry out the prepared verification and fix request for this group of findings.'),
+    document: implementFindings,
     input: [result('prepare', ['prompt'], outer)],
     execution: { participant: { kind: 'input', name: 'implementer' }, workspace },
   }];

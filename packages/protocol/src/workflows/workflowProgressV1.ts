@@ -1,3 +1,4 @@
+import { WorkflowTurnPurposeV1Schema } from './workflowTurnPurposeV1.js';
 import { WorkflowStarterOriginV1Schema } from './workflowStarterOriginV1.js';
 import { WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1, WORKFLOW_REPOSITORY_SCHEDULE_REQUIRED_V1, WORKFLOW_REPOSITORY_SIGN_IN_REQUIRED_V1 } from './workflowDefinitionRefV1.js';
 import { installationKeyRefusedMessage, INSTALLATION_KEY_REFUSAL_CODES_V1 } from '../sessions/creation/sessionMachineEncryptionAdmission.js';
@@ -661,6 +662,7 @@ export const WorkflowAuthoredInputV1Schema = lazyZodSchema(() => z.strictObject(
   imageInputs: z.optional(z.array(WorkflowArtifactImageInputV1Schema)),
   /** Exact producer-rendered input, reused on replay. The admitting lifecycle records its offer. */
   renderedText: z.optional(z.string()),
+  turnPurpose: z.optional(WorkflowTurnPurposeV1Schema),
 }));
 export type WorkflowAuthoredInputV1 = z.infer<typeof WorkflowAuthoredInputV1Schema>;
 

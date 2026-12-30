@@ -1,3 +1,5 @@
+import { isWindowsAbsoluteWorkspacePathV1 } from '../../../workspaces/readWorkspacePathSpellingV1.js';
+import { groupReviewImplementationFindingsV1 } from '../../../workflows/builtins/implementReviewFindings.js';
 import { isActionFamilyId } from '../actionFamilies.js';
 import { evaluateApiTokenGrantV1, isApiTokenGrantRestrictedV1 } from '../../../auth/apiTokenGrant.js';
 import { readApiTokenGrantDenialMessageV1 } from '../../../auth/apiTokenGrantDenialReasonV1.js';
@@ -11,8 +13,9 @@ import type { AdmittedActionInputById } from '../../actionSpecs.js';
 import type { SessionTargetV1 } from '../../sessionTargetV1.js';
 import { matchesAdmittedReviewVerificationSuggestion } from '../../../reviews/reviewRoundBindingV1.js';
 import { publishesReviewDecisionV1, type ReviewCommentV1 } from '../../../reviews/comments/v1.js';
-import { reviewCommentFindingScopeV1 } from '../../../reviews/comments/findingIdentity.js';
-import { reviewTriageNeedsDecisionV1 } from '../../../reviews/reviewTriageStatus.js';
+import { projectReviewFindingRoundStatusV1, reviewCommentFindingScopeV1 } from '../../../reviews/comments/findingIdentity.js';
+import { isReviewFindingFixedV1, readReviewFindingDecisionV1, reviewTriageNeedsDecisionV1 } from '../../../reviews/reviewTriageStatus.js';
+import { REVIEW_IMPROVE_STOP_REASON_V1, type ReviewImproveStopReasonV1 } from '../../../reviews/reviewApplyV1.js';
 import { ReviewGetResponseV1Schema } from '../../../reviews/reviewListV1.js';
 import { describeEditedReviewApplyChild, REVIEW_APPLY_FINDINGS_CHANGED_V1 } from '../../../reviews/reviewApplyV1.js';
 import { readActionFailureEnvelope } from '../actionFailureEnvelope.js';
@@ -40,9 +43,9 @@ import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } f
 import { isOwnWorkflowStepV1, readInitiatingActionCallerV1 } from '../../invocationAuthority.js';
 import type { CoreInvocation, DispatchFacts, PreparedCoreAdmission } from '../coreInvocation.js';
 import { createActionExecuteFailureError, projectActionFailureCauseV1 } from '../../actionExecutionResult.js';
-import { captureReviewComparisonV1, dispatchReviewRoundAction, readReviewDocumentEditionV1, readReviewSessionStatusV1, resolveReviewComparisonTargetV1, resolveReviewProjectSourceV1 } from './rounds.js';
+import { captureReviewComparisonV1, dispatchReviewRoundAction, readAdmittedImprovePlacementV1, readImproveCorrectionRoundV1, readReviewDocumentEditionV1, readReviewSessionStatusV1, resolveReviewComparisonTargetV1, resolveReviewProjectSourceV1 } from './rounds.js';
 import type { ScmComparison } from '../../../scm/comparison.js';
-import { isWorkspacePathWithinRootV1 } from '../../../workspaces/workspaceRefResolutionV1.js';
+import { isWorkspacePathWithinRootV1, normalizeWorkspaceRootPathV1 } from '../../../workspaces/workspaceRefResolutionV1.js';
 import { SCM_OPERATION_ERROR_CODES, ScmStatusSnapshotResponseSchema } from '../../../scm/index.js';
 import type { ReviewRoundStartV1 } from '../../../reviews/reviewArtifactV1.js';
 import { isEmptyReviewComparisonV1, prepareReviewRoundV1, preparedReviewTitleV1, resolveReviewComparisonSourceV1 } from '../../../reviews/prepareReviewRoundV1.js';
@@ -298,6 +301,12 @@ export async function dispatchReviewDispatch1(inv: Pick<CoreInvocation, 'actionI
           const apply = parsed.data as AdmittedActionInputById[typeof actionId];
           // SessionTarget preparation owns selector resolution; leaves accept only its exact address.
           if ('sessionId' in apply && typeof apply.sessionId !== 'string') return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
+          const forImprove = 'destination' in apply && apply.destination === 'improve';
+          if (forImprove && ctx.actionCaller?.kind === 'workflowRun' && (apply.workUnchanged || apply.retryReviewers?.length)) {
+            return { ok: true, result: { status: 'unchanged',
+              decision: apply.workUnchanged ? REVIEW_IMPROVE_STOP_REASON_V1.unchangedWork
+                : REVIEW_IMPROVE_STOP_REASON_V1.reviewerRetry, commentIds: [] } };
+          }
           const comments: ReviewCommentV1[] = [];
           const scopes = 'reviewId' in apply ? [{ reviewId: apply.reviewId }]
             : [...new Set(apply.reviews.map(review => review.runId))].map(runId => ({ sessionId: apply.sessionId, runId }));
@@ -346,13 +355,37 @@ export async function dispatchReviewDispatch1(inv: Pick<CoreInvocation, 'actionI
                 ...(comment.sessionId ? { sessionId: comment.sessionId } : {}),
                 ...(comment.runId ? { runId: comment.runId } : {}) },
             }] })) : apply.reviews;
-          const findings = buildAcceptedReviewFindingsForVerifyV1(reviews, comments, 'reviewId' in apply ? apply.commentIds : undefined);
+          let findings = buildAcceptedReviewFindingsForVerifyV1(reviews, comments, 'reviewId' in apply ? apply.commentIds : undefined);
           if ('text' in apply) {
             // Edited text can name every finding in the original draft. A partial selection cannot safely deliver it.
             const eligibleIds = new Set(findings.flatMap(finding => finding.comment ? [finding.comment.id] : []));
             const commentIds = [...new Set(apply.commentIds)].filter(id => !eligibleIds.has(id));
             if (commentIds.length > 0) return { ok: false, errorCode: REVIEW_APPLY_FINDINGS_CHANGED_V1,
               error: REVIEW_APPLY_FINDINGS_CHANGED_V1, details: { commentIds }, effectAttempted: false };
+          }
+          // A continuation follows a Run that still had confirmed findings; without its own correction it can't say nothing was confirmed.
+          let improveStopReason: ReviewImproveStopReasonV1 = ctx.actionCaller?.kind === 'workflowRun' && ctx.actionCaller.reviewImproveSource
+            ? REVIEW_IMPROVE_STOP_REASON_V1.noConfirmedFindings : REVIEW_IMPROVE_STOP_REASON_V1.nothingConfirmed;
+          if (forImprove) {
+            const caller = ctx.actionCaller;
+            if (caller?.kind !== 'workflowRun' || !apply.roundOrdinal) {
+              return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
+            }
+            const review = await deps.reviewRecords?.(ctx)?.read(apply.reviewId, ctx.signal);
+            const round = readImproveCorrectionRoundV1(review, { reviewId: apply.reviewId, roundOrdinal: apply.roundOrdinal }, caller);
+            if (!review || !round) return { ok: false, errorCode: 'review_not_found', error: 'review_not_found' };
+            const roundContext = { ...round, reviewId: apply.reviewId, roundOrdinal: round.ordinal };
+            const addressed = new Set(comments.filter(comment =>
+              projectReviewFindingRoundStatusV1(comment, roundContext, review.rounds) === 'looks_addressed').map(comment => comment.id));
+            findings = findings.filter(finding => !finding.comment || !addressed.has(finding.comment.id));
+            if (findings.length === 0 && apply.correctionCommentIds?.length) {
+              const admitted = new Set(apply.correctionCommentIds);
+              const fixed = comments.some(comment => admitted.has(comment.id) && !comment.flags.redacted && !comment.tombstone
+                && readReviewFindingDecisionV1(comment.reviewTriageStatus, comment.state) === 'accept'
+                && (isReviewFindingFixedV1(comment.state) || addressed.has(comment.id)));
+              improveStopReason = fixed ? REVIEW_IMPROVE_STOP_REASON_V1.confirmedFindingsFixed
+                : REVIEW_IMPROVE_STOP_REASON_V1.noConfirmedFindings;
+            }
           }
           let linkFailure: ReturnType<typeof projectActionFailureCauseV1> | undefined;
           if ('linkImplementation' in apply && apply.linkImplementation === true) {
@@ -371,9 +404,11 @@ export async function dispatchReviewDispatch1(inv: Pick<CoreInvocation, 'actionI
               linkFailure = { ...failureCause, errorCode };
             }
           }
-          if (findings.length === 0 && inv.beforeApplyQuestion && comments.some(comment => reviewCommentFindingScopeV1(comment) !== null
+          if (findings.length === 0 && !forImprove && inv.beforeApplyQuestion && comments.some(comment => reviewCommentFindingScopeV1(comment) !== null
             && reviewTriageNeedsDecisionV1(comment.reviewTriageStatus, comment.state, Boolean(comment.tombstone)))) return null;
-          if (findings.length === 0) return { ok: true, result: { status: 'unchanged', commentIds: [], ...(linkFailure ? { linkFailure } : {}) } };
+          if (findings.length === 0) return { ok: true, result: { status: 'unchanged', commentIds: [],
+            ...(forImprove ? { decision: improveStopReason } : {}),
+            ...(linkFailure ? { linkFailure } : {}) } };
           if ('reviewId' in apply && findings.some(finding => typeof comments.find(comment => comment.id === finding.comment?.id)?.body !== 'string')) {
             return { ok: false, errorCode: 'review_comment_encryption_material_unavailable', error: 'review_comment_encryption_material_unavailable' };
           }
@@ -400,6 +435,27 @@ export async function dispatchReviewDispatch1(inv: Pick<CoreInvocation, 'actionI
               ? result : { ok: true, result: { status: 'spawned', spawn: result.result } };
           }
           const checkFix = 'checkFix' in apply && apply.checkFix === true;
+          if (forImprove) {
+            const placement = readAdmittedImprovePlacementV1(ctx);
+            const machineId = placement?.target.machineId;
+            const path = normalizeWorkspaceRootPathV1(placement?.input.cwd);
+            if (!path || !machineId || findings.some(({ comment }) => comment?.workspace?.machineId !== machineId
+              || normalizeWorkspaceRootPathV1(comment.workspace.path) !== path)) {
+              return { ok: false, errorCode: 'workspace_unavailable', error: 'workspace_unavailable' };
+            }
+            const pathStyle = isWindowsAbsoluteWorkspacePathV1(path) ? 'win32' : 'posix';
+            const groups = groupReviewImplementationFindingsV1(findings.flatMap(finding => {
+              if (!finding.comment) return [];
+              const path = finding.filePath ?? (finding.anchor && 'filePath' in finding.anchor ? finding.anchor.filePath : undefined);
+              return [{ commentIds: [finding.comment.id], ...(path ? { path } : {}) }];
+            }), pathStyle);
+            const correctionCommentIds = [...new Set([...(apply.correctionCommentIds ?? []), ...groups.flat()])];
+            return { ok: true, result: { status: 'grouped', decision: 'continue', correctionCommentIds, groups: groups.map(ids => {
+              const comments = new Set(ids);
+              const selected = findings.filter(finding => finding.comment && comments.has(finding.comment.id));
+              return { prompt: `${buildReviewFindingsFixInstructionsV1(checkFix)}\n\n${renderReviewFindingsForVerifyV1(selected)}` };
+            }) } };
+          }
           const prompt = `${buildReviewFindingsFixInstructionsV1(checkFix)}\n\n${renderReviewFindingsForVerifyV1(findings)}`;
           if ('destination' in apply) {
             const [workspace, ...others] = findings.map(finding => finding.comment?.workspace);
@@ -537,10 +593,14 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
         const creatingWorkflowRunId = ctx.actionCaller?.kind === 'workflowRun'
           ? ctx.actionCaller.runId : ctx.executionRunWorkflowRunId;
         const workflowComposition = requiresReviewWorkflowCompositionV1(reviewInput);
+        const improve = workflowComposition && reviewInput.then === 'improve';
+        if (improve && (!sourceSessionId || reviewInput.scope === 'repository')) {
+          return { ok: false, errorCode: 'workspace_unavailable', error: 'workspace_unavailable', effectAttempted: false };
+        }
         const people = (reviewInput.steps?.flatMap(step => step.reviewers) ?? reviewInput.reviewers).flatMap(reviewer => reviewer.kind === 'person'
           ? [{ principal: reviewer.principal, required: reviewer.required }] : []);
         if (limitedTokenStart && !reviewInput.reviewRound) {
-          const requiredAction = reviewInput.then === 'fix' && reviewReviewerIdsForStartV1(reviewInput).length > 0
+          const requiredAction = (reviewInput.then === 'fix' || reviewInput.then === 'improve') && reviewReviewerIdsForStartV1(reviewInput).length > 0
             ? 'review.apply' : undefined;
           for (const effect of [people.length > 0 ? REVIEW_HUMAN_ACTION_IDS_V1.setReviewers : undefined, requiredAction]) {
             if (!effect) continue;
@@ -591,9 +651,14 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
             comparisonCwd = path;
           }
         }
+        if (improve && !comparisonCwd && sourceStatusRead) {
+          comparisonCwd = (await sourceStatusRead).session.path ?? undefined;
+        }
+        let comparisonSnapshotRead: ReturnType<typeof executeHostChild> | undefined;
         const readComparisonSnapshot = async (requireRepository = true) => {
-          const response = await executeHostChild('scm.status.snapshot', { ...(placeSessionId ? { sessionId: placeSessionId } : {}),
-            ...(comparisonCwd ? { cwd: comparisonCwd } : {}), detail: 'facts' }, ctx);
+          const response = await (comparisonSnapshotRead ??= executeHostChild('scm.status.snapshot',
+            { ...(placeSessionId ? { sessionId: placeSessionId } : {}),
+              ...(comparisonCwd ? { cwd: comparisonCwd } : {}), detail: 'facts' }, ctx));
           if (!response.ok) throw createActionExecuteFailureError(response);
           const status = ScmStatusSnapshotResponseSchema.safeParse(response.result);
           if (!status.success) throw createActionExecuteFailureError({ ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' });
@@ -661,7 +726,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
         // SCM capture and display/transcript/Project reads consume the same admitted
         // workspace but none depends on the captured comparison.
         const [capturedComparison, transcriptAdmission, project, reviewerIdentities] = await Promise.all([
-          needsComparison && comparisonCwd && (!reviewInput.comparisonId || !selectedSource
+          needsComparison && comparisonCwd && (improve || !reviewInput.comparisonId || !selectedSource
             || selectedSource.kind === 'pullRequest' || selectedSource.kind === 'revisionRange'
             || reviewInput.selectedPaths !== undefined || reviewInput.selectedFiles !== undefined)
             ? captureReviewComparisonV1({ ctx, executeHostChild }, { cwd: comparisonCwd,
@@ -682,6 +747,24 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
             source: fallbackSource,
             ...(sourceSessionId ? { sessionId: sourceSessionId } : {}),
           }, ctx, reviewInput);
+        }
+        if (improve) {
+          const captured = initialComparison;
+          const session = sourceSessionStatus?.session;
+          const sessionDirectory = normalizeWorkspaceRootPathV1(session?.path);
+          if (!captured?.endpoints.before || !captured.endpoints.after || captured.inventory.state === 'unavailable'
+            || !(captured.source.kind === 'session' || (captured.source.kind === 'workingTree' && captured.source.area !== 'included'))
+            || !comparisonTarget || session?.machineId !== comparisonTarget.machineId
+            || !comparisonCwd || !sessionDirectory || sessionDirectory !== normalizeWorkspaceRootPathV1(comparisonCwd)) {
+            return { ok: false, errorCode: 'workspace_unavailable', error: 'workspace_unavailable', effectAttempted: false };
+          }
+          if (reviewInput.comparisonId) {
+            // Linked worktrees share stored comparisons, so check the Session's actual checkout.
+            const checkout = normalizeWorkspaceRootPathV1((await readComparisonSnapshot(false))?.repo.rootPath);
+            if (!checkout || checkout !== normalizeWorkspaceRootPathV1(captured.repository.rootPath)) {
+              return { ok: false, errorCode: 'workspace_unavailable', error: 'workspace_unavailable', effectAttempted: false };
+            }
+          }
         }
         if (initialComparison && (isEmptyReviewComparisonV1(initialComparison)
           || (automaticTurn && !initialComparison.inventory.files.length))) {
@@ -823,13 +906,17 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
           // The child Workflow consumes the same resolved Machine/workspace as
           // this Review; retain the original signed target for every effect.
           // A saved diff lies with the Session it was taken from; reviewers find it through their Run's origin.
-          const originSessionId = sessionId ?? (reviewInput.comparisonId ? sourceSessionId : undefined);
+          const originSessionId = improve ? sourceSessionId : sessionId ?? (reviewInput.comparisonId ? sourceSessionId : undefined);
+          const workflowProject = comparisonTarget && comparisonCwd
+            ? improve || !comparisonTarget.project
+              ? { ...comparisonTarget.project, machineId: comparisonTarget.machineId, directory: comparisonCwd }
+              : comparisonTarget.project
+            : undefined;
           const workflowContext = { ...ctx,
             ...(originSessionId ? { defaultSessionId: originSessionId } : {}),
             ...(workflowScope ? { workflowStartSessionScope: workflowScope } : {}),
-            ...(comparisonTarget && comparisonCwd ? { workflowStartProject: comparisonTarget.project ?? {
-              machineId: comparisonTarget.machineId, directory: comparisonCwd,
-            } } : {}),
+            ...(built.correctionStepIds ? { workflowReviewCorrectionStepIds: built.correctionStepIds } : {}),
+            ...(workflowProject ? { workflowStartProject: workflowProject } : {}),
           };
           let workflowLaunchAttempted = false;
           const started = await invokeHostReviewedChildV1({

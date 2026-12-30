@@ -23,12 +23,16 @@ export const ReviewPrepareRoundInputV1Schema: z.ZodMiniObject<{
     comparison: z.ZodMiniOptional<typeof ScmComparisonSchema>;
     comparisonCapture: z.ZodMiniOptional<typeof ScmComparisonCaptureInputSchema>;
     previousRoundContext: z.ZodMiniOptional<typeof StrictJsonValueSchema>;
+    afterCorrection: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
+    previousCorrection: z.ZodMiniOptional<typeof ReviewRoundBindingV1Schema>;
 }, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   reviewRound: ReviewRoundBindingV1Schema,
   reviewInput: ReviewStartInputSchema,
   comparison: z.optional(ScmComparisonSchema),
   comparisonCapture: z.optional(ScmComparisonCaptureInputSchema),
   previousRoundContext: z.optional(StrictJsonValueSchema),
+  afterCorrection: z.optional(z.literal(true)),
+  previousCorrection: z.optional(ReviewRoundBindingV1Schema),
 }));
 export type ReviewPrepareRoundInputV1 = z.infer<typeof ReviewPrepareRoundInputV1Schema>;
 
@@ -46,6 +50,7 @@ export const ReviewPreparedRoundV1Schema: z.ZodMiniObject<{
     inlineThreshold: z.ZodMiniOptional<typeof ReviewFindingSeveritySchema>;
     comparisonId: z.ZodMiniOptional<z.ZodMiniString<string>>;
     comparison: z.ZodMiniOptional<typeof ScmComparisonSchema>;
+    unchanged: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
     scmReviewScope: z.ZodMiniOptional<typeof ReviewScmScopeV1Schema>;
     earlierFindings: z.ZodMiniOptional<z.ZodMiniArray<typeof ReviewEarlierFindingV1Schema>>;
     skippedReviewers: z.ZodMiniOptional<z.ZodMiniRecord<z.ZodMiniString<string>, z.ZodMiniLiteral<true>>>;
@@ -56,6 +61,7 @@ export const ReviewPreparedRoundV1Schema: z.ZodMiniObject<{
   inlineThreshold: z.optional(ReviewFindingSeveritySchema),
   comparisonId: z.optional(z.string().check(z.minLength(1))),
   comparison: z.optional(ScmComparisonSchema),
+  unchanged: z.optional(z.literal(true)),
   scmReviewScope: z.optional(ReviewScmScopeV1Schema),
   /** What this Review's earlier rounds reported, for a reviewer to name when it finds the same problem again. */
   earlierFindings: z.optional(z.array(ReviewEarlierFindingV1Schema)),

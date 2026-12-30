@@ -12,7 +12,23 @@ import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js'
 import { SessionInputForgeEvidenceV1Schema } from '../sessions/messages/sessionInputForgeEvidenceV1.js';
 import { ReviewCommentScopeV1Schema } from './comments/v1.js';
 import { ReviewFindingSchema } from './ReviewFinding.js';
-import { ReviewVerificationScopeV1Schema } from './reviewRoundBindingV1.js';
+import { ReviewRoundBindingV1Schema, ReviewVerificationScopeV1Schema } from './reviewRoundBindingV1.js';
+import type { WorkflowLoopOutcomeV1 } from '../workflows/workflowProgressV1.js';
+
+export const REVIEW_IMPROVE_STOP_REASON_V1 = {
+  unchangedWork: 'unchanged_work',
+  noConfirmedFindings: 'no_confirmed_findings',
+  reviewerRetry: 'reviewer_retry',
+  nothingConfirmed: 'nothing_confirmed',
+  confirmedFindingsFixed: 'confirmed_findings_fixed',
+} as const;
+
+const ReviewImproveStopReasonV1Schema = lazyZodSchema(() => z.enum(REVIEW_IMPROVE_STOP_REASON_V1));
+export type ReviewImproveStopReasonV1 = z.infer<typeof ReviewImproveStopReasonV1Schema>;
+
+export function readReviewImproveStopReasonV1(outcome: WorkflowLoopOutcomeV1 | null | undefined): ReviewImproveStopReasonV1 | null {
+  return outcome?.kind === 'decision' ? ReviewImproveStopReasonV1Schema.safeParse(outcome.value).data ?? null : null;
+}
 
 const EditedReviewApplyTextV1Schema = lazyZodSchema(() => z.string().check(z.refine(text => text.trim().length > 0)));
 const SelectedReviewCommentIdsV1Schema = lazyZodSchema(() => z.array(z.string().check(z.minLength(1))));
@@ -49,8 +65,13 @@ export const ReviewFindingsApplyInputV1Schema = lazyZodSchema(() => z.union([z.s
   directory: z.optional(SessionDirectoryPathIntentV1Schema),
 }), z.strictObject({
   reviewId: z.string().check(z.minLength(1)),
-  /** 'prompt' prepares one text to copy; 'draft' also returns the findings as cards for a New Session draft. */
-  destination: z.enum(['prompt', 'draft']),
+  /** Improve selects findings still eligible in the addressed Workflow round. */
+  destination: z.enum(['prompt', 'draft', 'improve']),
+  roundOrdinal: z.optional(ReviewRoundBindingV1Schema.shape.roundOrdinal),
+  workUnchanged: z.optional(z.literal(true)),
+  retryReviewers: z.optional(z.array(z.string())),
+  /** Comment IDs previously selected for correction by this Improve Run. */
+  correctionCommentIds: z.optional(z.array(z.string().check(z.minLength(1)))),
   checkFix: z.optional(z.literal(true)),
   linkImplementation: z.optional(z.boolean()),
   commentIds: z.optional(SelectedReviewCommentIdsV1Schema),
@@ -86,6 +107,11 @@ export const ReviewFindingsApplyResultV1Schema = lazyZodSchema(() => z.union([
     linkFailure: z.optional(ActionFailureCauseV1Schema),
     /** The one folder every finding was reviewed in; absent when they differ or name none. */
     workspace: ReviewCommentScopeV1Schema.shape.workspace }),
+  z.strictObject({ status: z.literal('grouped'), decision: z.literal('continue'),
+    groups: z.array(z.strictObject({ prompt: z.string() })),
+    correctionCommentIds: z.optional(z.array(z.string())) }),
+  z.strictObject({ status: z.literal('unchanged'),
+    decision: ReviewImproveStopReasonV1Schema, commentIds: z.array(z.string()) }),
   z.strictObject({ status: z.literal('unchanged'), commentIds: z.array(z.string()), linkFailure: z.optional(ActionFailureCauseV1Schema) }),
 ]));
 export type ReviewFindingsApplyResultV1 = z.infer<typeof ReviewFindingsApplyResultV1Schema>;

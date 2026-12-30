@@ -172,6 +172,26 @@ describe('accepted Workflow selection bindings', () => {
       .toMatchObject({ ok: false, error: { code: 'review_fix_requires_workspace_writes', blockId: 'fix' } });
   });
 
+  it.each(['first start', 'another round'] as const)('refuses Improve on %s when its own Session may not change files', async start => {
+    const review = buildReviewStepsWorkflowV1(ReviewStartInputSchema.parse({
+      instructions: 'Check the changes.', scope: 'changes', then: 'improve', sessionId: 'origin',
+      reviewers: [{ kind: 'engine', engineId: buildBackendTargetKeyV2(agentTarget) }],
+    }), { reviewId: 'review', roundOrdinal: 1 });
+    const effects = (writes: 'allow' | 'deny') => ({ resolveTargetAvailability: available,
+      readSessionWorkspaceWrites: async (sessionId: string) => sessionId === 'origin' ? writes : undefined,
+      readActionContract: async (id: string) =>
+        freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))),
+    });
+    const request = { definition: review.definition, context: { ...context, inputs: review.inputs,
+      origin: { ...context.origin, originSessionId: 'origin', reviewCorrectionStepIds: [...review.correctionStepIds!] } } };
+    const allowed = await materialize({ ...request, effects: effects('allow') });
+    if (!allowed.ok) throw new Error(JSON.stringify(allowed.error));
+    expect(allowed.snapshot.authorization.admittedPermissionCeiling).toBe('default');
+    expect(await materialize({ ...request, effects: effects('deny'),
+      ...(start === 'another round' ? { replay: { snapshot: allowed.snapshot, anotherRound: true } } : {}),
+    })).toMatchObject({ ok: false, error: { code: 'review_fix_requires_workspace_writes', blockId: 'fix-group' } });
+  });
+
   it('admits a saved Review fix against the write policy of its exact Session selector', async () => {
     const review = buildReviewStepsWorkflowV1(ReviewStartInputSchema.parse({
       instructions: 'Check the changes.', scope: 'repository', then: 'fix', sessionId: 'target',

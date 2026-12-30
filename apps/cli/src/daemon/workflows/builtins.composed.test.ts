@@ -7,8 +7,14 @@ import { z } from 'zod';
 import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
 import { encodeBase64, encryptLegacy, encryptWithDataKey } from '@/api/encryption';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
-import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { createScmBackendRegistry } from '@/scm/registry';
+import { createGitBackend } from '../../../../../packages/plugins/scm-git/src/backend';
+import { runWithRealGitScmRuntime } from '../../../../../packages/plugins/scm-git/src/testkit/scmRuntime.test-support';
+import { UpdateSchema } from '@/api/types';
+import { invalidateActiveAutomationRun, type ActiveAutomationRun } from '@/daemon/automation/automationRunInvalidation';
 import { writeExecutableShim } from '@/testkit/fs/executableShim';
 import { withAdmittedSessionRun } from '@/agent/runtime/bridges/executionRun/testkit/admittedSessionRun.composed';
 import { createExecutionRunRpcActionDeps } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
@@ -112,7 +118,7 @@ import { WorkflowRuntimeInterruption, workflowInvocationKey, type WorkflowStepEx
 import { bindAutomationWorkflowInputs, WorkflowInputResolutionError, type WorkflowJsonValue } from './input';
 import { createWorkflowSessionStepExecutor, createProductionWorkflowConversationOwner } from './sessionStepExecutor';
 import { materializeWorkflowSessionReview } from './reviewSessionStep';
-import { enqueueWorkflowSessionInput } from './stepExecution';
+import { enqueueWorkflowSessionInput, type observeWorkflowSessionInputResult } from './stepExecution';
 import { buildWorkflowActionContext, createWorkflowActionReplayStartContextReader } from './workflowActionContext';
 import { createWorkflowActionAdmissionReader } from './workflowActionAdmission';
 import { createWorkflowDetachedExecutionRunStepExecutor, createWorkflowStepExecutorDispatcher } from './executionRunStepExecutor';
@@ -147,7 +153,8 @@ import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/cata
 import { createWorkflowMaterializationHostV1 } from '@happier-dev/protocol/actions/executor/workflowMaterializationHost';
 import { createWorkflowAccountRunActionOwner } from '@happier-dev/protocol/actions/executor/workflowRunActions';
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1,
-  openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+  openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1,
+  sealWorkflowFinalResultStoredEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { createWorkflowRunUsageAccumulatorV1, WorkflowRunSummaryV1Schema, type WorkflowUsageV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import type { SessionMessageReplyOutcomeV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
@@ -252,6 +259,8 @@ type Fixtures = {
   workSessionId?: string;
   readRunControl?: () => Promise<'running' | 'cancel_requested'>;
   emptyReviewComparison?: boolean;
+  realReviewComparison?: boolean;
+  observeReviewComparison?: (input: z.infer<typeof ScmComparisonCaptureInputSchema>, context: ActionExecutorContext) => void;
   reviewCreateFailure?: ActionExecuteFailure;
   workDepthLimit?: number;
   attachPullRequest?: Parameters<typeof createSessionBoundScmAction>[1]['invokeSessionPullRequestBinding'];
@@ -315,6 +324,8 @@ type Fixtures = {
   freshSessionId?: string | (() => string);
   readTryItView?: Parameters<typeof materializeWorkflowSessionReview>[0]['readTryItView'];
   sessionInputEnqueue?: typeof enqueueWorkflowSessionInput;
+  observeSessionInput?: typeof observeWorkflowSessionInputResult;
+  originSessionInput?: Parameters<typeof createWorkflowSessionStepExecutor>[0]['originSessionInput'];
   onFreshSessionStart?: (launch: unknown) => void;
   machineAdmission?: ActionExecutorContext['machineAdmission'];
   accountId?: string;
@@ -364,6 +375,7 @@ function harness(fixtures: Fixtures = {}) {
     encryptionMode: 'plain', access: 'owner', ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
     dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [] });
   const terminalWorkflows = new Map<string, Awaited<ReturnType<ReturnType<typeof createWorkflowCoordinator>['run']>>>();
+  const activeRuns = new Map<string, ActiveAutomationRun>();
   const runSummary = (runId: string) => WorkflowRunSummaryV1Schema.parse({ id: runId, sourceArtifactId: null, ownerAccountId: accountId, visibleTeamId: null,
     attentionRequired: false, failureUnseen: false, invocationAttentionRequired: false, attentionSeenFailureAt: null, finishedAt: null,
     origin: { kind: 'direct' }, state: store.list().some(row => row.runId === runId && row.lifecycle === 'waiting_for_approval')
@@ -375,6 +387,22 @@ function harness(fixtures: Fixtures = {}) {
       if (operation.operation === 'admit') {
         snapshots.set(String(operation.runId), String(operation.acceptedEnvelope));
         return { kind: 'created', run: runSummary(String(operation.runId)) };
+      }
+      if (operation.operation === 'cancel') {
+        const runId = String(operation.runId);
+        const run = runSummary(runId);
+        const claim = activeRuns.get(runId);
+        if (!claim || operation.expectedRevision !== run.revision) {
+          throw Object.assign(new Error('currentness_conflict'), { code: 'currentness_conflict' });
+        }
+        // Home storage boundary delivers the targeted wake to the actual worker invalidation owner.
+        const machineId = workspace.machineId;
+        invalidateActiveAutomationRun({ active: claim, machineId, update: UpdateSchema.parse({
+          id: 'stop-wake', seq: 2, createdAt: 1,
+          body: { t: 'automation-run-updated', runId, automationId: null, state: 'running', machineId,
+            targetMachineId: machineId, attempt: claim.attempt, scheduledAt: 1, updatedAt: 1, workflowControl: 'cancel_requested' },
+        }) });
+        return { run, intent: 'cancel_requested' };
       }
       if (operation.operation === 'invocations.list') {
         const rows = await Promise.all(store.list().filter(row => row.runId === operation.runId
@@ -412,9 +440,13 @@ function harness(fixtures: Fixtures = {}) {
       if (operation.operation === 'get' && !retained) throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
       if (operation.operation !== 'get' || !retained) throw new Error('unexpected_run_read');
       const runId = String(operation.runId);
+      const finalResult = terminalWorkflows.get(runId)?.finalResult;
       return { run: runSummary(runId),
         acceptedEnvelope: retained,
-        checkpointEnvelope: null, resultEnvelope: null,
+        checkpointEnvelope: null,
+        resultEnvelope: finalResult ? serializeWorkflowStoredContentEnvelopeV1(sealWorkflowFinalResultStoredEnvelopeV1({
+          mode: 'plain', binding: { v: 1, purpose: 'final_result', accountId, runId }, finalResult,
+        })) : null,
         keyCensus: keyCensus(runId) };
     } };
   const readReplayContext = createWorkflowActionReplayStartContextReader(
@@ -737,7 +769,8 @@ function harness(fixtures: Fixtures = {}) {
       return { ok: true };
     },
     workflowAction: Object.assign(async (args: Parameters<NonNullable<ActionExecutorDeps['workflowAction']>>[0]): ReturnType<NonNullable<ActionExecutorDeps['workflowAction']>> => {
-      if (args.actionId === 'workflow.run.start' || args.actionId === 'workflow.run.get' || args.actionId === 'workflow.run.invocations.get'
+      if (args.actionId === 'workflow.run.start' || args.actionId === 'workflow.run.get' || args.actionId === 'workflow.run.cancel'
+        || args.actionId === 'workflow.run.invocations.get'
         || args.actionId === 'workflow.run.invocations.list') {
         return runOwner.execute(args);
       }
@@ -754,6 +787,13 @@ function harness(fixtures: Fixtures = {}) {
     }, { prepareTriggerMutation: fixtures.workflowAction?.prepareTriggerMutation }),
     scmActionExecute: async (request) => {
       const { actionId, input } = request;
+      if (fixtures.realReviewComparison && (actionId === 'scm.diffSummary.capture' || actionId === 'scm.status.snapshot')) {
+        if (actionId === 'scm.diffSummary.capture') fixtures.observeReviewComparison?.(ScmComparisonCaptureInputSchema.parse(input), request.context);
+        return executeScmActionOperation({
+          actionId, input, workingDirectory: workspace.directory,
+          registry: createScmBackendRegistry([createGitBackend()]), authorizeSession: async id => id === 'origin' || id === undefined,
+        });
+      }
       if (actionId === 'scm.diffSummary.capture') {
         const capture = ScmComparisonCaptureInputSchema.parse(input);
         const source = capture.source ?? { kind: 'workingTree' as const };
@@ -812,7 +852,7 @@ function harness(fixtures: Fixtures = {}) {
   });
   const usesFreshModelConversation = (params: Parameters<WorkflowStepExecutor>[0]) =>
     fixtures.freshSessionId !== undefined && params.participant?.kind === 'model';
-  const session = createWorkflowSessionStepExecutor({ credentials,
+  const session = createWorkflowSessionStepExecutor({ credentials, originSessionInput: fixtures.originSessionInput,
     materializeReview: input => materializeWorkflowSessionReview({ ...input,
       context: context({ runId: input.params.runId, authorization: input.params.authorization }),
       comments: nativeDeps.reviewCommentAction!, workspace: { machineId: workspace.machineId, path: workspace.directory },
@@ -848,10 +888,11 @@ function harness(fixtures: Fixtures = {}) {
       observe: async (request) => {
         const currentStep = sessionSteps.get(request.sessionId) ?? sessionStep;
         if (!currentStep) throw new Error('Missing native session input');
-        await request.onInputMaterialized?.(1);
         const step = currentStep;
         sessionInputs.push({ sessionId: request.sessionId, stepId: step.step.id, text: step.input.text });
         events.push(step.step.id);
+        if (fixtures.observeSessionInput) return fixtures.observeSessionInput(request);
+        await request.onInputMaterialized?.(1);
         if (fixtures.sessionInputResult) return { ok: true, sessionId: request.sessionId, localId: request.localId,
           result: await fixtures.sessionInputResult(request.sessionId, request.localId) };
         const value = await fixtures.session?.(step.step.id, step.input) ?? 'session finished';
@@ -953,18 +994,26 @@ function harness(fixtures: Fixtures = {}) {
   });
   const runRetained = async (runId: string) => {
     const snapshot = openRetainedSnapshot(runId);
-    const run = await coordinator().run({ ...snapshot, runId,
-      ...(snapshot.origin?.kind === 'direct' && snapshot.origin.originSessionId
-        ? { originSessionId: snapshot.origin.originSessionId } : {}) });
-    terminalWorkflows.set(runId, run);
-    return run;
+    const controller = new AbortController();
+    activeRuns.set(runId, { runId, attempt: 1, controller });
+    try {
+      const run = await coordinator().run({ ...snapshot, runId,
+        signal: controller.signal,
+        ...(snapshot.origin?.kind === 'direct' && snapshot.origin.originSessionId
+          ? { originSessionId: snapshot.origin.originSessionId } : {}) });
+      terminalWorkflows.set(runId, run);
+      return run;
+    } finally {
+      activeRuns.delete(runId);
+    }
   };
   let goalInitialized = false;
   return { get store() { return store; }, get goalReceiptWrites() { return goalReceiptWrites; }, events, launches, notifications, goals, removedTriggers, scmRequests, reviewReads, commentReads, sessionTargets, sessionInputs, sentMessages, sentPermissions, aggregateReads, pendingVerification, reviewInventoryReads,
     readReviewMetadata: reviewRecords.readMetadata,
     readReviewTransportCounts: reviewRecords.readTransportCounts,
     readReview: (reviewId: string) => reviewRecords.read(reviewId),
-    readRunUsage, runRetained, openRetainedSnapshot, executeAction: executor.execute.bind(executor), readGoal: () => goalControl('get'),
+    editReviewBody: reviewRecords.editBody,
+    readRunUsage, runRetained, retainSnapshot, openRetainedSnapshot, executeAction: executor.execute.bind(executor), readGoal: () => goalControl('get'),
     saveGoal: (request: SessionGoalSetRequestV1) => goalControl('set', request),
     admitReview: (reviewInput: ReviewStartInput) => reviewRecords.start({ reviewId: 'review', title: 'Review',
       subjectKind: 'repository', sourceKind: 'workflow', reviewerIds: reviewReviewerIdsForStartV1(reviewInput), startedAt: 1 })
@@ -2168,6 +2217,497 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     expect(h.launches.filter(({ request }) => request.intent === 'review')).toHaveLength(2);
     expect(h.sessionTargets).toEqual(['origin']);
   });
+  it.each([
+    { scenario: 'nobody confirmed', correction: 'none', reviewRounds: 1, fixTurns: 0 },
+    { scenario: 'work unchanged', correction: 'unchanged', reviewRounds: 1, fixTurns: 1 },
+    { scenario: 'retained finding was addressed', correction: 'addressed', reviewRounds: 2, fixTurns: 1 },
+    { scenario: 'acceptance was withdrawn during correction', correction: 'withdrawn', reviewRounds: 2, fixTurns: 1 },
+    { scenario: 'limit reached', correction: 'limit', reviewRounds: 2, fixTurns: 1 },
+    { scenario: 'limit reached and continuation leaves work unchanged', correction: 'limit-unchanged', reviewRounds: 2, fixTurns: 1 },
+    { scenario: 'limit reached and another round changes reviewer options', correction: 'limit-options', reviewRounds: 2, fixTurns: 1 },
+    { scenario: 'limit reached and changed reviewer options leave work unchanged', correction: 'limit-options-unchanged', reviewRounds: 2, fixTurns: 1 },
+    { scenario: 'limit reached and a reviewer is retried', correction: 'limit-retry', reviewRounds: 2, fixTurns: 1 },
+    { scenario: 'limit reached and the person resolves the finding', correction: 'limit-resolved', reviewRounds: 2, fixTurns: 1 },
+    { scenario: 'two groups fix the same checkout without commits', correction: 'groups', reviewRounds: 2, fixTurns: 2 },
+  ] as const)('reopens Improve after $scenario', async ({ correction, reviewRounds, fixTurns }) =>
+    runWithScmAccountScope('improve-review', () => runWithRealGitScmRuntime(async () => {
+      const cwd = await mkdtemp(join(tmpdir(), 'improve-review-'));
+      onTestFinished(() => rm(cwd, { force: true, recursive: true }));
+      runGit(cwd, ['init', '-b', 'main']);
+      await writeFile(join(cwd, 'a.ts'), 'export const original = true;\n');
+      runGit(cwd, ['add', 'a.ts']);
+      runGit(cwd, ['-c', 'user.name=Review fixture', '-c', 'user.email=review@example.test', 'commit', '-m', 'Initial work']);
+      await writeFile(join(cwd, 'a.ts'), 'export const original = false;\n');
+
+      let reviewId = 'unassigned';
+      const fixed = new Set<string>();
+      const paths = correction === 'groups' ? ['left/a.ts', 'right/b.ts'] : ['a.ts'];
+      for (const path of paths.filter(path => path.includes('/'))) {
+        await mkdir(join(cwd, path.split('/')[0]!), { recursive: true });
+        await writeFile(join(cwd, path), 'export const original = false;\n');
+      }
+      const initialHead = runGit(cwd, ['rev-parse', 'HEAD']).trim();
+      const turns: string[] = [];
+      const reviewsAtCorrection: number[] = [];
+      const atLimit = correction.startsWith('limit');
+      const reviewerCount = correction === 'limit-retry' ? 2 : 1;
+      const changedOptions = correction === 'limit-options' || correction === 'limit-options-unchanged'
+        ? { check: 'selected check' } : undefined;
+      const replayLeavesWorkUnchanged = correction === 'limit-unchanged' || correction === 'limit-options-unchanged';
+      const correctionComparisons: z.infer<typeof ScmComparisonCaptureInputSchema>[] = [];
+      const h = harness({ projectDirectory: cwd, realReviewComparison: true,
+        prepareWorkspace: input => prepareWorkflowAcceptedWorkspaceTarget({ ...input,
+          inspectLocation: async ({ candidatePath }) => ({
+            inspection: { rootPath: runGit(candidatePath, ['rev-parse', '--show-toplevel']).trim() },
+          }),
+        }),
+        observeReviewComparison: input => {
+          if (!input.comparisonId && input.source?.kind === 'workingTree' && input.source.baseOid) correctionComparisons.push(input);
+        },
+        reviewCounts: { total: paths.length, needsDecision: correction === 'none' ? 1 : 0 },
+        comments: () => paths.map((path, index) => ReviewCommentV1Schema.parse({
+          v: 1, id: path, accountId: 'account', reviewId, findingId: path, findingIdentity: String(index).repeat(64),
+          finding: { id: path, title: 'Unchecked input', filePath: path, severity: 'high', category: 'correctness',
+            summary: 'Validate before reading.' }, workspace: { machineId: workspace.machineId, path: cwd },
+          anchor: { kind: 'file', filePath: path }, snapshot: { kind: 'none', capturedAt: 1 }, body: 'Check the input.',
+          bodyVersion: 1, edits: [], flags: {}, dispositions: {}, threadId: path, transitions: [],
+          author: { kind: 'user', userId: 'account' },
+          state: (correction === 'groups' || correction === 'limit-resolved') && fixed.has(path) ? 'resolved' : 'open',
+          ...(correction === 'none' ? {} : { reviewTriageStatus: correction === 'withdrawn' && fixed.has(path) ? 'defer' : 'accept' }),
+          serverRevision: 1, createdAt: 1, updatedAt: 1,
+          ...(correction === 'addressed' || correction === 'withdrawn' ? { appearances: [{ roundOrdinal: 1, reviewerId: 'step-1-reviewer-1', runId: 'first-review' }] } : {}),
+        })),
+        session: async (_, input) => {
+          if (correction === 'groups') {
+            const path = paths[turns.length]!;
+            expect(input.text).toContain(path);
+            expect(input.text).not.toContain(paths[1 - turns.length]!);
+            if (turns.length) expect(await readFile(join(cwd, turns[0]!), 'utf8')).toContain('fixed');
+            turns.push(path);
+            await writeFile(join(cwd, path), 'export const fixed = true;\n');
+            fixed.add(path);
+          }
+          if (atLimit) {
+            reviewsAtCorrection.push(h.launches.filter(({ request }) => request.intent === 'review').length);
+            if (!replayLeavesWorkUnchanged || reviewsAtCorrection.length === 1) {
+              await writeFile(join(cwd, 'a.ts'), 'export const original = ' + (reviewsAtCorrection.length + 1) + ';\n');
+            }
+          }
+          if (correction === 'addressed' || correction === 'withdrawn') {
+            await writeFile(join(cwd, 'a.ts'), 'export const original = 2;\n');
+            fixed.add('a.ts');
+          }
+          return 'Finished the fix attempt.';
+        },
+      });
+      const ui = { surface: 'ui', serverId: 'home', authority: 'present_user', callerPermissionMode: 'default',
+        defaultSessionId: 'origin', defaultSessionMachineId: workspace.machineId,
+        externalActionTarget: { kind: 'session', sessionId: 'origin' } } as const;
+      const start = await h.executeAction('review.start', {
+        sessionId: 'origin', cwd, scope: 'changes', instructions: 'Review the pending change.', then: 'improve', automaticFixRounds: correction === 'addressed' || correction === 'withdrawn' ? 2 : 1,
+        reviewers: [engine, otherEngine].slice(0, reviewerCount).map(engineId => ({ kind: 'engine', engineId })),
+      }, ui);
+      expect(start, JSON.stringify(start)).toMatchObject({ ok: true, result: { admission: 'created' } });
+      if (!start.ok) throw new Error('Review admission failed');
+      const { run, reviewRound } = start.result as { run: { id: string }; reviewRound: { reviewId: string } };
+      reviewId = reviewRound.reviewId;
+      const outcome = await h.runRetained(run.id);
+      const incomplete = h.store.list().filter(row => row.lifecycle !== 'completed')
+        .map(row => ({ blockId: row.blockId, lifecycle: row.lifecycle, reason: row.reason, issues: row.validationIssues }));
+      expect(outcome, JSON.stringify(incomplete)).toMatchObject({ state: 'succeeded' });
+      if (correction === 'groups') {
+        expect(turns).toEqual(paths);
+        expect(correctionComparisons).toHaveLength(1);
+        expect(runGit(cwd, ['rev-parse', 'HEAD']).trim()).toBe(initialHead);
+      }
+      const stopReason = correction === 'addressed' || correction === 'groups' ? 'confirmed_findings_fixed'
+        : correction === 'none' ? 'nothing_confirmed'
+          : correction === 'withdrawn' ? 'no_confirmed_findings' : null;
+      if (stopReason) {
+        const decision = { kind: 'decision', value: stopReason };
+        expect(outcome.finalOutput).toEqual(decision);
+        const opened = await h.executeAction('workflow.run.get', { runId: run.id, includeUsage: false },
+          { surface: 'ui', serverId: 'home', authority: 'present_user' });
+        expect(opened, JSON.stringify(opened)).toMatchObject({ ok: true, result: { run: { state: 'succeeded' }, result: decision } });
+      }
+      if (atLimit) expect(outcome.finalOutput).toEqual({ kind: 'exhausted', rounds: 2 });
+      if (correction === 'unchanged') expect(outcome.finalOutput).toEqual({ kind: 'decision', value: 'unchanged_work' });
+      const rounds = (await h.readReview(reviewId))?.rounds;
+      expect(rounds).toEqual(Array.from({ length: reviewRounds }, (_, i) =>
+        expect.objectContaining({ ordinal: i + 1, state: 'completed', comparisonId: expect.any(String) })));
+      expect(h.sessionInputs).toHaveLength(fixTurns);
+      const turnPurposes = h.store.list().filter(row => row.runId === run.id && row.input?.turnPurpose)
+        .map(row => ({ purpose: row.input?.turnPurpose, execution: row.execution }));
+      expect(turnPurposes).toEqual(Array.from({ length: fixTurns }, () => ({
+        purpose: 'improve_fix', execution: expect.objectContaining({ kind: 'session', sessionId: 'origin' }),
+      })));
+      const launchedReviewers = () => h.launches.filter(({ request }) => request.intent === 'review');
+      const priorLaunchCount = reviewRounds * reviewerCount;
+      expect(launchedReviewers()).toHaveLength(priorLaunchCount);
+
+      if (atLimit) {
+        if (correction === 'limit-resolved') fixed.add('a.ts');
+        const next = await h.executeAction('review.new_round', { runId: run.id, continuedReviewId: reviewId,
+          ...(correction === 'limit-retry' ? { reviewerIds: ['step-1-reviewer-2'] } : {}),
+          ...(changedOptions ? { reviewers: { 'step-1-reviewer-1': { kind: 'options', options: changedOptions } } } : {}),
+        }, { ...ui, externalActionTarget: { kind: 'machine', machineId: workspace.machineId } });
+        expect(next, JSON.stringify(next)).toMatchObject({ ok: true, result: { admission: 'created' } });
+        if (!next.ok) throw new Error('Review continuation admission failed');
+        const nextRunId = (next.result as { run: { id: string } }).run.id;
+        await h.store.commitFrontier({ nextBlockOrdinal: 0 });
+        const continued = await h.runRetained(nextRunId);
+        expect(continued.state).toBe('succeeded');
+        const reviewedAfterReplay = launchedReviewers().slice(priorLaunchCount);
+        const reopened = (await h.readReview(reviewId))?.rounds;
+        if (correction === 'limit-resolved') {
+          expect(continued.finalOutput).toEqual({ kind: 'decision', value: 'no_confirmed_findings' });
+          expect(reviewsAtCorrection).toEqual([1]);
+          expect(reviewedAfterReplay).toHaveLength(0);
+          expect(reopened).toEqual(rounds);
+        } else if (correction === 'limit-retry') {
+          expect(reviewsAtCorrection).toEqual([2]);
+          expect(reviewedAfterReplay).toHaveLength(1);
+          expect(reopened).toEqual([
+            ...rounds!,
+            expect.objectContaining({ ordinal: 3, state: 'completed', reviewerIds: ['step-1-reviewer-2'] }),
+          ]);
+        } else {
+          expect(reviewsAtCorrection).toEqual([1, 2]);
+          if (replayLeavesWorkUnchanged) {
+            expect(continued.finalOutput).toEqual({ kind: 'decision', value: 'unchanged_work' });
+            expect(reviewedAfterReplay).toHaveLength(0);
+            expect(reopened).toEqual(rounds);
+          } else {
+            expect(continued.finalOutput).toMatchObject({ kind: 'exhausted' });
+            expect(reviewedAfterReplay).toHaveLength(1);
+            if (changedOptions) expect(reviewedAfterReplay[0]?.request.intentInput).toMatchObject({
+              reviewers: [{ kind: 'engine', engineId: engine, options: changedOptions }],
+            });
+            expect(reopened).toEqual([
+              ...rounds!,
+              expect.objectContaining({ ordinal: 3, state: 'completed', comparisonId: expect.any(String) }),
+            ]);
+          }
+        }
+      }
+    })));
+  it.each([
+    { interruption: 'the first correction fails', stop: false, state: 'interrupted', reason: 'session_input_failed' },
+    { interruption: 'the person stops the active correction', stop: true, state: 'cancelled', reason: 'session_input_cancelled' },
+  ] as const)('ends Improve when $interruption and leaves the second group untouched', async ({ stop, state, reason }) =>
+    runWithScmAccountScope('improve-correction-interruption', () => runWithRealGitScmRuntime(async () => {
+      const cwd = await mkdtemp(join(tmpdir(), 'improve-correction-interruption-'));
+      onTestFinished(() => rm(cwd, { force: true, recursive: true }));
+      const paths = ['left/input.ts', 'right/output.ts'];
+      runGit(cwd, ['init', '-b', 'main']);
+      for (const [index, path] of paths.entries()) {
+        await mkdir(join(cwd, index === 0 ? 'left' : 'right'));
+        await writeFile(join(cwd, path), 'export const original = true;\n');
+      }
+      runGit(cwd, ['add', ...paths]);
+      runGit(cwd, ['-c', 'user.name=Review fixture', '-c', 'user.email=review@example.test', 'commit', '-m', 'Initial work']);
+      for (const path of paths) await writeFile(join(cwd, path), 'export const original = false;\n');
+
+      let findings: readonly ReviewCommentV1[] = [];
+      const activeCorrection = Promise.withResolvers<string>();
+      const stoppedInputs: { sessionId: string; localInputId: string }[] = [];
+      const h = harness({
+        projectDirectory: cwd, realReviewComparison: true, reviewCounts: { total: paths.length, needsDecision: 0 },
+        comments: () => findings,
+        observeSessionInput: async ({ sessionId, localId, signal, onInputMaterialized }) => {
+          if (!stop) {
+            await onInputMaterialized?.(1);
+            return { ok: true, sessionId, localId, result: { kind: 'fulfilled', outcome: { kind: 'failed' } } };
+          }
+          if (stoppedInputs.some(input => input.localInputId === localId)) {
+            return { ok: true, sessionId, localId, result: { kind: 'fulfilled', outcome: { kind: 'cancelled' } } };
+          }
+          expect(signal).toBeDefined();
+          const stopped = Promise.withResolvers<void>();
+          signal!.addEventListener('abort', () => stopped.resolve(), { once: true });
+          await onInputMaterialized?.(1);
+          activeCorrection.resolve(localId);
+          await stopped.promise;
+          return { ok: false, code: 'cancelled' };
+        },
+        originSessionInput: {
+          withdraw: async () => 'dispatched',
+          cancelDispatched: async input => { stoppedInputs.push(input); },
+        },
+      });
+      const ui = { surface: 'ui', serverId: 'home', authority: 'present_user', callerPermissionMode: 'default' } as const;
+      const start = await h.executeAction('review.start', {
+        sessionId: 'origin', cwd, scope: 'changes', instructions: 'Review the pending change.', then: 'improve', automaticFixRounds: 1,
+        reviewers: [{ kind: 'engine', engineId: engine }],
+      }, { ...ui, defaultSessionId: 'origin', defaultSessionMachineId: workspace.machineId,
+        externalActionTarget: { kind: 'session', sessionId: 'origin' } });
+      expect(start, JSON.stringify(start)).toMatchObject({ ok: true, result: { admission: 'created' } });
+      if (!start.ok) throw new Error('Review admission failed');
+      const { run, reviewRound: { reviewId } } = start.result as { run: { id: string; revision: number }; reviewRound: { reviewId: string } };
+      findings = paths.map((path, index) => ReviewCommentV1Schema.parse({
+        v: 1, id: path, accountId: 'account', reviewId, findingId: path, findingIdentity: String(index).repeat(64),
+        finding: { id: path, title: 'Unchecked input', filePath: path, severity: 'high', category: 'correctness',
+          summary: 'Validate before reading.' }, workspace: { machineId: workspace.machineId, path: cwd },
+        anchor: { kind: 'file', filePath: path }, snapshot: { kind: 'none', capturedAt: 1 }, body: 'Check the input.',
+        bodyVersion: 1, edits: [], flags: {}, dispositions: {}, threadId: path, transitions: [],
+        author: { kind: 'user', userId: 'account' }, state: 'open', reviewTriageStatus: 'accept',
+        serverRevision: 1, createdAt: 1, updatedAt: 1,
+      }));
+      const listFindings = () => h.executeAction('reviews.comments.list', { reviewId }, ui);
+      const before = await listFindings();
+      expect(before).toMatchObject({ ok: true, result: { items: findings } });
+      const outcome = h.runRetained(run.id);
+      if (stop) {
+        const localInputId = await Promise.race([
+          activeCorrection.promise,
+          outcome.then(result => { throw new Error(`Improve ended before correction: ${JSON.stringify(result)}`); }),
+        ]);
+        await expect(h.executeAction('workflow.run.cancel', { runId: run.id, expectedRevision: run.revision }, ui))
+          .resolves.toMatchObject({ ok: true, result: { intent: 'cancel_requested' } });
+        await expect(outcome).resolves.toMatchObject({ state, reason });
+        expect(stoppedInputs).toEqual([{ sessionId: 'origin', localInputId }]);
+      } else {
+        await expect(outcome).resolves.toMatchObject({ state, reason });
+      }
+      const correctionPrompts = [...new Set(h.sessionInputs.map(input => input.text))];
+      expect(correctionPrompts).toEqual([expect.stringContaining(paths[0])]);
+      expect(correctionPrompts[0]).not.toContain(paths[1]);
+      expect((await h.readReview(reviewId))?.rounds).toEqual([expect.objectContaining({ ordinal: 1, state: 'completed' })]);
+      expect(h.launches.filter(({ request }) => request.intent === 'review')).toHaveLength(1);
+      await expect(listFindings()).resolves.toEqual(before);
+    })));
+  it('keeps Improve in its admitted Session when another editor changes the Review comparison placement', async () =>
+    runWithScmAccountScope('improve-edited-placement', () => runWithRealGitScmRuntime(async () => {
+      const directory = await mkdtemp(join(tmpdir(), 'improve-edited-placement-'));
+      onTestFinished(() => rm(directory, { force: true, recursive: true }));
+      const cwd = join(directory, 'admitted');
+      const other = join(directory, 'other');
+      const files = ['first.ts', 'second.ts'];
+      for (const checkout of [cwd, other]) {
+        await mkdir(checkout);
+        runGit(checkout, ['init', '-b', 'main']);
+        for (const file of files) await writeFile(join(checkout, file), 'export const original = true;\n');
+        runGit(checkout, ['add', ...files]);
+        runGit(checkout, ['-c', 'user.name=Review fixture', '-c', 'user.email=review@example.test', 'commit', '-m', 'Initial work']);
+      }
+      for (const file of files) await writeFile(join(cwd, file), 'export const original = false;\n');
+
+      let reviewId = 'unassigned';
+      let fixes = 0;
+      const liveCaptures: { cwd: string; sessionId?: string; target?: ActionExecutorContext['externalActionTarget'] }[] = [];
+      const h: ReturnType<typeof harness> = harness({
+        projectDirectory: cwd, realReviewComparison: true,
+        observeReviewComparison: (input, context) => {
+          if (!input.comparisonId) liveCaptures.push({ cwd: input.cwd, sessionId: input.sessionId, target: context.externalActionTarget });
+        },
+        reviewCounts: () => ({ total: fixes < files.length ? 1 : 0, needsDecision: 0 }),
+        comments: () => {
+          const file = files[fixes];
+          return file ? [ReviewCommentV1Schema.parse({
+            v: 1, id: file, accountId: 'account', reviewId, findingId: file, findingIdentity: String(fixes).repeat(64),
+            finding: { id: file, title: 'Unchecked input', filePath: file, severity: 'high', category: 'correctness',
+              summary: 'Validate before reading.' }, workspace: { machineId: workspace.machineId, path: cwd },
+            anchor: { kind: 'file', filePath: file }, snapshot: { kind: 'none', capturedAt: 1 }, body: 'Check the input.',
+            bodyVersion: 1, edits: [], flags: {}, dispositions: {}, threadId: file, transitions: [],
+            author: { kind: 'user', userId: 'account' }, state: 'open', reviewTriageStatus: 'accept',
+            serverRevision: 1, createdAt: 1, updatedAt: 1,
+          })] : [];
+        },
+        observeNativeStart: async (_sessionId, request) => {
+          if (request.intent === 'review' && fixes === 1) moveStoredComparison(2);
+        },
+        session: async (_, input) => {
+          const file = files[fixes++];
+          if (!file) throw new Error('Unexpected third correction');
+          expect(input.text).toContain(file);
+          expect(input.text).not.toContain(files[fixes === 1 ? 1 : 0]);
+          await writeFile(join(cwd, file), 'export const fixed = true;\n');
+          if (fixes === 1) moveStoredComparison(1);
+          return 'Finished the fix attempt.';
+        },
+      });
+      function moveStoredComparison(ordinal: number) {
+        h.editReviewBody(reviewId, body => ({ ...body, rounds: body.rounds.map(round => {
+          if (round.ordinal !== ordinal || !round.comparisonCapture) return round;
+          const capture = round.comparisonCapture;
+          return { ...round, comparisonCapture: { target: { kind: 'machine', machineId: 'other-machine' },
+            input: { ...capture.input, sessionId: 'other-session', cwd: other } } };
+        }) }));
+      }
+      const start = await h.executeAction('review.start', {
+        sessionId: 'origin', cwd, scope: 'changes', instructions: 'Review the pending change.', then: 'improve', automaticFixRounds: 2,
+        reviewers: [{ kind: 'engine', engineId: engine }],
+      }, { surface: 'ui', serverId: 'home', authority: 'present_user', callerPermissionMode: 'default',
+        defaultSessionId: 'origin', defaultSessionMachineId: workspace.machineId,
+        externalActionTarget: { kind: 'session', sessionId: 'origin' } });
+      expect(start, JSON.stringify(start)).toMatchObject({ ok: true, result: { admission: 'created' } });
+      if (!start.ok) throw new Error('Review admission failed');
+      const { run, reviewRound } = start.result as { run: { id: string }; reviewRound: { reviewId: string } };
+      reviewId = reviewRound.reviewId;
+      const outcome = await h.runRetained(run.id);
+      const failures = h.store.list().filter(row => row.lifecycle === 'failed').map(row => ({ block: row.blockId, reason: row.reason }));
+      expect(outcome, JSON.stringify(failures)).toMatchObject({
+        state: 'succeeded', finalOutput: { kind: 'decision', value: 'no_confirmed_findings' },
+      });
+      expect((await h.readReview(reviewId))?.rounds.slice(0, 2).map(round => round.comparisonCapture)).toEqual(files.map(() =>
+        expect.objectContaining({ target: { kind: 'machine', machineId: 'other-machine' },
+          input: expect.objectContaining({ cwd: other, sessionId: 'other-session' }) })));
+      expect(h.sessionInputs.map(input => input.sessionId)).toEqual(['origin', 'origin']);
+      const comparisonPlacement = { cwd, sessionId: 'origin' };
+      const retainedPlacement = { ...comparisonPlacement, target: { kind: 'machine', machineId: workspace.machineId } };
+      expect(liveCaptures).toEqual([expect.objectContaining(comparisonPlacement), retainedPlacement, retainedPlacement]);
+      for (const file of files) {
+        expect(await readFile(join(cwd, file), 'utf8')).toContain('fixed');
+        expect(await readFile(join(other, file), 'utf8')).toContain('original = true');
+      }
+    })));
+
+  it('routes findings to their own Project and refuses a finding from another folder', async () =>
+    runWithScmAccountScope('improve-projects', () => runWithRealGitScmRuntime(async () => {
+      const parent = await mkdtemp(join(tmpdir(), 'improve-projects-'));
+      onTestFinished(() => rm(parent, { force: true, recursive: true }));
+      const projects = [join(parent, 'first'), join(parent, 'second')];
+      for (const cwd of projects) {
+        await mkdir(cwd);
+        runGit(cwd, ['init', '-b', 'main']);
+        await writeFile(join(cwd, 'shared.ts'), 'original\n');
+        runGit(cwd, ['add', 'shared.ts']);
+        runGit(cwd, ['-c', 'user.name=Review fixture', '-c', 'user.email=review@example.test', 'commit', '-m', 'Initial work']);
+        await writeFile(join(cwd, 'shared.ts'), 'pending\n');
+      }
+      const fixFolders: string[] = [];
+      const improve = async (cwd: string, findingFolder: string) => {
+        let reviewId = 'unassigned';
+        let pending = true;
+        const h = harness({ projectDirectory: cwd, realReviewComparison: true, comments: () => pending ? [ReviewCommentV1Schema.parse({
+          v: 1, id: 'finding', accountId: 'account', reviewId, findingId: 'finding', findingIdentity: 'a'.repeat(64),
+          finding: { id: 'finding', title: 'Unchecked input', filePath: 'shared.ts', severity: 'high', category: 'correctness',
+            summary: 'Validate before reading.' },
+          workspace: { machineId: workspace.machineId, path: findingFolder },
+          anchor: { kind: 'file', filePath: 'shared.ts' }, snapshot: { kind: 'none', capturedAt: 1 }, body: 'Check the input.',
+          bodyVersion: 1, edits: [], flags: {}, dispositions: {}, threadId: 'finding', transitions: [],
+          author: { kind: 'user', userId: 'account' }, state: 'open', reviewTriageStatus: 'accept',
+          serverRevision: 1, createdAt: 1, updatedAt: 1,
+        })] : [], session: async (_, fix) => {
+          expect(fix.text).toContain('shared.ts');
+          fixFolders.push(cwd);
+          await writeFile(join(cwd, 'shared.ts'), 'fixed\n');
+          pending = false;
+          return 'Fixed';
+        } });
+        const start = await h.executeAction('review.start', {
+          sessionId: 'origin', cwd, scope: 'changes', instructions: 'Review the pending change.', then: 'improve', automaticFixRounds: 1,
+          reviewers: [{ kind: 'engine', engineId: engine }],
+        }, { surface: 'ui', serverId: 'home', authority: 'present_user', callerPermissionMode: 'default',
+          defaultSessionId: 'origin', defaultSessionMachineId: workspace.machineId,
+          externalActionTarget: { kind: 'session', sessionId: 'origin' } });
+        if (!start.ok) throw new Error(JSON.stringify(start));
+        const admitted = start.result as { run: { id: string }; reviewRound: { reviewId: string } };
+        reviewId = admitted.reviewRound.reviewId;
+        const result = await h.runRetained(admitted.run.id);
+        return { result, invocations: h.store.list() };
+      };
+      const refused = await improve(projects[0]!, projects[1]!);
+      expect(refused.result).toMatchObject({ state: 'interrupted', reason: 'workspace_unavailable' });
+      expect(fixFolders).toEqual([]);
+      for (const project of projects) {
+        const { result, invocations } = await improve(project, project);
+        expect(result).toMatchObject({ state: 'succeeded' });
+        expect(invocations).toContainEqual(expect.objectContaining({ blockId: 'fix-group', lifecycle: 'completed',
+          workspace: expect.objectContaining({ descriptor: expect.objectContaining({ directory: project }) }) }));
+      }
+      expect(fixFolders).toEqual(projects);
+    })));
+  it('refuses Improve before correction when Review has no retained Git comparison', async () => {
+    const h = harness({});
+    const result = await h.executeAction('review.start', {
+      sessionId: 'origin', scope: 'repository', instructions: 'Review the repository.', then: 'improve',
+      reviewers: [{ kind: 'engine', engineId: engine }],
+    }, { surface: 'ui', serverId: 'home', authority: 'present_user', callerPermissionMode: 'default',
+      defaultSessionId: 'origin', defaultSessionMachineId: workspace.machineId,
+      externalActionTarget: { kind: 'session', sessionId: 'origin' } });
+    expect(result).toMatchObject({ ok: false, errorCode: 'workspace_unavailable', effectAttempted: false });
+    expect(h.launches).toHaveLength(0);
+  });
+  it('refuses Improve before creating a Review when the comparison is in a nested folder of the Session', async () =>
+    runWithScmAccountScope('improve-placement', () => runWithRealGitScmRuntime(async () => {
+      const sessionDirectory = await mkdtemp(join(tmpdir(), 'improve-placement-'));
+      onTestFinished(() => rm(sessionDirectory, { force: true, recursive: true }));
+      const nestedDirectory = join(sessionDirectory, 'nested');
+      await mkdir(nestedDirectory);
+      runGit(sessionDirectory, ['init', '-b', 'main']);
+      await writeFile(join(nestedDirectory, 'input.ts'), 'export const original = true;\n');
+      runGit(sessionDirectory, ['add', 'nested/input.ts']);
+      runGit(sessionDirectory, ['-c', 'user.name=Review fixture', '-c', 'user.email=review@example.test', 'commit', '-m', 'Initial work']);
+      await writeFile(join(nestedDirectory, 'input.ts'), 'export const original = false;\n');
+
+      const h = harness({ projectDirectory: sessionDirectory, realReviewComparison: true });
+      const ui = { surface: 'ui', serverId: 'home', authority: 'present_user', callerPermissionMode: 'default',
+        defaultSessionId: 'origin', defaultSessionMachineId: workspace.machineId,
+        externalActionTarget: { kind: 'session', sessionId: 'origin' } } as const;
+      const startImprove = (cwd: string) => h.executeAction('review.start', {
+        sessionId: 'origin', cwd, scope: 'changes', instructions: 'Review the pending change.', then: 'improve',
+        reviewers: [{ kind: 'engine', engineId: engine }],
+      }, ui);
+      const accepted = await startImprove(sessionDirectory);
+      expect(accepted, JSON.stringify(accepted)).toMatchObject({ ok: true, result: { admission: 'created' } });
+      if (!accepted.ok) throw new Error('Review admission failed');
+      const { run } = accepted.result as { run: { id: string } };
+      expect(await h.runRetained(run.id)).toMatchObject({ state: 'succeeded' });
+      const created = h.readReviewTransportCounts().creates;
+      expect(created).toBe(1);
+
+      const refused = await startImprove(nestedDirectory);
+      expect.soft(refused).toMatchObject({ ok: false, errorCode: 'workspace_unavailable', effectAttempted: false });
+      expect(h.readReviewTransportCounts().creates).toBe(created);
+    })));
+  it.each([
+    { layout: 'sibling linked checkout', compatible: false },
+    { layout: 'nested linked checkout', compatible: false },
+    { layout: 'subdirectory in the same checkout', compatible: true },
+  ])('admits Improve with a saved comparison only in the same checkout ($layout)', async ({ layout, compatible }) =>
+    runWithScmAccountScope('improve-worktree-placement', () => runWithRealGitScmRuntime(async () => {
+      const directory = await mkdtemp(join(tmpdir(), 'improve-worktree-placement-'));
+      onTestFinished(() => rm(directory, { force: true, recursive: true }));
+      const origin = join(directory, 'origin');
+      const nested = layout === 'nested linked checkout';
+      const linked = join(nested ? origin : directory, 'linked');
+      await mkdir(origin);
+      runGit(origin, ['init', '-b', 'main']);
+      await writeFile(join(origin, 'input.ts'), 'export const original = true;\n');
+      runGit(origin, ['add', 'input.ts']);
+      runGit(origin, ['-c', 'user.name=Review fixture', '-c', 'user.email=review@example.test', 'commit', '-m', 'Initial work']);
+      if (compatible) await mkdir(join(origin, 'local'));
+      else runGit(origin, ['worktree', 'add', '-b', 'linked', linked]);
+      const sessionDirectory = compatible ? join(origin, 'local') : nested ? linked : origin;
+      const comparisonDirectory = compatible || nested ? origin : linked;
+      await writeFile(join(comparisonDirectory, 'input.ts'), 'export const original = false;\n');
+
+      const h = harness({ projectDirectory: sessionDirectory, realReviewComparison: true });
+      const ui = { surface: 'ui', serverId: 'home', authority: 'present_user', callerPermissionMode: 'default',
+        defaultSessionId: 'origin', defaultSessionMachineId: workspace.machineId,
+        externalActionTarget: { kind: 'session', sessionId: 'origin' } } as const;
+      const source = { kind: 'workingTree', area: 'pending' } as const;
+      const saved = await h.executeAction('scm.diffSummary.capture', { sessionId: 'origin', cwd: comparisonDirectory, source }, ui);
+      expect(saved).toMatchObject({ ok: true, result: { success: true } });
+      if (!saved.ok) throw new Error('Comparison capture failed');
+      const comparison = ScmComparisonCaptureOutputSchema.parse(saved.result);
+      if (!comparison.success) throw new Error('Comparison capture unavailable');
+      const result = await h.executeAction('review.start', {
+        sessionId: 'origin', cwd: sessionDirectory, scope: 'changes', instructions: 'Review the pending change.', then: 'improve',
+        comparisonId: comparison.comparison.id, source, reviewers: [{ kind: 'engine', engineId: engine }],
+      }, ui);
+      if (compatible) {
+        expect(result).toMatchObject({ ok: true, result: { admission: 'created' } });
+        if (!result.ok) throw new Error('Review admission failed');
+        const { run } = result.result as { run: { id: string } };
+        expect(await h.runRetained(run.id)).toMatchObject({ state: 'succeeded' });
+        expect(h.readReviewTransportCounts().creates).toBe(1);
+      } else {
+        expect.soft(result).toMatchObject({ ok: false, errorCode: 'workspace_unavailable', effectAttempted: false });
+        expect(h.readReviewTransportCounts().creates).toBe(0);
+      }
+    })));
   it('executes a newly authored review once without an automatic fix or model completion check', async () => {
     const h = harness({ reviewCounts: { total: 0, needsDecision: 0 } });
     const run = await h.run(builtin('review-and-converge'), { reviewers: [{ kind: 'engine', engineId: engine }] });
@@ -2669,8 +3209,9 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     const composed = reviewComposition.buildReviewStepsWorkflowV1(reviewInput, binding);
     const run = await h.runAccepted(await accepted(composed.definition, composed.inputs));
     expect(run).toMatchObject({ state: 'succeeded', finalOutput: binding });
-    expect(requests).toEqual([{ comparisonId: 'c'.repeat(64), narrator: { engineId: engine },
-      reviewRunIds: mode === 'one reviewer' ? ['native-0'] : ['native-0', 'native-1'] }]);
+    expect(requests.map(request => ({ ...request, reviewRunIds: request.reviewRunIds?.toSorted() })))
+      .toEqual([{ comparisonId: 'c'.repeat(64), narrator: { engineId: engine },
+        reviewRunIds: mode === 'one reviewer' ? ['native-0'] : ['native-0', 'native-1'] }]);
     expect((await h.readReview(binding.reviewId))?.rounds[0]?.reviewerOutcomes?.map(outcome => outcome.outcome))
       .toEqual(mode === 'one reviewer' ? expect.arrayContaining(['completed', 'failed']) : ['completed', 'completed']);
   });
@@ -3917,9 +4458,9 @@ describe('built-ins through accepted materialization and native leaf adapters', 
           })),
         } : block),
       });
-      await h.store.commitFrontier({ nextBlockOrdinal: 0 });
-      await h.runAccepted({ ...snapshot, definition: withLegacyRoundBinding(snapshot.definition),
-        authoredDefinition: withLegacyRoundBinding(snapshot.authoredDefinition) }, false, nextRunId);
+      h.retainSnapshot(nextRunId, { ...snapshot, definition: withLegacyRoundBinding(snapshot.definition),
+        authoredDefinition: withLegacyRoundBinding(snapshot.authoredDefinition) });
+      await runRound(nextRunId);
       expect(approvalsCreate).not.toHaveBeenCalled();
       await assertSpawned(2);
       expect(h.openRetainedSnapshot(nextRunId).inputs.previousRoundContext).not.toHaveProperty('costConsent');
@@ -3930,7 +4471,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
           options: { mode: 'repository_security_audit', preferredExecutablePath: join(bin, 'deepsec') }, runnerAgentTarget: otherAgentTarget },
       };
       const { reviewId: continuedReviewId } = ReviewRoundBindingV1Schema.parse(h.openRetainedSnapshot(run.id).inputs.reviewRound);
-      const changed = await h.executeAction('review.new_round', { runId: run.id, continuedReviewId, costConsent: true, reviewers: changedReviewers },
+      const changed = await h.executeAction('review.new_round', { runId: nextRunId, continuedReviewId, costConsent: true, reviewers: changedReviewers },
         ui('review.new_round', 'app-review-changed-round'));
       expect(changed, JSON.stringify(changed)).toMatchObject({ ok: true, result: { admission: 'created' } });
       if (!changed.ok) throw new Error('Changed Review round admission failed');
@@ -3939,7 +4480,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       expect(approvalsCreate).not.toHaveBeenCalled();
       await assertSpawned(3);
 
-      const another = await h.executeAction('review.new_round', { runId: run.id, continuedReviewId, reviewers: changedReviewers },
+      const another = await h.executeAction('review.new_round', { runId: changedRunId, continuedReviewId, reviewers: changedReviewers },
         ui('review.new_round', 'app-review-round-without-legacy-option'));
       expect(another, JSON.stringify(another)).toMatchObject({ ok: true, result: { admission: 'created' } });
       if (!another.ok) throw new Error('Review round admission failed');

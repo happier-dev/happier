@@ -8,6 +8,7 @@ import {
 } from './automationSessionLifecycleSubjects';
 import { AutomationSessionLifecycleOccurrenceEvidenceV1Schema, type AutomationSessionLifecycleOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { matchesAutomationSessionLifecycleFilter, type AutomationSessionLifecycleEvent } from '@happier-dev/protocol/automations/automationSessionLifecycle';
+import { REVIEW_AND_CONVERGE_BUILTIN_ID } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
 import { type SessionTurnFactsV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
@@ -232,6 +233,8 @@ export async function admitSessionLifecycleAutomationRunsTx(params: Readonly<{
         projectSessionLifecycleOccurrenceWithProfile(params.occurrence, params.sourceSession.launchProfileDigest),
     );
     const turnSignals = readTurnSignals(occurrence, params);
+    const isImproveFix = params.sourceTurnFacts?.initiator === 'workflow'
+        && params.sourceTurnFacts.workflowInvocation?.turnPurpose === 'improve_fix';
     return timeWebLatencyPhase(`automation.sessionLifecycle.admit.${occurrence.event}`, async () => {
         let admitPrimary = true;
         let resolvedOriginRunId: string | null | undefined;
@@ -318,7 +321,11 @@ export async function admitSessionLifecycleAutomationRunsTx(params: Readonly<{
                 ? source.contexts.map(context => context.subject).find(subject => subject.kind === 'machine')?.machineId : undefined;
             const signalAdmissions: SessionLifecycleAdmissionResult[] = [];
             for (const signal of signals) {
-                const signalRows = signal.rows.filter(row => row.automation.accountId === accountId);
+                // Improve verifies its own correction. Another Account's Review habit still sees the commit.
+                const skipReviewHabit = signal.occurrence.event === "turnCommitted"
+                    && isImproveFix && accountId === causeChain.originRunAccountId;
+                const signalRows = signal.rows.filter(row => row.automation.accountId === accountId
+                    && !(skipReviewHabit && row.automation.workflowDefinitionId === REVIEW_AND_CONVERGE_BUILTIN_ID));
                 if (signalRows.length === 0) continue;
                 signalAdmissions.push(...await admitSessionLifecycleCandidatesTx({
                     ...placement, tx, accountId, occurrence: signal.occurrence, rows: signalRows,

@@ -28,7 +28,10 @@ export function createHomeCloudTurnPort(
                 homePublisher, homeTurnRequester, poolTransport,
                 mutation: mutation.action === 'begin' && workflow ? {
                     ...mutation, initiator: 'workflow', workDepth: workflow.workDepth,
-                    workflowInvocation: { runId: workflow.runId, invocationRecordId: workflow.invocationRecordId },
+                    workflowInvocation: {
+                        runId: workflow.runId, invocationRecordId: workflow.invocationRecordId,
+                        ...(workflow.turnPurpose === undefined ? {} : { turnPurpose: workflow.turnPurpose }),
+                    },
                 } : mutation,
             });
             if (!result.ok) {

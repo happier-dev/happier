@@ -143,6 +143,7 @@ export function buildWorkflowActionContext(execution: Readonly<{
       ...(execution.source && 'definitionId' in execution.source && execution.source.definitionId
         ? { workflowId: execution.source.definitionId } : {}),
       authorization: execution.authorization,
+      ...(execution.sourceKey === '$root' && origin?.reviewImproveSource ? { reviewImproveSource: origin.reviewImproveSource } : {}),
       ...(stepSavedByOwner ? { stepSavedByOwner: true as const } : {}),
       // A person's press or command can start the Run through a plugin's Action; only then does a plugin's start name a starter.
       ...(startApprovedBy || personStarted && starterSurface === 'plugin' ? { startApprovedByOwner: true as const } : {}),

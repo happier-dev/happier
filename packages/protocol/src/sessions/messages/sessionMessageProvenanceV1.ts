@@ -6,6 +6,7 @@ import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.
 import { PluginContributionLocalIdSchema } from '../../plugins/contributionIdentity.js';
 import { PluginIdSchema } from '../../plugins/pluginId.js';
 import { preservedBoundedNfcString } from '../../strings/preservedBoundedNfcString.js';
+import { WorkflowTurnPurposeV1Schema } from '../../workflows/workflowTurnPurposeV1.js';
 import { WorkflowInvocationRecordIdSchema } from '../../workflows/workflowIdsV1.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { SessionWorkDepthV1Schema } from '../creation/sessionWorkDepthV1.js';
@@ -139,6 +140,7 @@ export const SessionMessageProvenanceV2Schema = lazyZodSchema(() => z.discrimina
     invocationRecordId: WorkflowInvocationRecordIdSchema,
     workDepth: z.optional(SessionWorkDepthV1Schema),
     stepOrdinal: z.optional(WorkflowStepOrdinalV1Schema),
+    turnPurpose: z.optional(WorkflowTurnPurposeV1Schema),
   }),
 ]).check(z.superRefine((value, context) => {
   if (UTF8_ENCODER.encode(JSON.stringify(value)).byteLength > MAX_PROVENANCE_BYTES) {

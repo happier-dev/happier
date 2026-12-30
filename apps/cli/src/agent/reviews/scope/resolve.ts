@@ -141,7 +141,7 @@ async function resolveReviewCheckout(
       if (snapshot.repo.rootPath !== scope.repositoryRoot) return mismatch;
       if (workingTree) {
         const current = await readCurrentWholeWorkingTreeComparison({ cwd: context.cwd, area: source.area, registry });
-        if (!current || current.id !== comparison?.id) return mismatch;
+        if (!current || (source.baseOid ? current.treeOid !== headOid : current.id !== comparison?.id)) return mismatch;
         const { hasStagedChanges } = current;
         return { ...scope, checkout: { status: 'working_tree',
           ...(hasStagedChanges === undefined ? {} : { hasStagedChanges }) } };

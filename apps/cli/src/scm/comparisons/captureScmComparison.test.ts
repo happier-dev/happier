@@ -35,7 +35,11 @@ describe('captured SCM comparison storage', () => {
     await writeFile(tracked, 'pending change\n');
     const captured = await captureScmComparison({ cwd, source: { kind: 'workingTree', area: 'pending' } });
     const readCheckout = () => readCurrentWholeWorkingTreeComparison({ cwd, area: 'pending' });
-    const expected = { id: captured.comparison.id, hasStagedChanges: true };
+    const expected = {
+      id: captured.comparison.id,
+      treeOid: captured.comparison.endpoints.after,
+      hasStagedChanges: true,
+    };
     const lockPath = join(cwd, '.git', 'index.lock');
     try {
       await expect(readCheckout()).resolves.toEqual(expected);

@@ -83,6 +83,28 @@ it.each(['Agents', 'a person'])('starts no later round by %s when all changes ar
   expect((await records.read('gone'))?.rounds.length).toBe(by === 'Agents' ? 2 : 3);
 });
 
+it('continues the latest Review round of the selected Workflow Run', async () => {
+  const reviewRecords = createInMemoryReviewRecordPortV1();
+  const reviewInput = start({ scope: 'repository' });
+  const reviewerIds = reviewReviewerIdsForStartV1(reviewInput);
+  const review = { reviewId: 'improved', sourceKind: 'workflow', subjectKind: 'repository',
+    title: 'Review', reviewerIds, startedAt: 1 } as const;
+  const { reviewRound } = await reviewRecords.start({ ...review, workflowRunId: 'prior-improve' });
+  await reviewRecords.start({ ...review, workflowRunId: 'prior-improve',
+    newRound: true, partialTranscriptReviewerIds: reviewerIds });
+  await reviewRecords.start({ ...review, workflowRunId: 'unrelated', newRound: true });
+
+  const next = await prepareReviewRoundV1({
+    reviewInput, reviewRound, previousRoundContext: { runId: 'prior-improve' },
+  }, {
+    reviewRecords, workflowRunId: 'another-improve', startedAt: 2,
+    captureComparison: async () => { throw new Error('No comparison here'); },
+  });
+  const reopened = await reviewRecords.read(review.reviewId);
+  expect(next.reviewRound).toEqual({ reviewId: review.reviewId, roundOrdinal: 4 });
+  expect(reopened?.rounds.at(-1)).toMatchObject({ partialTranscriptReviewerIds: reviewerIds });
+});
+
 it('says how to continue a Review that Agents took part in', async () => {
   const records = createInMemoryReviewRecordPortV1();
   await prepareReviewRoundV1({ reviewInput: start({}),

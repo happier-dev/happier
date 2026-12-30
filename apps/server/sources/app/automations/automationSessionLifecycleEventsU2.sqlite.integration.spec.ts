@@ -1,3 +1,4 @@
+import { REVIEW_AND_CONVERGE_BUILTIN_ID } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -5,6 +6,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createSessionTurnLifecycle } from "@happier-dev/agent-session-host/sessionTurnLifecycle";
+import type { SessionTurnFactsV1 } from "@happier-dev/protocol/sessions/turns/sessionTurnMutationV1";
 import { AgentSessionRuntimeEventV1Schema } from "@happier-dev/protocol/runtime/agentSessionV1";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { serializeAutomationStoredDefinitionExecutionRecipeV1 } from "@happier-dev/protocol";
@@ -20,6 +22,8 @@ import {
 import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from "@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent";
 
 import { createAutomationWorkflowRecipeFixture } from "@/testkit/automationWorkflowRecipe";
+import { materializeWorkflowAcceptedSnapshotFixture } from "@/testkit/workflowAcceptedSnapshot";
+import { sealWorkflowRunAcceptedEnvelopesV1 } from "@happier-dev/protocol/workflows";
 import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from "@happier-dev/protocol/automations/automationWorkflowRecipeV2";
 import { decodeBase64, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol";
 import { expireSessionPublisherCandidates } from "@/app/presence/sessionPublisherPresence";
@@ -106,6 +110,7 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
 
     async function createLifecycleTrigger(params: Awaited<ReturnType<typeof createSourceSession>> & Readonly<{
         events: AutomationSessionLifecycleEvent[];
+        workflowDefinitionId?: string;
         filter?: AutomationSessionLifecycleTrigger["filter"];
         subject?: AutomationSessionLifecycleTrigger["subject"] | null;
         policy?: AutomationSessionLifecycleTrigger["policy"];
@@ -131,6 +136,7 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
                 name: `U2 ${params.events.join(",")}`,
                 enabled: true,
                 targetType: "new_session",
+                workflowDefinitionId: params.workflowDefinitionId,
                 templateCiphertext: recipe.serialized,
                 templateVersion: 1,
             },
@@ -357,6 +363,110 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
                 ? cause.evidence.sourceTurnId : null;
         });
     }
+
+    it("skips only the Improve Run Account's Review habit on the shared Session", async () => {
+        const current = await createSourceSession();
+        const starter = await db.account.create({
+            data: { publicKey: randomUUID(), encryptionMode: "plain" },
+        });
+        await db.sessionGrant.create({
+            data: {
+                principalKind: "account", sessionId: current.sessionId, accountId: starter.id,
+                createdByAccountId: current.accountId, accessLevel: "edit",
+            },
+        });
+        const colleagueHabit = await createLifecycleTrigger({
+            ...current, events: ["turnCommitted"], workflowDefinitionId: REVIEW_AND_CONVERGE_BUILTIN_ID,
+        });
+        const starterHabit = await createLifecycleTrigger({
+            ...current, accountId: starter.id, events: ["turnCommitted"], workflowDefinitionId: REVIEW_AND_CONVERGE_BUILTIN_ID,
+        });
+        const starterSubscriber = await createLifecycleTrigger({
+            ...current, accountId: starter.id, events: ["turnCommitted"],
+        });
+        const { machineId } = await db.automationAssignment.findFirstOrThrow({
+            where: { automationId: starterHabit.automationId },
+            select: { machineId: true },
+        });
+        const runId = randomUUID();
+        const origin = { kind: "direct", originSessionId: current.sessionId } as const;
+        const acceptedSnapshot = await materializeWorkflowAcceptedSnapshotFixture({
+            definition: { version: 1, inputs: [], defaults: {}, blocks: [
+                { kind: "wait", id: "answer", document: { text: "Answer", references: [], attachments: [] }, result: { kind: "text" } },
+            ] },
+            context: {
+                source: { kind: "inline" }, inputs: {}, machineId, executionTarget: { kind: "session" },
+                workspaceTarget: { project: { machineId, directory: "/repo", checkoutRootPath: "/repo" } },
+                origin, authorization: { principal: { kind: "host" } },
+            },
+        });
+        const { acceptedEnvelope } = sealWorkflowRunAcceptedEnvelopesV1({
+            mode: "plain", accountId: starter.id, runId, acceptedSnapshot,
+        });
+        const now = new Date();
+        await db.automationRun.create({
+            data: {
+                id: runId, accountId: starter.id, linkedAccountId: starter.id, originKind: origin.kind, causeKind: null, state: "running",
+                originSessionId: current.sessionId, scheduledAt: now, dueAt: now, workflowCustodyState: "pending",
+                workflowAcceptedSnapshotEnvelope: acceptedEnvelope,
+            },
+        });
+        await finishTurn(current, current.turnId, {});
+
+        let facts: SessionTurnFactsV1 = { initiator: "user", workDepth: 2 };
+        const lifecycle = createSessionTurnLifecycle({
+            classifyTurnFailure: () => { throw new Error("Unexpected turn failure"); },
+            readTurnFacts: () => facts,
+            session: {
+                sessionId: current.sessionId,
+                enqueueSessionTurnMutation: async (mutation) => {
+                    // The Session host adds the commit it found in the repository when the turn ends.
+                    const result = await applySessionTurnMutation({
+                        actorUserId: current.accountId, authentication,
+                        mutation: mutation.action === "complete"
+                            ? { ...mutation, automationLifecycleFacts: { ...mutation.automationLifecycleFacts, committed: true } }
+                            : mutation,
+                    });
+                    expect(result).toMatchObject({ ok: true, didApply: true });
+                },
+            },
+        });
+        let sequence = 0;
+        async function commitTurn(turnId: string, turnFacts: SessionTurnFactsV1) {
+            facts = turnFacts;
+            const observe = (event: Record<string, unknown>) => lifecycle.observeRuntimeEvent(AgentSessionRuntimeEventV1Schema.parse({
+                sessionId: current.sessionId, turnId, sequence: ++sequence, emittedAtMs: Date.now(), ...event,
+            }));
+            observe({ kind: "turn-start", startedBy: "host" });
+            observe({ kind: "turn-complete" });
+            await lifecycle.drainAcceptedLifecycle();
+        }
+
+        try {
+            await commitTurn("improve-commit", {
+                initiator: "workflow", workDepth: 2,
+                workflowInvocation: { runId, invocationRecordId: "inv-correction", turnPurpose: "improve_fix" },
+            });
+            expect(await readFiredTurnIds(colleagueHabit.id)).toEqual(["improve-commit"]);
+            await vi.waitFor(async () => expect(await readFiredTurnIds(starterSubscriber.id)).toEqual(["improve-commit"]));
+            expect(await readFiredTurnIds(starterHabit.id)).toEqual([]);
+
+            await commitTurn("ordinary-workflow-commit", {
+                initiator: "workflow", workDepth: 2,
+                workflowInvocation: { runId, invocationRecordId: "inv-ordinary" },
+            });
+            await commitTurn("outside-commit", { initiator: "user", workDepth: 2 });
+            const laterCommits = ["ordinary-workflow-commit", "outside-commit"];
+            const allCommits = ["improve-commit", ...laterCommits];
+            expect((await readFiredTurnIds(colleagueHabit.id)).sort()).toEqual(allCommits);
+            await vi.waitFor(async () => {
+                expect((await readFiredTurnIds(starterHabit.id)).sort()).toEqual(laterCommits);
+                expect((await readFiredTurnIds(starterSubscriber.id)).sort()).toEqual(allCommits);
+            });
+        } finally {
+            lifecycle.dispose();
+        }
+    });
 
     it("starts once each time a finished turn takes the context past the chosen share", async () => {
         const current = await createSourceSession();

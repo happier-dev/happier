@@ -375,7 +375,8 @@ export const ReviewStartInputFieldsSchema = lazyZodSchema(() => z.looseObject({
     cwd: ExecutionRunStartRequestBaseSchema.shape.cwd,
     reviewers: z.array(ReviewReviewerSelectionV1Schema).check(z.minLength(1)),
     steps: z.optional(z.array(ReviewStepV1Schema).check(z.minLength(1))),
-    then: z.optional(z.enum(['report', 'fix'])),
+    then: z.optional(z.enum(['report', 'fix', 'improve'])),
+    automaticFixRounds: z.optional(z.number().check(z.int(), z.positive())),
     // Host-bound leaves reuse the admitted round; composition inputs retain only reviewId.
     reviewRound: z.optional(ReviewRoundBindingV1Schema),
     reviewReviewerId: z.optional(z.string().check(z.minLength(1))),
@@ -433,7 +434,7 @@ export const ReviewStartInputFieldsSchema = lazyZodSchema(() => z.looseObject({
     if (value.subject && (value.changeType !== 'uncommitted'
       || value.base.kind !== 'none' || value.headRef || value.comparisonId || value.scmReviewScope
       || value.scmPullRequestReviewScope || value.selectedPaths || value.selectedFiles || value.source
-      || value.sourceSession || value.outputs?.includes('walkthrough') || value.narrator || value.then === 'fix')) {
+      || value.sourceSession || value.outputs?.includes('walkthrough') || value.narrator || (value.then && value.then !== 'report'))) {
       ctx.addIssue({ code: 'custom', path: ['subject'], message: 'A saved Document edition is reviewed on its own.' });
     }
     if (hasConflictingReviewScope(value)) {
@@ -515,7 +516,7 @@ export function requiresReviewWorkflowCompositionV1(input: Readonly<{
   reviewRound?: unknown; steps?: unknown; then?: unknown; reviewers?: unknown;
 }>): boolean {
   const reviewers = Array.isArray(input.reviewers) ? input.reviewers : undefined;
-  return !input.reviewRound && (input.steps !== undefined || input.then === 'fix'
+  return !input.reviewRound && (input.steps !== undefined || (input.then === 'fix' || input.then === 'improve')
     || reviewers !== undefined && (reviewers.length !== 1 || reviewers[0]?.kind !== 'engine'));
 }
 

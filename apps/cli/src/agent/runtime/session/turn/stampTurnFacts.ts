@@ -1,4 +1,4 @@
-import { SessionTurnFactsV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
+import { SessionTurnFactsV1Schema, type SessionTurnWorkflowInvocationV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import type { SessionInputReturnedAnswerV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { SessionMessageProvenance, SessionTurnFactsV1 } from '@happier-dev/protocol';
 
@@ -11,7 +11,7 @@ export function stampTurnFacts(input: Readonly<{
     provenance?: SessionMessageProvenance;
     returnedAnswer?: SessionInputReturnedAnswerV1;
     hostContextOnly?: boolean;
-    workflowInvocation?: Readonly<{ runId: string; invocationRecordId: string }>;
+    workflowInvocation?: Readonly<SessionTurnWorkflowInvocationV1>;
     workflowWorkDepth?: number;
 }>): SessionTurnFactsV1 {
     const { provenance, returnedAnswer } = input;

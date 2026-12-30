@@ -56,6 +56,12 @@ function codesOf(result: ReturnType<typeof validateWorkflowDefinition>): string[
   return result.issues.map((issue) => issue.code);
 }
 
+it('refuses turn purpose supplied in an authored Workflow step', () => {
+  const definition = { version: 1, inputs: [], defaults: { agentTarget: CLAUDE_AGENT_TARGET },
+    blocks: [textStep('fix', 'Apply changes', { turnPurpose: 'improve_fix' })] };
+  expect(validateWorkflowDefinition(definition)).toMatchObject({ valid: false });
+});
+
 describe('Workflow failure and cleanup documents', () => {
   it('preserves pull request publication choices through authored YAML and normalized execution', async () => {
     const pullRequests = { status: false, comment: 'always' } as const;

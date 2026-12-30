@@ -69,18 +69,17 @@ export async function settleWorkflowReviewRound(input: Readonly<{
     const services = await input.resolveReviewServices?.(context);
     if (!services?.records) throw Object.assign(new Error('review_record_unavailable'), { code: 'review_record_unavailable' });
     let reviewerOutcomes: ReviewReviewerOutcomeV1[] | undefined;
-    if (preparedSequence < 0n) {
-      // A step that failed after it made its round never answered with it; the round names this Run itself.
-      const made = (await services.records.read(binding.reviewId, input.signal))?.rounds
-        .findLast(round => round.state === 'running' && round.runs.some(run => run.kind === 'workflow' && run.runId === runId));
-      if (made) {
-        binding = { reviewId: binding.reviewId, roundOrdinal: made.ordinal };
-        const failure = invocations.findLast(invocation => invocation.lifecycle === 'failed' && invocation.reason
-          && invocation.execution?.kind === 'action' && invocation.execution.actionId === REVIEW_PREPARE_ROUND_ACTION_ID_V1);
-        if (failure?.reason) {
-          const errorCode = failure.reason;
-          reviewerOutcomes = made.reviewerIds.map(key => ({ key, outcome: 'launch_failed', errorCode }));
-        }
+    // A step that failed after it made its round never answered with it; the round names this Run itself.
+    // Improve makes several rounds, so an earlier answer doesn't name the last one.
+    const made = (await services.records.read(binding.reviewId, input.signal))?.rounds
+      .findLast(round => round.state === 'running' && round.runs.some(run => run.kind === 'workflow' && run.runId === runId));
+    if (made && (preparedSequence < 0n || made.ordinal !== binding.roundOrdinal)) {
+      binding = { reviewId: binding.reviewId, roundOrdinal: made.ordinal };
+      const failure = invocations.findLast(invocation => invocation.lifecycle === 'failed' && invocation.reason
+        && invocation.execution?.kind === 'action' && invocation.execution.actionId === REVIEW_PREPARE_ROUND_ACTION_ID_V1);
+      if (failure?.reason) {
+        const errorCode = failure.reason;
+        reviewerOutcomes = made.reviewerIds.map(key => ({ key, outcome: 'launch_failed', errorCode }));
       }
     }
     reviewerOutcomes ??= collectWorkflowReviewRoundOutcomes(binding, invocations);

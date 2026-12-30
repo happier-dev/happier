@@ -1,3 +1,4 @@
+import type { WorkflowRunHomeOriginInputV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { describe, expect, it } from 'vitest';
 
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
@@ -129,10 +130,14 @@ describe('origin Session input control', () => {
     expect(submissions).toEqual([original]);
   });
 
-  it.each(['before Home took it', 'after Home answered it'] as const)('sends an offered input once more when the daemon ended %s', async end => {
+  it.each([
+    { end: 'before Home took it', firstPurpose: 'improve_fix' },
+    { end: 'after Home answered it', firstPurpose: 'improve_fix' },
+    { end: 'after Home answered it', firstPurpose: undefined },
+  ] as const)('reuses the admitted purpose $firstPurpose when the daemon ended $end', async ({ end, firstPurpose }) => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const workspace = { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' };
-    const sent: Array<Readonly<{ invocationRecordId: string; text: string }>> = [];
+    const sent: WorkflowRunHomeOriginInputV1[] = [];
     let ended = () => {};
     const firstDaemonEnded = new Promise<void>(resolve => { ended = resolve; });
     // Home keeps one input per step, however often this computer offers it.
@@ -146,7 +151,7 @@ describe('origin Session input control', () => {
         materializeConversation: async () => { throw new Error('a Home Session is not opened here'); },
         homeOrigin: async (_runId, { input }) => {
           if (!input) return { kind: 'home', sessionId: 'origin' };
-          sent.push({ invocationRecordId: input.invocationRecordId, text: input.text });
+          sent.push(input);
           if (generation === 'first') {
             if (end === 'after Home answered it') homeInputs.set(input.invocationRecordId, input.text);
             ended();
@@ -180,9 +185,13 @@ describe('origin Session input control', () => {
       originSessionId: 'origin',
     } satisfies Parameters<ReturnType<typeof daemon>['run']>[0];
 
-    void daemon('first').run(run);
+    const admittedOrigin = { kind: 'direct' as const, ...(firstPurpose ? { reviewCorrectionStepIds: ['work'] } : {}) };
+    void daemon('first').run({ ...run, origin: admittedOrigin });
     await firstDaemonEnded;
-    await expect(daemon('next').run(run)).resolves.toMatchObject({ state: 'succeeded' });
+    // Simulate opening a changed program. The durable first offer owns its purpose.
+    const reloadedOrigin = { kind: 'direct' as const, ...(firstPurpose ? {} : { reviewCorrectionStepIds: ['work'] }) };
+    await expect(daemon('next').run({ ...run, origin: reloadedOrigin })).resolves.toMatchObject({ state: 'succeeded' });
+    expect(sent.map(input => input.turnPurpose)).toEqual([firstPurpose, firstPurpose]);
     expect(sent).toHaveLength(2);
     expect(sent[1]).toEqual(sent[0]);
     expect(homeInputs.size).toBe(1);

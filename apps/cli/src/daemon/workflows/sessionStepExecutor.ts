@@ -1130,6 +1130,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
       // The exact offer is recorded before send. Let storage finish its admission before any leaf Stop withdraws it.
       const sent = await deps.homeOrigin?.(params.runId, { input: {
         invocationRecordId, text, ...(permissionMode ? { permissionMode } : {}),
+        ...(params.turnPurpose === undefined ? {} : { turnPurpose: params.turnPurpose }),
       } }).catch(error => {
         if (!params.signal?.aborted) throw error;
         return undefined;
@@ -1246,7 +1247,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
           prepared.existing ? { kind: 'session', ids: [prepared.existing.sessionId] } : { kind: 'unavailable' });
       }
       if (prepared.existing.machineId !== params.workspace.machineId
-        || !canonicalAbsolutePathsEqual(prepared.existing.directory, params.workspace.directory)) {
+        || (params.turnPurpose !== 'improve_fix' && !canonicalAbsolutePathsEqual(prepared.existing.directory, params.workspace.directory))) {
         return workflowConversationFailure(prepared.existing.machineId !== params.workspace.machineId ? 'machine_mismatch' : 'workspace_mismatch',
           { kind: 'object' }, { kind: 'object' }, 'conversation_workspace_mismatch');
       }
@@ -1816,7 +1817,8 @@ export function createProductionWorkflowConversationOwner(deps: Readonly<{
           throw workflowConversationUnavailable('machine_mismatch', { kind: 'string', ids: [prepared.existing.machineId] },
             { kind: 'string', ids: [params.workspace.machineId] }, 'conversation_workspace_mismatch');
         }
-        if (!directory && !canonicalAbsolutePathsEqual(prepared.existing.directory, params.workspace.directory)) {
+        if (!directory && !(prepared.inputPath === 'origin_session' && params.turnPurpose === 'improve_fix')
+          && !canonicalAbsolutePathsEqual(prepared.existing.directory, params.workspace.directory)) {
           throw workflowConversationUnavailable('workspace_mismatch', { kind: 'object' }, { kind: 'object' }, 'conversation_workspace_mismatch');
         }
         if (params.step.inputMode === 'none' || (!params.observationOnly && (
