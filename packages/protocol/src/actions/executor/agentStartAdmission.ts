@@ -250,7 +250,7 @@ export async function openSessionStartPresetV1(input: Pick<SessionSpawnNewAction
 export async function openStartRoleV1(roleId: string, deps: Pick<ActionExecutorDeps, 'roleActionExecute'>,
     context: ActionExecutorContext) {
     try {
-        const result = await deps.roleActionExecute?.({ actionId: 'roles.get', input: { roleId }, context });
+        const result = await deps.roleActionExecute?.({ actionId: 'roles.get', input: { roleId }, context, requireOverrides: true });
         const failure = readActionFailureEnvelope(result);
         if (failure) return failure;
         const parsed = RoleActionOutputSchemasV1['roles.get'].safeParse(result);

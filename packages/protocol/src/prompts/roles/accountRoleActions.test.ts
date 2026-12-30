@@ -2,11 +2,12 @@ import { roleInstructionsFromTextV1 } from './roleInstructionsV1.js';
 import { describe, expect, it } from 'vitest';
 import { ActionsSettingsV1Schema } from '../../actions/actionSettings.js';
 import { createActionExecutor, type ActionExecutorDeps } from '../../actions/actionExecutor.js';
+import { openStartRoleV1 } from '../../actions/executor/agentStartAdmission.js';
 import { prepareAccountRoleArtifactDeletionV1, createAccountRoleActionExecutorV1, createRoleSourceReaderV1, projectAccountRoleActionRefusalV1, RoleActionRefusalV1, type RoleArtifactStoreV1 } from './accountRoleActions.js';
 import { BUILT_IN_ROLES_V1 } from './builtInRolesV1.js';
 import { RoleActionOutputSchemasV1 } from './roleActionsV1.js';
 import type { ActionExecutorContext } from '../../actions/executor/types.js';
-import { applyRoleOverrideMutationV1, StoredRoleOverrideCatalogV1Schema, type RoleOverrideCatalogV1, type RoleOverrideMutationV1 } from './roleOverrideRecordV1.js';
+import { applyRoleOverrideMutationV1, StoredRoleOverrideCatalogV1Schema, type AccountRoleOverridesReadV1, type RoleOverrideCatalogV1, type RoleOverrideMutationV1 } from './roleOverrideRecordV1.js';
 import { readLegacyRoleInventoryV1 } from '../../account/settings/rolesV1Migration.js';
 
 it('preserves the context reason carried by a Role mutation refusal', () => {
@@ -454,6 +455,29 @@ describe('Account Role Action refusal projection', () => {
     await execute({ actionId: 'roles.override.reset', input: { roleId: 'orchestrator' }, context });
     expect((await get()).override).toBeUndefined();
   });
+  it('refuses to start a Role when its saved overrides cannot be read', async () => {
+    const roleActionExecute = createAccountRoleActionExecutorV1({ generateId: () => 'role',
+      readSettingsOverrides: async () => ({ status: 'unavailable', reason: 'source-unavailable' }),
+    });
+    const input = { roleId: 'builder' };
+    const listed = RoleActionOutputSchemasV1['roles.list'].parse(await roleActionExecute({ actionId: 'roles.list', input: {}, context }));
+    expect(listed.items).toContainEqual(expect.objectContaining({ ...input, role: BUILT_IN_ROLES_V1.builder }));
+    expect(await roleActionExecute({ actionId: 'roles.get', input, context }))
+      .toMatchObject({ ...input, role: BUILT_IN_ROLES_V1.builder });
+    expect(await openStartRoleV1(input.roleId, { roleActionExecute }, context)).toMatchObject({
+      ok: false, errorCode: 'account_role_overrides_unavailable', details: { reason: 'source-unavailable' },
+    });
+  });
+  it('awaits the Account override read and starts with the saved Hands-off choice', async () => {
+    const read = Promise.withResolvers<AccountRoleOverridesReadV1>();
+    const roleActionExecute = createAccountRoleActionExecutorV1({ generateId: () => 'role',
+      readSettingsOverrides: () => read.promise,
+    });
+    const opening = openStartRoleV1('builder', { roleActionExecute }, context);
+    read.resolve({ status: 'ready', overrides: { builder: { roleId: 'builder', workspaceWrites: 'deny' } } });
+    expect(await opening).toMatchObject({ ok: true, role: { roleId: 'builder', workspaceWrites: 'deny' } });
+  });
+
   it('preserves an unavailable Role read while keeping built-in reads available', async () => {
     const h = createHarness();
     expect(await h.execute('roles.get', { roleId: 'missing' }, context))

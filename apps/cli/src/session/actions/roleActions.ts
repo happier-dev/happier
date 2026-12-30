@@ -66,14 +66,14 @@ export function createRoleActionExecutor(params: Readonly<{
     return read.overrides;
   };
   const accountActions = createAccountRoleActionExecutorV1({ ...params, readRoleSources: listEntries, generateId: randomUUID });
-  return async ({ actionId, input, context }) => {
+  return async ({ actionId, input, context, requireOverrides }) => {
     context.signal?.throwIfAborted();
     const parsedInput = RoleActionInputSchemasV1[actionId].parse(input);
     if ('sessionId' in parsedInput && parsedInput.sessionId !== params.sessionId) {
       if (!params.forwardSessionRoleAction) refuse('session_target_unavailable');
       return await params.forwardSessionRoleAction({ actionId, input: parsedInput, context });
     }
-    if (actionId.startsWith('roles.')) return await accountActions({ actionId, input: parsedInput, context });
+    if (actionId.startsWith('roles.')) return await accountActions({ actionId, input: parsedInput, context, requireOverrides });
     if (actionId === 'session.roles.apply_to_reports') {
       const request = RoleActionInputSchemasV1[actionId].parse(input);
       if (request.sessionId !== params.sessionId || !params.accountId || !params.readSessionMetadata

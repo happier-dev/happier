@@ -2602,6 +2602,8 @@ export type ActionExecutorDeps = Readonly<{
     actionId: RoleActionIdV1;
     input: unknown;
     context: ActionExecutorContext;
+    /** Start admission requires the person's current overrides for a Role lookup. */
+    requireOverrides?: true;
   }>) => Promise<unknown>;
   /** Authenticated Project domain transport; human setup consent stays at its producer. */
   projectAction?: (args: Readonly<{
