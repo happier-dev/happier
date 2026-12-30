@@ -1,17 +1,50 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
+import { createConnection, createServer, type Socket } from 'node:net';
+import { once } from 'node:events';
+import { getCACertificates, setDefaultCACertificates } from 'node:tls';
 import { promisify } from 'node:util';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFailed, vi } from 'vitest';
 import { metricAlertScenarios, metricAlertSeriesFixture } from '../../../../../packages/tests/src/testkit/metricAlertSeriesFixture';
+import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from '@happier-dev/protocol';
+import { computeSavedDatabaseQueryContentDigestV1 } from '@happier-dev/database-protocol/v1';
+import { AutomationDefinitionDetailSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { sealPrivateBrokerCredentialV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
+import { HOSTED_DATA_VIEW_PUBLISH_PATH_V1, HOSTED_DATA_VIEW_RESULT_PATH_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
+import { PRIVATE_BROKER_DATA_VIEW_ARM_HTTP_PATH_V1, computePrivateBrokerDataViewSourceDigestV1,
+    type PrivateBrokerDataViewRequestV1 } from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { evaluateWorkflowMetricSeries } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { DatabaseStatementResultV1Schema } from '@happier-dev/plugin-sdk/database';
 import { startDatabaseWorkbenchPostgres } from '../../../../../packages/tests/src/testkit/process/databaseWorkbenchPostgres';
 import { createEphemeralTlsServerFixture } from '../../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
+import { automationRoutes } from '@/app/api/routes/automations/automationRoutes';
+import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { auth } from '@/app/auth/auth';
+import { runAutomationScheduleWorkerPass } from '@/app/automations/automationScheduleWorker';
+import { createBrokerTestAccount, createBrokerTestDatabase } from '@/app/deployments/privateBroker/privateBroker.testFixture';
+import { createPrivateDeploymentBroker, registerPrivateBrokerCredential } from '@/app/deployments/privateBroker/privateDeploymentBroker';
+import { startGrowthWorker } from '@/app/workers/growthWorker';
+import { db } from '@/storage/db';
+import { createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { runHostedDatabaseViewEffect, type HostedDatabaseViewEngine } from './hostedDatabaseViewEffect';
 
 const execute = promisify(execFile);
 const owner = 'hosted-native-owner';
+type UntimedDataViewRequest<T = PrivateBrokerDataViewRequestV1> = T extends PrivateBrokerDataViewRequestV1
+    ? Omit<T, 'issuedAt' | 'expiresAt'> : never;
+
+const databaseDns = vi.hoisted(() => new Map<string, { address: string; family: number }>());
+vi.mock('node:dns/promises', async importOriginal => {
+    const dns = await importOriginal<typeof import('node:dns/promises')>();
+    return { ...dns, lookup: async (hostname: string, options?: import('node:dns').LookupOptions) => {
+        const fixture = databaseDns.get(hostname);
+        return fixture ? (options?.all ? [fixture] : fixture) : dns.lookup(hostname, options);
+    } };
+});
 
 function view(engine: HostedDatabaseViewEngine, sql: string) {
     return {
@@ -24,6 +57,60 @@ function view(engine: HostedDatabaseViewEngine, sql: string) {
 function privatePolicy(port: number) {
     return { address: { kind: 'privateAllowlist' as const, hostnames: ['127.0.0.1'], cidrs: ['127.0.0.0/8'] },
         allowedPorts: [port], allowLoopbackHttp: false };
+}
+
+async function startNativeMySql(tls?: Awaited<ReturnType<typeof createEphemeralTlsServerFixture>>) {
+    const name = `hosted-data-view-${randomUUID()}`;
+    const { stdout } = await execute('docker', ['run', '--detach', '--rm', '--name', name,
+        '--publish', '127.0.0.1::3306', '--env', 'MYSQL_ROOT_PASSWORD=happier',
+        '--env', 'MYSQL_DATABASE=happier', ...(tls ? [
+            '--volume', `${tls.leafCertificatePath}:/run/test-server.crt:ro`,
+            '--volume', `${tls.privateKeyPath}:/run/test-server.key:ro`,
+            '--entrypoint', '/bin/bash',
+        ] : []), 'mysql:8.0', ...(tls ? ['-ec', [
+            'install -d -o mysql -g mysql -m 0750 /run/test-db',
+            'install -o mysql -g mysql -m 0644 /run/test-server.crt /run/test-db/server.crt',
+            'install -o mysql -g mysql -m 0600 /run/test-server.key /run/test-db/server.key',
+            'exec /usr/local/bin/docker-entrypoint.sh mysqld --ssl-cert=/run/test-db/server.crt --ssl-key=/run/test-db/server.key',
+        ].join('\n')] : [])]);
+    const id = stdout.trim();
+    const stop = async () => { await execute('docker', ['stop', id]); };
+    try {
+        let ready = false;
+        for (let attempt = 0; attempt < 60 && !ready; attempt += 1) {
+            ready = await execute('docker', ['exec', id, 'mysql', '-h', '127.0.0.1',
+                '-u', 'root', '-phappier', 'happier', '-e', 'SELECT 1']).then(() => true, () => false);
+            if (!ready) await new Promise(resolve => setTimeout(resolve, 1000));
+        }
+        if (!ready) throw new Error('test MySQL did not become ready');
+        const portLine = await execute('docker', ['port', id, '3306/tcp']);
+        const port = Number(portLine.stdout.trim().match(/:(\d+)$/u)?.[1]);
+        const sql = (input: string) => execute('docker', ['exec', id, 'mysql', '-u', 'root', '-phappier', 'happier', '-e', input]);
+        return { url: `mysql://root:happier@127.0.0.1:${port}/happier`, sql, stop };
+    } catch (error) {
+        await stop();
+        throw error;
+    }
+}
+
+// Let the broker enforce its production port policy while Docker owns an ephemeral host port.
+async function forwardNativeDatabase(host: string, port: number, containerPort: number) {
+    const sockets = new Set<Socket>();
+    const server = createServer(client => {
+        const database = createConnection(containerPort, '127.0.0.1');
+        sockets.add(client);
+        client.once('close', () => { sockets.delete(client); database.destroy(); });
+        database.once('close', () => client.destroy());
+        client.once('error', () => database.destroy());
+        database.once('error', () => client.destroy());
+        client.pipe(database).pipe(client);
+    });
+    server.listen(port, host);
+    await once(server, 'listening');
+    return async () => {
+        for (const socket of sockets) socket.destroy();
+        await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    };
 }
 
 describe('hosted Data View native database transports', () => {
@@ -156,22 +243,10 @@ describe('hosted Data View native database transports', () => {
     }, 120_000);
 
     it('runs MySQL through a pinned socket and returns a bounded projection', async () => {
-        const name = `hosted-data-view-${randomUUID()}`;
-        const { stdout } = await execute('docker', ['run', '--detach', '--rm', '--name', name,
-            '--publish', '127.0.0.1::3306', '--env', 'MYSQL_ROOT_PASSWORD=happier',
-            '--env', 'MYSQL_DATABASE=happier', 'mysql:8.0']);
-        const id = stdout.trim();
+        const fixture = await startNativeMySql();
         try {
-            let ready = false;
-            for (let attempt = 0; attempt < 60 && !ready; attempt += 1) {
-                ready = await execute('docker', ['exec', id, 'mysqladmin', 'ping', '-h', '127.0.0.1',
-                    '-u', 'root', '-phappier']).then(() => true, () => false);
-                if (!ready) await new Promise(resolve => setTimeout(resolve, 1000));
-            }
-            if (!ready) throw new Error('test MySQL did not become ready');
-            const portLine = await execute('docker', ['port', id, '3306/tcp']);
-            const port = Number(portLine.stdout.trim().match(/:(\d+)$/u)?.[1]);
-            const connection = { secretValue: `mysql://root:happier@127.0.0.1:${port}/happier`, signal: new AbortController().signal,
+            const port = Number(new URL(fixture.url).port);
+            const connection = { secretValue: fixture.url, signal: new AbortController().signal,
                 leaseExpiresAt: new Date(Date.now() + 30_000), queryExpiresAt: new Date(Date.now() + 20_000), networkPolicy: privatePolicy(port),
                 tls: { trust: 'encrypted_unverified' as const } };
             const result = await runHostedDatabaseViewEffect({ ...view('mysql', 'SELECT 1 AS value'), ...connection });
@@ -200,6 +275,198 @@ describe('hosted Data View native database transports', () => {
             expect(series).toMatchObject({ status: 200, body: { ok: true, rowCount: 2, metricSeries: {
                 periods: [{ value: 10 }, { value: 20 }],
             } } });
-        } finally { await execute('docker', ['stop', id]).catch(() => {}); }
+        } finally { await fixture.stop(); }
     }, 120_000);
+
+    it.each(['postgresql', 'mysql'] as const)('settles an offline scheduled %s View, then withdraws and renews its login', async engine => {
+        const cleanup: { name: string; close: () => void | Promise<void> }[] = [];
+        let phase = 'starting native database';
+        const enteredAt = performance.now();
+        onTestFailed(() => {
+            console.info(`${engine} hosted View last phase: ${phase} after ${Math.round(performance.now() - enteredAt)}ms`);
+        });
+        const host = `127.65.${randomBytes(1)[0]}.${randomBytes(1)[0]}`;
+        const hostname = `view-${randomUUID()}.test`;
+        const homeId = `srv_${'d'.repeat(32)}`;
+        try {
+            const cert = await createEphemeralTlsServerFixture({ additionalDnsNames: [hostname] });
+            cleanup.push({ name: 'TLS fixture', close: cert.cleanup });
+            const previousCas = getCACertificates('default');
+            setDefaultCACertificates([...previousCas, await readFile(cert.caCertificatePath, 'utf8')]);
+            cleanup.push({ name: 'TLS trust', close: () => setDefaultCACertificates(previousCas) });
+            const fixture = engine === 'postgresql' ? await startDatabaseWorkbenchPostgres({ tls: cert }).then(postgres => ({
+                url: postgres.selectedDatabaseUrl, sql: (sql: string) => postgres.sql('dbw_selected', sql), stop: postgres.stop,
+            })) : await startNativeMySql(cert);
+            cleanup.push({ name: 'native database', close: fixture.stop });
+            await fixture.sql("CREATE TABLE hosted_view_sample (sample VARCHAR(32)); INSERT INTO hosted_view_sample VALUES ('before withdrawal');");
+            const dsn = new URL(fixture.url);
+            cleanup.push({ name: 'native forwarding socket', close: await forwardNativeDatabase(host,
+                engine === 'postgresql' ? 5432 : 3306, Number(dsn.port)) });
+            databaseDns.set(hostname, { address: host, family: 4 });
+            cleanup.push({ name: 'DNS fixture', close: () => { databaseDns.delete(hostname); } });
+            dsn.hostname = hostname;
+            dsn.port = '';
+
+            const submissionToken = randomBytes(32).toString('base64url');
+            const brokerOrigin = 'https://private-broker.invalid';
+            phase = 'starting Home';
+            const harness = await createLightSqliteHarness({ tempDirPrefix: 'hosted-native-view-', initAuth: true, initEncrypt: true,
+                env: { HAPPIER_SERVER_IDENTITY_ID: homeId, HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1', HAPPIER_HOSTED_SQL_CONCURRENCY: '1',
+                    HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1', HAPPIER_PLANS__CONFIG: JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1),
+                    HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN: brokerOrigin, HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN: submissionToken },
+            });
+            cleanup.push({ name: 'Home database', close: harness.close });
+            const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain', plan: 'pro', planSource: 'manual' } });
+            const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, metadata: 'offline fixture',
+                active: false, lastActiveAt: new Date(Date.now() - 3_600_000) } });
+            const artifact = await db.artifact.create({ data: { id: randomUUID(), accountId: account.id, kind: 'fixture', bodyVersion: 1,
+                header: decodeBase64(encodePlainArtifactStoredContent({ kind: 'fixture' })),
+                body: decodeBase64(encodePlainArtifactStoredContent({})), dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) } });
+            phase = 'starting private Broker';
+            const storage = await createBrokerTestDatabase();
+            cleanup.push({ name: 'broker database', close: storage.close });
+            const signer = await createBrokerTestAccount({ homeId, accountId: account.id });
+            const { publicKey, secretKey: privateKey } = await createXWingDraft11Recipient(randomBytes(32));
+            const key = { keyId: 'native-view-test', publicKey, privateKey };
+            const binding = { brokerId: 'native-view-broker', homeId, accountId: account.id, tenantId: account.id,
+                projectId: 'native-view-project', resourceId: 'broker:native-view', resourceRevision: 1 };
+            const connectionRef = { ownerAccountId: account.id, connectionId: 'native-connection' };
+            const savedQuery = { ownerAccountId: account.id, rowId: 'native-query', revision: 1 };
+            const definition = { statement: { sql: 'SELECT sample FROM hosted_view_sample', parameters: [] }, connectionRef, parameters: [] };
+            const queryContentDigest = computeSavedDatabaseQueryContentDigestV1({ ...definition, sql: definition.statement.sql });
+            const proofLifetimeMs = 60_000;
+            const broker = await createPrivateDeploymentBroker({ databaseUrl: storage.url, brokerId: binding.brokerId,
+                submissionTokens: [{ homeId, token: submissionToken }], key,
+                databaseEnv: { HAPPIER_HOSTED_DATABASE_PRIVATE_ALLOWLIST: JSON.stringify({ hostnames: [hostname], cidrs: [`${host}/32`] }) },
+            });
+            cleanup.push({ name: 'broker app', close: broker.close });
+            vi.stubGlobal('fetch', async (url: URL, init: RequestInit) => {
+                expect(url.origin).toBe(brokerOrigin);
+                const reply = await broker.app.inject({ method: 'POST', url: url.pathname,
+                    headers: Object.fromEntries(new Headers(init.headers)), payload: String(init.body) });
+                return new Response(reply.body, { status: reply.statusCode });
+            });
+            cleanup.push({ name: 'broker transport fixture', close: () => vi.unstubAllGlobals() });
+            const headers = { authorization: `Bearer ${await auth.createToken(account.id, undefined,
+                { signIn: 'new', kind: 'account', authority: 'present_user' })}` };
+
+            await withAuthenticatedTestApp(automationRoutes, async app => {
+                const dataViewId = randomUUID();
+                const automationId = randomUUID();
+                const triggerId = randomUUID();
+                const automationPath = `/v3/automations/${automationId}`;
+                const schedule = { kind: 'interval', everyMs: 15 * 60_000, scheduleExpr: null, timezone: null } as const;
+                const dataViewRevision = artifact.bodyVersion;
+                const cloudDataView = { dataViewId, revision: dataViewRevision };
+                const firstDue = Date.now() + 1_000;
+                const secondDue = firstDue + schedule.everyMs;
+                const thirdDue = secondDue + schedule.everyMs;
+                vi.useFakeTimers({ toFake: ['Date'] });
+                cleanup.push({ name: 'fixture clock', close: () => { vi.useRealTimers(); } });
+                const source = { kind: 'database_query' as const, engine, connectionRef, savedQuery,
+                    contentDigest: computePrivateBrokerDataViewSourceDigestV1(definition) };
+                const signedPost = async (request: UntimedDataViewRequest) => {
+                    const issuedAt = Date.now();
+                    const payload = await signer.signDataView({ ...request, issuedAt, expiresAt: issuedAt + proofLifetimeMs });
+                    const reply = await app.inject({ method: 'POST', url: PRIVATE_BROKER_DATA_VIEW_ARM_HTTP_PATH_V1, headers, payload });
+                    expect(reply.statusCode, reply.body).toBe(200);
+                };
+                const enroll = async (credential: typeof binding) => {
+                    await registerPrivateBrokerCredential(storage.url, { binding: credential, proofLifetimeMs,
+                        target: { kind: source.kind, engine, connectionRef, savedQuery, queryContentDigest },
+                        accountRecoveryPublicKey: signer.enrollment.binding.ed25519Pk, enrollment: signer.enrollment });
+                    const envelope = await sealPrivateBrokerCredentialV1(key, credential, dsn.href, randomBytes);
+                    await signedPost({ ...credential, operation: 'dataView.enroll', envelope });
+                };
+                const arm = (credential: typeof binding, triggerRevision: number, startsAt: number) => signedPost({
+                    ...credential, operation: 'dataView.arm', automationId, triggerId, triggerRevision, dataViewId, dataViewRevision,
+                    schedule, startsAt, source,
+                });
+                const detail = async () => AutomationDefinitionDetailSchema.parse((await app.inject({ method: 'GET', url: automationPath, headers })).json());
+                const changeSchedule = async (enabled: boolean, startsAt?: number) => {
+                    const current = await detail();
+                    const revised = await app.inject({ method: 'PUT', url: automationPath, headers, payload: {
+                        expectedTemplateVersion: current.templateVersion, name: current.name, description: current.description,
+                        enabled, assignments: [], removedTriggers: [], ...(enabled ? { cloudDataView } : {}),
+                        triggers: [{ kind: 'existing', triggerId, expectedRevision: current.triggers[0].revision, enabled,
+                            ...(startsAt === undefined ? {} : { intervalStartsAt: startsAt, trigger: { kind: 'schedule', schedule, advanceRevision: true } }) }],
+                    } });
+                    expect(revised.statusCode, revised.body).toBe(200);
+                };
+                const readResult = (runId: string) => app.inject({ method: 'GET', headers, url: HOSTED_DATA_VIEW_RESULT_PATH_V1.replace(':runId', runId) });
+                const assertResult = async (runId: string, value: string) => {
+                    const result = await readResult(runId);
+                    expect(result.statusCode, result.body).toBe(200);
+                    expect(result.json()).toMatchObject({ ok: true, runId, viewId: dataViewId, viewRevision: dataViewRevision,
+                        sourceKind: 'database_query', projection: { rows: [{ cells: [{ value }] }] } });
+                };
+                const runAt = async (scheduledFor: number) => {
+                    vi.setSystemTime(scheduledFor);
+                    expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
+                    const worker = startGrowthWorker();
+                    try {
+                        return await vi.waitFor(async () => {
+                            const run = await db.automationRun.findFirstOrThrow({ where: { automationId, causeScheduledFor: new Date(scheduledFor) },
+                                include: { assignments: true } });
+                            expect(['succeeded', 'failed', 'outcome_uncertain']).toContain(run.state);
+                            expect(run.assignments).toEqual([]);
+                            return run;
+                        }, { timeout: 10_000 });
+                    } finally { await worker.stop(); }
+                };
+
+                phase = 'publishing View and arming first occurrence';
+                const publication = await app.inject({ method: 'POST', url: HOSTED_DATA_VIEW_PUBLISH_PATH_V1, headers, payload: {
+                    id: dataViewId, viewArtifactId: artifact.id, viewRevision: dataViewRevision,
+                    consent: { cloudMayReadSource: true, cloudMayReadDatabaseLogin: true },
+                    sourceJson: JSON.stringify({ kind: source.kind, engine, savedQuery, contentDigest: queryContentDigest,
+                        credentialResourceId: binding.resourceId, credentialRevision: binding.resourceRevision, definition }),
+                } });
+                expect(publication.statusCode, publication.body).toBe(200);
+                const created = await app.inject({ method: 'POST', url: '/v3/automations', headers, payload: {
+                    automationId, name: 'Hosted database View', enabled: true, assignments: [], cloudDataView,
+                    observationOnly: { kind: 'observationOnly', templateVersion: 1 },
+                    triggers: [{ triggerId, intervalStartsAt: firstDue, trigger: { kind: 'schedule', enabled: true, schedule } }],
+                } });
+                expect(created.statusCode, created.body).toBe(200);
+                await enroll(binding);
+                await arm(binding, (await detail()).triggers[0].revision, firstDue);
+                phase = 'reading the first occurrence';
+                const first = await runAt(firstDue);
+                expect(first).toMatchObject({ state: 'succeeded', errorCode: null });
+                await assertResult(first.id, 'before withdrawal');
+
+                phase = 'withdrawing and checking the next occurrence';
+                await signedPost({ ...binding, resourceRevision: binding.resourceRevision + 1, operation: 'dataView.withdraw' });
+                await fixture.sql("UPDATE hosted_view_sample SET sample = 'after new permission'");
+                const withdrawn = await runAt(secondDue);
+                expect.soft(withdrawn).toMatchObject({ state: 'failed', errorCode: 'broker_operation_unavailable', dataViewResultCiphertext: null });
+                const absent = await readResult(withdrawn.id);
+                expect(absent.statusCode, absent.body).toBe(409);
+                expect(absent.json()).toEqual({ ok: false, code: 'data_view_result_unavailable' });
+                await assertResult(first.id, 'before withdrawal');
+
+                phase = 'arming replacement permission and checking the final occurrence';
+                await changeSchedule(false);
+                const replacement = { ...binding, resourceId: 'broker:native-view-renewed' };
+                await enroll(replacement);
+                await arm(replacement, (await detail()).triggers[0].revision + 1, thirdDue);
+                await changeSchedule(true, thirdDue);
+                const renewed = await runAt(thirdDue);
+                expect(renewed).toMatchObject({ state: 'succeeded', errorCode: null });
+                await assertResult(renewed.id, 'after new permission');
+                expect(await db.machine.findUniqueOrThrow({ where: { id: machine.id }, select: { active: true } })).toEqual({ active: false });
+                phase = 'closing the Home app after all three occurrences';
+            }, { authentication: 'real' });
+        } finally {
+            const cleanupErrors: unknown[] = [];
+            const lastPhase = phase;
+            for (const { name, close } of cleanup.reverse()) {
+                phase = `closing ${name} after ${lastPhase}`;
+                try { await close(); } catch (error) { cleanupErrors.push(new Error(`Could not close ${name}`, { cause: error })); }
+            }
+            phase = `cleanup finished after ${lastPhase}`;
+            expect.soft(cleanupErrors).toEqual([]);
+        }
+    }, 240_000); // Includes a native database, Home, Broker, three due Runs, and their teardown.
 });

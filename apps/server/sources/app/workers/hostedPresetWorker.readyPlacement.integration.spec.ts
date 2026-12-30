@@ -599,13 +599,14 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                 const brokerStorage = await createBrokerTestDatabase();
                 let broker: Awaited<ReturnType<typeof createPrivateDeploymentBroker>> | undefined;
                 const enrollSchedule = async (id: string, dataViewId: string, series: PrivateBrokerDataViewArmV1['series'],
-                    schedule: PrivateBrokerDataViewArmV1['schedule'] = { kind: 'once', scheduledAt: due }, startsAt = due) => {
+                    schedule: PrivateBrokerDataViewArmV1['schedule'] = { kind: 'once', scheduledAt: due }, startsAt = due,
+                    triggerRevision?: number) => {
                     if (!broker) throw new Error('Expected the private Data View broker');
                     const trigger = await db.automationTrigger.findFirstOrThrow({ where: { automationId: id } });
                     const issuedAt = Date.now();
                     const request: PrivateBrokerDataViewArmV1 = { ...brokerBinding, operation: 'dataView.arm',
                         issuedAt, expiresAt: issuedAt + proofLifetimeMs, automationId: id, triggerId: trigger.id,
-                        triggerRevision: trigger.revision, dataViewId, dataViewRevision: 1,
+                        triggerRevision: triggerRevision ?? trigger.revision, dataViewId, dataViewRevision: 1,
                         schedule, startsAt, series,
                         source: { kind: 'analytics_view', definition } };
                     const signature = encodeBase64(await signAccountMlDsa65(
@@ -641,6 +642,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                         })));
                     } })) as typeof http.request);
                 let analyticsReads = 0;
+                let analyticsRows = daily.rows;
                 const undisplayedActorCount = 998_877;
                 vi.stubGlobal('fetch', async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
                     const address = new URL(String(url));
@@ -657,7 +659,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                     analyticsReads++;
                     const requestedSince = Number(address.searchParams.get('param_since'));
                     const requestedUntil = Number(address.searchParams.get('param_until'));
-                    const rows = daily.rows.filter(({ period }) => period.to > requestedSince && period.from < requestedUntil);
+                    const rows = analyticsRows.filter(({ period }) => period.to > requestedSince && period.from < requestedUntil);
                     return new Response([
                         { isTotal: 1, bucket: 0, events: rows.reduce((sum, { value }) => sum + value, 0), actors: 0 },
                         ...rows.map(({ period, value }) =>
@@ -839,6 +841,87 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                         expect(second.id).not.toBe(first.id);
                         expect(second).toMatchObject({ state: 'succeeded', errorCode: null,
                             causeScheduledFor: new Date(firstDue + intervalSchedule.everyMs) });
+                    } finally {
+                        vi.useRealTimers();
+                    }
+                    // Move through complete source periods while the real worker and HTTP routes stay active.
+                    vi.useFakeTimers({ toFake: ['Date'] });
+                    try {
+                        const alertId = randomUUID();
+                        const alertTriggerId = randomUUID();
+                        const firstDue = until - 3 * bucketMs;
+                        const parkedDue = firstDue + bucketMs;
+                        const resumeDue = parkedDue + bucketMs;
+                        const crossingDue = resumeDue + bucketMs;
+                        const schedule = { kind: 'interval', everyMs: bucketMs, scheduleExpr: null, timezone: null } as const;
+                        const cloudDataView = { dataViewId: view.id, revision: view.revision };
+                        const threshold = { kind: 'threshold', series: condition.series, seasonality: 'none',
+                            direction: 'above', threshold: 15, cooldownMs: condition.cooldownMs } as const;
+                        const brokerSeries = { kind: 'alert', seasonality: threshold.seasonality } as const;
+                        analyticsRows = [
+                            { period: { from: firstDue - bucketMs, to: firstDue }, value: 20 },
+                            { period: { from: firstDue, to: parkedDue }, value: 20 },
+                            { period: { from: parkedDue, to: resumeDue }, value: 10 },
+                            { period: { from: resumeDue, to: crossingDue }, value: 20 },
+                        ];
+                        const alertRuns = () => db.automationRun.count({ where: { automationId: alertId } });
+                        const createAlert = async () => {
+                            vi.setSystemTime(firstDue - 1_000);
+                            const reply = await app.inject({ method: 'POST', url: '/v3/automations', headers, payload: {
+                                automationId: alertId, name: 'Parked alert', enabled: true, cloudDataView,
+                                observationOnly: { kind: 'observationOnly', templateVersion: 1,
+                                    hostedDataViewAlert: { destination, condition: threshold } },
+                                triggers: [{ triggerId: alertTriggerId, intervalStartsAt: firstDue,
+                                    trigger: { kind: 'schedule', enabled: true, schedule } }],
+                            } });
+                            expect(reply.statusCode, reply.body).toBe(200);
+                            await enrollSchedule(alertId, view.id, brokerSeries, schedule, firstDue);
+                        };
+                        const changeAlert = async (enabled: boolean, startsAt?: number) => {
+                            const url = `/v3/automations/${alertId}`;
+                            const detail = AutomationDefinitionDetailSchema.parse((await app.inject({ method: 'GET', url, headers })).json());
+                            const trigger = detail.triggers[0];
+                            if (startsAt !== undefined) {
+                                await enrollSchedule(alertId, view.id, brokerSeries, schedule, startsAt, trigger.revision + 1);
+                            }
+                            const reply = await app.inject({ method: 'PUT', url, headers, payload: {
+                                expectedTemplateVersion: detail.templateVersion, name: detail.name, description: detail.description, enabled,
+                                assignments: [], removedTriggers: [], ...(enabled ? { cloudDataView } : {}),
+                                triggers: [{ kind: 'existing', triggerId: alertTriggerId, expectedRevision: trigger.revision, enabled,
+                                    ...(startsAt === undefined ? {} : { intervalStartsAt: startsAt, trigger: { kind: 'schedule', schedule, advanceRevision: true } }) }],
+                            } });
+                            expect(reply.statusCode, reply.body).toBe(200);
+                        };
+                        const settleAlert = async (scheduledFor: number) => {
+                            vi.setSystemTime(scheduledFor);
+                            expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
+                            await vi.waitFor(async () => {
+                                expect(await db.automationRun.findFirst({ where: {
+                                    automationId: alertId, causeScheduledFor: new Date(scheduledFor),
+                                } })).toMatchObject({ state: 'succeeded', hostedDataViewDeliveryOutcome: 'delivered' });
+                            }, { timeout: 10_000 });
+                        };
+                        providerRequests.length = 0;
+                        await createAlert();
+                        await settleAlert(firstDue);
+                        expect(providerRequests).toHaveLength(1);
+                        await changeAlert(false);
+                        const readsBeforeParking = analyticsReads;
+                        vi.setSystemTime(parkedDue);
+                        await runAutomationScheduleWorkerPass({ now: new Date() });
+                        expect(await alertRuns()).toBe(1);
+                        expect(analyticsReads).toBe(readsBeforeParking);
+                        expect(providerRequests).toHaveLength(1);
+                        await changeAlert(true, resumeDue);
+                        await settleAlert(resumeDue);
+                        expect(providerRequests).toHaveLength(2);
+                        expect(providerRequests[1]).toMatchObject({ text: expect.stringContaining('Back to normal') });
+                        await settleAlert(crossingDue);
+                        await runAutomationScheduleWorkerPass({ now: new Date() });
+                        expect(await alertRuns()).toBe(3);
+                        expect(providerRequests).toHaveLength(3);
+                        expect(providerRequests[2]).toMatchObject({ chat_id: destination.endpoint.id,
+                            text: expect.stringContaining(new Date(crossingDue).toISOString()) });
                     } finally {
                         vi.useRealTimers();
                     }
