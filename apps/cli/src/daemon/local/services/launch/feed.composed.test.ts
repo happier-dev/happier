@@ -382,7 +382,7 @@ server.listen(0, '127.0.0.1', () => require('node:fs').writeFileSync(process.arg
                 const handle = await establishing;
                 await h.scan(port);
                 expect((await h.feed.getSnapshot({ workspaceRoot: h.root })).targets)
-                    .toEqual([expect.objectContaining({ id: 'project-service:leaver', serviceState: 'healthy', actions: expect.arrayContaining(['manage']) })]);
+                    .toEqual([expect.objectContaining({ id: 'project-service:leaver', serviceState: 'healthy', readiness: 'ready', actions: expect.arrayContaining(['manage']) })]);
                 await expect(handle.stop()).resolves.toMatchObject({ status: 'stopped' });
                 await expect(fetch(`http://127.0.0.1:${port}/`)).rejects.toThrow();
             } finally { await h.owner.dispose(); }

@@ -99,6 +99,7 @@ import {
     type ProjectBuiltinNativeLifecycle,
     type ProjectNativeStageOutput,
     readManagedServiceProcessCredentialRedactionValues,
+    readManagedServiceSnapshotReadiness,
     retainManagedServiceDiagnostic,
 } from './managedProcessSupervisor';
 import type { PluginSourceCustodyV1 } from '@happier-dev/protocol';
@@ -5353,8 +5354,7 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
                 const phase = snapshot.mode === 'native' ? snapshot.nativePhase ?? 'unknown'
                     : snapshot.state === 'running' || snapshot.state === 'healthy' || snapshot.state === 'unhealthy' ? 'running'
                     : snapshot.state === 'stopped' ? 'stopped' : 'unknown';
-                const readiness = snapshot.readiness ?? (snapshot.state === 'healthy' ? 'ready'
-                    : snapshot.state === 'unhealthy' ? 'not_ready' : 'not_reported');
+                const readiness = readManagedServiceSnapshotReadiness(snapshot);
                 services.push({ serviceId, phase, readiness });
             }
             return { coverage, services };

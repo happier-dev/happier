@@ -17,6 +17,7 @@ import type { LocalServiceLauncherRunTarget, LocalServiceRunTargetDiscovery, Loc
 import type { LocalServiceLauncherHistoryStore } from './leaves';
 import { buildLocalServiceLauncherSnapshot, formatLocalServiceLauncherTitle } from './suggestions';
 import type { createManagedServicesOwner, ProjectManagedServiceHandle } from '@/plugins/runtime/invocation/services/managedServicesOwner';
+import { readManagedServiceSnapshotReadiness } from '@/plugins/runtime/invocation/services/managedProcessSupervisor';
 import { selectManagedOwnedTreeEndpoint } from '@/plugins/runtime/invocation/services/managedOwnedTreeEndpoint';
 import { projectStartingServiceTargets } from './starting';
 
@@ -155,7 +156,7 @@ function managedTarget(handle: ProjectManagedServiceHandle): LocalServiceLaunchT
         ...(unavailableReason ? { unavailableReason } : {}),
         ...(snapshot.startedAtMs !== null ? { startedAtMs: snapshot.startedAtMs } : {}),
         endpointKind: handle.endpointKind === 'none' && snapshot.baseUrl ? 'http' : handle.endpointKind,
-        ...(snapshot.readiness ? { readiness: snapshot.readiness } : {}),
+        readiness: readManagedServiceSnapshotReadiness(snapshot),
         ...(endpointUrl ? { endpointUrl } : {}),
         // Serving retirement does not settle native custody. The authenticated
         // Machine control path still owns Stop/retry for that exact occurrence.
