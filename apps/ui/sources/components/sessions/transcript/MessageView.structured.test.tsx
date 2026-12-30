@@ -385,6 +385,29 @@ function createReviewFindingsMessage(kind: 'review_findings.v1' | 'review_findin
 await import('./MessageView');
 
 describe('MessageView (structured meta)', { timeout: 60_000 }, () => {
+    it('stands a piece cut out of a file above the message, not inside its bubble', async () => {
+        const { MessageView } = await import('./MessageView');
+        const { TranscriptComposerAttachmentDisplayContext } = await import('./composerAttachments/messageComposerAttachments');
+        const { UserMessageBubble } = await import('./UserMessageBubble');
+        const open = vi.fn();
+        const message: UserTextMessage = {
+            kind: 'user-text' as const, id: 'price', localId: 'price', createdAt: 0, text: 'The third price should be €19.',
+            meta: { happierStructuredInputV1: { v: 1, composerAttachments: [{
+                v: 1, instanceId: 'prices', attachment: { pluginId: 'happier.document-previews', localId: 'office-selection' },
+                key: 'prices', value: {}, presentation: { typeLabel: 'Office selection', label: 'Prices, B4 to B9' },
+            }] } },
+        };
+        const screen = await renderScreen(
+            <TranscriptComposerAttachmentDisplayContext.Provider value={() => ({ content: React.createElement('Piece'), onPress: open })}>
+                <MessageView message={message} metadata={null} sessionId="s1" />
+            </TranscriptComposerAttachmentDisplayContext.Provider>,
+        );
+        expect(screen.findAllByType('Piece' as never)).toHaveLength(1);
+        expect(screen.findByType(UserMessageBubble).findAllByType('Piece' as never)).toHaveLength(0);
+        await screen.pressByTestIdAsync('transcript-composer-attachment:price:prices');
+        expect(open).toHaveBeenCalledOnce();
+    });
+
     it('renders every persisted composer attachment as host-only transcript context', async () => {
         const { MessageView } = await import('./MessageView');
         const message: UserTextMessage = {

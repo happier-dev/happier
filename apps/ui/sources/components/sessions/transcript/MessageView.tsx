@@ -67,7 +67,7 @@ import { useMessageStructuredReferences } from '@/components/sessions/transcript
 import { useTranscriptNicknameTargets } from '@/components/sessions/transcript/references/TranscriptNicknameReferences';
 import { StructuredReferencesRow } from '@/components/sessions/transcript/references/StructuredReferencesRow';
 import { useMessageInlineReferences } from '@/components/sessions/transcript/references/useMessageInlineReferences';
-import { ComposerAttachmentFallbackRow } from '@/components/sessions/transcript/composerAttachments/ComposerAttachmentFallbackRow';
+import { ComposerAttachmentCutouts, ComposerAttachmentFallbackRow } from '@/components/sessions/transcript/composerAttachments/ComposerAttachmentFallbackRow';
 import { ComposerExpressionRow } from '@/components/sessions/transcript/composerAttachments/ComposerExpressionRow';
 import { TranscriptComposerAttachmentDisplayContext, useMessageComposerAttachments, useMessageComposerExpressions } from '@/components/sessions/transcript/composerAttachments/messageComposerAttachments';
 import { useTranscriptMotion } from '@/components/sessions/transcript/motion/TranscriptMotionContext';
@@ -1351,6 +1351,7 @@ function UserTextBlock(props: {
             cursorFocused={cursorFocused}
             style={styles.structuredUserMessageContent}
           >
+            <ComposerAttachmentCutouts messageId={props.message.id} attachments={composerAttachments} />
             {structuredNode}
             <SessionMessageMedia
               sessionId={props.sessionId}
@@ -1477,11 +1478,15 @@ function UserTextBlock(props: {
           {...(isWeb ? {} : { pointerEvents: 'box-none' as const })}
         >
           {returnedAnswer ? (
+          <>
+          <ComposerAttachmentCutouts messageId={props.message.id} attachments={composerAttachments} />
           <ReturnedAnswerQuote message={props.message} answer={returnedAnswer} sessionId={props.sessionId} serverId={props.serverId}>
             {bubbleContent}
           </ReturnedAnswerQuote>
+          </>
           ) : (
           <View style={styles.userMessageBubbleAligner}>
+          <ComposerAttachmentCutouts messageId={props.message.id} attachments={composerAttachments} />
           {inlineComposition && (attachmentsMeta || sessionMediaMeta || committedHomePictures) ? (
             <SessionMessagePicturesRow
               testID={`transcript-message-pictures:${props.message.id}`}

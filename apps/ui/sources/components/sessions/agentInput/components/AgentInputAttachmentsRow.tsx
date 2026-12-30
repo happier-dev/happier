@@ -41,6 +41,7 @@ import { ImageNumberBadge } from '@/components/ui/referenceChip/ImageNumberBadge
 import { HappierUiThemeProvider, HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE, useHappierTouchPrimaryPointer } from '@happier-dev/plugin-ui/environment';
 import type { FocusReturnRef } from '@/keyboard/focusReturn';
 import { useAttachmentRowFocus, type AttachmentRowFocus } from './useAttachmentRowFocus';
+import { AttachmentCutoutCard } from '@/components/sessions/attachments/AttachmentCutoutCard';
 import { AgentInputContentPopover } from './AgentInputContentPopover';
 
 /** A draft image the composer already holds as a direct URI (the draft owns and revokes it). */
@@ -376,47 +377,6 @@ const stylesheet = StyleSheet.create((theme) => ({
     contentSurfaceBand: {
         gap: theme.space.s8,
         paddingTop: theme.space.s8,
-    },
-    compactSurface: {
-        alignSelf: 'stretch',
-    },
-    contentSurface: {
-        alignSelf: 'stretch',
-    },
-    surfaceItem: {
-        borderRadius: 12,
-        borderWidth: 1,
-        borderColor: theme.colors.border.default,
-        backgroundColor: theme.colors.surface.base,
-    },
-    // The card body clips its content to the card's lower corners; the header above it never clips, so its
-    // preview and remove controls reach past the card edge (DESIGN.md → touch targets are hit areas).
-    surfaceBody: {
-        borderBottomLeftRadius: 11,
-        borderBottomRightRadius: 11,
-        overflow: 'hidden',
-    },
-    surfaceHeader: {
-        alignItems: 'center',
-        flexDirection: 'row',
-        gap: theme.space.s6,
-        paddingHorizontal: theme.space.s10,
-    },
-    surfacePreviewButton: {
-        alignItems: 'center',
-        alignSelf: 'stretch',
-        flex: 1,
-        flexDirection: 'row',
-        gap: theme.space.s6,
-    },
-    surfaceRemoveButton: {
-        alignItems: 'center',
-        justifyContent: 'center',
-    },
-    surfaceLabel: {
-        color: theme.colors.text.secondary,
-        flex: 1,
-        ...Typography.variant('meta'),
     },
 }));
 
@@ -773,59 +733,31 @@ function AttachmentRow(props: AttachmentRowProps & Readonly<{ focus: AttachmentR
                 createFocusReturnRef={createFocusReturnRef}
             >
                 {({ anchorRef, onPress, onRemove }) => (
-                    <View
-                        style={[
-                            styles.surfaceItem,
-                            item.sizing === 'compact' ? styles.compactSurface : styles.contentSurface,
-                        ]}
+                    <AttachmentCutoutCard
                         testID={item.testID}
+                        label={item.label}
+                        filePath={item.filePath}
+                        accessibilityLabel={resolveAttachmentAccessibilityLabel(item)}
+                        onPress={onPress}
+                        previewRef={attachmentFocusRef(item.key, anchorRef)}
+                        previewTestID={item.testID ? `${item.testID}-preview` : undefined}
+                        onRemove={item.onRemove ? () => requestAttachmentRemoval(item, onRemove) : undefined}
+                        removeRef={attachmentFocusRef(item.key)}
+                        removeAccessibilityLabel={item.removeAccessibilityLabel}
+                        removeTestID={removeTestID}
                         onLayout={(event) => {
                             updateSurfaceLayout(item, event);
                         }}
                     >
-                        <View style={styles.surfaceHeader}>
-                            {onPress ? (
-                                <HappierPressable
-                                    controlRef={attachmentFocusRef(item.key, anchorRef)}
-                                    accessibilityHint={t('common.open')}
-                                    accessibilityLabel={resolveAttachmentAccessibilityLabel(item)}
-                                    accessibilityRole="button"
-                                    onPress={onPress}
-                                    style={styles.surfacePreviewButton}
-                                    testID={item.testID ? `${item.testID}-preview` : undefined}
-                                >
-                                    <Icon name="eye" size={16} color={theme.colors.text.secondary} />
-                                    <Text numberOfLines={1} style={styles.surfaceLabel}>{item.label}</Text>
-                                </HappierPressable>
-                            ) : (
-                                <Text numberOfLines={1} style={styles.surfaceLabel}>{item.label}</Text>
-                            )}
-                            {item.onRemove ? (
-                                <HappierPressable
-                                    controlRef={attachmentFocusRef(item.key)}
-                                    accessibilityLabel={item.removeAccessibilityLabel ?? t('common.remove')}
-                                    accessibilityRole="button"
-                                    onPress={() => requestAttachmentRemoval(item, onRemove)}
-                                    hitTarget={HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE}
-                                    hitReach={chipRemoveHitReach}
-                                    style={styles.surfaceRemoveButton}
-                                    testID={removeTestID}
-                                >
-                                    <Icon name="x" size={ATTACHMENT_REMOVE_ICON_SIZE} color={theme.colors.text.secondary} />
-                                </HappierPressable>
-                            ) : null}
-                        </View>
-                        <View style={styles.surfaceBody}>
-                            {renderAttachmentErrorFeedback(item)}
-                            {props.verticalViewport ? (
-                                shouldMountSurfaceBody(item) ? item.renderedContent : null
-                            ) : (
-                                <LazyMountOnScreen>
-                                    {item.renderedContent}
-                                </LazyMountOnScreen>
-                            )}
-                        </View>
-                    </View>
+                        {renderAttachmentErrorFeedback(item)}
+                        {props.verticalViewport ? (
+                            shouldMountSurfaceBody(item) ? item.renderedContent : null
+                        ) : (
+                            <LazyMountOnScreen>
+                                {item.renderedContent}
+                            </LazyMountOnScreen>
+                        )}
+                    </AttachmentCutoutCard>
                 )}
             </AttachmentRowPreviewTrigger>
         );

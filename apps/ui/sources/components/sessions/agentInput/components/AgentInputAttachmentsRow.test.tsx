@@ -182,8 +182,8 @@ describe('AgentInputAttachmentsRow', () => {
         findNearestHostParent(remove),
       );
       const picture = removeTestID === 'agent-input-attachment-remove:screenshot';
-      // Natural icon-only controls measure 16; the picture's corner disc declares 20.
-      const drawn = picture ? readHitArea(remove!).drawn : { width: 16, height: 16 };
+      // A chip's icon-only control measures 16; the picture's corner disc and a cut-out's mark declare 20.
+      const drawn = removeTestID === 'android-badge-remove' ? { width: 16, height: 16 } : readHitArea(remove!).drawn;
       const area = await layoutHitArea(() => screen.findHostByTestId(removeTestID), drawn);
       expect(area.width).toBeGreaterThanOrEqual(HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE);
       expect(area.height).toBeGreaterThanOrEqual(HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE);
@@ -550,16 +550,16 @@ describe('AgentInputAttachmentsRow', () => {
 
     const screen = await renderScreen(render(0));
 
-    expect(screen.findAllByTestId('native-content-surface:0')).toHaveLength(1);
-    expect(screen.findAllByTestId('native-content-surface:63')).toHaveLength(1);
+    expect(screen.findHostByTestId('native-content-surface:0')).toBeTruthy();
+    expect(screen.findHostByTestId('native-content-surface:63')).toBeTruthy();
     expect(screen.findAllByTestId('native-content-body:0')).toHaveLength(0);
     expect(screen.findAllByTestId('native-content-body:63')).toHaveLength(0);
 
     const contentBand = screen.findByTestId(
       'agent-input-attachment-content-surface-band',
     );
-    const firstSurface = screen.findByTestId('native-content-surface:0');
-    const lastSurface = screen.findByTestId('native-content-surface:63');
+    const firstSurface = screen.findHostByTestId('native-content-surface:0');
+    const lastSurface = screen.findHostByTestId('native-content-surface:63');
     expect(contentBand).toBeTruthy();
     expect(firstSurface).toBeTruthy();
     expect(lastSurface).toBeTruthy();

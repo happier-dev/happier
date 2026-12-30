@@ -10,7 +10,7 @@ vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNati
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 
-const { ComposerAttachmentFallbackRow } = await import('./ComposerAttachmentFallbackRow');
+const { ComposerAttachmentCutouts, ComposerAttachmentFallbackRow } = await import('./ComposerAttachmentFallbackRow');
 const { resolveMessageComposerAttachments } = await import('./messageComposerAttachments');
 
 describe('persisted composer attachment replay', () => {
@@ -32,9 +32,12 @@ describe('persisted composer attachment replay', () => {
         expect(inline.get('attachment:selection-b6')?.label).toBe('Prices, B6');
         const open = vi.fn();
         const attachments = resolveMessageComposerAttachments(meta, inline, () => ({ content: <div>€24</div>, onPress: open }));
-        const mounted = await renderScreen(<ComposerAttachmentFallbackRow messageId="sent" attachments={attachments} />);
+        const row = await renderScreen(<ComposerAttachmentFallbackRow messageId="sent" attachments={attachments} />);
+        expect(row.findByTestId('transcript-composer-attachment:sent:selection-b6')).toBeNull();
+        await row.unmount();
+        const mounted = await renderScreen(<ComposerAttachmentCutouts messageId="sent" attachments={attachments} />);
+        expect(mounted.getTextContent()).toContain('Prices, B6');
         expect(mounted.getTextContent()).toContain('€24');
-        expect(mounted.getTextContent()).not.toContain('Prices, B6');
         await mounted.pressByTestIdAsync('transcript-composer-attachment:sent:selection-b6');
         expect(open).toHaveBeenCalledOnce();
         await mounted.unmount();
@@ -62,7 +65,7 @@ describe('persisted composer attachment replay', () => {
             expect(instance.value).toEqual(attachment.value);
             return { content: <div>Porcelain €24</div>, onPress: () => open(instance.value) };
         });
-        const mounted = await renderScreen(<ComposerAttachmentFallbackRow messageId="sent" attachments={attachments} />);
+        const mounted = await renderScreen(<ComposerAttachmentCutouts messageId="sent" attachments={attachments} />);
         expect(mounted.getTextContent()).toContain('Prices, B6');
         expect(mounted.getTextContent()).toContain('Porcelain €24');
         await mounted.pressByTestIdAsync('transcript-composer-attachment:sent:selection-b6');

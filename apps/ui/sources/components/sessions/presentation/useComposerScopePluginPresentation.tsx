@@ -29,6 +29,7 @@ import type { PluginSurfaceTarget } from '@happier-dev/plugin-sdk/ui';
 
 import type { DaemonMergedProjectionPhase } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import type { DaemonMergedProjectionInputs } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
+import { PluginSurfaceCompanionContext } from '@/components/plugins/shared/pluginSurfaceInteractionAvailability';
 import { compareOrderedComposerContributions } from '@/components/plugins/actions/pluginComposerPlacement';
 export { compareOrderedComposerContributions } from '@/components/plugins/actions/pluginComposerPlacement';
 import {
@@ -722,7 +723,9 @@ export function useComposerScopePluginPresentation(
                 fireAndForget(openWorkspaceHrefOrElse(resolveHref(href), () => router.push(href)), { tag: 'ComposerAttachment.openApproval' });
             }, resource.path, lifetime);
         } : undefined;
-        return surface || onPress ? { content: surface?.renderedContent ?? null, ...(onPress ? { onPress } : {}) } : undefined;
+        // What was sent does not change, so it says nothing about the computer being away.
+        const content = surface ? <PluginSurfaceCompanionContext.Provider value={true}>{surface.renderedContent}</PluginSurfaceCompanionContext.Provider> : null;
+        return surface || onPress ? { content, ...(onPress ? { onPress } : {}) } : undefined;
     }, [attachmentEntriesById, params.accountLifetime, physicalTargetSessionId, renderAttachmentSurface, router]);
     const resolveAttachmentInteraction = React.useCallback((
         input: ComposerAttachmentPresentationRequest,

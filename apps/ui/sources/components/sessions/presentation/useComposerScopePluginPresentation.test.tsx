@@ -56,6 +56,7 @@ function registerMountedComposer(ref: ComposerRefV1): void {
 }
 
 const pluginSurfaceHostSpy = vi.hoisted(() => vi.fn());
+const quietSurfaceSpy = vi.hoisted(() => vi.fn());
 
 vi.mock('@/modal', async () => {
     const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
@@ -69,12 +70,16 @@ vi.mock('react-native', async () => {
     });
 });
 
-vi.mock('@/components/plugins/surfaces/PluginSurfaceHost', () => ({
+vi.mock('@/components/plugins/surfaces/PluginSurfaceHost', async () => {
+    const { PluginSurfaceCompanionContext } = await import('@/components/plugins/shared/pluginSurfaceInteractionAvailability');
+    return {
     PluginSurfaceHost: (props: Record<string, unknown>) => {
         pluginSurfaceHostSpy(props);
+        quietSurfaceSpy(React.useContext(PluginSurfaceCompanionContext));
         return React.createElement('PluginSurfaceHost', props);
     },
-}));
+    };
+});
 
 const region = {
     id: 'acme.compose/summary',
@@ -1110,6 +1115,8 @@ describe('useComposerScopePluginPresentation', () => {
             }) }),
         }));
         expect(pluginSurfaceHostSpy.mock.lastCall?.[0].composerMount).not.toHaveProperty('binding');
+        // What was sent does not change: it never says that the computer is away.
+        expect(quietSurfaceSpy).toHaveBeenLastCalledWith(true);
 
         pluginSurfaceHostSpy.mockClear();
         await screen.update(<>{hook.getCurrent().renderPostedAttachmentSurface(attachment, { ...source, sessionId: 'fork-origin' })?.content}</>);

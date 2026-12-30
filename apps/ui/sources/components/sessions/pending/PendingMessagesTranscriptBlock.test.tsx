@@ -3775,6 +3775,25 @@ describe('PendingMessagesTranscriptBlock', () => {
         expect(screen.getTextContent()).toContain(':Pinned violet:');
     });
 
+    it('keeps the piece cut out of a file while a message waits and after it failed', async () => {
+        const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+        const { TranscriptComposerAttachmentDisplayContext } = await import('@/components/sessions/transcript/composerAttachments/messageComposerAttachments');
+        const rawRecord = { meta: { happierStructuredInputV1: { v: 1, composerAttachments: [{
+            v: 1, instanceId: 'prices', attachment: { pluginId: 'happier.document-previews', localId: 'office-selection' },
+            key: 'prices', value: {}, presentation: { typeLabel: 'Office selection', label: 'Prices, B4 to B9' },
+        }] } } };
+        const screen = await renderScreen(
+            <TranscriptComposerAttachmentDisplayContext.Provider value={() => ({ content: React.createElement('Piece') })}>
+                <PendingMessagesTranscriptBlock sessionId="s1" serverId="home-a"
+                    pendingMessages={[createPendingMessageFixture({ id: 'waits', localId: 'waits', text: 'The third price should be €19.', rawRecord })]}
+                    discardedMessages={[createDiscardedPendingMessageFixture({ id: 'failed', localId: 'failed', text: 'The third price should be €19.', rawRecord,
+                        discardedReason: 'resume_failed' })]} />
+            </TranscriptComposerAttachmentDisplayContext.Provider>,
+        );
+        expect(screen.findByTestId('transcript-composer-attachment:waits:prices')).not.toBeNull();
+        expect(screen.findByTestId('transcript-composer-attachment:failed:prices')).not.toBeNull();
+    });
+
     it('shows discarded action icons without hover on web', async () => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
         const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {

@@ -7,7 +7,8 @@ import { readPendingMessageMeta } from './pendingMessageUserText';
 import type { PendingMessage } from '@/sync/domains/state/storageTypes';
 import { userMessageBubbleContentPadding } from '@/components/sessions/transcript/UserMessageBubble';
 import { ComposerExpressionRow } from '@/components/sessions/transcript/composerAttachments/ComposerExpressionRow';
-import { useMessageComposerExpressions } from '@/components/sessions/transcript/composerAttachments/messageComposerAttachments';
+import { ComposerAttachmentCutouts } from '@/components/sessions/transcript/composerAttachments/ComposerAttachmentFallbackRow';
+import { TranscriptComposerAttachmentDisplayContext, useMessageComposerAttachments, useMessageComposerExpressions } from '@/components/sessions/transcript/composerAttachments/messageComposerAttachments';
 import { HomeSessionMessagePictures, readHomeSessionPictureUploadIds } from '@/components/sessions/media/HomeSessionMessagePictures';
 import { SessionMessageMedia, SessionMessagePicturesRow } from '@/components/sessions/media/SessionMessageMedia';
 import { resolveMessageMediaComposition } from '@/components/sessions/media/messageMediaComposition';
@@ -46,6 +47,12 @@ export const PendingMessageMedia = React.memo(function PendingMessageMedia(props
     const attachments = React.useMemo(() => readTranscriptAttachmentsMeta(meta), [meta]);
     const sessionMedia = React.useMemo(() => readTranscriptSessionMediaMeta(meta), [meta]);
     const expressions = useMessageComposerExpressions(props.part === 'files' ? meta : undefined);
+    const renderPosted = React.useContext(TranscriptComposerAttachmentDisplayContext);
+    const { canOpenFiles, serverId, sessionId } = props;
+    const renderCutout = React.useMemo(() => renderPosted && serverId ? (
+        (instance: Parameters<typeof renderPosted>[0]) => renderPosted(instance, { sessionId, serverId, canOpenFiles })
+    ) : undefined, [canOpenFiles, renderPosted, serverId, sessionId]);
+    const composerAttachments = useMessageComposerAttachments(props.part === 'pictures' && renderCutout ? meta : undefined, undefined, renderCutout);
     const homePictureRefs = props.part === 'pictures' && props.canPreviewMedia && props.message.source === 'server_pending'
         ? meta?.[HOME_PICTURE_UPLOAD_IDS_META_KEY]
         : undefined;
@@ -55,13 +62,16 @@ export const PendingMessageMedia = React.memo(function PendingMessageMedia(props
             messageId={props.message.localId} uploadIds={homePictureUploadIds} />
         : null;
     const hasFiles = attachments !== null || sessionMedia !== null;
-    if (!hasFiles && !homePictures && expressions.length === 0) return null;
+    if (!hasFiles && !homePictures && expressions.length === 0 && composerAttachments.length === 0) return null;
     // The prompt as sent, where inline reference tokens still stand; they number the pictures.
     const text = String((props.message.displayText ?? props.message.text) ?? '');
     const fileMedia = hasFiles
         ? <PendingMessageMediaContent {...props} meta={meta} text={text} attachments={attachments} sessionMedia={sessionMedia} />
         : null;
-    if (props.part === 'pictures') return homePictures ? <>{fileMedia}{homePictures}</> : fileMedia;
+    if (props.part === 'pictures') return <>
+        <ComposerAttachmentCutouts messageId={props.message.id} attachments={composerAttachments} />
+        {fileMedia}{homePictures}
+    </>;
     // The bubble pads its parts. Keep file links and pack controls outside the message button.
     return (
         <View style={styles.files}>

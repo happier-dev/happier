@@ -22,7 +22,8 @@ export function usePluginSurfaceInteractionAvailable(): boolean {
 /**
  * A companion surface (a plugin page's own shell column) shown beside the page it belongs to. The page
  * states an offline machine once; its companion stays quiet rather than repeating the same card. A
- * column peeked over another page is not a companion: it says so itself.
+ * column peeked over another page is not a companion: it says so itself. A piece of a file above a sent message is
+ * quiet too: what was sent does not change.
  */
 export const PluginSurfaceCompanionContext = React.createContext(false);
 

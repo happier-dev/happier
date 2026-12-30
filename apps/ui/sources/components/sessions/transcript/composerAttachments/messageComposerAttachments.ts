@@ -16,6 +16,8 @@ export type TranscriptComposerAttachment = Readonly<{
     icon: string | null;
     tone: string | null;
     source?: SessionMessageRefV1;
+    /** The file this attachment names a place in. */
+    filePath?: string;
     display?: TranscriptComposerAttachmentDisplay;
     inline?: true;
 }>;
@@ -56,6 +58,7 @@ function projectTranscriptComposerAttachment(
         icon: attachment.presentation.icon ?? null,
         tone: attachment.presentation.tone ?? null,
         ...(attachment.presentation.source ? { source: attachment.presentation.source } : {}),
+        ...(attachment.presentation.openFile ? { filePath: attachment.presentation.openFile.path } : {}),
         ...(display ? { display } : {}),
         ...(inline ? { inline: true as const } : {}),
     });
