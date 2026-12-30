@@ -20,7 +20,7 @@ export const answerTogether = createAnswerTogetherTranslations({
     notAnswered: 'Sense resposta',
     include: 'Respon',
     waiting: 'Esperant l’ordinador',
-    replaced: 'La pregunta ha canviat i aquesta resposta no s’ha enviat.',
+    replaced: 'Aquesta pregunta ja no està oberta i la resposta no s’ha enviat.',
     kept: 'El que has escrit',
     notConfirmed: 'Encara sense confirmar',
     failed: 'No s’ha enviat',

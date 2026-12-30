@@ -20,7 +20,7 @@ export const answerTogether = createAnswerTogetherTranslations({
     notAnswered: 'まだ答えていません',
     include: '答える',
     waiting: 'コンピューターを待っています',
-    replaced: '質問が変わったため、この回答は送られませんでした。',
+    replaced: 'この質問はすでに締め切られているため、この回答は送られませんでした。',
     kept: '書いた内容',
     notConfirmed: 'まだ確認できていません',
     failed: '送信できませんでした',

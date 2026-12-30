@@ -20,7 +20,7 @@ export const answerTogether = createAnswerTogetherTranslations({
     notAnswered: 'Not answered yet',
     include: 'Answer it',
     waiting: 'Waiting for the computer',
-    replaced: 'The question changed, so this answer didn’t go out.',
+    replaced: 'This question is no longer open, so this answer didn’t go out.',
     kept: 'What you wrote',
     notConfirmed: 'Not confirmed yet',
     failed: 'Didn’t go out',

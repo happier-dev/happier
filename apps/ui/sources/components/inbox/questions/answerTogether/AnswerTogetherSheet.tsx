@@ -34,7 +34,7 @@ export function AnswerTogetherSheet(props: SheetProps) {
     const { entries, arrivals, currentKey, sending } = set;
     const gutter = useFlowSheetGutterPx();
     const [view, setView] = React.useState<AnswerTogetherView>(props.initialView);
-    const [sentOnce, setSentOnce] = React.useState(() => entries.some(entry => entry.outcome !== null));
+    const [sentOnce, setSentOnce] = React.useState(() => entries.some(entry => entry.outcome !== null && entry.outcome !== 'replaced'));
     const at = Math.max(0, entries.findIndex(entry => entry.key === currentKey));
     const entry = entries[at];
     const last = at === entries.length - 1;
@@ -42,7 +42,8 @@ export function AnswerTogetherSheet(props: SheetProps) {
     // What Send takes along: a refused answer goes again only by its own Retry.
     const ready = React.useMemo(() => entries.filter(row => row.ready && !row.skipped && row.outcome === null), [entries]);
     const left = entries.filter(row => row.outcome === null && !ready.includes(row)).length;
-    const outcomes = sentOnce || entries.some(settled);
+    // A question that closes before Send is no result yet: the rest can still be sent.
+    const outcomes = sentOnce || entries.every(settled);
 
     const commands = React.useRef(set);
     commands.current = set;
@@ -82,10 +83,13 @@ export function AnswerTogetherSheet(props: SheetProps) {
         const sent = entries.filter(row => row.outcome === 'sent').length;
         const trouble = entries.filter(row => row.outcome !== null && row.outcome !== 'sent' && row.outcome !== 'waiting').length;
         const tried = sent + waiting + trouble;
+        const rest = t('answerTogether.doneSubtitle', { waiting, left: trouble });
+        // Nothing failed when every answer waits: the head says what they wait for, not "0 sent".
+        const allWait = waiting > 0 && waiting === tried;
         const done = outcomes && !sending && tried > 0;
         setChrome?.({ kind: 'card', header: 'question', screenKey: 'check', headerTop: null,
-            title: done ? t('answerTogether.doneTitle', { sent, total: tried }) : t('answerTogether.check'),
-            subtitle: done ? t('answerTogether.doneSubtitle', { waiting, left: trouble }) || undefined : t('answerTogether.subtitle'),
+            title: !done ? t('answerTogether.check') : allWait ? rest : t('answerTogether.doneTitle', { sent, total: tried }),
+            subtitle: done ? allWait ? undefined : rest || undefined : t('answerTogether.subtitle'),
             back: done || sending ? undefined : { onPress: () => setView('one'), testID: 'answer-together.back' },
             footer: <ModalCardFooterActions note={left > 0 ? t('answerTogether.staysOpen', { count: left }) : null}>
                 {done && ready.length > 0 ? <RoundButton testID="answer-together.done" display="ghost" title={t('common.done')} onPress={onClose} /> : null}

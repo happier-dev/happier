@@ -20,7 +20,7 @@ export const answerTogether = createAnswerTogetherTranslations({
     notAnswered: '尚未回答',
     include: '回答',
     waiting: '等待電腦',
-    replaced: '問題已變更，這個回答沒有送出。',
+    replaced: '這個問題已關閉，這個回答沒有送出。',
     kept: '你寫的內容',
     notConfirmed: '尚未確認',
     failed: '未送出',

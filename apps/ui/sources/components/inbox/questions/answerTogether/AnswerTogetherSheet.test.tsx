@@ -73,3 +73,24 @@ it('skips before Check, sends the ready rows, retries only the refusal, and adds
     expect(screen.findByTestId('answer-together.row:arrival')).toBeTruthy();
     expect(execute).toHaveBeenCalledTimes(3);
 });
+
+it('still offers Send, and no result yet, when a question closes before anything was sent', async () => {
+    captureServerCredentialAccountScopeLifetime({ kind: 'bound', scope });
+    const closed = member('closed-early');
+    const open = member('still-open');
+    questionSet.start([closed, open]);
+    questionSet.syncOpen([closed, open]);
+    const form = retainQuestionForm(scope, open.address.sessionId, open.request);
+    form.update(state => ({ ...state, freeformAnswers: new Map([[0, 'Here']]) }));
+    form.dispose();
+    const screen = await renderScreen(<Sheet />);
+    await screen.pressByTestIdAsync('answer-together.to-check');
+    await React.act(async () => { questionSet.syncOpen([open]); });
+
+    expect(questionSet.readState().entries[0]?.outcome).toBe('replaced');
+    expect(screen.findByTestId('answer-together.done')).toBeFalsy();
+    execute.mockResolvedValue({ ok: true, result: { ok: true } });
+    await screen.pressByTestIdAsync('answer-together.send');
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(screen.findByTestId('answer-together.done')).toBeTruthy();
+});
