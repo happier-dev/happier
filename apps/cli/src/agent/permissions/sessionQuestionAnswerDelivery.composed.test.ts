@@ -20,9 +20,12 @@ import { serializeTranscript } from '../../../../ui/sources/sync/api/session/ser
 import { resolveForkFromMessageSemantics } from '../../../../ui/sources/sync/domains/sessionFork/forkFromMessageSemantics';
 import { storage } from '../../../../ui/sources/sync/domains/state/storage';
 import { fetchAndApplyPendingMessagesV2 } from '../../../../ui/sources/sync/engine/pending/pendingQueueV2';
+import type { AgentState } from '@/api/types';
+import { AgentStateRequestStore } from './agentStateRequestStore';
 import { registerSessionQuestionAnswerDelivery } from './sessionQuestionAnswerDelivery';
 
 type Delivery = Parameters<typeof registerSessionQuestionAnswerDelivery>[0];
+type Admission = Parameters<NonNullable<Delivery['machineAdmissionTransport']>>[0];
 type Dispatch = Parameters<Parameters<Delivery['store']['registerResponseTargetHandler']>[1]>[0];
 
 const sessionId = 'c'.repeat(25);
@@ -38,8 +41,7 @@ const context = { mode: 'wait', lasting: false } as const;
 afterEach(() => vi.restoreAllMocks());
 
 /** Answers the question through the real delivery; only Home's HTTP reads and the Machine's admission call are fixtures. */
-async function deliverAnswer(mode: 'plain' | 'e2ee', requestId: string,
-    answered: Readonly<{ answers: Record<string, string[]>; answerDetails?: Record<string, { freeText?: string; note?: string }> }>) {
+function setupAnswerTransport(mode: 'plain' | 'e2ee') {
     const credentials: StoredCredentials = { token: 'token', encryption: mode === 'plain' ? null : { type: 'legacy', secret } };
     const snapshot = mode === 'plain' ? null
         : createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret } });
@@ -57,6 +59,16 @@ async function deliverAnswer(mode: 'plain' | 'e2ee', requestId: string,
             ownerMetadata: envelopes.ownerMetadata, machineId: 'machine-a', dataEncryptionKey: null, metadataVersion: 4 }) } };
         throw new Error(`Unexpected Home read: ${url}`);
     });
+    const crypto = mode === 'plain' ? { mode, ctx: null } as const
+        : { mode, ctx: { encryptionKey: secret, encryptionVariant: 'legacy' } } as const;
+    const open = (content: unknown) => openSessionStoredContent({ ...crypto, content: content as never }) as
+        { role: 'user'; content: { type: 'text'; text: string }; meta: Record<string, unknown> };
+    return { credentials, open, crypto };
+}
+
+async function deliverAnswer(mode: 'plain' | 'e2ee', requestId: string,
+    answered: Readonly<{ answers: Record<string, string[]>; answerDetails?: Record<string, { freeText?: string; note?: string }> }>) {
+    const { credentials, open, crypto } = setupAnswerTransport(mode);
     let answer: ((dispatch: Dispatch) => Promise<boolean>) | undefined;
     const admitted: Parameters<NonNullable<Delivery['machineAdmissionTransport']>>[0][] = [];
     registerSessionQuestionAnswerDelivery({
@@ -70,10 +82,6 @@ async function deliverAnswer(mode: 'plain' | 'e2ee', requestId: string,
             structuredAnswersV1: answered.answers, answerDetails: answered.answerDetails, answeredBy: { kind: 'person', accountId: 'ana' },
         } } as unknown as Dispatch)).resolves.toBe(true);
     const request = admitted[0]!;
-    const crypto = mode === 'plain' ? { mode, ctx: null } as const
-        : { mode, ctx: { encryptionKey: secret, encryptionVariant: 'legacy' } } as const;
-    const open = (content: unknown) => openSessionStoredContent({ ...crypto, content: content as never }) as
-        { role: 'user'; content: { type: 'text'; text: string }; meta: Record<string, unknown> };
     return { request, open, crypto };
 }
 
@@ -123,4 +131,92 @@ describe.each(['plain', 'e2ee'] as const)('a person\'s answer to the Agent\'s qu
             expect(serializeTranscript([message], 'markdown')).toContain(shown);
         }
     });
+});
+
+it('delivers both occurrences of a reused question ID when the first acknowledgement arrives late', async () => {
+    const { credentials, open } = setupAnswerTransport('plain');
+    let state: AgentState = { requests: {}, completedRequests: {} };
+    const firstSettled = Promise.withResolvers<void>();
+    let releasedFirstAcknowledgement = false;
+    const store = new AgentStateRequestStore({ logPrefix: '[Reused question]', session: {
+        sessionId,
+        getAgentStateSnapshot: () => state,
+        updateAgentState: updater => {
+            state = updater(state);
+            if (releasedFirstAcknowledgement) firstSettled.resolve();
+        },
+        updateAgentStateRequestSettlement: async updater => { state = updater(state); },
+    } });
+    const firstAcknowledgement = Promise.withResolvers<void>();
+    const firstRecorded = Promise.withResolvers<void>();
+    const secondRejected = Promise.withResolvers<void>();
+    const attempts: Admission[] = [];
+    const arrived = new Map<string, Admission>();
+    let connected = false;
+    const requestId = 'same-question';
+    const target = { kind: 'session_question_answer', sessionId, sourceTurnId: 'same-turn' };
+    const completed = () => state.completedRequests?.[requestId];
+    const secondQuestion = { ...question, title: 'Updated plan' };
+    registerSessionQuestionAnswerDelivery({
+        store, sessionId, serverUrl: 'https://home.test', readCredentials: async () => credentials,
+        readAdmittedCause: async () => undefined, signal: new AbortController().signal,
+        machineAdmissionTransport: async admission => {
+            attempts.push(admission);
+            const first = attempts.length === 1;
+            if (!first && !connected) {
+                secondRejected.resolve();
+                return { status: 'rejected', code: 'session_input_target_unavailable' };
+            }
+            const alreadyAccepted = arrived.has(admission.localId);
+            if (!alreadyAccepted) arrived.set(admission.localId, admission);
+            if (first) {
+                firstRecorded.resolve();
+                await firstAcknowledgement.promise;
+            }
+            return { status: alreadyAccepted ? 'alreadyAccepted' : 'accepted', localId: admission.localId };
+        },
+    });
+    try {
+        const answer = async (createdAt: number, form: typeof question, choice: string) => {
+            await store.publishRequestAndWait({ requestId, turnId: 'same-turn', createdAt, toolName: 'AskUserQuestion',
+                toolInput: form, questionV1: context, kind: 'user_action', responseTarget: target });
+            await expect(store.completeRequest({ requestId, status: 'approved', decision: 'approved',
+                structuredAnswersV1: { plan: [choice] } })).resolves.toBe(true);
+        };
+        await answer(123, question, 'fix');
+        await firstRecorded.promise;
+        expect(completed()).toMatchObject({ createdAt: 123, responseTarget: target, structuredAnswersV1: { plan: ['fix'] } });
+
+        await answer(124, secondQuestion, 'keep');
+        await secondRejected.promise;
+        expect(completed()).toMatchObject({ createdAt: 124, responseTarget: target, structuredAnswersV1: { plan: ['keep'] } });
+        expect(attempts).toHaveLength(2);
+        expect.soft(attempts[1]!.localId).not.toBe(attempts[0]!.localId);
+
+        releasedFirstAcknowledgement = true;
+        firstAcknowledgement.resolve();
+        await firstSettled.promise;
+        expect.soft(completed()).toMatchObject({ createdAt: 124, responseTarget: target });
+
+        connected = true;
+        store.replayCompletedResponseTargets();
+        await vi.waitFor(() => expect(arrived.size).toBe(2));
+        expect([...arrived.values()].map(admission => JSON.parse(open(admission.content).content.text))).toEqual([
+            expect.objectContaining({ requestId, question, answers: { plan: ['fix'] },
+                reportsOccurrence: expect.objectContaining({ turnId: 'same-turn', createdAt: 123 }) }),
+            expect.objectContaining({ requestId, question: secondQuestion, answers: { plan: ['keep'] },
+                reportsOccurrence: expect.objectContaining({ turnId: 'same-turn', createdAt: 124 }) }),
+        ]);
+        expect(completed()).toMatchObject({ createdAt: 124, structuredAnswersV1: { plan: ['keep'] } });
+        await vi.waitFor(() => expect(completed()).not.toHaveProperty('responseTarget'));
+        expect(attempts.map(attempt => attempt.localId)).toEqual([
+            attempts[0]!.localId, attempts[1]!.localId, attempts[1]!.localId,
+        ]);
+        store.replayCompletedResponseTargets();
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(attempts).toHaveLength(3);
+    } finally {
+        firstAcknowledgement.resolve();
+        store.dispose();
+    }
 });

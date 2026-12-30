@@ -372,7 +372,8 @@ describe('Session-owned question answer return', () => {
         const recovered = await bindRecoveredClient(false);
         await vi.waitFor(() => expect(state.completedRequests?.question).not.toHaveProperty('responseTarget'));
         expect(pending).toHaveLength(failure === 'original-read' ? 1 : 2);
-        if (failure === 'receipt') expect(pending[1]?.localId).toBe(pending[0]?.localId);
+        // This AgentState row predates occurrence-based IDs and the old input may already be admitted.
+        expect(pending.map(request => request.localId)).toEqual(Array(pending.length).fill('question-reply-v1:hr-95pAJB59b4KXrrMVzdkZJs_h1cyTe5EyRUGI2asI'));
         for (const attempt of pending) expect(attempt.content).toMatchObject({ t: 'plain', v: { meta: {
             happierInputRequestV1: { actionRequestAttributionV1: cause },
         } } });

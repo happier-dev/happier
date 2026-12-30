@@ -1,4 +1,5 @@
 import { z } from 'zod/mini';
+import { pendingRequestOccurrenceKey } from '@happier-dev/session-core/pending';
 import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
 import { formatStructuredQuestionAnswer, StructuredQuestionAnswerDetailsV1Schema, StructuredQuestionAnswersV1Schema,
     type StructuredQuestionAnswerDetailsV1, type StructuredQuestionAnswersV1 } from '@happier-dev/protocol/tools/structuredQuestionAnswersV1';
@@ -69,6 +70,12 @@ export function registerSessionQuestionAnswerDelivery(input: Pick<Parameters<typ
         const reportsOccurrence = run ? null : WorkerDirectionOccurrenceV1Schema.safeParse({
             kind: 'question_answer', requestId: dispatch.requestId, turnId: row.turnId, createdAt: row.createdAt,
         });
+        const occurrenceKey = row.questionReplyByOccurrence === true ? pendingRequestOccurrenceKey({
+            ...(run ? { runId: run.runId } : { sessionId: input.sessionId }),
+            requestId: dispatch.requestId,
+            turnId: typeof row.turnId === 'string' ? row.turnId : undefined,
+            requestCreatedAt: typeof row.createdAt === 'number' ? row.createdAt : undefined,
+        }) : undefined;
         const result = await runWithServerHttpBaseUrl(input.serverUrl, async () => {
             const actionRequestAttributionV1 = target.data.actionRequestAttributionV1
                 ?? await input.readAdmittedCause(target.data);
@@ -76,6 +83,7 @@ export function registerSessionQuestionAnswerDelivery(input: Pick<Parameters<typ
             return deliverSessionMessageReply({
                 credentials, sessionId: input.sessionId, requestSessionId: input.sessionId,
                 requestLocalId: dispatch.requestId, mode: question.data.mode, outcome: 'answer',
+                questionOccurrenceKey: occurrenceKey,
                 ...(run ? { recipient: { kind: 'execution_run', runId: run.runId } } : {}),
                 ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),
                 message: JSON.stringify({ requestId: dispatch.requestId, question: row.arguments,

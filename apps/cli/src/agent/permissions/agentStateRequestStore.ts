@@ -1432,7 +1432,7 @@ export class AgentStateRequestStore {
     async completeRequest({ liveQuestionAnswer, ...params }: AgentStateRequestCompletion): Promise<boolean> {
         // The completed (or fallback) entry takes its stored form with the caller's own secrets (its hosted
         // Session's or detached Run's), wherever the write runs.
-        const toStoredCompletedEntry = bindToTranscriptSecretScope(redactAgentStateRequestContent);
+        const toStoredCompletedEntry = bindToTranscriptSecretScope(prepareStoredCompletedEntry);
         if (!params.applicationAcknowledged && !params.directResponse) {
             const state = this.target.readState();
             const responseTarget = readResponseTarget(state?.requests?.[params.requestId]?.responseTarget);
@@ -1718,7 +1718,7 @@ export class AgentStateRequestStore {
         isCurrent?: () => boolean;
     }>): Promise<boolean> {
         // The completed entry takes its stored form with the caller's own secrets, wherever the write runs.
-        const toStoredCompletedEntry = bindToTranscriptSecretScope(redactAgentStateRequestContent);
+        const toStoredCompletedEntry = bindToTranscriptSecretScope(prepareStoredCompletedEntry);
         const completedRequestIds = new Set<string>();
         let didRecordCompletedRequest = false;
         const publication = this.pendingPublications.get(params.requestId);
@@ -2229,10 +2229,11 @@ export class AgentStateRequestStore {
         void delivery.then(async (delivered) => {
             if (!delivered) return;
             await this.updateAgentStateAndWait((currentState) => {
+                const entry = clonePlainObjectToNullProto(currentState.completedRequests?.[dispatch.requestId]);
+                if (!entry || !isSameAgentStateRequestOccurrence(entry, dispatch.completedRequest)) return currentState;
                 const completedRequests = cloneStringKeyedRecordToNullProto<AgentStateCompletedEntry>(currentState.completedRequests);
-                const entry = clonePlainObjectToNullProto(completedRequests[dispatch.requestId]);
-                if (!entry || !deepEqual(entry.responseTarget, dispatch.responseTarget)) return currentState;
                 delete entry.responseTarget;
+                delete entry.questionReplyByOccurrence;
                 if (
                     entry.turnTerminalV1 === true
                     && !retainsPermissionGrant(entry)
@@ -2388,6 +2389,14 @@ export function isSameAgentStateCompletedGrant(
     };
     return deepEqual(storedForm(stored), storedForm({ ...completion.extraCompletedFields,
         allowedTools: completion.allowedTools, updatedPermissions: completion.updatedPermissions }));
+}
+
+function prepareStoredCompletedEntry(entry: Record<string, unknown>): void {
+    redactAgentStateRequestContent(entry);
+    if (entry.status === 'approved' && readResponseTarget(entry.responseTarget)?.kind === 'session_question_answer') {
+        // Choose the ID format before first delivery; retained legacy completions are replayed as stored.
+        entry.questionReplyByOccurrence = true;
+    }
 }
 
 /**
