@@ -63,7 +63,7 @@ it.each(['approve', 'reject', 'cancel', 'cancel during consent', 'Session ends d
             },
             async dispatchPageCommand({ method, params }) {
                 if (method === 'Page.getFrameTree') {
-                    return { frameTree: { frame: { id: 'main', url: input.target.url } } };
+                    return { frameTree: { frame: { id: 'main', loaderId: 'capture-loader', url: input.target.url } } };
                 }
                 if (method === 'Runtime.evaluate' && params?.expression === 'document.readyState') {
                     return { result: { value: 'complete' } };

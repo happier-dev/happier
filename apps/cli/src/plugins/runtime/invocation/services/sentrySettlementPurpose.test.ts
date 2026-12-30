@@ -34,9 +34,9 @@ const secondary = { service, accountId: 'secondary' };
 describe('deployment settlement through Sentry discovery custody', () => {
     it.each([
         { scenario: 'discovery selection alone', second: [], requester: 'owner', expected: 'applied', writeAs: 'primary' },
-        { scenario: 'disjoint organizations across accounts', second: [secondOrg], requester: 'owner', expected: 'uncertain', writeAs: null },
+        { scenario: 'disjoint organizations across accounts', second: [secondOrg], requester: 'owner', expected: 'applied', writeAs: 'primary' },
         { scenario: 'the same organization across accounts', second: [firstOrg], requester: 'owner', expected: 'applied', writeAs: 'primary' },
-        { scenario: 'overlapping organizations with one covering account', second: [firstOrg, secondOrg], requester: 'owner', expected: 'applied', writeAs: 'secondary' },
+        { scenario: 'an additional organization on the second account', second: [firstOrg, secondOrg], requester: 'owner', expected: 'applied', writeAs: 'primary' },
         { scenario: 'a different requester', second: [], requester: 'guest', expected: 'failed', writeAs: null },
     ])('$scenario gives $expected', async ({ second, requester, expected, writeAs }) => {
         const ownerAccountId = 'owner';

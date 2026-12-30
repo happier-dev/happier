@@ -215,7 +215,7 @@ describe('createSessionTurnLifecycle', () => {
     it.each([
         { reason: 'machine_unavailable', code: 'permission_denied', preview: 'This operation is not permitted.' },
         { reason: 'grant_missing', code: 'credential_unavailable', preview: 'The selected credential is unavailable.' },
-        { reason: 'resource_changed', code: 'resource_changed', issueCode: 'team_credential', preview: 'Shared Team credential refused the request' },
+        { reason: 'resource_changed', code: 'resource_changed', issueCode: 'team_credential', preview: 'Choose it again for a new Session.' },
     ])('publishes the retained Home refusal for $reason instead of a native sign-in error', async ({ reason, code, issueCode, preview }) => {
         const mutations: SessionTurnMutationV1[] = [];
         const sessionId = 'lent-account-session';
