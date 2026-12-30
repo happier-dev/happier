@@ -86,7 +86,10 @@ export function describeWaitingDefault(waiting: Readonly<{ memberName: string | 
 }
 
 export type DiscussionRecipientSelection = Omit<RecipientMultiSelectModel<DiscussionDraftRecipientV2>, 'removedRecipients'> & Readonly<{
-    withMentions(mentions: readonly ComposerStructuredInputMention[]): RecipientMultiSelectModel<DiscussionDraftRecipientV2>;
+    withMentions(mentions: readonly ComposerStructuredInputMention[]): RecipientMultiSelectModel<DiscussionDraftRecipientV2>
+        & Partial<Pick<DiscussionRecipientSelection, 'toggleCrew'>>;
+    /** Asks a Crew by its members' ids, or takes them all back. Absent while the message itself says whom it asks. */
+    toggleCrew?(memberIds: readonly string[]): void;
     waitingDefault?: WaitingDefault;
     labelRecipient(recipient: DiscussionDraftRecipientV2): string;
     removedRecipients: readonly DiscussionParticipantRefV1[];
@@ -221,7 +224,21 @@ export function useDiscussionRecipientSelection(input: Readonly<{
             if (waitingDefault?.kind === 'awaitingInviter') return { checkedIds: [RECIPIENT_NOBODY_ID], summaryDetail: describeWaitingDefault(waitingDefault), summaryWraps: true as const };
             return answers.answers ? { ...everyone, checkedIds: [RECIPIENT_NOBODY_ID] } : everyone;
         })();
-        const base = { ...model, ...ordinary };
+        const defaultId = responder ? discussionRecipientKey(promote(responder)) : null;
+        const toggleCrew = (memberIds: readonly string[]) => {
+            const others = saved.filter(recipient => !memberIds.includes(discussionRecipientKey(recipient)));
+            const holdsDefault = defaultId !== null && memberIds.includes(defaultId);
+            if (ordinary.checkedIds?.some(id => memberIds.includes(id))) {
+                if (others.length !== saved.length) input.draft.setRecipients(others);
+                if (holdsDefault && others.length === 0) choice?.setAskNobody(true);
+                return;
+            }
+            if (askNobody) choice?.setAskNobody(false);
+            if (others.length !== saved.length || (holdsDefault && saved.length === 0)) return;
+            const first = memberIds.map(id => participants.get(id)).find(recipient => recipient !== undefined);
+            if (first) input.draft.setRecipients([...saved, first]);
+        };
+        const base = { ...model, ...ordinary, ...(replyingTo === undefined ? { toggleCrew } : {}) };
         return {
             ...base,
             waitingDefault,

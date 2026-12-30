@@ -110,6 +110,53 @@ describe('Discussion recipient chip model', () => {
         expect(hook.getCurrent().prepareContent(content)).toEqual(content);
         await hook.unmount();
     });
+    it('asks a Crew with one press and takes it back with the next, whoever answers by default', async () => {
+        const scope = { serverId: 'crew-home', accountId: 'owner' };
+        const address = { kind: 'discussion' as const, discussionId: 'crew-press' };
+        const member = (id: string, answerPolicy: string) => ({
+            participant: { kind: 'model', participantSlotId: id },
+            launch: { kind: 'crew_member', crewId: 'crew', crewRowId: id, display: { name: id, agentIdentity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
+            sessionId: null, answerPolicy, createdAt: 1,
+        });
+        const roster = DiscussionParticipantsListResponseV1Schema.parse({
+            discussionId: address.discussionId, ownerAccountId: 'owner', access: 'owner', grants: [],
+            participants: [member('reader', 'reads_only'), member('lead', 'when_addressed'), member('writer', 'when_addressed')],
+        });
+        const crew = ['model:reader', 'model:lead', 'model:writer'];
+        const slot = (participantSlotId: string) => ({ kind: 'model' as const, participantSlotId });
+        const label = () => 'Owner';
+        const hook = await renderHook(({ defaultResponder, replyingTo }: Readonly<{
+            defaultResponder: DiscussionAnswerChoice['defaultResponder']; replyingTo?: string | null }>) => {
+            const [askNobody, setAskNobody] = React.useState(false);
+            const answerChoice = React.useMemo(() => ({ defaultResponder, askNobody, setAskNobody }), [askNobody, defaultResponder]);
+            const draft = useDiscussionDraft({ scope, address });
+            return { draft, askNobody, selection: useDiscussionRecipientSelection({ draft, roster, label, answerChoice, replyingTo }) };
+        }, { initialProps: { defaultResponder: null } });
+        const press = () => act(() => hook.getCurrent().selection.toggleCrew?.(crew));
+        // Nobody answers by default: the first member that may answer is asked, then nobody again.
+        press();
+        expect(hook.getCurrent().draft.recipients).toEqual([slot('lead')]);
+        expect(hook.getCurrent().selection.checkedIds).toEqual(['model:lead']);
+        press();
+        expect(hook.getCurrent().draft.recipients).toEqual([]);
+        // A member answers by default: pressing leaves it out for this message and brings it back.
+        await hook.rerender({ defaultResponder: slot('writer') });
+        press();
+        expect(hook.getCurrent().askNobody).toBe(true);
+        press();
+        expect(hook.getCurrent().askNobody).toBe(false);
+        expect(hook.getCurrent().draft.recipients).toEqual([]);
+        expect(hook.getCurrent().selection.checkedIds).toEqual(['model:writer']);
+        // Another member was named instead: taking the Crew back asks nobody, not its default.
+        act(() => hook.getCurrent().selection.toggle('model:lead'));
+        press();
+        expect(hook.getCurrent().draft.recipients).toEqual([]);
+        expect(hook.getCurrent().selection.checkedIds.filter(id => crew.includes(id))).toEqual([]);
+        // A reply already says whom it asks.
+        await hook.rerender({ defaultResponder: slot('writer'), replyingTo: null });
+        expect(hook.getCurrent().selection.toggleCrew).toBeUndefined();
+        await hook.unmount();
+    });
     it('drops removed recipients before addressing and reports them without erasing persisted intent while the roster loads', async () => {
         const scope = { serverId: 'recipient-home', accountId: 'owner' };
         const address = { kind: 'discussion' as const, discussionId: 'discussion' };

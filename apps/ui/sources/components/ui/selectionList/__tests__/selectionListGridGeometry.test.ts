@@ -127,6 +127,25 @@ describe('buildSelectionListGridGeometry', () => {
         expect(resolveSelectionListSectionColumnSpan(2, 3, false, true)).toBe(1);
     });
 
+    it('stands tiles that carry a sentence two across beside tiles that stand three across', () => {
+        const geometry = buildSelectionListGridGeometry({
+            groups: [
+                { id: 'crews', options: ['shop', 'press', 'night'].map(id => ({ id, focusable: true, subtitleLines: 2 })) },
+                allFocusable('agents', ['csv', 'pr', 'docs']),
+            ],
+            columnCount: 3,
+            sections: { listTiles: false, listColumns: false, tileSectionIds: new Set(['crews', 'agents']) },
+        });
+        expect(geometry.cells.map((cell) => [cell.optionId, cell.row, cell.column])).toEqual([
+            ['shop', 0, 0],
+            ['press', 0, 1],
+            ['night', 1, 0],
+            ['csv', 2, 0],
+            ['pr', 2, 1],
+            ['docs', 2, 2],
+        ]);
+    });
+
     it('lays out only the tile sections of a list of rows in columns, its rows standing in one column', () => {
         const geometry = buildSelectionListGridGeometry({
             groups: [allFocusable('people', ['ana', 'bo', 'cy']), allFocusable('agents', ['csv', 'pr'])],

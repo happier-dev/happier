@@ -5,7 +5,6 @@ import { CrewMark } from '@/agents/presentation/CrewMark';
 import { useRoleCatalog } from '@/components/roles/catalog/useRoleCatalog';
 import { crewMarkAgentIds, useCrewMarkIds } from '@/components/settings/crews/crewMarks';
 import { crewRowTitle } from '@/components/settings/crews/crewRowPresentation';
-import { ICON_SIZE } from '@/components/ui/icons/Icon';
 import type { SelectionListOption, SelectionListSectionDescriptor } from '@/components/ui/selectionList';
 import { rankOptionsByQuery } from '@/components/ui/selectionList/SelectionListRenderPlan';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -16,6 +15,9 @@ import { DiscussionCrewInvite } from './DiscussionCrewInvite';
 import { readCrewDraftLaunch, type DiscussionCrewInviteInput, type QueuedDiscussionAgent } from './draftDiscussionAgents';
 import { useDiscussionCrewPicker, type DiscussionCrewPickerMember } from './useDiscussionCrewPicker';
 import type { DiscussionParticipantRoster } from './useDiscussionParticipantManagement';
+
+/** The square of agent marks on a Crew's card. */
+const CREW_CARD_MARK_PX = 26;
 
 /**
  * Crews in a Discussion's Invite. A Crew is never a participant itself: choosing one shows its members in place of the
@@ -63,10 +65,12 @@ export function useDiscussionCrewInvite(input: Readonly<{
         if (crews.length === 0 && !errorCode) return null;
         const options = crews.map((crew): SelectionListOption => ({
             id: `crew:${crew.crewId}`, testID: `discussion-invite.crew:${crew.crewId}`, label: crew.name,
-            // Who is in it; once some are chosen for a new Discussion, how many.
+            // How it takes part; once some are chosen for a new Discussion, how many.
             subtitle: drafted.has(crew.crewId) ? t('session.collaboration.discussion.controls.crewAgents', { count: drafted.get(crew.crewId)?.crewRowIds.length ?? 0 })
-                : crew.marks.map(mark => crewRowTitle(mark, mark.roleId ? roleById.get(mark.roleId) : undefined, roles.status)).join(', '),
-            icon: <CrewMark icon={crew.icon} agentIds={crewMarkAgentIds(crew, markId)} size={ICON_SIZE.sm} />,
+                : t('session.collaboration.discussion.controls.crewComesAsleep'),
+            subtitleLines: 3,
+            searchText: crew.marks.map(mark => crewRowTitle(mark, mark.roleId ? roleById.get(mark.roleId) : undefined, roles.status)).join(' '),
+            icon: <CrewMark icon={crew.icon} agentIds={crewMarkAgentIds(crew, markId)} size={CREW_CARD_MARK_PX} presentation="cluster" />,
             onSelect: () => setCrewId(crew.crewId),
         }));
         return { kind: 'static', id: 'participant-crews', title: t('crews.title'), options: [...rankOptionsByQuery(options, query),

@@ -737,7 +737,7 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
     return (
       <View {...cardWrapperProps}>
         <SelectionListTile selected={isSelected} disabled={props.option.disabled === true} reached={false}
-          checkbox={isCheckbox} icon={icon} title={labelContent ?? optionLabel} fact={displayedSubtitle}
+          checkbox={isCheckbox} icon={icon} title={labelContent ?? optionLabel} fact={displayedSubtitle} factLines={props.option.subtitleLines}
           factControl={rightAccessory} renderPressable={body => <View style={tileStyles.pressable}>{body}</View>} />
         {expandedContent}
       </View>
@@ -836,6 +836,7 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
       title={labelContent ?? optionLabel}
       highlightQuery={titleHighlightQuery}
       fact={displayedSubtitle}
+      factLines={props.option.subtitleLines}
       factControl={tileOutsideAccessory ? rightAccessory : undefined}
       renderPressable={renderTilePressable}
       checkTestID={selectionListTestId(props.rootTestID, props.stepId, 'option-checkbox', props.option.id)}

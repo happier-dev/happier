@@ -983,7 +983,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
     const gridGeometry = React.useMemo(() => {
         if (virtualizedOptionSource) return null;
         if (columnCount <= 1) return null;
-        const groups: Array<{ id: string; options: Array<{ id: string; focusable: boolean; command: boolean }> }> = [];
+        const groups: Array<{ id: string; options: Array<{ id: string; focusable: boolean; command: boolean; subtitleLines?: number }> }> = [];
         for (const sectionPlan of renderPlan) {
             if (!sectionPlanRendersOptions(sectionPlan)) continue;
             if (sectionPlan.options.length === 0) continue;
@@ -994,6 +994,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
                     id: option.id,
                     focusable: sectionFocusable && option.disabled !== true,
                     command: option.command === true,
+                    ...(option.subtitleLines === undefined ? {} : { subtitleLines: option.subtitleLines }),
                 })),
             });
         }

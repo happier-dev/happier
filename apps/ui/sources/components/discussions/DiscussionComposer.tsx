@@ -54,6 +54,7 @@ import { t } from '@/text';
 import { DISCUSSION_MODEL_SUGGESTION_KEY_PREFIX, orderDiscussionMentionSuggestions } from './discussionMentionOrder';
 import type { DiscussionHomeAddress } from './discussionDetailsTarget';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
+import { DiscussionComposerCrew, type DiscussionComposerCrewGroup } from './DiscussionComposerCrew';
 import { DiscussionComposerMount } from './DiscussionComposerMount';
 import { DiscussionComposerPluginContributions } from './DiscussionComposerPluginContributions';
 import { createMentionActionChip } from '@/components/sessions/agentInput/definitions/createMentionActionChip';
@@ -191,7 +192,9 @@ export function DiscussionComposer(props: Readonly<{
     /** The page's own composer controls after `@` (a running Discussion's Run…). */
     extraActionChips?: readonly AgentInputExtraActionChip[];
     /** Who this draft addresses by default (C3 DISC-18): the session Send to chip, leading the rail. */
-    recipients?: RecipientMultiSelectModel<unknown> & Partial<Pick<DiscussionRecipientSelection, 'withMentions'>>;
+    recipients?: RecipientMultiSelectModel<unknown> & Partial<Pick<DiscussionRecipientSelection, 'withMentions' | 'toggleCrew'>>;
+    /** The Crews this person invited: they look over the field, and a press asks one. */
+    crews?: readonly DiscussionComposerCrewGroup[];
     /**
      * A New Discussion's chosen invitees: before a roster exists they are who `@` can address in the
      * first message (C3 §6.1), with the names the page already resolved for them.
@@ -576,6 +579,12 @@ export function DiscussionComposer(props: Readonly<{
     const recipients = React.useMemo(() => props.recipients?.withMentions?.(composerMentions) ?? props.recipients,
         [composerMentions, props.recipients]);
     const addressing = readDiscussionAddressing(recipients);
+    const answerableIds = React.useMemo(() => new Set(recipients?.targets.flatMap(target => target.disabled ? [] : [target.id])), [recipients?.targets]);
+    const askCrew = recipients?.toggleCrew;
+    const toggleCrew = React.useMemo(() => askCrew && ((memberIds: readonly string[]) => {
+        askCrew(memberIds);
+        focusRequestRef.current?.();
+    }), [askCrew]);
     const placeholder = externalComment?.placeholder ?? props.placeholder ?? (addressing.namedLabel === null
         ? t('session.collaboration.discussion.messagePlaceholder') : t('session.collaboration.discussion.controls.writeTo', { name: addressing.namedLabel }));
     const attachChip = React.useMemo(() => createAttachmentActionChip({
@@ -656,6 +665,9 @@ export function DiscussionComposer(props: Readonly<{
         />
     ) : undefined;
     const sendLabel = externalComment?.sendLabel ?? props.sendLabel ?? (documentPanel ? t('common.send') : undefined);
+    const crewFaces = recipients && props.crews?.length && !documentPanel ? <DiscussionComposerCrew crews={props.crews} serverId={scope.serverId}
+        phone={composerWidth !== null && !hintFits} askedIds={recipients.checkedIds ?? recipients.selectedIds}
+        answerableIds={answerableIds} onToggle={controlsDisabled ? undefined : toggleCrew} /> : null;
     const readDocument = React.useCallback(() => ({ ...latestRef.current, revision: revisionRef.current }), []);
     const renderInput = (binding: Partial<React.ComponentProps<typeof AgentInput>> = {}, focusChanged?: (focused: boolean) => void) => {
         return (
@@ -664,6 +676,7 @@ export function DiscussionComposer(props: Readonly<{
                 onComposerFocusRequestChange={focusRequestListener(binding.onComposerFocusRequestChange)}
                 extraActionChips={binding.extraActionChips ?? mentionChips}
                 trailingAccessory={audienceControl ?? addressingHint}
+                statusCard={crewFaces} collapseEmptyStatusRow={crewFaces !== null}
                 attachmentRowItems={attachmentRowItems} attachmentsLoading={attachments.draftsLoading}
                 onAttachmentsAdded={externalComment === undefined && availability === 'available' && !controlsDisabled ? attachments.addWebFiles : undefined}
                 hasSendableAttachments={externalComment === undefined && (attachments.hasSendableAttachments || (entries?.length ?? 0) > 0)}

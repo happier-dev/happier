@@ -14,8 +14,8 @@ type CrewMarkProps = Readonly<{
   /** The resolved display mark ids in roster order, with the lead first when known. */
   agentIds: readonly (string | null)[];
   size: number;
-  /** The card and page head have room for the full stack. Lists use the default icon slot. */
-  presentation?: 'slot' | 'stack';
+  /** The card and page head have room for the full stack. Lists use the default icon slot. `cluster`: up to four in a square. */
+  presentation?: 'slot' | 'stack' | 'cluster';
   color?: string;
   testID?: string;
 }>;
@@ -58,6 +58,20 @@ export function CrewMark({ icon, agentIds, size, presentation = 'slot', color, t
     );
   }
 
+  if (presentation === 'cluster' && agentIds.length > 1) {
+    const disc = Math.round(size * 0.56);
+    return (
+      <View testID={testID} aria-hidden style={[styles.slot, { width: size, height: size }]}>
+        {agentIds.slice(0, 4).map((agentId, index) => (
+          <View key={`${agentId ?? 'unknown'}:${index}`} style={[styles.disc, styles.clusterDisc,
+            { width: disc, height: disc, borderRadius: disc / 2 }, index < 2 ? { top: 0 } : { bottom: 0 }, index % 2 === 0 ? { start: 0 } : { end: 0 }]}>
+            <AgentIcon agentId={agentId} size={Math.round(disc * 0.62)} color={color} />
+          </View>
+        ))}
+      </View>
+    );
+  }
+
   const marks = selectMarkIds(agentIds, 2);
   return (
     <View testID={testID} aria-hidden style={[styles.slot, { width: size, height: size }]}>
@@ -78,5 +92,6 @@ const styles = StyleSheet.create((theme) => ({
   bottom: { position: 'absolute', bottom: 0, end: 0 },
   stack: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
   disc: { alignItems: 'center', justifyContent: 'center', backgroundColor: theme.colors.surface.base },
+  clusterDisc: { position: 'absolute', borderWidth: 1, borderColor: theme.colors.border.default },
   overflow: { color: theme.colors.text.secondary, fontVariant: ['tabular-nums'] },
 }));

@@ -272,6 +272,7 @@ export function createReanimatedModuleMock(options: ReanimatedModuleMockOptions 
     } as const;
 
     return {
+        cubicBezier: (...points: readonly number[]) => ({ points }),
         __esModule: true,
         default: Animated,
         ...Animated,

@@ -13,7 +13,7 @@ import { SELECTION_LIST_TILE_MIN_HEIGHT_PX } from './_constants';
 
 /**
  * One choice of a tile list (`optionPresentation: 'tile'`, lab qa-1216 agent picker): its mark, its name on two lines
- * at most and one line of fact under it. Chosen, the tile takes an ink border and its check; otherwise the check's box
+ * at most and one line of fact under it (`factLines` for a sentence, on the wider tile). Chosen, the tile takes an ink border and its check; otherwise the check's box
  * shows only under the pointer or the keyboard. A choice that cannot be used is dimmed and its line says why.
  *
  * The press target is the option's own pressable (`children`), so the list keeps its keyboard, ARIA and activation.
@@ -32,6 +32,7 @@ export function SelectionListTile(
     title: React.ReactNode;
     highlightQuery?: string;
     fact?: React.ReactNode;
+    factLines?: number;
     factControl?: React.ReactNode;
     /** Renders the press target around the tile's body. */
     renderPressable: (body: React.ReactElement) => React.ReactElement;
@@ -62,7 +63,7 @@ export function SelectionListTile(
       props.fact != null &&
       props.fact !== '' ? (
         typeof props.fact === 'string' ? (
-          <Text numberOfLines={1} style={styles.fact}>
+          <Text numberOfLines={props.factLines ?? 1} style={styles.fact}>
             {props.fact}
           </Text>
         ) : (
@@ -211,7 +212,7 @@ const styles = StyleSheet.create((theme) => ({
     paddingBottom: theme.space.s10,
   },
   mark: {
-    height: ICON_SIZE.md,
+    minHeight: ICON_SIZE.md,
     justifyContent: 'center',
     alignItems: 'flex-start',
     marginBottom: theme.space.s10,

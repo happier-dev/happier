@@ -121,6 +121,8 @@ import { randomUUID } from '@/platform/randomUUID';
 import { createDiscussionClient, type DiscussionClientOutcome, type DiscussionExecutableParticipantInviteOutcome } from '@/sync/api/discussions/discussionActions';
 import { prepareDiscussionParticipantMentions } from './prepareDiscussionParticipantMentions';
 import type { DiscussionComposerPresentation, DiscussionComposerValue } from './DiscussionComposer';
+import type { DiscussionComposerCrewGroup } from './DiscussionComposerCrew';
+import { isDiscussionCrewParticipantLaunch } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
 import {
     useServerCredentialAccountScopeBindings,
     type ServerCredentialAccountScopeBinding,
@@ -1552,6 +1554,21 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         return roster !== null && current?.dataKey === dataKey && current.roster === roster && current.lastSeq === lastSeq;
     }, [dataKey, lastSeq, roster]);
     const crewGroups = useDiscussionCrewGroups(roster, props.scope);
+    // Only whoever invited a Crew reads which one it is, so only they see it behind the field.
+    const composerCrews = React.useMemo(() => {
+        const crews = new Map<string, DiscussionComposerCrewGroup['members'][number][]>();
+        for (const row of roster?.participants ?? []) {
+            if (!('launch' in row) || !isDiscussionCrewParticipantLaunch(row.launch)) continue;
+            const recipient: DiscussionDraftRecipientV2 = row.sessionId ? { kind: 'session', sessionId: row.sessionId } : row.participant;
+            const members = crews.get(row.launch.crewId) ?? [];
+            members.push({ id: discussionRecipientKey(recipient), sessionId: row.sessionId, mark: recipientIcon(recipient) });
+            crews.set(row.launch.crewId, members);
+        }
+        return [...crews].flatMap(([crewId, members]): DiscussionComposerCrewGroup[] => {
+            const name = crewGroups.get(crewId)?.name;
+            return name === undefined ? [] : [{ crewId, name, members }];
+        });
+    }, [crewGroups, recipientIcon, roster?.participants]);
     const items = React.useMemo(() => placeDiscussionCrewInvitations(placeDiscussionMadeTasks<DiscussionDisplayMessage>(threadItems, linkedTasks.filter(task => task.mine)), invitationsWait ? [] : crewInvitations),
         [crewInvitations, invitationsWait, linkedTasks, threadItems]);
     // Reveal a linked message once. The newest one is already where the thread opens.
@@ -2386,7 +2403,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
             isSendDisabled: sendDisabled || replyDestinationUnavailable || reviewedAudience.status === 'loading' || reviewedAudience.status === 'unavailable',
             onSend: (content, attachments) => { setLifecycleFailure(null); void send(content, attachments, { askNobody, reviewedAudience: reviewedAudience.status === 'ready' ? reviewedAudience.receipt : undefined }); },
             onCarriesMaterialChange: setDraftCarriesMaterial, onChange: draft.setComposer, draftAddress,
-            prepareParticipantMentions, extraActionChips: runChips, recipients: guestComment ? undefined : recipientSelection, externalComment: guestComment, placeholder: guestComment?.placeholder, contextItems, ...props.composerPresentation } : null}
+            prepareParticipantMentions, extraActionChips: runChips, recipients: guestComment ? undefined : recipientSelection, crews: composerCrews, externalComment: guestComment, placeholder: guestComment?.placeholder, contextItems, ...props.composerPresentation } : null}
     />;
 }
 
