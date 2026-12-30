@@ -261,7 +261,7 @@ it.each([
         expect(screen!.findByTestId('restore-manual-secret-error'),
             JSON.stringify({ requests, pending: screen!.findByTestId('restore-manual-submit')?.props.loading })).not.toBeNull();
     }, { timeout: integrationTimeout });
-    expect(screen.findByTestId('restore-manual-secret-error')?.props.children).toBe('errors.authenticationFailed');
+    expect(screen.findByTestId('restore-manual-secret-error')?.props.children).toBe('errors.recoveryKeyDoesNotOpenAccount');
     expect(requests.filter(request => request.path === '/v1/auth')).toEqual([
         { origin: homeUrl, path: '/v1/auth', method: 'POST', status: 401 },
         { origin: homeUrl, path: '/v1/auth', method: 'POST', status: 401 },
