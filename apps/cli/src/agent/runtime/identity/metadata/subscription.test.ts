@@ -347,6 +347,28 @@ describe('subscribeSessionRuntimePublicationToMetadata', () => {
     } finally { stop(); }
   });
 
+  it('publishes the capabilities of an Agent that declares what its Stop ends', () => {
+    const harness = createHarness();
+    let metadata = createRuntimePublicationMetadata();
+    harness.session.updateMetadata.mockImplementation(async updater => { metadata = updater(metadata); });
+    const stop = subscribeSessionRuntimePublicationToMetadata({
+      session: harness.session, sessionState: harness.sessionState, runtime: harness.runtime,
+    });
+    const sessionCapabilities = {
+      sessionListing: 'supported',
+      sessionFork: { conversation: 'supported', fromMessage: 'unsupported' },
+      sessionRollback: { conversation: 'unsupported' },
+    };
+    try {
+      harness.publish({ fact: 'runtimeCapabilities', value: {
+        localControl: { supported: false },
+        sessionCapabilities: { ...sessionCapabilities, stopScope: { smallHelpers: 'ends', backgroundCommands: 'ends' } },
+      } });
+      // The Agent catalog answers what Stop ends; the Session keeps its other facts.
+      expect(metadata.agentRuntimeCapabilitiesV1).toEqual({ localControl: { supported: false }, sessionCapabilities });
+    } finally { stop(); }
+  });
+
   it('publishes the protected startup capability and facet snapshots through daemon custody', async () => {
     const harness = createHarness({ providerSessionId: 'native-open' });
     const nativeCapabilities = { localControl: { supported: false } };

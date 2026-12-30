@@ -389,6 +389,12 @@ export function readRuntimeCapabilitiesFact(
     const { providerContinuations: _hostOnly, ...sessionCapabilities } = capabilities;
     capabilities = sessionCapabilities;
   }
+  const declared = readRecord(readRecord(capabilities).sessionCapabilities);
+  if ('stopScope' in declared) {
+    // The Agent catalog answers this one, for the same reason.
+    const { stopScope: _catalogOnly, ...sessionCapabilities } = declared;
+    capabilities = { ...readRecord(capabilities), sessionCapabilities };
+  }
   const facts = SessionOwnerRuntimeFactsSchema.shape.agentRuntimeCapabilitiesV1.safeParse(capabilitySelection ? {
     ...(capabilities !== null && typeof capabilities === 'object' && !Array.isArray(capabilities) ? capabilities : {}),
     capabilitySelection,

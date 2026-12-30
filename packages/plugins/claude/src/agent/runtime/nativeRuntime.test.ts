@@ -617,10 +617,13 @@ describe('createClaudeNativeRuntime', () => {
         // client or the SDK's exclusive local/remote switch surface.
         expect(session.runtimeCapabilities?.localControl).toMatchObject({ supported: false });
       }
-      // The host keeps this one for itself; the others are facts of the Session.
-      const { providerContinuations, ...sessionFacts } = session.runtimeCapabilities ?? {};
+      // The host keeps the first for itself and the Agent catalog answers the second; the others are facts of the Session.
+      const { providerContinuations, sessionCapabilities, ...sessionFacts } = session.runtimeCapabilities ?? {};
       expect(providerContinuations).toEqual({ supported: true });
-      const metadata = SessionOwnerMetadataV1Schema.parse({ v: 1, runtime: { agentRuntimeCapabilitiesV1: sessionFacts } });
+      const { stopScope: _catalogOnly, ...sessionCapabilityFacts } = { stopScope: undefined, ...sessionCapabilities };
+      const metadata = SessionOwnerMetadataV1Schema.parse({ v: 1, runtime: {
+        agentRuntimeCapabilitiesV1: { ...sessionFacts, sessionCapabilities: sessionCapabilityFacts },
+      } });
       expect(metadata.runtime?.agentRuntimeCapabilitiesV1?.backend?.session?.media?.acceptsImageInput?.supported)
         .toBe(!unifiedTerminalEnabled);
       const prepare = session.prepareTerminalPresentation;
