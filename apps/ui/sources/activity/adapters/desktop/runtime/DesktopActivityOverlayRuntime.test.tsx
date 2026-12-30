@@ -1403,10 +1403,14 @@ describe('DesktopActivityOverlayRuntime', () => {
         syncCanonicalSessionListState();
         const { DesktopActivityOverlayRuntime } = await import('./DesktopActivityOverlayRuntime');
         await renderScreen(<DesktopActivityOverlayRuntime />);
-        await waitForHomeGovernance(() => expect(syncDesktopActivityOverlayMock.mock.calls.at(-1)?.[0]?.model.expanded.cards
-            ?.find(card => card.kind === 'permission_request')?.actions?.some(action => action.id === 'mcp_always_allow')).toBe(true));
-        await act(async () => dispatchDesktopInteraction({ requestId: 'mcp-click', actionIdentifier: 'overlay-mcp-always-allow',
-            data: { sessionId: 'session-1', serverId: 'server-1', requestId: 'permission-1' } }));
+        const alwaysAllow = () => syncDesktopActivityOverlayMock.mock.lastCall?.[0]?.model.expanded.cards
+            ?.find(card => card.kind === 'permission_request')?.actions?.find(action => action.id === 'mcp_always_allow');
+        await waitForHomeGovernance(() => expect(alwaysAllow()).toBeDefined());
+        const offer = alwaysAllow();
+        if (!offer) throw new Error('Expected the desktop Always allow offer');
+        await act(async () => dispatchDesktopInteraction({
+            requestId: 'mcp-click', actionIdentifier: offer.actionIdentifier, data: offer.data,
+        }));
         expect(emitDesktopActivityOverlayInteractionResultMock).toHaveBeenNthCalledWith(1, {
             windowLabel: 'activity_overlay', requestId: 'mcp-click', phase: 'admitted', ok: true,
         });
