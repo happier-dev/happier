@@ -697,12 +697,12 @@ run_there() {
       [ -z "$one" ] || git -C "$root" apply --cached "$one" || { say "$one does not apply to $base"; exit 1; }
     done <<<"$patches"
   fi
-  size=large needs=-; [ -z "$base" ] || size=small
+  size=large; [ -z "$base" ] || size=small
   case "$folder $*" in
     # Builds every package before the first test.
     *apps/cli*vitest.integration.config*) size=large ;;
-    # Starts a Server, a daemon and an Agent, often with a database in Docker.
-    *.slow.e2e.test.*) size=large needs=docker ;;
+    # Starts a Server, a daemon and an Agent.
+    *.slow.e2e.test.*) size=large ;;
     *.test.[cmjt]*|*.spec.[cmjt]*) size=small ;;
     # The check after each landing reads the types of all small packages in one run.
     *landed/check.mjs\ --types*) size=small ;;
@@ -713,9 +713,9 @@ run_there() {
     *typecheck*|*runTypeScriptCli*) size=large ;;
   esac
   [ -z "$large" ] || size=large
-  needs=${docker:-$needs}${arch:+,$arch}
-  # A worker chosen by name was not asked before; a file name alone does not make it refuse.
-  insist=-; [ -z "$target" ] || insist=${docker:--}${arch:+,$arch}
+  needs=${docker:--}${arch:+,$arch}
+  # A worker chosen by name was not asked before.
+  insist=-; [ -z "$target" ] || insist=$needs
   # All checkouts of one repository share their installations.
   id=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir) || exit 1
   # Launchers that wait share what a worker answered.

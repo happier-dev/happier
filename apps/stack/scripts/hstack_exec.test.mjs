@@ -670,8 +670,8 @@ test('of several workers that fit, the one with the most free memory is taken', 
   // The names must not decide.
   assert.equal(order(['a', 'b']), 'a');
   assert.equal(order(['d', 'c']), 'd');
-  // A journey starts its database in Docker, which the first of the two does not have.
-  assert.equal(order(['e', 'f'], ['suites/a.slow.e2e.test.ts']), 'f');
+  // A journey waits in the same line as any other large run. The few that need Docker say so, as below.
+  assert.equal(order(['e', 'f'], ['suites/a.slow.e2e.test.ts']), 'e');
   // What is compiled for one type of computer is no use when the other type made it.
   assert.equal(order(['g', 'h'], [], ['--arch=x64']), 'h');
   assert.equal(order(['i', 'j'], [], ['--arch=arm64']), 'i');
