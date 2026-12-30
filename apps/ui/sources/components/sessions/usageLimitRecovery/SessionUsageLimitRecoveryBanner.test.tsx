@@ -109,7 +109,9 @@ describe('overload recovery countdown', () => {
         expect(screen.getTextContent()).toContain(t('session.runtimeFailure.providerCreditExhausted'));
         expect(screen.getTextContent()).not.toContain(t('usage.board.plans.resetNotGiven').slice(1));
         expect(screen.getTextContent()).not.toContain(t('session.usageLimitRecovery.banner.waitingTitle'));
-        expect(screen.findByTestId('session-usageLimit-recovery-enable')).toBeNull();
+        // No reset will come for spent credit: the way on is "Resume now", once the person has added some.
+        expect(screen.findByTestId('session-usageLimit-recovery-enable')).not.toBeNull();
+        expect(screen.getTextContent()).toContain(t('session.usageLimitRecovery.actions.resumeNow'));
     });
     it('shows the typed quota cause and reset, opens account recovery, and discloses the request ID only under Details', async () => {
         const resetAtMs = futureReset();
