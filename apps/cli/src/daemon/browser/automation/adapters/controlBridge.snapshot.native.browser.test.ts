@@ -449,6 +449,25 @@ it.skipIf(!executable)('shows safe row identities in the serialized Agent Action
                     expect(await observations()).toEqual(['1', '4', installed ? 'staging' : 'fixture-focus',
                         [...(installed ? [['focusin', 'staging']] : []), ['input', 'staging'], ['change', 'staging']]]);
 
+                    await evaluatePage(`const hiddenCopy = replacement.querySelector('label').cloneNode(true);
+                        hiddenCopy.querySelector('input').value = '9';
+                        hiddenCopy.querySelector('input').style.display = 'none';
+                        replacement.querySelector('label').after(hiddenCopy);`);
+                    const hiddenSnapshot = (await readElements()).filter(element => element.name === 'Replicas');
+                    const visibleReference = hiddenSnapshot.find(element => element.context === 'Preview')?.selector;
+                    expect.soft(visibleReference, target.viewId).toBe(previewInput);
+                    expect.soft((await pick("replacement.querySelector('input')")).selectorPath, target.viewId)
+                        .toBe(previewInput);
+                    expect.soft(await run('setValue', visibleReference ?? '', '5'), target.viewId).toMatchObject({ ok: true });
+                    expect.soft(await evaluatePage("[replacement.querySelector('input').value, hiddenCopy.querySelector('input').value]"),
+                        target.viewId).toEqual(['5', '9']);
+                    await evaluatePage(`hiddenCopy.querySelector('input').style.display = ''`);
+                    expect.soft(await run('setValue', visibleReference ?? '', '8'), target.viewId)
+                        .toMatchObject({ ok: false, errorCode: 'selector_ambiguous' });
+                    expect.soft(await evaluatePage("[replacement.querySelector('input').value, hiddenCopy.querySelector('input').value]"),
+                        target.viewId).toEqual(['5', '9']);
+                    await evaluatePage("hiddenCopy.remove(); replacement.querySelector('input').value = '4'");
+
                     await evaluatePage("production.querySelector('th').textContent = 'Preview'; production.hidden = true");
                     await resetFocus();
                     expect.soft(await run('focus', previewInput), target.viewId).toMatchObject({ ok: true });

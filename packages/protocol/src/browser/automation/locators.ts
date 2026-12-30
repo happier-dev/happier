@@ -140,7 +140,12 @@ export type BrowserLocatorScopeElement = BrowserNameNode & Readonly<{
   getAttribute(name: string): string | null;
 }>;
 
-type BrowserElementContext = Readonly<{ labels: readonly string[]; inRow: boolean; ambiguousName?: string }>;
+type BrowserElementContext = Readonly<{
+  labels: readonly string[];
+  inRow: boolean;
+  ambiguousName?: string;
+  row?: BrowserLocatorScopeElement;
+}>;
 
 export function createBrowserElementContextReader(readText: typeof readBrowserLabelText) {
   const rowSelector = 'tr,[role="row"]';
@@ -181,7 +186,7 @@ export function createBrowserElementContextReader(readText: typeof readBrowserLa
       // An ambiguous explicit name can only contribute as part of the complete row.
       const ambiguousName = name && byRowName?.get(name) !== 1 ? name : undefined;
       const labels = [ambiguousName ? '' : name, full !== name ? full : ''].filter(Boolean);
-      const result = { labels, inRow: true, ambiguousName };
+      const result = { labels, inRow: true, ambiguousName, row: scope };
       rowContexts.set(scope, result);
       return result;
     },
@@ -388,6 +393,7 @@ export const BROWSER_ELEMENT_POSITION_RUNTIME = `
 /** Shared page runtime for snapshot references and a committed pick. */
 export const BROWSER_ELEMENT_REFERENCE_RUNTIME = `
     ${BROWSER_LOCATOR_READERS_RUNTIME}
+    const resolveReferenceTarget = ${resolveBrowserPointerTarget.toString()};
     const uniquelyNames = (el, selector) => {
       try {
         const matches = document.querySelectorAll(selector);
@@ -450,21 +456,35 @@ export const BROWSER_ELEMENT_REFERENCE_RUNTIME = `
       }
       const distinguished = new Map();
       for (const group of byIdentity.values()) {
-        const byLabel = new Map();
+        const entriesByLabel = new Map();
         for (const entry of group) {
           entry.repeated = group.length > 1;
-          const { labels, inRow } = readContext(entry.el);
+          const { labels, inRow, row } = readContext(entry.el);
+          entry.row = row;
           entry.labels = entry.repeated || inRow ? labels : [];
           // An ID inside a row or item that nothing tells apart may only number its place.
           entry.inRow = inRow;
           entry.placeOnly = entry.repeated && inRow;
           for (const label of entry.labels) {
-            const prior = byLabel.get(label);
-            byLabel.set(label, prior === undefined ? entry : null);
+            const matches = entriesByLabel.get(label);
+            if (matches) matches.push(entry);
+            else entriesByLabel.set(label, [entry]);
           }
         }
+        const elementByLabel = new Map();
+        for (const [label, matches] of entriesByLabel) {
+          const first = matches[0];
+          if (matches.length === 1) {
+            elementByLabel.set(label, first.el);
+            continue;
+          }
+          // Within one row, issue a reference for the same single rendered control an edit would resolve.
+          if (!first.row || matches.some(entry => entry.row !== first.row)) continue;
+          const target = resolveReferenceTarget(matches.map(entry => entry.el), el => window.getComputedStyle(el).visibility, false);
+          if (target.element) elementByLabel.set(label, target.element);
+        }
         for (const entry of group) {
-          const label = entry.labels.find(label => byLabel.get(label) === entry);
+          const label = entry.labels.find(label => elementByLabel.get(label) === entry.el);
           if (label) distinguished.set(entry, label);
         }
       }
