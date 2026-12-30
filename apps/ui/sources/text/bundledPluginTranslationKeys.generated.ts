@@ -9527,6 +9527,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.readingKeywordLists'
     | 'plugins.seo.ui.readingKeywords'
     | 'plugins.seo.ui.readingMachines'
+    | 'plugins.seo.ui.readingPosts'
     | 'plugins.seo.ui.readingReceipts'
     | 'plugins.seo.ui.readingSearchConsole'
     | 'plugins.seo.ui.readingSearchHistory'
@@ -12112,6 +12113,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.write.parentCycle'
     | 'plugins.triage.tasks.write.refused'
     | 'plugins.triage.tasks.write.saving'
+    | 'plugins.triage.tasks.write.shareFirst'
     | 'plugins.triage.tasks.write.transitionFieldsUnconfirmed'
     | 'plugins.triage.tasks.write.uncertain'
     | 'plugins.triage.tasks.write.uncertainCreate'
@@ -21918,6 +21920,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.readingKeywordLists",
   "plugins.seo.ui.readingKeywords",
   "plugins.seo.ui.readingMachines",
+  "plugins.seo.ui.readingPosts",
   "plugins.seo.ui.readingReceipts",
   "plugins.seo.ui.readingSearchConsole",
   "plugins.seo.ui.readingSearchHistory",
@@ -24503,6 +24506,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.write.parentCycle",
   "plugins.triage.tasks.write.refused",
   "plugins.triage.tasks.write.saving",
+  "plugins.triage.tasks.write.shareFirst",
   "plugins.triage.tasks.write.transitionFieldsUnconfirmed",
   "plugins.triage.tasks.write.uncertain",
   "plugins.triage.tasks.write.uncertainCreate",
