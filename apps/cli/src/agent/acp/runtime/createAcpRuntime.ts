@@ -2739,39 +2739,6 @@ export function createAcpRuntime(params: {
     return turnState;
   };
 
-  const settlePriorProviderTurnAndRebind = async (
-    priorTurn: RuntimeTurnState,
-    priorCompletion?: Promise<AcpTurnOutcome | void>,
-  ): Promise<RuntimeTurnState> => {
-    const generation = runtimeGeneration;
-    if (pendingTurnSettlement) {
-      await pendingTurnSettlement.catch((error) => {
-        logger.debug(`[${params.provider}] Prior turn settlement failed before host prompt submission`, error);
-      });
-    }
-    if (priorTurn.settlement) {
-      await priorTurn.settlement.catch((error) => {
-        logger.debug(`[${params.provider}] Prior turn settlement failed before host prompt submission`, error);
-      });
-    }
-    if (priorTurn === turnState) {
-      // The prior provider turn ended without rotating turnState (for example, status:error while
-      // adopted by the host already queued transcript flush and error surfacing onto
-      // pendingTurnSettlement, or a plain status:idle arrived without turnFinished:true).
-      if (priorTurn.turnAborted) {
-        retireCurrentTurn();
-      } else {
-        await flushCapturedTurn(priorTurn, priorCompletion ?? priorTurn.responseCompletion ?? undefined).catch((error) => {
-          logger.debug(`[${params.provider}] Failed to flush prior provider turn before host prompt submission`, error);
-        });
-      }
-    }
-    if (runtimeGeneration !== generation) {
-      throw createRejectedBeforeProviderEffectError(new Error('ACP runtime reset before prompt delivery'));
-    }
-    return rebindHostTurn();
-  };
-
   const sendPromptToProvider = async (
     prompt: string,
     callbacks: ProviderPromptSubmissionCallbacks = {},
@@ -2787,12 +2754,56 @@ export function createAcpRuntime(params: {
       );
     }
 
+    const assertRuntimeGeneration = (): void => {
+      if (runtimeGeneration !== generation) {
+        throw createRejectedBeforeProviderEffectError(new Error('ACP runtime reset before prompt delivery'));
+      }
+    };
+    const assertPromptCanReachProvider = (pending: RuntimeTurnState): void => {
+      assertRuntimeGeneration();
+      if (pending.pendingTurnOutcome?.kind === 'aborted') {
+        throw new DOMException('ACP turn was cancelled before prompt delivery', 'AbortError');
+      }
+    };
+
+    const settlePriorProviderTurnAndRebind = async (
+      priorTurn: RuntimeTurnState,
+      priorCompletion?: Promise<AcpTurnOutcome | void>,
+    ): Promise<RuntimeTurnState> => {
+      if (pendingTurnSettlement) {
+        await pendingTurnSettlement.catch((error) => {
+          logger.debug(`[${params.provider}] Prior turn settlement failed before host prompt submission`, error);
+        });
+      }
+      if (priorTurn.settlement) {
+        await priorTurn.settlement.catch((error) => {
+          logger.debug(`[${params.provider}] Prior turn settlement failed before host prompt submission`, error);
+        });
+      }
+      assertRuntimeGeneration();
+      if (priorTurn === turnState) {
+        // The prior provider turn ended without rotating turnState (for example, status:error while
+        // adopted by the host already queued transcript flush and error surfacing onto
+        // pendingTurnSettlement, or a plain status:idle arrived without turnFinished:true).
+        if (priorTurn.turnAborted && priorTurn.pendingTurnOutcome?.kind !== 'aborted') {
+          retireCurrentTurn();
+        } else {
+          await flushCapturedTurn(priorTurn, priorCompletion ?? priorTurn.responseCompletion ?? undefined).catch((error) => {
+            logger.debug(`[${params.provider}] Failed to flush prior provider turn before host prompt submission`, error);
+          });
+        }
+      }
+      assertPromptCanReachProvider(priorTurn);
+      return rebindHostTurn();
+    };
+
     let b: AcpRuntimeBackend;
     try {
       b = await ensureBackend();
     } catch (error) {
       throw createRejectedBeforeProviderEffectError(error);
     }
+    assertPromptCanReachProvider(turn);
     if (hostCallerTurn !== null && hostCallerTurn !== turnState) {
       turn = rebindHostTurn();
     }
@@ -2800,10 +2811,7 @@ export function createAcpRuntime(params: {
     let submittedCallbackCalled = false;
 
     for (;;) {
-      if (runtimeGeneration !== generation) {
-        throw createRejectedBeforeProviderEffectError(new Error('ACP runtime reset before prompt delivery'));
-      }
-      if (turn.adoptedProviderTurn && b.hasActiveProviderTurn?.() !== true) {
+      if (turn.adoptedProviderTurn && b.hasActiveProviderTurn?.() === false) {
         turn = await settlePriorProviderTurnAndRebind(turn);
       }
 
@@ -2811,6 +2819,7 @@ export function createAcpRuntime(params: {
       let handledAsSteer = false;
 
       while (b.hasActiveProviderTurn?.() === true && !handledAsSteer) {
+        assertPromptCanReachProvider(turn);
         if (!canSteerProviderTurn) {
           if (!b.waitForResponseComplete) {
             throw createRejectedBeforeProviderEffectError(
@@ -2841,7 +2850,7 @@ export function createAcpRuntime(params: {
           if (
             steerError instanceof AcpPromptSubmissionPhaseError
             && steerError.phase === 'rejected_before_effect'
-            && b.hasActiveProviderTurn?.() !== true
+            && b.hasActiveProviderTurn?.() === false
           ) {
             turn = await settlePriorProviderTurnAndRebind(turn);
             continue;
@@ -2851,6 +2860,7 @@ export function createAcpRuntime(params: {
       }
 
       if (!handledAsSteer) {
+        assertPromptCanReachProvider(turn);
         try {
           if (metadata && b.sendPromptPayloadWithEvidence) {
             submissionEvidence = await b.sendPromptPayloadWithEvidence(providerSessionId, { text: prompt, meta: metadata });
@@ -2920,7 +2930,7 @@ export function createAcpRuntime(params: {
           && !acceptedPublished
           && error instanceof AcpPromptSubmissionPhaseError
           && error.phase === 'rejected_before_effect'
-          && b.hasActiveProviderTurn?.() !== true
+          && b.hasActiveProviderTurn?.() === false
         ) {
           turn = await settlePriorProviderTurnAndRebind(turn);
           continue;

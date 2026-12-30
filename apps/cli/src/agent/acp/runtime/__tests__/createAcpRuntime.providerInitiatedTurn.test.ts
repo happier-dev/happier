@@ -333,9 +333,10 @@ describe('createAcpRuntime (provider-initiated turns)', () => {
     const transcriptCommit = createDeferred();
     const abortAcknowledged = createDeferred();
     const response = createDeferred<AcpTurnOutcome>();
+    const promptSent = createDeferred<void>();
     const published: string[] = [];
     let cancelStarted = false;
-    const backend = createFakeAcpRuntimeBackend({ waitForResponseComplete: async () => response.promise, cancel: async () => {
+    const backend = createFakeAcpRuntimeBackend({ sendPrompt: async () => { promptSent.resolve(); }, waitForResponseComplete: async () => response.promise, cancel: async () => {
       cancelStarted = true;
       backend.emit({ type: 'model-output', fullText: 'trailing cancel output', fullTextScope: 'segment' });
       response.resolve({ kind: 'completed', stopReason: 'end_turn' });
@@ -363,9 +364,10 @@ describe('createAcpRuntime (provider-initiated turns)', () => {
     });
     await runtime.startOrLoad({});
     runtime.beginTurn();
+    const prompt = runtime.sendPrompt('run');
+    await promptSent.promise;
     backend.emit({ type: 'status', status: 'running' });
     backend.emit({ type: 'model-output', fullText: 'before cancel', fullTextScope: 'segment' });
-    const prompt = runtime.sendPrompt('run');
     const cancellation = runtime.cancel();
     try {
       await expect.poll(() => cancelStarted).toBe(true);
@@ -1675,6 +1677,102 @@ describe('createAcpRuntime (in-flight steer during provider-initiated turns)', (
     expect(sendPromptWithEvidence).toHaveBeenCalledWith('sess_main', 'after plain idle');
     expect(waitCalls).toBe(4);
     await runtime.flushTurn();
+  });
+
+  it.each(['reset', 'stop', 'provider cancellation'] as const)('does not send a waiting host prompt after %s', async (action) => {
+    const priorCompletion = createDeferred<AcpTurnOutcome>();
+    const priorWaitStarted = createDeferred<void>();
+    let providerTurnActive = true;
+    const sendPrompt = vi.fn(async () => {});
+    const published: string[] = [];
+    const base = createFakeAcpRuntimeBackend({
+      sendPrompt,
+      waitForResponseComplete: () => {
+        priorWaitStarted.resolve();
+        return priorCompletion.promise;
+      },
+      cancel: async () => {
+        providerTurnActive = false;
+        priorCompletion.reject(new DOMException('Stopped', 'AbortError'));
+      },
+    });
+    const runtime = createAcpRuntime({
+      provider: 'agy',
+      directory: '/tmp',
+      inFlightSteer: { enabled: false },
+      session: createBasicSessionClientWithOverrides({
+        sendAgentMessage: (_provider, body) => { published.push(body.type); },
+      }),
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createApprovedPermissionHandler(),
+      onThinkingChange: () => {},
+      ensureBackend: async () => ({ ...base, hasActiveProviderTurn: () => providerTurnActive }),
+    });
+    await runtime.startOrLoad({ resumeId: null });
+    base.emit({ type: 'status', status: 'running' });
+    runtime.beginTurn();
+
+    const sent = runtime.sendPromptWithMeta({ text: 'waiting prompt' });
+    const result = sent.then(() => null, (error: unknown) => error);
+    await priorWaitStarted.promise;
+    if (action === 'reset') {
+      await runtime.reset();
+      providerTurnActive = false;
+      priorCompletion.resolve({ kind: 'completed', stopReason: 'end_turn' });
+    } else if (action === 'stop') {
+      await runtime.cancel();
+    } else {
+      providerTurnActive = false;
+      priorCompletion.resolve({ kind: 'aborted', stopReason: 'cancelled' });
+    }
+
+    const error = await result;
+    expect(sendPrompt).not.toHaveBeenCalled();
+    expect(runtime.isTurnInFlight()).toBe(false);
+    if (action === 'reset') {
+      expect(runtime.getSessionId()).toBeNull();
+      expect(error).toBeInstanceOf(ProviderPromptSubmissionRejectedBeforeEffectError);
+    } else {
+      expect(error).toMatchObject({ name: 'AbortError' });
+      expect(published.filter(type => type === 'turn_cancelled')).toEqual(['turn_cancelled']);
+    }
+  });
+
+  it('keeps an adopted Pi turn open until the backend reports completion', async () => {
+    const response = createDeferred<AcpTurnOutcome>();
+    const promptSent = createDeferred<void>();
+    const published: string[] = [];
+    const backend = createFakeAcpRuntimeBackend({
+      sendPrompt: async () => { promptSent.resolve(); },
+      waitForResponseComplete: () => response.promise,
+    });
+    const runtime = createAcpRuntime({
+      provider: 'pi',
+      directory: '/tmp',
+      promptTurnOwner: 'provider',
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createApprovedPermissionHandler(),
+      onThinkingChange: () => {},
+      ensureBackend: async () => backend,
+      session: createBasicSessionClientWithOverrides({
+        sendAgentMessage: (_provider, body) => { published.push(body.type); },
+      }),
+    });
+    await runtime.startOrLoad({ resumeId: null });
+    backend.emit({ type: 'status', status: 'running' });
+    runtime.beginTurn();
+
+    const sent = runtime.sendPromptWithMeta({ text: 'adopted prompt' });
+    await promptSent.promise;
+    const beforeCompletion = published.filter(type => type === 'task_started' || type === 'task_complete');
+    response.resolve({ kind: 'completed', stopReason: 'end_turn' });
+    await sent;
+    await runtime.flushTurn();
+
+    expect(beforeCompletion).toEqual(['task_started']);
+    expect(published.filter(type => type === 'task_started' || type === 'task_complete')).toEqual(['task_started', 'task_complete']);
   });
 
   it('marks a successor provider turn as adopted when rebindHostTurn runs', async () => {
