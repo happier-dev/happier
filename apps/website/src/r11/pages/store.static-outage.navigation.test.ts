@@ -13,7 +13,11 @@ it('retries static search and keeps the Community refresh when returning to the 
     vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
     vi.stubGlobal('IntersectionObserver', class { observe() {} unobserve() {} disconnect() {} });
-    vi.stubGlobal('requestIdleCallback', () => 1);
+    const fieldStartup = Promise.withResolvers<void>();
+    vi.stubGlobal('requestIdleCallback', () => {
+        fieldStartup.resolve();
+        return 1;
+    });
     vi.stubGlobal('cancelIdleCallback', () => {});
     vi.stubGlobal('scrollTo', () => {});
     vi.stubGlobal('scrollY', 0);
@@ -72,6 +76,7 @@ it('retries static search and keeps the Community refresh when returning to the 
     const retry = () => document.querySelector<HTMLButtonElement>('[data-retry-community]');
 
     await import('./store.js');
+    await fieldStartup.promise;
     await vi.waitFor(() => expect(titles()).toContain('Quick Review'));
     const query = document.querySelector<HTMLInputElement>('#q')!;
     query.value = 'Quick';
