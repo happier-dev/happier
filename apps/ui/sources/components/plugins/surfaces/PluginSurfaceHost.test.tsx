@@ -274,6 +274,7 @@ const GENERATED_DESTINATION_UNAVAILABLE_HOST_METHODS = new Set<PluginUiHostMetho
     'readOpenableContent',
     'watchOpenableContent',
     'saveOpenableContent',
+    'attachOpenableContentToSession',
     'openSurface',
     // Only an ephemeral-input mount installs the terminal settlement owner.
     // An ordinary generated destination must not advertise it.
