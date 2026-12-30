@@ -16431,6 +16431,12 @@ const pluginWebhookAdministrationTranslations = { ja: {
         endpointSubtitle: ({ readiness, routing, sourceInstanceId }: { readiness: string; routing: string; sourceInstanceId: string }) => `${readiness} · ${routing} · ${sourceInstanceId}`,
         targetSubtitle: ({ machineId, materializationId, status }: { machineId: string; materializationId: string; status: string }) => `${machineId} / ${materializationId} · ${status}`,
         queueSubtitle: ({ queued, retrying, claimed, deadLetter }: { queued: number; retrying: number; claimed: number; deadLetter: number }) => `キューに入れられました ${queued} · 再試行中 ${retrying} · 主張した ${claimed} · デッドレター ${deadLetter}`,
+        retryReason: {
+            gitlabVersionUnavailable: 'GitLab からマージリクエストのバージョンを読み取れませんでした。Happier が自動で再試行します。',
+            bitbucketCommitUnavailable: 'Bitbucket からコミットを読み取れませんでした。Happier が自動で再試行します。',
+            computerOffline: 'この Webhook のコンピューターはオフラインです。オンラインに戻ると配信が続きます。',
+            other: '前回の配信に失敗しました。Happier が自動で再試行します。',
+        },
         copyUrl: 'Webhook URL をコピーする',
         selectTarget: '配信対象を選択',
         retarget: 'エンドポイントを再ターゲットする',

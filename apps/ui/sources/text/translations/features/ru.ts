@@ -16521,6 +16521,12 @@ const pluginWebhookAdministrationTranslations = { ru: {
         endpointSubtitle: ({ readiness, routing, sourceInstanceId }: { readiness: string; routing: string; sourceInstanceId: string }) => `${readiness} · ${routing} · ${sourceInstanceId}`,
         targetSubtitle: ({ machineId, materializationId, status }: { machineId: string; materializationId: string; status: string }) => `${machineId} / ${materializationId} · ${status}`,
         queueSubtitle: ({ queued, retrying, claimed, deadLetter }: { queued: number; retrying: number; claimed: number; deadLetter: number }) => `В очереди ${queued} · повторная попытка ${retrying} · заявленный ${claimed} · мертвое письмо ${deadLetter}`,
+        retryReason: {
+            gitlabVersionUnavailable: 'Happier не удалось прочитать версию merge request из GitLab. Повторная попытка будет автоматической.',
+            bitbucketCommitUnavailable: 'Happier не удалось прочитать коммит из Bitbucket. Повторная попытка будет автоматической.',
+            computerOffline: 'Компьютер для этого вебхука не в сети. Доставка продолжится, когда он снова будет в сети.',
+            other: 'Последняя попытка доставки не удалась. Happier повторит её автоматически.',
+        },
         copyUrl: 'Скопировать URL-адрес вебхука',
         selectTarget: 'Выберите цель доставки',
         retarget: 'Перенацелить конечную точку',

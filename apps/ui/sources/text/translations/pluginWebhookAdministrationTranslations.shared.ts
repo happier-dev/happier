@@ -13,6 +13,12 @@ export const english = {
         endpointSubtitle: ({ readiness, routing, sourceInstanceId }: { readiness: string; routing: string; sourceInstanceId: string }) => `${readiness} · ${routing} · ${sourceInstanceId}`,
         targetSubtitle: ({ machineId, materializationId, status }: { machineId: string; materializationId: string; status: string }) => `${machineId} / ${materializationId} · ${status}`,
         queueSubtitle: ({ queued, retrying, claimed, deadLetter }: { queued: number; retrying: number; claimed: number; deadLetter: number }) => `Queued ${queued} · retrying ${retrying} · claimed ${claimed} · dead letter ${deadLetter}`,
+        retryReason: {
+            gitlabVersionUnavailable: 'Happier couldn’t read the merge request version from GitLab. It tries again on its own.',
+            bitbucketCommitUnavailable: 'Happier couldn’t read the commit from Bitbucket. It tries again on its own.',
+            computerOffline: 'The computer for this webhook is offline. Delivery continues once it’s back online.',
+            other: 'The last delivery attempt failed. Happier tries again on its own.',
+        },
         copyUrl: 'Copy webhook URL',
         selectTarget: 'Select delivery target',
         retarget: 'Retarget endpoint',

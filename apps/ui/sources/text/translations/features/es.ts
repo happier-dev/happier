@@ -16373,6 +16373,12 @@ const pluginWebhookAdministrationTranslations = { es: {
         endpointSubtitle: ({ readiness, routing, sourceInstanceId }: { readiness: string; routing: string; sourceInstanceId: string }) => `${readiness} · ${routing} · ${sourceInstanceId}`,
         targetSubtitle: ({ machineId, materializationId, status }: { machineId: string; materializationId: string; status: string }) => `${machineId} / ${materializationId} · ${status}`,
         queueSubtitle: ({ queued, retrying, claimed, deadLetter }: { queued: number; retrying: number; claimed: number; deadLetter: number }) => `En cola ${queued} · reintentando ${retrying} · reclamado ${claimed} · letra muerta ${deadLetter}`,
+        retryReason: {
+            gitlabVersionUnavailable: 'Happier no pudo leer la versión de la merge request desde GitLab. Lo vuelve a intentar automáticamente.',
+            bitbucketCommitUnavailable: 'Happier no pudo leer el commit desde Bitbucket. Lo vuelve a intentar automáticamente.',
+            computerOffline: 'El ordenador de este webhook está desconectado. La entrega continúa cuando vuelva a estar en línea.',
+            other: 'El último intento de entrega falló. Happier lo vuelve a intentar automáticamente.',
+        },
         copyUrl: 'Copiar la URL del webhook',
         selectTarget: 'Seleccionar destino de entrega',
         retarget: 'Reorientar el punto final',

@@ -16371,6 +16371,12 @@ const pluginWebhookAdministrationTranslations = { 'zh-Hans': {
         endpointSubtitle: ({ readiness, routing, sourceInstanceId }: { readiness: string; routing: string; sourceInstanceId: string }) => `${readiness} · ${routing} · ${sourceInstanceId}`,
         targetSubtitle: ({ machineId, materializationId, status }: { machineId: string; materializationId: string; status: string }) => `${machineId} / ${materializationId} · ${status}`,
         queueSubtitle: ({ queued, retrying, claimed, deadLetter }: { queued: number; retrying: number; claimed: number; deadLetter: number }) => `排队 ${queued} ·重试 ${retrying} · 声称 ${claimed} · 死信 ${deadLetter}`,
+        retryReason: {
+            gitlabVersionUnavailable: 'Happier 无法从 GitLab 读取合并请求的版本，会自动重试。',
+            bitbucketCommitUnavailable: 'Happier 无法从 Bitbucket 读取提交，会自动重试。',
+            computerOffline: '此 Webhook 的电脑处于离线状态。恢复在线后会继续投递。',
+            other: '上一次投递失败。Happier 会自动重试。',
+        },
         copyUrl: '复制网络钩子 URL',
         selectTarget: '选择配送目标',
         retarget: '重定向端点',

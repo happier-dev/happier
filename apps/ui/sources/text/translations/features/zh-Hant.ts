@@ -16392,6 +16392,12 @@ const pluginWebhookAdministrationTranslations = { 'zh-Hant': {
         endpointSubtitle: ({ readiness, routing, sourceInstanceId }: { readiness: string; routing: string; sourceInstanceId: string }) => `${readiness} · ${routing} · ${sourceInstanceId}`,
         targetSubtitle: ({ machineId, materializationId, status }: { machineId: string; materializationId: string; status: string }) => `${machineId} / ${materializationId} · ${status}`,
         queueSubtitle: ({ queued, retrying, claimed, deadLetter }: { queued: number; retrying: number; claimed: number; deadLetter: number }) => `排隊 ${queued} ·重試 ${retrying} · 聲稱 ${claimed} · 死信 ${deadLetter}`,
+        retryReason: {
+            gitlabVersionUnavailable: 'Happier 無法從 GitLab 讀取合併請求的版本，會自動重試。',
+            bitbucketCommitUnavailable: 'Happier 無法從 Bitbucket 讀取提交，會自動重試。',
+            computerOffline: '此 Webhook 的電腦處於離線狀態。恢復連線後會繼續投遞。',
+            other: '上一次投遞失敗。Happier 會自動重試。',
+        },
         copyUrl: '複製網路鉤子 URL',
         selectTarget: '選擇配送目標',
         retarget: '重定向端點',

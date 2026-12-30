@@ -654,6 +654,33 @@ describe('PluginWebhookAdministrationScreen', () => {
         expect(screen.getTextContent()).not.toContain('providerDeliveryId');
     });
 
+    it.each([
+        ['gitlab.version-unavailable', 'gitlabVersionUnavailable'],
+        ['bitbucket.revision-unavailable', 'bitbucketCommitUnavailable'],
+        ['target_offline', 'computerOffline'],
+        ['acme.unknown-code', 'other'],
+    ] as const)('explains %s beside the endpoint queue counts without showing the code', async (retryErrorCode, reason) => {
+        const client = createClient();
+        const status = await client.readStatus({ pageSize: 100, deadLetterPageSize: 100 });
+        const readStatus = (code?: string) => vi.fn(async () => PluginWebhookAccountStatusResultV1Schema.parse({
+            ...status,
+            endpoints: status.endpoints.map(endpoint => ({
+                ...endpoint,
+                queue: { ...endpoint.queue, ...(code ? { retryErrorCode: code } : {}) },
+            })),
+        }));
+        const { PluginWebhookAdministrationScreen } = await import('./PluginWebhookAdministrationScreen');
+
+        const failing = await renderScreen(<PluginWebhookAdministrationScreen client={{ ...client, readStatus: readStatus(retryErrorCode) }} />);
+        expect(failing.getTextContent()).toContain('retrying=2');
+        expect(failing.getTextContent()).toContain(`settingsPlugins.webhookAdministration.retryReason.${reason}`);
+        expect(failing.getTextContent()).not.toContain(retryErrorCode);
+
+        const withoutCause = await renderScreen(<PluginWebhookAdministrationScreen client={{ ...client, readStatus: readStatus() }} />);
+        expect(withoutCause.getTextContent()).toContain('retrying=2');
+        expect(withoutCause.getTextContent()).not.toContain('retryReason');
+    });
+
     it('renders the unavailable state without reading status when the server webhook feature is off', async () => {
         setWebhookFeature(false);
         const client = createClient();

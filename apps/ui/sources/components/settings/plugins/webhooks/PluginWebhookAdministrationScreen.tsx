@@ -110,8 +110,20 @@ function describeTarget(endpoint: EndpointStatus): string {
     });
 }
 
+/** Why deliveries keep retrying, in words. A code without its own sentence reads as the general one, never as the code. */
+function describeRetryReason(code: string): string {
+    switch (code) {
+        case 'gitlab.version-unavailable': return t('settingsPlugins.webhookAdministration.retryReason.gitlabVersionUnavailable');
+        case 'bitbucket.revision-unavailable': return t('settingsPlugins.webhookAdministration.retryReason.bitbucketCommitUnavailable');
+        case 'target_offline': return t('settingsPlugins.webhookAdministration.retryReason.computerOffline');
+        default: return t('settingsPlugins.webhookAdministration.retryReason.other');
+    }
+}
+
 function describeQueue(endpoint: EndpointStatus): string {
-    return t('settingsPlugins.webhookAdministration.queueSubtitle', endpoint.queue);
+    const { retryErrorCode, ...counts } = endpoint.queue;
+    const summary = t('settingsPlugins.webhookAdministration.queueSubtitle', counts);
+    return retryErrorCode === undefined ? summary : `${summary}\n${describeRetryReason(retryErrorCode)}`;
 }
 
 const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props: Readonly<{
