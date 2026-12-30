@@ -3,6 +3,10 @@ import { readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/c
 import { ConnectedAccountOwnMachineRequiredError } from '../connectedAccountMachinePlacement';
 import { REQUESTER_AGENT_HOME_UNAVAILABLE_MESSAGE } from '@/session/shared/spawnSessionContract';
 import { randomUUID } from 'node:crypto';
+import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
+import { SessionTeamCredentialBindingRejectedError } from '@/api/session/sessionCreationInitialAccess';
+import { SessionTeamCredentialLaunchUnavailableError } from '@/session/services/sessionTeamCredentialLaunchError';
+import type { BackendTargetRefV1, BackendTargetRefV2Input } from '@happier-dev/protocol';
 import { readExecutionRunAgentDefinition } from '@/agent/runtime/bridges/executionRun/backendTargets';
 import type { AgentLaunchMaterialization, AgentLaunchMaterializationTarget } from '@/daemon/agentIsolation/agentLaunchMaterials';
 
@@ -75,6 +79,7 @@ import {
     type ConnectedServiceRunBroughtAgentsReader,
     type ConnectedServiceRunMaterializationHandler,
     type ConnectedServiceRunMaterializeRequest,
+    type ConnectedServiceRunTeamPoolSelection,
     type ConnectedServiceRunReleaseHandler,
     type ExecutionRunConnectedServicesRegistrationV1,
 } from './materializeContract';
@@ -138,6 +143,8 @@ function runStateUnavailable(failure: RetainedRunStateReadFailure) {
     return { ok: false, errorCode: CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.unavailable,
         failureCause: { phase: 'authentication', failureReason: 'unknown', retryable: true, actionCause: failure.failureCause } } as const;
 }
+
+export type ConnectedServiceRunTeamPoolMember = Parameters<NonNullable<ResolveAuthForSpawnInput['admitTeamGroupMember']>>[0];
 
 type ResolveAuthForSpawn = (
     input: ResolveAuthForSpawnInput,
@@ -262,6 +269,15 @@ export type CreateExecutionRunConnectedServicesBridgeDeps = Readonly<{
     }>) => Promise<Readonly<{
         contributions: ExecutionRunAgentPurposeContributions;
         catalogEntry?: AgentCatalogEntry | null;
+        prepareTeamPoolAccount?(input: Readonly<{
+            member: ConnectedServiceRunTeamPoolMember;
+            connectedServices: ConnectedServiceBindingsV2;
+            backendTarget: BackendTargetRefV1 | BackendTargetRefV2Input;
+            modelId?: string;
+            preferredModelId?: string;
+            directory: string;
+            signal?: AbortSignal;
+        }>): Promise<ConnectedServiceRunTeamPoolSelection>;
         isCurrent(): boolean;
         release(): Promise<void>;
     }>>;
@@ -1018,8 +1034,9 @@ export function createExecutionRunConnectedServicesBridge(
             const retained = await readRetainedRunStateForConnectedServices(runKey);
             if ('failureCause' in retained) return runStateUnavailable(retained);
             const retainedRun = retained.record;
+            const retainedTarget = retainedRun?.state.launch?.runnerAgentTarget ?? retainedRun?.state.backendTarget;
             if (retainedRun && (retainedRun.state.sessionId !== runner.parentSessionId
-                || (readExecutionRunAgentDefinition(retainedRun.state.launch?.runnerAgentTarget ?? retainedRun.state.backendTarget)?.id
+                || (readExecutionRunAgentDefinition(retainedTarget)?.id
                     ?? retainedRun.state.backendId) !== agentId)) {
                 return blocked('Retained execution-run identity does not match this materialization.');
             }
@@ -1082,7 +1099,7 @@ export function createExecutionRunConnectedServicesBridge(
                     );
                 }
                 const teamHandoff: { selected?: Readonly<{
-                    member: import('./materializeContract').ConnectedServiceRunTeamPoolMember;
+                    selection: ConnectedServiceRunTeamPoolSelection;
                     soleSelection: boolean;
                 }> } = {};
                 let resolved: Awaited<ReturnType<ResolveAuthForSpawn>>;
@@ -1108,7 +1125,14 @@ export function createExecutionRunConnectedServicesBridge(
                         ...(!input.recovery && !runner.lentConnectedAccounts
                             && !runner.requesterSessionBootstrap && runner.lentAccountsOwnMachine === true ? {
                                 admitTeamGroupMember: async (member, soleSelection) => {
-                                    teamHandoff.selected = { member, soleSelection };
+                                    if (!retainedTarget || !contributionLease.prepareTeamPoolAccount) {
+                                        throw new SessionTeamCredentialLaunchUnavailableError();
+                                    }
+                                    const selection = await contributionLease.prepareTeamPoolAccount({
+                                        member, connectedServices: input.connectedServices, backendTarget: retainedTarget, directory: input.cwd, signal,
+                                        ...(input.preferTeamPoolModel ? { preferredModelId: input.modelId } : { modelId: input.modelId }),
+                                    });
+                                    teamHandoff.selected = { selection, soleSelection };
                                     return { deferred: true } as const;
                                 },
                             } : {}),
@@ -1166,6 +1190,16 @@ export function createExecutionRunConnectedServicesBridge(
                         logger.warn('[DAEMON RUN] Execution-run connected account refused', { runId: input.runId, agentId, errorCode: error.code });
                         return { ...blocked(error.message), failureCause: { code: error.code, phase: 'authentication',
                             failureReason: 'authentication_required', retryable: false } };
+                    }
+                    if (error instanceof SessionTeamCredentialLaunchUnavailableError) {
+                        return { ...blocked(error.message), failureCause: error.failureCause };
+                    }
+                    if (error instanceof SessionTeamCredentialBindingRejectedError) {
+                        return { ...blocked(error.message), failureCause: {
+                            code: error.code, phase: 'authentication', failureReason: 'permission_denied', retryable: false,
+                            actionCause: { phase: 'providers.team_credential.resource_catalog', errorClass: 'Error',
+                                errorCode: error.code, httpStatus: null, nativeErrorReason: error.reason },
+                        } };
                     }
                     if (input.requesterHome) {
                         logger.warn('[DAEMON RUN] Execution-run requester home is unavailable', {
@@ -1245,15 +1279,15 @@ export function createExecutionRunConnectedServicesBridge(
                 }
 
                 if (!resolved) {
-                    const teamPoolMember = teamHandoff.selected?.soleSelection && contributionLease.isCurrent()
-                        ? teamHandoff.selected.member : undefined;
+                    const teamPoolSelection = teamHandoff.selected?.soleSelection && contributionLease.isCurrent()
+                        ? teamHandoff.selected.selection : undefined;
                     await cleanupUnadmittedMaterialization({
                         runKey,
                         cleanupFilesystem: null,
                         contributionLease,
                     });
-                    if (teamPoolMember && !signal?.aborted && runner.isCurrent()) {
-                        return { ...blocked('Team pool member requires the Team provider launch'), activationId: input.activationId, teamPoolMember };
+                    if (teamPoolSelection && !signal?.aborted && runner.isCurrent()) {
+                        return { ...blocked('Team pool member requires the Team provider launch'), activationId: input.activationId, teamPoolSelection };
                     }
                     // The runner only asks when it holds a connected selection; an empty resolution means
                     // the selection could not be honored. Fail closed rather than silently running native.
@@ -1389,7 +1423,7 @@ export function createExecutionRunConnectedServicesBridge(
                         ...(resolved.secretValues?.length ? { secretValues: [...resolved.secretValues] } : {}),
                         connectedServicesBindings,
                         registration,
-                        ...(teamHandoff.selected ? { teamPoolMember: teamHandoff.selected.member } : {}),
+                        ...(teamHandoff.selected ? { teamPoolSelection: teamHandoff.selected.selection } : {}),
                     };
                 } catch (error) {
                     if (entry) {

@@ -2814,37 +2814,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           return decided;
         },
       } : {}),
-      ...(nativePoolAgent && contributes && canUsePool ? {
-        preparePoolTeamAccount: async (member, connectedServices, modelId, signal) => {
-          const agentId = resolveExecutionRunRuntimeBackendId(nativePoolAgent);
-          const agentTargetKey = resolveExecutionRunCanonicalBackendTargetKey(nativePoolAgent, contributes);
-          if (!agentTargetKey) throw new SessionTeamCredentialLaunchUnavailableError();
-          const [{ preparePoolTeamCredentialLaunch }, { createAccountServerActionDeps }, { pluginReloadController }] = await Promise.all([
-            import('@/session/services/poolTeamCredentialLaunch'), import('@/api/accountServerActionDeps'), import('@/plugins/runtime/reload/singleton'),
-          ]);
-          const credentials = accountSnapshotResolver?.readOperationContext?.()?.credentials ?? await readStoredCredentials();
-          if (!credentials) throw new SessionTeamCredentialLaunchUnavailableError();
-          const lease = pluginReloadController.tryAcquireRuntimeRegistry();
-          if (!lease) throw new SessionTeamCredentialLaunchUnavailableError();
-          try {
-            // A fresh Run can prefer the Session's model. A reopened Run keeps its admitted model.
-            const preferred = !start?.reopeningRetainedRun && opts.modelSelectionSource === 'inherited';
-            const { teamModelRow, agentConnectedServices, modelSelection } = await preparePoolTeamCredentialLaunch({
-              active: member.resource, target: { kind: 'group', service: member.service, groupId: member.groupId },
-              ...(preferred ? { preferredModelId: modelId }
-                : modelId ? { ref: { providerConnectionId: null, agentTargetKey, modelId } } : {}),
-              connectedServices, lease, homeDomainAction: createAccountServerActionDeps({ token: credentials.token, credentials }).homeDomainAction,
-              directory: cwd, agentId, agentTargetKey, executionMachineId: this.machineId ?? undefined, signal,
-            });
-            const { agentTargetKey: nativeAgentTargetKey, modelId: nativeModelId } = modelSelection.ref;
-            const nativeModel = { providerConnectionId: null, agentTargetKey: nativeAgentTargetKey, modelId: nativeModelId };
-            recordPoolTeamAccount(teamModelRow.selection, nativeModel, preferred && modelId !== nativeModelId ? modelId : undefined);
-            return { teamCredentialModel: teamModelRow.selection, connectedServices: agentConnectedServices, modelSelection: nativeModel };
-          } finally {
-            await lease.release().catch(error => logger.warnLocalFile('Could not release the Run model catalog lease', error));
-          }
-        },
-      } : {}),
+      ...(nativePoolAgent && canUsePool ? { recordTeamPoolSelection: recordPoolTeamAccount } : {}),
       ...(opts.sessionConfigOptionOverrides
         ? { sessionConfigOptionOverrides: opts.sessionConfigOptionOverrides }
         : {}),

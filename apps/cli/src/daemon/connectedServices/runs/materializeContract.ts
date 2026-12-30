@@ -4,7 +4,7 @@ import { SessionRuntimeFailureCauseV1Schema } from '@happier-dev/protocol/sessio
 import { z } from 'zod/mini';
 import { asProtocolZod } from '@happier-dev/protocol/plugins/actions/internalProtocolZodAdapter';
 import { QualifiedConnectedAccountServiceRefSchema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
-import { TeamCredentialResourceRefV1Schema } from '@happier-dev/protocol/teams/credentials/resourceRefV1';
+import { TeamCredentialProviderModelSelectionV1Schema } from '@happier-dev/protocol/teams/credentials/providerModelSelectionV1';
 import { ConnectedServiceUxDiagnosticV1Schema } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { SessionUsageLimitRecoveryV1Schema } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 
@@ -89,6 +89,8 @@ export const ConnectedServiceRunMaterializeRequestSchema = z.strictObject({
     controllerOccurrenceId: z.optional(z.string().check(z.trim(), z.minLength(1))),
     cwd: WorkspacePathSpellingV1Schema,
     modelId: z.optional(z.string().check(z.trim(), z.minLength(1))),
+    /** A fresh Run's inherited model can yield to the shared account's default. */
+    preferTeamPoolModel: z.optional(z.literal(true)),
     /** Prepare only the requester's own native home. It selects no account and grants no custody. */
     requesterHome: z.optional(z.literal(true)),
     /** Exact retained activation replacement; never a fresh launch or parent Session resume. */
@@ -96,14 +98,11 @@ export const ConnectedServiceRunMaterializeRequestSchema = z.strictObject({
 });
 export type ConnectedServiceRunMaterializeRequest = z.infer<typeof ConnectedServiceRunMaterializeRequestSchema>;
 
-const ConnectedServiceRunTeamPoolMemberSchema = z.strictObject({
-    resource: z.extend(TeamCredentialResourceRefV1Schema, {
-        teamId: TeamCredentialResourceRefV1Schema.shape.teamId._zod.def.innerType,
-    }),
-    service: asProtocolZod(QualifiedConnectedAccountServiceRefSchema),
-    groupId: z.string().check(z.trim(), z.minLength(1)),
+const ConnectedServiceRunTeamPoolSelectionSchema = z.strictObject({
+    teamCredentialModel: TeamCredentialProviderModelSelectionV1Schema,
+    connectedServices: z.nullable(ConnectedServiceBindingsV2Schema),
 });
-export type ConnectedServiceRunTeamPoolMember = z.infer<typeof ConnectedServiceRunTeamPoolMemberSchema>;
+export type ConnectedServiceRunTeamPoolSelection = z.infer<typeof ConnectedServiceRunTeamPoolSelectionSchema>;
 
 export const ConnectedServiceRunMaterializeSuccessResponseSchema = z.strictObject({
     ok: z.literal(true),
@@ -116,7 +115,7 @@ export const ConnectedServiceRunMaterializeSuccessResponseSchema = z.strictObjec
         secretValues: z.optional(z.array(z.string().check(z.minLength(1)))),
         connectedServicesBindings: z.unknown(),
         registration: ExecutionRunConnectedServicesRegistrationV1Schema,
-        teamPoolMember: z.optional(ConnectedServiceRunTeamPoolMemberSchema),
+        teamPoolSelection: z.optional(ConnectedServiceRunTeamPoolSelectionSchema),
     }),
 });
 export type ConnectedServiceRunMaterializeSuccessResponse = z.infer<typeof ConnectedServiceRunMaterializeSuccessResponseSchema>;
@@ -229,11 +228,11 @@ export const ConnectedServiceRunMaterializationFailureResponseSchema = z.strictO
     failureCause: z.optional(SessionRuntimeFailureCauseV1Schema),
 });
 
-// The daemon opened no credential. The Run can use its existing Team provider launch for this member.
+// The daemon selected the payer and model without opening a native credential. The Run opens the Team provider route.
 export const ConnectedServiceRunTeamPoolResponseSchema = z.extend(ConnectedServiceRunMaterializationFailureResponseSchema, {
     errorCode: z.literal(CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.blocked),
     activationId: z.string().check(z.uuid()),
-    teamPoolMember: ConnectedServiceRunTeamPoolMemberSchema,
+    teamPoolSelection: ConnectedServiceRunTeamPoolSelectionSchema,
 });
 export type ConnectedServiceRunTeamPoolResponse = z.infer<typeof ConnectedServiceRunTeamPoolResponseSchema>;
 
@@ -284,7 +283,7 @@ export type ConnectedServiceRunMaterializationHandlerResult =
         secretValues?: readonly string[];
         connectedServicesBindings: unknown;
         registration: ExecutionRunConnectedServicesRegistrationV1;
-        teamPoolMember?: ConnectedServiceRunTeamPoolMember;
+        teamPoolSelection?: ConnectedServiceRunTeamPoolSelection;
     }>
     | ConnectedServiceRunTeamPoolResponse
     | z.infer<typeof ConnectedServiceRunMaterializationFailureResponseSchema>;

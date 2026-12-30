@@ -1,5 +1,12 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
+import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
+import { publishServerHttpRuntimeOrigin } from '@/api/client/serverHttpBaseUrl';
+import { resolveAdmittedActionCliCommand } from '@/cli/commandRegistry';
+import { composeActionCliInput, parseActionCliCommandInput } from '@/cli/actions/parseCommandInput';
+import { readSessionTeamCredentialProviderModels } from '@/session/services/sessionTeamCredentialProviderCatalog';
+import { ExecutionRunStartRequestSchema } from '@happier-dev/protocol/execution/runs/startRequest';
 import { createExecutionRunAccountSettingsSnapshotResolver } from '@/api/machine/resolveExecutionRunAccountSettingsSnapshot';
 import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -24,6 +31,7 @@ import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids'
 import { MODEL_NOT_IN_PROVIDER_LIST_CAUSE } from '@happier-dev/protocol/providers/refusalTextV1';
 import { resolveProviderConnectedAccountDeclarationsV1 } from '@happier-dev/protocol/providers/contributions';
 
+import { describeTeamCredentialRefusal } from '@/cli/commands/session/shared/teamCredentialRefusalText';
 import { selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2 } from '@/daemon/connectedServices/accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
@@ -94,7 +102,9 @@ const revisions: Readonly<Record<string, string>> = {
   second: 'csr_bbbbbbbbbbbbbbbbbbbbbb',
   third: 'csr_cccccccccccccccccccccc',
 };
-const homeToken = `fixture.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.fixture`;
+const homeToken = `fixture.${Buffer.from(JSON.stringify({
+  sub: 'owner', provenance: { v: 1, kind: 'account', authority: 'present_user' },
+})).toString('base64url')}.fixture`;
 const spentCredit = JSON.stringify({ error: { code: 402, message: 'Insufficient credits',
   metadata: { limit_source: 'openrouter_credits', remedy_hint: 'Add credits' } } });
 
@@ -883,7 +893,7 @@ it.each([
 
 it.each(['pool', 'pool in a Session', 'gateway', 'Automatic standalone', 'Automatic attached',
   'Automatic owned', 'Automatic mixed', 'Automatic named default', 'Review named default',
-  'Automatic named pool', 'Automatic named pool offering the Session model', 'Automatic named pool with a model',
+  'Automatic named pool', 'Automatic detached named pool', 'Automatic named pool offering the Session model', 'Automatic named pool with a model',
   'Automatic named pool with an unavailable model', 'Automatic named pool from another Agent', 'Automatic inherited pool',
   'Automatic named mixed-member pool with a model',
   'Review named pool with a model', 'Named pool reopened', 'Named pool restored after restart', 'Named owned pool without a model'] as const)(
@@ -896,6 +906,7 @@ it.each(['pool', 'pool in a Session', 'gateway', 'Automatic standalone', 'Automa
   const namesPool = reopensNamedPool || ownsUnpinnedPool || (road.includes('named') && road.includes('pool'));
   const namesModel = road.endsWith('with a model');
   const keepsOwnedMember = road === 'Automatic named mixed-member pool with a model';
+  const usesCliNamedPool = namesPool && !review;
   const named = road.endsWith('named default');
   const fromAnotherAgent = road === 'Automatic named pool from another Agent';
   const offersParentModel = road === 'Automatic named pool offering the Session model';
@@ -943,6 +954,10 @@ it.each(['pool', 'pool in a Session', 'gateway', 'Automatic standalone', 'Automa
     if (path.endsWith('/connected-accounts/purposes')) {
       response.end(JSON.stringify({ status: 'present', revision: 1,
         content: { t: 'plain', v: { key: 'purposes', value: { v: 1, bindings: [{ purpose: savedPurpose, target: poolTarget }] } } } }));
+      return;
+    }
+    if (path === '/v2/changes') {
+      response.end(JSON.stringify({ changes: [], nextCursor: 0 }));
       return;
     }
     if (path === '/v2/account/settings') {
@@ -994,14 +1009,17 @@ it.each(['pool', 'pool in a Session', 'gateway', 'Automatic standalone', 'Automa
   await once(broker, 'listening');
   const brokerAddress = broker.address();
   if (!brokerAddress || typeof brokerAddress === 'string') throw new Error('Expected a TCP broker');
+  const releaseHome = publishServerHttpRuntimeOrigin(homeUrl, 'https', undefined, 'home');
   try {
     await withConfiguredDaemonTestHome({ prefix: 'pool-run-', env: { HAPPIER_SERVER_URL: homeUrl } }, async ({ homeDir }) => {
       const host = await openPoolHost(homeDir, false, false, false, undefined, false, false, automatic, mixed);
       pool = host.pool;
       host.spent.clear();
       const { fixture, owner, requestAuth, accountAuthority, vendorKeys } = host;
-      // The daemon's loaded plugins are the fixture's.
-      const runtimeRegistry = vi.spyOn(pluginReloadController, 'tryAcquireRuntimeRegistry').mockReturnValue({ ...fixture.lease, release: async () => {} });
+      // The control HTTP fixture and Session runner share a process, unlike the real daemon and runner.
+      const daemonScope = new AsyncLocalStorage<true>();
+      const runtimeRegistry = attachedNamedPool ? null : vi.spyOn(pluginReloadController, 'tryAcquireRuntimeRegistry')
+        .mockReturnValue({ ...fixture.lease, release: async () => {} });
       const credentials = { token: homeToken, encryption: null } as const;
       const catalog = fixture.snapshot.providerConnectionsCatalog;
       if (catalog?.status !== 'ready') throw new Error('Expected the saved gateway');
@@ -1016,10 +1034,18 @@ it.each(['pool', 'pool in a Session', 'gateway', 'Automatic standalone', 'Automa
         })?.authorizedPurposes[0]?.purpose;
         expect(savedPurpose).toBeDefined();
       }
-      const activeRuntime = vi.spyOn(pluginReloadController, 'getState').mockReturnValue({
-        ...pluginReloadController.getState(), activeRegistry: fixture.lease.registry,
+      const getRuntimeState = pluginReloadController.getState.bind(pluginReloadController);
+      const isRuntimeCurrent = pluginReloadController.isRuntimeRegistryCurrent.bind(pluginReloadController);
+      const activeRuntime = vi.spyOn(pluginReloadController, 'getState').mockImplementation(() => {
+        if (!attachedNamedPool) return { ...getRuntimeState(), activeRegistry: fixture.lease.registry };
+        return daemonScope.getStore() && fixture.gateway ? fixture.gateway.controller.getState() : getRuntimeState();
       });
-      const runtimeCurrent = vi.spyOn(pluginReloadController, 'isRuntimeRegistryCurrent').mockReturnValue(true);
+      const runtimeCurrent = vi.spyOn(pluginReloadController, 'isRuntimeRegistryCurrent').mockImplementation(registry => {
+        if (!attachedNamedPool) return true;
+        return daemonScope.getStore() && fixture.gateway
+          ? fixture.gateway.controller.isRuntimeRegistryCurrent(registry)
+          : isRuntimeCurrent(registry);
+      });
       const engineRegistry = await resolveCliEngineRegistry({ runtimeRegistry: fixture.lease.registry });
       const profileCatalog = await engineRegistry.resolveExecutionRunProfileCatalog({
         resolveAgentIdentity: () => ({ pluginId: 'acme.managed-run', localId: 'agent' }) });
@@ -1054,6 +1080,7 @@ it.each(['pool', 'pool in a Session', 'gateway', 'Automatic standalone', 'Automa
           ? sibling.listAccounts() : pool!.listAccounts(),
         nativeUrl: host.nativeUrl!,
         readHost: () => readHost(),
+        withDaemonScope: operation => daemonScope.run(true, operation),
         onRegistered: env => registrations.push(readConnectedServiceChildSelectionsFromEnv(env)),
       });
       let daemon = automatic ? await startDaemon() : null;
@@ -1089,7 +1116,14 @@ it.each(['pool', 'pool in a Session', 'gateway', 'Automatic standalone', 'Automa
           binding: { v: 1, slot: { kind: 'provider_model' }, resourceId: selection.resourceId, teamId: selection.teamId,
             expectedResourceRevision: selection.expectedResourceRevision, deliveryMode: selection.deliveryMode },
           lease: fixture.lease, materializationBaseDir: homeDir, signal: new AbortController().signal,
-          readCatalog: async () => shared ? [{ selection, descriptor: { id: selection.modelId, name: 'Example' }, sourceRevision: 'source-v1',
+          readCatalog: usesCliNamedPool ? async (signal, exactApplication) => await readSessionTeamCredentialProviderModels({
+            homeDomainAction: createAccountServerActionDeps({ credentials, token: credentials.token,
+              serverId: 'home', serverHttpBaseUrl: homeUrl }).homeDomainAction!,
+            lease: fixture.lease, agentId: fixture.agentId, agentTargetKey: selection.agentTargetKey,
+            resourceId: selection.resourceId, teamId: selection.teamId, executionMachineId: fixture.machineId,
+            deliveryMode: selection.deliveryMode, signal,
+            ...(exactApplication ? { application: exactApplication } : {}),
+          }) : async () => shared ? [{ selection, descriptor: { id: selection.modelId, name: 'Example' }, sourceRevision: 'source-v1',
             availability: 'available', application, sourceFacts: ProviderModelBindingSourceV1Schema.parse({
               endpoint: { id: template.id, protocol: template.protocol, capabilities: template.capabilities },
               credential: facts.credential, compatibilityOverrides: facts.compatibilityOverrides }) }]
@@ -1097,9 +1131,9 @@ it.each(['pool', 'pool in a Session', 'gateway', 'Automatic standalone', 'Automa
             : Promise.reject(new SessionTeamCredentialBindingRejectedError('access_removed')),
           openBroker: async request => ({ ok: true, authority: { payload: {
             v: 1, grantId: 'grant', aud: 'happier-provider-broker-route-v1', issuedAt: 1, expiresAt: 2, teamId: 'team',
-            resourceId: request.resourceId, sourceRevision: 'source-v1', brokerPlacementFingerprint: 'c'.repeat(64), initiatorTokenEpoch: 0,
+            resourceId: request.resourceId, sourceRevision: request.sourceRevision, brokerPlacementFingerprint: 'c'.repeat(64), initiatorTokenEpoch: 0,
             initiator: { accountId: 'owner', machineId: fixture.machineId, endpointId: 'a'.repeat(64) },
-            target: { custodianAccountId: 'colleague', machineId: 'broker', endpointId: 'b'.repeat(64) }, consumer: request.consumer, application,
+            target: { custodianAccountId: 'colleague', machineId: 'broker', endpointId: 'b'.repeat(64) }, consumer: request.consumer, application: request.application,
           }, signature: { alg: 'Ed25519', keyId: 'home', valueBase64Url: 'A'.repeat(86) } },
             target: { custodianAccountId: 'colleague', brokerMachineId: 'broker', endpointId: 'b'.repeat(64), endpointRevision: 1,
               endpoint: { endpointId: 'b'.repeat(64) } } }),
@@ -1160,7 +1194,11 @@ it.each(['pool', 'pool in a Session', 'gateway', 'Automatic standalone', 'Automa
             };
           },
         };
-        return { profileCatalog, engineRegistry, providerLaunch,
+        const retainedAgentIds = new Set([acquired.agent?.descriptor.agentId, acquired.runnerAgent?.descriptor.agentId]);
+        const runnerContributions = createResolvedContributionRegistry({
+          agents: fixture.contributes.agents.filter(agent => retainedAgentIds.has(agent.id)),
+        });
+        return { profileCatalog, engineRegistry: { ...engineRegistry, contributions: runnerContributions }, providerLaunch,
           release: async () => { await dispatch({ kind: 'execution_run.snapshot.release_v1', snapshotId }); } };
       };
       const createBridge = (): ExecutionRunHostBridge => new ExecutionRunHostBridge({ parentProvider: 'codex', cwd: homeDir, happyHomeDir: homeDir,
@@ -1206,20 +1244,42 @@ it.each(['pool', 'pool in a Session', 'gateway', 'Automatic standalone', 'Automa
         ...(mixed ? { 'acme.managed-run/sibling': { source: 'connected' as const, selection: 'group' as const, groupId: 'sibling-pool' } } : {}) } };
       const started: string[] = [];
       const start = async (accountId: string, turn: string, direct?: TeamCredentialProviderModelSelectionV1) => {
-        const run = await bridge.start({ sessionId: attached?.sessionId ?? null, intent: review ? 'review' : 'agent', notifyParentOnCompletion: false,
+        const request = { sessionId: attached?.sessionId ?? null, intent: review ? 'review' : 'agent', notifyParentOnCompletion: false,
         backendTarget: convertBackendTargetRefV2ToV1({ kind: 'backend', backendId: review ? 'acme.managed-run/engine' : fixture.agentId }),
         ...(review ? { runnerAgentTarget: { kind: 'agent' as const, identity: { pluginId: 'acme.managed-run', localId: 'agent' } } } : {}),
         ...(review ? { roleId: 'reviewer', resolvedRole: resolveExecutionRunRoleV1({
           roleId: 'reviewer', accountRoleOverrides: { status: 'ready', overrides: {} },
         })!, requestedBy: 'account_owner' as const } : {}),
-        instructions: turn,
+        ...(!reopensNamedPool ? { instructions: turn } : {}),
         ...(direct ? { teamCredentialModel: direct } : inheritsPool ? {} : namesPool ? {
           connectedServices,
           ...((namesModel || namesUnavailableModel) ? { modelSelection: { providerConnectionId: null, agentTargetKey: fixture.agentTargetKey, modelId: 'example' } } : {}),
         } : { modelSelection: choice, ...(named
           ? { connectedServicesDefaultServiceIds: [buildQualifiedPluginContributionKey(service)] } : { connectedServices }) }),
         permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: automatic && !reopensNamedPool ? 'bounded' : 'long_lived',
-        ioMode: 'request_response', requesterWorkAttributionV1: { serverId: 'home', accountId, machineId: fixture.machineId, installationId: 'installation' } });
+        ...(reopensNamedPool ? { initialInput: { kind: 'deferred_session_pending' as const } } : {}),
+        ioMode: 'request_response' } as const;
+        const requesterWorkAttributionV1 = { serverId: 'home', accountId, machineId: fixture.machineId, installationId: 'installation' };
+        let cliRequest: ReturnType<typeof ExecutionRunStartRequestSchema.parse> | undefined;
+        if (usesCliNamedPool) {
+          const path = ['session', 'run', 'start'];
+          const command = await resolveAdmittedActionCliCommand(path);
+          if (!command) throw new Error('Expected the Run start CLI command');
+          const parsed = parseActionCliCommandInput(command, [...path, '--input-json', JSON.stringify({
+            ...request, ...(attached ? {} : { cwd: homeDir }), modelSelection: undefined,
+            ...(!direct ? {
+              connectedServices: mixed ? connectedServices : 'acme.shared-registry/accounts:group:source-pool',
+              ...((namesModel || namesUnavailableModel) ? { modelId: 'example' } : {}),
+            } : {}),
+          })]);
+          if (!parsed.ok) throw new Error(JSON.stringify(parsed));
+          const composed = composeActionCliInput({ parsed, canonicalSchema: command.spec.inputSchema,
+            wholeInputSchema: command.wholeInputSchema, callerSchema: command.callerSchema, bindInput: command.spec.cli?.bindInput,
+            context: { actionId: command.actionId, invocationId: 'pool-run-fixture', commandPath: path } });
+          if (!composed.ok) throw new Error(JSON.stringify(composed));
+          cliRequest = ExecutionRunStartRequestSchema.parse(composed.input);
+        }
+        const run = await bridge.start({ ...(cliRequest ?? request), requesterWorkAttributionV1 });
         started.push(run.runId);
         return run;
       };
@@ -1264,11 +1324,17 @@ it.each(['pool', 'pool in a Session', 'gateway', 'Automatic standalone', 'Automa
             await stopDaemon();
             daemon = await startDaemon();
             bridge = createBridge();
-            offered = offer([inheritedModelId, 'alternative']);
+            offered = offer([inheritedModelId, 'alternative', 'example']);
             const reopened = await bridge.send(runId, { message: 'Reopen from the retained Run', resume: true });
-            expect(reopened, JSON.stringify({ reopened, models: brokerBodies.map(body => JSON.parse(body).model) }))
+            expect(reopened, JSON.stringify(reopened)).toMatchObject({ ok: true });
+            await waitForIdleTurn(2);
+            expect(brokerBodies.map(body => JSON.parse(body).model)).toEqual(['example', 'example']);
+            await bridge.stop(runId);
+            await bridge.waitForTerminal(runId);
+            offered = offer(['alternative']);
+            expect(await bridge.send(runId, { message: 'Reopen with the retained model unavailable', resume: true }))
               .toMatchObject({ ok: false, errorCode: 'provider_model_not_found' });
-            expect(brokerBodies).toHaveLength(1);
+            expect(brokerBodies).toHaveLength(2);
             expect(vendorKeys).toEqual([]);
             return;
           }
@@ -1326,9 +1392,21 @@ it.each(['pool', 'pool in a Session', 'gateway', 'Automatic standalone', 'Automa
           siblingReads = 0;
           const refused = await start('owner', 'After withdrawal');
           await bridge.waitForTerminal(refused.runId);
-          expect(bridge.getPublic(refused.runId)?.error).toMatchObject({
+          const refusal = bridge.getPublic(refused.runId)?.error;
+          expect(refusal).toMatchObject({
             code: 'session_team_credential_binding_rejected', details: { reason: 'access_removed' },
           });
+          if (offersParentModel) {
+            homeReads.length = 0;
+            const picked = await start('owner', 'Pick the unshared model directly', offer([modelId])[0]!.selection);
+            await bridge.waitForTerminal(picked.runId);
+            const directRefusal = bridge.getPublic(picked.runId)?.error;
+            expect(directRefusal).toMatchObject({ code: refusal?.code, details: refusal?.details });
+            expect(describeTeamCredentialRefusal(directRefusal?.code, directRefusal?.details))
+              .toBe('You no longer have access to this Team model. Choose another model.');
+            expect(homeReads).toContain('/v1/teams/credential-resources/entitled/list');
+            expect(homeReads).not.toContain(groupPath);
+          }
           expect(brokerBodies).toHaveLength(1);
           return;
         }
@@ -1393,13 +1471,14 @@ it.each(['pool', 'pool in a Session', 'gateway', 'Automatic standalone', 'Automa
         await bridge.dispose();
         await stopDaemon();
         resetActiveAccountSettingsSnapshotForTests();
-        runtimeRegistry.mockRestore();
+        runtimeRegistry?.mockRestore();
         activeRuntime.mockRestore();
         runtimeCurrent.mockRestore();
         await host.close();
       }
     });
   } finally {
+    releaseHome();
     updates.disconnectSockets(true);
     home.closeAllConnections();
     await updates.close();

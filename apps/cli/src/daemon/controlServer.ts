@@ -3399,7 +3399,7 @@ export function createDaemonControlApp({
     const lifetime = createDaemonControlRequestLifetime(request, reply);
     try {
       const result = await materializeConnectedServicesForExecutionRun(request.body, lifetime.signal);
-      if (!result.ok && 'teamPoolMember' in result) return result;
+      if (!result.ok && 'teamPoolSelection' in result) return result;
       if (!result.ok) {
         reply.code(403);
         return {

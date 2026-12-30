@@ -11817,6 +11817,22 @@ export async function startDaemonSessionControlRuntime(
         return Object.freeze({
           contributions: lease.registry.contributes,
           catalogEntry,
+          async prepareTeamPoolAccount({ member, connectedServices, backendTarget, modelId, preferredModelId, directory, signal }) {
+            const { resolveExecutionRunCanonicalBackendTargetKey } = await import('@/agent/runtime/bridges/executionRun/backendTargets');
+            const agentTargetKey = resolveExecutionRunCanonicalBackendTargetKey(backendTarget, lease.registry.contributes);
+            if (!agentTargetKey) throw new SessionTeamCredentialLaunchUnavailableError();
+            const { preparePoolTeamCredentialLaunch } = await import('@/session/services/poolTeamCredentialLaunch');
+            const { teamModelRow, agentConnectedServices } = await preparePoolTeamCredentialLaunch({
+              active: member.resource, target: { kind: 'group', service: member.service, groupId: member.groupId },
+              ...(modelId ? { ref: { providerConnectionId: null, agentTargetKey, modelId } } : { preferredModelId }),
+              connectedServices, lease, directory, agentId, agentTargetKey, executionMachineId: params.machineId, signal,
+              homeDomainAction: createAccountServerActionDeps({
+                token: params.credentials.token, credentials: params.credentials,
+                ...(params.serverId ? { serverId: params.serverId, serverHttpBaseUrl: params.serverBaseUrl } : {}),
+              }).homeDomainAction,
+            });
+            return { teamCredentialModel: teamModelRow.selection, connectedServices: agentConnectedServices };
+          },
           isCurrent: () =>
             pluginRuntimeController.isRuntimeRegistryCurrent(lease.registry),
           release: lease.release,

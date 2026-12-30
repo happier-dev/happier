@@ -1,4 +1,7 @@
 import { ApiClient } from '@/api/api';
+import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
+import { resolveExecutionRunCanonicalBackendTargetKey } from '@/agent/runtime/bridges/executionRun/backendTargets';
+import { preparePoolTeamCredentialLaunch } from '@/session/services/poolTeamCredentialLaunch';
 import type { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
 import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
 import { createConnectedAccountRequestAuthSubjectRegistry } from '@/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthSubjectRegistry';
@@ -23,6 +26,7 @@ export async function createPoolRunMaterializer(input: Readonly<{
     nativeUrl: string;
     parentSessionId: string | null;
     readHost(): ExecutionRunHostBridge | null;
+    withDaemonScope?<T>(operation: () => T): T;
     onRegistered(env: Readonly<Record<string, string>>): void;
 }>) {
     const { fixture, credentials } = input;
@@ -50,6 +54,18 @@ export async function createPoolRunMaterializer(input: Readonly<{
         acquireAgentPurposeContributions: async ({ agentId }) => ({
             contributions: fixture.contributes, catalogEntry: fixture.contributes.catalogEntriesById[agentId],
             isCurrent: () => true, release: async () => {},
+            async prepareTeamPoolAccount({ member, backendTarget, connectedServices, modelId, preferredModelId, directory, signal }) {
+                const agentTargetKey = resolveExecutionRunCanonicalBackendTargetKey(backendTarget, fixture.contributes);
+                if (!agentTargetKey) throw new Error('Expected the admitted Run Agent');
+                const { teamModelRow, agentConnectedServices } = await preparePoolTeamCredentialLaunch({
+                    active: member.resource, target: { kind: 'group', service: member.service, groupId: member.groupId },
+                    ...(modelId ? { ref: { providerConnectionId: null, agentTargetKey, modelId } } : { preferredModelId }),
+                    connectedServices, lease: fixture.lease,
+                    homeDomainAction: createAccountServerActionDeps({ credentials, token: credentials.token }).homeDomainAction,
+                    directory, agentId, agentTargetKey, executionMachineId: fixture.machineId, signal,
+                });
+                return { teamCredentialModel: teamModelRow.selection, connectedServices: agentConnectedServices };
+            },
         }),
         async resolveAuthForSpawn(request) {
             const admitted = await admitConnectedServiceAuthForSpawn({
@@ -83,14 +99,15 @@ export async function createPoolRunMaterializer(input: Readonly<{
         clearTerminalCleanupReceipt: clearExecutionRunConnectedServicesCleanupReceipt,
     });
     const controlToken = 'pool-run-fixture';
+    const withinDaemon = input.withDaemonScope ?? (<T>(operation: () => T): T => operation());
     const app = createDaemonControlApp({
         getChildren: () => [], machineId: fixture.machineId, controlToken, stopSession: async () => ({ status: 'not_found' }),
         spawnSession: async () => ({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED, errorMessage: 'unused' }),
         requestShutdown() {}, onHappySessionWebhook() {},
         verifyRunMaterializeToken: provided => isValidConnectedServiceRunMaterializeToken(provided, controlToken),
-        materializeConnectedServicesForExecutionRun: bridge.materialize,
-        releaseConnectedServicesForExecutionRun: bridge.release,
-        completeConnectedServiceRuntimeTurnForExecutionRun: bridge.completeRuntimeTurn,
+        materializeConnectedServicesForExecutionRun: (...args) => withinDaemon(() => bridge.materialize(...args)),
+        releaseConnectedServicesForExecutionRun: (...args) => withinDaemon(() => bridge.release(...args)),
+        completeConnectedServiceRuntimeTurnForExecutionRun: (...args) => withinDaemon(() => bridge.completeRuntimeTurn(...args)),
     });
     await app.listen({ host: '127.0.0.1', port: 0 });
     const address = app.server.address();
