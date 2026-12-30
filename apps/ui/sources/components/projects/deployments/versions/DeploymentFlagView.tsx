@@ -24,7 +24,7 @@ import { useDeviceType } from '@/utils/platform/responsive';
 import { Crowd } from './Crowd';
 import type { DeploymentChangeView, DeploymentClosedEnvironmentView, DeploymentVersionActions, DeploymentVersionAudienceView, DeploymentVersionHistoryView, DeploymentVersionView } from './deploymentVersionViews';
 import { audienceAt, FLAG_PLACES, flagPlaceEffect, flagPlaceName, flagPlaceShare, flagPosition, hasNames, type FlagPlace } from './flagPlaces';
-import { FlagAbout, type FlagCodeLine } from './FlagAbout';
+import { FlagAbout, type FlagCodeLine, type FlagPageChange } from './FlagAbout';
 import { FlagFaces } from './FlagFaces';
 import { FlagPanel, SIDE_GAP_PHONE_PX, SIDE_GAP_PX } from './FlagPanel';
 import { flagTidy } from './flagTidy';
@@ -52,7 +52,7 @@ const NO_CLOSED: readonly DeploymentClosedEnvironmentView[] = [];
 const NO_HISTORY: readonly DeploymentVersionHistoryView[] = [];
 
 /** One flag: what it shows, who gets it in each Environment, and one line to move it on. */
-export const DeploymentFlagView = React.memo(function DeploymentFlagView({ change, environmentId, actions, nowMs, onBack, onSelectEnvironment, closedEnvironments = NO_CLOSED, complete = closedEnvironments.length === 0, groups = NO_GROUPS, groupsAgain, onSetUpGroups, history = NO_HISTORY, historyAgain, code = null, onWhy, onTryWithVisitors, onRemoveFromCode, making, onOpenPage, onOpenTest, onOpenApproval }: Readonly<{
+export const DeploymentFlagView = React.memo(function DeploymentFlagView({ change, environmentId, actions, nowMs, onBack, onSelectEnvironment, closedEnvironments = NO_CLOSED, complete = closedEnvironments.length === 0, groups = NO_GROUPS, groupsAgain, onSetUpGroups, history = NO_HISTORY, historyAgain, code = null, pageChange, onWhy, onTryWithVisitors, onRemoveFromCode, making, onOpenPage, onOpenTest, onOpenApproval }: Readonly<{
     change: DeploymentChangeView;
     environmentId: string;
     actions: Pick<DeploymentVersionActions, 'setAudience' | 'turnOff' | 'save' | 'keepOnPurpose'>;
@@ -72,6 +72,8 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
     /** It couldn't be read; asks for it again. */
     historyAgain?: () => void;
     code?: readonly FlagCodeLine[] | null;
+    /** It lies over the live page and isn't in the code. */
+    pageChange?: FlagPageChange;
     onWhy?: () => void;
     /** Opens a test from who sees it now. */
     onTryWithVisitors?: () => void;
@@ -194,6 +196,9 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
         { choice: original, who: share >= 100 ? t('visitorVersions.nobody') : share > 0 ? t('visitorVersions.ofHundred', { count: 100 - share }) : t('visitorVersions.everybody'), count: 100 - share },
         { choice: changed, who: share >= 100 ? t('visitorVersions.everybody') : share > 0 ? t('visitorVersions.ofHundred', { count: share }) : people ?? t('visitorVersions.nobody'), count: share },
     ];
+    const nameOf = (choice: (typeof choices)[number]) => pageChange && phone ? t(choice.original ? 'visitorVersions.today' : 'visitorVersions.newOne') : pageChange ? t(choice.original ? 'pageEditor.pictureToday' : 'pageEditor.pictureNew') : versionName(choice) || (choice.original ? originalLabel : t('visitorVersions.newOne'));
+    // Only we, or whom we chose by name, get it.
+    const chosenOnly = !version.off && position === 1;
     const grow = phone ? styles.grow : undefined;
     const effect = target ? flagPlaceEffect(target, audience) : null;
     // While the change isn't online yet, that is the page's one button; moving the line makes that press the main one again.
@@ -223,7 +228,7 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
                         {phone && (environments || somebody) ? <View style={styles.headPhone}>{environments}{somebody}</View> : null}
                         <VersionEffectLine note={note} onOpenApproval={onOpenApproval} />
                         {making ? <TestNextStepLine step={making.nextStep} startable={Boolean(onTryWithVisitors) && !testRuns} action={phone ? nextStep : undefined} /> : null}
-                        <FlagPanel sides={sides.map(({ choice, who }) => ({ choice, who, name: versionName(choice) || (choice.original ? originalLabel : t('visitorVersions.newOne')), below: <>
+                        <FlagPanel sides={sides.map(({ choice, who }) => ({ choice, who, name: nameOf(choice), below: <>
                             {choice === changed && !choice.original && typed && !testRuns ? <TextLinkButton testID="visitor-flag.value" label={t('visitorVersions.changeValue')} disabled={busy !== null} onPress={() => void changeValue()} /> : null}
                             {making ? <VersionDesignLink links={making.links} versionId={choice.id} /> : null}
                             {choice === changed && !choice.original && (draft || !version.off) && !testRuns ? <FlagFaces audience={shown} disabled={busy !== null || draft !== null} onRemoveUs={() => setChosen({ ...audience, us: false })}
@@ -254,19 +259,23 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
                             <View style={[styles.foot, phone ? styles.footPhone : null]}>
                                 <Text testID="visitor-flag.sentence" variant={draft ? 'body' : 'reading'} style={[styles.sentence, draft ? styles.sentenceDraft : null]}>
                                     {tested ? t('visitorVersions.offTestRuns') : testRuns ? t('visitorVersions.testDecides', { environment: version.environmentName })
-                                        : draft && effect ? effect.sentence : position === 0 ? t('visitorVersions.offLine') : position <= 1 ? t(!audience.us ? 'visitorVersions.onlyChosen' : 'visitorVersions.lookFirst') : share >= 100 ? t('visitorVersions.everybodyNow') : t('visitorVersions.pullShare', { count: share })}
+                                        : draft && effect ? effect.sentence : pageChange && position <= 1 ? t(chosenOnly ? 'visitorVersions.lookAsThey' : 'visitorVersions.keptHere') : pageChange && share >= 100 ? t('visitorVersions.everybodyOnPage') : position === 0 ? t('visitorVersions.offLine') : position <= 1 ? t(!audience.us ? 'visitorVersions.onlyChosen' : 'visitorVersions.lookFirst') : share >= 100 ? t('visitorVersions.everybodyNow') : t('visitorVersions.pullShare', { count: share })}
                                 </Text>
                                 {testRuns ? <RoundButton testID="visitor-flag.test" display="secondary" title={t('visitorVersions.openTest')} onPress={onOpenTest} />
                                     : <View style={phone ? styles.buttonsPhone : styles.buttons}>
-                                        {onOpenPage && !draft && audience.us && !version.off ? <RoundButton testID="visitor-flag.openPage" style={grow} display="secondary" title={t('visitorVersions.openToLook')} onPress={onOpenPage} /> : null}
+                                        {onOpenPage && !draft && audience.us && !version.off ? <RoundButton testID="visitor-flag.openPage" style={grow} display="secondary" title={t(pageChange ? 'visitorVersions.lookAsVisitor' : 'visitorVersions.openToLook')} {...(pageChange ? { leading: <Icon name="eye" size={16} /> } : {})} onPress={onOpenPage} /> : null}
+                                        {pageChange?.onMakePartOfCode && !draft && share >= 100 ? <RoundButton testID="visitor-flag.partOfCode" style={grow} display="secondary" title={t('visitorVersions.makePartOfCode')} onPress={pageChange.onMakePartOfCode} /> : null}
                                         {draft ? <RoundButton testID="visitor-flag.undo" style={grow} display="inverted" title={t('visitorVersions.pullBack')} disabled={busy !== null} onPress={() => setDraft(null)} /> : null}
                                         {target && effect ? <RoundButton testID="visitor-flag.apply" style={grow} display={!draft && (nextStep || position === 0 || (share <= 0 && !audience.us)) ? 'secondary' : 'default'} title={effect.button} loading={busy === 'audience'} onPress={() => apply(target)} /> : null}
                                     </View>}
                             </View>
                         </FlagPanel>
+                        {pageChange && !testRuns && !draft && share > 0 && share < 100 && onTryWithVisitors ? <View style={styles.beyond}>
+                            <RoundButton testID="visitor-flag.compare" size="small" display="secondary" leading={<Icon name="flask" size={14} />} title={t('visitorVersions.compareToday')} onPress={onTryWithVisitors} />
+                        </View> : null}
                         {making ? <TestLinks links={making.links} /> : null}
                         <VersionNotes notes={notes} />
-                        <FlagAbout history={history} historyAgain={historyAgain} code={code} asked={version.environmentName === version.environmentId ? null : { where: version.environmentName, when: lastAskedWords(version.lastAskedOnDay, nowMs) }} flagKey={key} nowMs={nowMs} onWhy={onWhy} />
+                        <FlagAbout history={history} historyAgain={historyAgain} code={code} page={pageChange} asked={version.environmentName === version.environmentId ? null : { where: version.environmentName, when: lastAskedWords(version.lastAskedOnDay, nowMs) }} flagKey={key} nowMs={nowMs} onWhy={onWhy} />
                     </View>
                 </BareSectionContent></ItemGroup>
             </ItemList>
@@ -278,6 +287,7 @@ const styles = StyleSheet.create((theme) => ({
     page: { gap: theme.space.s24, paddingTop: theme.space.s16, paddingBottom: theme.space.s40 },
     headPhone: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: theme.space.s12 },
     line: { gap: 0 },
+    beyond: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8 },
     // The thumb's own margin inside the slider is 9.
     track: { marginHorizontal: 25 },
     trackPhone: { marginHorizontal: 11 },

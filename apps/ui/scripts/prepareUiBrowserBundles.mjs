@@ -3,6 +3,7 @@ import { basename, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { generateArtifactReadOnlyViewerLoaders, readArtifactViewerLoaderInputs } from './generateArtifactReadOnlyViewerLoaders.mjs';
+import { buildPageEditPreviewBundle } from './buildPageEditPreviewBundle.mjs';
 import { UI_BROWSER_BUNDLE_PATHS } from './sourceUiAssetPaths.mjs';
 import { resolveUiPostinstallTasks } from '../tools/resolveUiPostinstallTasks.mjs';
 import { vendorMonaco } from '../tools/postinstall/vendorMonaco.mjs';
@@ -41,6 +42,8 @@ export async function readSourceBrowserSpecs(uiPackageDir) {
       outputFile => prepareHostedHtmlGuest(uiPackageDir, { outputFile, metafile: true })),
     moduleSpec(UI_BROWSER_BUNDLE_PATHS.stream, uiPackageDir, '../tools/stream/buildStreamWebViewBundle.mjs',
       outputFile => buildStreamWebViewBundle({ expoAppDir: uiPackageDir, outputFile, metafile: true })),
+    moduleSpec(UI_BROWSER_BUNDLE_PATHS.pageEditPreview, uiPackageDir, './buildPageEditPreviewBundle.mjs',
+      outputFile => buildPageEditPreviewBundle({ uiPackageDir, outputFile, metafile: true })),
     { source: UI_BROWSER_BUNDLE_PATHS.artifactViewerLoaders, candidate: basename(UI_BROWSER_BUNDLE_PATHS.artifactViewerLoaders),
       inputOptions: [inputs],
       generate: ({ outputPath }) => generateArtifactReadOnlyViewerLoaders(uiPackageDir, { outputPath, inputs }) },
@@ -59,6 +62,7 @@ export async function prepareUiBrowserBundles({
   await prepareHostedHtmlGuest(uiPackageDir);
   const { buildStreamWebViewBundle } = await import('../tools/stream/buildStreamWebViewBundle.mjs');
   await buildStreamWebViewBundle({ expoAppDir: uiPackageDir });
+  await buildPageEditPreviewBundle({ uiPackageDir });
   await generateArtifactReadOnlyViewerLoaders(uiPackageDir);
   if (testAssets) await prepareUiTestAssets(uiPackageDir);
 }

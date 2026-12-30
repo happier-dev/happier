@@ -3,7 +3,7 @@ import type { ProjectSourceIdentityV1 } from '@happier-dev/protocol/projects/sou
 import type { InstallationKeyPinV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { prepareRuntimeLinkCollectorPinHeaderV1 } from '@happier-dev/deployments/telemetry';
 import { readActionMachineAtHome, readActiveContentRoot, readCurrentActionMachine } from '@/sync/api/externalActionAccountTransport';
-import { hasDeploymentArtifactContentV1, readDeploymentArtifactContentV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
+import { hasDeploymentArtifactContentV1, readDeploymentArtifactContentV1, type DeploymentArtifactReadFailureV1, type OpenedDeploymentArtifactV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { resolveDeploymentTelemetryCapabilitiesV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { readDeploymentRuntimeLinkCollectorPinV1 } from '@happier-dev/protocol/deployments/deploymentTargetLinkContentV1';
 import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
@@ -66,7 +66,7 @@ import { readPlatformResourceName } from './platformTargetLink';
 import { createDeploymentTargetCatalogV1, listDeploymentTargetsFromManifestsV1, readDeploymentTargetDisplayNameV1 } from '@happier-dev/deployments';
 import {
     DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, DEPLOYMENT_VERSION_LIST_ACTION_ID_V1,
-    DeploymentVersionDraftV1Schema, DeploymentVersionListResultV1Schema, type DeploymentVersionDraftV1,
+    DeploymentVersionDraftV1Schema, DeploymentVersionListResultV1Schema, type DeploymentVersionDraftV1, type DeploymentVersionReadableItemV1,
 } from '@happier-dev/protocol';
 import { projectDeploymentVersionReadRow } from './versions/deploymentVersionReadRow';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
@@ -511,6 +511,22 @@ export async function prepareDeploymentVersionContent(lifetime: ServerAccountSco
     return { content: { artifactId, ...revision } };
 }
 
+type DeploymentVersionContentReference = NonNullable<DeploymentVersionReadableItemV1['content']>;
+
+function readVersionDraftContent(ref: DeploymentVersionContentReference, document: OpenedDeploymentArtifactV1 | null) {
+    return readDeploymentArtifactContentV1({
+        contentArtifactId: ref.artifactId, contentHeaderVersion: ref.headerVersion, contentBodyVersion: ref.bodyVersion,
+    }, document, DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, DeploymentVersionDraftV1Schema);
+}
+
+export async function openDeploymentVersionContent(lifetime: ServerAccountScopeLifetime,
+    ref: DeploymentVersionContentReference, signal: AbortSignal) {
+    const account = await getSharedDeploymentAccountHolder(lifetime).acquire(signal);
+    const [document] = await readAccountArtifactContents(account, [ref.artifactId], { signal, fresh: true });
+    if (document?.status === 'rejected') throw document.reason;
+    return readVersionDraftContent(ref, document?.value ?? null);
+}
+
 /** The shared controller consumes the existing Action and mode-aware Account Artifact owners. */
 export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifetime): UiDeploymentReadTransport {
     const execute = createFrontDoorUiActionExecutor(undefined, {
@@ -836,21 +852,23 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
             let partial = false;
             for (const row of rows) {
                 let draft = null;
+                let privateContentFailure: DeploymentArtifactReadFailureV1 | undefined;
                 if (row.content) {
-                    const { artifactId, headerVersion, bodyVersion } = row.content;
-                    const document = byId.get(artifactId);
-                    const opened = readDeploymentArtifactContentV1({
-                        contentArtifactId: artifactId, contentHeaderVersion: headerVersion, contentBodyVersion: bodyVersion,
-                    }, document?.status === 'fulfilled' ? document.value : null,
-                    DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, DeploymentVersionDraftV1Schema);
-                    if (opened.ok) draft = opened.content ?? null;
-                    else partial = true;
+                    const document = byId.get(row.content.artifactId);
+                    const opened = readVersionDraftContent(row.content, document?.status === 'fulfilled' ? document.value : null);
+                    if (opened.ok) draft = opened.content;
+                    else {
+                        partial = true;
+                        privateContentFailure = opened;
+                    }
                 }
                 if (row.serving) {
-                    items.push(projectDeploymentVersionReadRow(row, row.serving, draft));
+                    items.push(projectDeploymentVersionReadRow(row, row.serving, draft, privateContentFailure));
                 } else if (draft) {
                     const { key, environmentId, environmentName, production, revision, changedAtMs } = row;
-                    drafts.push({ key, environmentId, environmentName, production, revision, changedAtMs, ...draft });
+                    drafts.push({ key, environmentId, environmentName, production, revision, changedAtMs, ...draft,
+                        ...(draft.pageEditor ? { pageAddress: draft.pageEditor.pageAddress } : {}),
+                    });
                 } else {
                     partial = true;
                 }

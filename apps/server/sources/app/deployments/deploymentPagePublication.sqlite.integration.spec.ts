@@ -13,18 +13,19 @@ import {
     DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1, DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1,
     DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1,
     DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1,
-    DEPLOYMENT_VERSION_START_ACTION_ID_V1, DEPLOYMENT_VERSION_STOP_ACTION_ID_V1,
+    DEPLOYMENT_VERSION_START_ACTION_ID_V1, DEPLOYMENT_VERSION_STOP_ACTION_ID_V1, DEPLOYMENT_VERSION_TURN_OFF_ACTION_ID_V1,
     ArtifactHttpReadV1Schema,
     openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1,
 } from '@happier-dev/protocol';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
+import { BROWSER_ELEMENT_POSITION_RUNTIME, BROWSER_ELEMENT_REFERENCE_RUNTIME } from '@happier-dev/protocol/browser/automation/locators';
 import { DEPLOYMENT_ENVIRONMENT_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { sealSessionDataKeyBundleV0, openSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
 import { encodeBase64, decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deploymentPageFileAddress, prepareDeploymentPageFiles } from '@happier-dev/protocol/deployments/deploymentPageFilesV1';
 import { readDeploymentArtifactContentV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
-import { DeploymentVersionDraftV1Schema, DeploymentVersionServingV1Schema, DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import { DeploymentVersionDraftV1Schema, DeploymentVersionListResultV1Schema, DeploymentVersionServingV1Schema, DeploymentVersionWriteResultV1Schema, DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1, DEPLOYMENT_VERSION_ONLY_US_OPEN_HTTP_PATH_V1, DeploymentVersionOnlyUsOpenResultV1Schema } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { enablePublicFiles } from '@/app/api/utils/enablePublicFiles';
 import { redactHttpRequestUrlForLog } from '@/utils/logging/redactHttpRequestUrlForLog';
 import { redactSentryEvent } from '@/app/monitoring/sentryLogRedaction';
@@ -41,10 +42,28 @@ import { inTx } from '@/storage/inTx';
 import { createAccountTokenForTests } from '@/testkit/lightSqliteHarness';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 import { repository } from './hostedDeploymentTargetRead.testFixture';
+import { createPageEditorRecordTransport, type AdmittedPageEditorVersionActions } from '../../../../ui/sources/sync/domains/browser/pageEdits/recordTransport';
+import { preparePageEditorPage, preparePageEditorServing } from '../../../../ui/sources/sync/domains/browser/pageEdits/publication';
+import type { PageEditorPick } from '../../../../ui/sources/sync/domains/browser/pageEdits/types';
+import { createPageEditorVersions } from '../../../../ui/sources/sync/domains/browser/pageEdits/versions';
+import { pageEditorInstalledTagsExpression, preparePageEditorPreviewRules } from '../../../../ui/sources/sync/domains/browser/pageEdits/previewDelivery';
 import { createPreparedBrowserRequests } from '../../../../cli/src/daemon/browser/sidecar/preparedRequests';
 
 const serverId = `srv_${'c'.repeat(32)}`;
 const visitOrigin = 'https://visitor.example.test';
+
+// These run in the browser. The Server's TypeScript project has no DOM library.
+type PageGlobal = typeof globalThis & {
+    document: { title: string; documentElement: { dataset: Record<string, string | undefined> }; getElementById(id: string): { textContent: string | null } | null };
+    getComputedStyle(element: object): { color: string };
+};
+const editedInBlue = () => {
+    const { document, getComputedStyle } = globalThis as PageGlobal;
+    const heading = document.getElementById('heading');
+    return document.title === 'Edited' && heading?.textContent === 'Edited' && getComputedStyle(heading).color === 'rgb(0, 0, 255)';
+};
+const titleEdited = () => (globalThis as PageGlobal).document.title === 'Edited';
+const styleRefused = () => (globalThis as PageGlobal).document.documentElement.dataset.blockedStyle === 'style-src-elem';
 
 describe('Deployment page publication', () => {
     let database: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
@@ -67,10 +86,10 @@ describe('Deployment page publication', () => {
             artifactsRoutes(app);
             if (!installed) return;
             app.get('/visitor.js', (_, reply) => reply.type('text/javascript').send(installed.outputFiles[0]!.text));
-            app.get<{ Querystring: { env: string; collector?: string } }>('/', (request, reply) => {
+            app.get<{ Querystring: { env: string; collector?: string; rejectStyle?: string } }>('/', (request, reply) => {
                 const origin = request.query.collector ? collectorUrl : homeUrl;
                 reply.header('Content-Security-Policy',
-                    `default-src 'none'; script-src ${origin}; style-src ${origin}; img-src ${origin}; connect-src ${homeUrl} ${origin}`);
+                    `default-src 'none'; script-src ${origin}; style-src ${request.query.rejectStyle ? "'none'" : origin}; img-src ${origin}; connect-src ${homeUrl} ${origin}`);
                 return reply.type('text/html').send(`<!doctype html>
                 <h1 id="heading">Original</h1><img id="picture" alt="">
                 <script src="${origin}/visitor.js" data-versions-url="${homeUrl}/v1/deployments/environments/${encodeURIComponent(request.query.env)}/versions/answer"
@@ -97,7 +116,7 @@ describe('Deployment page publication', () => {
             const key = 'promotion';
             const action = (id: typeof DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1 | typeof DEPLOYMENT_VERSION_LIST_ACTION_ID_V1
                 | typeof DEPLOYMENT_ENVIRONMENT_DELETE_ACTION_ID_V1 | typeof DEPLOYMENT_VERSION_START_ACTION_ID_V1
-                | typeof DEPLOYMENT_VERSION_STOP_ACTION_ID_V1,
+                | typeof DEPLOYMENT_VERSION_STOP_ACTION_ID_V1 | typeof DEPLOYMENT_VERSION_TURN_OFF_ACTION_ID_V1,
                 input: object, bearer = ownerToken) => {
                 const { serverTransport, inputSchema } = getActionSpec(id);
                 if (!serverTransport) throw new Error(`Expected a transport for ${id}`);
@@ -112,9 +131,9 @@ describe('Deployment page publication', () => {
             const write = (input: object, bearer?: string) =>
                 action(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, { environmentId: environment.id, key, ...input }, bearer);
             const get = (address: string) => app.inject({ method: 'GET', url: new URL(address).pathname });
-            const answer = () => app.inject({
+            const answer = (fromSite = !!chromiumPath) => app.inject({
                 method: 'POST', url: `/v1/deployments/environments/${environment.id}/versions/answer`,
-                payload: { path: '/', consent: 'refused', pins: [] },
+                headers: fromSite ? { origin: visitOrigin } : {}, payload: { path: '/', consent: 'refused', pins: [] },
             });
             const addScript = (text: string) => {
                 const script = { contentType: 'text/javascript' as const, bytesBase64: encodeBase64(new TextEncoder().encode(text)) };
@@ -154,7 +173,7 @@ describe('Deployment page publication', () => {
             const content = await storeEncrypted(DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1, encoded);
             const domainId = randomUUID();
             const originDomains = chromiumPath ? [{ origin: visitOrigin, domainId }] : [];
-            if (chromiumPath) {
+            {
                 // A captured provider observation is the system boundary for the verified site's address.
                 const domainContent = await storeEncrypted(DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1, {
                     header: { ...encoded.header, kind: DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1 },
@@ -181,32 +200,35 @@ describe('Deployment page publication', () => {
             }
             const saved = await write({ expectedRevision: null, content });
             expect(saved.statusCode, saved.body).toBe(200);
-            expect((await answer()).json()).toEqual({ versions: [] });
+            expect((await answer(false)).json()).toEqual({ versions: [] });
 
             // Reopen via the version list and authenticated Artifact route with only the Account key.
             const listed = await action(DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, { projectSourceId: source.source.id });
             expect(listed.json()).toMatchObject({ items: [{ content }] });
-            const { artifactId, ...revision } = listed.json().items[0].content as typeof content;
-            const exact = await app.inject({ method: 'GET', url: `/v1/artifacts/${artifactId}`,
-                headers: { authorization: `Bearer ${ownerToken}` } });
-            expect(exact.statusCode, exact.body).toBe(200);
-            const stored = ArtifactHttpReadV1Schema.parse(exact.json());
-            expect(stored.encryptionMode).toBe('e2ee');
-            const reopenedKey = openEncryptedDataKeyEnvelopeV1({
-                envelope: decodeBase64(stored.dataEncryptionKey), recipientSecretKeyOrSeed: keys.secretKey,
-            });
-            if (!reopenedKey || !stored.body) throw new Error('Expected the encrypted draft body');
-            const [header, body] = await Promise.all([
-                openSessionDataKeyBundleV0(decodeBase64(stored.header), reopenedKey),
-                openSessionDataKeyBundleV0(decodeBase64(stored.body), reopenedKey),
-            ]).finally(() => reopenedKey.fill(0));
-            if (header.status !== 'authenticated' || body.status !== 'authenticated') throw new Error('Expected authenticated draft content');
-            const reopened = readDeploymentArtifactContentV1({
-                contentArtifactId: artifactId, contentHeaderVersion: revision.headerVersion, contentBodyVersion: revision.bodyVersion,
-            }, {
-                artifactId: stored.id, revision: { headerVersion: stored.headerVersion, bodyVersion: stored.bodyVersion },
-                header: header.value as Record<string, unknown>, body: (body.value as { body: string }).body,
-            }, DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, DeploymentVersionDraftV1Schema);
+            async function openDraft({ artifactId, ...revision }: typeof content) {
+                const exact = await app.inject({ method: 'GET', url: `/v1/artifacts/${artifactId}`,
+                    headers: { authorization: `Bearer ${ownerToken}` } });
+                expect(exact.statusCode, exact.body).toBe(200);
+                const stored = ArtifactHttpReadV1Schema.parse(exact.json());
+                expect(stored.encryptionMode).toBe('e2ee');
+                const reopenedKey = openEncryptedDataKeyEnvelopeV1({
+                    envelope: decodeBase64(stored.dataEncryptionKey), recipientSecretKeyOrSeed: keys.secretKey,
+                });
+                if (!reopenedKey || !stored.body) throw new Error('Expected the encrypted draft body');
+                const [header, body] = await Promise.all([
+                    openSessionDataKeyBundleV0(decodeBase64(stored.header), reopenedKey),
+                    openSessionDataKeyBundleV0(decodeBase64(stored.body), reopenedKey),
+                ]).finally(() => reopenedKey.fill(0));
+                if (header.status !== 'authenticated' || body.status !== 'authenticated') throw new Error('Expected authenticated draft content');
+                const reopened = readDeploymentArtifactContentV1({
+                    contentArtifactId: artifactId, contentHeaderVersion: revision.headerVersion, contentBodyVersion: revision.bodyVersion,
+                }, {
+                    artifactId: stored.id, revision: { headerVersion: stored.headerVersion, bodyVersion: stored.bodyVersion },
+                    header: header.value as Record<string, unknown>, body: (body.value as { body: string }).body,
+                }, DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, DeploymentVersionDraftV1Schema);
+                return reopened;
+            }
+            const reopened = await openDraft(listed.json().items[0].content as typeof content);
             expect(reopened).toMatchObject({ ok: true, content: draftDocument });
             if (!reopened.ok || !reopened.content?.pages?.[0]) throw new Error('Expected the reopened page draft');
             const preview = prepareDeploymentPageFiles({ ...scope, draft: reopened.content.pages[0].draft });
@@ -236,7 +258,7 @@ describe('Deployment page publication', () => {
             expect.soft(withoutStorage.statusCode, withoutStorage.body).toBe(503);
             expect.soft(withoutStorage.json()).toEqual({ error: 'private_storage_unavailable', reason: 'backend_unavailable' });
             expect.soft(withoutStorage.body).not.toContain(preview.address);
-            expect((await answer()).json()).toEqual({ versions: [] });
+            expect((await answer(false)).json()).toEqual({ versions: [] });
             initFilesLocalFromEnv();
             await loadFiles();
             expect(await Promise.all(preview.files.map(async file => (await get(file.address)).statusCode)))
@@ -246,7 +268,7 @@ describe('Deployment page publication', () => {
                 expect(published.statusCode, published.body).toBe(200);
                 expect((await get(unusedAddress)).statusCode).toBe(404);
                 const observed = (await answer()).json();
-                expect(observed).toMatchObject({ versions: [{ value: { kind: 'page', address: preview.address } }] });
+                expect(observed.versions).toContainEqual(expect.objectContaining({ key, value: { kind: 'page', address: preview.address } }));
                 for (const file of preview.files) {
                     const served = await get(file.address);
                     expect(served.statusCode).toBe(200);
@@ -329,6 +351,144 @@ describe('Deployment page publication', () => {
                     });
                     await checkBrowser(editor);
                     await editor.close();
+
+                    const editedPage = await browser.newPage();
+                    let draftAnswers: ReturnType<typeof createPreparedBrowserRequests> | undefined;
+                    await editedPage.route('**/versions/**', route => {
+                        const decision = draftAnswers?.answerRequest({ address: route.request().url(), method: route.request().method() });
+                        if (!decision || decision.kind === 'pass') return route.continue();
+                        if (decision.kind === 'block') return route.abort();
+                        const { body, status, headers } = decision.answer;
+                        return route.fulfill({ status, headers, body: body && Buffer.from(body.data, body.encoding) });
+                    });
+                    try {
+                        await editedPage.goto(`${homeUrl}/?env=${encodeURIComponent(environment.id)}`);
+                        const heading = editedPage.locator('#heading');
+                        const bounds = await heading.boundingBox();
+                        if (!bounds) throw new Error('Expected the heading box');
+                        const picker = await build({
+                            entryPoints: [fileURLToPath(new URL('../../../../ui/sources/sync/domains/browser/pageEdits/previewPage.ts', import.meta.url))],
+                            conditions: ['happier-source'], bundle: true, write: false, format: 'iife', globalName: 'happierPageEditPreview',
+                        });
+                        const request = { kind: 'pick', owner: 'editor', selectionId: 'press',
+                            point: { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 } };
+                        const cdp = await editedPage.context().newCDPSession(editedPage);
+                        const result = await cdp.send('Runtime.evaluate', { awaitPromise: true, returnByValue: true, expression: `(async () => {
+                            ${picker.outputFiles[0]!.text}
+                            ${BROWSER_ELEMENT_POSITION_RUNTIME}
+                            ${BROWSER_ELEMENT_REFERENCE_RUNTIME}
+                            return happierPageEditPreview.runPageEditPreview(document, ${JSON.stringify(request)}, collectBrowserElementReferences);
+                        })()` });
+                        const press = result.result.value as PageEditorPick;
+                        expect(press).toMatchObject({ kind: 'picked', part: { words: 'Original' } });
+                        if (press.kind !== 'picked') throw new Error('Expected a pressed part');
+                        const editorVersions = createPageEditorVersions([{ id: 'a', entries: [] }]);
+                        const author = { kind: 'person' } as const;
+                        const entry = { hidden: false, device: 'both', partKind: null, partName: null } as const;
+                        editorVersions.change({ kind: 'put', entry: {
+                            ...entry, id: 'heading-change', partKind: press.part.kind, partName: press.part.partName,
+                            payload: { kind: 'text', target: press.part.target, text: 'Edited' },
+                        } }, author);
+                        editorVersions.change({ kind: 'put', entry: {
+                            ...entry, id: 'heading-style', payload: { kind: 'css', text: 'h1 { color: rgb(0, 0, 255) }' },
+                        } }, author);
+                        editorVersions.change({ kind: 'put', entry: {
+                            ...entry, id: 'title-script', payload: { kind: 'script', start: "document.title = 'Edited';", cleanup: '' },
+                        } }, author);
+
+                        const target = { environmentId: environment.id, key: 'page-editor' };
+                        const recordDraft = { name: 'Editor draft', pageAddress: visitOrigin + '/', where: 'thisPage' as const,
+                            versions: editorVersions.getSnapshot().versions };
+                        const tags = JSON.parse(await editedPage.evaluate(pageEditorInstalledTagsExpression));
+                        const draftRules = preparePageEditorPreviewRules({ tags, environmentId: environment.id,
+                            pageAddress: recordDraft.pageAddress, entries: recordDraft.versions[0]!.entries });
+                        if (!draftRules) throw new Error('Expected the editor to prepare exact draft answers');
+                        draftAnswers = createPreparedBrowserRequests(draftRules);
+                        for (const service of draftRules.services) {
+                            for (const file of service.answers?.filter(item => item.method === 'GET') ?? []) {
+                                expect((await get(new URL(file.path, service.origins[0]).href)).statusCode).toBe(404);
+                            }
+                        }
+                        await editedPage.reload();
+                        await editedPage.waitForFunction(editedInBlue);
+                        await editedPage.addInitScript({ content: "document.addEventListener('securitypolicyviolation', event => { document.documentElement.dataset.blockedStyle = event.effectiveDirective; });" });
+                        await editedPage.goto(`${homeUrl}/?env=${encodeURIComponent(environment.id)}&rejectStyle=1`);
+                        await editedPage.waitForFunction(styleRefused);
+                        expect(await heading.textContent()).toBe('Original');
+                        expect(await editedPage.title()).toBe('');
+                        draftAnswers = undefined;
+                        const actions: AdmittedPageEditorVersionActions = {
+                            read: async ({ key: requestedKey }) => {
+                                const response = await action(DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, { projectSourceId: source.source.id });
+                                const list = DeploymentVersionListResultV1Schema.parse(response.json());
+                                const row = list.items.find(row => row.mayChange && row.environmentId === target.environmentId && row.key === requestedKey);
+                                return { ok: true, result: row?.mayChange ? row : null };
+                            },
+                            prepareDraft: async (_environmentId, value) => ({ ok: true, result: { content: await storeEncrypted(
+                                DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1, { ...encoded, body: JSON.stringify(value) },
+                            ) } }),
+                            openDraft: async (_environmentId, ref) => openDraft(ref),
+                            save: async input => {
+                                const response = await action(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, input);
+                                if (response.statusCode !== 200) return { ok: false, error: response.json().error };
+                                return { ok: true, result: DeploymentVersionWriteResultV1Schema.parse(response.json()) };
+                            },
+                            turnOff: async input => {
+                                const response = await action(DEPLOYMENT_VERSION_TURN_OFF_ACTION_ID_V1, input);
+                                if (response.statusCode !== 200) return { ok: false, error: response.json().error };
+                                return { ok: true, result: DeploymentVersionWriteResultV1Schema.parse(response.json()) };
+                            },
+                        };
+                        const record = createPageEditorRecordTransport(target, actions);
+                        expect(await record.save(null, recordDraft)).toMatchObject({ kind: 'ok', value: { revision: 1 } });
+                        expect((await answer(false)).json()).toEqual({ versions: [] });
+                        const afterReopen = await createPageEditorRecordTransport(target, actions).reopen();
+                        expect(afterReopen).toMatchObject({ kind: 'ok', value: { revision: 1, draft: recordDraft } });
+                        if (afterReopen.kind !== 'ok' || !afterReopen.value) throw new Error('Expected the saved editor draft');
+                        const candidate = preparePageEditorPage({ ...scope, draft: afterReopen.value.draft, versionId: 'a' });
+                        if (!candidate) throw new Error('Expected prepared editor files');
+                        const publishRecord = createPageEditorRecordTransport(target, actions, async (input, current) => ({ ok: true, result:
+                            preparePageEditorServing({ ...input, page: candidate, domainId, current }),
+                        }));
+                        const publication = { share: null, name: 'Editor draft', compareWithToday: false } as const;
+                        expect(await publishRecord.publish(1, afterReopen.value.draft, 'a', { ...publication, audience: 'onlyUs' }))
+                            .toMatchObject({ kind: 'ok', value: { revision: 2 } });
+                        expect((await answer()).json()).toMatchObject({ versions: [{ key: target.key, versionId: 'today' }] });
+                        const onlyUs = await app.inject({ method: 'POST',
+                            url: DEPLOYMENT_VERSION_ONLY_US_OPEN_HTTP_PATH_V1.replace(':environmentId', environment.id),
+                            headers: { authorization: `Bearer ${ownerToken}` }, payload: { url: visitOrigin + '/' } });
+                        expect(onlyUs.statusCode, onlyUs.body).toBe(200);
+                        const privateVisit = new URL(DeploymentVersionOnlyUsOpenResultV1Schema.parse(onlyUs.json()).url);
+                        await editedPage.route('**/versions/only-us/exchange', async route => {
+                            const response = await route.fetch({ headers: { ...route.request().headers(), origin: visitOrigin } });
+                            await route.fulfill({ response });
+                        });
+                        await editedPage.route('**/versions/answer', async route => {
+                            const response = await route.fetch({ headers: { ...route.request().headers(), origin: visitOrigin } });
+                            await route.fulfill({ response });
+                        });
+                        await editedPage.goto(`${homeUrl}/?env=${encodeURIComponent(environment.id)}${privateVisit.hash}`);
+                        await editedPage.waitForFunction(titleEdited);
+                        expect(await publishRecord.publish(2, afterReopen.value.draft, 'a', { ...publication, audience: 'everybody' }))
+                            .toMatchObject({ kind: 'ok', value: { revision: 3 } });
+                        const visitorAnswers = await answer();
+                        expect(visitorAnswers.json()).toMatchObject({ versions: [{ key: target.key, value: {
+                            kind: 'page', address: candidate.prepared.address,
+                        } }] });
+                        await editedPage.route('**/versions/answer', async route => {
+                            const response = await route.fetch({ headers: { ...route.request().headers(), origin: visitOrigin } });
+                            await route.fulfill({ response });
+                        });
+                        await editedPage.reload();
+                        await editedPage.waitForFunction(editedInBlue);
+                        for (const file of candidate.prepared.files) {
+                            expect((await get(file.address)).rawPayload).toEqual(Buffer.from(decodeBase64(file.bytesBase64)));
+                        }
+                        expect(await record.turnOff(3)).toMatchObject({ kind: 'ok', value: { revision: 4 } });
+                        expect((await answer()).json().versions.find((item: { key: string }) => item.key === target.key)?.value.kind).not.toBe('page');
+                    } finally {
+                        await editedPage.close();
+                    }
                     before = await publishAndRead();
                     for (const scriptOrigin of [homeUrl, collectorUrl]) {
                         const visitor = await browser.newPage();
@@ -444,6 +604,44 @@ describe('Deployment page publication', () => {
             await loadFiles();
             const replay = await copy(fallbackInput);
             expect.soft(replay.json()).toMatchObject({ environmentId: fallbackId, replayed: true, pageFilesKeptFromSource: true });
+
+            const comparisonKey = 'page-editor-comparison';
+            const comparisonDraft = preparePageEditorPage({ ...scope, versionId: 'a',
+                draft: { name: null, pageAddress: visitOrigin + '/', where: 'thisPage', versions: [{ id: 'a', entries: [] }] },
+            });
+            if (!comparisonDraft) throw new Error('Expected the comparison page');
+            const preparation = {
+                page: comparisonDraft, versionId: 'a', domainId,
+                current: null, audience: 'share', share: 40, compareWithToday: true,
+            } as const;
+            const comparison = await action(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, {
+                environmentId: environment.id, key: comparisonKey, expectedRevision: null,
+                content: await storeEncrypted(DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1, encoded),
+                ...preparePageEditorServing(preparation),
+            });
+            expect(comparison.statusCode, comparison.body).toBe(200);
+            const askComparison = async (visitorId: string) => {
+                const response = await app.inject({
+                    method: 'POST', url: `/v1/deployments/environments/${environment.id}/versions/answer`,
+                    headers: { origin: visitOrigin }, payload: { path: '/', consent: 'allowed', visitorId, pins: [] },
+                });
+                expect(response.statusCode, response.body).toBe(200);
+                return response.json().versions.find((item: { key: string }) => item.key === comparisonKey);
+            };
+            const visitors = Array.from({ length: 32 }, (_, index) => `comparison-visitor-${index}`);
+            const beforeStart = await Promise.all(visitors.map(askComparison));
+            expect(new Set(beforeStart.map(answer => answer?.versionId))).toEqual(new Set(['today']));
+            const started = await action(DEPLOYMENT_VERSION_START_ACTION_ID_V1, {
+                environmentId: environment.id, key: comparisonKey, expectedRevision: 1,
+                shares: [{ versionId: 'today', percent: 60 }, { versionId: 'a', percent: 40 }],
+                newVisitorsUntilMs: null, resultOnMs: null,
+            });
+            expect(started.statusCode, started.body).toBe(200);
+            const afterStart = await Promise.all(visitors.map(askComparison));
+            expect(new Set(afterStart.map(answer => answer?.versionId))).toEqual(new Set(['today', 'a']));
+            expect(afterStart.find(answer => answer?.versionId === 'a')).toMatchObject({
+                value: { kind: 'page', address: comparisonDraft.prepared.address },
+            });
 
             const removed = await action(DEPLOYMENT_ENVIRONMENT_DELETE_ACTION_ID_V1, {
                 environmentId: environment.id, requestKey: randomUUID(), expectedRevision: environment.revision,

@@ -9,6 +9,7 @@ import type {
     BrowserCommandDispatchResultV1,
     BrowserEventV1,
     BrowserDaemonViewV1,
+    BrowserRequestRulesV1,
     BrowserSidecarErrorCodeV1,
 } from '@happier-dev/protocol';
 
@@ -553,6 +554,7 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
             scope: BrowserSidecarCdpCommandScope | undefined,
             run: (context: BrowserSidecarContextCaptureSurface,
                 openPage: NonNullable<BrowserSidecarContextCaptureSurface['transport']['openPage']>) => Promise<T>,
+            answers?: BrowserRequestRulesV1,
         ): Promise<T | FiniteBrowserFailure> {
             await retireExitedEngines();
             if (scope?.signal?.aborted) return { ok: false, errorCode: 'cancelled' };
@@ -563,14 +565,22 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
             const batchId = randomUUID();
             let result: T | FiniteBrowserFailure;
             try {
-                const launch = await launchSession(batchId, scope, undefined, 'headless', true);
-                if (!launch.ok) result = { ok: false, errorCode: launch.errorCode, message: launch.disabledReason };
+                const prepared = answers && await requestRules.set(batchId, answers, {
+                    liveAnswers: true,
+                    signal: scope?.signal,
+                    readRecording: async () => { throw new Error('Finite pictures use live answers'); },
+                });
+                if (prepared?.ok === false) result = { ok: false, errorCode: prepared.errorCode ?? 'browser_request_rules_unsupported' };
                 else {
-                    const context = launch.contextCapture;
-                    const openPage = context?.transport.openPage;
-                    result = context && openPage
-                        ? await run(context, openPage)
-                        : { ok: false, errorCode: 'cdp_unavailable' };
+                    const launch = await launchSession(batchId, scope, undefined, 'headless', true);
+                    if (!launch.ok) result = { ok: false, errorCode: launch.errorCode, message: launch.disabledReason };
+                    else {
+                        const context = launch.contextCapture;
+                        const openPage = context?.transport.openPage;
+                        result = context && openPage
+                            ? await run(context, openPage)
+                            : { ok: false, errorCode: 'cdp_unavailable' };
+                    }
                 }
             } catch {
                 // Private URLs and document bytes must never appear in a public failure.
@@ -581,6 +591,8 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
                 if (purge.failedProfileIds.length) return { ...result, cleanupFailed: true };
             } catch {
                 return { ...result, cleanupFailed: true };
+            } finally {
+                if (answers) requestRules.remove(batchId);
             }
             return result;
         }
@@ -588,8 +600,9 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
             return frames.length ? withFiniteBrowser(scope, (context, openPage) => renderFiniteDocuments(context, openPage, frames, scope))
                 : Promise.resolve({ ok: true, observations: [] });
         }
-        const capturePagePicture: CapturePagePicture = async (url, scope) => {
-            const result = await withFiniteBrowser(scope, context => captureFinitePagePicture(context, url, scope));
+        const capturePagePicture: CapturePagePicture = async (request, scope) => {
+            const result = await withFiniteBrowser(scope, context => captureFinitePagePicture(context, request, scope),
+                request.pageEditor?.kind === 'version' ? request.pageEditor.rules : undefined);
             if (result.ok) return result;
             let { errorCode } = result;
             if (errorCode === 'launch_failed' && scope?.signal?.aborted) errorCode = 'cancelled';

@@ -5,7 +5,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 
-import { START_SCENE_COMPACT_WIDTH_PX, START_SCENE_HEIGHT_PX, StartSceneArt, type StartScene } from './StartScenes';
+import { BALANCED, START_SCENE_COMPACT_WIDTH_PX, START_SCENE_HEIGHT_PX, StartSceneArt, type StartScene } from './StartScenes';
 
 /** Three pictures beside each other need this much; below it each card lies down. */
 const SIDE_BY_SIDE_PX = 720;
@@ -24,8 +24,6 @@ export type StartWay = Readonly<{
     onPress?: () => void;
 }>;
 
-// Lines of about the same length, where the platform can.
-export const BALANCED = Platform.OS === 'web' ? ({ textWrap: 'balance' } as const) : null;
 const PRETTY = Platform.OS === 'web' ? ({ textWrap: 'pretty' } as const) : null;
 
 /** The ways to begin, each shown under way. */

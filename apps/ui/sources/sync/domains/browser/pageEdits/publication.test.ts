@@ -1,0 +1,64 @@
+import type { DeploymentVersionServingV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import { describe, expect, it } from 'vitest';
+
+import { preparePageEditorPage, preparePageEditorServing } from './publication';
+
+const page = preparePageEditorPage({
+    homeUrl: 'https://home.example', environmentId: 'staging', versionId: 'new',
+    draft: { name: null, pageAddress: 'https://shop.example/checkout', where: 'thisPage', versions: [{ id: 'new', entries: [] }] },
+})!;
+const current: DeploymentVersionServingV1 = {
+    originalVersionId: 'today',
+    test: null,
+    allowedOrigins: [page.origin],
+    versions: [
+        { id: 'today', value: { kind: 'text', text: '' } },
+        { id: 'old', value: { kind: 'page', address: 'https://home.example/old.json' } },
+    ],
+    rules: [
+        { id: 'person-rule', versionId: 'old', off: true, kind: 'person', personIds: ['person-id'] },
+        { id: 'group-rule', versionId: 'old', off: false, kind: 'group', groupIds: ['group-id'] },
+        { id: 'share-rule', versionId: 'old', off: false, kind: 'share', percent: 35 },
+    ],
+};
+const input = { page, versionId: 'new', domainId: 'domain', current, compareWithToday: false, share: null } as const;
+
+describe('page editor serving', () => {
+    it('retargets the existing rules, including their order, percentages and off rules, when the audience is unchanged', () => {
+        const request = { ...input, audience: 'unchanged' as const };
+        expect(preparePageEditorServing(request).serving.rules)
+            .toEqual(current.rules.map(rule => ({ ...rule, versionId: 'new' })));
+    });
+
+    it('leaves everybody who gets the original with the original when the audience is unchanged', () => {
+        // What a comparison leaves behind once 10 of 100 visitors are let in on the flag's page.
+        const share = { id: 'share-rule', versionId: 'old', off: false, kind: 'share', percent: 10 } as const;
+        const original = { id: 'today', versionId: 'today', off: false, kind: 'everyone' } as const;
+        expect(preparePageEditorServing({ ...input, audience: 'unchanged', current: { ...current, rules: [share, original] } }).serving.rules)
+            .toEqual([{ ...share, versionId: 'new' }, original]);
+    });
+
+    it('gives an explicit audience precedence over the existing rules', () => {
+        const request = { ...input, audience: 'onlyUs' as const };
+        expect(preparePageEditorServing(request).serving.rules)
+            .toEqual([{ id: 'new:team', versionId: 'new', off: false, kind: 'team' }]);
+    });
+
+    it('preserves current comparison rules while their published targets remain and otherwise serves the original', () => {
+        const request = { ...input, audience: 'everybody' as const, compareWithToday: true };
+        const original = { id: 'original', versionId: 'today', off: false, kind: 'everyone' } as const;
+        const rule = { ...original, id: 'existing', versionId: 'new' };
+        const matching: DeploymentVersionServingV1 = { ...current,
+            versions: [current.versions[0]!, { id: 'new', value: { kind: 'page', address: page.prepared.address } }],
+            rules: [rule],
+        };
+        expect(preparePageEditorServing({ ...request, current: matching }).serving.rules).toEqual([rule]);
+        const changedPage: DeploymentVersionServingV1 = { ...matching,
+            versions: [current.versions[0]!, { id: 'new', value: { kind: 'page', address: 'https://home.example/previous.json' } }],
+        };
+        expect(preparePageEditorServing({ ...request, current: changedPage }).serving.rules)
+            .toEqual([{ ...original, id: 'today' }]);
+        expect(preparePageEditorServing(request).serving.rules)
+            .toEqual([{ ...original, id: 'today' }]);
+    });
+});

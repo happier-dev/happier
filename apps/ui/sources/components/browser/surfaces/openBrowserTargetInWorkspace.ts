@@ -1,3 +1,6 @@
+import { BrowserRequestRulesSetOutputV1Schema, type BrowserRequestRulesV1 } from '@happier-dev/protocol/browser/requestRules/v1';
+import { randomUUID } from '@/platform/randomUUID';
+import { BROWSER_REQUEST_RULES_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { rememberOpenedBrowserTarget } from '@/sync/domains/state/browserRecentsUiState';
 import type {
     BrowserPlatformV1} from '@happier-dev/protocol/browser/view/v1';
@@ -22,10 +25,11 @@ import { browserViewDispatchFailure, browserViewUnavailable, settleBrowserViewOp
 import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema, type ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createBrowserRuntimeActionExecutor, type BrowserRuntimeWorkspaceOpeningAdapter } from '@/sync/domains/browser/actions/runtimeActionExecutor';
 import {
-    claimBrowserRuntimeWorkspaceOpenRegion,
+    claimBrowserRuntimeWorkspaceOpenPresentation,
     readRegisteredBrowserRuntimeControlAdapter,
     readRegisteredBrowserRuntimeAutomationAdapter,
     type BrowserWorkspaceOpenerRegion,
+    type BrowserWorkspaceOpenedView,
 } from '@/sync/domains/browser/actions/runtimeControlRegistry';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
@@ -46,7 +50,7 @@ import {
     resolveBrowserDaemonStreamTarget,
 } from '@/sync/domains/browser/store';
 import { isDaemonAuthoritativeBrowserView } from '@/sync/domains/browser/control/commands';
-import { listBrowserDaemonViewsViaMachineRpc } from '@/sync/domains/browser/control/machineRpc';
+import { captureBrowserPagePictureViaMachineRpc, listBrowserDaemonViewsViaMachineRpc } from '@/sync/domains/browser/control/machineRpc';
 import type { BrowserViewState } from '@/sync/domains/browser/types';
 import { resolveLocalServiceBrowserTarget, type LocalServiceBrowserOpenTarget } from '@/sync/domains/local/services/preview/resolveLaunchTarget';
 import type { BrowserAddressFacts } from '@/sync/domains/browser/actions/address';
@@ -149,7 +153,7 @@ export type OpenBrowserViewTarget = (
 
 export type BrowserWorkspaceTargetOpener = ((
     target: BrowserViewTargetV1,
-    options?: BrowserLaunchpadOpenTargetOptions & Readonly<{ machineId?: string }>,
+    options?: BrowserLaunchpadOpenTargetOptions & Readonly<{ machineId?: string; onOpened?: (view: BrowserWorkspaceOpenedView) => void }>,
 ) => Promise<ActionExecuteResult>) & Readonly<{
     runtimeAdapter: BrowserRuntimeWorkspaceOpeningAdapter;
 }>;
@@ -371,13 +375,25 @@ export function createOpenBrowserTargetInWorkspace(
                     errorCode: 'runtime_action_disabled', error: 'runtime_action_disabled:browser:browser_adapter_unavailable' };
             } else if (selection.outcome === 'managedBrowser') {
                 if (!route?.machineId || !presentation?.executeControl) return unavailable();
-                const browserSessionId = route.sessionId ?? resolved.browserSessionId;
+                const sessionId = presentation.liveRequestRules ? undefined : route.sessionId;
+                const browserSessionId = sessionId ?? resolved.browserSessionId;
+                const managedContext = { ...context,
+                    ...(presentation.liveRequestRules ? { defaultSessionId: undefined }
+                        : route.sessionId ? { defaultSessionId: route.sessionId } : {}),
+                    externalActionTarget: { kind: 'machine' as const, machineId: route.machineId } };
+                const setLiveRequestRules = (rules: BrowserRequestRulesV1, signal?: AbortSignal) =>
+                    presentation.executeControl({ actionId: BROWSER_REQUEST_RULES_ACTION_IDS_V1.set,
+                        input: { browserSessionId, liveAnswers: true, rules }, context: { ...managedContext, signal } });
+                if (presentation.liveRequestRules) {
+                    const prepared = await setLiveRequestRules(presentation.liveRequestRules, context.signal);
+                    if (!BrowserRequestRulesSetOutputV1Schema.safeParse(prepared).success) return prepared;
+                    if (!current()) return unavailable();
+                }
                 let opened = await presentation.executeControl({ actionId: 'browser.view.open', input: {
                     kind: 'openView', commandId: request.commandId, browserSessionId,
                     viewId: resolved.viewId, target, platform: openOptions.platform, currentUrl: selection.url,
                     ...(request.engineOverride ? { engineOverride: request.engineOverride } : {}), focus: true,
-                }, context: { ...context, ...(route.sessionId ? { defaultSessionId: route.sessionId } : {}),
-                    externalActionTarget: { kind: 'machine', machineId: route.machineId } } });
+                }, context: managedContext });
                 opened = await settleBrowserViewOpen(opened, {
                     scope: deps.accountLifetime!.scope, machineId: route.machineId, signal: context.signal, isCurrent: current,
                 });
@@ -394,12 +410,38 @@ export function createOpenBrowserTargetInWorkspace(
                     return { ...diagnostics, ok, errorCode, error };
                 }
                 const daemonView = discovery.views.find(view => view.viewId === resolved.viewId);
-                const streamTarget = daemonView ? resolveBrowserDaemonStreamTarget(daemonView) : null;
+                if (!daemonView) return unavailable();
+                const streamTarget = resolveBrowserDaemonStreamTarget(daemonView);
                 if (!streamTarget) return unavailable();
                 const streamTab = createBrowserViewDetailsTab({ target: streamTarget, machineId: route.machineId, engineOverride: request.engineOverride });
                 // The pane still owns the same logical page; daemon discovery owns its content identity.
                 openTab({ ...streamTab, key: resolved.tab.key }, { intent: 'default',
                     ...(presentation.openerRegion ? { origin: presentation.openerRegion } : {}) });
+                const pictureMachineId = route.machineId;
+                presentation.onOpened?.({ browserSessionId, viewId: daemonView.viewId,
+                    ...(presentation.liveRequestRules ? {
+                        capturePagePicture: async (url, signal) => {
+                            const lifetime = deps.accountLifetime;
+                            if (!lifetime?.isCurrent()) return null;
+                            const retired = new AbortController();
+                            const subscription = lifetime.onRetire(() => retired.abort());
+                            try {
+                                const result = await captureBrowserPagePictureViaMachineRpc({
+                                    ...lifetime.scope, url, machineId: pictureMachineId, signal: AbortSignal.any([signal, retired.signal]),
+                                });
+                                return lifetime.isCurrent() && !signal.aborted && result.ok ? `data:image/png;base64,${result.pngBase64}` : null;
+                            } finally {
+                                subscription.dispose();
+                            }
+                        },
+                        setLiveRequestRules: rules => deps.accountLifetime?.isCurrent() ? setLiveRequestRules(rules) : Promise.resolve(unavailable()),
+                        reload: () => deps.accountLifetime?.isCurrent() ? presentation.executeControl({
+                            actionId: 'browser.reload', input: { kind: 'reload', commandId: randomUUID(),
+                                browserSessionId, viewId: daemonView.viewId },
+                            context: { ...managedContext, signal: undefined },
+                        }) : Promise.resolve(unavailable()),
+                    } : {}),
+                });
                 rememberOpenedBrowserTarget(deps.accountLifetime!.scope, target);
             } else {
                 const control = readRegisteredBrowserRuntimeControlAdapter(resolved.browserSessionId, resolved.viewId, deps.accountLifetime?.scope);
@@ -441,6 +483,7 @@ export function createOpenBrowserTargetInWorkspace(
                 }
                 openTab(resolved.tab, { intent: 'default',
                     ...(presentation?.openerRegion ? { origin: presentation.openerRegion } : {}) });
+                presentation?.onOpened?.({ browserSessionId: resolved.browserSessionId, viewId: resolved.viewId });
                 rememberOpenedBrowserTarget(deps.accountLifetime!.scope, target);
             }
             return BrowserWorkspaceOpenResultV1Schema.parse({ v: 1, commandId: request.commandId,
@@ -453,6 +496,7 @@ export function createOpenBrowserTargetInWorkspace(
         return await requestWorkspaceBrowserOpen({
             scopeId: deps.scopeId, accountLifetime: deps.accountLifetime, target, engineOverride: options?.engineOverride,
             machineId: options?.machineId, region: deps.readOpenerRegion?.(), signal: deps.signal, actionExecute: deps.actionExecute,
+            onOpened: options?.onOpened,
         });
     };
     return Object.assign(open, { runtimeAdapter });
@@ -466,14 +510,16 @@ export async function requestWorkspaceBrowserOpen(input: Readonly<{
     engineOverride?: BrowserOpenEngineOverride;
     machineId?: string;
     region?: BrowserWorkspaceOpenerRegion | null;
+    onOpened?: (view: BrowserWorkspaceOpenedView) => void;
+    liveRequestRules?: BrowserRequestRulesV1;
     signal?: AbortSignal;
     actionExecute?: CreateOpenBrowserTargetInWorkspaceDeps['actionExecute'];
 }>): Promise<ActionExecuteResult> {
     const execute = input.actionExecute ?? (await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor')).createFrontDoorActionExecute();
     const commandId = `workspace-open:${Date.now()}:${++workspaceOpenSequence}`;
     const { scope } = input.accountLifetime;
-    const releaseClaim = input.region ? claimBrowserRuntimeWorkspaceOpenRegion({
-        scope, scopeId: input.scopeId, commandId, region: input.region,
+    const releaseClaim = input.region || input.onOpened || input.liveRequestRules ? claimBrowserRuntimeWorkspaceOpenPresentation({
+        scope, scopeId: input.scopeId, commandId, region: input.region, onOpened: input.onOpened, liveRequestRules: input.liveRequestRules,
     }) : () => {};
     try {
         return await execute('browser.workspace.open', { scopeId: input.scopeId, commandId, target: input.target,

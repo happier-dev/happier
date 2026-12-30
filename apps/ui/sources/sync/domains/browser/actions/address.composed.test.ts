@@ -267,7 +267,9 @@ it.each(['https://example.com/docs', 'http://localhost:42514/'])('opens the init
         runtimeActionExecute: createBrowserRuntimeActionExecutor({ executeOnMachine }),
     });
     try {
-        expect(await fixture.open(target, { engineOverride: 'managed' })).toMatchObject({ ok: true, result: { outcome: 'workspaceTab' } });
+        const onOpened = vi.fn();
+        expect(await fixture.open(target, { engineOverride: 'managed', onOpened })).toMatchObject({ ok: true, result: { outcome: 'workspaceTab' } });
+        expect(onOpened).toHaveBeenCalledExactlyOnceWith({ browserSessionId: service.sessionId, viewId: daemonView.viewId });
         expect(executeOnMachine.mock.calls[0]?.[0]).toMatchObject({ actionId: 'browser.view.open',
             input: { target, browserSessionId: service.sessionId, engineOverride: 'managed' },
             context: { defaultSessionId: service.sessionId, externalActionTarget: { kind: 'machine', machineId: service.machineId } } });

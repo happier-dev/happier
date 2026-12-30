@@ -21,11 +21,13 @@ export type PreparedTestStart = Readonly<{
 
 /** The words that go with a counted test: only people who may read the Environment open them. */
 export function privateTestDraft({ title, sentence }: Pick<DeploymentChangeView, 'title' | 'sentence'>,
-    { choices, links, pageEvents }: Pick<DeploymentVersionView, 'choices' | 'links' | 'pageEvents'>, pageAddress: string | undefined): DeploymentVersionDraftV1 {
-    return {
+    version: Pick<DeploymentVersionView, 'choices' | 'links' | 'pageEditor' | 'pageEvents' | 'privateContentFailure'>, pageAddress: string | undefined) {
+    const { choices, links, pageEditor, pageEvents, privateContentFailure } = version;
+    return privateContentFailure ?? {
         title, sentence, choices: choices.map(({ id, name, sentence: about }) => ({ id, name: name ?? '', sentence: about })),
         ...(pageAddress ? { pageAddress } : {}), ...(links ? { links } : {}), ...(pageEvents ? { pageEvents: [...pageEvents] } : {}),
-    };
+        ...(pageEditor ? { pageEditor } : {}),
+    } satisfies DeploymentVersionDraftV1;
 }
 
 /** The first share is the tested rule's ordinary version, and traffic is for this plan's selected audience. */

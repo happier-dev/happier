@@ -51,6 +51,8 @@ export type SelectableRowProps = Readonly<{
      */
     value?: string;
     right?: React.ReactNode;
+    /** A choice's icon and mark stand in the middle of its two lines (the page editor's Publish); otherwise beside its title. */
+    accessoriesCentered?: boolean;
     /** Renders the right accessory beside, rather than inside, the row activation target. */
     rightElementOutsidePressable?: boolean;
     leftGap?: number;
@@ -409,6 +411,7 @@ export const SelectableRow = React.forwardRef<React.ElementRef<typeof Pressable>
         splitPressOpacity={motionTokens.press.opacity}
         styles={{
             ...styles,
+            ...(props.accessoriesCentered ? { accessoryTitleAligned: undefined } : undefined),
             left: isMenu ? [styles.left, styles.leftMenu] as HappierStyleProp : styles.left,
             // A menu row's trailing controls sit on its one line and never grow it (MENU_ROW_TRAILING).
             right: [styles.right, isMenu ? MENU_ROW_TRAILING : null, props.value ? styles.rightWithValue : null] as HappierStyleProp,

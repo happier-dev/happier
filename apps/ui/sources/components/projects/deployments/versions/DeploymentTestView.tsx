@@ -59,7 +59,7 @@ const VERSION_MIN_WIDTH_PX = 380;
 const TEST_WIDTH_RATIO = 0.62;
 
 /** One test: which versions there are, who gets which, and the one thing to do now. */
-export const DeploymentTestView = React.memo(function DeploymentTestView({ change, version, actions, counted, reading = null, behind, behindNotKept = false, readOnly = false, nowMs, onBack, onStart, anotherRound, onChangeShares, onTellMe, told = false, onShare, onTakeOut, links = NO_LINKS, onTurnOnInsights, onOpenApproval, check = null }: Readonly<{
+export const DeploymentTestView = React.memo(function DeploymentTestView({ change, version, actions, counted, reading = null, behind, behindNotKept = false, readOnly = false, nowMs, onBack, onStart, anotherRound, onChangeShares, onTellMe, told = false, onShare, onTakeOut, onPage, links = NO_LINKS, onTurnOnInsights, onOpenApproval, check = null }: Readonly<{
     change: DeploymentChangeView;
     version: DeploymentVersionView;
     actions: Pick<DeploymentVersionActions, 'pause' | 'stop' | 'keep' | 'turnOff'>;
@@ -86,6 +86,8 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
     onShare?: () => void;
     /** Shows which code nobody uses any more and hands it to an agent. */
     onTakeOut?: () => void;
+    /** The versions lie over the live page and aren't in the code. */
+    onPage?: Readonly<{ onMakePartOfCode?: () => void }>;
     /** Where this change came from. */
     links?: readonly DeploymentTestLink[];
     onTurnOnInsights: () => void;
@@ -289,7 +291,7 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
                         </View>}
                         <View style={styles.facts}>
                             <KeptBand letter={letterOf(kept.id)} byResults={byResults} chosenWhen={formatMoment(test?.endedAtMs ?? version.changedAtMs, nowMs)} everybody={everybody} who={audienceWords(version)}
-                                left={typed ? null : everybody ? choices.length - 1 : 0} onTakeOut={readOnly ? undefined : onTakeOut} phone={phone} />
+                                left={typed ? null : everybody ? choices.length - 1 : 0} {...(onPage ? { page: readOnly ? {} : onPage } : {})} onTakeOut={readOnly ? undefined : onTakeOut} phone={phone} />
                             <VersionNotes notes={[{ id: 'open', icon: 'globe', text: t('visitorVersions.openPagesLater') }]} />
                         </View>
                     </> : null}

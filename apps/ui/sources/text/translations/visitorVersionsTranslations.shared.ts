@@ -441,6 +441,24 @@ export type VisitorVersionsCopy = Readonly<{
     removeFromCode: string;
     removePrompt: string;
     askPrompt: string;
+    onThePage: string;
+    changeOnPage: string;
+    lookAsVisitor: string;
+    lookAsThey: string;
+    keptHere: string;
+    everybodyOnPage: string;
+    compareToday: string;
+    makePartOfCode: string;
+    partOfCodeSub: string;
+    partOfCodeBody: string;
+    partOfCodeNote: string;
+    leaveAsItIs: string;
+    doIt: string;
+    staysOnPage: string;
+    staysOnPageBody: string;
+    partOfCodePrompt: string;
+    partOfCodeRefused: string;
+    partOfCodeAway: string;
     searchFlags: string;
     seeThem: string;
     showAll: string;
@@ -634,6 +652,7 @@ export function createVisitorVersionsTranslations(copy: VisitorVersionsCopy) {
             whyRan: fillTranslation<{ when: string }>(copy.whyRan),
             removePrompt: fillTranslation<{ flags: string }>(copy.removePrompt),
             askPrompt: fillTranslation<{ flags: string }>(copy.askPrompt),
+            partOfCodePrompt: fillTranslation<{ name: string; key: string; path: string }>(copy.partOfCodePrompt),
             offFor: fillTranslation<{ who: string }>(copy.offFor),
             offForLine: fillTranslation<{ who: string }>(copy.offForLine),
             canGo: fillTranslation<{ count: number }>(copy.canGo),

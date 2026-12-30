@@ -56,6 +56,7 @@ import { apiTokenRecord } from './features/apiTokenRecord.zh-Hant';
 import { apiTokenActions } from './features/apiTokenActions.zh-Hant';
 import { visitorVersions } from './features/visitorVersions.zh-Hant';
 import { pageChanges } from './features/pageChanges.zh-Hant';
+import { pageEditor } from './features/pageEditor.zh-Hant';
 import { publicIdentity } from './features/publicIdentity.zh-Hant';
 import { connectAssistant } from './features/connectAssistant.zh-Hant';
 import { themeSurfaces } from './features/themeSurfaces.zh-Hant';
@@ -18184,6 +18185,7 @@ settingsSession: {
   ...apiTokenActions,
   ...visitorVersions,
   ...pageChanges,
+  ...pageEditor,
   ...publicIdentity,
   ...connectAssistant,
   ...themeSurfaces,

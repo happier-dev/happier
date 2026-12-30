@@ -1,0 +1,230 @@
+import * as React from 'react';
+import { View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
+
+import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { buildDeploymentInsightsHref, deploymentInsightsPath } from '@/components/projects/deployments/deploymentInsightsNavigation';
+import { openTestStart } from '@/components/projects/deployments/versions/openTestStart';
+import { useDeploymentChanges, useDeploymentVersionActions } from '@/components/projects/deployments/versions/useDeploymentVersions';
+import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { Modal } from '@/modal';
+import type { PageEditorOperationResult, PageEditorPress } from '@/sync/domains/browser/pageEdits/types';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { alertActionExecutionFailure } from '@/sync/ops/actions/alertActionExecutionFailure';
+import { t } from '@/text';
+
+import { openPagePublish } from './openPagePublish';
+import { PageEditorFoot } from './PageEditorFoot';
+import { PageEditorNewSessionAuthoring } from './PageEditorNewSessionAuthoring';
+import { PageEditorNotReady, PageEditorPolicy } from './PageEditorNotice';
+import { PageEditorPanel } from './PageEditorPanel';
+import { PageEditorPhoneBar, PageEditorRow } from './PageEditorRow';
+import { usePageEditorScreenOf, type PageEditorScreen } from './pageEditorScreen';
+import { PageEditorStage, type PageEditorSayControl } from './PageEditorStage';
+import { operationWords, PageEventPanel } from './PageEventPanel';
+import { usePageEditorHost, usePageEditorPress, type PageEditorHost, type PageEditorHostInput, type PageEditorMode, type PageEditorPending } from './usePageEditorHost';
+
+type Active = NonNullable<PageEditorHost['active']>;
+type Editing = Readonly<{ active: Active; screen: PageEditorScreen; lifetime: ServerAccountScopeLifetime; title: string | null; compact: boolean }>;
+
+export type PageEditorHandle = Readonly<{ start: (mode: PageEditorMode) => void; press: PageEditorPress }>;
+
+/** Somebody is editing, or asked to and the page isn't ready for it. */
+type Shown = Readonly<{ editing: Editing; pending: null } | { editing: null; pending: PageEditorPending }>;
+
+/**
+ * Between the mount below and the parts that draw. The Browser holds the slot and only learns whether somebody
+ * is editing: what moves with a draft or a word is drawn by the parts, never by the Browser.
+ */
+export type PageEditorSlot = Readonly<{ getSnapshot: () => Shown | null; subscribe: (listener: () => void) => () => void; set: (shown: Shown | null) => void }>;
+
+export function createPageEditorSlot(): PageEditorSlot {
+    let current: Shown | null = null;
+    const listeners = new Set<() => void>();
+    return {
+        getSnapshot: () => current,
+        subscribe: (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+        set: (next) => { if (next !== current) { current = next; listeners.forEach((listener) => listener()); } },
+    };
+}
+
+const useShown = (slot: PageEditorSlot) => React.useSyncExternalStore(slot.subscribe, slot.getSnapshot, slot.getSnapshot);
+const useEditing = (slot: PageEditorSlot) => useShown(slot)?.editing ?? null;
+
+/** Draws nothing: it holds the editor of the page in view and hands it to the slot. */
+export function PageEditorMount({ title, compact, slot, handleRef, onEditingChange, ...input }: PageEditorHostInput & Readonly<{
+    /** The page's own title, as a first name for the change. */
+    title: string | null;
+    compact: boolean;
+    slot: PageEditorSlot;
+    handleRef: React.Ref<PageEditorHandle>;
+    onEditingChange: (editing: boolean) => void;
+}>) {
+    const { onPagePress, active, pending, start } = usePageEditorHost(input);
+    const { lifetime } = input;
+    const screen = usePageEditorScreenOf(active?.editor ?? null, active?.request ?? null, undefined, onPagePress);
+    const press = usePageEditorPress((point) => { if (onPagePress) void screen?.press(point); }, onPagePress?.writing ?? false);
+    React.useImperativeHandle(handleRef, () => ({ start, press }), [press, start]);
+    const editing = active !== null;
+    const report = useEventCallback(onEditingChange);
+    // The host answers with a new object on every render, so only its parts say whether something changed.
+    const { editor, request, mode, agent, sessionAuthoring, opened } = active ?? {};
+    React.useLayoutEffect(() => { slot.set(active && screen && lifetime ? { editing: { active, screen, lifetime, title, compact }, pending: null } : pending ? { editing: null, pending } : null); },
+        [editor, request, mode, agent, sessionAuthoring, opened, compact, lifetime, pending?.kind, pending?.mode, screen, slot, title]);
+    React.useLayoutEffect(() => { report(editing); }, [editing, report]);
+    React.useLayoutEffect(() => () => { slot.set(null); report(false); }, [report, slot]);
+    return null;
+}
+
+/** Under the Browser's own row; on a phone it takes that row's place and keeps the address. */
+export function PageEditorChrome({ slot, address }: Readonly<{ slot: PageEditorSlot; address: React.ReactNode }>) {
+    const editing = useEditing(slot);
+    return editing ? <Chrome key={editing.active.request.environmentId} {...editing} address={address} /> : null;
+}
+
+function Chrome({ active, screen, lifetime, title, compact, address }: Editing & Readonly<{ address: React.ReactNode }>) {
+    const { editor, request, mode, close } = active;
+    const { projectSourceId, environmentId } = request;
+    const { serverId } = lifetime.scope;
+    const router = useRouter();
+    const openApproval = (approvalId: string) => router.pushRetainingCurrent(buildApprovalHref(approvalId, serverId));
+    /** A saved comparison opens its start once the Environment has it. */
+    const [comparison, setComparison] = React.useState<Readonly<{ key: string; revision: number; share: number }> | null>(null);
+    const path = readPath(request.address);
+    const publish = () => void openPagePublish({
+        editor, path, name: title?.trim() || path, flag: false,
+        pictures: Promise.all([editor.picture('today'), editor.picture(editor.activeVersionId)]).then(([today, next]) => ({ today, next }), () => ({ today: null, next: null })),
+        publish: editor.publish, onOpenApproval: openApproval, onStartTest: setComparison,
+        onPublished: (key) => router.pushRetainingCurrent(buildDeploymentInsightsHref({ serverId, projectSourceId, environmentId }, deploymentInsightsPath({ id: environmentId, projectSourceId }, 'flags', key))),
+    });
+    return <>
+        {compact ? <PageEditorPhoneBar editor={editor} mode={mode} address={address} onPublish={publish} onClose={close} />
+            : <PageEditorRow editor={editor} mode={mode} onPublish={publish} onClose={close} />}
+        {comparison ? <StartComparison lifetime={lifetime} projectSourceId={projectSourceId} environmentId={environmentId} comparison={comparison} onOpenApproval={openApproval} onSettled={() => setComparison(null)} /> : null}
+    </>;
+}
+
+const DEMAND = Object.freeze({ mounted: true, visible: true, focused: true });
+
+/** "Compare it with today's page" goes on to the ordinary start of a test: its shares, its length and what decides. */
+function StartComparison({ lifetime, projectSourceId, environmentId, comparison, onOpenApproval, onSettled }: Readonly<{
+    lifetime: ServerAccountScopeLifetime; projectSourceId: string; environmentId: string;
+    comparison: Readonly<{ key: string; revision: number; share: number }>;
+    onOpenApproval: (approvalId: string) => void;
+    onSettled: () => void;
+}>) {
+    const { items } = useDeploymentChanges(lifetime, { projectSourceId }, DEMAND);
+    const actions = useDeploymentVersionActions(lifetime, projectSourceId);
+    const change = items.find((candidate) => candidate.key === comparison.key);
+    const version = change?.environments.find((candidate) => candidate.environmentId === environmentId && candidate.revision >= comparison.revision);
+    const open = useEventCallback(async () => {
+        if (!change || !version) return;
+        const [today, ...others] = version.choices;
+        const each = Math.floor(comparison.share / Math.max(1, others.length));
+        const shares = today ? [{ versionId: today.id, percent: 100 - each * others.length }, ...others.map((choice) => ({ versionId: choice.id, percent: each }))] : undefined;
+        await openTestStart({ change, version, actions, counted: true, shares, onOpenApproval });
+        onSettled();
+    });
+    const found = version !== undefined;
+    React.useEffect(() => { if (found) void open(); }, [found, open]);
+    return null;
+}
+
+/** Over the page: the pressed part, the words to an agent, and why a page can't be changed here. */
+export function PageEditorOverPage({ slot }: Readonly<{ slot: PageEditorSlot }>) {
+    const shown = useShown(slot);
+    if (shown?.pending) return <PageEditorNotReady kind={shown.pending.kind} openManaged={shown.pending.openManaged} onClose={shown.pending.close} />;
+    return shown?.editing ? <OverPage {...shown.editing} /> : null;
+}
+
+function OverPage({ active, screen, lifetime, compact }: Editing) {
+    const { editor, sessionAuthoring, close, opened } = active;
+    const { blocked, availability } = editor;
+    const [answered, setAnswered] = React.useState<typeof blocked>(null);
+    return <>
+        {sessionAuthoring ? <PageEditorNewSessionAuthoring {...sessionAuthoring} /> : null}
+        {availability.kind !== 'ready' ? <PageEditorNotReady kind={availability.kind} openManaged={editor.openManaged} onClose={close} />
+            : compact || active.mode === 'count' ? <PageEditorStage screen={screen} say={null} counted={active.mode === 'count' ? active.counted : undefined} /> : <StageWithWords active={active} screen={screen} lifetime={lifetime} />}
+        {blocked && blocked !== answered ? (
+            <PageEditorPolicy block={blocked} onClose={close} onTakeScriptsOut={() => { editor.takeScriptsOut(); setAnswered(blocked); }}
+                onAsk={(wish) => { screen.setWish(wish); setAnswered(blocked); }} />
+        ) : null}
+        <OpeningFailed result={opened} serverId={lifetime.scope.serverId} />
+    </>;
+}
+
+type Words = Pick<Editing, 'active' | 'screen' | 'lifetime'>;
+
+function useSay({ active, lifetime }: Words): PageEditorSayControl | null {
+    const { editor, mode, agent, stop } = active;
+    const navigateToSession = useNavigateToSession();
+    const sessionId = editor.agentTurn?.sessionId;
+    if (mode === 'count') return null;
+    return {
+        agentId: agent?.agentId ?? null, agentName: agent?.agentName ?? '',
+        send: async (text) => {
+            try { await editor.say(text); return true; } catch { void Modal.alert(t('pageEditor.notSent'), t('pageEditor.notSentBody')); return false; }
+        },
+        stop: stop && sessionId ? () => { void stop().catch(() => {}); } : null,
+        openSession: sessionId ? () => void navigateToSession(sessionId, { serverId: lifetime.scope.serverId }) : null,
+    };
+}
+
+function StageWithWords(words: Words) {
+    return <PageEditorStage screen={words.screen} say={useSay(words)} />;
+}
+
+/** What was saved could not be opened again: said once, and the page is there to start anew. */
+function OpeningFailed({ result, serverId }: Readonly<{ result: PageEditorOperationResult | null; serverId: string }>) {
+    const router = useRouter();
+    const present = useEventCallback(() => { if (result) presentResult(result, (approvalId) => router.pushRetainingCurrent(buildApprovalHref(approvalId, serverId))); });
+    const failed = result !== null && result.kind !== 'ok';
+    React.useEffect(() => { if (failed) present(); }, [failed, present]);
+    return null;
+}
+
+/** Beside the page on a computer. */
+export function PageEditorSide({ slot }: Readonly<{ slot: PageEditorSlot }>) {
+    const editing = useEditing(slot);
+    return editing && !editing.compact && editing.active.editor.availability.kind === 'ready' ? <View style={styles.side}><Panel {...editing} /></View> : null;
+}
+
+/** Below the page on a phone: the words and the versions, with the pressed part, the changes and the code in a sheet over them. */
+export function PageEditorBelow({ slot }: Readonly<{ slot: PageEditorSlot }>) {
+    const editing = useEditing(slot);
+    if (!editing || !editing.compact || editing.active.editor.availability.kind !== 'ready') return null;
+    return <>
+        {editing.active.mode === 'count' ? null : <FootWithWords {...editing} />}
+        <Panel {...editing} />
+    </>;
+}
+
+function FootWithWords(words: Words) {
+    return <PageEditorFoot screen={words.screen} say={useSay(words)} />;
+}
+
+function Panel({ active, screen, lifetime, compact }: Editing) {
+    return (
+        <PageEditorPanel screen={screen} phone={compact} serverId={lifetime.scope.serverId}>
+            {active.mode === 'count' ? <PageEventPanel key={active.request.event?.key} screen={screen} phone={compact} path={readPath(active.request.address)} counted={active.counted} event={active.request.event}
+                onCancel={active.close} onPublish={async (name) => { const result = await active.publishEvent(name); if (result.kind === 'ok') active.close(); return result; }} /> : null}
+        </PageEditorPanel>
+    );
+}
+
+function presentResult(result: PageEditorOperationResult, onOpenApproval: (approvalId: string) => void) {
+    if (result.kind === 'ok') return;
+    if (result.kind === 'approvalNeeded') onOpenApproval(result.approvalId);
+    else if (result.kind === 'refused' && result.failure) alertActionExecutionFailure(result.failure);
+    else void Modal.alert(t('pageEditor.notDone'), operationWords(result));
+}
+
+function readPath(address: string): string {
+    try { return new URL(address).pathname; } catch { return address; }
+}
+
+const styles = StyleSheet.create(() => ({
+    side: { position: 'absolute', top: 0, right: 0, bottom: 0, flexDirection: 'row' },
+}));

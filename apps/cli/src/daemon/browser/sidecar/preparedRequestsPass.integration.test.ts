@@ -78,8 +78,11 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared answers with real reques
                 rules.services.push({ id: 'sealed', name: 'Sealed', mode: 'answers', origins: [sealedAddress] });
             }
             const context = { surface: 'cli' } as const;
-            expect(await execute({ actionId: BROWSER_REQUEST_RULES_ACTION_IDS_V1.set, context, input: { browserSessionId, rules } }))
-                .toMatchObject({ ok: true });
+            const setRules = (rules: BrowserRequestRulesV1) => execute({
+                actionId: BROWSER_REQUEST_RULES_ACTION_IDS_V1.set, context, input: { browserSessionId, rules,
+                    ...(mode === 'pass alone' ? { liveAnswers: true } : {}) },
+            });
+            expect(await setRules(rules)).toMatchObject({ ok: true });
             expect(await execute({ actionId: 'browser.view.open', context, input: {
                 kind: 'openView', commandId: 'open', browserSessionId, viewId, platform: 'web', engineOverride: 'managed',
                 target: { kind: 'externalUrl', targetId: 'preview-page', url: appAddress + '/' },
@@ -117,6 +120,16 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared answers with real reques
                     { serviceId: 'preview', method: 'POST', address: preview + '/answer' },
                     ...(mode === 'pass alone' ? [] : [{ serviceId: 'sealed', method: 'GET', address: sealedAddress + '/missing' }]),
                 ]) });
+            if (mode === 'pass alone') {
+                const replacement = structuredClone(rules);
+                replacement.services[0]!.answers![0]!.body = { encoding: 'utf8', data: 'updated draft' };
+                expect(await setRules(replacement)).toEqual({ ok: true, changed: true });
+                expect(await setRules(replacement)).toEqual({ ok: true, changed: false });
+                expect(await evaluate(`Promise.all([
+                    fetch(${passUrl('/answer?example=one')}).then(r => r.text()),
+                    fetch(${passUrl('/live')}).then(r => r.text()),
+                ])`)).toMatchObject({ result: { value: ['updated draft', 'real /live'] } });
+            }
             expect(arrived).toContain('GET /live');
             expect(arrived.filter(request => /\s\/(answer|popup)\b/.test(request))).toEqual([]);
             expect(sealedConnections).toBe(0);

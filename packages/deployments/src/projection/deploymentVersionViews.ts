@@ -1,4 +1,5 @@
-import type { DeploymentVersionDraftLinksV1, DeploymentVersionServingV1 } from '@happier-dev/protocol';
+import type { DeploymentVersionServingV1 } from '@happier-dev/protocol';
+import type { DeploymentArtifactReadFailureV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import type { DeploymentVersionCountedCloseRefusalV1, DeploymentVersionCountedResultV1, DeploymentVersionDraftV1, DeploymentVersionPageEventV1, DeploymentVersionUnreadableItemV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import type { VersionComparisonInputV1 } from '@happier-dev/plugin-sdk/database';
 
@@ -65,8 +66,12 @@ export type DeploymentVersionTestView = Readonly<{
     shares: readonly Readonly<{ versionId: string; percent: number }>[];
 }>;
 
+type DeploymentVersionPrivateFields = Pick<DeploymentVersionDraftV1, 'links' | 'pageAddress' | 'pageEditor' | 'testReading'> & {
+    pageEvents?: readonly DeploymentVersionPageEventV1[];
+};
+
 /** One change in one Environment. */
-export type DeploymentVersionView = Readonly<{
+export type DeploymentVersionView = Readonly<DeploymentVersionPrivateFields & {
     key: string;
     environmentId: string;
     environmentName: string;
@@ -82,15 +87,12 @@ export type DeploymentVersionView = Readonly<{
     /** Those whose rule is off while its version stays saved; null when there is none. */
     offFor: DeploymentVersionAudienceView | null;
     test: DeploymentVersionTestView | null;
-    links?: DeploymentVersionDraftLinksV1;
+    privateContentFailure?: DeploymentArtifactReadFailureV1;
     changedAtMs: number;
     changedByName: string | null;
     /** The one version everybody gets here; null while it depends on who asks. */
     oneVersionId: string | null;
     countedRounds?: readonly DeploymentVersionSettledTestReadingV1[];
-    pageAddress?: string;
-    pageEvents?: readonly DeploymentVersionPageEventV1[];
-    testReading?: DeploymentVersionDraftV1['testReading'];
     mainGoal?: VersionComparisonInputV1['goal'];
     /** When what visitors get was last published; private words and keeping on purpose don't count. */
     publishedAtMs: number | null;
@@ -113,7 +115,7 @@ export type DeploymentClosedEnvironmentView = Readonly<{
 }>;
 
 /** Words somebody saved for a change that visitors don't get yet. */
-export type DeploymentVersionDraftView = Readonly<{
+export type DeploymentVersionDraftView = Readonly<DeploymentVersionPrivateFields & {
     key: string;
     environmentId: string;
     environmentName: string;
@@ -123,7 +125,6 @@ export type DeploymentVersionDraftView = Readonly<{
     title: string | null;
     sentence: string | null;
     choices: readonly Readonly<{ id: string; name: string; sentence: string | null }>[];
-    links?: DeploymentVersionDraftLinksV1;
 }>;
 
 /** One change across the Environments of its app. */

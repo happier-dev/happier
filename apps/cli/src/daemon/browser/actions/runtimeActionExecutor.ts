@@ -222,6 +222,7 @@ async function executeBrowserControlAction(
     const run = args.context.browserRequestRulesRun;
     if (args.context.actionCaller?.kind === 'workflowRun' && !run) return unsupported;
     return await owner.set(browserSessionId, request.rules, {
+      liveAnswers: request.liveAnswers,
       signal: args.context.signal,
       retainForRun: run && ((finish, read, source, inherit) => run.retain(finish, read, source, (target, rules, retain, frame) => {
         if (target !== source && control.getCommandAccessFailure?.({

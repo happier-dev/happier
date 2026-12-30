@@ -4,8 +4,12 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
 import { expect, it } from 'vitest';
 import { BrowserPagePictureResultV1Schema } from '@happier-dev/protocol/browser/control/v1';
+import { deploymentPageFileBase } from '@happier-dev/protocol/deployments/deploymentPageFileAddressesV1';
+import { DEPLOYMENT_VERSION_ANSWER_HTTP_PATH_V1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
 import type { RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
@@ -18,12 +22,36 @@ import { hasPreparedRequestsChromium, resolvePreparedRequestsChromium } from './
 import { createProductBrowserSidecarControlAdapterFactory } from './productSource';
 
 it.skipIf(!hasPreparedRequestsChromium)('returns a private PNG and retires the Chromium view after success, failure and cancellation', async () => {
+    const installed = await build({
+        entryPoints: [fileURLToPath(new URL('../../../../../../packages/visitor-script/src/auto.ts', import.meta.url))],
+        conditions: ['happier-source'], bundle: true, write: false, format: 'iife',
+    });
+    const answerPath = DEPLOYMENT_VERSION_ANSWER_HTTP_PATH_V1.replace(':environmentId', 'preview');
     const directory = await mkdtemp(join(tmpdir(), 'happier-page-picture-'));
     const launches: string[] = [];
     let observeSlowRequest!: () => void;
     const slowRequest = new Promise<void>(resolve => { observeSlowRequest = resolve; });
     const receivedCookies: Array<string | undefined> = [];
     const site = createServer((request, response) => {
+        if (request.url === '/visitor.js') {
+            response.writeHead(200, { 'Content-Type': 'text/javascript' }).end(installed.outputFiles[0]!.text);
+            return;
+        }
+        if (request.url === answerPath) {
+            response.writeHead(200, { 'Content-Type': 'application/json' }).end('{"versions":[]}');
+            return;
+        }
+        if (request.url === '/staged') {
+            response.writeHead(200, { 'Content-Type': 'text/html' }).end(
+                `<!doctype html><title>Today</title><script src="/visitor.js" data-versions-url="${answerPath}"></script>`);
+            return;
+        }
+        if (request.url === '/denied') {
+            response.writeHead(200, { 'Content-Type': 'text/html',
+                'Content-Security-Policy': "script-src 'self'; connect-src 'none'" }).end(
+                `<!doctype html><title>Today</title><script src="/visitor.js" data-versions-url="${answerPath}"></script>`);
+            return;
+        }
         if (request.url === '/fail') {
             response.writeHead(404).end('Page missing');
             return;
@@ -86,6 +114,35 @@ it.skipIf(!hasPreparedRequestsChromium)('returns a private PNG and retires the C
         cancellation.abort();
         expect(await pending).toMatchObject({ ok: false, errorCode: 'cancelled' });
         await expectRetired(4);
+
+        const stagedUrl = address + '/staged';
+        const tags = await handler({ url: stagedUrl, pageEditor: { kind: 'tags' } });
+        expect(tags).toMatchObject({ ok: true, title: 'Today',
+            installedTags: [[address + answerPath, address + '/visitor.js']] });
+        await expectRetired(5);
+
+        const base = deploymentPageFileBase({ homeUrl: address, environmentId: 'preview' });
+        const revision = new URL(`${'a'.repeat(64)}.json`, base);
+        const script = new URL(`${'b'.repeat(64)}.js`, base);
+        const stagedAnswer = (method: string, path: string, contentType: string, data: string) => ({
+            method, path, status: 200, headers: { 'Content-Type': contentType }, body: { encoding: 'utf8', data },
+        });
+        const pageEditor = { kind: 'version', rules: { v: 1, services: [{
+            id: 'preview', name: 'Preview', mode: 'answers', unanswered: 'pass', origins: [address],
+            answers: [
+                stagedAnswer('POST', answerPath, 'application/json', JSON.stringify({ versions: [{
+                    key: '__happier_page_picture__', revision: 1, versionId: 'a', value: { kind: 'page', address: revision.href },
+                }] })),
+                stagedAnswer('GET', revision.pathname, 'application/json',
+                    JSON.stringify({ v: 1, paths: ['/staged', '/denied'], edits: [], events: [], script: script.href })),
+                stagedAnswer('GET', script.pathname, 'text/javascript',
+                    'export async function start({document}) { await fetch("/visitor.js"); document.title = "Staged"; } export function cleanup() {}'),
+            ],
+        }] } };
+        expect(await handler({ url: stagedUrl, pageEditor })).toMatchObject({ ok: true, title: 'Staged' });
+        await expectRetired(6);
+        expect(await handler({ url: address + '/denied', pageEditor })).toMatchObject({ ok: false, errorCode: 'page_preview_unavailable' });
+        await expectRetired(7);
     } finally {
         const closed = once(site, 'close');
         site.close();

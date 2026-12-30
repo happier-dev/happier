@@ -28,7 +28,7 @@ function show(kind: 'test' | 'flag', props: Partial<React.ComponentProps<typeof 
     const around: NewChangeAround[] = [];
     const nothing = () => {};
     return renderScreen(<NewChangeView kind={kind} pages={pages} outOfReach={null} ready={readyChanges(flags, 'env-production')} values={askedValues(flags, 'env-production')}
-        designs={[]} onBack={nothing} onStartReady={nothing} onOpenValue={nothing} onBuildDesign={nothing} onTurnOnInsights={nothing} places={[]} placeId="env-production" onPlace={nothing}
+        designs={[]} onBack={nothing} onChangePage={nothing} onStartReady={nothing} onOpenValue={nothing} onBuildDesign={nothing} onTurnOnInsights={nothing} places={[]} placeId="env-production" onPlace={nothing}
         renderComposer={(say, stands) => { asked.push(say); around.push(stands); return null; }} {...props} />).then(async (screen) => { await measure(screen); return { screen, asked, around }; });
 }
 
@@ -87,6 +87,15 @@ describe('starting a test or a flag', () => {
     it('asks once which text or number when the site asks for none yet', async () => {
         const { screen } = await show('flag', { initialStep: 'value', values: [] });
         expect(screen.findAll((node) => (node.type as unknown) === 'Text' && node.props.accessibilityRole === 'header')).toHaveLength(1);
+    });
+
+    it('opens the chosen page of the live site to be changed by hand', async () => {
+        const onChangePage = vi.fn();
+        const { screen } = await show('flag', { onChangePage });
+        await screen.pressByTestIdAsync('new-change.self');
+        await measure(screen);
+        await screen.pressByTestIdAsync('new-change.page./newsletter');
+        expect(onChangePage).toHaveBeenCalledWith('https://shop.example.com/newsletter');
     });
 
     it('asks for no versions of a page in an app', async () => {

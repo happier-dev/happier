@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import { CanvasArtifactRefV1Schema, CanvasDesignIdV1Schema } from '../artifacts/artifactCollaborationV1.js';
 import { ArtifactRevisionV1Schema } from '../artifacts/artifactRevisionV1.js';
+import { DeploymentPageEditPayloadV1Schema, DeploymentPageEventRulePayloadV1Schema,
+    DeploymentPageTargetV1Schema } from './deploymentPageEditsV1.js';
 import { DeploymentPageVersionDraftV1Schema } from './deploymentPageFilesV1.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { AnalyticsBoundVersionComparisonV1Schema, AnalyticsVersionComparisonMeasureKindV1Schema, AnalyticsVersionComparisonMeasureV1Schema, AnalyticsVersionComparisonOperandsV1Schema, AnalyticsVersionComparisonResultV1Schema,
@@ -31,6 +33,11 @@ export const DeploymentVersionRuleV1Schema = z.discriminatedUnion('kind', [
     z.object({ ...ruleFields, kind: z.literal('group'), groupIds: z.array(storedText).min(1) }).strict(),
 ]);
 export type DeploymentVersionRuleV1 = z.infer<typeof DeploymentVersionRuleV1Schema>;
+
+export function deploymentVersionOriginalRuleV1(originalVersionId: string): DeploymentVersionRuleV1 {
+    return { id: originalVersionId, versionId: originalVersionId, kind: 'everyone', off: false };
+}
+
 const shares = z.array(z.object({ versionId: identifier, percent }).strict()).min(2)
     .refine(items => Math.abs(items.reduce((total, item) => total + item.percent, 0) - 100) < 1e-9 &&
         new Set(items.map(item => item.versionId)).size === items.length, 'Version shares must be distinct and total 100%');
@@ -140,6 +147,32 @@ export const deploymentVersionCountedMeasureUnitV1 = {
 } as const;
 
 const comparisonDecision = z.enum(['manual', 'automatic']);
+const pageEditorEntry = z.strictObject({
+    id: identifier,
+    by: z.discriminatedUnion('kind', [
+        z.strictObject({ kind: z.literal('person'), accountId: identifier.optional() }),
+        z.strictObject({ kind: z.literal('agent'), sessionId: identifier, agentId: identifier, turnId: identifier }),
+    ]),
+    hidden: z.boolean(),
+    device: z.enum(['both', 'computers', 'phones']),
+    allMatches: z.boolean().optional(),
+    allTarget: z.optional(DeploymentPageTargetV1Schema),
+    partKind: z.enum(['heading', 'text', 'link', 'image', 'button', 'box', 'form']).nullable(),
+    partName: z.string().nullable(),
+    payload: z.union([
+        DeploymentPageEditPayloadV1Schema,
+        z.strictObject({ kind: z.literal('css'), text: z.string() }),
+        z.strictObject({ kind: z.literal('script'), start: z.string(), cleanup: z.string() }),
+        z.strictObject({ kind: z.literal('event'), rule: DeploymentPageEventRulePayloadV1Schema }),
+    ]),
+});
+const pageEditorDraft = z.strictObject({
+    pageAddress: z.url({ protocol: /^https?$/ }),
+    where: z.union([z.literal('thisPage'), z.strictObject({ pattern: z.string() })]),
+    versions: z.array(z.strictObject({
+        id: z.enum(['a', 'b', 'c', 'd']), name: z.string().optional(), entries: z.array(pageEditorEntry),
+    })),
+});
 export const DeploymentVersionDraftV1Schema = z.object({
     title: z.string().nullable(), sentence: z.string().nullable(),
     choices: z.array(z.object({ id: identifier, name: z.string(), sentence: z.string().nullable() }).strict()),
@@ -156,6 +189,8 @@ export const DeploymentVersionDraftV1Schema = z.object({
             kind: asProtocolZod(AnalyticsVersionComparisonMeasureKindV1Schema),
         })).optional(),
     }).optional(),
+    // Authoring metadata stays in the private draft. Serving receives only the sealed files.
+    pageEditor: pageEditorDraft.optional(),
 }).strict();
 export type DeploymentVersionDraftV1 = z.infer<typeof DeploymentVersionDraftV1Schema>;
 const writeFields = { serverId: identifier, environmentId: identifier, key: storedText, expectedRevision: revision };

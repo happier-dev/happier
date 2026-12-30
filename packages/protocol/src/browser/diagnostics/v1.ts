@@ -897,6 +897,8 @@ export const BrowserDiagnosticsElementPickerRequestV1Schema = lazyZodSchema(() =
     point: z.optional(z.strictObject({ x: z.number(), y: z.number() })),
     /** Annotation hover requests a display-only hit test. */
     preview: z.optional(z.literal(true)),
+    /** A committed point pick can request adjacent writable siblings for the Page Editor. */
+    includeSiblings: z.optional(z.literal(true)),
     diagnosticsInteractionEnabled: z.literal(true),
   }));
 export type BrowserDiagnosticsElementPickerRequestV1 = z.infer<
@@ -912,6 +914,13 @@ export type BrowserDiagnosticsElementSourceLocationV1 = z.infer<
   typeof BrowserDiagnosticsElementSourceLocationV1Schema
 >;
 
+const BrowserDiagnosticsPickedSiblingV1Schema = lazyZodSchema(() => z.strictObject({
+    selectorPath: z.string().check(z.trim(), z.minLength(1)),
+    tag: z.string().check(z.minLength(1)),
+    role: z.string().check(z.minLength(1)),
+    accessibleName: z.optional(z.string()),
+  }));
+
 export const BrowserDiagnosticsElementPickerResultV1Schema = lazyZodSchema(() => z.strictObject({
     v: z.literal(1),
     pickerRequestId: IdSchema,
@@ -924,6 +933,11 @@ export const BrowserDiagnosticsElementPickerResultV1Schema = lazyZodSchema(() =>
     selectorPath: z.optional(z.string().check(z.trim(), z.minLength(1))),
     rect: z.optional(BrowserDiagnosticsElementPickerRectV1Schema),
     accessibleName: z.optional(z.string()),
+    tag: z.optional(z.string()),
+    role: z.optional(z.string()),
+    /** Omitted for ordinary picks. A requested sibling is null when it has no writable reference. */
+    previous: z.optional(z.nullable(BrowserDiagnosticsPickedSiblingV1Schema)),
+    next: z.optional(z.nullable(BrowserDiagnosticsPickedSiblingV1Schema)),
     /**
      * UB-7. The component that rendered the picked node and the source file it came from, read
      * from the framework metadata the page already exposes (React fiber). Absent whenever the page

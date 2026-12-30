@@ -19,6 +19,7 @@ import { useDeploymentAnotherRound } from './useDeploymentAnotherRound';
 import { useDeploymentTestGoalCheck } from './useDeploymentTestGoalCheck';
 import { useDeploymentTestLinks } from './useDeploymentTestLinks';
 import { useDeploymentTestNumbers } from './useDeploymentTestNumbers';
+import { useShownPageChange } from './useShownPageChange';
 
 /** One test, with where it was made and the link that shows it to somebody else. What comes next before it starts stands on the draft's and the flag's page. */
 export function DeploymentTestPage({ lifetime, projectSourceId, demand, round, ...view }: Readonly<{
@@ -28,7 +29,7 @@ export function DeploymentTestPage({ lifetime, projectSourceId, demand, round, .
     /** An earlier round of this test is open. */
     round?: number;
     actions: DeploymentVersionActions;
-}> & Omit<React.ComponentProps<typeof DeploymentTestView>, 'actions' | 'links' | 'onShare' | 'onChangeShares' | 'check' | 'onTellMe' | 'anotherRound' | 'told' | 'behind' | 'behindNotKept'>) {
+}> & Omit<React.ComponentProps<typeof DeploymentTestView>, 'actions' | 'links' | 'onPage' | 'onShare' | 'onChangeShares' | 'check' | 'onTellMe' | 'anotherRound' | 'told' | 'behind' | 'behindNotKept'>) {
     const { scope } = lifetime;
     const { environmentId } = view.version;
     const { key } = view.change;
@@ -76,6 +77,7 @@ export function DeploymentTestPage({ lifetime, projectSourceId, demand, round, .
     };
     // A test the Home doesn't count, or an older Home, has nothing to tell.
     const tells = notices.status === 'ready' || notices.status === 'denied' || notices.code === 'counted_filter_requires_plaintext';
-    return <DeploymentTestView {...view} {...(behind ? { behind } : {})} behindNotKept={saved?.state === 'settled' && !saved.operands} links={links} {...(readOnly || round !== undefined ? {} : { anotherRound })} check={check} onTellMe={testId !== null && tells ? openTell : undefined} told={notices.choices !== null && Object.values(notices.choices).some(Boolean)} onShare={() => void share()}
+    const shown = useShownPageChange(lifetime, { projectSourceId, change: view.change, version: view.version, visible: demand.visible, onOpenApproval: view.onOpenApproval });
+    return <DeploymentTestView {...view} {...(shown ? { version: shown.version, onPage: shown.page } : {})} {...(behind ? { behind } : {})} behindNotKept={saved?.state === 'settled' && !saved.operands} links={links} {...(readOnly || round !== undefined ? {} : { anotherRound })} check={check} onTellMe={testId !== null && tells ? openTell : undefined} told={notices.choices !== null && Object.values(notices.choices).some(Boolean)} onShare={() => void share()}
         onChangeShares={() => openChangeShares({ change: view.change, version: view.version, reading, actions: view.actions, onOpenApproval: view.onOpenApproval })} />;
 }

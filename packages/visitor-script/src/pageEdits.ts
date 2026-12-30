@@ -3,7 +3,7 @@ import type { DeploymentPageEditRevisionV1 } from '@happier-dev/protocol/deploym
 import { pageUrl, preparePageEdit, type PageEditEffect, type PageTargetFailure } from './pageEditDom.js';
 import { createPageEditEvents } from './pageEditEvents.js';
 
-export type PageEditSelection = { id: string; revision: DeploymentPageEditRevisionV1 };
+export type PageEditSelection = { id: string; revision: DeploymentPageEditRevisionV1; assetScope?: DeploymentPageFileScope };
 type Failure = { reason: PageTargetFailure | 'removed' | 'style_error' | 'script_error' | 'image_error' | 'wrong_path'; editId?: string }
   | { reason: 'policy'; resource: string; directive: string };
 export type PageEditResult = { id: string } & (
@@ -46,7 +46,7 @@ function loadStyle(document: Document, page: ActivePage, url: string): Promise<v
 /** Consumes the version owner's accepted, ordered selection for the current page view. */
 export function createPageEditLoader(options: {
   document: Document;
-  assetScope: DeploymentPageFileScope;
+  assetScope: DeploymentPageFileScope | null;
   report(result: PageEditResult): void;
   trackingAllowed(): boolean;
   capture(name: string, revisionId: string): void;
@@ -58,7 +58,9 @@ export function createPageEditLoader(options: {
   let topEffects: AppliedEffect[] = [];
   let update: object | undefined;
   const events = createPageEditEvents({ ...options, missing: (id, ruleId) => options.report({ id, status: 'event_missing', ruleId }) });
-  const observer = new window.MutationObserver(() => {
+  const observer = new window.MutationObserver(checkEffects);
+
+  function checkEffects() {
     const lost = new Map<ActivePage, PageTargetFailure | 'removed'>();
     const hasOwnedName = (node: Element) => topEffects.some(effect => effect.element === node && effect.slot === 'children' && effect.present());
     const checked = new Set<PageEditEffect['recheck']>();
@@ -81,7 +83,14 @@ export function createPageEditLoader(options: {
     } else if (events.needsObservation()) {
       events.refresh();
     }
-  });
+  }
+
+  function observeEffects() {
+    if (effects.length > 0 || events.needsObservation()) {
+      // Replacements above the edited node also change the targets.
+      observer.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
+    }
+  }
 
   function stop(page: ActivePage) {
     if (page.abort.signal.aborted) return;
@@ -122,15 +131,15 @@ export function createPageEditLoader(options: {
     restore();
     const slots = new Map<Element, Map<string, AppliedEffect>>();
     const bindings = [];
-    let hasEffects = false;
     for (const page of pages) {
       if (page.failed || !page.prepared) continue;
       const revision = page.selection.revision;
       const pageEffects: AppliedEffect[] = [];
+      const ownedNames = new Map<Element, string>();
       let failure: Failure | undefined;
       for (const edit of revision.edits) {
         try {
-          const apply = preparePageEdit(document, edit);
+          const apply = preparePageEdit(document, edit, ownedNames);
           if (typeof apply === 'string') {
             failure = { reason: apply, editId: edit.id };
             break;
@@ -153,19 +162,16 @@ export function createPageEditLoader(options: {
         slots.set(effect.element, elementSlots);
       }
       effects.push(...pageEffects);
-      hasEffects ||= pageEffects.length > 0;
       for (const rule of revision.events) bindings.push({ revisionId: page.selection.id, rule });
     }
     topEffects = [...slots.values()].flatMap(element => [...element.values()]);
     events.set(bindings);
-    if (hasEffects || events.needsObservation()) {
-      // A replacement may occur above the edited node. Structural observation is needed in addition to the owned nodes.
-      observer.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
-    }
+    observeEffects();
   }
 
   async function prepareAsset(path: string, page: ActivePage, kind: 'script' | 'style'): Promise<Failure | undefined> {
-    const resource = deploymentPageAssetUrl(path, options.assetScope, kind === 'style' ? 'text/css' : 'text/javascript');
+    const assetScope = page.selection.assetScope ?? options.assetScope;
+    const resource = assetScope && deploymentPageAssetUrl(path, assetScope, kind === 'style' ? 'text/css' : 'text/javascript');
     const failure: Failure = { reason: kind === 'style' ? 'style_error' : 'script_error' };
     if (!resource) return failure;
     let directive: string | undefined;
@@ -226,6 +232,24 @@ export function createPageEditLoader(options: {
   }
 
   return {
+    // The preview borrows the live words and restores the owned nodes before checking them again.
+    pauseObservation() {
+      observer.disconnect();
+      return () => {
+        observeEffects();
+        checkEffects();
+      };
+    },
+    readWithoutEdits<T>(read: () => T): T {
+      if (effects.length === 0) return read();
+      observer.disconnect();
+      restore();
+      try {
+        return read();
+      } finally {
+        render();
+      }
+    },
     async apply(selections: readonly PageEditSelection[]) {
       const next = {};
       update = next;

@@ -61,6 +61,7 @@ import { apiTokenRecord } from './features/apiTokenRecord.pl';
 import { apiTokenActions } from './features/apiTokenActions.pl';
 import { visitorVersions } from './features/visitorVersions.pl';
 import { pageChanges } from './features/pageChanges.pl';
+import { pageEditor } from './features/pageEditor.pl';
 import { publicIdentity } from './features/publicIdentity.pl';
 import { connectAssistant } from './features/connectAssistant.pl';
 import { themeSurfaces } from './features/themeSurfaces.pl';
@@ -23591,6 +23592,7 @@ settingsSession: {
    ...apiTokenActions,
    ...visitorVersions,
    ...pageChanges,
+   ...pageEditor,
    ...publicIdentity,
    ...connectAssistant,
    ...themeSurfaces,

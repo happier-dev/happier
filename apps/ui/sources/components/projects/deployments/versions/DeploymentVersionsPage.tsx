@@ -29,6 +29,7 @@ import { openFlagAgentSession } from './openFlagAgentSession';
 import { openFlagsRemoval } from './openFlagsRemoval';
 import { openTestStart } from './openTestStart';
 import { TestMaking } from './TestMaking';
+import { useChangeOnPage } from './useChangeOnPage';
 import { useDeploymentTestReading } from './useDeploymentTestReading';
 import { useDeploymentTestReadings } from './useDeploymentTestReadings';
 import type { DeploymentVersionView } from './deploymentVersionViews';
@@ -143,7 +144,7 @@ export function DeploymentVersionsPage({ lifetime, demand, projectSourceId, envi
     const draft = lens === 'flags' && !version ? drafts.find((candidate) => candidate.key === changeKey && candidate.environmentId === environmentId) : undefined;
     if (draft) {
         return <TestMaking key={`${environmentId}:${changeKey}`} lifetime={lifetime} projectSourceId={projectSourceId} demand={demand} made={draft}>
-            {(making) => <DeploymentDraftView draft={draft} making={making} actions={actions} onBack={back} onOpenApproval={openApproval} />}
+            {(making) => <DraftPage lifetime={lifetime} projectSourceId={projectSourceId} draft={draft} making={making} actions={actions} onBack={back} onOpenApproval={openApproval} />}
         </TestMaking>;
     }
     if (!change || !version || (round !== undefined && !frozen)) {
@@ -169,6 +170,13 @@ export function DeploymentVersionsPage({ lifetime, demand, projectSourceId, envi
         reading={settled ?? latest.reading} readOnly={readOnly}
         onStart={() => void openTestStart({ change, version, actions, counted, numberSource, onOpenApproval: openApproval })}
         onTurnOnInsights={() => open(deploymentInsightsPath(address, 'enable'))} />;
+}
+
+/** A draft, with the way back to the page its versions are made on. */
+function DraftPage({ lifetime, projectSourceId, ...view }: Omit<React.ComponentProps<typeof DeploymentDraftView>, 'onChangeOnPage'> & Readonly<{ lifetime: ServerAccountScopeLifetime; projectSourceId: string }>) {
+    const { draft, onOpenApproval } = view;
+    const onChangeOnPage = useChangeOnPage(lifetime, { projectSourceId, environmentId: draft.environmentId, key: draft.key, address: draft.pageAddress ?? null, onOpenApproval });
+    return <DeploymentDraftView {...view} {...(onChangeOnPage ? { onChangeOnPage } : {})} />;
 }
 
 function historicalVersion(version: DeploymentVersionView, result: NonNullable<DeploymentVersionView['countedRounds']>[number]): DeploymentVersionView {

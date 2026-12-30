@@ -300,7 +300,7 @@ function BrowserStreamInput(props: Readonly<{
     content: BrowserStreamedPageRect;
     /** On a phone a tap also asks whether it landed in a field, so the keyboard can follow it. */
     probeEditable: boolean;
-    onPagePress?: (point: LiveStreamPoint) => void;
+    onPagePress?: ((point: LiveStreamPoint) => void) & Readonly<{ writing?: boolean }>;
     controls: RemoteViewerStageControls;
     keyboard?: RemoteViewerKeyboard;
     onRemoteActionsChange?: (actions: RemoteViewerHostActions | null) => void;
@@ -342,9 +342,9 @@ function BrowserStreamInput(props: Readonly<{
         if (action) sendGesture({...gesture, action});
     }, [actions.prepareGesture, content.pageSize, controlling, onPagePress, props.input.viewport, sendGesture]);
     const supports = React.useCallback((kind: LiveStreamInputGesture['kind']) => kind === 'move' ? controlling
-        // A pressed part is only picked: keys and drags would still act on the page.
-        : picking ? (kind === 'tap' || kind === 'wheel' || kind === 'swipe') && supportsBrowserInput(kind)
-            : kind === 'pointer' ? controlling && Boolean(sendInput) : supportsBrowserInput(kind), [controlling, picking, sendInput]);
+        : onPagePress ? (kind === 'tap' || kind === 'wheel' || kind === 'swipe'
+            || (onPagePress.writing === true && (kind === 'keyboard_key' || kind === 'keyboard_text'))) && supportsBrowserInput(kind)
+            : kind === 'pointer' ? controlling && Boolean(sendInput) : supportsBrowserInput(kind), [controlling, onPagePress, sendInput]);
     const published = React.useMemo(() => ({...actions, inputMode: {value: props.controls.mode, setMode: props.controls.setMode},
         resetZoom: props.controls.resetZoom}), [actions, props.controls.mode, props.controls.setMode, props.controls.resetZoom]);
     const publishActions = React.useRef(props.onRemoteActionsChange);
@@ -444,7 +444,7 @@ export function BrowserStreamedTarget(props: Readonly<{
      */
     onPageRectChange?: (rect: BrowserStreamedPageRect | null) => void;
     /** Takes presses in picture pixels while the page editor is picking. */
-    onPagePress?: (point: LiveStreamPoint) => void;
+    onPagePress?: ((point: LiveStreamPoint) => void) & Readonly<{ writing?: boolean }>;
     /** The page's host for the page's own dialogs ("localhost:5173 says"). */
     pageHost?: string | null;
     /** A person is driving the page; when that is not this viewer, another viewer answers the page. */

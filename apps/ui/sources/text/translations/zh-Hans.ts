@@ -61,6 +61,7 @@ import { apiTokenRecord } from './features/apiTokenRecord.zh-Hans';
 import { apiTokenActions } from './features/apiTokenActions.zh-Hans';
 import { visitorVersions } from './features/visitorVersions.zh-Hans';
 import { pageChanges } from './features/pageChanges.zh-Hans';
+import { pageEditor } from './features/pageEditor.zh-Hans';
 import { publicIdentity } from './features/publicIdentity.zh-Hans';
 import { connectAssistant } from './features/connectAssistant.zh-Hans';
 import { themeSurfaces } from './features/themeSurfaces.zh-Hans';
@@ -23402,6 +23403,7 @@ settingsSession: {
    ...apiTokenActions,
    ...visitorVersions,
    ...pageChanges,
+   ...pageEditor,
    ...publicIdentity,
    ...connectAssistant,
    ...themeSurfaces,

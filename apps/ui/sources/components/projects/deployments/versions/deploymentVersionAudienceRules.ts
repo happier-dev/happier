@@ -1,5 +1,5 @@
 import type { DeploymentVersionRuleV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
-import { findLastIndex } from '@/utils/findLast';
+import { findLastIndex } from '../../../../utils/findLast';
 
 import type { DeploymentVersionAudienceView } from './deploymentVersionViews';
 

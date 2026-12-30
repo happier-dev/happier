@@ -1,4 +1,5 @@
 import type { DeploymentVersionDraftV1, DeploymentVersionServingV1 } from '@happier-dev/protocol';
+import type { DeploymentArtifactReadFailureV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { bindDeploymentVersionComparisonV1, projectDeploymentVersionAudiencesV1, type DeploymentVersionReadableItemV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import type { DeploymentVersionReadRowV1, DeploymentVersionSettledTestReadingV1, DeploymentVersionTestReadingV1 } from '@happier-dev/deployments';
 
@@ -9,7 +10,7 @@ const comparisonMeasures = ({ goal, furtherGoals, limits }: Pick<NonNullable<Dep
     [goal, ...furtherGoals, ...limits.map(({ measure }) => measure)];
 
 export function projectDeploymentVersionReadRow(row: DeploymentVersionReadableItemV1, serving: DeploymentVersionServingV1,
-    draft: DeploymentVersionDraftV1 | null): DeploymentVersionReadRowV1 {
+    draft: DeploymentVersionDraftV1 | null, privateContentFailure?: DeploymentArtifactReadFailureV1): DeploymentVersionReadRowV1 {
     const { content: _content, serving: _serving, changedByName, keptOnPurpose, audience, offFor, latestPublication,
         countedClosePending, countedCloseRefusal, countedCloseUnavailable, countedPlan, countedResults, ...environment } = row;
     const { rules, versions, originalVersionId, test } = serving;
@@ -64,8 +65,10 @@ export function projectDeploymentVersionReadRow(row: DeploymentVersionReadableIt
         sentence: draft?.sentence ?? null,
         environment: { ...environment, serving, off: rules.every(rule => rule.off), test: projectedTest,
             ...(draft?.links === undefined ? {} : { links: draft.links }),
+            ...(privateContentFailure ? { privateContentFailure } : {}),
             ...(countedRounds ? { countedRounds } : {}),
             ...(draft?.pageAddress ? { pageAddress: draft.pageAddress } : {}),
+            ...(draft?.pageEditor ? { pageEditor: draft.pageEditor } : {}),
             ...(environmentPlan ? { testReading: environmentPlan } : {}),
             ...(mainGoal ? { mainGoal } : {}),
             publishedAtMs: latestPublication?.publishedAtMs ?? null,

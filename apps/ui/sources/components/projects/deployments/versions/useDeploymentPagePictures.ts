@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { BrowserPagePictureRequestV1, BrowserPagePictureResultV1 } from '@happier-dev/protocol/browser/control/v1';
 
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { captureBrowserPagePictureViaMachineRpc } from '@/sync/domains/browser/control/machineRpc';
@@ -9,18 +10,24 @@ import { useServerScopedMachine, useWorkspaceRefsSelector } from '@/sync/store/h
 import { readDeploymentMachineOnline } from '../deploymentPresentation';
 
 export type DeploymentPagePicture = Readonly<{ uri: string; title: string | null }>;
+type CapturedPicture = Extract<BrowserPagePictureResultV1, { ok: true }>;
+type Results = ReadonlyMap<string, CapturedPicture | null>;
 
-type PictureCache = Readonly<{
+type PictureScope = Readonly<{
     lifetime: ServerAccountScopeLifetime;
-    results: ReadonlyMap<string, DeploymentPagePicture | null>;
+    machineId: string;
+    revisionKey: string | null;
 }>;
 
 type PictureRequest = Readonly<{
-    lifetime: ServerAccountScopeLifetime;
-    machineId: string;
-    address: string;
+    scope: PictureScope;
+    id: string;
     cancellation: AbortController;
 }>;
+
+export function deploymentPagePicture(picture: CapturedPicture | null | undefined): DeploymentPagePicture | null {
+    return picture ? { uri: `data:image/png;base64,${picture.pngBase64}`, title: picture.title } : null;
+}
 
 /** The connected computer with this Project's latest folder takes the pictures; without one there are none. */
 export function useDeploymentPictureMachineId(serverId: string, projectSourceId: string): string | null {
@@ -28,17 +35,21 @@ export function useDeploymentPictureMachineId(serverId: string, projectSourceId:
     return useServerScopedMachine(serverId, machineId, readDeploymentMachineOnline) === true ? machineId : null;
 }
 
-/** The page supplies its connected Machine and the addresses currently on screen. An address without a picture answers null, one still on its way is missing. */
-export function useDeploymentPagePictures(
+/** One finite capture at a time until the Machine reports completion, including after cancellation. */
+export function useDeploymentPagePictureQueue(
     lifetime: ServerAccountScopeLifetime | null,
     machineId: string | null,
-    visibleAddresses: readonly string[],
-): ReadonlyMap<string, DeploymentPagePicture | null> {
+    revisionKey: string | null,
+    visibleIds: readonly string[],
+    request: (id: string, results: Results | undefined) => BrowserPagePictureRequestV1 | null,
+): Results | undefined {
     const presented = useLayoutPresentationActive();
+    const scope = React.useMemo(() => lifetime && machineId ? { lifetime, machineId, revisionKey } : null,
+        [lifetime, machineId, revisionKey]);
     const active = React.useRef<PictureRequest | null>(null);
     const mounted = React.useRef(false);
-    const [cache, setCache] = React.useState<PictureCache | null>(null);
-    const results = cache?.lifetime === lifetime ? cache?.results : undefined;
+    const [cache, setCache] = React.useState<{ scope: PictureScope; results: Results } | null>(null);
+    const results = cache?.scope === scope ? cache?.results : undefined;
 
     React.useEffect(() => {
         mounted.current = true;
@@ -51,8 +62,8 @@ export function useDeploymentPagePictures(
     React.useEffect(() => {
         if (!lifetime) return;
         const subscription = lifetime.onRetire(() => {
-            if (active.current?.lifetime === lifetime) active.current.cancellation.abort();
-            setCache(previous => previous?.lifetime === lifetime ? null : previous);
+            if (active.current?.scope.lifetime === lifetime) active.current.cancellation.abort();
+            setCache(previous => previous?.scope.lifetime === lifetime ? null : previous);
         });
         return () => subscription.dispose();
     }, [lifetime]);
@@ -60,38 +71,50 @@ export function useDeploymentPagePictures(
     React.useEffect(() => {
         const current = active.current;
         if (current) {
-            if (!presented || current.lifetime !== lifetime || current.machineId !== machineId || !visibleAddresses.includes(current.address)) {
-                current.cancellation.abort();
-            }
+            if (!presented || current.scope !== scope || !visibleIds.includes(current.id)) current.cancellation.abort();
             return;
         }
-        if (!presented || !machineId || !lifetime?.isCurrent()) return;
-        const address = visibleAddresses.find(url => !results?.has(url));
-        if (address === undefined) return;
+        if (!presented || !scope?.lifetime.isCurrent()) return;
+        const id = visibleIds.find(candidate => !results?.has(candidate));
+        if (id === undefined) return;
 
         const cancellation = new AbortController();
         const { signal } = cancellation;
-        active.current = { lifetime, machineId, address, cancellation };
-        void captureBrowserPagePictureViaMachineRpc({ ...lifetime.scope, machineId, url: address, signal }).then(result => {
+        const input = request(id, results);
+        const capture = { id, scope, cancellation };
+        active.current = capture;
+        const picture = input ? captureBrowserPagePictureViaMachineRpc({
+            ...scope.lifetime.scope, machineId: scope.machineId, ...input, signal,
+        }) : Promise.resolve(null);
+        void picture.then(result => {
             active.current = null;
             if (!mounted.current) return;
             setCache(previous => {
-                if (signal.aborted || !lifetime.isCurrent()) return previous ? { ...previous } : { lifetime, results: new Map() };
-                const next = new Map(previous?.lifetime === lifetime ? previous.results : undefined);
-                next.set(address, result.ok ? { uri: `data:image/png;base64,${result.pngBase64}`, title: result.title } : null);
-                return { lifetime, results: next };
+                if (signal.aborted || !scope.lifetime.isCurrent()) return previous ? { ...previous } : { scope, results: new Map() };
+                const next = new Map(previous?.scope === scope ? previous.results : undefined);
+                next.set(id, result?.ok ? result : null);
+                return { scope, results: next };
             });
         });
-    }, [cache, results, lifetime, machineId, presented, visibleAddresses]);
+    }, [cache, presented, request, results, scope, visibleIds]);
 
+    return presented ? results : undefined;
+}
+
+const captureAddress = (url: string) => ({ url });
+
+/** An address without a picture answers null, one still on its way is missing. */
+export function useDeploymentPagePictures(
+    lifetime: ServerAccountScopeLifetime | null,
+    machineId: string | null,
+    visibleAddresses: readonly string[],
+): ReadonlyMap<string, DeploymentPagePicture | null> {
+    const results = useDeploymentPagePictureQueue(lifetime, machineId, null, visibleAddresses, captureAddress);
     return React.useMemo(() => {
         const visible = new Map<string, DeploymentPagePicture | null>();
-        if (presented && machineId && results) {
-            for (const address of visibleAddresses) {
-                const picture = results.get(address);
-                if (picture !== undefined) visible.set(address, picture);
-            }
+        for (const address of visibleAddresses) {
+            if (results?.has(address)) visible.set(address, deploymentPagePicture(results.get(address)));
         }
         return visible;
-    }, [machineId, presented, results, visibleAddresses]);
+    }, [results, visibleAddresses]);
 }

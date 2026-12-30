@@ -5,9 +5,11 @@ import { useActionApprovalContinuation } from '@/components/approvals/useActionA
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { useOpenPageEditor } from '@/components/browser/pageEditor/openPageEditor';
 import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 import { Modal } from '@/modal';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { alertActionExecutionFailure } from '@/sync/ops/actions/alertActionExecutionFailure';
 import { t } from '@/text';
 
 import { deploymentInsightsPath } from '../deploymentInsightsNavigation';
@@ -23,6 +25,7 @@ import { VisitorChangeComposer } from './newChange/VisitorChangeComposer';
 import { useVisitorChangeDrafts } from './newChange/useVisitorChangeDraft';
 import { openTestStart } from './openTestStart';
 import { useDeploymentPagePictures, useDeploymentPictureMachineId } from './useDeploymentPagePictures';
+import { useShownPageChange } from './useShownPageChange';
 import { useDeploymentPages } from './useDeploymentPages';
 import { useDeploymentChanges, useDeploymentVersionActions } from './useDeploymentVersions';
 
@@ -74,13 +77,23 @@ export function DeploymentNewChangePage({ lifetime, projectSourceId, environment
     const reach = pages.address === null && pages.status === 'loading' ? 'yes' : pageCanChange({ address: pages.address, runtimeTarget: target ?? null });
     const designs = React.useMemo(() => ({ lifetime, projectSourceId }), [lifetime, projectSourceId]);
     const navigateToSession = useNavigateToSession();
+    const openEditor = useOpenPageEditor(lifetime);
     const ready = React.useMemo(() => readyChanges(items, environmentId), [environmentId, items]);
     const values = React.useMemo(() => askedValues(items, environmentId), [environmentId, items]);
+    const useReadyShown = React.useCallback(function useReadyShown({ change, version }: ReadyChange) {
+        return useShownPageChange(lifetime, { projectSourceId, change, version, visible: presented, onOpenApproval: requestApproval })?.version ?? version;
+    }, [lifetime, presented, projectSourceId, requestApproval]);
     const start = React.useCallback(async ({ change, version }: ReadyChange) => {
         const result = await openTestStart({ change, version, counted, actions, onOpenApproval: (id) => router.pushRetainingCurrent(buildApprovalHref(id, serverId)) });
         if (result?.status === 'approval') requestApproval(result.approvalId);
         if (result?.status === 'done') open(deploymentInsightsPath(address, 'tests', change.key));
     }, [actions, address, counted, open, requestApproval, router, serverId]);
+    const changePage = React.useCallback(async (pageAddress: string) => {
+        const result = await openEditor({ projectSourceId, environmentId, address: pageAddress });
+        if (result.kind === 'approvalNeeded') requestApproval(result.approvalId);
+        else if (result.kind === 'refused' && result.failure) alertActionExecutionFailure(result.failure, { title: t('pageEditor.notOpened') });
+        else if (result.kind !== 'ok') void Modal.alert(t('pageEditor.notOpened'), t('pageEditor.notOpenedBody'));
+    }, [environmentId, openEditor, projectSourceId, requestApproval]);
     const buildDesign = React.useCallback(async (designId: string) => {
         const result = await buildFinishedDesign(designId, { lifetime, projectSourceId, environmentId, navigateToSession });
         if (result.kind === 'approvalNeeded') requestApproval(result.approvalId);
@@ -99,9 +112,9 @@ export function DeploymentNewChangePage({ lifetime, projectSourceId, environment
         return <SurfaceStateCard testID="new-change.noRight" kind="denied" title={t('visitorVersions.noRight', { environment: closedEnvironments.find((candidate) => candidate.environmentId === environmentId)?.environmentName ?? environment.content?.name ?? environmentId })}
             action={{ label: t(kind === 'test' ? 'visitorVersions.tests' : 'visitorVersions.flags'), onPress: toList }} />;
     }
-    return <NewChangeView kind={kind} first={first} pages={pages} outOfReach={reach === 'yes' ? null : reach} ready={ready} values={values} designs={designs} pictures={pictures} onPagesInView={setInView}
+    return <NewChangeView kind={kind} first={first} pages={pages} outOfReach={reach === 'yes' ? null : reach} ready={ready} useReadyShown={useReadyShown} values={values} designs={designs} pictures={pictures} onPagesInView={setInView}
         places={places} placeId={environmentId} onPlace={(id) => open(deploymentInsightsPath({ id, projectSourceId }, 'newFlag'))}
-        onBack={toList} onStartReady={(entry) => void start(entry)}
+        onBack={toList} onChangePage={(pageAddress) => void changePage(pageAddress)} onStartReady={(entry) => void start(entry)}
         onOpenValue={(entry) => open(deploymentInsightsPath(address, 'flags', entry.change.key))} onBuildDesign={(designId) => void buildDesign(designId)}
         onTurnOnInsights={() => open(deploymentInsightsPath(address, 'enable'))} renderComposer={renderComposer} />;
 }

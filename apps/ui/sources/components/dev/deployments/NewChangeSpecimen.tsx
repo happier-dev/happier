@@ -9,7 +9,7 @@ import { askedValues, readyChanges } from '@/components/projects/deployments/ver
 import type { DeploymentPages } from '@/components/projects/deployments/versions/useDeploymentPages';
 import { createVisitorFlags } from '@/dev/testkit/fixtures/visitorVersionsFixtures';
 
-export const NEW_CHANGE_STATES = ['test', 'test-app', 'flag', 'flag-app', 'flag-first', 'pages', 'pages-pictures', 'pages-uncounted', 'say', 'say-flag', 'have', 'have-none', 'values', 'values-none'] as const;
+export const NEW_CHANGE_STATES = ['test', 'test-app', 'flag', 'flag-app', 'flag-first', 'pages', 'pages-edit', 'pages-pictures', 'pages-uncounted', 'say', 'say-flag', 'have', 'have-none', 'values', 'values-none'] as const;
 export type NewChangeSpecimenState = (typeof NEW_CHANGE_STATES)[number];
 
 const NOOP = () => {};
@@ -41,8 +41,8 @@ export function NewChangeSpecimen({ state }: Readonly<{ state: NewChangeSpecimen
                 designs={none ? [] : [{ id: 'design-1', title: 'Newsletter with a letter', pictureUris: [], updatedAt: Date.now() - 6 * 86_400_000 }, ...[3, 2].map((count) => ({ id: `design-${count}`, title: count === 3 ? 'Sign-up page, spring' : 'Product page on a table', pictureUris: FRAMES.slice(0, count), updatedAt: Date.now() - 7 * 86_400_000 }))]}
                 pictures={state.endsWith('pictures') || state === 'say' ? PICTURES : undefined} places={PLACES} placeId="env-production" onPlace={NOOP}
                 initialPath={state === 'say' ? '/newsletter' : null}
-                initialStep={state.startsWith('pages') ? 'pageForVersions' : state.startsWith('say') ? 'say' : state.startsWith('have') ? 'have' : state.startsWith('values') ? 'value' : 'ask'}
-                onBack={NOOP} onStartReady={NOOP} onOpenValue={NOOP} onBuildDesign={NOOP} onTurnOnInsights={NOOP}
+                initialStep={state === 'pages-edit' ? 'pageToChange' : state.startsWith('pages') ? 'pageForVersions' : state.startsWith('say') ? 'say' : state.startsWith('have') ? 'have' : state.startsWith('values') ? 'value' : 'ask'}
+                onBack={NOOP} onChangePage={NOOP} onStartReady={NOOP} onOpenValue={NOOP} onBuildDesign={NOOP} onTurnOnInsights={NOOP}
                 renderComposer={(say, { example, note }) => (<>
                     <View style={styles.composer} aria-label={JSON.stringify(say)} />
                     {example ? <ExampleLine example={example} hidden={false} onPress={NOOP} /> : null}

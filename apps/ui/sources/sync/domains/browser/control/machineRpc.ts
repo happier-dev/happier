@@ -1,4 +1,4 @@
-import { BrowserPagePictureResultV1Schema, type BrowserPagePictureResultV1, DaemonBrowserControlDispatchRequestV1Schema, DaemonBrowserControlDispatchResponseV1Schema, DaemonBrowserViewListRequestV1Schema, DaemonBrowserViewListResponseV1Schema, DaemonBrowserViewWatchRequestV1Schema, type BrowserDaemonViewV1, type BrowserCommandDispatchResultV1, type BrowserCommandV1 } from '@happier-dev/protocol/browser/control/v1';
+import { BrowserPagePictureResultV1Schema, type BrowserPagePictureRequestV1, type BrowserPagePictureResultV1, DaemonBrowserControlDispatchRequestV1Schema, DaemonBrowserControlDispatchResponseV1Schema, DaemonBrowserViewListRequestV1Schema, DaemonBrowserViewListResponseV1Schema, DaemonBrowserViewWatchRequestV1Schema, type BrowserDaemonViewV1, type BrowserCommandDispatchResultV1, type BrowserCommandV1 } from '@happier-dev/protocol/browser/control/v1';
 import type { BrowserEventV1 } from '@happier-dev/protocol/browser/events/v1';
 import { isRpcMethodNotFoundResult, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { isMachineRpcTimeoutError, isRpcMethodNotFoundError, MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@happier-dev/protocol/rpcErrors';
@@ -70,12 +70,12 @@ async function browserRpc<R, A>(input: Readonly<{
 }
 
 export async function captureBrowserPagePictureViaMachineRpc(input: Readonly<{
-    machineId: string; serverId: string; accountId: string; url: string; signal: AbortSignal;
-}>): Promise<BrowserPagePictureResultV1> {
-    const { url, signal, ...scope } = input;
+    machineId: string; serverId: string; accountId: string; signal: AbortSignal;
+}> & BrowserPagePictureRequestV1): Promise<BrowserPagePictureResultV1> {
+    const { url, pageEditor, signal, ...scope } = input;
     try {
-        const response = await machineRpcWithServerScope<unknown, { url: string }>({
-            ...scope, method: RPC_METHODS.DAEMON_BROWSER_PAGE_PICTURE, payload: { url }, signal,
+        const response = await machineRpcWithServerScope<unknown, BrowserPagePictureRequestV1>({
+            ...scope, method: RPC_METHODS.DAEMON_BROWSER_PAGE_PICTURE, payload: { url, ...(pageEditor ? { pageEditor } : {}) }, signal,
             timeoutMs: DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS, waitForResultOnCancel: true,
         });
         const parsed = BrowserPagePictureResultV1Schema.safeParse(response);

@@ -123,8 +123,9 @@ export function compileBrowserRequestOriginDecisionV1(rules: BrowserRequestRules
 export const BrowserRequestRulesSetInputV1Schema = lazyZodSchema(() => z.strictObject({
     browserSessionId: IdSchema,
     rules: z.nullable(BrowserRequestRulesV1Schema),
+    liveAnswers: z.optional(z.literal(true)),
 }));
-export const BrowserRequestRulesSetOutputV1Schema = lazyZodSchema(() => z.strictObject({ ok: z.literal(true) }));
+export const BrowserRequestRulesSetOutputV1Schema = lazyZodSchema(() => z.strictObject({ ok: z.literal(true), changed: z.optional(z.boolean()) }));
 export const BrowserRequestRulesReadInputV1Schema = lazyZodSchema(() => z.strictObject({ browserSessionId: IdSchema }));
 
 const BrowserUnansweredRequestV1Schema = lazyZodSchema(() => z.strictObject({

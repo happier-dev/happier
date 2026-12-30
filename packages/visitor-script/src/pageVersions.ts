@@ -1,3 +1,4 @@
+import { PAGE_EDITOR_PICTURE_EVENT, PAGE_EDITOR_PICTURE_KEY } from '@happier-dev/protocol/browser/control/pageEditorPicture';
 import { deploymentPageAssetUrl, deploymentPageEnvironmentFromAnswer, deploymentPageFileBase, deploymentPageFileName } from '@happier-dev/protocol/deployments/deploymentPageFileAddressesV1';
 import { DeploymentPageEditRevisionV1Schema, type DeploymentPageEditRevisionV1 } from '@happier-dev/protocol/deployments/deploymentPageEditsV1';
 import { browserTrackingRefused, createDeploymentVersions, type AnalyticsVersionContext, type createAnalyticsClient } from '@happier-dev/analytics';
@@ -39,6 +40,10 @@ export function initBrowserPageVersions(options: {
 
   function outcome(id: string, value: VersionOutcome) {
     const target = context.get(id);
+    if (target?.kind === 'flag' && target.key === PAGE_EDITOR_PICTURE_KEY && value !== 'assigned') {
+      options.document.dispatchEvent(new CustomEvent(PAGE_EDITOR_PICTURE_EVENT, { detail: value }));
+      return;
+    }
     if (target?.kind !== 'test') return;
     const versionContext = [...context.values()].map(entry => entry === target ? { ...target, outcome: value } : entry);
     client?.capture('$version', undefined, { versionContext });

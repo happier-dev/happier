@@ -30,12 +30,14 @@ type DraftEdit = Readonly<{ baseline: Words; revision: number; words: Words }>;
 const wordsOf = ({ title, sentence, choices }: DeploymentVersionDraftView): Words => ({ title, sentence, choices });
 
 /** A change that is still being made: where it stands, its versions beside today's, and what comes next. Its words can be changed; nothing reaches a visitor. */
-export const DeploymentDraftView = React.memo(function DeploymentDraftView({ draft, making, actions, onBack, onOpenApproval }: Readonly<{
+export const DeploymentDraftView = React.memo(function DeploymentDraftView({ draft, making, actions, onBack, onOpenApproval, onChangeOnPage }: Readonly<{
     draft: DeploymentVersionDraftView;
     making: TestMakingFacts;
     actions: Pick<DeploymentVersionActions, 'saveDraft'>;
     onBack: () => void;
     onOpenApproval: (approvalId: string) => void;
+    /** Its versions are made on the live page: goes on there. */
+    onChangeOnPage?: () => void;
 }>) {
     const { environmentId, environmentName, key, revision } = draft;
     const phone = useDeviceType() === 'phone';
@@ -66,7 +68,8 @@ export const DeploymentDraftView = React.memo(function DeploymentDraftView({ dra
         </FieldItem>
     );
     // The next step is the page's one button; while somebody writes, it is keeping the words.
-    const next = testNextStepAction(making.nextStep);
+    const next = testNextStepAction(making.nextStep)
+        ?? (onChangeOnPage ? { title: t('visitorVersions.changeOnPage'), testID: 'visitor-draft.page', onPress: onChangeOnPage } : undefined);
     const linked = (kind: TestMakingFacts['links'][number]['kind']) => making.links.some((link) => link.kind === kind);
     const steps = testSteps(making.links);
     const change = <RoundButton testID="visitor-draft.edit" display="secondary" {...(phone ? { size: 'sheet' as const } : {})} title={t('common.edit')} onPress={() => setWriting(true)} />;

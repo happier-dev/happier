@@ -109,6 +109,11 @@ import {
 } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateSize';
 import { GlassLivePictureBackdropContext } from '@/components/ui/glass/livePictureBackdrop';
+import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
+import { createPageEditorSlot, PageEditorBelow, PageEditorChrome, PageEditorMount, PageEditorOverPage, PageEditorSide, type PageEditorHandle } from './pageEditor/PageEditorHost';
+import { PAGE_EDITOR_PANEL_WIDTH_PX } from './pageEditor/PageEditorPanel';
+import { usePageEditorRuntime } from './pageEditor/usePageEditorRuntime';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { BrowserStatusBar } from './BrowserStatusBar';
 import { BrowserHoveredLinkText } from './BrowserHoveredLinkText';
 import { BrowserToolbar } from './BrowserToolbar';
@@ -215,6 +220,8 @@ const stylesheet = StyleSheet.create((theme) => ({
         paddingHorizontal: theme.space.s8,
         backgroundColor: theme.colors.surface.base,
     },
+    // While somebody changes the page, its controls stand beside it.
+    viewHostEditing: { paddingRight: PAGE_EDITOR_PANEL_WIDTH_PX },
     pageContent: {
         flex: 1,
         minHeight: 0,
@@ -418,6 +425,8 @@ export function BrowserShell(props: Readonly<{
     streamedBrowserRuntime?: BrowserStreamedSurfaceRuntime | null;
     browserContext?: BrowserShellContextState | null;
     browserDiagnostics?: BrowserShellDiagnosticsState | null;
+    /** Whose Account this Browser acts for. Changing a page is offered only with one. */
+    accountLifetime?: ServerAccountScopeLifetime | null;
     navigationBridge?: BrowserDiagnosticsEngineBridgeConfig | null;
     browserAutomation?: BrowserShellAutomationState | null;
     /** Mounted transport availability only; command admission remains Action-owned. */
@@ -459,6 +468,7 @@ export function BrowserShell(props: Readonly<{
     // Measured CONTAINER width, not the window: the same shell renders into a ~380px session panel
     // and a 2560px window on one machine, and only the container knows which.
     const chromeDensity = useBrowserChromeDensity();
+    const phone = chromeDensity.density === 'phone';
     // What the shell floats over this screen (the tab bar and the Voice bar); 0 when nothing does.
     const bottomClearance = useSessionCockpitPageBottomClearance();
     const bottomChrome = useSessionCockpitBottomChrome();
@@ -599,6 +609,23 @@ export function BrowserShell(props: Readonly<{
     const annotatorSession = useBrowserAnnotatorSession(annotation, props.accountScope ?? props.browserContext?.accountScope ?? null, activeView);
     const { annotator, onAnnotator, control: annotatorControl } = useBrowserAnnotatorHost(annotatorSession, streamedPageRect);
     const annotating = annotator !== null && annotatorSession !== null;
+
+    // Changing a page is another way to use the Browser, like marking it up: only one of the two is on.
+    const [pageEditorSlot] = React.useState(createPageEditorSlot);
+    const pageEditorRef = React.useRef<PageEditorHandle>(null);
+    const [editingPage, setEditingPage] = React.useState(false);
+    const onEditingPage = React.useCallback((editing: boolean) => {
+        setEditingPage(editing);
+        if (editing) setGuestHover(null);
+    }, []);
+    const pressPage = React.useCallback((point: Parameters<PageEditorHandle['press']>[0]) => pageEditorRef.current?.press(point), []);
+    const deploymentsEnabled = useFeatureEnabled('deployments');
+    const { accountLifetime: pageEditorLifetime = null } = props;
+    const pageEditorView = deploymentsEnabled && pageEditorLifetime && !annotating && activeView && isDaemonAuthoritativeBrowserView(activeView) ? activeView : null;
+    const pageEditorRuntime = usePageEditorRuntime({
+        view: pageEditorView, lifetime: pageEditorLifetime, browserDiagnostics, browserContext: props.browserContext ?? null,
+        viewport: streamedChrome?.viewport ?? null, compact: phone,
+    });
 
     const recordingModel = props.browserRecording ?? null;
     const onRecordingViewAttached = recordingModel?.onViewAttached;
@@ -773,16 +800,22 @@ export function BrowserShell(props: Readonly<{
         if (!annotation.capturePending) annotation.start();
     }, [annotation]);
     const attachPageOffered = browserContextPresent && pageShown;
+    const changePageOffered = pageEditorView !== null && pageShown && !agentDrivesPage;
     const pageToolsInMenu = chromeDensity.pageToolsInMenu;
     const pageMenuItems = React.useMemo((): readonly BrowserToolbarOverflowItem[] => {
+        const editorItems: readonly BrowserToolbarOverflowItem[] = changePageOffered ? [
+            { id: 'change-page', iconName: 'cursor', label: t('pageEditor.menuChange'), onPress: () => pageEditorRef.current?.start('change') },
+            { id: 'count-on-page', iconName: 'target', label: t('pageEditor.menuCount'), onPress: () => pageEditorRef.current?.start('count') },
+        ] : [];
         const items: readonly BrowserToolbarOverflowItem[] = pageToolsInMenu ? [
             ...(markUpOffered ? [{ id: 'mark-up', iconName: 'pencil-circle' as const, label: t('browserContext.composer.startAnnotation'),
                 onPress: toggleMarkUp, disabled: markUpDisabledReason !== null, disabledReason: markUpDisabledReason }] : []),
             ...(attachPageOffered ? [{ id: 'attach-page', iconName: 'paperclip' as const, label: t('browserContext.composer.attachPageReference'),
                 onPress: annotation.attachPageReference, disabled: annotation.contextButtonDisabled,
                 disabledReason: annotation.contextDisabledReason }] : []),
+            ...editorItems,
             ...overflowItems,
-        ] : overflowItems;
+        ] : editorItems.length > 0 ? [...editorItems, ...overflowItems] : overflowItems;
         if (!viewportInMenu) return items;
         const selectedId = selectedBrowserViewportChoiceId(viewportEmulation ?? { kind: 'fitViewer' });
         const group = { id: 'browser-viewport', title: t('browserShell.viewport.title') };
@@ -795,7 +828,7 @@ export function BrowserShell(props: Readonly<{
             group,
             onPress: () => selectViewport(choice.emulation),
         }))];
-    }, [annotation, attachPageOffered, markUpDisabledReason, markUpOffered, overflowItems, pageToolsInMenu, selectViewport, toggleMarkUp,
+    }, [annotation, attachPageOffered, changePageOffered, markUpDisabledReason, markUpOffered, overflowItems, pageToolsInMenu, selectViewport, toggleMarkUp,
         viewportEmulation, viewportInMenu]);
     const menuItems = React.useMemo((): readonly BrowserToolbarOverflowItem[] => {
         const rows = phoneChrome ? lentRows : null;
@@ -845,7 +878,6 @@ export function BrowserShell(props: Readonly<{
     // H-UX §5: a phone recomposes the chrome instead of shrinking it — the address is a host capsule
     // at the top, and the page controls move to a bottom bar in thumb reach. The launchpad is its own
     // page there (lab W): it brings its own address entry, so no browser chrome surrounds it.
-    const phone = chromeDensity.density === 'phone';
     const chromeEnd = readChromeTabEnd(activeView);
     const [openingPage, setOpeningPage] = React.useState(false);
     const onOpenPageInBrowser = props.onOpenPageInBrowser;
@@ -1095,7 +1127,7 @@ export function BrowserShell(props: Readonly<{
                     <BrowserAnnotatorBar key={annotatorSession.draftId} annotator={annotator} phone={phone} onClose={annotatorControl.close} attach={annotatorControl.attach}
                         heldPicture={Boolean(annotatorSession?.heldPictureId)} escapeScope={annotatorControl.escapeScope} />
                 </View>
-            ) : showAddressField ? (phone ? (
+            ) : showAddressField ? (phone ? editingPage ? <PageEditorChrome slot={pageEditorSlot} address={addressField} /> : (
                 <View testID={`${testID}-top-bar`} style={stylesheet.phoneTopBar}>
                     <View style={stylesheet.phoneAddressSlot}>{addressField}</View>
                     {recordingCapsule}
@@ -1114,6 +1146,9 @@ export function BrowserShell(props: Readonly<{
                     {overflowMenu}
                 </View>
             )) : null}
+            {pageEditorView ? <PageEditorMount slot={pageEditorSlot} handleRef={pageEditorRef} onEditingChange={onEditingPage} view={pageEditorView} lifetime={pageEditorLifetime}
+                title={pageEditorView.title ?? null} compact={phone} {...pageEditorRuntime} /> : null}
+            {editingPage && !phone ? <PageEditorChrome slot={pageEditorSlot} address={null} /> : null}
             {!inViewer && props.headerAccessory ? (
                 <View testID={`${testID}-header-accessory`} style={stylesheet.headerAccessory}>
                     {props.headerAccessory}
@@ -1121,7 +1156,7 @@ export function BrowserShell(props: Readonly<{
             ) : null}
             {/* The shell's own menus still keep off the bars; the page and its panels stand above them already. */}
             <SessionCockpitBottomChromeProvider value={clearsBottomChrome ? CLEARED_SESSION_COCKPIT_BOTTOM_CHROME : bottomChrome}>
-            <View style={stylesheet.viewHost}>
+            <View style={[stylesheet.viewHost, editingPage && !phone ? stylesheet.viewHostEditing : null]}>
                 <View ref={pageRegionRef} testID={`${testID}-page-region`} style={stylesheet.pageContent}>
                 <BrowserLoadProgressBar
                     testID={`${testID}-load-progress`}
@@ -1158,6 +1193,7 @@ export function BrowserShell(props: Readonly<{
                         browserProfile={props.browserProfile?.profile ?? null}
                         streamedBrowserRuntime={props.streamedBrowserRuntime}
                         onStreamedPageRectChange={setStreamedPageRect}
+                        onPagePress={editingPage ? pressPage : undefined}
                         onOpenStreamedPageHere={recoveredPage && props.onNavigateInPlace ? openStreamedPageHere : undefined}
                         onClosePage={closePage}
                         chromeTabEnd={chromeTabEndOverPicture}
@@ -1183,7 +1219,7 @@ export function BrowserShell(props: Readonly<{
                 ) : null}
                 {annotating ? (
                     <BrowserAnnotatorStage annotator={annotator} session={annotatorSession} phone={phone} control={annotatorControl} />
-                ) : null}
+                ) : pageEditorView ? <PageEditorOverPage slot={pageEditorSlot} /> : null}
                 </View>
                 {activeView && (isDaemonAuthoritativeBrowserView(activeView)
                     || (props.browserAutomation && props.browserAutomation.enabled !== false)) ? (
@@ -1207,6 +1243,7 @@ export function BrowserShell(props: Readonly<{
                         nowMs={props.browserAutomation?.nowMs ?? props.nowMs}
                     />
                 ) : null}
+                {editingPage && !phone ? <PageEditorSide slot={pageEditorSlot} /> : null}
             </View>
             {activeView && props.onPluginBrowserAction && !inViewer ? (
                 <BrowserPluginActionPlacements
@@ -1254,7 +1291,8 @@ export function BrowserShell(props: Readonly<{
                 onRetry={toolbar.canReload ? () => dispatchViewCommand('reload') : undefined}
             />
             </SessionCockpitBottomChromeProvider>
-            {showPhoneChrome && !annotating ? (
+            {editingPage && phone ? <PageEditorBelow slot={pageEditorSlot} /> : null}
+            {showPhoneChrome && !annotating && !editingPage ? (
                 <View
                     testID={`${testID}-bottom-bar`}
                     accessibilityRole="toolbar"

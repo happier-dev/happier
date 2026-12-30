@@ -68,7 +68,7 @@ export function registerDaemonBrowserPagePictureHandler(
             const request = BrowserPagePictureRequestV1Schema.safeParse(raw);
             if (!request.success) return { ok: false, errorCode: 'command_malformed' };
             if (!capture) return { ok: false, errorCode: 'adapter_unavailable' };
-            return capture(request.data.url, { signal: context?.signal, deadlineMs: context?.deadlineAtMs });
+            return capture(request.data, { signal: context?.signal, deadlineMs: context?.deadlineAtMs });
         });
 }
 

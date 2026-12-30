@@ -23,6 +23,7 @@ export function createBrowserRequestRulesOwner(input: {
         recording?: Recording;
         materialized: BrowserRequestRulesV1;
         inheritedBy?: object;
+        replaceAnswers?: (rules: BrowserRequestRulesV1) => boolean;
         matchesRules(expected: BrowserRequestRulesV1): boolean;
     };
     type Run = NonNullable<ActionExecutorContext['browserRequestRulesRun']>;
@@ -77,7 +78,37 @@ export function createBrowserRequestRulesOwner(input: {
             answerRecording?: Run['answerRecording'];
             saveRecording?: (input: ReviewedHarFileInput, signal?: AbortSignal) => ReturnType<SaveReviewedHar>;
             signal?: AbortSignal;
+            liveAnswers?: boolean;
         }) {
+            if (options.liveAnswers) {
+                if (!rules || options.retainForRun || options.suiteRules || rules.services.length === 0
+                    || rules.services.some(service => service.mode !== 'answers' || service.unanswered !== 'pass' || service.recordingFile)) {
+                    return unsupported();
+                }
+                options.signal?.throwIfAborted();
+                const current = active(browserSessionId);
+                if (current?.replaceAnswers) return { ok: true as const, changed: current.replaceAnswers(rules) };
+                if (input.isOpen(browserSessionId)) return fail('browser_request_rules_browser_open');
+                if (current) return unsupported();
+                let answers = rules;
+                let prepared = createPreparedBrowserRequests(rules);
+                policies.set(browserSessionId, {
+                    materialized: rules,
+                    hasRules: true,
+                    read: () => prepared.read(),
+                    answerRequest: request => prepared.answerRequest(request),
+                    stopAtNetworkBoundary: request => prepared.stopAtNetworkBoundary(request),
+                    recordsAddress: (address, serviceId) => prepared.recordsAddress(address, serviceId),
+                    matchesRules: () => false,
+                    replaceAnswers(next) {
+                        if (sameStrictJsonValue(answers, next)) return false;
+                        prepared = createPreparedBrowserRequests(next);
+                        answers = next;
+                        return true;
+                    },
+                });
+                return { ok: true as const, changed: true };
+            }
             if (input.isOpen(browserSessionId)) return fail('browser_request_rules_browser_open');
             const inherited = options.suiteRules;
             const suiteRules = inherited?.rules;

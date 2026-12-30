@@ -107,6 +107,7 @@ import { apiTokenRecord } from './features/apiTokenRecord.en';
 import { apiTokenActions } from './features/apiTokenActions.en';
 import { visitorVersions } from './features/visitorVersions.en';
 import { pageChanges } from './features/pageChanges.en';
+import { pageEditor } from './features/pageEditor.en';
 import { publicIdentity } from './features/publicIdentity.en';
 import { connectAssistant } from './features/connectAssistant.en';
 import { themeSurfaces } from './features/themeSurfaces.en';
@@ -28086,6 +28087,7 @@ export const en: TranslationStructure = {
   ...apiTokenActions,
   ...visitorVersions,
   ...pageChanges,
+  ...pageEditor,
   ...publicIdentity,
   ...connectAssistant,
   ...themeSurfaces,
@@ -29192,7 +29194,7 @@ type EnglishNamespaces28 = TranslationOverlay<
 
 type EnglishNamespaces29 = TranslationOverlay<
   EnglishNamespaces28,
-  typeof projectWorkers & typeof actionPicker & typeof pluginUiFramework & typeof deploymentRecovery & typeof approvalProfileConnections & typeof approvalProfilePage & typeof apiTokenRecord & typeof apiTokenActions & typeof visitorVersions & typeof pageChanges
+  typeof projectWorkers & typeof actionPicker & typeof pluginUiFramework & typeof deploymentRecovery & typeof approvalProfileConnections & typeof approvalProfilePage & typeof apiTokenRecord & typeof apiTokenActions & typeof visitorVersions & typeof pageChanges & typeof pageEditor
 >;
 
 type EnglishNamespaces30 = TranslationOverlay<

@@ -63,6 +63,13 @@ function resolvePrivacyReason(
 export function resolveBrowserContextKindAvailability(
     input: BrowserContextKindAvailabilityInput,
 ): BrowserContextUnavailableReason | null {
+    return resolveBrowserContextAvailability(input, true);
+}
+
+function resolveBrowserContextAvailability(
+    input: BrowserContextKindAvailabilityInput,
+    requireAdapterCapture: boolean,
+): BrowserContextUnavailableReason | null {
     if (!input.contextCapabilities.available) {
         return unavailableReason(
             'browser_context_capability_unavailable',
@@ -110,7 +117,7 @@ export function resolveBrowserContextKindAvailability(
         );
     }
 
-    if (!input.adapterCapabilities.contextKinds.includes(input.kind)) {
+    if (requireAdapterCapture && !input.adapterCapabilities.contextKinds.includes(input.kind)) {
         return unavailableReason(
             'browser_context_adapter_unavailable',
             'adapterUnavailable',
@@ -191,7 +198,7 @@ function resolveTextSelectionFidelity(
 }
 
 function resolveSelectedElementFidelity(
-    input: BrowserSelectedElementCaptureInput,
+    input: Pick<BrowserSelectedElementCaptureInput, 'adapterCapabilities'>,
 ): BrowserDiagnosticFidelityV1 {
     return input.adapterCapabilities.diagnosticsFidelityByFamily.elements ?? 'unavailable';
 }
@@ -428,14 +435,33 @@ export function captureBrowserSummaryContext(
 export function captureBrowserSelectedElement(
     input: BrowserSelectedElementCaptureInput,
 ): BrowserContextCaptureResult {
-    const unavailable = resolveBrowserContextKindAvailability({
+    return materializeSelectedElement({ ...input, selection: input.pickerResult }, true);
+}
+
+type PickedBrowserElementContextInput = Omit<BrowserSelectedElementCaptureInput, 'pickerResult'> & Readonly<{
+    selection: Pick<BrowserSelectedElementCaptureInput['pickerResult'],
+        'status' | 'viewId' | 'navigationGeneration' | 'selectorPath' | 'accessibleName' | 'rect' | 'componentName' | 'sourceLocation'>;
+}>;
+
+/** Attach selection facts already supplied by the owning picker for this document. */
+export function captureBrowserSelectedElementReference(
+    input: PickedBrowserElementContextInput,
+): BrowserContextCaptureResult {
+    return materializeSelectedElement(input, false);
+}
+
+function materializeSelectedElement(
+    input: PickedBrowserElementContextInput,
+    requireAdapterCapture: boolean,
+): BrowserContextCaptureResult {
+    const unavailable = resolveBrowserContextAvailability({
         browserContextEnabled: input.browserContextEnabled,
         browserDiagnosticsEnabled: input.browserDiagnosticsEnabled,
         contextCapabilities: input.contextCapabilities,
         adapterCapabilities: input.adapterCapabilities,
         kind: 'browserSelectedElement',
         privacyState: input.privacyState,
-    });
+    }, requireAdapterCapture);
 
     if (unavailable) {
         return {
@@ -445,7 +471,7 @@ export function captureBrowserSelectedElement(
         };
     }
 
-    if (input.pickerResult.status !== 'selected') {
+    if (input.selection.status !== 'selected') {
         return {
             status: 'unavailable',
             state: input.state,
@@ -457,7 +483,7 @@ export function captureBrowserSelectedElement(
         };
     }
 
-    const selectorPath = normalizeOptionalString(input.pickerResult.selectorPath);
+    const selectorPath = normalizeOptionalString(input.selection.selectorPath);
     if (!selectorPath) {
         return {
             status: 'unavailable',
@@ -470,29 +496,29 @@ export function captureBrowserSelectedElement(
         };
     }
 
-    const accessibleName = normalizeOptionalString(input.pickerResult.accessibleName);
+    const accessibleName = normalizeOptionalString(input.selection.accessibleName);
     const item = BrowserContextItemV1Schema.parse({
         v: 1,
         contextId: buildContextIdFromParts({
-            viewId: input.pickerResult.viewId,
+            viewId: input.selection.viewId,
             kind: 'browserSelectedElement',
-            navigationGeneration: input.pickerResult.navigationGeneration,
+            navigationGeneration: input.selection.navigationGeneration,
             capturedAtMs: input.capturedAtMs,
             contextId: input.contextId,
         }),
         kind: 'browserSelectedElement',
-        sourceViewId: input.pickerResult.viewId,
+        sourceViewId: input.selection.viewId,
         sourceAdapterKind: input.adapterCapabilities.adapterKind,
         fidelity: resolveSelectedElementFidelity(input),
         capturedAtMs: input.capturedAtMs,
-        navigationGeneration: input.pickerResult.navigationGeneration,
+        navigationGeneration: input.selection.navigationGeneration,
         lifecycleState: 'available',
         redactionLevel: 'metadataOnly',
         selectorPath,
         ...(accessibleName ? { accessibleName } : {}),
-        ...(input.pickerResult.rect ? { rect: input.pickerResult.rect } : {}),
-        ...(input.pickerResult.componentName ? { componentName: input.pickerResult.componentName } : {}),
-        ...(input.pickerResult.sourceLocation ? { sourceLocation: input.pickerResult.sourceLocation } : {}),
+        ...(input.selection.rect ? { rect: input.selection.rect } : {}),
+        ...(input.selection.componentName ? { componentName: input.selection.componentName } : {}),
+        ...(input.selection.sourceLocation ? { sourceLocation: input.selection.sourceLocation } : {}),
     });
 
     return {

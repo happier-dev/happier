@@ -6,10 +6,12 @@ import {
     DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, DEPLOYMENT_VERSION_LIST_HTTP_PATH_V1,
     DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1, DEPLOYMENT_VERSION_START_ACTION_ID_V1,
     DEPLOYMENT_VERSION_STOP_ACTION_ID_V1, deploymentVersionWriteHttpPathV1,
-    type DeploymentVersionServingV1,
+    DeploymentVersionSaveInputV1Schema, DeploymentVersionStartInputV1Schema,
+    type DeploymentVersionDraftV1, type DeploymentVersionServingV1,
 } from '@happier-dev/protocol';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { addSealingAccountHomeForTests } from '@/dev/testkit/harness/accountResourceRecipient';
+import { PROJECT_SOURCES_READ_BATCH_PATH_V1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { act, renderHook } from '@/dev/testkit/hooks/renderHook';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
@@ -25,6 +27,8 @@ vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).creat
 const navigation = vi.hoisted(() => ({ push: vi.fn(), external: vi.fn() }));
 vi.mock('@/components/appShell/workspace/destinationRoute', () => ({ useRouter: () => ({ push: navigation.push }) }));
 vi.mock('@/utils/url/requestOpenExternalUrl', () => ({ requestOpenExternalUrlResult: navigation.external }));
+import { prepareDeploymentTestStart, privateTestDraft } from './testStartComparison';
+
 const { useDeploymentTestLinks } = await import('./useDeploymentTestLinks');
 const { createDeploymentReadTransport } = await import('../deploymentReadTransport');
 const { useDeploymentChanges, useDeploymentVersionActions } = await import('./useDeploymentVersions');
@@ -85,7 +89,7 @@ describe('the Deployment Changes Home read', () => {
         const savePath = deploymentVersionWriteHttpPathV1(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1).replace(':environmentId', environmentId);
         homes.answer(serverId, savePath, {
             select: input => {
-                expect(input).toMatchObject({ environmentId, key: 'offer', expectedRevision: 1 });
+                expect(input).toMatchObject({ environmentId, key: 'offer', expectedRevision: null });
                 const [staged] = homes.requestsFor('/v1/artifacts').filter(request => request.method === 'POST');
                 expect(staged?.input).not.toHaveProperty('owner.kind', 'team');
                 expect(input).toMatchObject({ content: { artifactId: expect.any(String), headerVersion: 1, bodyVersion: 1 } });
@@ -97,7 +101,7 @@ describe('the Deployment Changes Home read', () => {
         const page = await renderHook(() => useDeploymentVersionActions(lifetime, projectSourceId));
         try {
             await act(async () => {
-                const result = await page.getCurrent().saveDraft({ environmentId, key: 'offer', expectedRevision: 1, draft });
+                const result = await page.getCurrent().saveDraft({ environmentId, key: 'offer', expectedRevision: null, draft });
                 expect(result, homes.requests.map(request => request.path).join(', ')).toMatchObject({
                     status: 'changedMeanwhile', code: 'deployment_conflict',
                 });
@@ -270,9 +274,13 @@ describe('the Deployment Changes Home read', () => {
                         header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title }, body: '{}' });
                     return { ...environment, contentHeaderVersion: revision.headerVersion, contentBodyVersion: revision.bodyVersion };
                 }));
+            const pageAddress = 'https://draft-page.test/offer';
             const draft = await writer.createArtifactDocument({
                 header: { environmentId: 'draft', kind: DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, title: 'Private draft' },
-                body: JSON.stringify({ title: 'Private draft', sentence: null, choices: [] }),
+                body: JSON.stringify({
+                    title: 'Private draft', sentence: null, choices: [],
+                    pageEditor: { pageAddress, where: 'thisPage', versions: [{ id: 'a', entries: [] }] },
+                }),
             });
             const serving: DeploymentVersionServingV1 = { originalVersionId: 'original',
                 versions: [{ id: 'original', value: { kind: 'text', text: 'Original' } }],
@@ -294,7 +302,7 @@ describe('the Deployment Changes Home read', () => {
                 await vi.waitFor(() => expect(read.getCurrent().status).toBe('ready'));
                 const change = (key: string) => read.getCurrent().items.find(item => item.key === key);
                 expect(change('preview-flag')?.environments[0]?.environmentName).toBe('preview');
-                expect(read.getCurrent().drafts[0]?.environmentName).toBe('draft');
+                expect(read.getCurrent().drafts[0]).toMatchObject({ environmentName: 'draft', pageAddress });
                 const publicChange = change('public-flag');
                 expect(publicChange?.environments[0]?.environmentName).toBe('Public Production');
 
@@ -308,6 +316,127 @@ describe('the Deployment Changes Home read', () => {
                 namesReady.resolve();
                 await read.unmount();
             }
+        } finally { writer.dispose(); }
+    });
+
+    it.each([
+        { operation: 'saveDraft', published: false, available: true },
+        { operation: 'saveDraft', published: true, available: true },
+        { operation: 'save', published: false, available: true },
+        { operation: 'save', published: true, available: true },
+        { operation: 'start', published: true, available: true },
+        { operation: 'save', published: true, available: false },
+        { operation: 'saveDraft', published: true, available: false },
+        { operation: 'start', published: true, available: false },
+    ] as const)('preserves the sealed page edits on $operation (published=$published, readable=$available)', async ({ operation, published, available }) => {
+        const accountId = 'page-edit-writer';
+        const projectSourceId = 'page-edit-project';
+        const environmentId = 'page-edit-environment';
+        const key = 'offers';
+        const serverIdentityId = `srv_${'5'.repeat(32)}`;
+        const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+        const { serverId } = await addSealingAccountHomeForTests(homes, {
+            name: 'Page edits', serverUrl: 'https://deployment-page-edits.test', serverIdentityId, accountId,
+            credentials: { token, secret: encodeBase64(new Uint8Array(32).fill(11), 'base64url') },
+        });
+        const writer = await captureLazyActionAccountContext(serverId);
+        const owner = { kind: 'account', accountId } as const;
+        const source = { ok: true, canManage: true, source: { id: projectSourceId, revision: 1, name: 'Offers',
+            owner, audience: [], createdByAccountId: accountId } };
+        homes.answer(serverId, PROJECT_SOURCES_READ_BATCH_PATH_V1, { body: { results: [{ sourceId: projectSourceId, result: source }] } });
+        homes.answer(serverId, `/v1/projects/sources/${projectSourceId}`, { body: source });
+        homes.answer(serverId, `/v1/deployments/environments/${environmentId}`, { body: { ok: true, targetLinks: [],
+            environment: createDeploymentEnvironmentHeaderV1({ id: environmentId, serverId: serverIdentityId, projectSourceId, owner }) } });
+
+        const choices = [
+            { id: 'today', name: 'Today', sentence: null },
+            { id: 'a', name: 'Offer', sentence: null },
+        ];
+        const pageEditor: NonNullable<DeploymentVersionDraftV1['pageEditor']> = {
+            pageAddress: 'https://page.test/offer', where: 'thisPage',
+            versions: [{ id: 'a', entries: [{ id: 'edit', by: { kind: 'person' }, hidden: false, device: 'both',
+                partKind: null, partName: null, payload: { kind: 'css', text: 'main { color: red }' } }] }],
+        };
+        const before = await writer.createArtifactDocument({
+            header: { environmentId, kind: DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, title: 'Private page' },
+            body: JSON.stringify({ title: 'Private page', sentence: null, choices, pageEditor }),
+        });
+        const serving: DeploymentVersionServingV1 = { originalVersionId: 'today',
+            versions: choices.map(({ id, name }) => ({ id, value: { kind: 'text', text: name } })), rules: [
+                { id: 'rollout', versionId: 'today', kind: 'everyone', off: false },
+            ], allowedOrigins: [], test: null };
+        let rowRevision = 1;
+        let content = { artifactId: before.artifactId, ...before.revision };
+        if (!available) content = { ...content, bodyVersion: content.bodyVersion + 1 };
+        homes.answer(serverId, DEPLOYMENT_VERSION_LIST_HTTP_PATH_V1, {
+            select: () => ({ body: { items: [{ environmentId, environmentName: 'Preview', production: false, key,
+                revision: rowRevision, changedAtMs: rowRevision, lastAskedOnDay: null, mayChange: true,
+                serving: published || (operation === 'save' && rowRevision > 1) ? serving : null, content }] } }),
+        });
+        const action = operation === 'start' ? DEPLOYMENT_VERSION_START_ACTION_ID_V1 : DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1;
+        const writePath = deploymentVersionWriteHttpPathV1(action).replace(':environmentId', environmentId);
+        homes.answer(serverId, writePath, {
+            select: input => {
+                const replacement = operation === 'start'
+                    ? DeploymentVersionStartInputV1Schema.parse(input).counted?.content
+                    : DeploymentVersionSaveInputV1Schema.parse(input).content;
+                if (!replacement) throw new Error('Expected the rewritten private draft');
+                content = replacement;
+                return { body: { environmentId, key, revision: ++rowRevision } };
+            },
+        });
+        await homes.setActionPolicy(serverId, [action, 'projects.sources.read'], 'ui', 'allowed');
+        const demand = { mounted: true, visible: true, focused: true };
+        try {
+            const open = await renderHook(() => ({
+                read: useDeploymentChanges(writer.accountLifetime, { projectSourceId }, demand),
+                actions: useDeploymentVersionActions(writer.accountLifetime, projectSourceId),
+            }));
+            try {
+                await vi.waitFor(() => expect(open.getCurrent().read.status).toBe(available ? 'ready' : 'unavailable'));
+                const { actions, read } = open.getCurrent();
+                if (available) {
+                    expect(published ? read.items[0]?.title : read.drafts[0]?.title).toBe('Private page');
+                } else {
+                    expect(read.items[0]?.environments[0]?.revision).toBe(1);
+                    expect(read.failure?.code).toBe('deployment_content_unavailable');
+                }
+                await act(async () => {
+                    const address = { environmentId, key, expectedRevision: 1 };
+                    const expected = available ? { status: 'done' } : {
+                        status: 'changedMeanwhile', code: 'deployment_conflict',
+                        failure: { failureCause: { phase: 'deployment.artifact.revision' } },
+                    };
+                    if (operation === 'saveDraft') {
+                        expect(await actions.saveDraft({ ...address, draft: { title: 'Renamed', sentence: null, choices } }))
+                            .toMatchObject(expected);
+                    } else if (operation === 'save') {
+                        expect(await actions.save({ ...address, draft: { key, title: 'Renamed', sentence: null,
+                            choices: choices.map((choice, index) => ({ ...choice, value: serving.versions[index]!.value })) } }))
+                            .toMatchObject(expected);
+                    } else {
+                        const shares = choices.map(({ id }) => ({ versionId: id, percent: 50 }));
+                        const prepared = prepareDeploymentTestStart({
+                            goal: { title: 'Purchases', event: 'purchase', condition: null, count: 'often', withinDays: 2 },
+                            also: [], limits: [], participation: 100, groupId: null, smallest: 0, startsAtMs: null, weeks: 2, decides: 'person',
+                        }, shares, null, 1766831400000)!;
+                        const change = read.items[0]!;
+                        const version = change.environments[0]!;
+                        expect(await actions.start({ ...address, shares, newVisitorsUntilMs: prepared.dates.newVisitorsUntilMs,
+                            resultOnMs: prepared.dates.resultOnMs,
+                            counted: { kind: 'hosted', plan: prepared, privateDraft: privateTestDraft(change, version, version.pageAddress) } }))
+                            .toMatchObject(expected);
+                    }
+                });
+                if (!available) {
+                    expect(homes.requestsFor(writePath)).toHaveLength(0);
+                    return;
+                }
+                const reopened = await writer.readArtifactContent(content.artifactId);
+                expect(JSON.parse(String(reopened?.body))).toMatchObject({
+                    title: operation === 'start' ? 'Private page' : 'Renamed', pageEditor,
+                });
+            } finally { await open.unmount(); }
         } finally { writer.dispose(); }
     });
 

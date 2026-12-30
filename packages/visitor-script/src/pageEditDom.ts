@@ -13,25 +13,35 @@ import type {
 } from '@happier-dev/protocol/deployments/deploymentPageEditsV1';
 
 export type PageTargetFailure = 'not_found' | 'match_count' | 'unsupported_edit' | 'unscoped_row';
-type TargetMatch = { elements: Element[]; recheck(ownsName?: (element: Element) => boolean): PageTargetFailure | undefined };
+type TargetMatch = {
+  elements: Element[];
+  names: ReadonlyMap<Element, string>;
+  recheck(ownsName?: (element: Element) => boolean): PageTargetFailure | undefined;
+};
 
-function matchPageTarget(document: Document, target: DeploymentPageTargetV1): TargetMatch | PageTargetFailure {
+function matchPageTarget(
+  document: Document, target: DeploymentPageTargetV1, ownedNames?: ReadonlyMap<Element, string>,
+): TargetMatch | PageTargetFailure {
   const escape = document.defaultView!.CSS.escape;
   const locator = parseLocator(target.kind === 'id' ? `#${escape(target.id)}`
     : target.kind === 'data' ? `[${escape(target.attribute)}="${escape(target.value)}"]` : target.selector);
   const resolve = (readName: typeof readBrowserElementName = readBrowserElementName) =>
     resolveBrowserLocatorElements(locator, document, readName, readBrowserElementRole, readBrowserElementContext);
-  const elements = resolve();
+  const originalName: typeof readBrowserElementName = element =>
+    ownedNames?.get(element as Element) ?? readBrowserElementName(element);
+  const elements = resolve(originalName);
   if (elements.length !== target.matchCount) return elements.length === 0 ? 'not_found' : 'match_count';
   const context = locator.strategy === 'role' ? locator.context : undefined;
   // Native contains() takes Nodes. The shared resolver accepts a structural page element.
   const scopeOf = (element: Element) => readBrowserElementContext(element as Element & BrowserLocatorScopeElement);
   const rowOf = (element: Element) => element.closest('tr,li,article,[role="row"],[role="listitem"],[role="article"]');
-  const names = new Map(elements.map(element => [element, readBrowserElementName(element)]));
+  const names = new Map(elements.map(element => [element, originalName(element)]));
   const rows = new Map(elements.map(element => [element, { row: rowOf(element), scope: scopeOf(element) }]));
-  if (!context && [...rows.values()].some(({ row, scope }) => row && (target.kind !== 'id' || !scope.inRow))) return 'unscoped_row';
+  const namedGroup = locator.strategy === 'role' && !!locator.name && target.matchCount > 1;
+  if (!context && !namedGroup && [...rows.values()].some(({ row, scope }) => row && (target.kind !== 'id' || !scope.inRow))) return 'unscoped_row';
   return {
     elements,
+    names,
     recheck(ownsName) {
       // Only a text value still owned by this edit can stand in for the original locator name.
       const current = resolve(element => {
@@ -115,24 +125,37 @@ function createPart(document: Document, part: DeploymentPagePartV1): HTMLElement
 
 type Effect = Omit<PageEditEffect, 'recheck'>;
 
-export function preparePageEdit(document: Document, edit: DeploymentPageEditV1): (() => PageEditEffect[]) | PageTargetFailure {
-  const match = matchPageTarget(document, edit.target);
+export function preparePageEdit(
+  document: Document, edit: DeploymentPageEditV1, ownedNames: Map<Element, string>,
+): (() => PageEditEffect[]) | PageTargetFailure {
+  const match = matchPageTarget(document, edit.target, ownedNames);
   if (typeof match === 'string') return match;
-  const relative = edit.kind === 'move' ? matchPageTarget(document, edit.relativeTo) : undefined;
+  const relative = edit.kind === 'move' ? matchPageTarget(document, edit.relativeTo, ownedNames) : undefined;
   if (typeof relative === 'string') return relative;
   const apply = prepareEditEffects(document, edit, match.elements, relative?.elements);
   if (typeof apply === 'string') return apply;
   const recheck: PageEditEffect['recheck'] = ownsName => match.recheck(ownsName) ?? relative?.recheck(ownsName);
-  return () => apply().map(effect => ({ ...effect, recheck }));
+  return () => {
+    const effects = apply();
+    if (edit.kind === 'text') {
+      // Later edits in this revision still address the elements by their original names.
+      for (const [element, name] of match.names) ownedNames.set(element, name);
+    }
+    return effects.map(effect => ({ ...effect, recheck }));
+  };
+}
+
+export function isPageEditTextElement(document: Document, element: Element): element is HTMLElement {
+  return element instanceof document.defaultView!.HTMLElement
+    && !element.matches('html, head, body, script, style, template, iframe, input, select, textarea')
+    && !element.isContentEditable;
 }
 
 function prepareEditEffects(document: Document, edit: DeploymentPageEditV1, elements: Element[], anchors: Element[] = []): (() => Effect[]) | PageTargetFailure {
   switch (edit.kind) {
     case 'text':
       // Text edits are for page content. Exclude active content and controls that own editable data.
-      if (elements.some(element => !(element instanceof document.defaultView!.HTMLElement)
-        || element.matches('html, head, body, script, style, template, iframe, input, select, textarea')
-        || (element as HTMLElement).isContentEditable)) return 'unsupported_edit';
+      if (elements.some(element => !isPageEditTextElement(document, element))) return 'unsupported_edit';
       return () => elements.map(element => {
         const before = Array.from(element.childNodes);
         const text = document.createTextNode(edit.text);

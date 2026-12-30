@@ -1155,6 +1155,7 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
     function renderShell(panels: React.ReactNode, pluginPanelToggles: readonly BrowserPluginPanelToggle[]) {
         return (
             <BrowserShell
+                accountLifetime={browserActionAccountLifetime}
                 agent={browserAgent}
                 browserSessionId={focusedView?.browserSessionId ?? props.browserSessionId}
                 viewId={focusedView?.viewId ?? null}

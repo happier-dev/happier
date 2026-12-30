@@ -135,6 +135,18 @@ it('shows where a change that is being made stands and its versions, and keeps i
     expect(screen.findByTestId('visitor-next')).not.toBeNull();
 });
 
+it('goes back to the live page from a draft that is made there, and only then', async () => {
+    const opened = { key: 'signup-page', environmentId: 'env-production', environmentName: 'Production', production: true, revision: 1, changedAtMs: 1, title: 'First title', sentence: null,
+        choices: [{ id: 'original', name: 'Today', sentence: null }, { id: 'a', name: 'A', sentence: null }] };
+    const onChangeOnPage = vi.fn();
+    const page = (made: boolean) => <DeploymentDraftView making={NOT_MADE} draft={opened} actions={{ saveDraft: async () => ({ status: 'done' }) }} onBack={() => {}} onOpenApproval={() => {}} {...(made ? { onChangeOnPage } : {})} />;
+    const screen = await renderScreen(page(false));
+    expect(screen.findByTestId('visitor-draft.page')).toBeNull();
+    await screen.update(page(true));
+    await screen.pressByTestIdAsync('visitor-draft.page');
+    expect(onChangeOnPage).toHaveBeenCalledTimes(1);
+});
+
 it('keeps saved links when the person saves the draft words', async () => {
     const links = { session: { id: 'existing-session' } };
     const opened = {

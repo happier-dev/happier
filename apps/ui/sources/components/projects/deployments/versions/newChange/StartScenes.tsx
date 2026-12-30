@@ -1,8 +1,9 @@
 import * as React from 'react';
-import { View, type ViewStyle } from 'react-native';
-import Svg, { Circle, Defs, Pattern, Rect } from 'react-native-svg';
+import { Platform, View, type ViewStyle } from 'react-native';
+import Svg, { Circle, Defs, Path, Pattern, Rect } from 'react-native-svg';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { PAGE_PART_INK } from '@/components/browser/pageEditor/pagePartInk';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -11,15 +12,19 @@ import { t } from '@/text';
 import { MiniPage, type MiniPageArt } from './MiniPage';
 
 const SITE_PAPER = '#fbf6ee';
+const SITE_INK = '#3a2a1e';
 
 /** What each way of starting looks like when it is under way. */
-export type StartScene = 'versions' | 'build' | 'have' | 'value';
+export type StartScene = 'versions' | 'build' | 'edit' | 'have' | 'value';
 
 /** The drawing's own room; the card centres it and cuts what stands past its edge. */
 const WIDE = { width: 326, height: 280 } as const;
 const COMPACT = { width: 148, height: 168 } as const;
 export const START_SCENE_HEIGHT_PX = WIDE.height;
 export const START_SCENE_COMPACT_WIDTH_PX = COMPACT.width;
+
+// Lines of about the same length, where the platform can.
+export const BALANCED = Platform.OS === 'web' ? ({ textWrap: 'balance' } as const) : null;
 
 type Place = Readonly<{ left: number; top: number; width: number; turn?: number }>;
 
@@ -55,6 +60,25 @@ const Build = ({ compact }: SceneProps) => (<>
     <Wish words={t('pageChanges.sceneBuildWish')} compact={compact} />
 </>);
 
+/** The live page itself, near enough to press: its headline is chosen. */
+const Edit = ({ compact }: SceneProps) => {
+    const site = compact ? styles.siteCompact : null, small = compact ? styles.siteSmallCompact : null;
+    return (
+        <View style={[styles.site, site]}>
+            <View style={[styles.siteNav, compact ? styles.siteNavCompact : null]}>{(['Shop', 'About', 'Help', 'Basket'] as const).map((word) => <Text key={word} style={[styles.siteSmall, small]} disableUiFontScaling>{word}</Text>)}</View>
+            <View style={[styles.sitePart, compact ? styles.sitePartCompact : null]}>
+                <View style={styles.partTag}><Text style={styles.partTagWords} numberOfLines={1} disableUiFontScaling>{t('pageChanges.sceneHeadline')}</Text></View>
+                <Text style={[styles.siteTitle, compact ? styles.siteTitleCompact : null, BALANCED]} numberOfLines={2} disableUiFontScaling>{t('pageChanges.sceneTitle')}</Text>
+            </View>
+            <Text style={[styles.siteSmall, styles.siteBody, small, compact ? styles.siteBodyCompact : null]} numberOfLines={2} disableUiFontScaling>White glaze, 0.9 litres. Enough for four cups.</Text>
+            <Text style={[styles.sitePrice, compact ? styles.sitePriceCompact : null]} disableUiFontScaling>€48</Text>
+            <View style={[styles.siteButton, compact ? styles.siteButtonCompact : null]}><Text style={[styles.siteSmall, styles.siteButtonWords, small]} numberOfLines={1} disableUiFontScaling>{t('pageChanges.sceneButton')}</Text></View>
+            {compact ? null : <Text style={[styles.siteSmall, styles.siteLink]} disableUiFontScaling>Ask about this piece</Text>}
+            <View style={[styles.pointer, compact ? styles.pointerCompact : null]}><Svg width={compact ? 15 : 24} height={compact ? 15 : 24} viewBox="0 0 24 24"><Path d="M5 3l14 8-6.5 1.5L9 19Z" fill="#111111" stroke="#FFFFFF" strokeWidth={1.4} strokeLinejoin="round" /></Svg></View>
+        </View>
+    );
+};
+
 /** The same basket twice, cut before its sums: only the amount differs. */
 const Have = ({ compact }: SceneProps) => {
     const half = compact ? 60 : 107;
@@ -89,7 +113,7 @@ const Value = ({ compact }: SceneProps) => {
 };
 
 type SceneProps = Readonly<{ compact: boolean }>;
-const SCENES: Record<StartScene, React.ComponentType<SceneProps>> = { versions: Versions, build: Build, have: Have, value: Value };
+const SCENES: Record<StartScene, React.ComponentType<SceneProps>> = { versions: Versions, build: Build, edit: Edit, have: Have, value: Value };
 
 /** A drawing on dotted ground. It says nothing to a screen reader: the card's words do. */
 export const StartSceneArt = React.memo(function StartSceneArt({ scene, compact, cardWidth }: Readonly<{ scene: StartScene; compact: boolean; cardWidth: number }>) {
@@ -103,7 +127,8 @@ export const StartSceneArt = React.memo(function StartSceneArt({ scene, compact,
                 <Defs><Pattern id={dots} width={14} height={14} patternUnits="userSpaceOnUse"><Circle cx={7} cy={7} r={0.9} fill={theme.colors.border.strong} /></Pattern></Defs>
                 <Rect width="100%" height="100%" fill={`url(#${dots})`} />
             </Svg>
-            <View style={[styles.stage, stage]}><Scene compact={compact} /></View>
+            {/* The page fills the card from its edge; the other drawings stand in the middle of it. */}
+            {scene === 'edit' ? <Edit compact={compact} /> : <View style={[styles.stage, stage]}><Scene compact={compact} /></View>}
         </View>
     );
 });
@@ -122,6 +147,28 @@ const styles = StyleSheet.create((theme) => ({
     wishCompact: { maxWidth: 116, paddingHorizontal: 12, paddingVertical: 4, borderRadius: 13 },
     wishWords: { ...Typography.default('medium'), fontSize: 15, lineHeight: 20, color: theme.colors.surface.base, textAlign: 'center' },
     wishWordsCompact: { fontSize: 13, lineHeight: 18 },
+    site: { position: 'absolute', left: 0, top: 0, bottom: 0, width: 304, paddingLeft: 30, overflow: 'hidden', backgroundColor: SITE_PAPER },
+    siteCompact: { width: 148, paddingLeft: 12 },
+    siteNav: { flexDirection: 'row', justifyContent: 'flex-end', gap: 22, paddingRight: 31, height: 32, marginTop: -8, marginBottom: 8 },
+    siteNavCompact: { gap: 11, paddingRight: 6, height: 25, marginTop: 18, marginBottom: 0 },
+    siteSmall: { ...Typography.default('medium'), fontSize: 12.5, lineHeight: 19, color: SITE_INK },
+    siteSmallCompact: { fontSize: 7, lineHeight: 10 },
+    sitePart: { width: 257, height: 83, marginLeft: -11, paddingLeft: 9, justifyContent: 'center', borderWidth: 2, borderRadius: 5, borderColor: PAGE_PART_INK.frame },
+    sitePartCompact: { width: 140, height: 46, marginLeft: -7, paddingLeft: 5 },
+    partTag: { position: 'absolute', left: -2, bottom: '100%', marginBottom: 2, paddingHorizontal: 6, height: 18, justifyContent: 'center', borderRadius: 4, backgroundColor: PAGE_PART_INK.frame },
+    partTagWords: { ...Typography.default('medium'), fontSize: 11, lineHeight: 14, color: PAGE_PART_INK.words },
+    siteTitle: { ...Typography.default('semiBold'), maxWidth: 210, fontSize: 29, lineHeight: 33, letterSpacing: -0.9, color: SITE_INK },
+    siteTitleCompact: { maxWidth: 112, fontSize: 15, lineHeight: 18, letterSpacing: -0.3 },
+    siteBody: { width: 225, marginTop: 3 },
+    siteBodyCompact: { width: 118, marginTop: 2 },
+    sitePrice: { ...Typography.default('semiBold'), fontSize: 20, lineHeight: 26, marginTop: 8, color: SITE_INK },
+    sitePriceCompact: { fontSize: 11, lineHeight: 14, marginTop: 5 },
+    siteButton: { alignSelf: 'flex-start', marginTop: 14, height: 39, paddingHorizontal: 19, borderRadius: 7, justifyContent: 'center', backgroundColor: SITE_INK },
+    siteButtonCompact: { marginTop: 8, height: 21, paddingHorizontal: 11, borderRadius: 4 },
+    siteButtonWords: { ...Typography.default('semiBold'), color: SITE_PAPER },
+    siteLink: { marginTop: 10, textDecorationLine: 'underline' },
+    pointer: { position: 'absolute', left: 219, top: 112 },
+    pointerCompact: { left: 112, top: 86 },
     pillRow: { position: 'absolute', left: 0, right: 0, alignItems: 'center' },
     pill: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, paddingVertical: 6, borderRadius: 99, backgroundColor: theme.colors.edge.cardFill, boxShadow: '0 3px 13px rgba(40, 25, 10, 0.22)' },
     pillCompact: { gap: 4, paddingHorizontal: 6, paddingVertical: 2 },

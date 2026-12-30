@@ -7,7 +7,7 @@ import {
     ARTIFACT_PLAIN_DATA_KEY_MARKER, DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1,
     DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_VERSION_ARTIFACT_KIND_V1,
     DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1, encodePlainArtifactStoredContent,
-    decideDeploymentVersionV1, deploymentVersionTargetsExistV1, DeploymentVersionServingV1Schema, sameStrictJsonValue,
+    decideDeploymentVersionV1, deploymentVersionOriginalRuleV1, deploymentVersionTargetsExistV1, DeploymentVersionServingV1Schema, sameStrictJsonValue,
     type DeploymentVersionAudienceFactsV1, type DeploymentVersionExplanationInputV1Schema,
     type DeploymentVersionAnswerInputV1, type DeploymentVersionAnswerV1, type DeploymentVersionListResultV1Schema, type DeploymentVersionServingV1,
     type DeploymentVersionKeepInputV1Schema, type DeploymentVersionListInputV1Schema, type DeploymentVersionSaveInputV1Schema,
@@ -174,7 +174,7 @@ function changeOrdinaryServing(
         ...publication,
         // The first publication needs a rule that Start can select while everyone still sees the original.
         rules: current === null && rules.length === 0
-            ? [{ id: originalVersionId, versionId: originalVersionId, kind: 'everyone', off: false }]
+            ? [deploymentVersionOriginalRuleV1(originalVersionId)]
             : rules,
         test,
     };

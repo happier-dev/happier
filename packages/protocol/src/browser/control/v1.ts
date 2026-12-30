@@ -6,6 +6,7 @@ import { BrowserDaemonAdapterKindV1Schema, BrowserSemanticAdapterKindV1Schema } 
 import { BrowserEventV1Schema } from '../events/v1.js';
 import { BrowserViewTargetV1Schema } from '../target/v1.js';
 import { BrowserHttpUrlV1Schema } from '../url.js';
+import { BrowserRequestRulesV1Schema } from '../requestRules/v1.js';
 import { BrowserPlatformV1Schema } from '../view/v1.js';
 import { BrowserViewportEmulationV1Schema } from '../input/v1.js';
 export { BROWSER_VIEWPORT_PRESETS, BrowserViewportEmulationV1Schema, BrowserViewportPresetIdV1Schema } from '../input/v1.js';
@@ -255,15 +256,22 @@ export const DaemonBrowserViewWatchRequestV1Schema = lazyZodSchema(() => z.exten
 }));
 export type DaemonBrowserViewWatchRequestV1 = z.infer<typeof DaemonBrowserViewWatchRequestV1Schema>;
 
+export const BrowserPagePictureInstalledTagsV1Schema = lazyZodSchema(() => z.array(z.tuple([z.string(), z.string()])));
+
 export const BrowserPagePictureRequestV1Schema = lazyZodSchema(() => z.strictObject({
   url: z.pipe(BrowserHttpUrlV1Schema, z.string().check(z.refine(value => {
     const url = new URL(value);
     return !url.username && !url.password;
   }))),
+  pageEditor: z.optional(z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('tags') }),
+    z.strictObject({ kind: z.literal('version'), rules: BrowserRequestRulesV1Schema }),
+  ])),
 }));
+export type BrowserPagePictureRequestV1 = z.infer<typeof BrowserPagePictureRequestV1Schema>;
 
 export const BrowserPagePictureResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('ok', [
-  z.strictObject({ ok: z.literal(true), pngBase64: z.base64().check(z.minLength(1)), title: z.nullable(z.string()), cleanupFailed: z.optional(z.literal(true)) }),
+  z.strictObject({ ok: z.literal(true), pngBase64: z.base64().check(z.minLength(1)), title: z.nullable(z.string()), installedTags: z.optional(BrowserPagePictureInstalledTagsV1Schema), cleanupFailed: z.optional(z.literal(true)) }),
   z.strictObject({ ok: z.literal(false), errorCode: z.string().check(z.minLength(1)), cleanupFailed: z.optional(z.literal(true)) }),
 ]));
 export type BrowserPagePictureResultV1 = z.infer<typeof BrowserPagePictureResultV1Schema>;

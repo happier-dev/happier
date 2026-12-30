@@ -11,10 +11,11 @@ import type { PublicActionInputById } from '@happier-dev/protocol/actions/action
 import { createServerAccountScope, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import {
-    readClaimedBrowserRuntimeWorkspaceOpenRegion,
+    readClaimedBrowserRuntimeWorkspaceOpenPresentation,
     readRegisteredBrowserRuntimeWorkspaceOpeningAdapter,
     readRegisteredBrowserRuntimeControlAdapter,
     type BrowserWorkspaceOpenerRegion,
+    type BrowserWorkspaceOpenedView,
 } from './runtimeControlRegistry';
 import { MOUNTED_BROWSER_DIAGNOSTICS_ACTION_IDS } from '@happier-dev/protocol/browser/automation/reverseDispatchV1';
 import { resolveBrowserAddressTarget, shouldRetargetBrowserViewForAddressNavigation, type BrowserAddressFacts } from './address';
@@ -86,6 +87,8 @@ export type BrowserRuntimeAutomationAdapter = Readonly<{
 export type BrowserRuntimeDiagnosticsAdapter = Readonly<{ execute: RuntimeActionExecute }>;
 
 /** A real workspace presentation owner, with no synthetic Browser view or control state. */
+import type { BrowserRequestRulesV1 } from '@happier-dev/protocol/browser/requestRules/v1';
+
 export type BrowserRuntimeWorkspaceOpeningAdapter = Readonly<{
     scopeId: string;
     accountLifetime: ServerAccountScopeLifetime | null;
@@ -96,6 +99,8 @@ export type BrowserRuntimeWorkspaceOpeningAdapter = Readonly<{
         input: PublicActionInputById['browser.workspace.open'],
         context: ActionExecutorContext,
         presentation?: Readonly<{ openerRegion?: BrowserWorkspaceOpenerRegion; sessionAddressed?: boolean;
+            onOpened?: (view: BrowserWorkspaceOpenedView) => void;
+            liveRequestRules?: BrowserRequestRulesV1;
             executeControl: RuntimeActionExecute; managedBrowserAvailable: boolean;
             localServiceAddressScope?: BrowserAddressFacts['localServiceAddressScope']; localServiceCurrentUrl?: string }>,
     ) => Promise<unknown>;
@@ -308,7 +313,7 @@ async function executeBrowserControlAction(
             || args.context.runtimeAccountId !== lifetime.scope.accountId) {
             return browserRuntimeActionDisabledResult('browser_view_unavailable');
         }
-        const openerRegion = readClaimedBrowserRuntimeWorkspaceOpenRegion(lifetime.scope, request.scopeId, request.commandId);
+        const presentation = readClaimedBrowserRuntimeWorkspaceOpenPresentation(lifetime.scope, request.scopeId, request.commandId);
         const ownerFacts = owner.readAddressFacts?.();
         const machine = args.context.externalActionTarget;
         // A UI open can name the Machine that owns the address, even in a different workspace.
@@ -324,7 +329,9 @@ async function executeBrowserControlAction(
             sessionAddressed: owner.scopeId !== request.scopeId,
             localServiceAddressScope: facts?.localServiceAddressScope,
             localServiceCurrentUrl: resolved.localServiceCurrentUrl,
-            ...(openerRegion ? { openerRegion } : {}),
+            ...(presentation?.region ? { openerRegion: presentation.region } : {}),
+            ...(presentation?.onOpened ? { onOpened: presentation.onOpened } : {}),
+            ...(presentation?.liveRequestRules ? { liveRequestRules: presentation.liveRequestRules } : {}),
             executeControl: controlArgs => executeBrowserControlAction(controlArgs, { ...input,
                 resolveControl: input.resolveControl ?? (view => readRegisteredBrowserRuntimeControlAdapter(
                     view.browserSessionId, view.viewId, lifetime.scope)),

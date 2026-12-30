@@ -79,7 +79,7 @@ it('draws a controlling mouse viewer’s destination inside the picture and hide
 
 it.each([false, true])('picks a press from the displayed page while scroll still reaches Chrome (controlling=%s)', async controlling => {
   const runtime = watchedRuntime();
-  const pick = vi.fn();
+  const pick = Object.assign(vi.fn(), { writing: false });
   const send = vi.fn();
   const sendInput = vi.fn();
   const view = (editing: boolean) => <BrowserStreamedTarget
@@ -116,6 +116,14 @@ it.each([false, true])('picks a press from the displayed page while scroll still
       .toEqual([expect.objectContaining({ kind: 'wheel', deltaY: 42 })]);
     send.mockClear();
     sendInput.mockClear();
+
+    pick.writing = true;
+    await screen.update(view(true));
+    await act(async () => {
+      screen.findHostByTestId('edit-press-input-capture')!.props.onKeyDown({ key: 'Enter', preventDefault: vi.fn(), stopPropagation: vi.fn() });
+    });
+    expect(sendInput.mock.calls.concat(send.mock.calls).map(([input]) => input))
+      .toEqual([expect.objectContaining({ kind: 'key', key: 'Enter' })]);
 
     await screen.update(view(false));
     await press();

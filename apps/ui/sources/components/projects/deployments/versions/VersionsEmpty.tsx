@@ -13,7 +13,7 @@ import { Crowd } from './Crowd';
 import type { DeploymentVersionChoiceView } from './deploymentVersionViews';
 import { FlagPanel, SIDE_GAP_PHONE_PX, SIDE_GAP_PX } from './FlagPanel';
 import { MiniPage, type MiniPhonePageArt } from './newChange/MiniPage';
-import { BALANCED } from './newChange/StartQuestion';
+import { BALANCED } from './newChange/StartScenes';
 import { VisitorStream } from './VisitorStream';
 import { versionLaneBoxes, versionLaneGapPx, visitorStreamHeightPx } from './visitorStreamGeometry';
 

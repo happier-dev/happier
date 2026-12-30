@@ -18,15 +18,16 @@ import { SentenceLine, SentenceMenu } from '../SentenceMenu';
 import { searchPages } from './pageAddress';
 import { PageChoice, type PagePictures } from './PageChoice';
 import type { VersionDrawer, VisitorChangeDraftInput } from './useVisitorChangeDraft';
-import { ReadyTests, ValueChoice, type ReadyChange } from './ReadyChoices';
+import { ReadyTests, type UseReadyShown, ValueChoice, type ReadyChange } from './ReadyChoices';
 import { useFinishedDesigns, type FinishedDesign } from './useFinishedDesigns';
 import { SayWhat } from './SayWhat';
-import { BALANCED, StartQuestion, type StartWay } from './StartQuestion';
+import { StartQuestion, type StartWay } from './StartQuestion';
+import { BALANCED } from './StartScenes';
 import type { VersionsChoice } from './VersionsChip';
 
 /** Why the page itself can't be changed from here; null when it can. */
 export type PageOutOfReach = 'app' | 'noAddress' | null;
-type NewChangeStep = 'ask' | 'pageForVersions' | 'say' | 'have' | 'value';
+type NewChangeStep = 'ask' | 'pageForVersions' | 'pageToChange' | 'say' | 'have' | 'value';
 export type NewChangeSay = Pick<VisitorChangeDraftInput, 'purpose' | 'page' | 'versions' | 'drawWith' | 'wish'>;
 /** What stands around the composer for this question. */
 export type NewChangeAround = Readonly<{ versionsChoice: VersionsChoice | null; example: string | null; /** What happens with it once it is made. */ note: string | null }>;
@@ -37,14 +38,15 @@ const DEFAULT_VERSIONS = 3;
 const NO_PICTURES: PagePictures = {};
 /** Two rows of tiles on a wide screen, the pages most people open. Each picture opens its page once on the person's computer; the rest are lines. */
 const PICTURED_PAGES = 6;
-const COLUMN_PX = { ask: 1016, pageForVersions: 820, have: 820, value: 820, say: 700 } as const;
+const COLUMN_PX = { ask: 1016, pageForVersions: 820, pageToChange: 820, have: 820, value: 820, say: 700 } as const;
 
 /** One question after the other, until it is clear what to change and how. Nothing is saved on the way. */
-export const NewChangeView = React.memo(function NewChangeView({ kind, pages, outOfReach, ready, values, designs: designInput, pictures = NO_PICTURES, onPagesInView, places, placeId, onPlace, onBack, onStartReady, onOpenValue, onBuildDesign, onTurnOnInsights, renderComposer, first = false, initialStep = 'ask', initialPath = null }: Readonly<{
+export const NewChangeView = React.memo(function NewChangeView({ kind, pages, outOfReach, ready, useReadyShown, values, designs: designInput, pictures = NO_PICTURES, onPagesInView, places, placeId, onPlace, onBack, onChangePage, onStartReady, onOpenValue, onBuildDesign, onTurnOnInsights, renderComposer, first = false, initialStep = 'ask', initialPath = null }: Readonly<{
     kind: 'test' | 'flag';
     pages: DeploymentPages;
     outOfReach: PageOutOfReach;
     ready: readonly ReadyChange[];
+    useReadyShown?: UseReadyShown;
     values: readonly ReadyChange[];
     /** Read here, as their pictures are wanted only while they are chosen from. */
     designs: readonly FinishedDesign[] | Readonly<{ lifetime: ServerAccountScopeLifetime; projectSourceId: string }>;
@@ -57,6 +59,8 @@ export const NewChangeView = React.memo(function NewChangeView({ kind, pages, ou
     placeId: string;
     onPlace: (environmentId: string) => void;
     onBack: () => void;
+    /** Opens the live page in Happier's Browser, ready to be changed. */
+    onChangePage?: (address: string) => void;
     onStartReady: (entry: ReadyChange) => void;
     onOpenValue: (entry: ReadyChange) => void;
     onBuildDesign: (designId: string) => void;
@@ -97,14 +101,19 @@ export const NewChangeView = React.memo(function NewChangeView({ kind, pages, ou
     }), [drawWith, flag, page, versions, wish]);
     const versionsChoice = React.useMemo((): VersionsChoice | null => flag ? null : { versions, onVersions: setVersions, drawWith, onDrawWith: setDrawWith }, [drawWith, flag, versions]);
 
+    const unreachable = outOfReach === 'app' ? t('pageChanges.notInApp') : outOfReach === 'noAddress' ? t('pageChanges.noAddress') : null;
+    const edit: readonly StartWay[] = onChangePage ? [{ id: 'self', scene: 'edit', title: t('pageChanges.editTitle'), body: unreachable ?? t(flag ? 'pageChanges.editFlagBody' : 'pageChanges.editBody'),
+        ...(unreachable === null ? { onPress: () => setStep('pageToChange') } : {}) }] : [];
     const waiting = ready.length + designs.length;
     const ways: readonly StartWay[] = flag ? [
         { id: 'agent', scene: 'build', title: t('pageChanges.buildTitle'), body: t('pageChanges.buildBody'), onPress: () => setStep('say') },
+        ...edit,
         { id: 'value', scene: 'value', title: t('pageChanges.valueTitle'), body: t(values.length > 0 ? 'pageChanges.valueBodyReady' : 'pageChanges.valueBody'), onPress: () => setStep('value'),
             ...(values.length > 0 ? { ready: t('pageChanges.ready', { count: values.length }) } : {}) },
     ] : [
-        { id: 'agent', scene: 'versions', title: t('pageChanges.versionsTitle'), body: t(outOfReach === 'app' ? 'pageChanges.notInApp' : outOfReach === 'noAddress' ? 'pageChanges.noAddress' : 'pageChanges.versionsBody'),
+        { id: 'agent', scene: 'versions', title: t('pageChanges.versionsTitle'), body: unreachable ?? t('pageChanges.versionsBody'),
             ...(outOfReach === null ? { onPress: () => setStep('pageForVersions') } : {}) },
+        ...edit,
         { id: 'have', scene: 'have', title: t('pageChanges.haveTitle'), body: t('pageChanges.haveBody'), onPress: () => setStep('have'),
             ...(waiting > 0 ? { ready: t('pageChanges.ready', { count: waiting }) } : {}) },
     ];
@@ -112,12 +121,17 @@ export const NewChangeView = React.memo(function NewChangeView({ kind, pages, ou
     const title = start ? t('visitorVersions.flagsEmptyTitle')
         : step === 'ask' ? t(flag ? 'pageChanges.askFlag' : 'pageChanges.ask')
         : step === 'pageForVersions' ? t('pageChanges.whichPage')
+        : step === 'pageToChange' ? t('pageChanges.whichPageEdit')
         : step === 'have' ? t('pageChanges.whatTest')
         : step === 'value' ? t(values.length > 0 ? 'pageChanges.whichValue' : 'pageChanges.firstValue')
         : t(flag ? 'pageChanges.whatBuild' : 'pageChanges.whatBetter');
-    const inView = JSON.stringify(step === 'say' && path !== null ? [path] : step === 'pageForVersions' ? searchPages(pages.pages, search).slice(0, PICTURED_PAGES).map((candidate) => candidate.path) : []);
+    const inView = JSON.stringify(step === 'say' && path !== null ? [path] : step === 'pageForVersions' || step === 'pageToChange' ? searchPages(pages.pages, search).slice(0, PICTURED_PAGES).map((candidate) => candidate.path) : []);
     React.useEffect(() => { onPagesInView?.(JSON.parse(inView) as string[]); }, [inView, onPagesInView]);
     const choose = (chosen: string) => {
+        if (step === 'pageToChange') {
+            if (pages.address !== null) onChangePage?.(new URL(chosen, pages.address).href);
+            return;
+        }
         setPath(chosen);
         setStep('say');
     };
@@ -140,7 +154,7 @@ export const NewChangeView = React.memo(function NewChangeView({ kind, pages, ou
                         {heading}
                         {forPlace}
                         {step === 'ask' ? <StartQuestion ways={ways} />
-                            : step === 'have' ? <ReadyTests ready={ready} designs={designs} onStart={onStartReady} onBuild={onBuildDesign} />
+                            : step === 'have' ? <ReadyTests ready={ready} useShown={useReadyShown} designs={designs} onStart={onStartReady} onBuild={onBuildDesign} />
                             : step === 'value' ? <ValueChoice values={values} wish={value} onWish={setValue} onOpen={onOpenValue} onAsk={(asked) => { setWish(asked); setStep('say'); }} />
                             : step === 'say' ? (
                                 <SayWhat host={pages.address === null ? null : new URL(pages.address).host} page={page} picture={page ? pictures[page.path] : undefined}

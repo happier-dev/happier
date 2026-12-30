@@ -61,6 +61,7 @@ import { apiTokenRecord } from './features/apiTokenRecord.ca';
 import { apiTokenActions } from './features/apiTokenActions.ca';
 import { visitorVersions } from './features/visitorVersions.ca';
 import { pageChanges } from './features/pageChanges.ca';
+import { pageEditor } from './features/pageEditor.ca';
 import { publicIdentity } from './features/publicIdentity.ca';
 import { connectAssistant } from './features/connectAssistant.ca';
 import { themeSurfaces } from './features/themeSurfaces.ca';
@@ -22647,6 +22648,7 @@ La meva pregunta: `,
    ...apiTokenActions,
    ...visitorVersions,
    ...pageChanges,
+   ...pageEditor,
    ...publicIdentity,
    ...connectAssistant,
    ...themeSurfaces,

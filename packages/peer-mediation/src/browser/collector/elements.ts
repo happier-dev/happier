@@ -59,12 +59,13 @@ const ELEMENT_DESCRIPTION_RUNTIME = `
 const PICKED_ELEMENT_REFERENCE_RUNTIME = `
   ${BROWSER_ELEMENT_REFERENCE_RUNTIME}
   const safeBrowserElementReference = ${safeBrowserElementReference.toString()};
+  const parseLocator = ${parseLocator.toString()};
   const isSensitiveElement = ${browserContextSensitiveElementPredicate};
   const browserCaptureElements = ${browserCaptureElements.toString()};
   const addBrowserSensitiveTextForms = ${addBrowserSensitiveTextForms.toString()};
   const collectBrowserSensitiveFieldValues = ${collectBrowserSensitiveFieldValues.toString()};
 
-  function describePickedElement(node) {
+  function describePickedElement(node, includeSiblings = false) {
     const description = describeElement(node);
     const nodes = document.querySelectorAll('*');
     const [reference] = collectBrowserElementReferences(node, nodes);
@@ -76,7 +77,29 @@ const PICKED_ELEMENT_REFERENCE_RUNTIME = `
     const isSafe = value => !protectedValues.some(protectedValue => value.includes(protectedValue));
     const selectorPath = safeBrowserElementReference(reference, isSafe);
     if (description.accessibleName && !isSafe(description.accessibleName)) delete description.accessibleName;
-    return { ...description, ...(selectorPath ? { selectorPath } : {}) };
+    const picked = { ...description, ...(selectorPath ? { selectorPath } : {}) };
+    if (!includeSiblings) return picked;
+
+    function readSibling(sibling) {
+      if (!sibling) return null;
+      const [reference] = collectBrowserElementReferences(sibling, nodes);
+      const selectorPath = safeBrowserElementReference(reference, isSafe);
+      if (!selectorPath || parseLocator(selectorPath).strategy === 'read-only') return null;
+      return {
+        selectorPath,
+        tag: sibling.tagName.toLowerCase(),
+        role: reference.role,
+        ...(reference.name ? { accessibleName: reference.name } : {}),
+      };
+    }
+
+    return {
+      ...picked,
+      tag: node.tagName.toLowerCase(),
+      ...(reference.role && isSafe(reference.role) ? { role: reference.role } : {}),
+      previous: readSibling(node.previousElementSibling),
+      next: readSibling(node.nextElementSibling),
+    };
   }
 `;
 
@@ -89,11 +112,13 @@ export function buildBrowserElementDescriptionFunction(): string {
 }
 
 /** Same element description as the interactive picker, without installing an overlay or listeners. */
-export function buildBrowserElementAtPointExpression(point: Readonly<{ x: number; y: number }>, preview = false): string {
+export function buildBrowserElementAtPointExpression(
+  point: Readonly<{ x: number; y: number }>, preview = false, includeSiblings = false,
+): string {
   return `(function () { ${ELEMENT_DESCRIPTION_RUNTIME}
     ${preview ? BROWSER_LOCATOR_READERS_RUNTIME : PICKED_ELEMENT_REFERENCE_RUNTIME}
     var node = document.elementFromPoint(${JSON.stringify(point.x)}, ${JSON.stringify(point.y)});
-    return node ? ${preview ? 'previewPickedElement' : 'describePickedElement'}(node) : null;
+    return node ? ${preview ? 'previewPickedElement(node)' : `describePickedElement(node, ${includeSiblings})`} : null;
   })()`;
 }
 
@@ -150,6 +175,9 @@ export const INJECTED_ELEMENTS_RUNTIME = `
         ...(selected && selected.selectorPath ? { selectorPath: selected.selectorPath } : {}),
         ...(selected && selected.rect ? { rect: selected.rect } : {}),
         ...(selected && selected.accessibleName ? { accessibleName: selected.accessibleName } : {}),
+        ...(selected && selected.tag ? { tag: selected.tag } : {}),
+        ...(selected && selected.role ? { role: selected.role } : {}),
+        ...(selected && selected.previous !== undefined ? { previous: selected.previous, next: selected.next } : {}),
         ...(selected && selected.componentName ? { componentName: selected.componentName } : {}),
         ...(selected && selected.sourceLocation ? { sourceLocation: selected.sourceLocation } : {}),
         ...(errorCode ? { errorCode: errorCode } : {})
@@ -190,11 +218,11 @@ export const INJECTED_ELEMENTS_RUNTIME = `
     activePicker = null;
   }
 
-  function selectedElementPayload(node) {
+  function selectedElementPayload(node, includeSiblings) {
     ${PICKED_ELEMENT_REFERENCE_RUNTIME}
     return {
       backendNodeRef: backendNodeRefFor(node),
-      ...describePickedElement(node)
+      ...describePickedElement(node, includeSiblings)
     };
   }
 
@@ -205,7 +233,9 @@ export const INJECTED_ELEMENTS_RUNTIME = `
     }
     if (request.point) {
       var node = document.elementFromPoint(request.point.x, request.point.y);
-      postElementPickerResult(request, node ? 'selected' : 'cancelled', node ? (request.preview === true ? previewPickedElement(node) : selectedElementPayload(node)) : undefined);
+      const selected = node ? (request.preview === true ? previewPickedElement(node)
+        : selectedElementPayload(node, request.includeSiblings === true)) : undefined;
+      postElementPickerResult(request, node ? 'selected' : 'cancelled', selected);
       return;
     }
     teardownElementPicker();

@@ -24,7 +24,7 @@ function Fact({ done, title, body, first, phone, children }: Readonly<{ done: bo
 }
 
 /** What came of a choice, as three separate facts: it was made, who gets it now, and what is left in the code. */
-export const KeptBand = React.memo(function KeptBand({ letter, byResults, chosenWhen, everybody, who, left, onTakeOut, phone }: Readonly<{
+export const KeptBand = React.memo(function KeptBand({ letter, byResults, chosenWhen, everybody, who, left, page, onTakeOut, phone }: Readonly<{
     letter: string;
     /** The test was started with "By the results", and they were clear. */
     byResults: boolean;
@@ -34,6 +34,8 @@ export const KeptBand = React.memo(function KeptBand({ letter, byResults, chosen
     who: string;
     /** Versions nobody gets any more; null when the version is a value that can be changed without a release. */
     left: number | null;
+    /** It lies over the live page and stays there; an agent can write it into the code. */
+    page?: Readonly<{ onMakePartOfCode?: () => void }>;
     onTakeOut?: () => void;
     phone: boolean;
 }>) {
@@ -44,7 +46,9 @@ export const KeptBand = React.memo(function KeptBand({ letter, byResults, chosen
                 <Fact done phone={phone} title={everybody ? t('visitorVersions.chosenTitle', { version: letter }) : t('visitorVersions.factSeen', { who })} body={t('visitorVersions.withoutRelease')}>
                     {everybody ? <View style={styles.dots} importantForAccessibility="no-hide-descendants" aria-hidden>{Array.from({ length: VISITORS }, (_, index) => <View key={index} style={styles.dot} />)}</View> : null}
                 </Fact>
-                {left === null ? <Fact done phone={phone} title={t('visitorVersions.valueStays', { version: letter })} body={t('visitorVersions.valueStaysBody')} />
+                {page ? <Fact done phone={phone} title={t('visitorVersions.staysOnPage')} body={t('visitorVersions.staysOnPageBody')}>
+                    {page.onMakePartOfCode ? <RoundButton testID="visitor-test.partOfCode" size="small" display="secondary" title={t('visitorVersions.makePartOfCode')} onPress={page.onMakePartOfCode} /> : null}
+                </Fact> : left === null ? <Fact done phone={phone} title={t('visitorVersions.valueStays', { version: letter })} body={t('visitorVersions.valueStaysBody')} />
                     : left > 0 ? <Fact done={false} phone={phone} title={left === 1 ? t('visitorVersions.oneLeftInCode') : t('visitorVersions.leftInCode', { count: left })} body={t(left === 1 ? 'visitorVersions.oneLeftInCodeBody' : 'visitorVersions.leftInCodeBody')}>
                         {onTakeOut ? <RoundButton testID="visitor-test.takeOut" size="small" title={t('visitorVersions.lookAtIt')} onPress={onTakeOut} /> : null}
                     </Fact> : null}
@@ -57,13 +61,13 @@ const styles = StyleSheet.create((theme) => ({
     root: { gap: theme.space.s12 },
     band: { flexDirection: 'row', borderRadius: theme.borderRadius.xl, borderWidth: 1, borderColor: theme.colors.border.default, backgroundColor: theme.colors.edge.cardFill },
     bandPhone: { flexDirection: 'column' },
-    fact: { flexGrow: 1, flexShrink: 1, flexBasis: 'auto', minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: theme.space.s12, padding: theme.space.s16 },
-    factPhone: { flexGrow: 0, flexShrink: 0, paddingVertical: theme.space.s12 },
+    fact: { flexGrow: 1, flexShrink: 1, flexBasis: 'auto', minWidth: 160, flexDirection: 'row', alignItems: 'center', gap: theme.space.s12, padding: theme.space.s16 },
+    factPhone: { flexGrow: 0, flexShrink: 0, paddingVertical: theme.space.s12, flexWrap: 'wrap', minWidth: 0 },
     beside: { borderLeftWidth: 1, borderLeftColor: theme.colors.border.divider },
     under: { borderTopWidth: 1, borderTopColor: theme.colors.border.divider },
     mark: { width: 14, alignItems: 'center', justifyContent: 'center' },
     open: { width: 7, height: 7, borderRadius: 4, backgroundColor: theme.colors.state.warning.foreground },
-    words: { flex: 1, minWidth: 0, alignItems: 'flex-start' },
+    words: { flexGrow: 1, flexShrink: 1, flexBasis: 170, minWidth: 0, alignItems: 'flex-start' },
     title: { color: theme.colors.text.primary },
     quiet: { color: theme.colors.text.secondary },
     dots: { flexDirection: 'row', flexWrap: 'wrap', gap: 3, width: 10 * 5 + 9 * 3 },

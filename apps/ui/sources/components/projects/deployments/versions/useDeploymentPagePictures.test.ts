@@ -70,3 +70,47 @@ it('preserves the typed timeout and Machine refusal without returning transport 
     await expect(captureBrowserPagePictureViaMachineRpc(input)).resolves.toEqual({ ok: false, errorCode: MACHINE_RPC_TIMEOUT_ERROR_CODE });
     await expect(captureBrowserPagePictureViaMachineRpc(input)).resolves.toEqual({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
 });
+
+it('stages each saved choice after Today, reuses the visible revision and cancels before moving on', async () => {
+    const { usePageChangePictures } = await import('./usePageChangePictures');
+    const pending: Array<{ payload: unknown; signal: AbortSignal; finish(result: unknown): void }> = [];
+    rpc.mockImplementation(({ payload, signal }) => new Promise(resolve => { pending.push({ payload, signal, finish: resolve }); }));
+    const address = 'https://site.test/shop';
+    const tags = [['https://home.test/v1/deployments/environments/prod/versions/answer', 'https://home.test/visitor.js']];
+    const variants = [{
+        id: 'b', name: 'Change', entries: [{ id: 'ink', hidden: false, device: 'both', partKind: null, partName: null,
+            payload: { kind: 'css', text: 'main { color: red }' }, by: { kind: 'person' } }],
+    }] as const;
+    const hook = await renderHook(({ visible, revision }) => usePageChangePictures(lifetime, 'machine', {
+        environmentId: 'prod', key: 'change', revision, pageAddress: address, versions: variants,
+    }, visible), { initialProps: { visible: false, revision: 1 } });
+    try {
+        expect(pending).toHaveLength(0);
+        await hook.rerender({ visible: true, revision: 1 });
+        expect(pending.map(call => call.payload)).toEqual([{ url: address, pageEditor: { kind: 'tags' } }]);
+        pending[0]!.finish({ ok: true, pngBase64: 'iVBORw0KGgo=', title: null, installedTags: tags });
+        await flushHookEffects();
+        expect(pending[1]?.payload).toMatchObject({ url: address, pageEditor: { kind: 'version', rules: { services: [{
+            mode: 'answers', answers: expect.arrayContaining([expect.objectContaining({ method: 'POST' })]),
+        }] } } });
+        expect(hook.getCurrent().today).toEqual({ uri: 'data:image/png;base64,iVBORw0KGgo=' });
+        await hook.rerender({ visible: false, revision: 1 });
+        expect(pending[1]?.signal.aborted).toBe(true);
+        await hook.rerender({ visible: true, revision: 1 });
+        expect(pending).toHaveLength(2);
+        pending[1]!.finish({ ok: false, errorCode: 'cancelled' });
+        await flushHookEffects();
+        expect(pending[2]?.payload).toEqual(pending[1]?.payload);
+        pending[2]!.finish({ ok: false, errorCode: 'page_preview_unavailable' });
+        await flushHookEffects();
+        expect(hook.getCurrent().versions.get('b')).toBeNull();
+        await hook.rerender({ visible: false, revision: 1 });
+        await hook.rerender({ visible: true, revision: 1 });
+        expect(pending).toHaveLength(3);
+        await hook.rerender({ visible: true, revision: 2 });
+        expect(hook.getCurrent().today).toBeNull();
+        expect(pending[3]?.payload).toEqual(pending[0]?.payload);
+    } finally { await hook.unmount(); }
+    expect(pending[3]?.signal.aborted).toBe(true);
+    pending[3]?.finish({ ok: false, errorCode: 'cancelled' });
+});

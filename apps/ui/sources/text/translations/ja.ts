@@ -61,6 +61,7 @@ import { apiTokenRecord } from './features/apiTokenRecord.ja';
 import { apiTokenActions } from './features/apiTokenActions.ja';
 import { visitorVersions } from './features/visitorVersions.ja';
 import { pageChanges } from './features/pageChanges.ja';
+import { pageEditor } from './features/pageEditor.ja';
 import { publicIdentity } from './features/publicIdentity.ja';
 import { connectAssistant } from './features/connectAssistant.ja';
 import { themeSurfaces } from './features/themeSurfaces.ja';
@@ -23691,6 +23692,7 @@ settingsSession: {
    ...apiTokenActions,
    ...visitorVersions,
    ...pageChanges,
+   ...pageEditor,
    ...publicIdentity,
    ...connectAssistant,
    ...themeSurfaces,
