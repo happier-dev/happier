@@ -4906,6 +4906,7 @@
 | `./ui` | `OpenableContentReadRequest` | type | any |
 | `./ui` | `OpenableContentReadResult` | type | any |
 | `./ui` | `OpenableContentRef` | type | any |
+| `./ui` | `OpenableContentRefV1Schema` | value | any |
 | `./ui` | `OpenableContentStatResult` | type | any |
 | `./ui` | `PLUGIN_DECLARATIVE_COUNTED_GROUP_STATES_V1` | value | any |
 | `./ui` | `PLUGIN_DECLARATIVE_DOCUMENT_CONTENT_TYPE_V1` | value | any |
