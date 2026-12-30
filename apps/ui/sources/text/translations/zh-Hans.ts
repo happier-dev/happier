@@ -3576,6 +3576,7 @@ export const zhHans: TranslationStructure = {
         noEventSourcesOnMachine: ({ machine }: { machine: string }) => `${machine} 上没有提供事件的插件。`,
         addFromStore: '从商店添加',
         watcherCannotObserve: '此安装无法观察此事件。',
+        watcherNotOwned: '只有你自己的机器可以替你监视。',
         fixUnavailableWatchers: '修复不可用的观察器',
         observationTransport: '事件如何到达',
         observationCheckpointedPull: '轮询更改',

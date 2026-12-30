@@ -3743,6 +3743,7 @@ export const ja: TranslationStructure = {
         noEventSourcesOnMachine: ({ machine }: { machine: string }) => `${machine} にはイベントを提供するプラグインがありません。`,
         addFromStore: 'ストアから追加',
         watcherCannotObserve: 'このインストールではこのイベントを監視できません。',
+        watcherNotOwned: '監視できるのは自分のマシンだけです。',
         fixUnavailableWatchers: '利用できない監視を修正',
         observationTransport: 'イベントの受信方法',
         observationCheckpointedPull: '変更を定期的に確認',

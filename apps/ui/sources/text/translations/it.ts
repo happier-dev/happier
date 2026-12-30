@@ -3582,6 +3582,7 @@ export const it: TranslationStructure = {
         noEventSourcesOnMachine: ({ machine }: { machine: string }) => `Nessun plugin su ${machine} offre eventi.`,
         addFromStore: 'Aggiungi dallo Store',
         watcherCannotObserve: 'Questa installazione non può osservare questo evento.',
+        watcherNotOwned: 'Solo le tue macchine possono osservare per te.',
         fixUnavailableWatchers: 'Correggi gli osservatori non disponibili',
         observationTransport: 'Come arrivano gli eventi',
         observationCheckpointedPull: 'Controlla periodicamente le modifiche',

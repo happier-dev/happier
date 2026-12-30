@@ -3591,6 +3591,7 @@ export const ca: TranslationStructure = {
                 noEventSourcesOnMachine: ({ machine }: { machine: string }) => `Cap connector de ${machine} ofereix esdeveniments.`,
                 addFromStore: 'Afegeix des de la Botiga',
                 watcherCannotObserve: 'Aquesta instal·lació no pot observar aquest esdeveniment.',
+                watcherNotOwned: 'Només les teves màquines poden vigilar per tu.',
                 fixUnavailableWatchers: 'Corregeix els observadors no disponibles',
                 observationTransport: 'Com arriben els esdeveniments',
                 observationCheckpointedPull: 'Consulta els canvis periòdicament',

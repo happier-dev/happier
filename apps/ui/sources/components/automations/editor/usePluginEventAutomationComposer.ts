@@ -44,6 +44,8 @@ import { isOwnedCheckMachine } from '@/sync/domains/machines/reachability/useOwn
 import {
     EVENT_OBSERVER_BINDING_UNAVAILABLE,
     readMissingPluginEventCatalogFailure,
+    EVENT_WATCHER_NOT_OWNED,
+    isEnvironmentEventSource,
     readPluginEventAutomationWatcherFailure,
     readSeededPluginEventAutomationSetupFailure,
     resolvePluginEventAutomationObserverMaterialization,
@@ -631,6 +633,14 @@ export function usePluginEventAutomationComposer(params: Readonly<{
     const subscribeWatcherFacts = React.useCallback((listener: () => void) => watcherPluginId
         ? subscribeCommittedAppShellPluginUiExecutionOriginCandidates(watcherPluginId, listener) : () => {}, [watcherPluginId]);
     const suppliedWatcherFacts = React.useSyncExternalStore(subscribeWatcherFacts, readWatcherFacts, readWatcherFacts);
+    /** Whether this person owns the watcher's Machine; `null` while the Home hasn't named that Machine. */
+    const readWatcherOwned = React.useCallback((candidate: PluginExecutionOriginCandidateV1) => {
+        const origin = getPluginExecutionOriginCandidateOrigin(candidate);
+        const { machineId } = getPluginMachineExecutionOriginRef(origin);
+        const machine = machineSnapshots.flatMap(snapshot => snapshot.kind === 'resolved'
+            && snapshot.serverIdentityId === origin.serverIdentityId ? snapshot.machines : []).find(row => row.id === machineId);
+        return machine ? isOwnedCheckMachine(machine) : null;
+    }, [machineSnapshots]);
     const executionOriginCandidates = React.useMemo(() => {
         const candidates = combinePluginMachineExecutionOriginCandidates(buildPluginMachineExecutionOriginCandidates({
             pluginId: watcherPluginId,
@@ -641,15 +651,10 @@ export function usePluginEventAutomationComposer(params: Readonly<{
         }), buildPluginMachineSourceExecutionOriginCandidates({ pluginId: watcherPluginId,
             sources: suppliedWatcherFacts.sourceCandidates, machineSnapshots }));
         // A service-scoped check is saved to the person's Account and needs a watcher they own.
-        if (!serviceCheckSubject) return candidates;
-        return candidates.filter(candidate => {
-            const origin = getPluginExecutionOriginCandidateOrigin(candidate);
-            const { machineId } = getPluginMachineExecutionOriginRef(origin);
-            return machineSnapshots.some(snapshot => snapshot.kind === 'resolved' && snapshot.serverIdentityId === origin.serverIdentityId
-                && snapshot.machines.some(machine => machine.id === machineId && isOwnedCheckMachine(machine)));
-        });
+        return serviceCheckSubject ? candidates.filter(candidate => readWatcherOwned(candidate) === true) : candidates;
     }, [
         classifyRelease,
+        readWatcherOwned,
         machineSnapshots,
         materializationAdmission,
         serviceCheckSubject,
@@ -686,18 +691,23 @@ export function usePluginEventAutomationComposer(params: Readonly<{
         });
     }, [availabilityReader, executionOriginCandidates, machineSnapshots, monitoringMachineId,
         params.serverId, watcherEvent]);
+    const watchesEnvironment = isEnvironmentEventSource(monitoringMachineId ? initialSetupSeed?.setupInput : undefined)
+        || (initialEditSeed !== null && watcherEvent !== null
+            && arePluginContributionIdentitiesEqual(initialEditSeed.eventRef, watcherEvent.event.identity)
+            && isEnvironmentEventSource(initialEditSeed.source.sourceConfig));
     const { watcherFailures, selectableWatchers } = React.useMemo(() => {
         const watcherFailures: (PluginEventAutomationWatcherFailure & Readonly<{ origin: PluginMachineExecutionOriginV1 }>)[] = [];
         const selectableWatchers: PluginExecutionOriginCandidateV1[] = [];
         for (const candidate of watcherCandidates) {
             // The current Event's daemon binding belongs to its own Machine. Choose a new execution
             // origin from Administration first; setup admits the same Event on that origin after its read.
-            const failure = readPluginEventAutomationWatcherFailure(candidate, movingSavedSource ? null : watcherEvent);
+            const failure = !watchesEnvironment && readWatcherOwned(candidate) === false ? EVENT_WATCHER_NOT_OWNED
+                : readPluginEventAutomationWatcherFailure(candidate, movingSavedSource ? null : watcherEvent);
             if (failure) watcherFailures.push({ ...failure, origin: getPluginExecutionOriginCandidateOrigin(candidate) });
             else selectableWatchers.push(candidate);
         }
         return { watcherFailures, selectableWatchers };
-    }, [movingSavedSource, watcherEvent, watcherCandidates]);
+    }, [movingSavedSource, readWatcherOwned, watcherEvent, watcherCandidates, watchesEnvironment]);
 
     const seededWatcherDiscoveryPending = React.useMemo(() => suppliedWatcherFacts.establishingTargets.some(target =>
         target.machineId === monitoringMachineId

@@ -143,6 +143,8 @@ export type SubjectTriggersSectionProps = Readonly<{
       deploymentSourceName?: string;
       sourceAudience?: readonly PrincipalRefV1[];
       controllerMachineId?: string;
+      /** The page's Machine is somebody else's: watching runs as its owner, so its folders and health checks are not offered. */
+      machineIsShared?: boolean;
       onAddCheck?: (() => void) | null;
       addCheckRefusal?: string | null;
       addCheckDisabled?: boolean;
@@ -274,6 +276,7 @@ export const SubjectTriggersSectionContent = React.memo(
     const starterAvailable = (starter: SubjectTriggerStarter) => {
       if (starter === 'addCheck') return Boolean(onAddCheck || addCheckRefusal);
       if (starter === 'scheduledJob') return props.deploymentEnvironment !== undefined;
+      if (starter === 'folderWatch' || starter === 'healthFailed') return props.machineIsShared !== true;
       return starter !== 'deployOnPush' || props.pushSetup !== undefined;
     };
     const empty = rows.length === 0;

@@ -1,4 +1,5 @@
 import type { DaemonContributionRegistryProjectionAutomationEligibleEventV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { EnvironmentHealthCheckSubjectV1Schema } from '@happier-dev/protocol/deployments/healthCheckSubjectV1';
 import { arePluginMachineExecutionOriginsEqual, getPluginMachineExecutionOriginRef, type PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import type { PluginMachineMaterializationRefV1 } from '@happier-dev/protocol/plugins/availability/materializationRefV1';
 import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
@@ -12,9 +13,9 @@ import type { PluginProjectionEntry } from '@/agents/backendCatalog/daemonContri
 
 export type PluginEventAutomationWatcherFailure = Readonly<{
     code: 'event_observer_unavailable';
-    reason: PluginMachineOriginRejectionReasonV1 | 'observer_binding_unavailable';
+    reason: PluginMachineOriginRejectionReasonV1 | 'observer_binding_unavailable' | 'not_owned';
     retryable: boolean;
-    remediation: PluginDiagnosticRemediationV1;
+    remediation?: PluginDiagnosticRemediationV1;
 }>;
 
 function watcherFailure(reason: PluginEventAutomationWatcherFailure['reason']): PluginEventAutomationWatcherFailure {
@@ -26,6 +27,9 @@ function watcherFailure(reason: PluginEventAutomationWatcherFailure['reason']): 
         case 'source_not_ready':
         case 'unknown':
             return { ...failure, retryable: true, remediation: { kind: 'retry' } };
+        case 'not_owned':
+            // Nobody can repair this row: another computer has to be chosen.
+            return { ...failure, retryable: false };
         case 'daemon_unsupported':
         case 'daemon_invalid_response':
         case 'account_mode_downgrade_unverified':
@@ -49,6 +53,15 @@ function watcherFailure(reason: PluginEventAutomationWatcherFailure['reason']): 
 }
 
 export const EVENT_OBSERVER_BINDING_UNAVAILABLE = Object.freeze(watcherFailure('observer_binding_unavailable'));
+/** Watching runs as the Machine's owner, so the Home refuses a Machine that is only shared with this Account. */
+export const EVENT_WATCHER_NOT_OWNED = Object.freeze(watcherFailure('not_owned'));
+
+/** An Environment's deploys and health are watched on its controller, also when that Machine is a shared one. */
+export function isEnvironmentEventSource(source: unknown): boolean {
+    if (source === null || typeof source !== 'object') return false;
+    return ('environmentId' in source && typeof source.environmentId === 'string')
+        || ('subject' in source && EnvironmentHealthCheckSubjectV1Schema.safeParse(source.subject).success);
+}
 
 /** Why a selected Event is absent from a settled catalog. */
 export function readMissingPluginEventCatalogFailure(

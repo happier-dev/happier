@@ -3599,6 +3599,7 @@ export const ru: TranslationStructure = {
         noEventSourcesOnMachine: ({ machine }: { machine: string }) => `Ни один плагин на ${machine} не предлагает события.`,
         addFromStore: 'Добавить из Магазина',
         watcherCannotObserve: 'Эта установка не может наблюдать за этим событием.',
+        watcherNotOwned: 'Следить для вас могут только ваши собственные машины.',
         fixUnavailableWatchers: 'Исправить недоступных наблюдателей',
         observationTransport: 'Как поступают события',
         observationCheckpointedPull: 'Опрос изменений',

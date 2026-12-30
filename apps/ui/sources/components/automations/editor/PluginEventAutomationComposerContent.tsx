@@ -16,7 +16,7 @@ import { getPluginExecutionOriginCandidateOrigin, getPluginExecutionOriginCandid
 import { PluginPresentedExecutionOriginProjectionDemand, readPluginPresentedExecutionOriginProjectionTargets } from '@/sync/domains/machines/administration/usePluginExecutionOriginProjectionDemand';
 import { EventSourceApprovalProfile } from './EventSourceApprovalProfile';
 import type { GithubHomeAppApproval } from './githubHomeAppDelivery';
-import type { PluginEventAutomationWatcherFailure } from './pluginEventAutomationObservationBinding';
+import { EVENT_WATCHER_NOT_OWNED, type PluginEventAutomationWatcherFailure } from './pluginEventAutomationObservationBinding';
 import { isGithubDeploymentWatchSetup } from './pluginEventAutomationDraft';
 import { resolvePluginExecutionOriginReasonDetail as originReasonDetail } from '@/sync/domains/surfaces/copy';
 import { resolvePluginEventSourceFailureCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
@@ -70,9 +70,10 @@ function watcherTechnicalId(origin: PluginMachineExecutionOriginV1): string {
 
 /** Why a watcher cannot observe the selected Event, in the Machines picker's words. */
 function watcherFailureDetail(failure: PluginEventAutomationWatcherFailure): string {
-    return failure.reason === 'observer_binding_unavailable'
-        ? t('automations.form.trigger.watcherCannotObserve')
-        : originReasonDetail(failure.reason);
+    return failure.reason === 'not_owned' ? t('automations.form.trigger.watcherNotOwned')
+        : failure.reason === 'observer_binding_unavailable'
+            ? t('automations.form.trigger.watcherCannotObserve')
+            : originReasonDetail(failure.reason);
 }
 
 /** A settings remedy is named by the page it opens, as the settings rail names it. */
@@ -300,7 +301,8 @@ export function PluginEventAutomationComposerContent(props: Props) {
                 testID: `automation-event-watcher-option-${key}`,
                 label: watcherDisplayLabel(origin),
                 // The Machines picker's own reason words, ahead of the version they qualify.
-                subtitle: props.watcherOnly ? (failure ? watcherFailureDetail(failure) : undefined)
+                // The version says nothing about a Machine that can't be chosen for whose it is.
+                subtitle: props.watcherOnly || failure?.reason === 'not_owned' ? (failure ? watcherFailureDetail(failure) : undefined)
                     : failure ? `${watcherFailureDetail(failure)} · ${version}` : version,
                 subtitleLines: failure ? 2 : 1,
                 disabled: failure !== null,
@@ -314,7 +316,7 @@ export function PluginEventAutomationComposerContent(props: Props) {
     const watcherSettingsRemedies = React.useMemo(() => {
         const paths = new Set<string>();
         for (const failure of watcherFailureByOrigin.values()) {
-            if (failure.remediation.kind === 'openSettings') paths.add(failure.remediation.path);
+            if (failure.remediation?.kind === 'openSettings') paths.add(failure.remediation.path);
         }
         return [...paths].map(settingsRemedy);
     }, [watcherFailureByOrigin]);
@@ -371,6 +373,8 @@ export function PluginEventAutomationComposerContent(props: Props) {
         ?? (props.model.sourceFailure?.code === 'webhook_endpoint_unavailable' && props.model.sourceFailure.failureCause
             ? resolveActionExecutionFailureMessage({ ok: false, errorCode: props.model.sourceFailure.failureCause.errorCode,
                 failureCause: props.model.sourceFailure.failureCause }, pluginFailureCopy ?? t('automations.form.trigger.sourceUnavailable')) : null)
+        ?? (props.model.sourceFailure?.code === EVENT_WATCHER_NOT_OWNED.code && props.model.sourceFailure.reason === EVENT_WATCHER_NOT_OWNED.reason
+            ? watcherFailureDetail(EVENT_WATCHER_NOT_OWNED) : null)
         ?? pluginFailureCopy;
     const sourceUnavailableCopy = sourceUnavailable
         ? sourceFailureCopy ?? (selectedWatcherFailure

@@ -2998,6 +2998,7 @@ const enAutomations = {
       noEventSourcesOnMachine: ({ machine }: { machine: string }) => `No plugin on ${machine} offers events.`,
       addFromStore: 'Add from Store',
       watcherCannotObserve: 'This installation can’t watch this Event.',
+      watcherNotOwned: 'Only your own machines can watch for you.',
       fixUnavailableWatchers: 'Fix unavailable watchers',
       observationTransport: 'How events arrive',
       observationCheckpointedPull: 'Poll for changes',

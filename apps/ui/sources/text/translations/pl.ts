@@ -3596,6 +3596,7 @@ export const pl: TranslationStructure = {
         noEventSourcesOnMachine: ({ machine }: { machine: string }) => `Żadna wtyczka na ${machine} nie oferuje zdarzeń.`,
         addFromStore: 'Dodaj ze Sklepu',
         watcherCannotObserve: 'Ta instalacja nie może obserwować tego zdarzenia.',
+        watcherNotOwned: 'Tylko twoje własne maszyny mogą obserwować dla ciebie.',
         fixUnavailableWatchers: 'Napraw niedostępnych obserwatorów',
         observationTransport: 'Sposób odbierania zdarzeń',
         observationCheckpointedPull: 'Sprawdzaj zmiany okresowo',

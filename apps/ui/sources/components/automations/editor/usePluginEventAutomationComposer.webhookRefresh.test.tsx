@@ -1163,7 +1163,8 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
         { controller: 'a shared one that offers the Event', shared: true, bound: true, offered: true },
         { controller: 'a shared one without an observer for the Event', shared: true, bound: false, offered: false },
         { controller: 'an own one that the Account inventory does not know', shared: false, bound: true, offered: false },
-    ])('watches on the Environment controller when it is $controller', async ({ shared, bound, offered }) => {
+        { controller: 'a shared one and the Event belongs to no Environment', shared: true, bound: true, offered: false, setupInput: { v: 1 }, refusal: 'not_owned' },
+    ])('watches on the Environment controller when it is $controller', async ({ shared, bound, offered, setupInput, refusal }) => {
         const { sync } = await import('@/sync/sync');
         const { storage } = await import('@/sync/domains/state/storage');
         await sync.refreshMachines({ serverId });
@@ -1198,11 +1199,12 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
             const hook = await renderHook(() => usePluginEventAutomationComposer({ machineId: WATCHER_MACHINE_ID, serverId,
                 projectionPhase: 'ready', projectionInputs: projectionInputs(event), initialEventRef: event.event.identity,
                 initialSetupSeed: { eventRef: event.event.identity, monitoringMachineId: WATCHER_MACHINE_ID,
-                    setupInput: { v: 1, serverId, environmentId: 'production-environment' } },
+                    setupInput: setupInput ?? { v: 1, serverId, environmentId: 'production-environment' } },
             }));
             await waitForHomeGovernance(() => expect(hook.getCurrent().selectedEvent?.event.identity).toEqual(event.event.identity));
             await flushHookEffects();
             expect(hook.getCurrent().selectedWatcherOrigin).toEqual(offered ? executionOrigin : null);
+            if (refusal) expect(hook.getCurrent().watcherFailures?.map(failure => failure.reason)).toEqual([refusal]);
         } finally { dispose(); }
     });
 

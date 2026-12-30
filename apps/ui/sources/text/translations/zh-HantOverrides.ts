@@ -2834,6 +2834,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 chooseExistingSession: '選擇工作階段',
                 eventCatalogLoading: '正在載入此電腦上的事件來源…',
                 searchEvents: '搜尋事件',
+                watcherNotOwned: '只有你自己的機器可以替你監看。',
                 executionNoTools: '無工具',
                 executionReadOnly: '唯讀',
             },
