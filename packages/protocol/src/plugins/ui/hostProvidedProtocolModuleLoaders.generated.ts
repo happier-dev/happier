@@ -3688,6 +3688,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/usage/usageWorkEvidence': () => require('@happier-dev/protocol/usage/usageWorkEvidence'),
     '@happier-dev/protocol/usage/usageWorkIntervals': () => require('@happier-dev/protocol/usage/usageWorkIntervals'),
     '@happier-dev/protocol/usage/usageWorkSources': () => require('@happier-dev/protocol/usage/usageWorkSources'),
+    '@happier-dev/protocol/usage/workSpendingLimitV1': () => require('@happier-dev/protocol/usage/workSpendingLimitV1'),
     '@happier-dev/protocol/valueRefs/valueRefV1': () => require('@happier-dev/protocol/valueRefs/valueRefV1'),
     '@happier-dev/protocol/voice/actions': () => require('@happier-dev/protocol/voice/actions'),
     '@happier-dev/protocol/voice/attemptPresentation': () => require('@happier-dev/protocol/voice/attemptPresentation'),

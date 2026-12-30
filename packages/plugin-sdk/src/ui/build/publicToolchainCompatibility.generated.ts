@@ -23,7 +23,7 @@ export const PUBLIC_TOOLCHAIN_COMPATIBILITY_V1: PublicToolchainCompatibilityV1 =
   },
   "ui": {
     "artifactGrammarVersion": 2,
-    "hostApiVersion": "1.11.0"
+    "hostApiVersion": "1.12.0"
   },
   "authoringDependencies": {
     "nodeTypes": {
