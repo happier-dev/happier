@@ -12887,6 +12887,7 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
                 joinNeedsSignIn: ({ machine }: { machine: string }) => `${machine} 上尚未登入此網路。請先在那裡登入，然後重新加入。`,
                 joinNotInstalled: ({ machine }: { machine: string }) => `${machine} 上未安裝此網路的應用程式。請先在那裡安裝，然後重新加入。`,
                 joinNotRunning: ({ machine }: { machine: string }) => `${machine} 上此網路的應用程式未在執行。請先在那裡啟動，然後重新加入。`,
+                changeNeedsAdmin: ({ machine }: { machine: string }) => `此變更需要 ${machine} 的管理員權限。`,
                 providerRefused: ({ machine }: { machine: string }) => `這種方式尚未為 ${machine} 的服務設定。請選擇其他方式，或「不公開」。`,
                 closeSsh: "關閉 SSH",
                 reviewTitleCloseSsh: ({ machine }: { machine: string }) => `關閉 ${machine} 上的 SSH`,

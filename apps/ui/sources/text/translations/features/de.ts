@@ -12980,6 +12980,7 @@ const machineDetailPageTranslations = { de: translated({
                 joinNeedsSignIn: ({ machine }: { machine: string }) => `Dieses Netzwerk ist auf ${machine} noch nicht angemeldet. Melde dich dort an und tritt dann erneut bei.`,
                 joinNotInstalled: ({ machine }: { machine: string }) => `Die App dieses Netzwerks ist auf ${machine} nicht installiert. Installiere sie dort und tritt dann erneut bei.`,
                 joinNotRunning: ({ machine }: { machine: string }) => `Die App dieses Netzwerks läuft auf ${machine} nicht. Starte sie dort und tritt dann erneut bei.`,
+                changeNeedsAdmin: ({ machine }: { machine: string }) => `Für diese Änderung ist Administratorzugriff auf ${machine} nötig.`,
                 providerRefused: ({ machine }: { machine: string }) => `Dieser Zugang ist für die Dienste von ${machine} nicht eingerichtet. Wähle einen anderen oder Nichts öffentlich.`,
                 closeSsh: "SSH schließen",
                 reviewTitleCloseSsh: ({ machine }: { machine: string }) => `SSH auf ${machine} schließen`,

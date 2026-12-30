@@ -12926,6 +12926,7 @@ const machineDetailPageTranslations = { ja: translated({
                 joinNeedsSignIn: ({ machine }: { machine: string }) => `${machine} ではまだこのネットワークにサインインしていません。そのマシンでサインインしてから、もう一度参加してください。`,
                 joinNotInstalled: ({ machine }: { machine: string }) => `${machine} にこのネットワークのアプリがインストールされていません。そのマシンにインストールしてから、もう一度参加してください。`,
                 joinNotRunning: ({ machine }: { machine: string }) => `${machine} でこのネットワークのアプリが動作していません。そのマシンで起動してから、もう一度参加してください。`,
+                changeNeedsAdmin: ({ machine }: { machine: string }) => `この変更には ${machine} の管理者アクセスが必要です。`,
                 providerRefused: ({ machine }: { machine: string }) => `この方法は ${machine} のサービス向けに設定されていません。別の方法か「公開しない」を選んでください。`,
                 closeSsh: "SSH を閉じる",
                 reviewTitleCloseSsh: ({ machine }: { machine: string }) => `${machine} の SSH を閉じる`,

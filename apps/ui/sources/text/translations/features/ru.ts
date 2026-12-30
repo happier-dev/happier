@@ -13015,6 +13015,7 @@ const machineDetailPageTranslations = { ru: translated({
                 joinNeedsSignIn: ({ machine }: { machine: string }) => `На ${machine} ещё не выполнен вход в эту сеть. Войдите там, затем присоединитесь снова.`,
                 joinNotInstalled: ({ machine }: { machine: string }) => `Приложение этой сети не установлено на ${machine}. Установите его там, затем присоединитесь снова.`,
                 joinNotRunning: ({ machine }: { machine: string }) => `Приложение этой сети не запущено на ${machine}. Запустите его там, затем присоединитесь снова.`,
+                changeNeedsAdmin: ({ machine }: { machine: string }) => `Для этого изменения нужен доступ администратора на ${machine}.`,
                 providerRefused: ({ machine }: { machine: string }) => `Этот способ не настроен для сервисов ${machine}. Выберите другой или «Ничего публичного».`,
                 closeSsh: "Закрыть SSH",
                 reviewTitleCloseSsh: ({ machine }: { machine: string }) => `Закрыть SSH на ${machine}`,

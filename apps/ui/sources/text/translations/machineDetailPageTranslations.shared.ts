@@ -836,6 +836,7 @@ export const english = {
             joinNeedsSignIn: ({ machine }: { machine: string }) => `This network isn't signed in on ${machine} yet. Sign in there, then join again.`,
             joinNotInstalled: ({ machine }: { machine: string }) => `This network's app isn't installed on ${machine}. Install it there, then join again.`,
             joinNotRunning: ({ machine }: { machine: string }) => `This network's app isn't running on ${machine}. Start it there, then join again.`,
+            changeNeedsAdmin: ({ machine }: { machine: string }) => `This change needs administrator access on ${machine}.`,
             providerRefused: ({ machine }: { machine: string }) => `This way in isn't set up for ${machine}'s services. Choose another, or Nothing public.`,
             closeSsh: "Close SSH",
             reviewTitleCloseSsh: ({ machine }: { machine: string }) => `Close SSH on ${machine}`,

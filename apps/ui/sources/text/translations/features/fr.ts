@@ -13004,6 +13004,7 @@ const machineDetailPageTranslations = { fr: translated({
                 joinNeedsSignIn: ({ machine }: { machine: string }) => `Ce réseau n’est pas encore connecté à un compte sur ${machine}. Connecte-toi là-bas, puis rejoins-le à nouveau.`,
                 joinNotInstalled: ({ machine }: { machine: string }) => `L’application de ce réseau n’est pas installée sur ${machine}. Installe-la là-bas, puis rejoins-le à nouveau.`,
                 joinNotRunning: ({ machine }: { machine: string }) => `L’application de ce réseau n’est pas lancée sur ${machine}. Démarre-la là-bas, puis rejoins-le à nouveau.`,
+                changeNeedsAdmin: ({ machine }: { machine: string }) => `Cette modification nécessite un accès administrateur sur ${machine}.`,
                 providerRefused: ({ machine }: { machine: string }) => `Cet accès n'est pas configuré pour les services de ${machine}. Choisissez-en un autre, ou Rien de public.`,
                 closeSsh: "Fermer SSH",
                 reviewTitleCloseSsh: ({ machine }: { machine: string }) => `Fermer SSH sur ${machine}`,

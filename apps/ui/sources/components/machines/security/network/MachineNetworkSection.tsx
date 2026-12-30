@@ -306,6 +306,7 @@ export function MachineNetworkView(
         network={network}
         machineName={machine}
         controls={props.controls}
+        onOpenSecurity={props.onOpenSecurity}
         onOpenSetup={props.onOpenSetup}
       />
     </View>
@@ -1046,6 +1047,7 @@ function NetworkReviewFoot(
     providerTitle: MachineNetworkProviderTitle;
     machineName: string;
     controls: ReviewControls;
+    onOpenSecurity: () => void;
     onOpenSetup?: () => void;
   }>,
 ) {
@@ -1102,8 +1104,11 @@ function NetworkReviewFoot(
   }
   if (review.kind === 'failed') {
     const planChanged = review.failure.errorCode === 'plan_changed';
+    const prerequisite = describeActionExecutionPrerequisite(review.failure.errorCode);
+    // Nothing changed: the missing access is set on Security, and a refresh can't supply it.
+    const needsAdmin = prerequisite?.recovery === 'machine_security';
     const nativeFailure = describeNetworkReviewRefusal(review.failure.errorCode, machine) ?? describeMachineNativeFailureCode(review.failure.errorCode, review.failure.details)
-      ?? describeActionExecutionPrerequisite(review.failure.errorCode)?.message;
+      ?? (needsAdmin ? t('machineDetailPage.network.changeNeedsAdmin', { machine }) : prerequisite?.message);
     // The firewall owner's closed result: a verified restoration means the Machine is back as it was.
     const details = MachineReachabilityConfigureFailureDetailsV1Schema.safeParse(review.failure.details);
     const rolledBack = details.success && 'status' in details.data && details.data.status === 'rolledBack'
@@ -1129,7 +1134,13 @@ function NetworkReviewFoot(
               : planChanged ? t('machineDetailPage.network.planChanged')
                 : nativeFailure ? nativeFailure
                   : t(review.plan ? 'machineDetailPage.network.applyRecovery' : 'machineDetailPage.network.prepareRecovery')}
-          action={{
+          action={needsAdmin ? {
+            label: t('machineDetailPage.security.grade.recoverAdminAccess'),
+            onPress: () => {
+              props.controls.onCancel();
+              props.onOpenSecurity();
+            },
+          } : {
             label: t('common.refresh'),
             onPress: () => {
               props.controls.onCancel();

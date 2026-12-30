@@ -12965,6 +12965,7 @@ const machineDetailPageTranslations = { pt: translated({
                 joinNeedsSignIn: ({ machine }: { machine: string }) => `Ainda não há sessão iniciada nesta rede em ${machine}. Inicie sessão lá e entre novamente na rede.`,
                 joinNotInstalled: ({ machine }: { machine: string }) => `O aplicativo desta rede não está instalado em ${machine}. Instale-o lá e entre novamente na rede.`,
                 joinNotRunning: ({ machine }: { machine: string }) => `O aplicativo desta rede não está em execução em ${machine}. Inicie-o lá e entre novamente na rede.`,
+                changeNeedsAdmin: ({ machine }: { machine: string }) => `Esta alteração precisa de acesso de administrador em ${machine}.`,
                 providerRefused: ({ machine }: { machine: string }) => `Este acesso não está configurado para os serviços de ${machine}. Escolha outro, ou Nada público.`,
                 closeSsh: "Fechar SSH",
                 reviewTitleCloseSsh: ({ machine }: { machine: string }) => `Fechar SSH em ${machine}`,

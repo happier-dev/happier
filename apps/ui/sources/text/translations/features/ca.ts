@@ -12971,6 +12971,7 @@ const machineDetailPageTranslations = { ca: translated({
                 joinNeedsSignIn: ({ machine }: { machine: string }) => `Encara no s’ha iniciat la sessió d’aquesta xarxa a ${machine}. Inicia-la allà i torna-t’hi a unir.`,
                 joinNotInstalled: ({ machine }: { machine: string }) => `L’aplicació d’aquesta xarxa no està instal·lada a ${machine}. Instal·la-la allà i torna-t’hi a unir.`,
                 joinNotRunning: ({ machine }: { machine: string }) => `L’aplicació d’aquesta xarxa no s’està executant a ${machine}. Inicia-la allà i torna-t’hi a unir.`,
+                changeNeedsAdmin: ({ machine }: { machine: string }) => `Aquest canvi necessita accés d’administrador a ${machine}.`,
                 providerRefused: ({ machine }: { machine: string }) => `Aquesta via no està configurada per als serveis de ${machine}. Tria'n una altra, o Res públic.`,
                 closeSsh: "Tanca SSH",
                 reviewTitleCloseSsh: ({ machine }: { machine: string }) => `Tanca SSH a ${machine}`,

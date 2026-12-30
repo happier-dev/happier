@@ -12866,6 +12866,7 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
                 joinNeedsSignIn: ({ machine }: { machine: string }) => `${machine} 上尚未登录此网络。请先在那里登录，然后重新加入。`,
                 joinNotInstalled: ({ machine }: { machine: string }) => `${machine} 上未安装此网络的应用。请先在那里安装，然后重新加入。`,
                 joinNotRunning: ({ machine }: { machine: string }) => `${machine} 上此网络的应用未在运行。请先在那里启动，然后重新加入。`,
+                changeNeedsAdmin: ({ machine }: { machine: string }) => `此更改需要 ${machine} 的管理员权限。`,
                 providerRefused: ({ machine }: { machine: string }) => `这种方式尚未为 ${machine} 的服务设置。请选择其他方式，或“不公开”。`,
                 closeSsh: "关闭 SSH",
                 reviewTitleCloseSsh: ({ machine }: { machine: string }) => `关闭 ${machine} 上的 SSH`,

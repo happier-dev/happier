@@ -12866,6 +12866,7 @@ const machineDetailPageTranslations = { es: translated({
                 joinNeedsSignIn: ({ machine }: { machine: string }) => `Todavía no se ha iniciado sesión en esta red en ${machine}. Inicia sesión allí y vuelve a unirte.`,
                 joinNotInstalled: ({ machine }: { machine: string }) => `La aplicación de esta red no está instalada en ${machine}. Instálala allí y vuelve a unirte.`,
                 joinNotRunning: ({ machine }: { machine: string }) => `La aplicación de esta red no se está ejecutando en ${machine}. Iníciala allí y vuelve a unirte.`,
+                changeNeedsAdmin: ({ machine }: { machine: string }) => `Este cambio necesita acceso de administrador en ${machine}.`,
                 providerRefused: ({ machine }: { machine: string }) => `Esta vía no está configurada para los servicios de ${machine}. Elige otra, o Nada público.`,
                 closeSsh: "Cerrar SSH",
                 reviewTitleCloseSsh: ({ machine }: { machine: string }) => `Cerrar SSH en ${machine}`,

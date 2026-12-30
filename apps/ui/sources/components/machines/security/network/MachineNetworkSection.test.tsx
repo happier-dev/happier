@@ -941,6 +941,19 @@ describe('Machine → Network: how people reach its services and ways in (P-M4)'
     expect(card?.props.reason).toBe(reason);
   });
 
+  it('leads to the administrator access a refused change is missing', async () => {
+    const onCancel = vi.fn();
+    const onOpenSecurity = vi.fn();
+    const screen = await render(model({ kind: 'settled' }, true), true,
+      { kind: 'failed', plan, failure: { ok: false, errorCode: 'mode_none', error: 'mode_none' } }, { onCancel }, onOpenSecurity);
+    const card = findTestInstanceByTypeWithProps(screen, SurfaceStateCard, { testID: 'machine-network-review-failed' });
+    expect(card?.props.reason).toBe('machineDetailPage.network.changeNeedsAdmin');
+    expect(card?.props.action.label).toBe(t('machineDetailPage.security.grade.recoverAdminAccess'));
+    await card?.props.action.onPress();
+    expect(onOpenSecurity).toHaveBeenCalledOnce();
+    expect(onCancel).toHaveBeenCalledOnce();
+  });
+
   it('names a refused provider default in words and keeps the choice to pick another', async () => {
     const onDraft = vi.fn();
     const screen = await render(model({ kind: 'settled' }, true), true,
