@@ -931,7 +931,7 @@ it('settles a runtime-native question through the guarded public Session handle'
     const source = 'fixture.native.question';
     const pending = permissions.requestDecision({
         requestId: 'native-question-A', source, toolName: 'AskUserQuestion',
-        input: { questions: [{ question: 'Continue?', options: [{ label: 'Yes' }, { label: 'No' }] }] },
+        input: { questions: [{ question: 'Continue?', allowNote: true, options: [{ label: 'Yes' }, { label: 'No' }] }] },
     });
     const { id, request } = await fixture.publishedRequest();
     expect(id).toBe('native-question-A');
