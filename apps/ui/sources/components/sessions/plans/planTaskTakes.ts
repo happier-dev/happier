@@ -1,7 +1,7 @@
 import { isActionOutcomeUnknownErrorCodeV1, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
-    InternalTaskMutationOutputSchema,
     InternalTaskReadOutputSchema,
+    InternalTaskTransitionOutputSchema,
     type InternalTaskPlanCreateInputSchema,
     type InternalTaskScope,
 } from '@happier-dev/protocol/actions/internalTaskActions';
@@ -28,7 +28,7 @@ async function readTask(executeValue: ExecuteTask, taskId: string) {
 async function releasePlanTakes(execute: ExecuteTask, takes: readonly BoundTaskVersion[], sessionId: string) {
     for (const take of takes) {
         try {
-            const reply = InternalTaskMutationOutputSchema.parse(await execute('tasks.internal.transition', {
+            const reply = InternalTaskTransitionOutputSchema.parse(await execute('tasks.internal.transition', {
                 ...take, state: 'unstarted', claim: { kind: 'release', attemptBinding: { sessionId } },
             }));
             if (reply.status !== 'applied') throw taskFailure('reason' in reply ? reply.reason : 'unavailable');
@@ -64,7 +64,7 @@ export async function takePlanTasks(
                 claim: { kind: 'take', attemptBinding: { sessionId }, takeKey },
             }).then(
                 value => {
-                    const parsed = InternalTaskMutationOutputSchema.safeParse(value);
+                    const parsed = InternalTaskTransitionOutputSchema.safeParse(value);
                     return parsed.success ? parsed.data : null;
                 }, error => {
                     if (isActionOutcomeUnknownErrorCodeV1(readActionErrorCodeV1(error))) return null;

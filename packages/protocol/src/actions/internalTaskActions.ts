@@ -136,7 +136,7 @@ const internalTaskTakeMutationOutputSchema = lazyZodSchema(() => z.discriminated
   z.extend(taskMutationApplied, { claimOwnedByCall }), ...taskMutationFailures,
 ]));
 // A failed proposal doesn't change or downgrade the Task write.
-const InternalTaskTransitionOutputSchema = lazyZodSchema(() => z.discriminatedUnion('status', [
+export const InternalTaskTransitionOutputSchema = lazyZodSchema(() => z.discriminatedUnion('status', [
   z.extend(taskMutationApplied, {
     claimOwnedByCall,
     discussionDraftFailure: z.optional(z.strictObject({ errorCode: z.string(), error: z.string() })),
