@@ -21,6 +21,7 @@ const drawing = {
 };
 const visitorTest = {
     key: version.key, environment: { ...address, serverId: scope.serverId }, comparisonVersionId: 'b',
+    reach: 'page', pageAddress: site,
 };
 
 describe('Another round', () => {

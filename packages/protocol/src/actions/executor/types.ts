@@ -3069,7 +3069,7 @@ export type ActionExecutorDeps = Readonly<{
       | import('../../deployments/deploymentActionsV1.js').DeploymentEnvironmentCreateIntentInputV1;
     preview: import('../../json/strictJsonValue.js').JsonValue; hostReviewedChildren?: HostReviewedChildrenPreparationV1 }> | ActionExecuteFailure>;
   prepareDeploymentVersionSave?: (request: Readonly<{
-    input: import('../../deployments/deploymentVersionsV1.js').DeploymentVersionSaveInputV1;
+    input: import('../../deployments/deploymentVersionsV1.js').DeploymentVersionSaveActionInputV1;
     context: ActionExecutorContext;
     forApproval: boolean;
   }>) => Promise<Readonly<{ input: import('../../deployments/deploymentVersionsV1.js').DeploymentVersionSaveInputV1 }> | ActionExecuteFailure>;

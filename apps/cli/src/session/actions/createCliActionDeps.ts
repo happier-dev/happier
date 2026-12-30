@@ -146,6 +146,7 @@ import type { readCliMemoryInheritedContext, readCliMemoryScopeContext } from '.
 import { DeploymentApprovalEnvironmentResultV1Schema, VERSION_DRAFT_SOURCE_PROJECTION_V1 } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
 import { createDeploymentEnvironmentContentArtifactIdV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import { nameArtifactProjectSourceV1 } from '@happier-dev/protocol/artifacts/artifactProjectSourceV1';
+import { DeploymentVersionDraftV1Schema } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { DEPLOYMENT_VERSION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import axios from '@/api/client/credentialAxios';
 import { DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, DEPLOYMENT_CANCEL_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1, DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -621,6 +622,25 @@ export function createCliActionDeps(params: CliActionDepsParams,
     },
   });
   const resolveActionCallerSession = async (context: ActionExecutorContext, readPause?: boolean) => await resolveCliActionCallerSession(callerSessionResolution(context, readPause));
+  async function attributeAgentPageEditorDraft(
+    draft: NonNullable<import('@happier-dev/protocol/deployments/deploymentVersionsV1').DeploymentVersionSaveActionInputV1['draft']>,
+    context: ActionExecutorContext,
+  ) {
+    const caller = context.actionCaller;
+    const source = readRecord(context.sessionInputSource);
+    const turnId = normalizeStringValue(source.sourceTurnId);
+    if (!draft.pageEditor || caller?.kind !== 'session' || source.sourceSessionId !== caller.sessionId || !turnId) return null;
+    const session = await resolveActionCallerSession(context);
+    if (!session) return null;
+    const { resolveAgentIdFromSessionMetadata } = await import('@happier-dev/agents');
+    const agentId = session.backendTarget?.kind === 'backend' && session.backendTarget.sourceKind === 'built_in'
+      ? session.backendTarget.backendId : resolveAgentIdFromSessionMetadata(session.metadata);
+    if (!agentId) return null;
+    const by = { kind: 'agent' as const, sessionId: caller.sessionId, agentId, turnId };
+    return { ...draft, pageEditor: { ...draft.pageEditor, versions: draft.pageEditor.versions.map(version => ({
+      ...version, entries: version.entries.map(entry => ({ ...entry, by: entry.by ?? by })),
+    })) } };
+  }
   const resolveAgentStartContext = createCliAgentStartContext(params, { prepareAccountRoleOverrides, readReadyAccountRoleOverrides, readRoleSources, resolveActionCallerSession,
     readWorkflowActionStartContext: context => readWorkflowActionStartContext(context) }, () => readEffectiveDeps?.() ?? actionDeps);
   const approvalsStore = params.decisionApprovalStore ?? (params.credentials ? createCliApprovalsArtifactStore({ credentials: params.credentials,
@@ -1825,7 +1845,11 @@ export function createCliActionDeps(params: CliActionDepsParams,
         if (!scope.success) return executionRunActionFailure('deployment_access_denied');
         if (!scope.data.ok) return executionRunActionFailure(scope.data.error);
         const { draft, ...operands } = input;
-        if (!draft) return { input };
+        if (!draft) return { input: operands };
+        const attributed = draft.pageEditor && (context.actionCaller?.kind === 'session' || context.surface === 'agent')
+          ? await attributeAgentPageEditorDraft(draft, context) : draft;
+        const prepared = DeploymentVersionDraftV1Schema.safeParse(attributed);
+        if (!prepared.success) return executionRunActionFailure('deployment_content_unavailable');
         const { environment } = scope.data;
         if (environment.id !== input.environmentId || !environment.projectOwner) return executionRunActionFailure('deployment_access_denied');
         const header = nameArtifactProjectSourceV1(
@@ -1837,10 +1861,11 @@ export function createCliActionDeps(params: CliActionDepsParams,
             ...authorization.binding, environmentId: input.environmentId,
           }) } : {}),
           header,
-          body: JSON.stringify(draft), signal: context.signal, authorizationHeaders: headers,
+          body: JSON.stringify(prepared.data), signal: context.signal, authorizationHeaders: headers,
           versionEnvironmentId: input.environmentId,
         }, forApproval));
-        return written ? { input: { ...operands, content: { artifactId: written.artifactId, ...written.revision } } } : { input };
+        return { input: written ? { ...operands, content: { artifactId: written.artifactId, ...written.revision } }
+          : { ...operands, draft: prepared.data } };
       } catch (error) {
         return readActionFailureEnvelope(error) ?? executionRunActionFailure('deployment_content_unavailable');
       }

@@ -19,7 +19,7 @@ import {
     createDeploymentReadTransport, openDeploymentVersionContent, prepareDeploymentVersionContent,
 } from '@/components/projects/deployments/deploymentReadTransport';
 import type { PageEditorPublishedVersion } from '@/sync/domains/browser/pageEdits/types';
-import { preparePageEditorPage, preparePageEditorServing } from '@/sync/domains/browser/pageEdits/publication';
+import { preparePageEditorPages, preparePageEditorServing } from '@/sync/domains/browser/pageEdits/publication';
 import { createPageEditorRecordTransport, type AdmittedPageEditorVersionActions, type PreparePageEditorPublication } from '@/sync/domains/browser/pageEdits/recordTransport';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -99,13 +99,13 @@ function createSource(lifetime: ServerAccountScopeLifetime, projectSourceId: str
         turnOff: input => write(DEPLOYMENT_VERSION_TURN_OFF_ACTION_ID_V1, input),
     };
     const preparePublication: PreparePageEditorPublication = async (input, current) => {
-        const { draft, versionId } = input;
+        const { draft, versionId, compareWithToday } = input;
         if (!lifetime.isCurrent()) return stale;
         const profile = getServerProfileById(serverId);
         const homeUrl = profile?.publicServerUrl ?? profile?.canonicalServerUrl ?? profile?.serverUrl;
         if (!homeUrl || !transport.listDomains) return failed('deployment_content_unavailable');
-        const page = preparePageEditorPage({ homeUrl, environmentId, draft, versionId });
-        if (!page) return failed('invalid_parameters');
+        const pages = preparePageEditorPages({ homeUrl, environmentId, draft, versionId, compareWithToday });
+        if (!pages) return failed('invalid_parameters');
 
         const controller = new AbortController();
         const retirement = lifetime.onRetire(() => controller.abort());
@@ -116,10 +116,10 @@ function createSource(lifetime: ServerAccountScopeLifetime, projectSourceId: str
                 if (!domains.ok) return { ...failed(domains.failure.code), ...domains.failure };
                 const domain = domains.value.items.find(({ content }) => {
                     const address = readDeploymentDomainServingUrlV1(content);
-                    return address !== null && new URL(address).origin === page.origin;
+                    return address !== null && new URL(address).origin === pages[0]!.origin;
                 });
                 if (domain) {
-                    return ok(preparePageEditorServing({ ...input, page, current, domainId: domain.domain.id }));
+                    return ok(preparePageEditorServing({ ...input, pages, current, domainId: domain.domain.id }));
                 }
                 cursor = domains.value.nextCursor ?? undefined;
             } while (cursor !== undefined);

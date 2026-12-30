@@ -5,6 +5,7 @@ export const appHarnessSpecs = [
     'sources/app/session/cloud/homeCloudSavedCredential.sqlite.composed.integration.spec.ts',
     'sources/app/artifacts/artifactDesignBuildService.sqlite.composed.integration.spec.ts',
     'sources/app/deployments/hostedDeploymentAdmission.sqlite.composed.integration.spec.ts',
+    'sources/app/deployments/deploymentVersionDraftSave.sqlite.composed.integration.spec.ts',
     'sources/app/deployments/privateBroker/privateBrokerDataViewDelivery.sqlite.composed.integration.spec.ts',
     'sources/app/deployments/privateBroker/privateBrokerChannelApps.sqlite.composed.integration.spec.ts',
     'sources/app/deployments/privateBroker/privateBrokerSocialAccount.sqlite.composed.integration.spec.ts',

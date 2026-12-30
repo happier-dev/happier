@@ -65,6 +65,7 @@ it('reopens the edited Project draft for the same page in the wizard and updates
     expect(visitorTest && JSON.parse(visitorTest)).toEqual({
         key: expect.any(String),
         environment: { serverId: scope.serverId, projectSourceId: input.projectSourceId, environmentId: input.environmentId },
+        pageAddress: input.page!.address,
     });
     expect(instructions).toContain('alternative designs');
     expect(instructions).toContain('original is separate');
@@ -146,4 +147,19 @@ it('keeps an untouched page seed and its instructions out of Drafts, then keeps 
     editor.replaceDocument({ ...editor.read().document, text: 'Keep my edited prompt' });
     await hook.rerender(null);
     expect(listNewSessionDraftProjections(scope).map(draft => draft.draftId)).toEqual([draftId]);
+});
+
+it('rewrites the same draft when the visitor delivery choice changes', async () => {
+    const lifetime = await setup();
+    const hook = await renderHook((next: VisitorChangeDraftInput) => useVisitorChangeDraft(lifetime, next), { initialProps: input });
+    const ready = hook.getCurrent();
+    if (ready.status !== 'ready' || typeof ready.params.draftId !== 'string') throw new Error('Expected the seeded draft');
+    const draftId = ready.params.draftId;
+    const markdown = () => readNewSessionDraftFromRepository({ scope, draftId })?.instructionsDraft?.markdown;
+    expect(markdown()).toContain('Happier’s script');
+    await hook.rerender({ ...input, reach: 'page' });
+    expect(hook.getCurrent()).toMatchObject({ params: { draftId } });
+    expect(markdown()).toContain('"reach":"page"');
+    await hook.rerender({ ...input, reach: 'release' });
+    expect(markdown()).toContain('"reach":"release"');
 });

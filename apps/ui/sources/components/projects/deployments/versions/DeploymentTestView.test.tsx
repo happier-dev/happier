@@ -284,6 +284,17 @@ describe('a test with visitors', () => {
             { versionId: 'a', percent: 25 }, { versionId: 'c', percent: 25 }]);
     });
 
+    it('starts with the shares that were chosen before the window opened', async () => {
+        const start = vi.fn<DeploymentVersionActions['start']>(async () => ({ status: 'done' }));
+        const draft = createVisitorVersion({ test: null });
+        const sheet = await renderScreen(<modal.module.ModalProvider><></></modal.module.ModalProvider>);
+        const [original, changed] = draft.choices;
+        const shares = [{ versionId: original!.id, percent: 80 }, { versionId: changed!.id, percent: 20 }];
+        await act(async () => { void openTestStart({ change, version: draft, actions: { start }, counted: false, shares }); });
+        await sheet.pressByTestIdAsync('visitor-start.start');
+        expect(start.mock.calls[0]![0].shares).toEqual(shares);
+    });
+
     it('keeps the settled round’s baseline when the person stays with today’s version', async () => {
         const keep = vi.fn<DeploymentVersionActions['keep']>(async () => ({ status: 'done' }));
         const reading = createVisitorReading('too-close', ['b', 'original', 'a', 'c']);

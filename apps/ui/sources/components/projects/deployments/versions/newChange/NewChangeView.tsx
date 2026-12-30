@@ -23,12 +23,12 @@ import { useFinishedDesigns, type FinishedDesign } from './useFinishedDesigns';
 import { SayWhat } from './SayWhat';
 import { StartQuestion, type StartWay } from './StartQuestion';
 import { BALANCED } from './StartScenes';
-import type { VersionsChoice } from './VersionsChip';
+import type { VersionsChoice, VersionsReach } from './VersionsChip';
 
 /** Why the page itself can't be changed from here; null when it can. */
 export type PageOutOfReach = 'app' | 'noAddress' | null;
 type NewChangeStep = 'ask' | 'pageForVersions' | 'pageToChange' | 'say' | 'have' | 'value';
-export type NewChangeSay = Pick<VisitorChangeDraftInput, 'purpose' | 'page' | 'versions' | 'drawWith' | 'wish'>;
+export type NewChangeSay = Pick<VisitorChangeDraftInput, 'purpose' | 'page' | 'versions' | 'drawWith' | 'reach' | 'wish'>;
 /** What stands around the composer for this question. */
 export type NewChangeAround = Readonly<{ versionsChoice: VersionsChoice | null; example: string | null; /** What happens with it once it is made. */ note: string | null }>;
 /** Which website or app it is for. */
@@ -79,6 +79,7 @@ export const NewChangeView = React.memo(function NewChangeView({ kind, pages, ou
     const [path, setPath] = React.useState<string | null>(initialPath);
     const [versions, setVersions] = React.useState(DEFAULT_VERSIONS);
     const [drawWith, setDrawWith] = React.useState<VersionDrawer | null>(null);
+    const [reach, setReach] = React.useState<VersionsReach>('agent');
     const [wish, setWish] = React.useState<string | null>(null);
     // What was typed stays while somebody goes back and forth.
     const [search, setSearch] = React.useState('');
@@ -97,9 +98,9 @@ export const NewChangeView = React.memo(function NewChangeView({ kind, pages, ou
     }, [pages, path]);
     const say = React.useMemo((): NewChangeSay => ({
         purpose: !flag ? 'versions' : wish === null ? 'flag' : 'value', page: page && { address: page.address, path: page.path, title: page.title },
-        versions: flag ? null : versions, drawWith: flag ? null : drawWith, ...(wish === null ? {} : { wish }),
-    }), [drawWith, flag, page, versions, wish]);
-    const versionsChoice = React.useMemo((): VersionsChoice | null => flag ? null : { versions, onVersions: setVersions, drawWith, onDrawWith: setDrawWith }, [drawWith, flag, versions]);
+        versions: flag ? null : versions, drawWith: flag ? null : drawWith, ...(flag ? {} : { reach }), ...(wish === null ? {} : { wish }),
+    }), [drawWith, flag, page, reach, versions, wish]);
+    const versionsChoice = React.useMemo((): VersionsChoice | null => flag ? null : { versions, onVersions: setVersions, drawWith, onDrawWith: setDrawWith, reach, onReach: setReach }, [drawWith, flag, reach, versions]);
 
     const unreachable = outOfReach === 'app' ? t('pageChanges.notInApp') : outOfReach === 'noAddress' ? t('pageChanges.noAddress') : null;
     const edit: readonly StartWay[] = onChangePage ? [{ id: 'self', scene: 'edit', title: t('pageChanges.editTitle'), body: unreachable ?? t(flag ? 'pageChanges.editFlagBody' : 'pageChanges.editBody'),

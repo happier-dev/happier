@@ -1,4 +1,6 @@
 import { installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { createPageEditorRecordTransport } from '../../../../ui/sources/sync/domains/browser/pageEdits/recordTransport';
+import { deploymentArtifactReadFailureV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { randomUUID } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -22,7 +24,7 @@ import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_VERSION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
-import { DeploymentVersionListResultV1Schema, type DeploymentVersionDraftV1, type DeploymentVersionServingV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import { DeploymentVersionDraftV1Schema, DeploymentVersionListResultV1Schema, type DeploymentVersionDraftV1, type DeploymentVersionServingV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { createHostApprovalOriginCurrentness } from '../../../../cli/src/session/actions/approvals/hostOriginCurrentness';
 import { fetchServerFeaturesSnapshot } from '../../../../cli/src/features/serverFeaturesClient';
 import { createAccountServerActionDeps } from '../../../../cli/src/api/accountServerActionDeps';
@@ -465,6 +467,49 @@ describe('Prepare deployment wording', () => {
                     for (const bytes of readable) expect(bytes).not.toContain(copy.title!);
                 }
                 if (guest) return;
+                const pageTarget = { environmentId: environment.id, key: 'welcome-page' };
+                const pageAddress = 'https://example.test/welcome';
+                const entry = {
+                    id: 'welcome-text', hidden: false, device: 'both', partKind: null, partName: null,
+                    payload: { kind: 'css', text: 'h1 { color: rebeccapurple; }' },
+                };
+                const boundAgent = localExecutor({ token: agentToken, encryption }, session.id, {
+                    getCurrentSessionMetadata: () => ({ flavor: 'codex' }),
+                });
+                const pageSaved = await boundAgent.execute(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, {
+                    serverId, ...pageTarget, expectedRevision: null,
+                    draft: { ...draft('Page welcome'), pageEditor: { pageAddress, where: 'thisPage',
+                        versions: [{ id: 'a', entries: [entry] }] } },
+                }, {
+                    ...agentContext, actionCaller: { kind: 'session', sessionId: session.id, starterDepth: 0, turnDepth: 0 },
+                    defaultSessionId: session.id, sessionInputSource: { sourceSessionId: session.id, sourceTurnId: 'draft-turn', via: 'action' },
+                });
+                expect(pageSaved, JSON.stringify(pageSaved)).toMatchObject({ ok: true, result: { revision: 1 } });
+                const unused = async (): Promise<never> => { throw new Error('Reopening is read-only'); };
+                const editor = createPageEditorRecordTransport(pageTarget, {
+                    async read(target) {
+                        const listed = await cli.execute(DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, { serverId, projectSourceId: source.source.id }, cliContext);
+                        if (!listed.ok) return listed;
+                        const row = DeploymentVersionListResultV1Schema.parse(listed.result).items.find(item =>
+                            item.mayChange && item.environmentId === target.environmentId && item.key === target.key);
+                        expect(row).toMatchObject({ serving: null, latestPublication: null });
+                        return { ok: true, result: row?.mayChange ? { revision: row.revision, content: row.content,
+                            latestPublication: row.latestPublication, audience: null } : null };
+                    },
+                    async openDraft(_environmentId, ref) {
+                        const opened = await artifacts.read(ref.artifactId, { expectedOwner: owner, prepareRecipients: false });
+                        if (!opened?.body || opened.revision.bodyVersion !== ref.bodyVersion || opened.revision.headerVersion !== ref.headerVersion)
+                            return deploymentArtifactReadFailureV1('missing');
+                        return { ok: true, title: 'Page welcome', content: DeploymentVersionDraftV1Schema.parse(JSON.parse(opened.body)) };
+                    },
+                    prepareDraft: unused, save: unused, turnOff: unused,
+                });
+                await expect(editor.reopen()).resolves.toMatchObject({
+                    kind: 'ok', value: { revision: 1, publication: null, draft: { pageAddress, versions: [{
+                        id: 'a', entries: [{ ...entry, by: { kind: 'agent', sessionId: session.id, turnId: 'draft-turn', agentId: 'codex' } }],
+                    }] } },
+                });
+
                 const destination = await db.team.create({ data: { name: 'Destination Team' } });
                 const destinationOwner = { kind: 'team', teamId: destination.id } as const;
                 await db.teamMembership.createMany({ data: [

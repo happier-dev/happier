@@ -448,7 +448,7 @@ describe('Deployment page publication', () => {
                         const candidate = preparePageEditorPage({ ...scope, draft: afterReopen.value.draft, versionId: 'a' });
                         if (!candidate) throw new Error('Expected prepared editor files');
                         const publishRecord = createPageEditorRecordTransport(target, actions, async (input, current) => ({ ok: true, result:
-                            preparePageEditorServing({ ...input, page: candidate, domainId, current }),
+                            preparePageEditorServing({ ...input, pages: [candidate], domainId, current }),
                         }));
                         const publication = { share: null, name: 'Editor draft', compareWithToday: false } as const;
                         expect(await publishRecord.publish(1, afterReopen.value.draft, 'a', { ...publication, audience: 'onlyUs' }))
@@ -611,7 +611,7 @@ describe('Deployment page publication', () => {
             });
             if (!comparisonDraft) throw new Error('Expected the comparison page');
             const preparation = {
-                page: comparisonDraft, versionId: 'a', domainId,
+                pages: [comparisonDraft], versionId: 'a', domainId,
                 current: null, audience: 'share', share: 40, compareWithToday: true,
             } as const;
             const comparison = await action(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, {

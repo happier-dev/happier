@@ -72,11 +72,19 @@ export function preparePageEditorPage(input: {
         if (!revision.success) return null;
         const pageDraft = { revision: revision.data, files };
         const prepared = prepareDeploymentPageFiles({ ...scope, draft: pageDraft });
-        return { origin: page.origin, pageFiles: [{ versionId, draft: pageDraft }], prepared };
+        return { versionId, origin: page.origin, pageFiles: [{ versionId, draft: pageDraft }], prepared };
     } catch (error) {
         if (error instanceof DeploymentPagePreparationError || error instanceof TypeError) return null;
         throw error;
     }
+}
+
+/** A comparison takes every version somebody made; anything else puts one of them on the page. */
+export function preparePageEditorPages({ compareWithToday, ...input }: Parameters<typeof preparePageEditorPage>[0] & Pick<PageEditorPublishInput, 'compareWithToday'>) {
+    const pages = input.draft.versions
+        .filter(({ id, entries }) => id === input.versionId || (compareWithToday && entries.some(entry => !entry.hidden)))
+        .map(({ id }) => preparePageEditorPage({ ...input, versionId: id }));
+    return pages.length && pages.every(page => page !== null) ? pages : null;
 }
 
 type Publication = NonNullable<DeploymentVersionSaveInputV1['serving']>;
@@ -107,22 +115,23 @@ function publicationRules(
 }
 
 export function preparePageEditorServing(input: AudienceSelection & {
-    page: NonNullable<ReturnType<typeof preparePageEditorPage>>;
+    pages: NonNullable<ReturnType<typeof preparePageEditorPages>>;
     versionId: PageEditorVersionId;
     current: Publication | null;
     domainId: string;
 }) {
-    const { page, versionId, current, domainId } = input;
+    const { pages, versionId, current, domainId } = input;
+    const { origin } = pages[0]!;
     const proposed = {
         originalVersionId: today.id,
-        versions: [today, { id: versionId, value: { kind: 'page' as const, address: page.prepared.address } }],
+        versions: [today, ...pages.map(page => ({ id: page.versionId, value: { kind: 'page' as const, address: page.prepared.address } }))],
     };
     return {
         serving: {
             ...proposed,
-            allowedOrigins: [page.origin], rules: publicationRules(current, proposed, versionId, input),
+            allowedOrigins: [origin], rules: publicationRules(current, proposed, versionId, input),
         },
-        pageFiles: page.pageFiles,
-        originDomains: [{ origin: page.origin, domainId }],
+        pageFiles: pages.flatMap(page => page.pageFiles),
+        originDomains: [{ origin, domainId }],
     };
 }

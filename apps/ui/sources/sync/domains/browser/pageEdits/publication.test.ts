@@ -1,16 +1,16 @@
 import type { DeploymentVersionServingV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { describe, expect, it } from 'vitest';
 
-import { preparePageEditorPage, preparePageEditorServing } from './publication';
+import { preparePageEditorPages, preparePageEditorServing } from './publication';
 
-const page = preparePageEditorPage({
-    homeUrl: 'https://home.example', environmentId: 'staging', versionId: 'new',
+const [page] = preparePageEditorPages({
+    homeUrl: 'https://home.example', environmentId: 'staging', versionId: 'new', compareWithToday: false,
     draft: { name: null, pageAddress: 'https://shop.example/checkout', where: 'thisPage', versions: [{ id: 'new', entries: [] }] },
 })!;
 const current: DeploymentVersionServingV1 = {
     originalVersionId: 'today',
     test: null,
-    allowedOrigins: [page.origin],
+    allowedOrigins: [page!.origin],
     versions: [
         { id: 'today', value: { kind: 'text', text: '' } },
         { id: 'old', value: { kind: 'page', address: 'https://home.example/old.json' } },
@@ -21,7 +21,7 @@ const current: DeploymentVersionServingV1 = {
         { id: 'share-rule', versionId: 'old', off: false, kind: 'share', percent: 35 },
     ],
 };
-const input = { page, versionId: 'new', domainId: 'domain', current, compareWithToday: false, share: null } as const;
+const input = { pages: [page!], versionId: 'new', domainId: 'domain', current, compareWithToday: false, share: null } as const;
 
 describe('page editor serving', () => {
     it('retargets the existing rules, including their order, percentages and off rules, when the audience is unchanged', () => {
@@ -49,7 +49,7 @@ describe('page editor serving', () => {
         const original = { id: 'original', versionId: 'today', off: false, kind: 'everyone' } as const;
         const rule = { ...original, id: 'existing', versionId: 'new' };
         const matching: DeploymentVersionServingV1 = { ...current,
-            versions: [current.versions[0]!, { id: 'new', value: { kind: 'page', address: page.prepared.address } }],
+            versions: [current.versions[0]!, { id: 'new', value: { kind: 'page', address: page!.prepared.address } }],
             rules: [rule],
         };
         expect(preparePageEditorServing({ ...request, current: matching }).serving.rules).toEqual([rule]);
@@ -60,5 +60,19 @@ describe('page editor serving', () => {
             .toEqual([{ ...original, id: 'today' }]);
         expect(preparePageEditorServing(request).serving.rules)
             .toEqual([{ ...original, id: 'today' }]);
+    });
+
+    it('compares every version somebody made, and publishes just the open one otherwise', () => {
+        const line = (id: 'a' | 'b' | 'c', text: string, hidden = false) => ({ id, entries: [{ id: `line-${id}`, hidden, device: 'both' as const, by: { kind: 'person' as const },
+            partKind: null, partName: null, payload: { kind: 'css' as const, text } }] });
+        const draft = { name: null, pageAddress: 'https://shop.example/checkout', where: 'thisPage' as const,
+            versions: [line('a', 'h1{color:red}'), line('b', 'h1{color:blue}'), line('c', 'h1{color:green}', true)] };
+        const scope = { homeUrl: 'https://home.example', environmentId: 'staging', versionId: 'a' as const, draft };
+        const served = (compareWithToday: boolean) => preparePageEditorServing({ ...input, current: null, versionId: 'a', compareWithToday,
+            audience: 'share', share: 50, pages: preparePageEditorPages({ ...scope, compareWithToday })! });
+        const test = served(true);
+        expect(test.serving.versions.map(({ id }) => id)).toEqual(['today', 'a', 'b']);
+        expect(test.pageFiles.map(({ versionId }) => versionId)).toEqual(['a', 'b']);
+        expect(served(false).serving.versions.map(({ id }) => id)).toEqual(['today', 'a']);
     });
 });

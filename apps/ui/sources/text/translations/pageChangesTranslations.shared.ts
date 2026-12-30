@@ -70,6 +70,13 @@ export type PageChangesCopy = Readonly<{
     drawsAll: string;
     twoAgents: string;
     eachDraws: string;
+    reach: string;
+    reachAgent: string;
+    reachAgentBody: string;
+    reachPage: string;
+    reachPageBody: string;
+    reachRelease: string;
+    reachReleaseBody: string;
     versionsMenu: string;
     oneVersion: string;
     manyVersions: string;
@@ -95,6 +102,7 @@ export function createPageChangesTranslations({ personAWeek, oneVersion, manyVer
             quoted: fillTranslation<{ text: string }>(copy.quoted),
             designFrom: fillTranslation<{ when: string }>(copy.designFrom),
             twoAgents: fillTranslation<{ first: string; second: string }>(copy.twoAgents),
+            reachAgent: fillTranslation<{ agent: string }>(copy.reachAgent),
             forPlace: fillTranslation<{ place: string }>(copy.forPlace),
             ready: fillTranslation<{ count: number }>(copy.ready),
             takeAddress: fillTranslation<{ address: string }>(copy.takeAddress),

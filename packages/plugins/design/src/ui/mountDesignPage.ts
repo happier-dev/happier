@@ -1117,7 +1117,7 @@ export async function mountDesignPage(context: RenderContext) {
                 panelSignal.throwIfAborted();
                 if (changed.some(Boolean)) {
                     showOutcome(say('plugins.design.ui.thisDesignChangedSinceYou', 'This design changed since you reviewed it'));
-                    return;
+                    return false;
                 }
                 const { comparisonVersionId } = visitorTest;
                 const versions = candidates.map(({ index, round, ref: { serverId, artifactId, revision }, frameId, opened }) => {
@@ -1128,7 +1128,9 @@ export async function mountDesignPage(context: RenderContext) {
                         selection: { ref: { serverId, artifactId }, revision, frameId, frameRevision: frame.frameRevision } };
                 });
                 const input = prepareDesignVisitorTestHandoff({ ...visitorTest, versions }, session.sessionId, runId);
-                showOutcome((await deliverToAgent(input)).outcome);
+                const handoff = await deliverToAgent(input);
+                showOutcome(handoff.outcome);
+                return handoff.delivered || Boolean(handoff.approvalPending);
             },
             onRefine: refine,
             onPreviewDraft(opened, frameId) {

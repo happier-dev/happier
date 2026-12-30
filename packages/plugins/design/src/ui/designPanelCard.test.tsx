@@ -70,6 +70,21 @@ describe('Design panel card', () => {
         expect(card.calls.implement).not.toHaveBeenCalled();
     });
 
+    it('says how the designs get to visitors in the Agent’s words, and lets the person choose the other way until they are handed over', async () => {
+        const onReach = vi.fn();
+        const reachReason = 'This form talks to your server, so it goes out with your next release.';
+        const card = await mount({ visitorTest: true, variants: VARIANTS, reach: 'release', reachReason, onReach });
+        expect(card.container.textContent).toContain(reachReason);
+        await card.press('Change');
+        const ways = [...document.querySelectorAll<HTMLElement>('[role=menuitemradio]')];
+        expect(ways.map(way => way.getAttribute('aria-checked'))).toEqual(['false', 'true']);
+        await act(async () => ways[0]!.click());
+        expect(onReach).toHaveBeenCalledWith('page');
+        await card.render({ visitorTest: true, variants: VARIANTS, reach: 'page' });
+        expect(card.container.textContent).not.toContain(reachReason);
+        expect(card.button('Change')).toBeUndefined();
+    });
+
     it('fits a portrait variant and Mix inside the resized card while keeping the bottom layer selectable', async () => {
         const receivers = new Map<Element, (width: number, height: number) => void>();
         vi.stubGlobal('ResizeObserver', class {

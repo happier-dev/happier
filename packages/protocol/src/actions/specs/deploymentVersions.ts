@@ -5,7 +5,7 @@ import {
 } from '../../deployments/deploymentActionIdsV1.js';
 import {
     DEPLOYMENT_VERSION_LIST_HTTP_PATH_V1, DeploymentVersionListInputV1Schema, DeploymentVersionListResultV1Schema,
-    DeploymentVersionSaveInputV1Schema, DeploymentVersionStartInputV1Schema, DeploymentVersionPauseInputV1Schema, DeploymentVersionStopInputV1Schema,
+    DeploymentVersionSaveActionInputV1Schema, DeploymentVersionStartInputV1Schema, DeploymentVersionPauseInputV1Schema, DeploymentVersionStopInputV1Schema,
     DeploymentVersionKeepInputV1Schema, DeploymentVersionTurnOffInputV1Schema, DeploymentVersionSetAudienceInputV1Schema,
     DeploymentVersionWriteResultV1Schema, DeploymentVersionStartResultV1Schema,
     DEPLOYMENT_VERSION_ASK_HTTP_PATH_V1, DeploymentVersionAskInputV1Schema, DeploymentVersionAskResultV1Schema,
@@ -37,7 +37,7 @@ export function deploymentVersionActionSpecsV1() {
         { ...homeDomainActionRow({
             ...versionWrite, id: DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, title: 'Save deployment version', description: 'Save deployment version',
             path: deploymentVersionWriteHttpPathV1(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1), cliPath: ['deployments', 'versions', 'save'],
-            inputSchema: DeploymentVersionSaveInputV1Schema, outputSchema: DeploymentVersionWriteResultV1Schema,
+            inputSchema: DeploymentVersionSaveActionInputV1Schema, outputSchema: DeploymentVersionWriteResultV1Schema,
         }), approvalScope: 'environment' as const },
         { ...homeDomainActionRow({
             ...versionWrite, id: DEPLOYMENT_VERSION_START_ACTION_ID_V1, title: 'Start test with visitors', description: 'Start test with visitors',

@@ -4,7 +4,7 @@ import { expect, it, vi } from 'vitest';
 
 import { createDesignMixFixture, pinned, revision, session, work } from '../../testkit/designMixFixture.js';
 import { DESIGN_ACTION_IDS as ids } from './designActionIds.js';
-import { prepareSavedDesignVisitorTest } from './designVisitorTest.js';
+import { prepareDesignVisitorTestHandoff, prepareSavedDesignVisitorTest } from './designVisitorTest.js';
 import { designImproveSetup } from '../ui/designImproveResults.js';
 import { readDesignStudioVisitorImprovement } from '../ui/designStudioRoutes.js';
 
@@ -48,6 +48,32 @@ it('sends the selected private Design revisions and the Environment to the exist
         })).rejects.toMatchObject({ code: 'artifact_not_found' });
         expect(fixture.sends).toHaveLength(1);
     } finally { await fixture.dispose(); }
+});
+
+it('hands the Agent ordered page versions for the private draft in the selected Environment', async () => {
+    const fixture = await createDesignMixFixture();
+    try {
+        const pageTest = { ...visitorTest, reach: 'page', pageAddress: 'https://store.example/checkout',
+            versions: visitorTest.versions.map((version, index) => ({ ...version, versionId: index ? 'b' : 'a' })) };
+        await expect(fixture.invoke(ids.mixHandoff, {
+            visitorTest: pageTest, sessionId: session.sessionId, idempotencyKey: 'build-checkout-page',
+        })).resolves.toMatchObject({ kind: 'sendResult', session, result: { status: 'accepted' } });
+        const [send] = fixture.sends as readonly { input: ReturnType<typeof SessionInputHandoffInputV1Schema.parse>['input'] }[];
+        expect(send!.input.text).toContain('draft.pageEditor');
+        expect(send!.input.text).toContain('deployment.version.save');
+        expect(send!.input.text).toContain(pageTest.key);
+        const context = (await fixture.resolveAttachment(send!.input.attachments![0]!)).attachments[0];
+        if (context?.status !== 'ready') throw new Error('Missing visitor Design context');
+        expect(JSON.parse(context.context!)).toEqual({ intent: 'visitor_test', ...pageTest });
+    } finally { await fixture.dispose(); }
+});
+
+it('leaves the compared page version where it is when another round goes onto the page', () => {
+    const { versions: [version] } = visitorTest;
+    const { visitorTest: handedOver } = prepareDesignVisitorTestHandoff({
+        ...visitorTest, reach: 'page', pageAddress: 'https://store.example/checkout', comparisonVersionId: 'a', versions: [version!],
+    }, session.sessionId);
+    expect(handedOver.versions.map(({ versionId }) => versionId)).toEqual(['b']);
 });
 
 it('gives a saved Design one key for its Environment, whatever ID a device knows the Home by', () => {

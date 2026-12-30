@@ -30,7 +30,8 @@ import { DesignPanelCard, DesignPanelCardStatus, type DesignPanelMix, type Desig
 import { designMixPart, designMixPartKey, toggleDesignMixPart } from './editor/designNavigation.js';
 import { sameDesignRevision, type DesignImprovementRoundIdentity, type DesignRevisionReadOptions, type DisplayedDesignRevision } from './designDisplayedRevision.js';
 import { createDesignPanelStartControl } from './designPanelStartControl.js';
-import { readDesignPanelVisitorTest, type DesignPanelVisitorTest } from '../workflows/designPanelVisitorTest.js';
+import { readDesignPanelVisitorTest, type DesignPanelVisitorReach, type DesignPanelVisitorTest } from '../workflows/designPanelVisitorTest.js';
+import { pageVersionIds } from '../actions/designVisitorTest.js';
 import { designPanelEngineFor } from './designWorkIntents.js';
 import { designWorkWithEffectiveViewports } from './editor/designWorkProjection.js';
 import type { DesignMixPart } from './editor/designNavigation.js';
@@ -52,7 +53,7 @@ export type DesignPanelCandidateSelection = Readonly<{
     refinement?: DisplayedDesignRevision['refinement'];
 }>;
 
-type OpenCandidates = (candidate: DesignPanelCandidateSelection, candidates: readonly DesignPanelCandidateSelection[]) => void | Promise<void>;
+type OpenCandidates = (candidate: DesignPanelCandidateSelection, candidates: readonly DesignPanelCandidateSelection[]) => boolean | void | Promise<boolean | void>;
 type OpenLatest = (show?: (opened: DesignArtifactEditorOpened) => void) => Promise<void>;
 type MountInput = Readonly<{
     element: HTMLElement;
@@ -72,7 +73,7 @@ type MountInput = Readonly<{
      */
     inDetails?: Readonly<{ artifactId: string; round?: DesignImprovementRoundIdentity; onDone: (failure?: unknown) => void }>;
     onImplement: (candidate: DesignPanelCandidateSelection) => void | Promise<void>;
-    onBuildVersions?: (runId: string, visitorTest: DesignPanelVisitorTest, candidates: readonly DesignPanelCandidateSelection[]) => void | Promise<void>;
+    onBuildVersions?: (runId: string, visitorTest: DesignPanelVisitorTest, candidates: readonly DesignPanelCandidateSelection[]) => boolean | void | Promise<boolean | void>;
     prepareMix?: (parts: readonly DesignMixPart[], candidates: readonly DesignPanelCandidateSelection[], controls: {
         preview: (preview: DesignPanelMix | undefined) => void;
         clearSelection: () => Promise<void>;
@@ -463,11 +464,29 @@ function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement
         }
     }
 
-    const { onBuildVersions } = input;
+    const { onBuildVersions, mixDraft: draft } = input;
+    const [visitorDraft, setVisitorDraft] = useState<Awaited<ReturnType<DesignPanelMixDraft['read']>>>();
+    const onReach = visitorTest && draft && visitorDraft && !visitorDraft.visitorHandedOff
+        ? (selected: DesignPanelVisitorReach) => { void runControl(async () => {
+            const saved = await draft.changeReach(selected);
+            if (saved) setVisitorDraft(saved);
+            else {
+                const current = await draft.read();
+                if (current?.visitorHandedOff) setVisitorDraft(current);
+                else throw new Error(designMixDraftSaveFailure());
+            }
+        }); }
+        : undefined;
     const buildRows = visitorTest && onBuildVersions && !rows.some(({ variant }) => variant.status === 'queued' || variant.status === 'building')
         ? rows.filter(({ variant, selection }) => (!improvement || variant.id === focus)
             && variant.status === 'ready' && selection && !selection.retainedDraft)
         : [];
+    const pagePlaces = visitorTest ? pageVersionIds(visitorTest.comparisonVersionId).length : 0;
+    const tooManyForPage = buildRows.length > pagePlaces;
+    /** More designs than the page has places for all go with the release; none is left behind. */
+    const fitting = (way: DesignPanelVisitorReach | undefined) => way === 'page' && tooManyForPage ? 'release' : way;
+    const chosenReach = visitorDraft?.visitorReach ?? visitorTest?.reach;
+    const reach = visitorTest ? fitting(chosenReach) ?? 'release' : undefined;
     const onBuildThese = visitorTest && onBuildVersions && buildRows.length ? () => {
         void runControl(async () => {
             const candidates = await Promise.all(buildRows.map(async ({ index }) => {
@@ -477,7 +496,16 @@ function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement
                 }
                 return candidate;
             }));
-            if (!signal.aborted) await onBuildVersions(current.runId, visitorTest, candidates);
+            if (signal.aborted) return;
+            const { reachReason: _said, ...test } = visitorTest;
+            const handOver = async (selected: DesignPanelVisitorReach | undefined) => {
+                const way = fitting(selected);
+                return onBuildVersions(current.runId, way ? { ...test, reach: way } : test, candidates);
+            };
+            if (draft && reach) {
+                const saved = await draft.handoffVisitorTest(chosenReach, async selected => await handOver(selected) !== false);
+                if (!signal.aborted) setVisitorDraft(saved);
+            } else await handOver(chosenReach);
         });
     } : undefined;
 
@@ -509,7 +537,6 @@ function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement
     }
     const refreshOnActivity = useEffectEvent(refreshVisible);
     const refreshExploreOnMount = useEffectEvent(refreshExplore);
-    const draft = input.mixDraft;
 
     function reconcileDraft(value: { selecting: boolean; parts: readonly DesignMixPart[] }) {
         if (!value.selecting || !sameMixParts(latestSelection.current.parts, value.parts)) {
@@ -534,6 +561,7 @@ function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement
                 if (!value || retired || latestRead !== read || written !== draftWrites.current) return;
                 delete written.baseParts;
                 reconcileDraft(value);
+                if (visitorTest) setVisitorDraft(value);
             });
         }
         readDraft();
@@ -546,7 +574,7 @@ function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement
         const visits = new AbortController();
         draft?.onReturn(readDraft, visits.signal);
         return () => { retired = true; visits.abort(); cleanup?.(); };
-    }, [input, draft]);
+    }, [input, draft, visitorTest]);
     const selectionEnded = !mixOpen && !mixPreview;
     useEffect(() => { if (selectionEnded) inDetails?.onDone(); }, [selectionEnded, inDetails]);
 
@@ -770,7 +798,7 @@ function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement
             onFocusVariant={id => { setFocus(id); if (focusedStale) setStale(undefined); }}
             onOpenInDetails={openInDetails}
             onImplement={id => { void actOn(find(id), implement); }}
-            visitorTest={Boolean(visitorTest)} onBuildThese={onBuildThese}
+            visitorTest={Boolean(visitorTest)} onBuildThese={onBuildThese} reach={reach} reachReason={visitorDraft?.visitorReach || reach !== (visitorTest?.reach ?? 'release') ? undefined : visitorTest?.reachReason} pagePlaces={tooManyForPage ? pagePlaces : undefined} onReach={onReach}
             onRefine={input.onRefine ? id => { void actOn(find(id), candidate => refine(candidate)); } : undefined}
             onFeedbackPart={input.onFeedbackPart && canPick ? (id, part, audience) => {
                 actOnPart(find(id), part, (candidate, pinned) => input.onFeedbackPart?.(candidate, pinned, audience));

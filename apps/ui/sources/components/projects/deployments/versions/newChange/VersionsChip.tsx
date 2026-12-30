@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { useObservedMachineAgents } from '@/agents/machineAgents/useMachineAgents';
 import { MachineAgentMark } from '@/components/machines/agents/MachineAgentMark';
@@ -23,18 +23,24 @@ const COUNT_TABS = COUNTS.map((count) => ({ id: count, label: count }));
 /** The Agent the composer starts, as it reports it. */
 export type ComposerAgent = Readonly<{ agentId: string; label: string; machineId: string | null }>;
 
+/** On the live page, built into the app, or as the Agent finds best for the page. */
+export type VersionsReach = 'agent' | 'page' | 'release';
+
 export type VersionsChoice = Readonly<{
     versions: number;
     onVersions: (versions: number) => void;
     /** Who draws besides the composer's own Agent; null when it draws all of them. */
     drawWith: VersionDrawer | null;
     onDrawWith: (drawer: VersionDrawer | null) => void;
+    reach: VersionsReach;
+    onReach: (reach: VersionsReach) => void;
 }>;
 
 type Choice = VersionsChoice & Readonly<{ serverId: string; agent: ComposerAgent | null }>;
 
-/** How many versions, and who draws them. */
-export const VersionsChoiceContent = React.memo(function VersionsChoiceContent({ versions, onVersions, drawWith, onDrawWith, serverId, agent }: Choice) {
+/** How many versions, who draws them, and how they get to visitors. */
+export const VersionsChoiceContent = React.memo(function VersionsChoiceContent({ versions, onVersions, drawWith, onDrawWith, reach, onReach, serverId, agent }: Choice) {
+    const { theme } = useUnistyles();
     const { agents } = useObservedMachineAgents({ serverId, machineId: agent?.machineId });
     const step = React.useMemo((): SelectionListStep | null => {
         if (!agent) return null;
@@ -49,6 +55,15 @@ export const VersionsChoiceContent = React.memo(function VersionsChoiceContent({
             })),
         ] }] };
     }, [agent, agents, onDrawWith, serverId]);
+    const agentName = agent?.label ?? null;
+    const reachStep = React.useMemo((): SelectionListStep => {
+        const icon = (name: 'sparkle' | 'lightning' | 'rocket') => function ReachIcon() { return <Icon name={name} size={18} color={theme.colors.text.secondary} />; };
+        return { id: `${CHIP_KEY}.reach`, sections: [{ kind: 'static', id: 'reach', title: t('pageChanges.reach'), options: [
+            ...(agentName === null ? [] : [{ id: 'agent', label: t('pageChanges.reachAgent', { agent: agentName }), subtitle: t('pageChanges.reachAgentBody'), icon: icon('sparkle'), onSelect: () => onReach('agent') }]),
+            { id: 'page', label: t('pageChanges.reachPage'), subtitle: t('pageChanges.reachPageBody'), icon: icon('lightning'), onSelect: () => onReach('page') },
+            { id: 'release', label: t('pageChanges.reachRelease'), subtitle: t('pageChanges.reachReleaseBody'), icon: icon('rocket'), onSelect: () => onReach('release') },
+        ] }] };
+    }, [agentName, onReach, theme]);
     return (
         <View testID="new-change.versions-choice">
             <View style={styles.count}>
@@ -56,6 +71,7 @@ export const VersionsChoiceContent = React.memo(function VersionsChoiceContent({
                 <SegmentedTabBar tabs={COUNT_TABS} activeTabId={String(versions)} role="radiogroup" testIDPrefix="new-change.versions" onSelectTab={(count) => onVersions(Number(count))} />
             </View>
             {step ? <SelectionList rootStep={step} selectedOptionId={drawWith?.agentId ?? agent?.agentId} onSelect={() => {}} onRequestClose={() => {}} optionPresentation="menu" /> : null}
+            {onReach ? <SelectionList rootStep={reachStep} selectedOptionId={reach} onSelect={() => {}} onRequestClose={() => {}} optionPresentation="menu" /> : null}
         </View>
     );
 });
@@ -70,7 +86,7 @@ export function createVersionsChip(choice: Choice): AgentInputExtraActionChip {
         controlId: 'organization',
         placement: { id: CHIP_KEY, title, icon: 'sparkle', defaultPlacement: 'pinned', hasContent: true },
         labelPolicy: 'always',
-        stabilityKey: `${choice.versions}:${choice.drawWith?.agentId ?? ''}:${choice.agent?.agentId ?? ''}`,
+        stabilityKey: `${choice.versions}:${choice.drawWith?.agentId ?? ''}:${choice.agent?.agentId ?? ''}:${choice.reach}`,
         collapsedContentPopover: {
             title: t('pageChanges.versionsMenu'), label, header: { title: t('pageChanges.versionsMenu'), placement: 'label' }, openOnHover: false,
             icon: (tint) => normalizeNodeForView(<Icon name="sparkle" size={AGENT_INPUT_MENU_ICON_SIZE_PX} color={tint} />),
@@ -87,7 +103,7 @@ export function createVersionsChip(choice: Choice): AgentInputExtraActionChip {
 }
 
 const styles = StyleSheet.create((theme) => ({
-    count: { paddingHorizontal: theme.space.s14, paddingTop: theme.space.s12, paddingBottom: theme.space.s4, gap: theme.space.s8 },
+    count: { paddingHorizontal: theme.space.s12, paddingTop: theme.space.s12, paddingBottom: theme.space.s4, gap: theme.space.s8 },
     label: { color: theme.colors.text.secondary },
     pair: { width: 18, height: 18 },
     pairFirst: { position: 'absolute', left: 0, top: 0 },

@@ -166,12 +166,14 @@ const pageEditorEntry = z.strictObject({
         z.strictObject({ kind: z.literal('event'), rule: DeploymentPageEventRulePayloadV1Schema }),
     ]),
 });
+export const DEPLOYMENT_PAGE_EDITOR_VERSION_IDS_V1 = ['a', 'b', 'c', 'd'] as const;
+const pageEditorVersion = z.strictObject({
+    id: z.enum(DEPLOYMENT_PAGE_EDITOR_VERSION_IDS_V1), name: z.string().optional(), entries: z.array(pageEditorEntry),
+});
 const pageEditorDraft = z.strictObject({
     pageAddress: z.url({ protocol: /^https?$/ }),
     where: z.union([z.literal('thisPage'), z.strictObject({ pattern: z.string() })]),
-    versions: z.array(z.strictObject({
-        id: z.enum(['a', 'b', 'c', 'd']), name: z.string().optional(), entries: z.array(pageEditorEntry),
-    })),
+    versions: z.array(pageEditorVersion),
 });
 export const DeploymentVersionDraftV1Schema = z.object({
     title: z.string().nullable(), sentence: z.string().nullable(),
@@ -193,17 +195,28 @@ export const DeploymentVersionDraftV1Schema = z.object({
     pageEditor: pageEditorDraft.optional(),
 }).strict();
 export type DeploymentVersionDraftV1 = z.infer<typeof DeploymentVersionDraftV1Schema>;
+const pageEditorActionDraft = pageEditorDraft.extend({
+    versions: z.array(pageEditorVersion.extend({
+        entries: z.array(pageEditorEntry.extend({
+            by: pageEditorEntry.shape.by.optional().describe('Omit for edits saved by an Agent. The host sets the calling Agent as author.'),
+        })),
+    })),
+});
 const writeFields = { serverId: identifier, environmentId: identifier, key: storedText, expectedRevision: revision };
 export type DeploymentVersionSaveInputV1 = z.infer<typeof DeploymentVersionSaveInputV1Schema>;
-export const DeploymentVersionSaveInputV1Schema = z.object({
+export const DeploymentVersionSaveActionInputV1Schema = z.object({
     ...writeFields, expectedRevision: revision.nullable(), serving: DeploymentVersionPublicationV1Schema.optional(),
-    content: contentRef.optional(), draft: DeploymentVersionDraftV1Schema.optional(),
+    content: contentRef.optional(), draft: DeploymentVersionDraftV1Schema.extend({ pageEditor: pageEditorActionDraft.optional() }).optional(),
     originDomains: z.array(z.object({ origin, domainId: identifier }).strict()).optional(),
     keepOnPurpose: z.boolean().optional(),
     pageFiles: z.array(DeploymentPageVersionDraftV1Schema).optional(),
 }).strict().refine(value => !value.content || !value.draft, 'Use either a draft or an Artifact revision')
     .refine(value => !!(value.serving || value.content || value.draft || value.keepOnPurpose !== undefined), 'Supply published values, a preference or a private draft')
     .refine(value => !value.pageFiles || !!value.serving, 'Page files require a publication');
+export type DeploymentVersionSaveActionInputV1 = z.infer<typeof DeploymentVersionSaveActionInputV1Schema>;
+export const DeploymentVersionSaveInputV1Schema = DeploymentVersionSaveActionInputV1Schema.safeExtend({
+    draft: DeploymentVersionDraftV1Schema.optional(),
+});
 export const DeploymentVersionHostedCountedPlanV1Schema = z.strictObject({
     decision: comparisonDecision, comparison: asProtocolZod(AnalyticsBoundVersionComparisonV1Schema),
 });

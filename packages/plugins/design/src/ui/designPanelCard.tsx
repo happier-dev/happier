@@ -41,6 +41,7 @@ import { designFrameViewports, designViewports } from './editor/designWorkProjec
 import { resolveDesignFrameModeId } from '../render/resolveDesignRenderScene.js';
 import { say, sayCount, inSentence } from './designText.js';
 import { sayNodes } from './designTextNodes.js';
+import type { DesignPanelVisitorReach } from '../workflows/designPanelVisitorTest.js';
 import { designPanelReviewBasisDisclosure, type DesignPanelImproveReviewBasis } from '../workflows/designPanelResults.js';
 
 export type DesignPanelPreview = Readonly<{
@@ -144,6 +145,12 @@ export type DesignPanelCardProps = Readonly<{
   onImplement: (variantId: string) => void;
   /** These designs become versions of a page that visitors try: they are built together, not one by one. */
   visitorTest?: boolean;
+  /** How the designs get to visitors, and the Agent's sentence about it while its own choice stands. */
+  reach?: DesignPanelVisitorReach;
+  reachReason?: string;
+  /** How many designs the page can take, when these are more. */
+  pagePlaces?: number;
+  onReach?: (reach: DesignPanelVisitorReach) => void;
   /** Builds every ready design; absent while one is still being drawn. */
   onBuildThese?: () => void;
   onRefine?: (variantId: string) => void;
@@ -612,6 +619,12 @@ function mixSentence(parts: readonly DesignMixPart[], variants: readonly DesignP
   return named.length < 2 ? named.join('') : say('plugins.design.ui.and', '{list} and {last}', { list: named.slice(0, -1).join(', '), last: named.at(-1)! });
 }
 
+/** How the designs get to visitors: over the live page, or built into the app. */
+const REACH = {
+  page: { icon: 'bolt', goes: () => say('plugins.design.ui.goesOntoThePage', 'Goes onto your page. No release needed.'), title: () => say('plugins.design.ui.reachPage', 'Right away, on the page'), body: () => say('plugins.design.ui.reachPageBody', 'No release. What the page sends has to stay the same.') },
+  release: { icon: 'rocket', goes: () => say('plugins.design.ui.goesWithNextRelease', 'Goes out with your next release.'), title: () => say('plugins.design.ui.reachRelease', 'With your next release'), body: () => say('plugins.design.ui.reachReleaseBody', 'Built into your app. Everything can change.') },
+} as const;
+
 function CardMenu({ items }: {
   items: readonly (Readonly<{ icon: DesignIconName; text: string; detail?: string; onPress: () => void; narrow?: boolean }> | null)[];
 }) {
@@ -761,7 +774,7 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
   ];
 
   if (props.density === 'B') {
-    const { mix, selecting, stale, visitorTest } = props;
+    const { mix, selecting, stale, visitorTest, reach, reachReason, pagePlaces, onReach } = props;
     const previewHeight = props.inDetails ? '100%' : DESIGN_PANEL_CARD_PREVIEW_HEIGHT;
     // A first round has nothing to tell apart: the round reference appears from round 2 on.
     const round = props.round && props.round.number > 1 ? props.round : undefined;
@@ -1222,10 +1235,27 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
           <footer className="dpc-foot">
             {visitorTest && !mix && !selecting && !stale && ready ? (
               <p className="dpc-goes">
-                {drawing ? <i className="dce-spin" /> : <DesignIcon name="rocket" size={16} />}
+                {drawing ? <i className="dce-spin" /> : <DesignIcon name={REACH[reach ?? 'release'].icon} size={16} />}
                 <span>{drawing
                   ? say('plugins.design.ui.ofReady', '{count} of {count2} ready', { count: props.variants.filter(({ status }) => status === 'ready').length, count2: props.variants.length })
-                  : say('plugins.design.ui.goesOutWithYourNextRelease', 'Goes out with your next release. Visitors keep today’s page until you start the test.')}</span>
+                  : <>
+                    {reachReason ?? REACH[reach ?? 'release'].goes()}
+                    {onReach ? (
+                      <>
+                        {' '}
+                        <DesignMenu label={say('plugins.design.ui.howDesignsReach', 'How the designs reach your visitors')} triggerLabel={say('plugins.design.ui.change', 'Change')} trigger={say('plugins.design.ui.change', 'Change')} triggerClassName="dpc-link" menuClassName="dpc-pmenu">
+                          {close => (['page', 'release'] as const).map(way => (
+                            <button key={way} type="button" role="menuitemradio" aria-checked={way === (reach ?? 'release')} className="dce-mi2" disabled={way === 'page' && pagePlaces !== undefined} onClick={() => { close(); onReach(way); }}>
+                              <DesignIcon name={REACH[way].icon} size={16} />
+                              <span className="dce-mit t"><b>{REACH[way].title()}</b><em>{way === 'page' && pagePlaces !== undefined
+                                ? say('plugins.design.ui.reachPageTooMany', 'On the page you can try up to {count} of these at once.', { count: pagePlaces }) : REACH[way].body()}</em></span>
+                              {way === (reach ?? 'release') ? <DesignIcon name="check" size={14} /> : null}
+                            </button>
+                          ))}
+                        </DesignMenu>
+                      </>
+                    ) : null}
+                  </>}</span>
               </p>
             ) : null}
             {foot}
@@ -1398,6 +1428,8 @@ export const DESIGN_PANEL_CARD_CSS = `
 .dpc-part em{right:0;border-radius:9px;background:var(--dce-text);color:var(--dce-base)}
 .dpc .dpc-pmenu{width:300px;max-width:calc(100vw - 16px);padding:6px}
 .dpc-pmenu .dce-mi2{height:34px;gap:10px;padding:0 8px;font-size:var(--dce-body-size)}
+.dpc-pmenu .dce-mi2:has(.dce-mit){height:auto;padding:8px;gap:12px}.dpc-pmenu .dce-mit{white-space:normal}.dpc-pmenu .dce-mit b{color:var(--dce-text)}
+.dpc-pmenu .dce-mi2:disabled:has(.dce-mit){opacity:1}.dpc-pmenu .dce-mi2:disabled :is(b,svg){color:var(--dce-text3)}
 .dpc-pmenu .dce-mi2 svg,.dpc-part-sheet .dce-mi2 svg{color:var(--dce-text2)}
 .dpc-part-sheet .dce-mi2{width:100%;min-height:44px;font-size:var(--dce-body-size)}
 .dpc-pmh{display:flex;align-items:baseline;gap:6px;min-width:0;padding:6px 8px 8px}

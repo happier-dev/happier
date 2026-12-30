@@ -13,7 +13,7 @@ import { createFrontDoorActionExecute, type FrontDoorActionExecute } from '@/syn
 import type { DeploymentTestAddress } from './useDeploymentTestLinks';
 import type { DeploymentVersionView } from './deploymentVersionViews';
 
-type VisitorTest = Readonly<{ key: string; environment: DeploymentEnvironmentRefV1; comparisonVersionId: string }>;
+type VisitorTest = Readonly<{ key: string; environment: DeploymentEnvironmentRefV1; comparisonVersionId: string; reach?: 'page'; pageAddress?: string }>;
 export type DeploymentPageRedesign = Readonly<{
     pageAddress: string;
     editAddress: string;
@@ -61,7 +61,9 @@ export function prepareDeploymentAnotherRound(
     const choice = version.choices.find(({ id }) => id === versionId);
     if (!choice) return unavailable('version_unavailable');
     const { serverId, accountId } = lifetime.scope;
-    const visitorTest: VisitorTest = { key: version.key, environment: { ...address, serverId }, comparisonVersionId: versionId };
+    const visitorTest: VisitorTest = { key: version.key, environment: { ...address, serverId }, comparisonVersionId: versionId,
+        // What stands on the live page goes on there.
+        ...(choice.value.kind === 'page' && version.pageAddress ? { reach: 'page' as const, pageAddress: version.pageAddress } : {}) };
     const design = version.links?.designs?.find(link => link.versionId === versionId);
     if (design) {
         if (!areServerProfileIdentifiersEquivalent(design.ref.serverId, serverId)) return unavailable('design_on_another_home');

@@ -161,13 +161,13 @@ beforeAll(() => {
 afterEach(() => act(async () => { for (const dispose of disposers.splice(0)) dispose(); }));
 
 
-it('Builds a visitor panel after redrawing, using the shown revisions and one Session message per selection', async () => {
+it.each([undefined, 'page'] as const)('builds a visitor panel with reach=%s after redrawing, using the shown revisions and one Session message per selection', async (reach) => {
     let refuseDesign = true;
     const home = await createDesignMixFixture({ targetSession: session });
     onTestFinished(home.dispose);
     const visitorTest = { key: 'checkout_delivery', environment: {
         serverId: session.serverId, projectSourceId: 'storefront', environmentId: 'checkout-production',
-    } };
+    }, ...(reach === 'page' ? { reach, pageAddress: 'https://storefront.example/checkout' } : {}) };
     const first = pinned('first');
     const second = pinned('second');
     const priorRunId = 'c0dd63be-eb6b-47b6-9c75-4f1439f529ac';
@@ -276,10 +276,11 @@ it('Builds a visitor panel after redrawing, using the shown revisions and one Se
     expect(home.sends[1]).toEqual(home.sends[0]);
     expect(repeated?.localId).toBe(initial?.localId);
     expect(new Set(home.messageWrites.map(write => write.localId)).size).toBe(1);
-    expect(initial?.message).toContain('variant("checkout_delivery", original)');
+    expect(initial?.message).toContain(reach === 'page' ? 'draft.pageEditor' : 'variant("checkout_delivery", original)');
     expect(initial?.message).toContain('deployment.version.save');
     expect(await deliveredFrame(home)).toEqual({ intent: 'visitor_test', ...visitorTest, versions: [
-        { versionId: 'design-1', selection: refined }, { versionId: 'design-3', selection: second },
+        { versionId: reach === 'page' ? 'a' : 'design-1', selection: refined },
+        { versionId: reach === 'page' ? 'b' : 'design-3', selection: second },
     ] });
     const changed = await refine('Another shown delivery design');
     await act(async () => build()!.click());
@@ -289,6 +290,27 @@ it('Builds a visitor panel after redrawing, using the shown revisions and one Se
 
     const ordinary = await fixture(async () => get({ finished: true, output: results }));
     expect(ordinary.button('Build these')).toBeUndefined();
+});
+
+it.each([true, false])('builds every design with the next release when the page has too few places for them, with a saved draft: %s', async (savesDraft) => {
+    const visitorTest = { key: 'checkout_delivery', comparisonVersionId: 'a', reach: 'page', reachReason: 'Only words change, so it goes onto your page.',
+        pageAddress: 'https://storefront.example/checkout',
+        environment: { serverId: session.serverId, projectSourceId: 'storefront', environmentId: 'checkout-production' } };
+    const onBuildVersions = vi.fn(async () => true);
+    const panel = await fixture(async () => get({ finished: true, inputs: { visitorTest },
+        output: { variants: [0, 1, 2, 3].map(index => candidate(index, variantRef(`design-${index}`, 2))) } }), launchInput, undefined, undefined, {
+        onBuildVersions, ...(savesDraft ? { mixDraft: designPanelMixDraft({ deviceState: async () => ({ status: 'ready', value: null }) }, session.sessionId, runId, { signal: new AbortController().signal }) } : {}),
+    });
+    expect(panel.element.textContent).toContain('Goes out with your next release.');
+    expect(panel.element.textContent).not.toContain(visitorTest.reachReason);
+    if (savesDraft) {
+        await act(async () => panel.button('Change').click());
+        const [page] = panel.element.querySelectorAll<HTMLButtonElement>('[role=menuitemradio]');
+        expect(page!.disabled).toBe(true);
+        expect(page!.textContent).toContain('up to 3');
+    }
+    await act(async () => panel.button('Build these').click());
+    expect(onBuildVersions).toHaveBeenCalledExactlyOnceWith(runId, expect.objectContaining({ reach: 'release' }), [0, 1, 2, 3].map(index => expect.objectContaining({ index })));
 });
 
 it('starts a new round from the accepted preceding request and uses explicit counts and engines', async () => {

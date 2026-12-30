@@ -42,7 +42,7 @@ const panelInputs = z.strictObject({
     engines: z.array(engineSelection).min(1),
     judgeEngine: engineSelection.nullish(),
     keep: z.array(DesignPanelKeepSchema).optional(),
-    visitorTest: DesignPanelVisitorTestSchema.describe('For designs that become versions of a page tried with visitors. Pass the Environment on this Session’s Home and the short key for variant(key, original).').optional(),
+    visitorTest: DesignPanelVisitorTestSchema.describe('For designs that become versions of a page tried with visitors. Pass the Environment on this Session’s Home and the short key for the test. For a live page, include its exact pageAddress. When you choose reach yourself, say in reachReason how the designs go out and why: one short sentence in the person’s language.').optional(),
 });
 const generationInput = z.strictObject({
     directions: z.array(z.string()).min(1).optional(),
