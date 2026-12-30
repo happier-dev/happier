@@ -4119,6 +4119,7 @@ const addFlowsTranslations = { ja: {
         connectAnotherTitle: '別のマシンを接続',
         connectThisMachineTitle: 'このマシンを接続',
         commandLabel: 'コマンド',
+        commandInstallsFromHome: 'この Home にあるバージョンの Happier をインストールします。',
         detectedOsNamed: ({ os }) => `検出: ${os}`,
         useHomeLinkInstead: '代わりにHomeのリンクを使う',
         useCommandInstead: '代わりにコマンドを実行',

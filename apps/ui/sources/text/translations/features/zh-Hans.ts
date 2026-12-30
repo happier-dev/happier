@@ -4064,6 +4064,7 @@ const addFlowsTranslations = { 'zh-Hans': {
         connectAnotherTitle: '连接另一台机器',
         connectThisMachineTitle: '连接这台机器',
         commandLabel: '命令',
+        commandInstallsFromHome: '安装这个 Home 提供的 Happier 版本。',
         detectedOsNamed: ({ os }) => `已检测：${os}`,
         useHomeLinkInstead: '改用 Home 链接',
         useCommandInstead: '改为运行一条命令',

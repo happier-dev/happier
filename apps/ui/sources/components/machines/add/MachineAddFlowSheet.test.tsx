@@ -508,6 +508,41 @@ describe('Connect a machine, as a flow sheet', () => {
     await screen.unmount();
   });
 
+  it('says the command installs the version from this Home, for the systems this Home serves', async () => {
+    const { screen } = await renderSheet({
+      guestCli: { source: 'home-payload', line: '0.3', channel: 'publicdev', payloads: [
+        { target: { os: 'linux', arch: 'x64' }, sha256: '4b'.repeat(32), url: '/v1/runtime/guest-cli/payloads/linux/x64' },
+      ] },
+    });
+    await screen.pressByTestIdAsync('machine-add-sheet.choice:anotherComputer');
+    await flushHookEffects({ cycles: 5 });
+    await screen.pressByTestIdAsync('machine-add-sheet.primary');
+    await waitForHomeGovernance(() => expect(screen.findAllByTestId('machine-add-sheet.command').length).toBeGreaterThan(0));
+    await screen.pressByTestIdAsync('machine-add-sheet.command.os:linux');
+    expect(screen.findAllByTestId('machine-add-sheet.commandInstallsFromHome').length).toBeGreaterThan(0);
+    expect(screen.getTextContent()).toContain(t('addFlows.commandInstallsFromHome'));
+    // This Home serves nothing for macOS, so there is no command to describe.
+    await screen.pressByTestIdAsync('machine-add-sheet.command.os:macos');
+    expect(screen.findAllByTestId('machine-add-sheet.commandInstallsFromHome')).toHaveLength(0);
+    await screen.pressByTestIdAsync('machine-add-sheet.command.os:linux');
+    expect(screen.findAllByTestId('machine-add-sheet.commandInstallsFromHome').length).toBeGreaterThan(0);
+    await screen.unmount();
+  });
+
+  it('does not say so for a command that installs a published release', async () => {
+    const { screen } = await renderSheet({ guestCli: { source: 'public-release', line: '0.3', channel: 'stable' } });
+    await screen.pressByTestIdAsync('machine-add-sheet.choice:anotherComputer');
+    await flushHookEffects({ cycles: 5 });
+    await screen.pressByTestIdAsync('machine-add-sheet.primary');
+    for (const os of ['macos', 'linux', 'windows']) {
+      await waitForHomeGovernance(() => expect(screen.findAllByTestId(`machine-add-sheet.command.os:${os}`).length).toBeGreaterThan(0));
+      await screen.pressByTestIdAsync(`machine-add-sheet.command.os:${os}`);
+      expect(screen.findAllByTestId('machine-add-sheet.command.code').length).toBeGreaterThan(0);
+      expect(screen.findAllByTestId('machine-add-sheet.commandInstallsFromHome')).toHaveLength(0);
+    }
+    await screen.unmount();
+  });
+
   it.each(['production', 'specimen'] as const)('handles Add another with an existing enrollment draft in %s', async surface => {
     const { readMachineAddFlowDraft, updateMachineAddFlowDraft } = await import('./machineAddFlowStore');
     const { Modal } = await import('@/modal');

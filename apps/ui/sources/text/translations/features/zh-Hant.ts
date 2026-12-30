@@ -4085,6 +4085,7 @@ const addFlowsTranslations = { 'zh-Hant': {
         connectAnotherTitle: '連線另一台機器',
         connectThisMachineTitle: '連線這台機器',
         commandLabel: '指令',
+        commandInstallsFromHome: '安裝這個 Home 提供的 Happier 版本。',
         detectedOsNamed: ({ os }) => `已偵測：${os}`,
         useHomeLinkInstead: '改用 Home 連結',
         useCommandInstead: '改為執行一條指令',

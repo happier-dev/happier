@@ -348,6 +348,34 @@ describe('Over SSH', () => {
     expect(byId(screen, `${PANE}.command`)).toHaveLength(0);
     await screen.unmount();
   });
+  it.each(['thisComputer', 'ssh', 'anotherComputer'] as const)('says beside the %s command that it installs the version from this Home', async initialPath => {
+    const serverId = await harness.addHome({ name: 'Source Home', serverUrl: 'https://source-home.example.test',
+      serverIdentityId: 'srv_source_home', accountId: 'owner' });
+    const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+    const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    const features = createRootLayoutFeaturesResponse({ capabilities: { guestCli: { source: 'home-payload', line: '0.3', channel: 'publicdev',
+      payloads: [{ target: { os: 'darwin', arch: 'arm64' }, sha256: '4b'.repeat(32), url: '/v1/runtime/guest-cli/payloads/darwin/arm64' }] } } });
+    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+    harness.answer(serverId, '/v1/features', { body: features });
+    harness.answer(serverId, '/v1/features/authenticated', { body: features });
+    const { MachineAddForm } = await import('./MachineAddForm');
+    const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+    const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
+      <MachineAddForm layout="panel" initialPath={initialPath} testID="form"
+        onClose={() => {}} onStartSession={() => {}} />
+    </InjectedAuthProvider>);
+    if (initialPath === 'anotherComputer') {
+      await waitForHomeGovernance(() => expect(byId(screen, `${PANE}.terminal`).length).toBeGreaterThan(0));
+      await act(async () => screen.pressByTestId(`${PANE}.terminal`));
+    }
+    if (initialPath === 'ssh') await typeHost('build-box');
+    await waitForHomeGovernance(() => expect(byId(screen, `${PANE}.command`).length).toBeGreaterThan(0));
+    await screen.pressByTestIdAsync(`${PANE}.command.os:macos`);
+    expect(byId(screen, `${PANE}.commandInstallsFromHome`).length).toBeGreaterThan(0);
+    await screen.pressByTestIdAsync(`${PANE}.command.os:linux`);
+    expect(byId(screen, `${PANE}.commandInstallsFromHome`)).toHaveLength(0);
+    await screen.unmount();
+  });
   it.each(['anotherComputer', 'ssh'] as const)('explains a controller-only Home before offering the %s journey', async initialPath => {
     const serverId = await harness.addHome({ name: 'Local Home', serverUrl: 'http://happier-agent-qa-unified-work-dev.localhost:3009',
       serverIdentityId: 'srv_local_home', accountId: 'owner' });

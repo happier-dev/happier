@@ -4195,6 +4195,7 @@ const addFlowsTranslations = { fr: {
         connectAnotherTitle: 'Connecter une autre machine',
         connectThisMachineTitle: 'Connecter cette machine',
         commandLabel: 'Commande',
+        commandInstallsFromHome: 'Installe la version de Happier de ce Home.',
         detectedOsNamed: ({ os }) => `Détecté : ${os}`,
         useHomeLinkInstead: 'Utiliser plutôt un lien vers le Home',
         useCommandInstead: 'Lancer plutôt une commande',

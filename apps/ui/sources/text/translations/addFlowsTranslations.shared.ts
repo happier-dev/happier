@@ -152,6 +152,7 @@ export type AddFlowsTranslation = Readonly<{
     connectAnotherTitle: string;
     connectThisMachineTitle: string;
     commandLabel: string;
+    commandInstallsFromHome: string;
     detectedOsNamed: (params: Readonly<{ os: string; }>) => string;
     useHomeLinkInstead: string;
     useCommandInstead: string;
@@ -314,6 +315,7 @@ export const addFlowsTranslationsEnglish = { en: {
         connectAnotherTitle: 'Connect another machine',
         connectThisMachineTitle: 'Connect this machine',
         commandLabel: 'Command',
+        commandInstallsFromHome: 'Installs the Happier version from this Home.',
         detectedOsNamed: ({ os }) => `Detected: ${os}`,
         useHomeLinkInstead: 'Use a Home link instead',
         useCommandInstead: 'Run one command instead',
