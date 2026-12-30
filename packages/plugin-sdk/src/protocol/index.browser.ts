@@ -69,7 +69,7 @@ export { DeploymentTargetProviderNativePreviewV1ProtocolSchema } from '../deploy
 export type { DeploymentTargetV1 } from './deploymentTargetContracts.js';
 export type { DeploymentV1 } from './deployment.js';
 export { DesignLintResultV1Schema } from './designLintReport.js';
-export { DiscussionAddressV1ProtocolSchema } from './taskClaims.js';
+export { DiscussionAddressV1ProtocolSchema, stripMarkdown } from './taskClaims.js';
 export type { DiscussionMessageContentV1 } from './discussionContent.js';
 export type { DiscussionMessagePartV1 } from './discussionContent.js';
 export { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from './actionApproval.js';

@@ -1,5 +1,6 @@
 import type { PluginClientActionHandler } from '@happier-dev/plugin-sdk/actions';
 import type { PluginClientApi } from '@happier-dev/plugin-sdk';
+import { stripMarkdown } from '@happier-dev/plugin-sdk/protocol';
 import { TRIAGE_SOURCE_PANEL_REVEAL_ACTION_V1, TRIAGE_SOURCE_PANEL_INSERT_ACTION_V1 } from '@happier-dev/triage-sources/runtime';
 import { invokeTriageMountedUiAction } from '../ui/mountedActions.js';
 import { TRIAGE_TASKS_OPEN_CREATE_ACTION_LOCAL_ID_V1, TriageOpenTaskDraftInputV1Schema,
@@ -23,7 +24,7 @@ import { TRIAGE_NATIVE_FAILURE_ACTION_LOCAL_ID_V1 } from './nativeFailureProtoco
 import { handleTriageNativeFailure } from './nativeFailure.js';
 
 function proposeMessageTaskTitle(quote: string | null | undefined): string | undefined {
-  const firstLine = quote?.split(/\r?\n/u).find(line => line.trim().length > 0)?.trim();
+  const firstLine = quote?.split(/\r?\n/u).map(line => stripMarkdown(line).trim()).find(line => line.length > 0);
   if (firstLine === undefined) return undefined;
   // A sentence terminal proposes the title; unpunctuated text stays intact in every host.
   return firstLine.match(/^.*?(?:[.!?](?=\s|$)|[\u3002\uFF01\uFF1F])/u)?.[0].trim() ?? firstLine;

@@ -659,7 +659,7 @@ function createTriagePlugin(): TriagePlugin {
       }, {
         id: TRIAGE_DISCUSSION_TASK_DETAILS_LOCAL_ID_V1,
         container: 'detailsTab', target: { kind: 'app' }, renderer: 'list-page',
-        instancePolicy: 'multiple', title: TRIAGE_DISPLAY_NAME, icon: 'change-open',
+        instancePolicy: 'multiple', title: { key: 'plugins.triage.tasks.title', fallback: 'Tasks' }, icon: 'task',
       }, {
         id: TRIAGE_RESOURCE_DETAILS_LOCAL_ID_V1,
         container: 'detailsTab', target: { kind: 'session' }, renderer: 'list-page',

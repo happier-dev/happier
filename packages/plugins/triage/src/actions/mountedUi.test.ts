@@ -103,6 +103,8 @@ it.each([
     expected: { title: 'Can the Session reconnect?' } },
   { name: 'non-Latin sentence boundary', fromMessage: true, input: {},
     selectedText: '接続を修正する。元の説明を保持する。', expected: { title: '接続を修正する。' } },
+  { name: 'formatted message', fromMessage: true, input: {},
+    selectedText: '## It is the **delivery price**. It was `4 pounds` lower.', expected: { title: 'It is the delivery price.' } },
   { name: 'blank message', fromMessage: true, input: {}, selectedText: '\n  \r\n', noProposedTitle: true, expected: {} },
   { name: 'explicit draft with a selected message', fromMessage: true, input: { title: 'Keep title', body: 'Explicit body' }, expected: { title: 'Keep title', body: 'Explicit body' } },
   { name: 'explicit empty title', fromMessage: true, input: { title: '' }, expected: { title: '' } },

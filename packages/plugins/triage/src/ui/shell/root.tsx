@@ -719,7 +719,9 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   // Agents membership needs relationship truth even when no live Session has answered.
   const sessionActivityUnavailable = sessionActivity.unavailable
     || (taskAudience === 'agents' && sessionActivity.linksStatus === 'unavailable');
-  const pageTitle = taskAudience === undefined ? TRIAGE_DISPLAY_NAME : text('plugins.triage.tasks.title', 'Tasks');
+  // A draft opened beside a Discussion has no list behind it: its way back is the Discussion.
+  const pageTitle = props.createDraft?.originDiscussion?.title
+    ?? (taskAudience === undefined ? TRIAGE_DISPLAY_NAME : text('plugins.triage.tasks.title', 'Tasks'));
   // Seeded with the location at mount; later host moves reach the queue as adoptions.
   const routeQueue = React.useMemo(() => createTriageRouteWriteQueueV1(hostApi, route.settled.subPath), [hostApi, route]);
   React.useEffect(() => {
