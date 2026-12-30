@@ -151,7 +151,8 @@ export function useProviderConnections(input: Readonly<{
             const checked = checks.get(row.connectionId);
             checks.delete(row.connectionId);
             if (!checked || isAccountProviderDeclarationDisabled(row.contributionKey, declarationContext)) return row;
-            const compatibility = checked.revision === row.revision && checked.compatibility.length > 0
+            const compatibility = checked.revision === row.revision
+                && (checked.compatibility.length > 0 || row.compatibility.length === 0)
                 ? checked.compatibility : row.compatibility;
             return checked.revision === row.revision && checked.displayName === row.displayName
                 && checked.displayNameMode === row.displayNameMode && compatibility === checked.compatibility ? checked
