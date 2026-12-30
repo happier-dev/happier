@@ -236,7 +236,7 @@ describe('W27-F UI Store, Inventory & Embed cost contracts', () => {
     });
 
     const screen = await renderScreen(
-      <StorePetListingController reference={{ kind: 'registry', sourceId: 'src-pets', itemId: 'pet-target' }} size="page" />,
+      <StorePetListingController reference={{ kind: 'registry', sourceId: 'src-pets', itemId: 'pet-target' }} size="page" removed={null} />,
     );
     try {
       expect(petListingRenderCounter.count).toBeGreaterThan(0);
