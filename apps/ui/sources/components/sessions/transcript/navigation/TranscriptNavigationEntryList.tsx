@@ -641,6 +641,7 @@ export const TranscriptNavigationEntryList = React.memo((props: TranscriptNaviga
                 style={styles.root}
                 contentContainerStyle={styles.content}
                 keyboardShouldPersistTaps="handled"
+                maintainVisibleContentPosition={KEEP_READER_POSITION}
                 initialNumToRender={16}
                 windowSize={7}
                 removeClippedSubviews={false}
@@ -648,6 +649,10 @@ export const TranscriptNavigationEntryList = React.memo((props: TranscriptNaviga
         </KeyboardView>
     );
 });
+
+// New turns are inserted above: hold the rows a scrolled reader is looking at, and show the new turn
+// when the reader is at the top.
+const KEEP_READER_POSITION = Object.freeze({ minIndexForVisible: 0, autoscrollToTopThreshold: 1 });
 
 function keyExtractor(row: TranscriptNavigationTimelineRow): string {
     return row.id;
