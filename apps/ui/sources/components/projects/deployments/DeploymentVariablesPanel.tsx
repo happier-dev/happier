@@ -239,7 +239,7 @@ export const DeploymentVariablesPanel = React.memo(
     }, [props.providerTargetKind, props.providerTargetLinkId, providerVariables, rows]);
     const tableRows = React.useMemo<readonly TableRow[]>(() => {
       const authored = new Set(rows.map(row => row.name));
-      return [...rows, ...(providerVariables ?? []).filter(fact => !authored.has(fact.key))
+      return [...rows, ...(providerVariables ?? []).filter(fact => fact.present && !authored.has(fact.key))
         .map(fact => ({ key: `platform:${fact.key}`, name: fact.key, platformOnly: true as const }))];
     }, [providerVariables, rows]);
     const rotated = React.useMemo(() => rotatedSecrets(props.secretRevisions ?? null), [props.secretRevisions]);

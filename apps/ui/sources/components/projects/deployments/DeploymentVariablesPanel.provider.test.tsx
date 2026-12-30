@@ -156,8 +156,12 @@ it.each([{ settlement: 'saved', choice: 'useOurs' }, { settlement: 'saved', choi
   const lifetime = { scope: { serverId, accountId: 'owner' }, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
   homes.answer(serverId, `GET /v1/deployments/environments/${detail.environment.id}`, {
     body: { ok: true, environment: detail.environment, targetLinks: [targetLink] } });
-  const metadata = { v: 1 as const, variables: [{ key: 'MODE', providerId: 'env-mode', present: true,
-    secret: true, owned: true, drift: 'changed' as const, providerRevision: 'provider-revision' }] };
+  const metadata = { v: 1 as const, variables: [
+    { key: 'MODE', providerId: 'env-mode', present: true,
+      secret: true, owned: true, drift: 'changed' as const, providerRevision: 'provider-revision' },
+    { key: 'REMOVED', providerId: 'env-removed', present: false, secret: true, owned: true, drift: 'changed' as const },
+    { key: 'EXTERNAL', providerId: 'env-external', present: true, secret: true, owned: false, drift: 'unknown' as const },
+  ] };
   const providerResponse = createDeferred<void>();
   const reads: unknown[] = [];
   const writes: unknown[] = [];
@@ -220,6 +224,8 @@ it.each([{ settlement: 'saved', choice: 'useOurs' }, { settlement: 'saved', choi
     expect(screen.findByTestId(key)).not.toBeNull();
   });
   expect(reads).toHaveLength(1);
+  expect(screen.getTextContent()).toContain('EXTERNAL');
+  expect(screen.getTextContent()).not.toContain('REMOVED');
   expect(screen.getTextContent()).not.toContain('provider-revision');
   await screen.pressByTestIdAsync(`${key}.${choice}`);
   await screen.pressByTestIdAsync('project-deployments.environment.variables.save');
