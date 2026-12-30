@@ -1100,7 +1100,8 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
             }
             api.actions.register(id, (value, context) => {
               const input = TriageLinkEntryToSessionInputV1Schema.parse(value);
-              invocations.push({ sessionId: input.sessionId, accountScope: context.accountScope });
+              const sessionId = 'sessionId' in input ? input.sessionId : input.claimSessionId;
+              invocations.push({ sessionId, accountScope: context.accountScope });
               linkRequestId = context.requestId;
               // Supply the source census and Account Collections at their service boundaries.
               const collection = ((definition: { id: string }) => {
@@ -1257,8 +1258,9 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
           return { type: 'pending', outcome: 'accepted', retryWithSameCreationKey: true, operation, sessionId: result.sessionId };
         });
       }
+      const promptStore = createNewSessionPromptStore(editedRequest);
       const params = buildCreateSessionHookParams({ draftId, draftScope, targetServerId: scope.serverId, router,
-        ...(task ? { promptStore: createNewSessionPromptStore(editedRequest) } : {}),
+        ...(task ? { promptStore } : {}),
         onStartAnother: () => presentedWithInvocationCounts.push(invocations.length),
         ...(docked ? { launchUserAttemptId: createRequestId, selectedMachine: createMachineFixture({ id: 'm1',
           operationProtocolCapabilities: { sessionSpawn: { protocolVersions: [1, 2, 3] } },
@@ -1300,7 +1302,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
           expect(sessionSpawnNewRpcSpy.mock.calls[0]?.[0].initialInput).toBeUndefined();
           if (takeRefusal) {
             expect(admittedMessages).toEqual([]);
-            expect(params.promptStore.getPrompt()).toBe(editedRequest);
+            expect(promptStore.getPrompt()).toBe(editedRequest);
             expect(readNewSessionDraftFromRepository({ scope, draftId })).toBeDefined();
             expect(router.push).not.toHaveBeenCalled();
             expect(router.replace).not.toHaveBeenCalled();

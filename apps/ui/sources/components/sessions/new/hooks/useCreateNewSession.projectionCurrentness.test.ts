@@ -9,6 +9,7 @@ import { createDeferred, renderHook, renderScreen } from '@/dev/testkit';
 import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { DEFAULT_SESSION_CAPABILITIES } from '@happier-dev/protocol/features/payload/capabilities/sessionCapabilities';
 import { createExistingSessionDirectoryPreflightResult, createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { AutomationDefinitionCreateRequestSchema, AutomationDefinitionDetailSchema, type AutomationDefinitionDetail } from '@happier-dev/protocol/automations/automationApiV3';
 import { createAuthoringMemoryHttpBoundary } from '@/dev/testkit/mocks/authoringMemoryHttp';
@@ -198,7 +199,10 @@ const runtime = installSessionPaneRuntimeTestHarness({
     // The Plain Home of every case; the App keeps the first answer it reads.
     features: () => createRootLayoutFeaturesResponse({ features: {
         encryption: { plaintextStorage: { enabled: true } }, e2ee: { keylessAccounts: { enabled: true } },
-    }, capabilities: { session: { pendingInput: { protocolVersion: PENDING_INPUT_PROTOCOL_VERSION_V5 } } } }),
+    }, capabilities: { session: {
+        ...DEFAULT_SESSION_CAPABILITIES,
+        pendingInput: { protocolVersion: PENDING_INPUT_PROTOCOL_VERSION_V5 },
+    } } }),
     request: async (url, init) => {
         const requestUrl = new URL(String(url));
         const kvResponse = await accountKv.handleFetch(String(url), init);
@@ -819,7 +823,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                 },
                 take: { expectedVersion: taskScenario === 'refused' ? 3 : 4, replaceAttempt: { sessionId: 'earlier-session' } },
                 promptText: 'Original Task instructions', profileId: null, agentTarget: target,
-                checkoutIntent: 'none', placement: null, candidates: [],
+                checkoutIntent: 'none', placement: null,
             })).toEqual({ status: 'seeded' });
             const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
             expect(readNewSessionDraftFromRepository({ scope, draftId })?.postCreateAction).toMatchObject({

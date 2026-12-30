@@ -22,6 +22,7 @@ import { PluginEventAutomationSetupResultV1Schema } from '@happier-dev/protocol/
 import { WorkflowRunListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { WorkflowTriggerListResultV1Schema, WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { TranscriptRawRecordV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
+import { WorkerUpdateV1Schema } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { connectUiTriageActionClient } from '@happier-tests/ui-action-client';
 import { afterAll, beforeAll, expect, it } from 'vitest';
@@ -457,7 +458,7 @@ it('takes only the open part of saved live Work through Ready Automation after a
   const proxy = home.requestProxy;
   if (!proxy) throw new Error('Task HTTP recording is unavailable');
   const saveWrites = (request: RecordedHttpProxyRequest) =>
-    isKvWrite(request) && request.body?.text.includes('"key":"todo.plan-');
+    isKvWrite(request) && request.body?.text.includes('"key":"todo.plan-') === true;
 
   const connect = async () => {
     const client = await connectUiTriageActionClient({
@@ -503,7 +504,7 @@ it('takes only the open part of saved live Work through Ready Automation after a
         const event = content.type === 'event' ? content.data
           : content.type === 'acp' && content.data.type === 'event' ? content.data.data : undefined;
         if (!event || typeof event !== 'object' || !('type' in event) || event.type !== 'worker-update') continue;
-        const { update } = event;
+        const update = WorkerUpdateV1Schema.parse('update' in event ? event.update : undefined);
         if (update.workerKind === 'execution_run' && update.workerId === returned && update.ownerState === 'succeeded') {
           return readWorkerResult(update).text;
         }

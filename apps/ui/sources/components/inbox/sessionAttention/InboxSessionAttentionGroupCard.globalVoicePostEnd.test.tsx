@@ -477,14 +477,18 @@ describe('global Voice post-End permission custody', () => {
     async function renderTaskQuestion(sessionIds: readonly string[], detail?: (sessionId: string) => React.ReactNode) {
         const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
         const { createPluginUiPrivatePresentationHost } = await import('@/components/plugins/surfaces/pluginUiPrivatePresentationHost');
+        const { PluginUiPresentationHostProviderInternal } = await import('../../../../../../packages/plugin-ui/src/presentationHost/context');
+        const { SessionQuestion } = await import('@happier-dev/plugin-ui/components');
         const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
         const { accountLifetime } = await captureLazyActionAccountContext(serverIdA);
         const host = createPluginUiPrivatePresentationHost(undefined, { automations: {
             accountLifetime, target: { kind: 'app' }, isCurrent: accountLifetime.isCurrent,
         } });
-        return renderScreen(<AppPaneProvider>{host.renderSessionQuestion?.({
-            candidates: sessionIds.map(sessionId => ({ sessionId, detail: detail?.(sessionId) })),
-        })}</AppPaneProvider>);
+        return renderScreen(<AppPaneProvider>
+            <PluginUiPresentationHostProviderInternal host={host}>
+                <SessionQuestion candidates={sessionIds.map(sessionId => ({ sessionId, detail: detail?.(sessionId) }))} />
+            </PluginUiPresentationHostProviderInternal>
+        </AppPaneProvider>);
     }
 
     function createTaskQuestionSession(id: string, requestId: string): Session {
