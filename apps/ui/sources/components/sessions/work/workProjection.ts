@@ -138,24 +138,46 @@ export function resolveWorkMachineNotices(input: Readonly<{
  * whose difference already sits in its first two words, or that has none, is `null`: it truncates at
  * the end as usual.
  */
+function sharedPrefixLength(left: string, right: string): number {
+    const limit = Math.min(left.length, right.length);
+    let length = 0;
+    while (length < limit && left.charCodeAt(length) === right.charCodeAt(length)) length += 1;
+    return length;
+}
+
 export function resolveWorkTitleTailStarts(titles: readonly string[]): readonly (number | null)[] {
-    return titles.map((title, index) => {
-        let shared = 0;
-        for (let other = 0; other < titles.length; other += 1) {
-            if (other === index) continue;
-            const candidate = titles[other]!;
-            const limit = Math.min(title.length, candidate.length);
-            let length = 0;
-            while (length < limit && title[length] === candidate[length]) length += 1;
-            if (length > shared) shared = length;
+    const count = titles.length;
+    if (count === 0) return [];
+    if (count === 1) return [null];
+    const entries = new Array<{ title: string; index: number }>(count);
+    for (let index = 0; index < count; index += 1) {
+        entries[index] = { title: titles[index]!, index };
+    }
+    entries.sort((left, right) => (left.title < right.title ? -1 : left.title > right.title ? 1 : 0));
+
+    const result = new Array<number | null>(count);
+    let prevShared = 0;
+    for (let sortedIndex = 0; sortedIndex < count; sortedIndex += 1) {
+        const { title, index } = entries[sortedIndex]!;
+        const nextShared = sortedIndex + 1 < count
+            ? sharedPrefixLength(title, entries[sortedIndex + 1]!.title)
+            : 0;
+        const shared = prevShared > nextShared ? prevShared : nextShared;
+        prevShared = nextShared;
+        if (shared === 0 || shared >= title.length) {
+            result[index] = null;
+            continue;
         }
-        if (shared === 0 || shared >= title.length) return null;
         // The word that differs, then one shared word before it for context.
         const differingWordStart = title.lastIndexOf(' ', shared) + 1;
-        if (differingWordStart < 2) return null;
+        if (differingWordStart < 2) {
+            result[index] = null;
+            continue;
+        }
         const tailStart = title.lastIndexOf(' ', differingWordStart - 2) + 1;
-        return tailStart > 0 ? tailStart : null;
-    });
+        result[index] = tailStart > 0 ? tailStart : null;
+    }
+    return result;
 }
 
 export type WorkItemKind = 'session' | 'workflow_run' | 'background_run' | 'agent' | 'project_command';

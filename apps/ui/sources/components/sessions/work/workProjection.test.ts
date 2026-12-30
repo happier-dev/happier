@@ -553,6 +553,62 @@ describe('projectWork', () => {
         expect(resolveWorkTitleTailStarts(['Same name', 'Same name'])).toEqual([null, null]);
     });
 
+    it('computes work title tail starts in O(N log N) with exact UTF-16 parity on duplicates, prefixes, and non-ASCII', () => {
+        const reference = (titles: readonly string[]): readonly (number | null)[] =>
+            titles.map((title, index) => {
+                let shared = 0;
+                for (let other = 0; other < titles.length; other += 1) {
+                    if (other === index) continue;
+                    const candidate = titles[other]!;
+                    const limit = Math.min(title.length, candidate.length);
+                    let length = 0;
+                    while (length < limit && title[length] === candidate[length]) length += 1;
+                    if (length > shared) shared = length;
+                }
+                if (shared === 0 || shared >= title.length) return null;
+                const differingWordStart = title.lastIndexOf(' ', shared) + 1;
+                if (differingWordStart < 2) return null;
+                const tailStart = title.lastIndexOf(' ', differingWordStart - 2) + 1;
+                return tailStart > 0 ? tailStart : null;
+            });
+
+        const tricky = [
+            'Deploy staging stack beta',
+            'Café 🚀 release build alpha',
+            'Deploy staging',
+            'Same prefix item A',
+            '日本語 テスト ケース B',
+            'Same prefix item A',
+            'Deploy staging stack alpha',
+            'Café 🚀 release build beta',
+            'Café 🚀 release',
+            '日本語 テスト ケース A',
+            'Same prefix item B',
+            'Unrelated task',
+            '',
+        ];
+        expect(resolveWorkTitleTailStarts(tricky)).toEqual(reference(tricky));
+        expect(resolveWorkTitleTailStarts([])).toEqual([]);
+        expect(resolveWorkTitleTailStarts(['Single item title'])).toEqual([null]);
+
+        const countElementReads = (size: number) => {
+            const raw = Array.from({ length: size }, (_, i) => `Nightly deploy pipeline worker ${String(i).padStart(3, '0')}`);
+            let elementReads = 0;
+            const tracked = new Proxy(raw, {
+                get(target, prop, receiver) {
+                    if (typeof prop === 'string' && /^\d+$/u.test(prop)) elementReads += 1;
+                    return Reflect.get(target, prop, receiver);
+                },
+            });
+            const result = resolveWorkTitleTailStarts(tracked);
+            expect(result).toEqual(reference(raw));
+            return elementReads / size;
+        };
+
+        // Quadratic pairwise scans read O(N) elements per title; linear/sorted-neighbor stays O(1) reads per title.
+        expect(countElementReads(25)).toBe(countElementReads(4));
+    });
+
     it('holds Working\'s place while runs arrive only when nothing else is shown, so known rows never jump up', () => {
         const withReports = projectWork(input({ reportSessions: [report({ sessionId: 'child', managerSessionId: 'lead' })] }));
         const loading = resolveWorkReadPresentation({
