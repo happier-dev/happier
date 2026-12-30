@@ -271,7 +271,10 @@ type UiDaemonVoiceAgent = Readonly<{
         initialContext: string;
         verbosity: 'short';
         existingRunId?: string;
-    }>): Promise<Readonly<{ voiceAgentId: string }>>;
+    }>): Promise<Readonly<{
+        voiceAgentId: string;
+        voiceReady?: import('@happier-dev/protocol/execution/runs/responseSchemas').ExecutionRunStartResponse['voiceReady'];
+    }>>;
     sendTurn(params: UiVoiceAgentTurn): Promise<Readonly<{ assistantText: string }>>;
     startTurnStream(params: UiVoiceAgentTurn): Promise<Readonly<{ streamId: string }>>;
     cancelTurnStream(params: UiVoiceAgentAddress & Readonly<{ streamId: string }>): Promise<Readonly<{ ok: true }>>;

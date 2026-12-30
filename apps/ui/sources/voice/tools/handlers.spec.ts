@@ -4129,7 +4129,7 @@ describe('voice tool handlers', () => {
       ok: false, errorCode: 'spoken_decision_required', details: { nextStep: first.result.question },
     });
     const { resolveSpokenActionOutcome } = await import('@/voice/context/spokenActionOutcome');
-    expect(resolveSpokenActionOutcome({ t: 'reviewMyQuestions', result: interrupted })).toBeNull();
+    expect(resolveSpokenActionOutcome({ t: 'reviewMyQuestions', args: firstAnswer, result: interrupted })).toBeNull();
     ledger.markReadoutFinished();
     await expect(review(firstAnswer, earlyTurn)).resolves.toMatchObject({ ok: false, errorCode: 'spoken_decision_required' });
     expect(daemonRpc).not.toHaveBeenCalled();
