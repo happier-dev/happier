@@ -14,8 +14,10 @@ import { ScopedPluginUiOriginPublicationContext } from '@/components/plugins/pro
 import { usePluginMachineExecutionOriginSelection } from '@/sync/domains/machines/administration/usePluginExecutionOriginSelection';
 import { createPluginUiProjectedActionResolver, type PluginUiPhysicalSurfacePlacementProjection, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import { readPluginUiContributionSupplies } from '@/sync/domains/plugins/ui/projectionUnion';
-import { readPluginUiAccountExecutableOrigin } from '@/sync/domains/plugins/ui/projectionOrigins';
-import { mountedPluginUiSections, pluginUiSections } from '@/sync/domains/plugins/ui/projectionSections';
+import { hasCurrentPluginUiProjectionOccurrence, readPluginUiAccountExecutableOrigin,
+    readPluginUiProjectionEntryOrPackageExecutionOrigin } from '@/sync/domains/plugins/ui/projectionOrigins';
+import { readObservedDaemonMergedProjectionCacheEntry } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
+import { mountedPluginUiSections, pluginUiSections, slicePluginSections } from '@/sync/domains/plugins/ui/projectionSections';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { getPluginExecutionOriginCandidateOrigin, type PluginExecutionOriginCandidateV1, type PluginExecutionOriginContextualTarget, type PluginMachineOriginRejectionReasonV1 } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
 import { resolvePluginUiProjectionContributionId } from '@/sync/domains/plugins/ui/projectionRefs';
@@ -23,6 +25,8 @@ import { readSelectedPluginUiResourceCapability } from '@/sync/domains/plugins/u
 import type { PluginUiHostApiSurfaceTargetV1 } from '@happier-dev/protocol/plugins/ui';
 import type { ProjectSurfaceTargetV1 } from '@/sync/domains/widgets/projectWidgetAreaContext';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { projectWorkspaceFileSystemRoute, type WorkspaceFileSystemTarget } from '@/sync/ops/workspaceFileSystem/workspaceTarget';
 import { readRequiredPluginSurfaceHostMethods } from './boundPluginSurfaceController';
 import { selectMachineFleet } from '@/sync/domains/machines/identity/filterVisibleMachines';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -198,6 +202,8 @@ export function usePluginSurfaceExecutionOrigin(params: Readonly<{
     entry?: Pick<PluginUiPhysicalSurfacePlacementProjection, 'id'>
         & Partial<Pick<PluginUiPhysicalSurfacePlacementProjection, 'binding' | 'pagePlacementId'>> | null;
     enabled: boolean;
+    /** The workspace file viewer consumes the exact checkout Machine's projection. */
+    workspaceFileTarget?: WorkspaceFileSystemTarget;
     /** Only a rendered Run-on selector needs the full Machine label projection. */
     includeMachineCandidates?: boolean;
     contextualTarget?: PluginExecutionOriginContextualTarget | null;
@@ -375,6 +381,25 @@ export function usePluginSurfaceExecutionOrigin(params: Readonly<{
         if (!fresh || !selectedSupply?.executionOrigin || !selectedSupply.occurrenceId
             || selectedSupply.phase !== 'current' || !selectedSupply.interactionEnabled
             || !arePluginMachineExecutionOriginsEqual(fresh.origin, selectedSupply.executionOrigin)) return false;
+        // The Files pane mounts from the checkout Machine's projection. The
+        // Account's global declaration can still be passive for this placement.
+        if (params.workspaceFileTarget) {
+            if (!params.entry || !accountLifetime?.isCurrent()) return false;
+            const route = projectWorkspaceFileSystemRoute(params.workspaceFileTarget);
+            if (route.machineId !== selectedSupply.machineId
+                || !areServerProfileIdentifiersEquivalent(route.serverId ?? accountLifetime.scope.serverId, selectedSupply.serverId)) return false;
+            const mounted = readObservedDaemonMergedProjectionCacheEntry({
+                machineId: selectedSupply.machineId, serverId: selectedSupply.serverId, accountLifetime,
+                sections: slicePluginSections(['familiesById.pluginUi'], params.pluginId),
+            });
+            const machine = mounted?.kind === 'ready' ? mounted.inputs.pluginUiProjection : null;
+            const placement = machine?.surfacePlacementsById[params.entry.pagePlacementId ?? params.entry.id];
+            if (!machine || !placement || placement.availability.state !== 'available' || placement.pluginId !== params.pluginId
+                || placement.occurrenceId !== selectedSupply.occurrenceId
+                || !hasCurrentPluginUiProjectionOccurrence(machine, placement)) return false;
+            const origin = readPluginUiProjectionEntryOrPackageExecutionOrigin(machine, placement);
+            return origin !== null && arePluginMachineExecutionOriginsEqual(origin, fresh.origin);
+        }
         // Other suppliers may still be establishing. Read the Account's
         // declaration, then require this exact supplier's current authority.
         const projection = addressed ? addressed.publication.getSnapshot().pluginUiProjection
@@ -390,7 +415,7 @@ export function usePluginSurfaceExecutionOrigin(params: Readonly<{
                 && supply.serverId === selectedSupply.serverId
                 && supply.phase === 'current' && supply.interactionEnabled
             ));
-    }, [accountLifetime, addressed, params.entry, selectedSupply, selection.resolveExecutionOrigin]);
+    }, [accountLifetime, addressed, params.entry, params.pluginId, params.workspaceFileTarget, selectedSupply, selection.resolveExecutionOrigin]);
     // Administration owns whether this candidate list is still loading.
     // Its pending election can report unknown before the census settles.
     const unverified = selection.state.kind === 'unavailable'

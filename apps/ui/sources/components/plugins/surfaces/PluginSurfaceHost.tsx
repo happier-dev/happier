@@ -2338,6 +2338,7 @@ function PluginSurfaceHostMount(props: Readonly<(
     const pluginExecution = usePluginSurfaceExecutionOrigin({
         pluginId: mountedPluginId, projection: props.pluginUiProjection, entry: descriptor,
         enabled: needsMachineExecution || ephemeralMachineChoice,
+        workspaceFileTarget: (props.binding?.openableWorkspaceFile ?? props.binding?.openableContent?.workspaceFile)?.target,
         includeMachineCandidates: mayShowExecutionOriginSelector || ephemeralMachineChoice,
         contextualTarget: props.contextualExecutionTarget,
         surfaceTarget: surfaceScope.declared && (surfaceScope.targetKind === 'project' || surfaceScope.targetKind === 'services')

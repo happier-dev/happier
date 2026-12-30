@@ -11,6 +11,7 @@ import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/ac
 import { storage } from '@/sync/domains/state/storageStore';
 import { createDeferred, createMachineFixture, flushHookEffects, renderHook, standardCleanup } from '@/dev/testkit';
 import {
+    buildDeferredDaemonProjectionSections,
     DaemonContributionRegistryProjectionDescribeRequestSchema,
     DaemonContributionRegistryProjectionDescribeResponseSchema,
     DaemonPluginUiTargetedContributionsReadResponseSchema,
@@ -20,6 +21,9 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import * as machineRpcBoundary from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { readMachineInventoryRowReadiness } from '@/sync/domains/machines/resolveServerScopedMachines';
 import { getMachineContributionRegistryProjectionRevision } from '@/sync/ops/machineContributionRegistryProjection';
+import { publishMachineContributionRegistryProjectionInvalidation } from '@/sync/ops/machineContributionRegistryProjectionRevision';
+import { clearDaemonMergedProjectionCacheForTests, daemonProjectionHasSections, loadDaemonMergedProjectionCacheEntry } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
+import { slicePluginSections } from '@/sync/domains/plugins/ui/projectionSections';
 import { useMountedTargetedContributions } from './mountedTargetedContributions';
 import { createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -559,6 +563,76 @@ describe('plugin surface execution requirement', () => {
             expect(mounted.selectedSupply, JSON.stringify(mounted.selection.state)).toMatchObject({ occurrenceId: 'occurrence-a' });
             expect(mounted.selection.machineCandidates).toHaveLength(0);
             expect(mounted.isExecutionOriginCurrent()).toBe(true);
+            // Files uses the computer's scoped placement while the shell can
+            // still advertise only a passive declaration for that placement.
+            const fileEntryId = `surfacePlacement:${pluginId}:workbook`;
+            const fileBinding = PluginUiDestinationBindingV1Schema.parse(normalizePluginUiDestinationBindingV1({
+                pluginId, destinationId: 'workbook', rendererId: 'home', container: 'detailsTab', target: { kind: 'project' },
+            }));
+            const persisted = initialProjection.surfacePlacementsById[entryId]!;
+            const scopedEntry = { ...persisted, id: fileEntryId, descriptorId: 'workbook', binding: fileBinding,
+                target: fileBinding.target, requiresDaemonDocumentSource: true as const };
+            committedProjection = { ...initialProjection, surfacePlacementsById: {
+                ...initialProjection.surfacePlacementsById, [fileEntryId]: { ...scopedEntry,
+                    hostSupplies: readPluginUiContributionSupplies(persisted).map(supply => ({ ...supply, interactionEnabled: false })),
+                },
+            } };
+            await hook.rerender();
+            const machineRow = {
+                id: fileEntryId, descriptorId: 'workbook', binding: fileBinding, target: fileBinding.target,
+                pluginId, occurrenceId: 'occurrence-a', executionOrigin, contributionKind: 'surfacePlacement',
+                renderer: persisted.renderer, display: {}, headerActions: [],
+                availability: { state: 'available', reason: 'available', diagnostics: [] },
+            };
+            const snapshot = buildDeferredDaemonProjectionSections(DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
+                protocolVersion: 1, projectionDigest: 'a'.repeat(64), projection: {
+                v: 2, generation: 1, agentsById: { codex: { id: 'codex', title: 'Codex' } }, installedPackagesById: {
+                    [pluginId]: { id: pluginId, displayName: 'Source surface', version: '1.0.0', enabled: true,
+                        source: { kind: 'localPath', locator: 'surface-source-root' }, occurrenceId: 'occurrence-a', sourceCustody, executionOrigin },
+                },
+                familiesById: { pluginUi: { family: 'pluginUi', entriesById: { [fileEntryId]: machineRow } } },
+            } }));
+            const daemon = vi.spyOn(machineRpcBoundary, 'machineRpcWithServerScope').mockImplementation(async request => {
+                if (request.method !== RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+                    throw new Error('Expected the mounted computer projection read');
+                }
+                const payload = DaemonContributionRegistryProjectionDescribeRequestSchema.parse(request.payload);
+                if (payload.sectionRead) {
+                    const { digest, offset, includeDigests } = payload.sectionRead;
+                    return snapshot.read(digest, offset, includeDigests);
+                }
+                return snapshot.describe(payload.sectionDemand);
+            });
+            const projectionScope = { machineId, serverId: connection.home.id };
+            // Discard the original Home placement's in-flight read before
+            // introducing the exact file projection on this test transport.
+            clearDaemonMergedProjectionCacheForTests();
+            const loaded = await loadDaemonMergedProjectionCacheEntry({
+                ...projectionScope, accountLifetime: lifetime, sections: slicePluginSections(['familiesById.pluginUi'], pluginId),
+            });
+            expect(loaded?.kind, loaded?.kind === 'error' ? loaded.reason : undefined).toBe('ready');
+            expect(loaded?.kind === 'ready' && loaded.inputs.pluginUiProjection?.surfacePlacementsById[fileEntryId]).toBeTruthy();
+            expect(loaded?.kind === 'ready' && daemonProjectionHasSections(loaded)).toBe(false);
+            let fileMachineId = machineId;
+            const fileHook = await renderHook(() => usePluginSurfaceExecutionOrigin({
+                pluginId, projection: initialProjection, entry: scopedEntry, enabled: true,
+                workspaceFileTarget: { machineId: fileMachineId, serverId: connection.home.id, rootPath: '/project' },
+                contextualTarget: { serverIdentityId: 'srv_surface_source', machineId },
+            }));
+            try {
+                expect(fileHook.getCurrent().selection.resolveExecutionOrigin({ recordUse: false })).not.toBeNull();
+                const isCurrent = fileHook.getCurrent().isExecutionOriginCurrent;
+                expect(isCurrent({ recordUse: false })).toBe(true);
+                fileMachineId = 'different-checkout-machine';
+                await fileHook.rerender();
+                expect(fileHook.getCurrent().isExecutionOriginCurrent({ recordUse: false })).toBe(false);
+                publishMachineContributionRegistryProjectionInvalidation(projectionScope, 'authority');
+                expect(isCurrent({ recordUse: false })).toBe(false);
+            } finally {
+                await fileHook.unmount();
+                daemon.mockRestore();
+                committedProjection = initialProjection;
+            }
             // Re-description preserves this exact mounted identity, never its
             // executable authority. A definitive answer with the same refusal
             // reason is not that transient refresh and must withdraw it.
