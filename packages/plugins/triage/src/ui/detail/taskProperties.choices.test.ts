@@ -66,6 +66,11 @@ describe('task properties with a source directory', () => {
     const unassigned = { ...base, values: { assigneeIds: [] } };
     expect(projectTriageTaskPropertiesV1(unassigned)[0]).toMatchObject({ value: null, clearLabel: 'Unassigned' });
     expect(projectTriageTaskPropertiesV1({ ...unassigned, assignedAgent: 'OpenCode' })[0]).toMatchObject({ value: 'OpenCode' });
+    // Its own mark stands beside its name, never a person's face.
+    const agent = { assignedAgent: 'OpenCode', assignedAgentMark: 'mark', assigneeFace: (name: string) => `face of ${name}` };
+    expect(projectTriageTaskPropertiesV1({ ...unassigned, ...agent })[0]).toMatchObject({ valueLeading: 'mark' });
+    expect(projectTriageTaskPropertiesV1({ ...unassigned, ...agent, fields: [] })[0]).toMatchObject({ value: 'OpenCode', valueLeading: 'mark' });
+    expect(projectTriageTaskPropertiesV1({ ...base, ...agent })[0]).toMatchObject({ valueLeading: 'face of gone-user' });
     // A person named beside it is still the assignee.
     expect(projectTriageTaskPropertiesV1({ ...base, assignedAgent: 'OpenCode' })[0]).toMatchObject({ value: 'gone-user' });
   });

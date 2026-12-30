@@ -13,6 +13,7 @@ import {
   Button,
   DetailsPaneFooter,
   HAPPIER_PAGE_METRICS,
+  BrandMark,
   EmptyState,
   ErrorState,
   Form,
@@ -1510,6 +1511,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
     : assignedSessionId !== undefined && linkedSessionIds.includes(assignedSessionId) ? assignedSessionId : liveSessionId;
   const assignedAgent = taskReview?.assignedAgent === undefined ? undefined
     : linkedSessionStates.get(taskReview.assignedAgent.sessionId ?? '')?.state?.agent?.displayName ?? text('plugins.triage.surface.column.agent', 'Agent');
+  const assignedAgentBrand = linkedSessionStates.get(assignedSessionId ?? '')?.state?.agent?.brand?.pluginId;
   // An Agent holds the task, or a linked Session is working or waiting for an answer.
   const agentAtWork = (taskReview?.claim !== undefined && claimRelease === null)
     || [...linkedSessionStates.values()].some(({ state }) => {
@@ -2026,6 +2028,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
       {...(taskReview === null ? {} : { reportDetail: taskReview })}
       taskFieldChoices={props.exactRead?.taskFieldChoices}
       {...(assignedAgent === undefined ? {} : { assignedAgent })}
+      {...(assignedAgentBrand === undefined ? {} : { assignedAgentMark: <BrandMark pluginId={assignedAgentBrand} size="small" externallyLabelled /> })}
       row={row} {...(detail?.kind === 'ready' ? { instance: detail.input.instance } : {})}
       linkedSessionIds={linkedSessionIds} relationRows={props.rows} relationRowsLoading={props.rowsLoading === true}
       taskInventory={props.taskInventory} readParentKeys={job.readParentKeys} parentNamed={job.path.length > 0} onAccepted={accepted}

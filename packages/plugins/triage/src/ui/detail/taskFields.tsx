@@ -1209,6 +1209,8 @@ export function TriageEditTaskScope(props: Readonly<{
   taskFieldChoices?: TriageTaskFieldChoicesV1;
   /** The Agent this task is assigned to, by name, when its owner says an Agent has it. */
   assignedAgent?: string;
+  /** That Agent's own mark, beside its name. */
+  assignedAgentMark?: React.ReactNode;
   /** Canonical detail relationship evidence, not a second relation lookup or store. */
   linkedSessionIds?: readonly string[];
   /** The rows the window already holds: what a parent or blocker can be chosen from, and how they are named. */
@@ -1436,7 +1438,7 @@ export function TriageEditTaskScope(props: Readonly<{
       } },
     } }),
     ...(snapshot.assigneeLabel === undefined ? {} : { assigneeLabel: snapshot.assigneeLabel }),
-    ...(props.assignedAgent === undefined ? {} : { assignedAgent: props.assignedAgent }),
+    ...(props.assignedAgent === undefined ? {} : { assignedAgent: props.assignedAgent, assignedAgentMark: props.assignedAgentMark }),
     ...(labelTones === null ? {} : { labelTones }),
     ...(discussionDirectory === undefined ? {} : { discussionDirectory }),
     parentChoicesLoading: taskInventory?.pending,
