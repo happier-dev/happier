@@ -96,7 +96,7 @@ export function createCliAgentStartContext(
     const heldWorkflow = workflowStepRoleDefaultEngine ? params.credentials?.heldWorkflowRun : undefined;
     const { executionRunChildSelectionNeedsAppliedParent } = await import('@/agent/runtime/bridges/executionRun/runtime/openInputs');
     const needsAppliedParent = executionRunChildSelectionNeedsAppliedParent({
-      lifecycle: 'attached', childSelection: options?.executionRunChildSelection,
+      ...options?.executionRunChildSelection, lifecycle: 'attached',
     });
     // Whatever a background Run's Agent starts inherits from that Run; its Session may use another Agent, model or account.
     const callingRun = runCaller && 'hostSessionId' in runCaller ? runCaller : null;

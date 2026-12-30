@@ -193,7 +193,11 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
     /** With a pool as the model source: which account in it pays, decided when this runtime opens. */
     resolvePoolTeamAccount?: (signal: AbortSignal) => Promise<Awaited<ReturnType<typeof resolvePoolRunTeamAccount>>>;
     preparePoolTeamAccount?: (member: ConnectedServiceRunTeamPoolMember, bindings: ConnectedServiceBindingsV2,
-        modelId: string | undefined, signal: AbortSignal) => Promise<Readonly<{ teamCredentialModel: TeamCredentialProviderModelSelectionV1; connectedServices: ConnectedServiceBindingsV2 | null }>>;
+        modelId: string | undefined, signal: AbortSignal) => Promise<Readonly<{
+            teamCredentialModel: TeamCredentialProviderModelSelectionV1;
+            connectedServices: ConnectedServiceBindingsV2 | null;
+            modelSelection: PersonalSessionModelRef;
+        }>>;
     onConnectedServicesDefaultWarning?: (warning: ConnectedServicesDefaultUnavailableDetailsV1) => void;
     sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1;
     secretReferenceOverlay?: SecretReferenceOverlayV1;
@@ -214,6 +218,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
     /** Normalized Protocol settings; the outer input normalizes raw settings exactly once. */
     accountSettings?: AccountSettings | null;
     connectedServices?: ConnectedServiceBindingsV2 | null;
+    providerConnectedServices?: ConnectedServiceBindingsV2;
     connectedServicesDefaultServiceIds?: readonly string[];
     start?: ExecutionRunBackendStartContext | null;
     happyHomeDir?: string | null;
@@ -401,6 +406,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                     agentId: engineResolution.agentId,
                     runId: String(opts.runId ?? '').trim(),
                     connectedServices,
+                    ...(opts.providerConnectedServices ? { providerConnectedServices: opts.providerConnectedServices } : {}),
                     happyHomeDir:
                         opts.happyHomeDir ?? configuration.happyHomeDir,
                     resolveProvidersFeatureEnabled: opts.resolveProvidersFeatureEnabled,
@@ -426,6 +432,19 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 providerLaunch = await prepareProviderLaunch(effectiveBackendTarget, opts.teamCredentialModel,
                     (usesProviderAccount ? opts.connectedServices : connectedServicesSelection?.bindings) ?? null);
             }
+            const reportConnectedServicesSelection = (nativeBindings?: ConnectedServiceBindingsV2) => {
+                const retainedBindings = providerLaunch?.retainedConnectedServices;
+                const connectedServicesBindings = retainedBindings && nativeBindings ? {
+                    v: 2 as const,
+                    bindingsByServiceId: { ...retainedBindings.bindingsByServiceId, ...nativeBindings.bindingsByServiceId },
+                } : retainedBindings ?? nativeBindings;
+                if (connectedServicesBindings) {
+                    return opts.onConnectedServicesSelection?.({
+                        connectedServicesBindings,
+                        agentContribution: nativeBindings ? credentialResolution.agent.identity ?? null : null,
+                    });
+                }
+            };
             const prepareDirectBackgroundTask = async () => {
                 if (!opts.backgroundTaskDirect || !providerLaunch?.generateBackgroundTaskText) return null;
                 if (!opts.runId) {
@@ -441,7 +460,10 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 return createBackgroundTaskRuntime(opts.runId, generate);
             };
             const directBackgroundTask = await prepareDirectBackgroundTask();
-            if (directBackgroundTask) return directBackgroundTask;
+            if (directBackgroundTask) {
+                await reportConnectedServicesSelection();
+                return directBackgroundTask;
+            }
             const providerModel = providerLaunch?.providerBinding?.model;
             let boundedOpenInputs = buildBoundedOpenInputs(providerModel ? providerModel.modelOptions ?? null : undefined);
             let materializedConnectedServicesSelection:
@@ -507,12 +529,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 // The Run owner learns its exact selection before the daemon
                 // materializes it: direct Team material is opened inside that
                 // materialization, and the Home asks the Run owner to attest it.
-                if (materializedConnectedServicesSelection && opts.onConnectedServicesSelection) {
-                    await opts.onConnectedServicesSelection({
-                        connectedServicesBindings: materializedConnectedServicesSelection.bindings,
-                        agentContribution: credentialResolution.agent.identity ?? null,
-                    });
-                }
+                await reportConnectedServicesSelection(materializedConnectedServicesSelection?.bindings);
                 if (opts.scope === 'detached' && (materializedConnectedServicesSelection || providerLaunch?.providerBinding)) {
                     nativeOperation = await opts.projectLaunchContext?.prepareNativeOperation?.(opts.cwd, signal, connectedServicesRunKey);
                 }
@@ -559,7 +576,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 signal.throwIfAborted();
                 if (teamPoolMember && prepareTeamPool && effectiveBackendTarget && materializedConnectedServicesSelection) {
                     const chosen = await prepareTeamPool(teamPoolMember, materializedConnectedServicesSelection.bindings, modelId, signal);
-                    opts = { ...opts, ...chosen };
+                    opts = { ...opts, ...chosen, modelId: chosen.modelSelection.modelId };
                     providerLaunch = await prepareProviderLaunch(effectiveBackendTarget, chosen.teamCredentialModel, chosen.connectedServices);
                     const teamModel = providerLaunch.providerBinding?.model;
                     boundedOpenInputs = buildBoundedOpenInputs(teamModel ? teamModel.modelOptions ?? null : undefined);
@@ -1083,7 +1100,11 @@ export function createExecutionRunRuntime(opts: Readonly<{
     /** With a pool as the model source: which account in it pays, decided when this runtime opens. */
     resolvePoolTeamAccount?: (signal: AbortSignal) => Promise<Awaited<ReturnType<typeof resolvePoolRunTeamAccount>>>;
     preparePoolTeamAccount?: (member: ConnectedServiceRunTeamPoolMember, bindings: ConnectedServiceBindingsV2,
-        modelId: string | undefined, signal: AbortSignal) => Promise<Readonly<{ teamCredentialModel: TeamCredentialProviderModelSelectionV1; connectedServices: ConnectedServiceBindingsV2 | null }>>;
+        modelId: string | undefined, signal: AbortSignal) => Promise<Readonly<{
+            teamCredentialModel: TeamCredentialProviderModelSelectionV1;
+            connectedServices: ConnectedServiceBindingsV2 | null;
+            modelSelection: PersonalSessionModelRef;
+        }>>;
     onConnectedServicesDefaultWarning?: (warning: ConnectedServicesDefaultUnavailableDetailsV1) => void;
     sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1;
     secretReferenceOverlay?: SecretReferenceOverlayV1;
@@ -1102,6 +1123,7 @@ export function createExecutionRunRuntime(opts: Readonly<{
     workspaceWrites?: 'allow' | 'deny';
     accountSettings?: Readonly<Record<string, unknown>> | null;
     connectedServices?: ConnectedServiceBindingsV2 | null;
+    providerConnectedServices?: ConnectedServiceBindingsV2;
     connectedServicesDefaultServiceIds?: readonly string[];
     start?: ExecutionRunBackendStartContext | null;
     happyHomeDir?: string | null;
@@ -1219,6 +1241,7 @@ export function createExecutionRunRuntime(opts: Readonly<{
             workspaceWrites: opts.workspaceWrites,
             accountSettings,
             ...(opts.connectedServices !== undefined ? { connectedServices: opts.connectedServices } : {}),
+            ...(opts.providerConnectedServices ? { providerConnectedServices: opts.providerConnectedServices } : {}),
             ...(opts.connectedServicesDefaultServiceIds && opts.connectedServicesDefaultServiceIds.length > 0
                 ? { connectedServicesDefaultServiceIds: opts.connectedServicesDefaultServiceIds }
                 : {}),

@@ -46,7 +46,7 @@ export async function normalizeSessionTeamCredentialLaunch(input: Readonly<{
   applications: readonly TeamCredentialProviderApplicationQueryV1[];
   usesSessionGrants?: boolean;
   /** Only a native pool whose active account is a Team loan may resolve an omitted model. */
-  resolveDefaultBrokeredPoolModel?: true;
+  resolveDefaultBrokeredPoolModel?: Readonly<{ preferredModelId?: string }>;
   readCatalog(scope: Pick<Parameters<typeof readSessionTeamCredentialResourceCatalog>[0],
     'teamIds' | 'resourceId' | 'resourceIds' | 'applications' | 'brokerModel'>): Promise<readonly TeamCredentialResourceCatalogEntryV1[]>;
   /** Opens the shared connection's private name for its recipient; null when it cannot be read here. */
@@ -263,7 +263,7 @@ export async function normalizeSessionTeamCredentialLaunch(input: Readonly<{
     && modelApplications.some(application => matchesTeamCredentialProviderApplicationV1(application, candidate.application))
   ));
   const modelId = model?.modelId ?? (explicitModelBinding?.resourceId && explicitModelBinding.deliveryMode === 'brokered'
-    ? readDefaultBrokeredPoolModelIdV1(applicableRows) : undefined);
+    ? readDefaultBrokeredPoolModelIdV1(applicableRows, input.resolveDefaultBrokeredPoolModel?.preferredModelId) : undefined);
   const automatic = modelId === undefined ? null : selectSessionTeamCredentialProviderModel({
     resource, agentTargetKey: input.agentTargetKey, modelId, applications: modelApplications,
   });

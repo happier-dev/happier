@@ -86,6 +86,7 @@ export async function prepareExecutionRunRuntimeProviderLaunch(
             agentId: input.agentId, runId: input.runId,
             ...(controllerOccurrenceId ? { controllerOccurrenceId } : {}),
             connectedServices: input.connectedServices ?? null,
+            ...(input.providerConnectedServices ? { providerConnectedServices: input.providerConnectedServices } : {}),
             expectedAccountSettingsScopeKey,
         }, input.signal));
         if (prepared.cleanupOnExit) input.retainCleanup?.(prepared.cleanupOnExit);

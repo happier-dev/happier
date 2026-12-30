@@ -47,6 +47,7 @@ export type ExecutionRunProviderSelectionInput = Readonly<{
     agentId: string;
     runId: string;
     connectedServices?: ConnectedServiceBindingsV2 | null;
+    providerConnectedServices?: ConnectedServiceBindingsV2;
     featureEnabled: PrepareProviderLaunchInput['featureEnabled'];
     happyHomeDir: string;
     accountSettingsSnapshot?: ActiveAccountSettingsSnapshot | null;
@@ -75,6 +76,7 @@ export type ExecutionRunProviderLaunchRequest = Readonly<{
     controllerOccurrenceId?: string;
     backgroundTaskDirect?: true | 'voice_auto';
     connectedServices?: ConnectedServiceBindingsV2 | null;
+    providerConnectedServices?: ConnectedServiceBindingsV2;
     expectedAccountSettingsScopeKey: string;
 }>;
 
@@ -86,6 +88,7 @@ export type PreparedExecutionRunProviderLaunch = Readonly<{
     environment: Readonly<Record<string, string>>;
     unsetEnvKeys: readonly string[];
     connectedServices?: ConnectedServiceBindingsV2 | null;
+    retainedConnectedServices?: ConnectedServiceBindingsV2;
     providerBinding?: AgentSessionProviderBinding;
     ordinaryNativeHome?: string;
     /** Raw binding-selected bytes for native member projection; never persisted host config. */
@@ -145,6 +148,7 @@ function createExecutionRunProviderPreparation(
         featureEnabled: input.featureEnabled,
         managedPurposeContext: { lease, happyHomeDir: input.happyHomeDir, signal: input.signal,
             ...input.connectedAccountProviderLaunch,
+            providerConnectedServices: input.providerConnectedServices,
             readModelProjection: input.readModelProjection,
             resolveManagedPurposeBindingIntentSelection: input.resolveManagedPurposeBindingIntentSelection,
             accountAuthority: input.managedProviderAccountAuthority },
@@ -206,6 +210,7 @@ export async function prepareExecutionRunProviderLaunch(input: Readonly<{
     runId: string;
     backgroundTaskDirect?: true | 'voice_auto';
     connectedServices?: ConnectedServiceBindingsV2 | null;
+    providerConnectedServices?: ConnectedServiceBindingsV2;
     featureEnabled: PrepareProviderLaunchInput['featureEnabled'];
     happyHomeDir: string;
     accountSettingsSnapshot?: ActiveAccountSettingsSnapshot | null;
@@ -332,6 +337,8 @@ export async function prepareExecutionRunProviderLaunch(input: Readonly<{
     if (direct.kind === 'native') return nativeLaunch;
     if (direct.kind === 'backgroundTask') return Object.freeze({ ...nativeLaunch,
         generateBackgroundTaskText: direct.generateBackgroundTaskText,
+        ...(input.providerConnectedServices && direct.retainedConnectedServices
+            ? { retainedConnectedServices: direct.retainedConnectedServices } : {}),
         revalidateBeforeCommit: direct.revalidateBeforeCommit,
         cleanupOnExit: direct.cleanupOnExit,
     });
@@ -339,6 +346,7 @@ export async function prepareExecutionRunProviderLaunch(input: Readonly<{
     if (direct.kind === 'managedPurpose') return Object.freeze({
         environment: direct.environment, unsetEnvKeys: direct.unsetEnvKeys,
         connectedServices: direct.connectedServices ?? { v: 2 as const, bindingsByServiceId: {} },
+        ...(input.providerConnectedServices ? { retainedConnectedServices: direct.retainedConnectedServices } : {}),
         providerBinding: direct.providerBinding,
         memberNativeConfig: direct.memberNativeConfig,
         memberNativeHome,

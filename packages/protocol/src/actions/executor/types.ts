@@ -2893,7 +2893,8 @@ export type ActionExecutorDeps = Readonly<{
     options?: Readonly<{
       purpose?: 'session_scope' | 'workflow_scope' | 'attached_execution_run' | 'retained_session_crew_run';
       readBotPause?: true;
-      executionRunChildSelection?: ExecutionRunStartRequest['childSelection'];
+      executionRunChildSelection?: Readonly<Pick<ExecutionRunStartRequest, 'childSelection' | 'modelSelection' | 'modelId'
+        | 'teamCredentialModel' | 'connectedServices' | 'connectedServicesDefaultServiceIds'>>;
       freshSessionTarget?: AgentExecutionTargetV1;
       freshSessionHasAuthoredModel?: true;
       attachedReviewRoleId?: string;

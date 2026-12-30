@@ -20,7 +20,7 @@ export async function prepareSessionTeamCredentialLaunch(input: Readonly<{
     executionMachineId?: string;
     acceptedTeamCredentialBinding?: SessionTeamCredentialBindingIntentV1 | null;
     usesSessionGrants?: boolean;
-    resolveDefaultBrokeredPoolModel?: true;
+    resolveDefaultBrokeredPoolModel?: Readonly<{ preferredModelId?: string }>;
     readInstalledTeamCredentialProviderModel?: SessionTeamCredentialInstalledModelRead;
     agentId: string | null;
     agentTargetKey: string;

@@ -97,7 +97,8 @@ export const RUNNER_EXECUTION_RUN_SNAPSHOT_OPERATIONS = lazyActionSpecArray(() =
   // Compatibility acknowledgement for surviving older Session runners; launch
   // authorization belongs exclusively to execution_run.provider.prepare_v1.
   z.strictObject({ kind: z.literal('execution_run.provider.admit_v1'), ...ProviderLaunchRequestShape }),
-  z.strictObject({ kind: z.literal('execution_run.provider.prepare_v1'), ...ProviderLaunchRequestShape }),
+  z.strictObject({ kind: z.literal('execution_run.provider.prepare_v1'), ...ProviderLaunchRequestShape,
+    providerConnectedServices: z.optional(asHostProtocolZod(ConnectedServiceBindingsV2Schema)) }),
   z.strictObject({ kind: z.literal('execution_run.provider.revalidate_v1') }),
   z.strictObject({ kind: z.literal('execution_run.provider.generate_background_task_v1'), prompt: z.string() }),
   z.strictObject({ kind: z.literal('execution_run.provider.release_v1') }),
@@ -149,6 +150,7 @@ export const RUNNER_EXECUTION_RUN_SNAPSHOT_RESULTS = [
     })),
     environmentOverlay: asHostProtocolZod(SessionEnvOverlayV1Schema),
     connectedServices: z.optional(z.nullable(asHostProtocolZod(ConnectedServiceBindingsV2Schema))),
+    retainedConnectedServices: z.optional(asHostProtocolZod(ConnectedServiceBindingsV2Schema)),
     providerBinding: z.optional(asHostProtocolZod(AgentSessionProviderBindingV1Schema)),
     ordinaryNativeHome: z.optional(z.string().check(z.minLength(1))),
     additionalRedactionValues: z.array(z.string().check(z.minLength(1))),

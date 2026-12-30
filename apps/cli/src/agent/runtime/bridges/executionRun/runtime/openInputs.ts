@@ -59,6 +59,7 @@ export type ResolvedExecutionRunChildSelection = Readonly<{
     modelSelection?: PersonalSessionModelRef;
     teamCredentialModel?: TeamCredentialProviderModelSelectionV1;
     connectedServices?: ConnectedServiceBindingsV2 | null;
+    providerConnectedServices?: ConnectedServiceBindingsV2;
     /** Only with the Session's own model on its own Agent. */
     reasoningEffort?: SessionReasoningEffortChoice;
     selectionSource: 'explicit' | 'inherited' | 'independent' | 'retained';
@@ -161,17 +162,26 @@ export function crewRowNamesOwnSelection(input: Pick<ExecutionRunChildSelectionI
         || input.connectedServicesDefaultServiceIds !== undefined);
 }
 
-/** Only omissions that inherit parent custody need to join its startup. */
-export function executionRunChildSelectionNeedsAppliedParent(input: Pick<ExecutionRunChildSelectionInput,
+type ExecutionRunParentReadInput = Pick<ExecutionRunChildSelectionInput,
     'lifecycle' | 'childSelection' | 'modelSelection' | 'modelId' | 'teamCredentialModel' | 'connectedServices'
-    | 'connectedServicesDefaultServiceIds'>): boolean {
-    if (input.lifecycle !== 'attached' || input.childSelection === 'agentDefault') return false;
-    // An explicitly named pool decides how to launch when the caller leaves the model unset.
+    | 'connectedServicesDefaultServiceIds'>;
+
+/** Only omissions that inherit parent custody need to join its startup. */
+export function executionRunChildSelectionParentRead(input: ExecutionRunParentReadInput): 'required' | 'when_ready' | 'none' {
+    if (input.lifecycle !== 'attached' || input.childSelection === 'agentDefault' || input.modelSelection === null
+        || (input.modelSelection && isSessionModelRefSourceBound(input.modelSelection)) || input.teamCredentialModel !== undefined) {
+        return 'none';
+    }
     const namesPool = Object.values(input.connectedServices?.bindingsByServiceId ?? {}).some(binding =>
         binding.source === 'connected' && binding.selection === 'group');
-    return !namesPool && input.modelSelection !== null && !(input.modelSelection && isSessionModelRefSourceBound(input.modelSelection)) && input.teamCredentialModel === undefined
-        && !((input.modelSelection !== undefined || input.modelId !== undefined) && (input.connectedServices !== undefined
-            || (input.connectedServicesDefaultServiceIds?.length ?? 0) > 0));
+    const namesModel = input.modelSelection !== undefined || input.modelId !== undefined;
+    if (namesPool) return namesModel ? 'none' : 'when_ready';
+    return namesModel && (input.connectedServices !== undefined || (input.connectedServicesDefaultServiceIds?.length ?? 0) > 0)
+        ? 'none' : 'required';
+}
+
+export function executionRunChildSelectionNeedsAppliedParent(input: ExecutionRunParentReadInput): boolean {
+    return executionRunChildSelectionParentRead(input) === 'required';
 }
 
 /** Validate the authored choice before managed defaults materialize explicit launch fields. */
@@ -237,12 +247,18 @@ function resolveExecutionRunChildSelectionInput(input: ExecutionRunChildSelectio
         selectionSource: input.lifecycle === 'attached' ? 'explicit' : input.lifecycle,
         inheritedFromDifferentAgent: false,
     };
-    if (!executionRunChildSelectionNeedsAppliedParent(input)) return explicit;
+    const parentRead = executionRunChildSelectionParentRead(input);
+    const parent = input.parent;
+    if (parentRead === 'when_ready' && parent?.status === 'applied' && parent.modelId
+        && !parent.teamCredentialModel && !(parent.modelSelection && isSessionModelRefSourceBound(parent.modelSelection))
+        && areExecutionRunBackendTargetsEqual(parent.backendTarget, input.backendTarget)) {
+        return { ...explicit, modelId: parent.modelId,
+            ...(parent.reasoningEffort ? { reasoningEffort: parent.reasoningEffort } : {}) };
+    }
+    if (parentRead !== 'required') return explicit;
 
     const hasExplicitCredentialRoute = input.connectedServices !== undefined
         || (input.connectedServicesDefaultServiceIds?.length ?? 0) > 0;
-
-    const parent = input.parent;
     if (!parent || parent.status !== 'applied') {
         if (parent?.reason === 'direct_custody') {
             resolveAgentStartBaselineSelectionV1({
@@ -311,8 +327,9 @@ function resolveExecutionRunChildSelectionInput(input: ExecutionRunChildSelectio
         ? parentModelTargetKey
         : resolveBackendTargetKeyV2(input.backendTarget);
     // Launch re-admits the Provider purpose independently of the Agent's sign-in declarations.
+    const inheritsProviderAcrossAgents = !sameAgent && modelId === undefined && inheritedModel && 'source' in inheritedModel;
     const providerServiceIds = inheritedModel && 'source' in inheritedModel ? new Set(
-        !sameAgent && input.providerRegistry ? readProviderConnectedAccountSessionBindings({
+        !sameAgent && !inheritsProviderAcrossAgents && input.providerRegistry ? readProviderConnectedAccountSessionBindings({
             registry: input.providerRegistry, connectedServices: parent.connectedServices, purpose: inheritedModel.purpose,
         }).map(({ binding: { target } }) => qualifiedConnectedAccountPreferenceServiceKey(
             target.kind === 'account' ? target.account.service : target.service,
@@ -322,7 +339,14 @@ function resolveExecutionRunChildSelectionInput(input: ExecutionRunChildSelectio
         parent.connectedServices, input.backendTarget, sameAgent, input.agentCatalogEntry, providerServiceIds,
         sameAgentTeam?.resourceId,
     );
+    const providerConnectedServices = inheritsProviderAcrossAgents && parent.connectedServices
+        ? { v: 2 as const, bindingsByServiceId: Object.fromEntries(
+            Object.entries(projectConnectedServiceBindingsForChild(parent.connectedServices).bindingsByServiceId)
+                .filter(([, binding]) => binding.source === 'connected'),
+        ) }
+        : null;
     return {
+        ...(providerConnectedServices ? { providerConnectedServices } : {}),
         ...(resolvedModelId ? { modelId: resolvedModelId } : {}),
         ...(inheritedTeam ? { teamCredentialModel: { ...inheritedTeam, agentTargetKey, modelId: resolvedModelId ?? inheritedTeam.modelId } } : {}),
         ...(!inheritedTeam && resolvedModelId ? {

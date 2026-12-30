@@ -117,7 +117,7 @@ import { createDetachedExecutionRunTranscriptPublisher, buildExecutionRunTranscr
 import { isExecutionRunControllerCurrent, settleExecutionRunController } from './settleExecutionRunController';
 import { createExactTurnUsageAccumulator } from '@/usage/exactTurnUsage';
 import { usesExecutionRunProviderModel, readExecutionRunOfferedModel, readExecutionRunSelectedModelStructuredOutputSupport } from './structuredOutputAdmission';
-import { executionRunChildSelectionNeedsAppliedParent, isExecutionRunNativeAutomaticModelSelection, readExecutionRunParentChoiceModel, resolveExecutionRunAgentDefaultSelection, resolveExecutionRunChildSelection, type ExecutionRunAppliedParentSelection, type ExecutionRunAppliedParentSelectionReader, type ResolvedExecutionRunChildSelection } from './runtime/openInputs';
+import { executionRunChildSelectionParentRead, isExecutionRunNativeAutomaticModelSelection, readExecutionRunParentChoiceModel, resolveExecutionRunAgentDefaultSelection, resolveExecutionRunChildSelection, type ExecutionRunAppliedParentSelection, type ExecutionRunAppliedParentSelectionReader, type ResolvedExecutionRunChildSelection } from './runtime/openInputs';
 import { createExecutionRunCodedError, EXECUTION_RUN_ACCOUNTS_CHANGED, projectExecutionRunError, readExecutionRunErrorMessage } from './errors';
 import { describeUnknownToolListActions } from '@/agent/permissions/toolListActions';
 import { resolveExecutionRunInitialInputLocalId } from './initialInput';
@@ -406,6 +406,7 @@ type StartExecutionRunArgs = Readonly<{
     secretReferenceEnvironment?: Readonly<Record<string, string>>;
     accountSettings?: Readonly<Record<string, unknown>> | null;
     connectedServices?: ConnectedServiceBindingsV2 | null;
+    providerConnectedServices?: ConnectedServiceBindingsV2;
     connectedServicesDefaultServiceIds?: readonly string[];
     projectContext?: import('@happier-dev/protocol/projects/projectSessionDefaultsSelectionV1').ProjectSessionDefaultsContextSelectionV1;
     start?: ExecutionRunBackendStartContext;
@@ -808,9 +809,11 @@ async function startAdmittedExecutionRunInWorkspace(
       connectedServices: originalParams.connectedServices,
       connectedServicesDefaultServiceIds: originalParams.connectedServicesDefaultServiceIds,
     } : null;
-    const needsAppliedParent = executionRunChildSelectionNeedsAppliedParent({ ...originalParams, lifecycle, modelId: primaryModelId })
-      || (voiceCommitSelectionInput !== null && executionRunChildSelectionNeedsAppliedParent(voiceCommitSelectionInput));
-    if ((needsAppliedParent || (sideQuestion && lifecycle === 'attached')) && !args.childSelectionContext?.resolvedSelection) {
+    const primaryParentRead = executionRunChildSelectionParentRead({ ...originalParams, lifecycle, modelId: primaryModelId });
+    const commitParentRead = voiceCommitSelectionInput ? executionRunChildSelectionParentRead(voiceCommitSelectionInput) : 'none';
+    const needsAppliedParent = primaryParentRead === 'required' || commitParentRead === 'required';
+    if ((primaryParentRead !== 'none' || commitParentRead !== 'none' || (sideQuestion && lifecycle === 'attached'))
+      && !args.childSelectionContext?.resolvedSelection) {
       try {
         parent = await args.childSelectionContext?.readAppliedParentSelection?.({
           waitForReady: needsAppliedParent,
@@ -1188,6 +1191,7 @@ async function startAdmittedExecutionRunInWorkspace(
         ...(args.params.runnerAgentTarget ? { runnerAgentTarget: args.params.runnerAgentTarget } : {}),
         permissionMode: args.params.permissionMode,
         modelSelectionSource: childSelection.modelSelectionSource,
+        ...(childSelection.providerConnectedServices ? { providerConnectedServices: childSelection.providerConnectedServices } : {}),
         workspaceWrites: args.params.workspaceWrites,
         ...(args.params.causalPermissionAuthority
           ? { causalPermissionAuthority: args.params.causalPermissionAuthority }
@@ -1493,6 +1497,7 @@ async function startAdmittedExecutionRunInWorkspace(
               backendTarget,
               modelId,
               modelSelectionSource: roleSelection?.modelId ? roleSelection.modelSelectionSource : 'inherited',
+              ...(roleSelection?.providerConnectedServices ? { providerConnectedServices: roleSelection.providerConnectedServices } : {}),
               ...(modelRole === 'chat' && roleSelection && usesExecutionRunProviderModel(roleSelection)
                 ? { backgroundTaskDirect: 'voice_auto' as const } : {}),
               ...(modelSelection ? { modelSelection } : {}),

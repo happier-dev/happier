@@ -268,12 +268,15 @@ export function createRunnerExecutionRunSnapshots(input: Readonly<{ controller?:
             await provider.resources.release();
             return unavailable();
           }
+          const directResult = prepared.voiceStreamingEndpoint
+            ? { voiceStreamingEndpoint: prepared.voiceStreamingEndpoint }
+            : providerRequest.backgroundTaskDirect && prepared.generateBackgroundTaskText
+              ? { backgroundTaskGeneration: true as const }
+              : null;
           return { ok: true as const, result: { kind: 'execution_run.provider.prepared' as const,
-            ...(prepared.voiceStreamingEndpoint
-              ? { ok: true as const, voiceStreamingEndpoint: prepared.voiceStreamingEndpoint, environmentOverlay: [], additionalRedactionValues: [] }
-              : providerRequest.backgroundTaskDirect && prepared.generateBackgroundTaskText
-              ? { ok: true as const, backgroundTaskGeneration: true as const, environmentOverlay: [], additionalRedactionValues: [] }
-              : projectRunnerExecutionRunProviderLaunch(prepared)) } };
+            ...(directResult ? { ok: true as const, ...directResult, environmentOverlay: [], additionalRedactionValues: [],
+              ...(prepared.retainedConnectedServices ? { retainedConnectedServices: prepared.retainedConnectedServices } : {}),
+            } : projectRunnerExecutionRunProviderLaunch(prepared)) } };
         } catch (error) {
           const details = error && typeof error === 'object' && 'details' in error ? error.details : null;
           const parsed = ProviderErrorV1Schema.safeParse(details && typeof details === 'object' && 'providerError' in details ? details.providerError : error);

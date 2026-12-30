@@ -20,7 +20,7 @@ import {
 } from '@/agent/runtime/bridges/executionRun/runtime/providerLaunch';
 
 export type RunnerExecutionRunProviderPreparation = Omit<ExecutionRunProviderSelectionInput,
-    'selection' | 'sessionConfigOptionOverrides' | 'backendTarget' | 'agentId' | 'runId' | 'connectedServices' | 'runtimeRegistryLease'> & Readonly<{
+    'selection' | 'sessionConfigOptionOverrides' | 'backendTarget' | 'agentId' | 'runId' | 'connectedServices' | 'providerConnectedServices' | 'runtimeRegistryLease'> & Readonly<{
     providerAccountId: string;
     daemonNativeHomeEnvironment?: NodeJS.ProcessEnv;
     prepareManagedEndpoint?: DirectManagedProviderEndpointPreparer;
@@ -145,5 +145,6 @@ export function projectRunnerExecutionRunProviderLaunch(prepared: PreparedExecut
         ...(prepared.ordinaryNativeHome ? { ordinaryNativeHome: prepared.ordinaryNativeHome } : {}),
         ...(prepared.providerBinding ? { providerBinding: AgentSessionProviderBindingV1Schema.parse(prepared.providerBinding) } : {}),
         ...(prepared.connectedServices !== undefined ? { connectedServices: prepared.connectedServices } : {}),
+        ...(prepared.retainedConnectedServices ? { retainedConnectedServices: prepared.retainedConnectedServices } : {}),
         additionalRedactionValues: [...prepared.additionalRedactionValues] };
 }

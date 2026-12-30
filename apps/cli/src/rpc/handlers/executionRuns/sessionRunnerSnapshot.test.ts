@@ -24,7 +24,12 @@ import { ExecutionRunStartRequestSchema } from '@happier-dev/protocol/execution/
 import { ExecutionRunStartResponseSchema, ExecutionRunStartFailureDetailsV1Schema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { ProviderBoundModelRefSchema } from '@happier-dev/protocol/providers/selection/v1';
-import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { ConnectedAccountSessionModelRefV2Schema } from '@happier-dev/protocol/providers/selection/v2';
+import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-key';
+import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { DaemonProviderModelProjectionRequestV1Schema, DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
+import * as machineRpcTransport from '@/session/transport/rpc/machineRpc';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { ApiClient } from '@/api/api';
@@ -52,7 +57,8 @@ import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
-import { createSessionRunSnapshotFixture, createSnapshotSessionPendingTransport, createSnapshotDaemonHttpListener } from './sessionRunnerSnapshot.fixture';
+import { createSessionRunSnapshotFixture, createSnapshotSessionPendingTransport, createSnapshotDaemonHttpListener,
+  createSnapshotConnectedAccountPurposeOwner, snapshotConnectedAccountModel } from './sessionRunnerSnapshot.fixture';
 import { deriveConnectedServiceRunMaterializeToken } from '@/daemon/connectedServices/runs/capabilityToken';
 import { retainExecutionRunState } from '@/daemon/executionRunRegistry';
 import { normalizeExecutionRunRpcPayload } from '@/session/services/executionRuns';
@@ -169,7 +175,9 @@ it.each(['session_close', 'planned_refresh_then_stop', 'owner_action_starts', 'm
   originalProcessTitle = process.title;
   process.title = join(home, 'src', 'index.ts');
   expect(pluginReloadController.getState().activeRegistry).toBeNull();
-  const fixture = await createSessionRunSnapshotFixture(home);
+  const exerciseConnectedModel = retirement === 'session_close';
+  const fixture = await createSessionRunSnapshotFixture(home, exerciseConnectedModel);
+  const connectedAccountOwner = exerciseConnectedModel ? createSnapshotConnectedAccountPurposeOwner() : null;
   cleanups.push(async () => await fixture.dispose());
   // Local tracked fixture has no Home terminal transport; use its supported
   // PID identity so exit does not fabricate server terminal-settlement custody.
@@ -338,6 +346,11 @@ it.each(['session_close', 'planned_refresh_then_stop', 'owner_action_starts', 'm
       serverUrl: configuration.apiServerUrl, resolveCurrentMachineId: () => 'snapshot-machine',
     }),
     pluginRuntimeController: fixture.controller,
+    ...(connectedAccountOwner ? {
+      resolveManagedPurposeBindingIntentSelection: connectedAccountOwner.resolveBindingIntentSelection,
+      activatePurposeBindings: connectedAccountOwner.activatePurposeBindings,
+      observeConnectedAccountSourceModels: async () => { throw new Error('Unexpected static model observation'); },
+    } : {}),
     resolveServerFeaturesSnapshot: async () => serverFeatures,
     daemonSessionMutationCustody: { stageTranscriptMessage: async () => ({ persisted: true, delivered: true }),
       stageTranscriptEvent: async () => ({ persisted: true, delivered: true }) },
@@ -951,6 +964,37 @@ it.each(['session_close', 'planned_refresh_then_stop', 'owner_action_starts', 'm
       }, { timeout: 10_000 });
       expect(daemonRequests.filter(request => request.operation.kind === 'execution_run.provider.prepare_v1'
         && request.operation.runId === unverifiedProviderChildRunId)).toHaveLength(1);
+      const { account, ...sourceModel } = snapshotConnectedAccountModel;
+      installRuntimeControls({ readPermissionHandler: () => permissions, readAppliedChildSelection: async () => ({
+        status: 'applied', backendTarget, modelId: sourceModel.modelId,
+        modelSelection: ConnectedAccountSessionModelRefV2Schema.parse({ ...sourceModel, source: 'connected_account',
+          agentTargetKey: 'agent:acme.snapshot/parent' }),
+        connectedServices: ConnectedServiceBindingsV2Schema.parse({ v: 2, bindingsByServiceId: {
+          [buildQualifiedPluginContributionKey(account.service)]: { source: 'connected', profileId: account.accountId },
+        } }),
+      }) });
+      const callExactMachineRpc = machineRpcTransport.callExactMachineRpc;
+      // The fixture Home Machine transport has no linked Pool model inventory.
+      // The runner's launch request still enters the real Provider preparation daemon.
+      const homeMachine = vi.spyOn(machineRpcTransport, 'callExactMachineRpc').mockImplementation(async call => {
+        if (call.method !== RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION) return callExactMachineRpc(call);
+        expect(call.machineId).toBe('snapshot-machine');
+        const request = DaemonProviderModelProjectionRequestV1Schema.parse(call.request);
+        return DaemonProviderModelProjectionResponseV1Schema.parse({
+          status: 'success', agentTargetKey: request.agentTargetKey, groups: [],
+        });
+      });
+      const connectedAccountChild = await start(childTarget);
+      expect(connectedAccountChild, JSON.stringify(connectedAccountChild)).toMatchObject({ runId: expect.any(String) });
+      const connectedAccountChildRunId = ExecutionRunStartResponseSchema.parse(connectedAccountChild).runId;
+      await vi.waitFor(async () => {
+        const run = composition.manager?.getPublic(connectedAccountChildRunId);
+        if (run?.status === 'failed') throw new Error('Connected Account child failed: ' + JSON.stringify(run.error));
+        const opens = (await readFile(join(home, 'native-opens.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+        expect(opens).toEqual(expect.arrayContaining([expect.objectContaining({ agentId: 'child', modelId: sourceModel.modelId,
+          providerModelAccount: account, materializedProviderModel: sourceModel.modelId })]));
+      }, { timeout: 10_000 });
+      homeMachine.mockRestore();
       installRuntimeControls({ readPermissionHandler: () => permissions, readAppliedChildSelection: async () => ({ status: 'applied', backendTarget,
         modelId: 'parent-applied-model', connectedServices: null }) });
       // A public role start must use this Session's captured Account, even when

@@ -189,6 +189,7 @@ export async function resolvePoolRunTeamAccount(input: Parameters<typeof readPoo
 export async function preparePoolTeamCredentialLaunch(input: Readonly<{
     active: PoolMemberCredential;
     ref?: SessionModelRef;
+    preferredModelId?: string;
     target?: PurposeTarget;
     connectedServices: ConnectedServiceBindingsV2 | null;
     lease: PluginRuntimeRegistryLease;
@@ -213,7 +214,7 @@ export async function preparePoolTeamCredentialLaunch(input: Readonly<{
             deliveryMode: 'brokered', agentTargetKey: ref.agentTargetKey, modelId: ref.modelId } } }
             : { teamCredentialBindings: [{ v: 1, slot: { kind: 'provider_model' }, ...active,
                 expectedResourceRevision: 0, deliveryMode: 'brokered' }] }) },
-        ...(!ref ? { resolveDefaultBrokeredPoolModel: true } : {}),
+        ...(!ref ? { resolveDefaultBrokeredPoolModel: { preferredModelId: input.preferredModelId } } : {}),
         agentId: input.agentId, agentTargetKey: input.agentTargetKey, lease: input.lease,
         homeDomainAction: input.homeDomainAction, privateLabelOpen: input.privateLabelOpen, executionMachineId: input.executionMachineId,
         ...(input.signal ? { signal: input.signal } : {}),

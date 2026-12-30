@@ -4036,7 +4036,7 @@ async function runHostedSessionRuntime(
   // The accepted native open already admits ordinary input. Registration is
   // needed by child inheritance and later auth changes, which join this same
   // startup operation before using the daemon's applied authority.
-  const initialParentSelectionRegistration = hookRuntime.openedWithoutConnectedServices?.()
+  let initialParentSelectionRegistration: Promise<void> | undefined = hookRuntime.openedWithoutConnectedServices?.()
     ? readAppliedParentConnectedServices({
       sessionId: currentLifecycleSession.sessionId, runnerPid: process.pid,
       agentId: policyAgentId, initialEmpty: true,
@@ -4045,8 +4045,8 @@ async function runHostedSessionRuntime(
         status: result.status,
         durationMs: Math.round(performance.now() - parentRegistrationStartedAt),
       });
-    })
-    : Promise.resolve();
+    }).finally(() => { initialParentSelectionRegistration = undefined; })
+    : undefined;
   if (typeof hookRuntime.setOnPromptDeliveryOutcome !== 'function') {
     throw new Error(
       'An admitted host Session runtime must provide the canonical provider delivery outcome port',
@@ -4917,10 +4917,12 @@ async function runHostedSessionRuntime(
       });
       return result;
     };
-    await initialParentSelectionRegistration;
-    const readConnectedServices = () => readAppliedParentConnectedServices({
-      sessionId: currentLifecycleSession.sessionId, runnerPid: process.pid, agentId: policyAgentId,
-    }, { signal: startupRegistrationLifetime.signal }).catch(() => null);
+    const readConnectedServices = async () => {
+      await initialParentSelectionRegistration;
+      return await readAppliedParentConnectedServices({
+        sessionId: currentLifecycleSession.sessionId, runnerPid: process.pid, agentId: policyAgentId,
+      }, { signal: startupRegistrationLifetime.signal }).catch(() => null);
+    };
     const readAccountOnly = async (observed?: Awaited<ReturnType<typeof readConnectedServices>>): Promise<ExecutionRunAppliedParentSelection> => {
       if (hookRuntime.readAppliedTeamCredentialModel?.()?.deliveryMode === 'direct') return { status: 'unavailable', reason: 'direct_custody' };
       const connected = observed === undefined ? await readConnectedServices() : observed;
@@ -4937,6 +4939,7 @@ async function runHostedSessionRuntime(
     };
     const includesDirect = options?.includeDirectTeamModel === true && !options.accountOnly;
     if (!includesDirect && hookRuntime.readAppliedTeamCredentialModel?.()?.deliveryMode === 'direct') return { status: 'unavailable', reason: 'direct_custody' };
+    if (options?.waitForReady === false && initialParentSelectionRegistration) return unavailable('connected_services_unavailable');
     if (!modelTransitionCoordinator) return options?.accountOnly ? await readAccountOnly() : unavailable('model_coordinator_unavailable');
     // Automatic can use the confirmed model's account projection without waiting for a model to become ready.
     const modelReadOptions = options?.accountOnly ? { signal: options.signal } : options;

@@ -22,7 +22,7 @@ import { createSessionRoleContext } from '../roles/sessionRoleContext';
 import { createRoleSourceReader } from '../roles/roleSources';
 import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { resetActiveAccountSettingsSnapshotForTests } from '../../settings/accountSettings/activeAccountSettingsSnapshot';
-import type { ExecutionRunAppliedParentSelection } from '../../agent/runtime/bridges/executionRun/runtime/openInputs';
+import type { ExecutionRunAppliedParentSelection, ExecutionRunAppliedParentSelectionReader } from '../../agent/runtime/bridges/executionRun/runtime/openInputs';
 import { buildCommittedLaunchMetadata } from '@/agent/runtime/createSessionMetadata';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { HELPER_QUIET_REPORT_SETTING_ID } from '@happier-dev/protocol/teams/leveledSettingsV1';
@@ -227,12 +227,13 @@ it('admits a J6 Account-default child without inheriting the unavailable parent 
   let appliedSelection: ExecutionRunAppliedParentSelection = {
     status: 'applied', backendTarget, modelId: 'applied-model', connectedServices: parentBindings,
   };
+  const readAppliedChildSelection = vi.fn<ExecutionRunAppliedParentSelectionReader>(() => appliedSelection);
   const roles = createSessionRoleContext({
     readMetadata: () => metadata,
     readOrganization: async () => ({ manager: null, origin: null }),
     readRoleSources: createRoleSourceReader({}),
     readAccountRoleOverrides: () => ({ status: 'ready', overrides: {} }),
-    readAppliedChildSelection: vi.fn(() => appliedSelection),
+    readAppliedChildSelection,
   });
   vi.spyOn(axios, 'get').mockImplementation(async url => {
     const path = new URL(String(url)).pathname;
@@ -258,7 +259,11 @@ it('admits a J6 Account-default child without inheriting the unavailable parent 
     if (input.childSelection === 'agentDefault') expect(selection.connectedServices).toBeUndefined();
     return { runId: 'native-admission', callId: 'call', sidechainId: 'sidechain' };
   });
-  const executor = createActionExecutor({ executionRunStart, resolveAgentStartContext: deps.resolveAgentStartContext,
+  const executionRunEnsureOrStart = vi.fn<NonNullable<ActionExecutorDeps['executionRunEnsureOrStart']>>(
+    async () => ({ ok: true, runId: 'native-admission', created: true }),
+  );
+  const executor = createActionExecutor({ executionRunStart, executionRunEnsureOrStart,
+    resolveAgentStartContext: deps.resolveAgentStartContext,
     executionRunCheckProtocolV2: async () => ({ ok: true }),
     reviewEnginesList: async () => ({ items: [{ value: 'agent:happier.agent.claude/claude', label: 'Claude' }] }),
   } as ActionExecutorDeps);
@@ -271,16 +276,51 @@ it('admits a J6 Account-default child without inheriting the unavailable parent 
       actionCaller: { kind: 'session', sessionId, starterDepth: 1, turnDepth: 2 },
     }) },
   });
-  const invoke = (selection: Record<string, unknown>) => bridge.executeActionByToolName('action_execute', {
-    actionId: 'execution.run.start', input: { sessionId, intent: 'agent', backendTarget,
+  const invoke = (selection: Record<string, unknown>,
+    actionId: 'execution.run.start' | 'execution.run.ensure_or_start' = 'execution.run.start') => {
+    const start = { intent: 'agent', backendTarget,
       instructions: 'Confirm the explicit child selection reaches the Agent.', permissionMode: 'read_only',
-      retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response', ...selection },
-  }, sessionId);
+      retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response', ...selection };
+    return bridge.executeActionByToolName('action_execute', {
+      actionId, input: actionId === 'execution.run.start' ? { sessionId, ...start } : { sessionId, start },
+    }, sessionId);
+  };
   const accepted = { ok: true, result: { runId: 'native-admission' } };
   const control = await invoke({ childSelection: 'agentDefault' });
   expect(control, JSON.stringify(control.ok ? null : { errorCode: control.errorCode, details: control.details })).toMatchObject(accepted);
-  expect(roles.readAppliedChildSelection).not.toHaveBeenCalled();
-  executionRunStart.mockClear();
+  expect(readAppliedChildSelection).not.toHaveBeenCalled();
+
+  const connectedServices = { v: 2, bindingsByServiceId: {
+    'happier.agent.claude/claude-subscription': { source: 'connected', selection: 'group', groupId: 'review-pool' },
+  } } as const;
+  const readySelection = appliedSelection;
+  for (const actionId of ['execution.run.start', 'execution.run.ensure_or_start'] as const) {
+    expect(await invoke({ connectedServices }, actionId), actionId).toMatchObject(accepted);
+    const parentWait = Promise.withResolvers<'waiting for the parent'>();
+    const parentReady = Promise.withResolvers<ExecutionRunAppliedParentSelection>();
+    appliedSelection = { status: 'unavailable', reason: 'not_registered' };
+    readAppliedChildSelection.mockImplementation(options => {
+      if (!options?.waitForReady) return appliedSelection;
+      parentWait.resolve('waiting for the parent');
+      return parentReady.promise;
+    });
+    try {
+      const admission = invoke({ connectedServices }, actionId);
+      const first = await Promise.race([admission, parentWait.promise]);
+      expect.soft(first, actionId).toMatchObject(accepted);
+      parentReady.resolve(appliedSelection);
+      expect.soft(await admission, actionId).toMatchObject(accepted);
+      const routedStart = actionId === 'execution.run.start' ? executionRunStart.mock.lastCall?.[1]
+        : executionRunEnsureOrStart.mock.lastCall?.[1].start;
+      expect.soft(routedStart, actionId).toMatchObject({ connectedServices });
+    } finally {
+      parentReady.resolve(appliedSelection);
+      appliedSelection = readySelection;
+      readAppliedChildSelection.mockImplementation(() => appliedSelection);
+      executionRunStart.mockClear();
+      executionRunEnsureOrStart.mockClear();
+    }
+  }
   // A Role with no model of its own runs on the Session's model, so it takes the Session's level too.
   appliedSelection = { ...appliedSelection, reasoningEffort: { optionId: 'reasoning_effort', value: 'low' } };
   const effortOf = async (selection: Record<string, unknown>) => {

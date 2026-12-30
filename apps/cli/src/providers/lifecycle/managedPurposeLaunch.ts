@@ -50,6 +50,8 @@ export type ManagedPurposeLaunchContext = Readonly<{
   lease: PluginRuntimeRegistryLease;
   happyHomeDir: string;
   readModelProjection?: ProviderRuntimeModelProjectionReader;
+  /** Applied parent accounts for Provider selection, separate from the child Agent’s sign-ins. */
+  providerConnectedServices?: ConnectedServiceBindingsV2;
   accountAuthority?: import('@/plugins/runtime/providerBindings/runtimeTypes').ManagedProviderInvocationAccountAuthority | null;
   signal?: AbortSignal;
   resolveManagedPurposeBindingIntentSelection?: ResolveManagedProviderPurposeBindingIntentSelection;
@@ -182,7 +184,8 @@ export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchCon
   const candidates = restart
     ? exactProvider && qualifiedPurposeKey(restart.binding.purpose) === qualifiedPurposeKey(connectedRef.purpose)
       ? [{ provider: exactProvider, binding: restart.binding }] : []
-    : readProviderConnectedAccountSessionBindings({ registry, connectedServices: input.connectedServices, purpose: connectedRef.purpose });
+    : readProviderConnectedAccountSessionBindings({ registry,
+      connectedServices: input.providerConnectedServices ?? input.connectedServices, purpose: connectedRef.purpose });
   if (!candidates.length) return refuse('provider_authorization_changed');
   await activateAgentRuntimeContributionOnDemand(input.lease.registry, input.agentId);
   const adapter = readLeasedAgentProviderBindingAdapter(input);
@@ -304,7 +307,9 @@ export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchCon
     ok: true, kind: 'managedPurpose', agentTargetKey, selection: selectedModelRef,
     // An explicit model replacement already owns the actor’s finite credential admission.
     ...(!restart || restart.joinsSavedAccounts ? { sessionAdmission } : {}),
-    model: row.descriptor, connectedAccountBinding: candidate.binding, connectedServices, agentConnectedServices,
+    model: row.descriptor, connectedAccountBinding: candidate.binding, agentConnectedServices,
+    connectedServices: input.providerConnectedServices
+      ? withPickedModelAccount(agentConnectedServices, candidate.binding) : connectedServices,
     ...(joinedAccountAt !== undefined ? { connectedServicesUpdatedAt: joinedAccountAt } : {}),
   };
 }

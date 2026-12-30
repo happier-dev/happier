@@ -1,4 +1,8 @@
 import { createServer } from 'node:http';
+import { PluginConnectedAccountAuthenticationV2Schema } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
+import { QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
+import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
+import { createPurposeTargetResolver } from '@/daemon/connectedServices/purposeBindings/resolveTarget';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import { createPluginReloadController } from '@/plugins/runtime/reload/controller';
@@ -97,9 +101,46 @@ export function createSnapshotSessionPendingTransport(authorAccountId = 'snapsho
   };
 }
 
+const pluginId = 'acme.snapshot';
+const connectedModelService = { pluginId, localId: 'snapshot-model-accounts' };
+const connectedProviderId = 'connected-models';
+const connectedModelId = 'snapshot-connected-model';
+export const snapshotConnectedAccountModel = {
+  account: { service: connectedModelService, accountId: 'saved-model-account' },
+  purpose: { consumer: { pluginId, localId: connectedProviderId }, purpose: 'upstream' },
+  endpointTemplateId: 'responses',
+  modelId: connectedModelId,
+};
+const authentication = PluginConnectedAccountAuthenticationV2Schema.parse({ defaultModeId: 'manual', modes: [
+  { id: 'manual', kind: 'manual', outcomeReconciliation: 'none', fields: [
+    { id: 'token', title: 'Token', schema: { type: 'string' }, secret: true },
+  ] },
+] });
+
+export function createSnapshotConnectedAccountPurposeOwner() {
+  const credentialRevision = 'csr_aaaaaaaaaaaaaaaaaaaaaa';
+  const unexpected = () => { throw new Error('Unexpected snapshot Account operation'); };
+  return createConnectedAccountPurposeBindingOwner({
+    store: { read: async () => ({ v: 1, bindings: [] }), update: unexpected, subscribe: () => ({ dispose() {} }) },
+    selectTarget: unexpected,
+    projectTargetAccounts: unexpected,
+    assertTargetAccountMaterializable: unexpected,
+    resolveTarget: createPurposeTargetResolver({
+      available: true,
+      resolveService: async () => ({ service: connectedModelService, authentication }),
+      listAccounts: async () => [QualifiedConnectedAccountProfileV4Schema.parse({
+        ref: snapshotConnectedAccountModel.account, kind: 'token', status: 'connected',
+        authenticationModeId: 'manual', configurationReady: true, configurationRevision: null,
+        revisionSemantics: 'revisioned', credentialRevision,
+      })],
+    }),
+    resolveCredentialRevision: async () => credentialRevision,
+    materializeAccount: unexpected,
+  });
+}
+
 /** Native Agent is the external boundary; source custody, activation and leases stay real. */
-export async function createSessionRunSnapshotFixture(happyHomeDir: string) {
-  const pluginId = 'acme.snapshot';
+export async function createSessionRunSnapshotFixture(happyHomeDir: string, connectedModel = false) {
   const controller = createPluginReloadController({ happyHomeDir });
   const declaration = (id: string) => ({ id, title: id, runtime: { kind: 'custom' }, primary: 'sessions',
     cli: { executable: { binaryName: `happier-snapshot-${id}`, sourcePreference: 'system-first',
@@ -110,20 +151,34 @@ export async function createSessionRunSnapshotFixture(happyHomeDir: string) {
       sessions: { open: ['create'], delivery: ['newTurn'], cancel: true, workspaceWrites: 'deny' },
       structuredOutput: { formats: ['json'] } },
     providerRequirements: { acceptsProtocols: ['openai-responses'], required: { streaming: true },
-      credentialSupport: { supportsNoAuth: true, apiKeyTransports: [] },
+      credentialSupport: { supportsNoAuth: true, apiKeyTransports: connectedModel ? [
+        { protocol: 'openai-responses', destination: { kind: 'httpHeader', names: 'anyValidated', formats: ['bearer'] } },
+      ] : [] },
       authIsolation: { suppressConnectedServiceIds: [], ownedEnvKeys: ['SNAPSHOT_PROVIDER_MODEL'] },
       materialization: 'spawnEnv', applyPolicy: 'restart_session', supportsFreeformModelIds: false } });
   const fixture = await createAuthoredAdmittedPluginRuntimeFixture({ happyHomeDir, controller,
     plugins: [{ manifest: createPluginManifestV2Fixture({ id: pluginId,
       contributes: { agents: [declaration('parent'), declaration('child')],
         systemTools: [{ id: 'snapshot-native-cli', title: 'Snapshot native CLI', executableNames: ['happier-snapshot-uninstalled'] }],
-        providers: ['models', 'unverified-models'].map(id => ({ v: 1, id, name: 'Snapshot models', kind: 'cloud',
+        connectedAccountDescriptors: connectedModel ? [
+          { id: connectedModelService.localId, title: 'Snapshot model accounts', authentication },
+        ] : [],
+        providers: ['models', 'unverified-models', ...(connectedModel ? [connectedProviderId] : [])].map(id => ({
+          v: 1, id, name: 'Snapshot models', kind: 'cloud',
           endpointTemplates: [{ id: 'responses', protocol: 'openai-responses', baseUrl: 'https://1.1.1.1/v1',
             capabilities: { streaming: 'supported', toolRoundTrips: 'supported', reasoningControls: 'supported', statefulResponses: 'supported' } }],
           catalog: { source: 'static', manualModelPolicy: 'catalog-only', staticModels: [{ id: 'snapshot-provider-model', name: 'Snapshot model' }] },
           compatibilityOverrides: ['parent', 'child'].map(agent => ({ agentTargetKey: `agent:${pluginId}/${agent}`, protocol: 'openai-responses',
-            status: id === 'models' ? 'verified' : 'experimental', reason: 'Controlled native Agent boundary',
+            status: id === 'unverified-models' ? 'experimental' : 'verified', reason: 'Controlled native Agent boundary',
             evidence: { sourceUrls: ['https://example.test/contract'], verifiedAt: '2026-10-16' } })),
+          ...(id === connectedProviderId ? {
+            connectedAccounts: [{ purpose: snapshotConnectedAccountModel.purpose.purpose,
+              title: { key: 'upstream.title', fallback: 'Upstream account' }, service: connectedModelService.localId,
+              required: false, credentialKinds: ['token'], materializationKinds: ['httpHeaders'],
+              endpointTemplateIds: ['responses'], staticModels: [{ id: connectedModelId, name: 'Snapshot connected model' }] }],
+            requestAuthUses: [{ purpose: snapshotConnectedAccountModel.purpose.purpose,
+              materialization: { kind: 'httpHeaders', origin: 'https://1.1.1.1', headerNames: ['authorization'] } }],
+          } : {}),
         })),
         resources: [{ id: 'delegate-text', kind: 'prompt', path: './delegate.md', contentType: 'text/markdown' }],
         promptAssets: [{ id: 'delegate-prompt', kind: 'systemPrompt', resource: 'delegate-text',
@@ -150,6 +205,7 @@ export async function createSessionRunSnapshotFixture(happyHomeDir: string) {
               nativeCliPath: nativeCli.executablePath,
               sessionId: request.sessionId,
               providerConnectionId: request.providerBinding?.connectionId ?? null,
+              providerModelAccount: request.providerBinding?.source?.account ?? null,
               materializedProviderModel: request.launchEnvironment?.values?.SNAPSHOT_PROVIDER_MODEL ?? null,
             }) + '\\n');
             return { functionToolsDelivered: request.functionTools !== undefined, send: async input => {
@@ -185,6 +241,15 @@ export async function createSessionRunSnapshotFixture(happyHomeDir: string) {
       `, 'daemon.mjs': `
         import { createRuntime } from './factory.mjs';
         export function activate(api) {
+          ${connectedModel ? `api.connectedAccounts.register('${connectedModelService.localId}', {
+            authentication: { modes: { manual: { kind: 'manual', async complete() {
+              throw new Error('Unexpected snapshot Account sign-in');
+            } } } },
+            async refresh() { return { status: 'unavailable' }; },
+            async revoke() { return { status: 'remoteUnsupported' }; },
+            async status() { return { status: 'connected', displayName: 'Snapshot model account' }; },
+            async materialize() { throw new Error('Unexpected snapshot Account materialization'); },
+          });` : ''}
           for (const id of ['parent', 'child']) api.agents.register(id, createRuntime, {
             sessionRunnerFactory: { module: './factory.mjs', export: 'createRuntime', runtimeApiVersion: 1 },
             preflightSessionControls: { probeModels: () => [

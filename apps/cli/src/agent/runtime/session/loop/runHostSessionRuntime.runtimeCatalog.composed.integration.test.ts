@@ -4272,6 +4272,76 @@ describe('runHostSessionRuntime', () => {
     }
   });
 
+  it.each([
+    { model: 'an unconfirmed', currentModelId: null },
+    { model: 'a confirmed', currentModelId: 'parent-model' },
+  ])('reports $model parent without waiting for daemon account registration', async ({ currentModelId }) => {
+    const harness = createHarness();
+    harness.opts.modelSelection = { v: 1, updatedAt: 1, ref: {
+      agentTargetKey: buildBackendTargetKeyV2({ kind: 'backend', backendId: 'qwen' }),
+      providerConnectionId: null, modelId: 'parent-model',
+    } };
+    const snapshot = { currentModelId, models: [{ id: 'parent-model', name: 'Parent model' }] };
+    harness.runtime.models = { read: () => snapshot, subscribe: listener => {
+      listener(snapshot); return { dispose() {} };
+    } };
+    harness.runtime.readAppliedTeamCredentialModel = () => null;
+    harness.runtime.openedWithoutConnectedServices = () => true;
+    let controls: SessionRuntimeControls | null = null;
+    harness.session.setSessionRuntimeControls = next => { controls = next; };
+    const registered = createDeferred<void>();
+    const releaseRegistration = createDeferred<void>();
+    harness.deps.runPermissionModePromptLoopFn = async () => {
+      if (!controls?.readAppliedChildSelection) throw new Error('Attached parent reader missing');
+      await registered.promise;
+      let selection: unknown;
+      const reading = controls.readAppliedChildSelection({ waitForReady: false }).then(result => { selection = result; });
+      try {
+        await vi.waitFor(() => expect(selection).toEqual({ status: 'unavailable' }), { timeout: 1_000 });
+      } finally {
+        releaseRegistration.resolve();
+        await reading;
+      }
+      if (currentModelId) {
+        await expect(controls.readAppliedChildSelection({ waitForReady: true })).resolves.toMatchObject({
+          status: 'applied', modelId: currentModelId,
+        });
+      }
+    };
+    const server = createServer(async (request, response) => {
+      request.resume();
+      response.setHeader('content-type', 'application/json');
+      if (request.url === CONNECTED_SERVICE_APPLIED_PARENT_SELECTION_PATH) {
+        registered.resolve();
+        await releaseRegistration.promise;
+        response.end(JSON.stringify({ status: 'applied', connectedServices: { v: 2, bindingsByServiceId: {} } }));
+      } else {
+        response.end(JSON.stringify({ success: true }));
+      }
+    });
+    const home = await mkdtemp(join(tmpdir(), 'parent-selection-nonwaiting-'));
+    const envScope = createEnvKeyScope(['HAPPIER_HOME_DIR']);
+    try {
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Daemon boundary did not bind');
+      envScope.patch({ HAPPIER_HOME_DIR: home });
+      reloadConfiguration();
+      bindHarnessAccountSnapshotToHome(harness);
+      writeDaemonState({ pid: process.pid, httpPort: address.port, startedAt: Date.now(),
+        startedWithCliVersion: 'test', controlToken: 'test-token' });
+      await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+    } finally {
+      releaseRegistration.resolve();
+      server.closeAllConnections();
+      await clearDaemonStateForTestTeardown();
+      envScope.restore();
+      reloadConfiguration();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
   it('cancels an attached parent selection read when its Session retires', async () => {
     const harness = createHarness();
     harness.opts.modelSelection = { v: 1, updatedAt: 1, ref: {

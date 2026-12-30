@@ -196,6 +196,47 @@ describe('resolveExecutionRunChildSelection', () => {
         expect(resolveExecutionRunChildSelection({ ...attached, backendTarget: claudeTarget })).not.toHaveProperty('reasoningEffort');
     });
 
+    describe('an attached Run with a native parent', () => {
+        const service = 'happier.agent.codex/openai-codex';
+        const parentPool = { v: 2 as const, bindingsByServiceId: {
+            [service]: { source: 'connected' as const, selection: 'group' as const, groupId: 'parent-pool' },
+        } };
+        const namedPool = { v: 2 as const, bindingsByServiceId: {
+            [service]: { source: 'connected' as const, selection: 'group' as const, groupId: 'work-pool' },
+        } };
+        const namedAccount = { v: 2 as const, bindingsByServiceId: {
+            [service]: { source: 'connected' as const, selection: 'profile' as const, profileId: 'home' },
+        } };
+        const parent = { ...appliedParent, modelSelection: { ...providerSelection, providerConnectionId: null },
+            reasoningEffort: { optionId: 'reasoning_effort', value: 'high' } };
+
+        it.each([
+            { label: 'omitted', connectedServices: undefined, expected: parentPool },
+            { label: 'one Account', connectedServices: namedAccount, expected: namedAccount },
+            { label: 'a different pool', connectedServices: namedPool, expected: namedPool },
+            { label: 'the parent’s pool', connectedServices: parentPool, expected: parentPool },
+        ])('keeps the same Agent’s model and Thinking when the route is $label', ({ connectedServices, expected }) => {
+            expect(resolveExecutionRunChildSelection({
+                backendTarget: codexTarget, lifecycle: 'attached', parent, connectedServices,
+            })).toMatchObject({
+                connectedServices: expected, modelId: 'applied-model', reasoningEffort: parent.reasoningEffort,
+            });
+        });
+
+        it.each([
+            { label: 'another Agent', backendTarget: claudeTarget, parent },
+            { label: 'a still-starting parent', backendTarget: codexTarget, parent: { status: 'unavailable' as const } },
+        ])('starts the named pool independently of the model on $label', (testCase) => {
+            const resolved = resolveExecutionRunChildSelection({
+                backendTarget: testCase.backendTarget, lifecycle: 'attached', parent: testCase.parent,
+                connectedServices: namedPool,
+            });
+            expect(resolved.connectedServices).toEqual(namedPool);
+            expect(resolved.modelId).toBeUndefined();
+            expect(resolved.reasoningEffort).toBeUndefined();
+        });
+    });
+
     it('completes a partial explicit model using the applied source', () => {
         expect(resolveExecutionRunChildSelection({
             backendTarget: codexTarget, lifecycle: 'attached', parent: appliedParent, modelId: 'override-model',

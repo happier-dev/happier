@@ -883,7 +883,8 @@ it.each([
 
 it.each(['pool', 'pool in a Session', 'gateway', 'Automatic standalone', 'Automatic attached',
   'Automatic owned', 'Automatic mixed', 'Automatic named default', 'Review named default',
-  'Automatic named pool', 'Automatic named pool with a model', 'Automatic named pool from another Agent',
+  'Automatic named pool', 'Automatic named pool offering the Session model', 'Automatic named pool with a model',
+  'Automatic named pool with an unavailable model', 'Automatic named pool from another Agent', 'Automatic inherited pool',
   'Automatic named mixed-member pool with a model',
   'Review named pool with a model', 'Named pool reopened', 'Named pool restored after restart', 'Named owned pool without a model'] as const)(
   'pays for a Run on the owner\'s %s with the shared account active in its pool', async road => {
@@ -897,7 +898,13 @@ it.each(['pool', 'pool in a Session', 'gateway', 'Automatic standalone', 'Automa
   const keepsOwnedMember = road === 'Automatic named mixed-member pool with a model';
   const named = road.endsWith('named default');
   const fromAnotherAgent = road === 'Automatic named pool from another Agent';
-  const attachedNamedPool = road === 'Automatic named pool' || road === 'Automatic named pool with a model' || fromAnotherAgent;
+  const offersParentModel = road === 'Automatic named pool offering the Session model';
+  const namesUnavailableModel = road === 'Automatic named pool with an unavailable model';
+  const inheritsPool = road === 'Automatic inherited pool';
+  const attachedNamedPool = reopensNamedPool || ownsUnpinnedPool || offersParentModel || namesUnavailableModel || inheritsPool
+    || road === 'Automatic named pool' || road === 'Automatic named pool with a model' || fromAnotherAgent;
+  const inheritedModelId = 'parent-only-model';
+  const inheritedEffort = { optionId: 'reasoning_effort', value: 'high' };
   const owned = road === 'Automatic owned';
   const mixed = road === 'Automatic mixed';
   const sibling = createSavedPool(['first'], 'manual', siblingService, 'sibling-pool');
@@ -1030,7 +1037,11 @@ it.each(['pool', 'pool in a Session', 'gateway', 'Automatic standalone', 'Automa
           selection: { kind: 'team_credential_provider_model', agentTargetKey: fixture.agentTargetKey, ...borrowed, modelId },
           descriptor: { id: modelId, name: modelId }, application, sourceRevision: 'source-v1', availability: 'available', sourceFacts,
         }));
-      if (automatic) offered = offer(namesModel ? ['alternative', 'example'] : ['example']);
+      if (automatic) {
+        offered = offer(namesUnavailableModel ? [inheritedModelId]
+          : namesModel ? ['alternative', 'example']
+            : offersParentModel ? ['example', inheritedModelId] : ['example']);
+      }
       const attached = road === 'Automatic attached' || attachedNamedPool || named ? createMutableApiSessionClientFixture({
         sessionId: 'parent-team-pool', metadata: createTestMetadata({ path: homeDir }),
         overrides: { enqueueAgentMessageCommitted: async () => ({ persisted: true, delivered: true }) },
@@ -1156,10 +1167,12 @@ it.each(['pool', 'pool in a Session', 'gateway', 'Automatic standalone', 'Automa
         machineId: fixture.machineId, runtimeAccountId: 'owner', sendAcp: async () => {},
         ...(attached ? { sessionInteractionHost: { session: attached, machineId: fixture.machineId,
           permissionHandler: new ProviderEnforcedPermissionHandler(attached, { logPrefix: '[Team pool fixture]' }),
-          ...(namesPool ? { readAppliedChildSelection: () => ({ status: 'applied' as const,
+          ...((namesPool || inheritsPool) ? { readAppliedChildSelection: () => ({ status: 'applied' as const,
             backendTarget: fromAnotherAgent ? { kind: 'builtInAgent' as const, agentId: 'codex' }
               : { kind: 'agent' as const, identity: { pluginId: 'acme.managed-run', localId: 'agent' } },
-            modelId: 'parent-only-model', connectedServices: null }) } : {}),
+            modelId: inheritedModelId, reasoningEffort: inheritedEffort,
+            ...(inheritsPool ? { modelSelection: { providerConnectionId: null, agentTargetKey: fixture.agentTargetKey,
+              modelId: inheritedModelId }, connectedServices } : { connectedServices: null }) }) } : {}),
           prepareRunTeamCredentialProviderBinding: async () => null,
         } } : {}),
         resolveAccountSettingsSnapshot: readAccountSettingsSnapshot,
@@ -1200,9 +1213,9 @@ it.each(['pool', 'pool in a Session', 'gateway', 'Automatic standalone', 'Automa
           roleId: 'reviewer', accountRoleOverrides: { status: 'ready', overrides: {} },
         })!, requestedBy: 'account_owner' as const } : {}),
         instructions: turn,
-        ...(direct ? { teamCredentialModel: direct } : namesPool ? {
+        ...(direct ? { teamCredentialModel: direct } : inheritsPool ? {} : namesPool ? {
           connectedServices,
-          ...(namesModel ? { modelSelection: { providerConnectionId: null, agentTargetKey: fixture.agentTargetKey, modelId: 'example' } } : {}),
+          ...((namesModel || namesUnavailableModel) ? { modelSelection: { providerConnectionId: null, agentTargetKey: fixture.agentTargetKey, modelId: 'example' } } : {}),
         } : { modelSelection: choice, ...(named
           ? { connectedServicesDefaultServiceIds: [buildQualifiedPluginContributionKey(service)] } : { connectedServices }) }),
         permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: automatic && !reopensNamedPool ? 'bounded' : 'long_lived',
@@ -1213,18 +1226,32 @@ it.each(['pool', 'pool in a Session', 'gateway', 'Automatic standalone', 'Automa
       const answered = async (count: number) => await vi.waitFor(() => expect(brokerBodies.length + vendorKeys.length,
         JSON.stringify({ runs: started.map(id => bridge.get(id)?.error ?? bridge.get(id)?.status), homeReads, opened })).toBe(count), { timeout: 15_000 });
       try {
+        if (namesUnavailableModel) {
+          pool.removeMember('first');
+          pool.removeMember('second');
+          pool.makeBorrowedActive();
+          const { runId } = await start('owner', 'Ask for the explicitly selected model');
+          await bridge.waitForTerminal(runId);
+          expect(bridge.get(runId)?.error?.code).toBe('provider_model_not_found');
+          expect(brokerBodies).toEqual([]);
+          expect(vendorKeys).toEqual([]);
+          return;
+        }
         if (ownsUnpinnedPool) {
           const { runId } = await start('owner', 'Ask the Agent without selecting a model');
           await bridge.waitForTerminal(runId);
           expect(bridge.get(runId)).toMatchObject({ status: 'succeeded', summary: 'The owned account answered.' });
-          expect(bridge.getPublic(runId)?.resolvedSelection?.modelSelection).toBeUndefined();
+          expect(bridge.get(runId)?.launch).toMatchObject({
+            modelId: inheritedModelId, sessionConfigOptionOverrides: { overrides: { [inheritedEffort.optionId]: { value: inheritedEffort.value } } },
+          });
           expect(vendorKeys).toEqual(['Bearer key-first']);
           expect(brokerBodies).toEqual([]);
           return;
         }
         if (reopensNamedPool) {
           pool.makeBorrowedActive();
-          const { runId } = await start('owner', 'Initial turn with no model');
+          const { runId } = await start('owner', '');
+          expect(await bridge.send(runId, { message: 'Initial turn with no model' })).toMatchObject({ ok: true });
           const waitForIdleTurn = async (count: number) => {
             await answered(count);
             await vi.waitFor(() => expect(bridge.getPublic(runId)).toMatchObject({ status: 'running', turnInFlight: false }));
@@ -1237,7 +1264,7 @@ it.each(['pool', 'pool in a Session', 'gateway', 'Automatic standalone', 'Automa
             await stopDaemon();
             daemon = await startDaemon();
             bridge = createBridge();
-            offered = offer(['alternative']);
+            offered = offer([inheritedModelId, 'alternative']);
             const reopened = await bridge.send(runId, { message: 'Reopen from the retained Run', resume: true });
             expect(reopened, JSON.stringify({ reopened, models: brokerBodies.map(body => JSON.parse(body).model) }))
               .toMatchObject({ ok: false, errorCode: 'provider_model_not_found' });
@@ -1248,7 +1275,7 @@ it.each(['pool', 'pool in a Session', 'gateway', 'Automatic standalone', 'Automa
 
           await bridge.stop(runId);
           await bridge.waitForTerminal(runId);
-          offered = offer(['alternative', 'example']);
+          offered = offer([inheritedModelId, 'alternative', 'example']);
           const reopened = await bridge.send(runId, { message: 'First turn after reopen', resume: true });
           expect(reopened, JSON.stringify(reopened)).toMatchObject({ ok: true });
           await waitForIdleTurn(2);
@@ -1286,13 +1313,14 @@ it.each(['pool', 'pool in a Session', 'gateway', 'Automatic standalone', 'Automa
             status: 'succeeded', summary: 'The borrowed account answered.',
           });
           expect(homeReads.filter(read => read === groupPath)).toHaveLength(mixed ? 2 : 1);
+          const modelId = offersParentModel ? inheritedModelId : 'example';
           expect(brokerBodies.map(body => JSON.parse(body))).toEqual([
-            expect.objectContaining({ input: expect.stringContaining('Ask the borrowed account'), model: 'example' }),
+            expect.objectContaining({ input: expect.stringContaining('Ask the borrowed account'), model: modelId }),
           ]);
           expect(bridge.getPublic(run.runId)?.resolvedSelection).toMatchObject({ connectedServices });
           expect(bridge.getPublic(run.runId)?.resolvedSelection?.teamCredentialModel).toBeUndefined();
           expect(vendorKeys).toEqual([]);
-          expect(opened).toEqual([{ selection: expect.objectContaining(borrowed), attested: expect.objectContaining({ status: 'current',
+          expect(opened).toEqual([{ selection: expect.objectContaining({ ...borrowed, modelId }), attested: expect.objectContaining({ status: 'current',
             teamCredentialProviderModel: { resourceId: 'team-account', deliveryMode: 'brokered' } }) }]);
           shared = false;
           siblingReads = 0;

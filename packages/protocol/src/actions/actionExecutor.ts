@@ -5140,6 +5140,19 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         : authoredStart.childSelection === 'agentDefault');
       const attachedRoleFreeRun = roleFreeNativeRun && !explicitRunDefault && request.sessionId !== null
         && readRecord(authoredStart.target).kind !== 'detached' && authoredStart.resumeHandle === undefined;
+      const attachedRunStart = attachedRoleFreeRun
+        ? actionId === EXECUTION_RUN_START_ACTION_ID_V1 ? admittedInput as AdmittedActionInputById[typeof actionId]
+          : actionId === EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1 ? (admittedInput as AdmittedActionInputById[typeof actionId]).start
+            : undefined
+        : undefined;
+      const executionRunChildSelection = explicitRunDefault ? { childSelection: 'agentDefault' as const } : attachedRunStart && {
+        childSelection: attachedRunStart.childSelection,
+        modelSelection: attachedRunStart.modelSelection,
+        modelId: attachedRunStart.modelId,
+        teamCredentialModel: attachedRunStart.teamCredentialModel,
+        connectedServices: attachedRunStart.connectedServices,
+        connectedServicesDefaultServiceIds: attachedRunStart.connectedServicesDefaultServiceIds,
+      };
       const review = actionId === REVIEW_START_ACTION_ID_V1 && agentStartAction ? admittedInput as ReviewStartInput : undefined;
       const engineReviewer = review?.reviewers.length === 1 ? review.reviewers[0] : undefined;
       const attachedReviewRoleId = engineReviewer?.kind === 'engine' && review?.target?.kind !== 'detached'
@@ -5149,8 +5162,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         {
           // A goal change that starts no work needs the caller's Session scope only, not its applied model.
           ...(ctx.retainedSessionCrewRowsAsRuns && explicitCrewRun ? { purpose: 'retained_session_crew_run' }
-            : ctx.actionCaller?.kind === 'session' && selectorGoalMutation && !agentStartAction ? { purpose: 'session_scope' } : explicitRunDefault ? { executionRunChildSelection: 'agentDefault' } : attachedRoleFreeRun
-            ? { purpose: 'attached_execution_run' } : {}),
+            : ctx.actionCaller?.kind === 'session' && selectorGoalMutation && !agentStartAction ? { purpose: 'session_scope' }
+              : attachedRoleFreeRun ? { purpose: 'attached_execution_run' } : {}),
+          ...(executionRunChildSelection ? { executionRunChildSelection } : {}),
           ...(!roleSelected ? freshSessionSelection : undefined),
           ...(attachedReviewRoleId ? { attachedReviewRoleId } : {}),
           ...(agentStartAction && !userRoleStart ? { readBotPause: true } : {}),

@@ -71,7 +71,7 @@ import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protoc
 import { isAdmittedReviewStartBindingV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { resolveAccountSettingsScopeKeyForAccount } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { EXECUTION_RUN_PARENT_SELECTION_UNAVAILABLE_MESSAGE, crewRowNamesOwnSelection,
-  executionRunChildSelectionNeedsAppliedParent, isExecutionRunNativeAutomaticModelSelection, readExecutionRunAppliedParentModelId, resolveExecutionRunAgentDefaultSelection, resolveExecutionRunChildSelection, type ExecutionRunAppliedParentSelection, type ExecutionRunAppliedParentSelectionReader, type ResolvedExecutionRunChildSelection } from './runtime/openInputs';
+  executionRunChildSelectionParentRead, isExecutionRunNativeAutomaticModelSelection, readExecutionRunAppliedParentModelId, resolveExecutionRunAgentDefaultSelection, resolveExecutionRunChildSelection, type ExecutionRunAppliedParentSelection, type ExecutionRunAppliedParentSelectionReader, type ResolvedExecutionRunChildSelection } from './runtime/openInputs';
 import type { AcpConfigOptionOverridesV1, BackendTargetRefV1, ConnectedServiceBindingsV2, ExecutionRunConnectedServicesLaunchV1, ExecutionRunUserTranscriptDirective, ExecutionRunBridgeLifecycleHookEventIdV1, ExecutionRunListRequest, ExecutionRunListResponse, ExecutionRunPublicState, ExecutionRunStartRequest, ExecutionRunResultContractV1, TeamCredentialProviderModelSelectionV1, SessionRunPromptReadActionIdV1, SessionRunPromptContextV1, SessionInputCausalPermissionAuthorityV1, SecretReferenceOverlayV1 } from '@happier-dev/protocol';
 import { SessionRunPromptContextV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import {
@@ -362,6 +362,7 @@ type ExecutionRunRuntimeCreateOptions = Readonly<{
   causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
   accountSettings?: Readonly<Record<string, unknown>> | null;
   connectedServices?: ConnectedServiceBindingsV2 | null;
+  providerConnectedServices?: ConnectedServiceBindingsV2;
   connectedServicesDefaultServiceIds?: readonly string[];
   start?: ExecutionRunBackendStartContext;
   engineRegistry?: ResolvedCliEngineRegistry;
@@ -2693,15 +2694,22 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const nativePoolAgent = !poolRef && !opts.teamCredentialModel
       ? opts.runnerAgentTarget ?? opts.backendTarget
       : undefined;
-    const recordPoolTeamAccount = (selection: TeamCredentialProviderModelSelectionV1 | undefined, nativeModel?: PersonalSessionModelRef) => {
+    const recordPoolTeamAccount = (
+      selection: TeamCredentialProviderModelSelectionV1 | undefined,
+      nativeModel?: PersonalSessionModelRef,
+      replacedModelId?: string,
+    ) => {
       const current = this.runs.get(opts.runId!);
       if (!selection && !current?.launch?.teamCredentialModel) return;
       // The Home asks this owner to attest the account while the broker opens.
       if (!current || current.status !== 'running') throw new Error('Execution-run pool account has no live run owner');
       const { teamCredentialModel: _previous, ...launch } = current.launch ?? {};
+      const replacesLaunchModel = nativeModel && replacedModelId !== undefined && launch.modelId === replacedModelId
+        && (!launch.modelSelection || areExecutionRunBackendTargetsEqual(launch.modelSelection.agentTargetKey, nativeModel.agentTargetKey));
       this.runs.set(current.runId, { ...current, launch: { ...launch,
         ...(selection ? { teamCredentialModel: selection } : {}),
-        ...(nativeModel && !launch.modelSelection ? { modelSelection: nativeModel } : {}),
+        ...(nativeModel && (!launch.modelSelection || replacesLaunchModel) ? { modelSelection: nativeModel } : {}),
+        ...(nativeModel && replacesLaunchModel ? { modelId: nativeModel.modelId } : {}),
       } });
     };
     const runtime = createExecutionRunBridgeRuntime({
@@ -2817,18 +2825,19 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           const lease = pluginReloadController.tryAcquireRuntimeRegistry();
           if (!lease) throw new SessionTeamCredentialLaunchUnavailableError();
           try {
-            const ref = modelId ? { providerConnectionId: null, agentTargetKey, modelId } : undefined;
+            // A fresh Run can prefer the Session's model. A reopened Run keeps its admitted model.
+            const preferred = !start?.reopeningRetainedRun && opts.modelSelectionSource === 'inherited';
             const { teamModelRow, agentConnectedServices, modelSelection } = await preparePoolTeamCredentialLaunch({
               active: member.resource, target: { kind: 'group', service: member.service, groupId: member.groupId },
-              ref,
+              ...(preferred ? { preferredModelId: modelId }
+                : modelId ? { ref: { providerConnectionId: null, agentTargetKey, modelId } } : {}),
               connectedServices, lease, homeDomainAction: createAccountServerActionDeps({ token: credentials.token, credentials }).homeDomainAction,
               directory: cwd, agentId, agentTargetKey, executionMachineId: this.machineId ?? undefined, signal,
             });
             const { agentTargetKey: nativeAgentTargetKey, modelId: nativeModelId } = modelSelection.ref;
-            recordPoolTeamAccount(teamModelRow.selection, {
-              providerConnectionId: null, agentTargetKey: nativeAgentTargetKey, modelId: nativeModelId,
-            });
-            return { teamCredentialModel: teamModelRow.selection, connectedServices: agentConnectedServices };
+            const nativeModel = { providerConnectionId: null, agentTargetKey: nativeAgentTargetKey, modelId: nativeModelId };
+            recordPoolTeamAccount(teamModelRow.selection, nativeModel, preferred && modelId !== nativeModelId ? modelId : undefined);
+            return { teamCredentialModel: teamModelRow.selection, connectedServices: agentConnectedServices, modelSelection: nativeModel };
           } finally {
             await lease.release().catch(error => logger.warnLocalFile('Could not release the Run model catalog lease', error));
           }
@@ -2856,6 +2865,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       ...(opts.connectedServices !== undefined
         ? { connectedServices: opts.connectedServices }
         : {}),
+      ...(opts.providerConnectedServices ? { providerConnectedServices: opts.providerConnectedServices } : {}),
       ...(opts.connectedServicesDefaultServiceIds && opts.connectedServicesDefaultServiceIds.length > 0
         ? { connectedServicesDefaultServiceIds: opts.connectedServicesDefaultServiceIds }
         : {}),
@@ -2914,7 +2924,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
                 ...run,
                 launch: {
                   ...(run.launch ?? {}),
-                  connectedServicesSelection: opts.modelSelection && 'source' in opts.modelSelection
+                  connectedServicesSelection: !opts.providerConnectedServices && opts.modelSelection && 'source' in opts.modelSelection
                     ? { v: 2, bindingsByServiceId: { ...opts.connectedServices?.bindingsByServiceId,
                       ...selection.connectedServicesBindings.bindingsByServiceId } }
                     : selection.connectedServicesBindings,
@@ -4762,10 +4772,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         if (params.intent === 'scm_diff_summary' && params.sessionId !== null && !params.workflowRunId) {
           const input = ExecutionRunScmDiffSummaryInputV1Schema.parse(params.intentInput ?? {});
           const lifecycle = crewRowNamesOwnSelection(params) ? 'independent' : 'attached';
-          const needsAppliedParent = executionRunChildSelectionNeedsAppliedParent({ ...params, lifecycle });
-          const parent = needsAppliedParent
+          const parentRead = executionRunChildSelectionParentRead({ ...params, lifecycle });
+          const parent = parentRead !== 'none'
             ? await Promise.resolve().then(() => this.readAppliedParentSelectionReader(params)?.({
-              waitForReady: true, ...(params.signal ? { signal: params.signal } : {}),
+              waitForReady: parentRead === 'required', ...(params.signal ? { signal: params.signal } : {}),
               ...(isExecutionRunNativeAutomaticModelSelection(params.modelSelection) ? { accountOnly: true as const } : {}),
             }))
               .catch(() => ({ status: 'unavailable' as const })) ?? { status: 'unavailable' as const }
@@ -4798,7 +4808,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             connectedServicesDefaultServiceIds: params.connectedServicesDefaultServiceIds,
             childSelection: params.childSelection, agentDefaultSelection,
           });
-          const { selectionSource: _source, inheritedFromDifferentAgent: _differentAgent, ...selectionInputs } = summarySelection;
+          const { selectionSource: _source, inheritedFromDifferentAgent: _differentAgent,
+            providerConnectedServices: _providerCandidates, ...selectionInputs } = summarySelection;
           params = { ...params, ...selectionInputs, ...(accountSettings ? { accountSettings } : {}) };
         }
       } catch (error) {

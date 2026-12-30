@@ -106,11 +106,23 @@ export function readSoleAvailableTeamCredentialProviderModelIdV1(
   rows: readonly TeamCredentialProviderModelCatalogEntryV1[],
   deliveryMode: TeamCredentialRouteV1,
 ): string | undefined {
-  const modelIds = new Set(rows.filter(row => row.availability === 'available' && row.selection.deliveryMode === deliveryMode)
-    .map(row => row.selection.modelId));
-  return modelIds.size === 1 ? modelIds.values().next().value : undefined;
+  return readAvailableDefaultModelId(rows, deliveryMode);
 }
 
-export function readDefaultBrokeredPoolModelIdV1(rows: readonly TeamCredentialProviderModelCatalogEntryV1[]): string | undefined {
-  return readSoleAvailableTeamCredentialProviderModelIdV1(rows, 'brokered');
+export function readDefaultBrokeredPoolModelIdV1(
+  rows: readonly TeamCredentialProviderModelCatalogEntryV1[],
+  preferredModelId?: string,
+): string | undefined {
+  return readAvailableDefaultModelId(rows, 'brokered', preferredModelId);
+}
+
+function readAvailableDefaultModelId(
+  rows: readonly TeamCredentialProviderModelCatalogEntryV1[],
+  deliveryMode: TeamCredentialRouteV1,
+  preferredModelId?: string,
+): string | undefined {
+  const modelIds = new Set(rows.filter(row => row.availability === 'available' && row.selection.deliveryMode === deliveryMode)
+    .map(row => row.selection.modelId));
+  if (preferredModelId && modelIds.has(preferredModelId)) return preferredModelId;
+  return modelIds.size === 1 ? modelIds.values().next().value : undefined;
 }

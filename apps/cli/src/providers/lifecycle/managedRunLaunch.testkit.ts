@@ -244,7 +244,11 @@ export async function createManagedRunLaunchFixture(input: Readonly<{ directory?
       },
       async cancel(input) { emit({ kind: 'turn-cancelled', turnId: input.turnId, cause: input.reason });
         return { status: 'requested', turnId: input.turnId }; },
-      watch(listener) { listeners.add(listener); return { dispose() { listeners.delete(listener); } }; },
+      watch(listener) {
+        listeners.add(listener);
+        ${input.resumableConversation ? "emit({ kind: 'provider-session-id', providerSessionId: 'conversation' });" : ''}
+        return { dispose() { listeners.delete(listener); } };
+      },
       async dispose() { listeners.clear(); }
     };
   } } }; }
