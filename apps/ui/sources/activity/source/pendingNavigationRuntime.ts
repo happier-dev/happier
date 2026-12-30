@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { areSessionAddressesEqual, type SessionAddress } from '@/sync/domains/session/sessionAddress';
+import { areSessionAddressesEqual, normalizeSessionAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { SessionPendingNextOutput } from '@happier-dev/protocol/actions/actionSpecs';
 import { matchesPendingRequestOccurrence, pendingRequestOccurrenceFacts, pendingRequestOccurrenceKey, type PendingRequestOccurrence, type PendingRequestOccurrenceFacts, type SessionPendingRequest } from '@happier-dev/session-core/pending';
@@ -54,7 +54,8 @@ export function registerWaitingPlanViewport(viewport: WaitingPlanViewport): () =
 
 function readOffscreenWaitingPlan(address: SessionAddress | null): WaitingPlanViewport | null {
     const plan = waitingPlanViewport;
-    return plan && !plan.inView && areSessionAddressesEqual(address, plan.occurrence) ? plan : null;
+    if (!plan || plan.inView || !('sessionId' in plan.occurrence)) return null;
+    return areSessionAddressesEqual(address, normalizeSessionAddress(plan.occurrence.serverId, plan.occurrence.sessionId)) ? plan : null;
 }
 
 export function useOffscreenWaitingPlan(address: SessionAddress | null): boolean {
