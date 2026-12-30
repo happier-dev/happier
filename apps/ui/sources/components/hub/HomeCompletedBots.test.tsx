@@ -85,6 +85,8 @@ const SLOW_RENDER_TIMEOUT_MS = 240_000;
 let harness: Awaited<ReturnType<typeof serveActionHomes>>;
 let home = '';
 const remoteResults = new Map<string, string | null>();
+/** Sessions the Home refuses to mark read, by the reason it gives. */
+const refusedReads = new Map<string, string>();
 const initialServerId = getActiveServerId();
 const initialProfileIds = new Set(
   listServerProfiles().map((profile) => profile.id),
@@ -268,6 +270,7 @@ await loadSyncSingletonForTests();
 describe('HomeCompletedBots', () => {
   beforeEach(async () => {
     remoteResults.clear();
+    refusedReads.clear();
     await loadSyncSingletonForTests();
     storage.setState(initialStorageState, true);
     harness = await serveActionHomes({
@@ -304,7 +307,7 @@ describe('HomeCompletedBots', () => {
           );
         if (path !== '/v2/sessions/read-state') return undefined;
         const { sessionIds } = body as { sessionIds: string[] };
-        return Response.json({ results: sessionIds.map(sessionId => ({
+        return Response.json({ results: sessionIds.map(sessionId => refusedReads.has(sessionId) ? { sessionId, error: refusedReads.get(sessionId)! } : ({
           sessionId,
           success: true,
           state: 'read',
@@ -498,6 +501,31 @@ describe('HomeCompletedBots', () => {
         await waitForHomeGovernance(() => expect(readRequests()).toEqual(['triager']));
         await waitForHomeGovernance(() => expect(nodesByTestId(tree, 'home.completed-bots')).toHaveLength(0));
       }
+    },
+    SLOW_RENDER_TIMEOUT_MS,
+  );
+
+  it(
+    'says beside each Bot why its Home did not mark it read',
+    async () => {
+      seed([
+        readySession('triager', { bot: true, name: 'Issue triager' }),
+        readySession('metrics', { bot: true, name: 'Metrics' }),
+      ]);
+      refusedReads.set('triager', 'Forbidden');
+      refusedReads.set('metrics', 'Failed to update session read state');
+      const tree = await renderSection();
+      const [markAll] = tree.root.findAll(node => node.props.testID === 'home.completed-bots.mark_all_read'
+        && typeof node.props.onPress === 'function');
+      await act(async () => { markAll!.props.onPress(); });
+      await waitForHomeGovernance(() => {
+        const words = JSON.stringify(tree.toJSON());
+        expect(words).toContain('Issue triager: errors.permissionDenied');
+        // A reason nobody can word leaves the name alone.
+        expect(words).toMatch(/Metrics(?!: )/);
+        expect(words).not.toContain('Metrics: ');
+      });
+      expect(rowIds(tree)).toEqual(['metrics', 'triager']);
     },
     SLOW_RENDER_TIMEOUT_MS,
   );
