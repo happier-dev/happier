@@ -10,6 +10,7 @@ import { createSessionItemRowViewModel } from './sessionItemRowViewModelTestFixt
 import { WorkflowRunGetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import type { WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
+import { buildSessionListIndexNodeId } from '@/sync/domains/sessionList/sessionListIndex';
 import { storage } from '@/sync/domains/state/storageStore';
 import { workflowRunRowFromSummary } from '@/sync/store/domains/workflowRuns';
 
@@ -37,6 +38,40 @@ const { SessionItem } = await import('./SessionItem');
 afterEach(async () => { await standardCleanup(); push.mockReset(); });
 
 describe('SessionItem workflow body', () => {
+    it('shows folded reports beside the Run state and toggles them independently of navigation', async () => {
+        const previous = storage.getState();
+        const runId = 'run-with-reports';
+        const scope = { serverId: 'server-a', accountId: 'account-a' };
+        const key = buildSessionListIndexNodeId({ type: 'workflow_run', runId, serverId: scope.serverId });
+        const onSetReportsCollapsed = vi.fn();
+        try {
+            storage.setState({ profileScope: scope });
+            storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary(
+                createWorkflowRunSummaryFixture({ id: runId, state: 'running' }),
+                { kind: 'available', value: { title: 'Build candidates' } },
+            )], scope);
+            const row = (reportsDisclosure: 'collapsed' | 'expanded') => (
+                <SessionItem kind="workflow_run" runId={runId} serverId={scope.serverId} reportsDisclosure={reportsDisclosure}
+                    reportsCount={11} reportsNeedYou={1} onSetReportsCollapsed={onSetReportsCollapsed} />
+            );
+            const screen = await renderScreen(row('collapsed'));
+            const disclosure = `session-row-reports-disclosure:${key}`;
+            const control = screen.findByTestId(disclosure);
+            expect(control).not.toBeNull();
+            expect(control?.props.accessibilityLabel).toContain('sessionWork.list.showReports');
+            const label = () => screen.findByTestId(`workflow-run-row:${runId}`)?.props.accessibilityLabel;
+            expect(label()).toContain('workflows.runState.running');
+            expect(label()).toContain('sessionWork.list.reportsNeedYou');
+            await screen.pressByTestId(disclosure);
+            expect(onSetReportsCollapsed).toHaveBeenCalledWith(key, false);
+            expect(push).not.toHaveBeenCalled();
+
+            await screen.update(row('expanded'));
+            expect(screen.findByTestId(disclosure)?.props.accessibilityLabel).toContain('sessionWork.list.hideReports');
+            expect(label()).not.toContain('sessionWork.list.reportsNeedYou');
+        } finally { act(() => storage.setState(previous)); }
+    });
+
     it('keeps the saved step title while exact Run occurrence evidence is unavailable', async () => {
         const previous = storage.getState();
         try {

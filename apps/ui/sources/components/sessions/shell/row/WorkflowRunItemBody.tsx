@@ -52,6 +52,9 @@ import { resolveCollectionRowDensity, type SessionListRowDensity } from '../reso
 import { HAPPIER_COLLECTION_ROW_METRICS, isHappierPageRowAccessoryStacked, isHappierPageRowNarrow, resolveHappierCollectionRowIdentityMetrics, resolveHappierCollectionTreeChildIndentPx } from '@happier-dev/plugin-ui/presentation';
 import { readHappierVisibleLayoutWidth } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 import { SESSION_LIST_SHEET_INSET_PX } from '../sessionListStyles';
+import { buildSessionListIndexNodeId } from '@/sync/domains/sessionList/sessionListIndex';
+
+import { describeSessionRowReportsAttention, SessionRowProgressChip, SessionRowReportsDisclosure } from './SessionRowReportsChip';
 import { CollectionRowContent, CollectionRowLine, CollectionRowTitle, useTouchCompactRow } from '@/components/ui/lists/collection/CollectionRowContent';
 
 export type WorkflowRunItemProps = Readonly<{
@@ -64,6 +67,10 @@ export type WorkflowRunItemProps = Readonly<{
     density?: SessionListRowDensity;
     selected?: boolean;
     reportsDepth?: number;
+    reportsDisclosure?: 'collapsed' | 'expanded';
+    reportsCount?: number;
+    reportsNeedYou?: number;
+    onSetReportsCollapsed?: (nodeId: string, collapsed: boolean) => void;
     /** Tree steps from the Sessions list's folders (`resolveSessionListTreeLevel`), before any report step. */
     treeLevel?: number;
     /** Opened habit History only; collection/trigger summary rows never request result bodies. */
@@ -273,6 +280,18 @@ function WorkflowRunRowContent(props: WorkflowRunItemProps & Readonly<{
             : result.status === 'pending' ? t('common.loading') : null);
     const presentedContext = resultLine ?? context;
     const depth = props.reportsDepth ?? 0;
+    const reportsNodeId = props.reportsDisclosure
+        ? buildSessionListIndexNodeId({ type: 'workflow_run', serverId: props.serverId, runId: props.runId }) : undefined;
+    const reportsDisclosure = reportsNodeId && props.onSetReportsCollapsed && props.reportsCount ? (
+        <SessionRowReportsDisclosure sessionId={props.runId} occurrenceId={reportsNodeId} nodeId={reportsNodeId}
+            name={name} count={props.reportsCount} collapsed={props.reportsDisclosure === 'collapsed'}
+            onSetCollapsed={props.onSetReportsCollapsed} />
+    ) : null;
+    const reportsNeedYou = props.reportsDisclosure === 'collapsed' ? props.reportsNeedYou : undefined;
+    const reportsAttentionLabel = describeSessionRowReportsAttention(reportsNeedYou);
+    const reportsAttention = reportsAttentionLabel ? (
+        <SessionRowProgressChip sessionId={props.runId} occurrenceId={reportsNodeId} progress={null} reportsNeedYou={reportsNeedYou} />
+    ) : null;
     // At the list's one-line density a Run reads as a Session row does (calm ruling 2026-11-01): its name, then
     // the calm row mark (or its age), the word only when the person asked for status words, the one decider
     // Session rows follow. Progress, origin, the word and an unreadable title stay in the spoken label and the
@@ -291,6 +310,16 @@ function WorkflowRunRowContent(props: WorkflowRunItemProps & Readonly<{
     const narrowRow = statusBeneath || (pageRow && !oneLine && isHappierPageRowNarrow(rowWidthPx));
     const narrowTitleLines = narrowRow ? 3 : undefined;
     const narrowContextLines = narrowRow ? 4 : undefined;
+    const title = <CollectionRowTitle density={rowDensity} touchCompact={readablePhone} textScale={fontScale}
+        numberOfLines={narrowTitleLines}
+        // An unseen Run reads as an unread Session: semibold in primary ink, regular once seen.
+        emphasis={props.selected || summary.failureUnseen === true ? 'semiBold' : undefined}
+        color={sessionRowTitleInk(theme.colors, resolveSessionRowTitleColorRole({
+            mode: normalizeSessionListActiveColorMode(props.activeColorMode), selected: props.selected === true,
+            unread: summary.failureUnseen === true, hovered,
+            isSessionActive: !isTerminalWorkflowRunState(summary.state), status,
+            titleTone: status.tone !== 'neutral' ? 'emphasized' : isTerminalWorkflowRunState(summary.state) ? 'quiet' : 'normal',
+        }))}>{name}</CollectionRowTitle>;
     const showWord = !oneLine || props.statusWords === true;
     const rowMark = resolveWorkStatusRowMark(status);
     // Who edited the occurrence is its own fact: a detailed row has room for a third line, so attribution takes
@@ -341,19 +370,11 @@ function WorkflowRunRowContent(props: WorkflowRunItemProps & Readonly<{
             <CollectionRowContent density={rowDensity} touchCompact={readablePhone} sidebar={!pageRow} textScale={fontScale}
                 selected={props.selected} hovered={hovered} style={bareSectionRow ? styles.bareSectionRow : undefined}
                 trailingBeneath={statusBeneath} wraps={narrowRow} onLayout={pageRow && !oneLine ? onRowLayout : undefined}
+                leading={reportsDisclosure}
                 identity={identity}
                 // A Run's title takes the ink a Session row in the same state takes: primary while it runs or
                 // asks, quiet once it has stopped.
-                title={<CollectionRowTitle density={rowDensity} touchCompact={readablePhone} textScale={fontScale}
-                    numberOfLines={narrowTitleLines}
-                    // An unseen Run reads as an unread Session: semibold in primary ink, regular once seen.
-                    emphasis={props.selected || summary.failureUnseen === true ? 'semiBold' : undefined}
-                    color={sessionRowTitleInk(theme.colors, resolveSessionRowTitleColorRole({
-                        mode: normalizeSessionListActiveColorMode(props.activeColorMode), selected: props.selected === true,
-                        unread: summary.failureUnseen === true, hovered,
-                        isSessionActive: !isTerminalWorkflowRunState(summary.state), status,
-                        titleTone: status.tone !== 'neutral' ? 'emphasized' : isTerminalWorkflowRunState(summary.state) ? 'quiet' : 'normal',
-                    }))}>{name}</CollectionRowTitle>}
+                title={oneLine && reportsAttention ? <View style={styles.context}>{title}{reportsAttention}</View> : title}
                 // Only the inline status reports its natural width; beneath, it keeps the one of the same word.
                 trailingProps={{ testID: `workflow-run-row:${props.runId}:status`,
                     onLayout: pageRow && !oneLine && !statusBeneath ? onStatusLayout : undefined }}
@@ -364,16 +385,17 @@ function WorkflowRunRowContent(props: WorkflowRunItemProps & Readonly<{
                     <Pressable style={style} testID={`workflow-run-row:${props.runId}`}
                     onHoverIn={() => setHovered(true)} onHoverOut={() => setHovered(false)}
                     accessibilityRole="button" accessibilityState={{ selected: props.selected === true }}
-                    accessibilityLabel={[name, word, presentedContext, editedBy].filter(Boolean).join('. ')}
+                    accessibilityLabel={[name, word, presentedContext, editedBy, reportsAttentionLabel].filter(Boolean).join('. ')}
                     onPress={() => router.push(runRoute as never)}>{content}</Pressable>
                 </WorkspaceDestinationRow>}>
-                {contextLine !== null || (!oneLine && starterLabel) ? <View style={styles.context}>
+                {contextLine !== null || (!oneLine && (starterLabel || reportsAttention)) ? <View style={styles.context}>
                     {!oneLine && (summary.startedBy === 'trigger' || summary.startedBy === 'agent')
                         ? <Icon name={summary.startedBy === 'trigger' ? 'lightning' : 'robot'} size={ICON_SIZE.xs}
                             color={theme.colors.text.tertiary} /> : null}
                     {contextLine !== null ? <CollectionRowLine density={rowDensity} touchCompact={readablePhone} textScale={fontScale} style={styles.contextText}
                         numberOfLines={narrowContextLines}>
                         {contextLine}</CollectionRowLine> : null}
+                    {!oneLine ? reportsAttention : null}
                     {/* It only reads the result again: beside why the Run failed it would read as starting the Run again. */}
                     {resultEnabled && result.status === 'failed' && !runProblem ? <ToolbarButton
                         testID={`workflow-run-result:${props.runId}:retry`} label={t('workflows.retry')}

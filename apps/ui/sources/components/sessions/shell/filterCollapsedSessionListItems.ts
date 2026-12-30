@@ -115,10 +115,9 @@ export function filterCollapsedSessionListItems(
         // start folded (projection default) behind the row's Sessions disclosure;
         // an explicit local choice either way wins.
         const localChoice = keys[buildSessionListIndexNodeId(item)];
-        const collapsed = resolveSessionListBranchCollapsed(localChoice,
-            item.type === 'session' && item.reportsDefaultCollapsed === true);
+        const collapsed = resolveSessionListBranchCollapsed(localChoice, item.reportsDefaultCollapsed === true);
         if (collapsed) collapsedReportsDepth = depth;
-        if (item.type === 'session' && item.reportsParent === true && collapsed !== (item.reportsCollapsed === true)) {
+        if (item.reportsParent === true && collapsed !== (item.reportsCollapsed === true)) {
             const { reportsCollapsed: _previous, ...rest } = item;
             ensureResult(index).push(collapsed ? { ...rest, reportsCollapsed: true } : rest);
             continue;

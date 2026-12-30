@@ -17,13 +17,14 @@ import { describeWorkStatusBucket } from '@/components/work/status/workStatusBuc
 import { readWorkflowRunWorkStatusFacts } from '@/components/work/status/workflowWorkStatusFacts';
 import { isSessionAwarenessContentReadableV1 } from '@happier-dev/protocol/sessions/awareness/availability';
 import type { ServerSelectionPresentation } from '@/sync/domains/server/selection/serverSelectionTypes';
-import { isSessionListShortcutOccurrence, type SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
+import { buildSessionListIndexNodeId, isSessionListShortcutOccurrence, type SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 import { buildSessionListIndexEntityId } from '@/sync/domains/sessionList/sessionListIndexIdentity';
 import { projectSessionListIndexGroupRollups,
     type SessionListGroupSubject, type SessionListIndexGroupRollupProjection } from '@/sync/domains/sessionList/sessionListGroupRollups';
 import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
 import { reconcileSupplementalSessionListAttention } from './sessionListSupplementalAttention';
 import { inboxItemViewV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { resolveInboxItemAttentionV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import type { SessionListStorageFilter } from '../sessionStorageKind';
 import { getSessionListRenderableStorageKind } from './sessionListRenderableSessionProjection';
 import type { WorkStatusPresentation } from '@/components/work/status/resolveWorkStatusTone';
@@ -2288,11 +2289,36 @@ function computeVisibleSessionListProjectionScoped(
         };
         // Admission follows the final arranged rows, including retained attention and
         // project/date ordering. Reuse payload facts, never infer grouping from inputs.
-        for (const item of items) {
-            if (item.type !== 'header') deriveSubject(item);
+        let runReports: Map<string, { index: number; count: number; needsYou: number; runNeedsYou: boolean }> | undefined;
+        for (let index = 0; index < items.length; index += 1) {
+            const item = items[index]!;
+            if (item.type === 'header') continue;
+            const { status } = deriveSubject(item);
+            if (item.type === 'workflow_run' && item.reportsParent) {
+                (runReports ??= new Map()).set(buildSessionListIndexNodeId(item), {
+                    index, count: 0, needsYou: 0, runNeedsYou: status !== null && isWorkStatusNeedsYou(status),
+                });
+            } else if (item.type === 'session' && item.reportsParentNodeId && runReports) {
+                const reports = runReports.get(item.reportsParentNodeId);
+                if (reports) {
+                    reports.count++;
+                    if (!reports.runNeedsYou && status?.attentionType
+                        && (status.hasCurrentRequest || status.attentionType === 'approval')
+                        && resolveInboxItemAttentionV1(status.attentionType).interrupt) reports.needsYou++;
+                }
+            }
+        }
+        let rowUpdates: Map<number, Extract<SessionListIndexItem, { type: 'workflow_run' }>> | undefined;
+        for (const { index, count, needsYou } of runReports?.values() ?? []) {
+            const run = items[index];
+            if (run?.type !== 'workflow_run') continue;
+            // Top placement can leave every step in its own shortcut.
+            (rowUpdates ??= new Map()).set(index, count > 0 ? {
+                ...run, reportsCount: count, reportsNeedYou: needsYou || undefined,
+            } : { ...run, reportsParent: undefined, reportsDefaultCollapsed: undefined });
         }
         const groupRollups = projectSessionListIndexGroupRollups({ items, subjects: derivedSubjects, changedSubjectKeys: [...changedSubjectKeys],
-            previous: previous?.groupRollups,
+            previous: previous?.groupRollups, rowUpdates,
             coverage: params.groupCoverage === 'unavailable' ? 'unavailable'
                 : unavailable ? matchedCount > 0 ? 'partial' : 'unavailable' : params.groupCoverage });
         items = groupRollups.items;

@@ -12,15 +12,17 @@ import { resolveSessionListUnscopedSelectionIsUnique } from './sessionListRowVie
 import type { SessionCanvasSelection } from './view/useSessionCanvasSelection';
 
 type SessionRow = Extract<SessionListIndexItem, { type: 'session' }>;
+type WorkRow = Exclude<SessionListIndexItem, { type: 'header' }>;
 
 const NO_SELECTION: SessionListRowSelection = { sessionId: null, serverId: null, unscopedSelectionIsUnique: false };
 
 function indexOccurrences(items: readonly SessionListIndexItem[]) {
     const bySessionId = new Map<string, SessionRow[]>();
-    const byNodeId = new Map<string, SessionRow>();
+    const byNodeId = new Map<string, WorkRow>();
     for (const item of items) {
-        if (item.type !== 'session') continue;
+        if (item.type === 'header') continue;
         byNodeId.set(buildSessionListIndexNodeId(item), item);
+        if (item.type !== 'session') continue;
         const occurrences = bySessionId.get(item.sessionId);
         if (occurrences) occurrences.push(item);
         else bySessionId.set(item.sessionId, [item]);
@@ -45,7 +47,7 @@ function findVisibleReportAncestor(
     presented: SessionOccurrences,
     unfolded: SessionOccurrences,
     report: SessionRow | undefined,
-): SessionRow | undefined {
+): WorkRow | undefined {
     let parentNodeId = report?.reportsParentNodeId;
     while (parentNodeId) {
         const visibleParent = presented.byNodeId.get(parentNodeId);
@@ -59,8 +61,10 @@ function selectionForAddress({ sessionId, serverId }: SessionCanvasSelection): S
     return { sessionId, serverId, unscopedSelectionIsUnique: serverId === null };
 }
 
-function selectionForRow(row: SessionRow | undefined): SessionListRowSelection {
-    return row ? selectionForAddress({ sessionId: row.sessionId, serverId: row.serverId ?? null }) : NO_SELECTION;
+function selectionForRow(row: WorkRow | undefined): SessionListRowSelection {
+    if (!row) return NO_SELECTION;
+    if (row.type === 'workflow_run') return { ...NO_SELECTION, workflowRunNodeId: buildSessionListIndexNodeId(row) };
+    return selectionForAddress({ sessionId: row.sessionId, serverId: row.serverId ?? null });
 }
 
 /** Resolve the canvas address to the row that represents it in this list's presentation. */

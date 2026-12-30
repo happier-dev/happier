@@ -56,6 +56,8 @@ export type SessionListRowFacts = Readonly<{
 export type SessionListRowSelection = Readonly<{
     sessionId: string | null;
     serverId: string | null;
+    /** The nearest visible Run that contains the open Session. */
+    workflowRunNodeId?: string;
     /** An unscoped selection (no Home in the route) marks a row only when its id is unique in the list. */
     unscopedSelectionIsUnique: boolean;
 }>;
@@ -124,6 +126,14 @@ function useSessionListRowFactsSelection<T>(select: (facts: SessionListRowFactsW
     };
     return useActiveGatedExternalStore(gate, source.subscribe, getSnapshot);
 }
+
+export function useSessionListWorkflowRunSelected(nodeId: string): boolean {
+    return useSessionListRowFactsSelection(
+        React.useCallback((facts: SessionListRowFacts) => facts.selection.workflowRunNodeId === nodeId, [nodeId]),
+        Object.is,
+    );
+}
+
 
 function areShallowEqual<T extends Readonly<Record<string, unknown>>>(left: T, right: T): boolean {
     if (left === right) return true;

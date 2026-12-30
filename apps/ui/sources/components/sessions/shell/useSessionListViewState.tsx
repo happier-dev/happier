@@ -41,6 +41,8 @@ import {
     resolveWorkflowRunParentSessionId,
 } from '@/sync/domains/session/listing/nestSessionListReports';
 import { useWorkspaceRefs, useAccountInventoryDemand, useSetting, useSettingMutable, useProfile, useLocalSetting, useSessionListRowRenderablesForItems, useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
+import { formatWorkflowRunDisplayName, resolveWorkflowRunDisplayName } from '@/components/workflows/presentation/workflowRunDisplayName';
+import { readExactWorkflowRun, workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { useProjectAccountOrganizations } from '@/sync/domains/workspaces/projectAccountRows';
@@ -58,6 +60,7 @@ import {
     SessionListHeaderItemWithFacts,
     SessionListRowOrderWithFacts,
     SessionListSessionRowWithFacts,
+    useSessionListWorkflowRunSelected,
     type SessionListRowFacts,
 } from './sessionListRowFacts';
 import { useSessionListVirtualizedProjection } from './useSessionListVirtualizedProjection';
@@ -2452,9 +2455,11 @@ export function useSessionListViewStateFromPaneState(
             accountLifetime={addressedRunWindows?.get(normalizeCredentialScopeServerId(item.serverId))?.lifetime}
             density="minimal"
             selected={selectedWorkflowRunPathname !== null && selectedWorkflowRunPathname === `/workflows/runs/${encodeURIComponent(item.runId)}`}
+            reportsDisclosure={item.reportsCount ? item.reportsCollapsed ? 'collapsed' : 'expanded' : undefined}
+            reportsCount={item.reportsCount} reportsNeedYou={item.reportsNeedYou} onSetReportsCollapsed={setGroupCollapsed}
             reportsDepth={item.reportsDepth} treeLevel={resolveSessionListTreeLevel(item)} statusWords={sessionListStatusWords === true}
             activeColorMode={normalizeSessionListActiveColorMode(sessionListActiveColorMode)} />
-    ), [addressedRunWindows, rowViewport, selectedWorkflowRunPathname, sessionListActiveColorMode, sessionListStatusWords]);
+    ), [addressedRunWindows, rowViewport, selectedWorkflowRunPathname, sessionListActiveColorMode, sessionListStatusWords, setGroupCollapsed]);
 
     const pinnedBoards = usePinnedBoardRows(isSessionListKindSwitchAvailable(surfaceOwnership, filterController.fixedShow));
     const virtualizedProjection = useSessionListVirtualizedProjection({
@@ -2470,10 +2475,18 @@ export function useSessionListViewStateFromPaneState(
         items: virtualizedProjection.navigationItems, collapsedKeys, projectHeaderViewModelByGroupKey,
         setCollapsed: setGroupCollapsed,
     }), [virtualizedProjection.navigationItems, collapsedKeys, projectHeaderViewModelByGroupKey, setGroupCollapsed]);
+    const branchTitle = useEventCallback((item: Extract<SessionListIndexItem, { type: 'session' | 'workflow_run' }>) => {
+        if (item.type === 'session') return branches.title(item);
+        const state = getStorage().getState();
+        const scope = addressedRunWindows?.get(normalizeCredentialScopeServerId(item.serverId))?.lifetime.scope
+            ?? state.profileScope;
+        const run = scope && areServerProfileIdentifiersEquivalent(scope.serverId, item.serverId)
+            ? readExactWorkflowRun(state, workflowRunStoreKey(item.runId, scope)) : undefined;
+        return formatWorkflowRunDisplayName(resolveWorkflowRunDisplayName(run?.metadata), run?.summary?.state);
+    });
     const foldBranches = React.useMemo(() => ({
-        items: virtualizedProjection.navigationItems,
-        ...branches,
-    }), [branches, virtualizedProjection.navigationItems]);
+        items: virtualizedProjection.navigationItems, ...branches, title: branchTitle,
+    }), [branchTitle, branches, virtualizedProjection.navigationItems]);
     useSessionListFoldCommands({ headers: foldHeaders, branches: foldBranches, collapseContextKey, active: surfaceOwnership.dataActive });
     const virtualizedNodes = virtualizedProjection.nodes;
     const virtualizedNodesRef = React.useRef(virtualizedNodes);
@@ -3019,5 +3032,7 @@ function SessionListViewportWorkflowRunItem(props: Omit<WorkflowRunItemProps, 'k
     const viewable = useSessionListRowViewportFact(rowViewport, 'viewable', nodeId);
     const surface = useSessionListSurfaceDataActiveSignal();
     const surfaceDataActive = React.useSyncExternalStore(surface.subscribe, surface.get, surface.get);
-    return <SessionItem kind="workflow_run" {...itemProps} dataActive={surfaceDataActive && viewable} />;
+    const containsOpenSession = useSessionListWorkflowRunSelected(nodeId);
+    return <SessionItem kind="workflow_run" {...itemProps}
+        selected={props.selected === true || containsOpenSession} dataActive={surfaceDataActive && viewable} />;
 }

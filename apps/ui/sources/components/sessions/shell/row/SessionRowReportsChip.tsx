@@ -123,6 +123,10 @@ export function hasSessionRowProgressChip(
     return Boolean(progress) || readReportsAttention(reports) !== null;
 }
 
+export function describeSessionRowReportsAttention(count: number | undefined): string | null {
+    return count && count > 0 ? t('sessionWork.list.reportsNeedYou', { count }) : null;
+}
+
 /**
  * A row's one count (lab ideas-1118-shell scene 7; the lead's reports chip, lab `clgroups`, for any Session): a small
  * ring and "3/7", with the author's short label when it set one ("QA 9/24"); a finished list shows the check instead
@@ -137,19 +141,21 @@ export const SessionRowProgressChip = React.memo((props: Readonly<{
     progress: SessionRowProgress | null | undefined;
     runningWorkCount?: SessionAwarenessProjectionV1['runningWorkCount'];
     reports?: Session['managedSessions'];
+    reportsNeedYou?: number;
 }>) => {
     const styles = stylesheet;
     const { theme } = useUnistyles();
     const { progress } = props;
     const reportsStatus = readReportsStatus(props.reports);
-    const attention = reportsStatus && reportsStatus.tone !== 'neutral' ? reportsStatus : null;
+    const attention = reportsStatus && reportsStatus.tone !== 'neutral' ? reportsStatus.tone
+        : props.reportsNeedYou ? 'attention' : null;
     if (!progress && !attention) return null;
-    const needsYou = attention ? props.reports?.needsYou ?? 0 : 0;
+    const needsYou = attention ? props.reportsNeedYou ?? props.reports?.needsYou ?? 0 : 0;
     const accessibilityLabel = [
         progress ? describeSessionRowProgress(progress) : '',
         props.runningWorkCount ? t('sessionWork.strip.stillWorking', { count: props.runningWorkCount }) : '',
         reportsStatus?.word ?? '',
-        needsYou > 0 ? t('sessionWork.list.reportsNeedYou', { count: needsYou }) : '',
+        describeSessionRowReportsAttention(needsYou),
     ].filter(Boolean).join('. ');
     return (
         <View
@@ -178,7 +184,7 @@ export const SessionRowProgressChip = React.memo((props: Readonly<{
                     </Text>
                 </>
             ) : null}
-            {attention ? <StatusDot color={workStatusGlyphColor(theme.colors, attention.tone)} size={7} /> : null}
+            {attention ? <StatusDot color={workStatusGlyphColor(theme.colors, attention)} size={7} /> : null}
             {needsYou > 0 ? <Text style={styles.needsYou}>{needsYou}</Text> : null}
         </View>
     );

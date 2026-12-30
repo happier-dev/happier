@@ -15,6 +15,7 @@ import { MainScreenHeader } from '@/components/navigation/shell/MainScreenHeader
 import { useSessionListViewFilterController } from '@/components/sessions/shell/search/useSessionListViewFilterController';
 import { useSessionListSpaceChrome } from '@/components/sessions/shell/search/useSessionListSpaceChrome';
 import { useSessionListBranches } from '@/components/sessions/shell/useSessionListBranches';
+import { describeSessionRowReportsAttention, SessionRowProgressChip } from '@/components/sessions/shell/row/SessionRowReportsChip';
 import { useSessionListFoldCommands } from '@/components/sessions/shell/useSessionListFoldCommands';
 import { buildSessionListProjectHeaderViewModels } from '@/components/sessions/shell/sessionListProjectHeaderViewModels';
 import { filterSessionListItemsForHeaderControls } from '@/components/sessions/shell/sessionListFilters';
@@ -200,10 +201,16 @@ export function SessionsLibrary() {
         const titleOf = (row: SessionsLibraryRow) => row.item.type === 'header' ? row.item.title : row.session ? getSessionName(row.session, row.item.serverId, { snapshotOnly: true })
             : row.item.type === 'workflow_run' ? runTitle(row.item)
             : t('sessionsList.sessionFallbackLabel');
+        const reportsNeedYou = (row: SessionsLibraryRow) => row.item.type === 'workflow_run' && branches.collapsed[row.key]
+            ? row.item.reportsNeedYou : undefined;
         const date = (timestamp: number | undefined) => timestamp ? formatWithCachedDateTimeFormatter(timestamp, undefined, { dateStyle: 'short' }) : null;
         return {
         title: titleOf,
-        accessibilityLabel: titleOf,
+        accessibilityLabel: row => {
+            const title = titleOf(row);
+            const attention = describeSessionRowReportsAttention(reportsNeedYou(row));
+            return attention ? `${title}. ${attention}` : title;
+        },
         // Only folder headings become rows here (Sections and Projects are groups), so a heading row is a folder.
         glyph: row => {
             if (row.session) return <SessionsLibraryGlyph session={row.session} serverId={row.item.serverId ?? null} />;
@@ -216,7 +223,11 @@ export function SessionsLibrary() {
         columnTitles: { title: t('sessionsList.library.session') },
         byline: row => row.session?.metadata?.path ? formatSessionPath(row.session.metadata.path, row.session.metadata.homeDir ?? undefined)
             : row.session ? <SessionsLibraryStatus session={row.session} labelOnly /> : null,
-        titleSuffix: row => row.session ? <SessionsLibraryLeadStatus session={row.session} occurrenceId={row.key} /> : null,
+        titleSuffix: row => {
+            if (row.session) return <SessionsLibraryLeadStatus session={row.session} occurrenceId={row.key} />;
+            const needsYou = reportsNeedYou(row);
+            return needsYou ? <SessionRowProgressChip sessionId={row.key} progress={null} reportsNeedYou={needsYou} /> : null;
+        },
         testID: row => `sessions-library-row:${row.key}`,
         treeLevel,
         fields: [
@@ -281,7 +292,7 @@ export function SessionsLibrary() {
                         readings={resourceReadings} /> : null })),
         ],
         };
-    }, [presented, filters.viewerAccountIdByServerId, grouped, homeLifetimes, language, pane.sessionTags, resourceReadings, runOf, runsByHome, runTitle]);
+    }, [branches.collapsed, presented, filters.viewerAccountIdByServerId, grouped, homeLifetimes, language, pane.sessionTags, resourceReadings, runOf, runsByHome, runTitle]);
     const foldBranches = React.useMemo(() => {
         const tree = model.tree;
         if (!tree) return undefined;
