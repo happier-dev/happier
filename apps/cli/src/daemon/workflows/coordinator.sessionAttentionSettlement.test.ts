@@ -24,13 +24,14 @@ const attentionEvidence = {
   policy: { kind: 'everyMatch' },
 } as const;
 
+const attentionOccurredAt = 1000;
 const attentionCause = AutomationRunCauseSchema.parse({
   kind: 'trigger',
   triggerId: 'trig-att-1',
   triggerRevision: 1,
   triggerKind: 'sessionLifecycle',
   occurrenceKey: 'A'.repeat(43),
-  occurredAt: 1000,
+  occurredAt: attentionOccurredAt,
   evidence: attentionEvidence,
 });
 
@@ -319,7 +320,7 @@ describe('coordinator session-attention settlement (D3-C1 / D3-R003)', () => {
     expect(classifierInputs).toEqual(expected && 'skippedReason' in expected && expected.skippedReason === 'no_work' ? [] : [[triggeringRequest]]);
     expect(notifications).toEqual([]);
     expect(answers).toEqual(decision === 'answer' ? [{
-      answers: [{ question: 'Continue?', values: ['Yes'] }], reason: 'checked', requestCreatedAt: attentionCause.occurredAt,
+      answers: [{ question: 'Continue?', values: ['Yes'] }], reason: 'checked', requestCreatedAt: attentionOccurredAt,
     }] : []);
   });
 

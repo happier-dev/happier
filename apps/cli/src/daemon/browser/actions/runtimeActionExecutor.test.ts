@@ -431,10 +431,13 @@ describe('daemon browser runtime action executor', () => {
       const ingress = createHappierActionIngressExecutor({
         callerSession: { sessionId, serverId: 'home' }, callerIsSession: false,
         readPermission: () => ({ mode: 'read-only', witness }),
-        executor: { execute: async (id, input) => ({
-          ok: true, result: await path.execute(runtimeArgs({ actionId: id, input,
-            context: { ...guest, defaultSessionId: sessionId, authority: 'account_automation' } })),
-        }) },
+        executor: { execute: async (id, input) => {
+          if (id !== actionId) throw new Error('Expected the navigation action');
+          return {
+            ok: true, result: await path.execute(runtimeArgs({ actionId: id, input,
+              context: { ...guest, defaultSessionId: sessionId, authority: 'account_automation' } })),
+          };
+        } },
       });
       expect(await ingress.execute(actionId, foreign)).toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
       expect(await ingress.execute(actionId, owned)).toMatchObject({ ok: true, result: { status: 'succeeded' } });

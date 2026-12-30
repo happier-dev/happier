@@ -2263,8 +2263,11 @@ describe('PluginHostedWebPane', () => {
                         kind: 'hostedWebBrowser',
                         handle: {
                             bundle: artifactHtmlBundleFromBodyV1('<p>Checkout Studio</p>'),
+                            deferredResources: {},
+                            readResource: async () => ({ kind: 'unavailable', code: 'artifact_file_not_declared' }),
                             isCurrent: () => true,
                             onRevoke: () => ({ dispose() {} }),
+                            dispose: () => {},
                         },
                         isCurrent: () => true,
                         dispose: () => {},

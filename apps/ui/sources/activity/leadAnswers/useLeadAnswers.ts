@@ -283,7 +283,7 @@ export const useLeadAnswers: UseLeadAnswers = (source) => {
                     account.dispose();
                 }
             })
-            .catch(error => ({ kind: 'failed', failure: readLeadFailure(error) }))
+            .catch<LeadAnswerSave>(error => ({ kind: 'failed', failure: readLeadFailure(error) }))
             .finally(() => { if (operation.current?.result === result) operation.current = null; });
         operation.current = { mount: mounted, result };
         return result;

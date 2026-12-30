@@ -927,12 +927,12 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         const at = Date.now();
         const serviceId = 'happier.agent.claude/claude-subscription';
         const signedOut = (connectedService: Readonly<{ profileId: string | null; groupId: string | null }> | null,
-            failureReason: 'authentication_required' | 'auth_expired' | 'refresh_failed' = 'authentication_required') => ({
+            failureReason: 'authentication_required' | 'auth_expired' | 'refresh_failed' = 'authentication_required'): NonNullable<Session['lastRuntimeIssue']> => ({
             v: 1, scope: 'primary_session', status: 'failed', source: 'auth_error', code: 'provider_endpoint_auth_required', agentId: 'claude', occurredAt: at - 5,
             failureCause: { phase: 'authentication', failureReason },
             usageLimit: connectedService ? { v: 1, resetAtMs: null, retryAfterMs: null, quotaScope: 'account', recoverability: 'manual',
                 connectedService: { serviceId, ...connectedService } } : undefined,
-        } as const);
+        });
         const stopped = (id: string, connectedService: Parameters<typeof signedOut>[0], overrides: Partial<Session> = {}) => createSessionFixture({
             id, serverId, ownerAccountId: 'account-a', encryptionMode: 'plain', createdAt: at - 100, updatedAt: at - 5, metadata: { path: '/project', host: 'host' },
             latestTurnId: id + '-turn', latestTurnStatus: 'failed', latestTurnStatusObservedAt: at - 5, lastRuntimeIssue: signedOut(connectedService),

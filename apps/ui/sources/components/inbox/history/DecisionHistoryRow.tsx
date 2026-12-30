@@ -41,7 +41,7 @@ export const DecisionHistoryRow = React.memo(function DecisionHistoryRow(props: 
             testID={`decision-history.row:${row.key}`}
             accessibilityRole="button"
             accessibilityLabel={joinHappierFacts(subject, corrected ?? answer, byline, row.sessionTitle)}
-            accessibilityState={{ selected: props.selected }}
+            selected={props.selected}
             onPress={() => props.onOpen(row.key)}
             style={(state) => [styles.card, (props.selected || state.hovered || state.pressed) && styles.cardLit, props.selected && styles.cardOpen]}
         >

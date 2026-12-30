@@ -2,6 +2,7 @@ import { parseToken } from '@/utils/auth/parseToken';
 import { createOtherComputerSignInTokenForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
 import { RETIRED_DEPLOYMENT_PUBLISH_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
+import { SESSION_USER_ACTION_ANSWER_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ManagedMachineFullV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { resolveManagedMachineRuntimeV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
@@ -246,7 +247,7 @@ const defaultApprovalArtifactBody = {
     agentId: 'codex',
     sessionId: 'session-1',
   },
-  actionId: 'session.user_action.answer',
+  actionId: SESSION_USER_ACTION_ANSWER_ACTION_ID_V1,
   actionArgs: {
     sessionId: 'session-1',
     requestId: 'ask-1',

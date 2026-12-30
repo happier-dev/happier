@@ -104,7 +104,7 @@ describe('Lead Answers owner roundtrip', () => {
         const artifacts = home.artifacts(serverId);
         artifacts.beforeNextUpdate(async () => {
             const profile = artifacts.read(profileId);
-            if (!profile) throw new Error('Expected the attached approval profile');
+            if (!profile || profile.bodyVersion === undefined) throw new Error('Expected the attached approval profile revision');
             const bodyVersion = profile.bodyVersion + 1;
             const provenance = await sealArtifactPrivateRevisionMetadata({
                 mode: 'plain', artifactId: profileId, bodyVersion, provenance: { savedBy: { kind: 'person', accountId } },

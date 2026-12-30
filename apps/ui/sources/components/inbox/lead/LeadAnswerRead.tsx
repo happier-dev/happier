@@ -27,7 +27,7 @@ export function LeadAnswerRead(props: Props) {
 }
 
 function AccountRead({ scope, decisions, questionsLoading, children }: Props) {
-    const { lead, reading, readAgain, reader } = useSavedLeadAnswers(scope, null);
+    const { lead, reading, readAgain, reader } = useSavedLeadAnswers(scope);
     const open = lead ? () => {
         const questions = decisions.filter(row => row.kind === 'question'
             && row.source.scope.serverId === scope.serverId && row.source.scope.accountId === scope.accountId);
@@ -40,12 +40,12 @@ function AccountRead({ scope, decisions, questionsLoading, children }: Props) {
 type SavedRead = Readonly<{ turn: number; lead: LeadAnswers }>;
 
 /** Reads the saved rule, and again on request; what stands around `reader` is never remounted by it. */
-function useSavedLeadAnswers<Known extends LeadAnswers | null>(scope: Scope, known: Known) {
+function useSavedLeadAnswers(scope: Scope) {
     const [turn, setTurn] = React.useState(0);
     const [read, setRead] = React.useState<SavedRead | null>(null);
     const readAgain = React.useCallback(() => setTurn(current => current + 1), []);
     return {
-        lead: read?.lead ?? known, reading: read?.turn !== turn, readAgain,
+        lead: read?.lead ?? null, reading: read?.turn !== turn, readAgain,
         reader: <MountedRead key={turn} turn={turn} scope={scope} onRead={setRead} />,
     };
 }
@@ -67,7 +67,8 @@ type WindowProps = Readonly<{
 
 /** The window over the owner's fresh read. What the page already knew fills it until that read arrives. */
 function SavedLeadAnswerWindow({ scope, known, onClosed, ...window }: WindowProps & CustomModalInjectedProps) {
-    const { lead, reading, readAgain, reader } = useSavedLeadAnswers(scope, known);
+    const { lead: freshlyRead, reading, readAgain, reader } = useSavedLeadAnswers(scope);
+    const lead = freshlyRead ?? known;
     React.useEffect(() => onClosed, [onClosed]);
     return <>{reader}<LeadAnswerWindow {...window} lead={reading ? { ...lead, status: 'loading' } : lead} onReadAgain={readAgain} /></>;
 }

@@ -284,7 +284,7 @@ describe('Project destination instance titles', () => {
         const ref = destination('/inbox/history');
         expect(readDestinationInstanceTitle(catalog, ref)).toBe('History');
         // The loaded page's own headline does not rename it.
-        expect(readDestinationInstanceTitle(catalog, ref, { publishedTitle: { ref, title: 'What was decided' } })).toBe('History');
+        expect(readDestinationInstanceTitle(catalog, ref, { publishedTitle: { ref, title: 'What was decided', source: 'page' } })).toBe('History');
         expect(resolveWorkspaceDestinationInstanceRoute(catalog, ref).presentation?.icon).toBe('clock-counter-clockwise');
     });
 

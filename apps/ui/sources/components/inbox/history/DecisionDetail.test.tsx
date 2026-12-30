@@ -8,6 +8,7 @@ import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { storage } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { DecisionDetail } from './DecisionDetail';
+import { DecisionHistoryRow as HistoryRow } from './DecisionHistoryRow';
 
 const original = storage.getState();
 afterEach(() => {
@@ -26,6 +27,11 @@ const row = {
     answer: { values: { [key]: ['Thursday'] }, described: { [key]: 'Thursday' } },
     memorySeed: { kind: 'absent', reason: 'transcript_required' },
 } satisfies DecisionHistoryRow;
+
+it('exposes the selected decision on the rendered History row', async () => {
+    const screen = await renderScreen(<HistoryRow row={row} selected leadTrigger={null} onOpen={() => {}} />);
+    expect(screen.findHostByTestId('decision-history.row:row')?.props.accessibilityState?.selected).toBe(true);
+});
 
 it('says a correction waits for the computer only while that computer is away', async () => {
     const detail = async (active: boolean) => {
