@@ -296,6 +296,19 @@ describe('Claude candidate conversation search', () => {
             expect(page.candidates).toMatchObject([{ match: { messageIndex: 1, snippet: expect.stringContaining(query) } }]);
         }
     });
+    it('searches shell output across streams without matching the display fence', async () => {
+        const params = await corpus();
+        const path = join(params.source.configDir, 'projects', 'project', 'session.jsonl');
+        await writeFile(path, JSON.stringify({
+            type: 'user', uuid: 'shell-output', parentUuid: null,
+            message: { role: 'user', content: '<bash-stdout>hello</bash-stdout><bash-stderr>warning</bash-stderr>' },
+        }) + '\n');
+        await expect(listClaudeExternalSessionCandidates({ ...params, searchTerm: '```\nhello' }))
+            .resolves.toMatchObject({ candidates: [] });
+        await expect(listClaudeExternalSessionCandidates({ ...params, searchTerm: 'hello\nwarning' }))
+            .resolves.toMatchObject({ candidates: [{ match: { messageIndex: 0 } }] });
+    });
+
     it('finds peer bodies and shell text without exposing hidden compact summaries', async () => {
         const params = await corpus();
         const path = join(params.source.configDir, 'projects', 'project', 'session.jsonl');

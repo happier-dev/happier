@@ -3,10 +3,10 @@ import { describe, expect, it } from 'vitest';
 import { normalizeRawMessage } from './normalize.js';
 
 // 0.2 CLIs relay the rows Claude writes for a `!` shell command verbatim.
-function normalize(text: string, sentFrom = 'cli') {
+function normalize(text: string, sentFrom = 'cli', agentId = 'claude') {
     return normalizeRawMessage('row', 'row', 1, {
         role: 'user', content: { type: 'text', text }, meta: { sentFrom, source: sentFrom === 'cli' ? 'cli' : 'ui' },
-    }, { seq: 1, messageRole: 'user' });
+    }, { seq: 1, messageRole: 'user', agentId });
 }
 
 describe('normalizeRawMessage (0.2 Claude shell rows)', () => {
@@ -24,6 +24,16 @@ describe('normalizeRawMessage (0.2 Claude shell rows)', () => {
         const output = '`a'.repeat(200_000);
         expect(normalize(`<bash-stdout>${output}</bash-stdout>`)).toMatchObject({
             role: 'agent', content: [{ type: 'text', text: `\`\`\`\n${output}\n\`\`\`` }],
+        });
+    });
+
+    it.each(['<bash-input>ls</bash-input>', '<bash-stdout>hello</bash-stdout>'])('preserves %s relayed by a different provider', (text) => {
+        expect(normalize(text, 'cli', 'codex')).toMatchObject({ role: 'user', content: { type: 'text', text } });
+    });
+
+    it('preserves both literal streams and separates them in the display', () => {
+        expect(normalize('<bash-stdout><literal></bash-stdout><bash-stderr>&lt;</bash-stderr>')).toMatchObject({
+            role: 'agent', content: [{ type: 'text', text: '```\n<literal>\n&lt;\n```' }],
         });
     });
 

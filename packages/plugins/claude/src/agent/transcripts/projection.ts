@@ -1,3 +1,5 @@
+import { formatClaudeShellOutputMarkdown } from '@happier-dev/protocol/agents/claude';
+
 import { isClaudeProgressUpdate } from './thinkingDisplay.js';
 import { projectClaudeTaskLifecycleToolResult } from './taskNotification.js';
 
@@ -275,6 +277,7 @@ type ClaudeJsonlLineProjection = Readonly<{
 }>;
 
 function projectClaudeJsonlLine(params: ClaudeJsonlLineRecordParams & Readonly<{
+    projection?: 'content_search';
     /** Search needs their ordinal slots, not immutable transport snapshots. */
     countEventsOnly?: boolean;
 }>): ClaudeJsonlLineProjection {
@@ -416,7 +419,10 @@ function projectClaudeJsonlLine(params: ClaudeJsonlLineRecordParams & Readonly<{
                 withheldPart = true;
                 continue;
             }
-            const raw = createClaudeAgentMessageRaw(part.text);
+            const text = classification.lifecycle.kind === 'shell_output' && params.projection !== 'content_search'
+                ? formatClaudeShellOutputMarkdown(part.text)
+                : part.text;
+            const raw = createClaudeAgentMessageRaw(text);
             if (!raw) continue;
             items.push({
                 ...identity,

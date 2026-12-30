@@ -4,6 +4,7 @@ import type { NormalizedMessage, RawMessageNormalizationSequenceState } from "@h
 import { applyTranscriptAccountActorMetadata, qualifyTranscriptAccountActor } from "@happier-dev/session-core/messages";
 import { normalizeRawMessage, normalizeRawMessageInSequence } from "@happier-dev/session-core/raw";
 import { buildMessageSessionProjectionPatch, type MessageSessionProjectionPatch } from './messageSessionProjection';
+import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { readSessionFullPublicationUpdatedAt } from '@/sync/domains/session/sessionRuntimeObservation';
 
@@ -559,6 +560,7 @@ async function handleSessionMessageSocketUpdate(params: HandleSessionMessageSock
                             ? Math.trunc(decrypted.seq)
                             : undefined
                     );
+            const agentId = readSessionPresentationAgentId(sessionForApply);
             const normalizeMessage = () => params.rawMessageNormalizationState
                 ? normalizeRawMessageInSequence({
                     id: decrypted.id,
@@ -566,11 +568,13 @@ async function handleSessionMessageSocketUpdate(params: HandleSessionMessageSock
                     createdAt: decrypted.createdAt,
                     raw: decrypted.content,
                     seq: normalizedSeq,
+                    agentId,
                     sidechainId: rawMessage.sidechainId,
                     messageRole: decrypted.messageRole ?? undefined,
                 }, params.rawMessageNormalizationState)
                 : normalizeRawMessage(decrypted.id, decrypted.localId, decrypted.createdAt, decrypted.content, {
                     seq: normalizedSeq,
+                    agentId,
                     sidechainId: rawMessage.sidechainId,
                     messageRole: decrypted.messageRole ?? undefined,
                 });

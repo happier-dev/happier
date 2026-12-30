@@ -1,4 +1,4 @@
-import { formatClaudeShellOutputMarkdown, readClaudeShellRow } from '@happier-dev/protocol/agents/claude';
+import { decodeClaudeShellOutput, readClaudeShellOutputText, readClaudeShellRow } from '@happier-dev/protocol/agents/claude';
 import { normalizeNativeAskUserQuestionAnswers } from '../permissions/askUserQuestion.js';
 import { readTranscriptPeerSenderV1 } from '@happier-dev/plugin-sdk/sessions';
 import { isAsyncSubagentLaunchToolResult } from '@happier-dev/plugin-sdk/sessions/subagents';
@@ -616,13 +616,14 @@ export function classifyClaudeNativeTranscriptRow(
   if (shellRow?.kind === 'output') {
     // A tool card would be lost here: a runtime that owns live tool events drops transcript tool rows,
     // and `!` commands never reach that runtime. The output stays an agent message.
-    const outputText = `${shellRow.stdout}${shellRow.stderr}`;
-    const markdown = formatClaudeShellOutputMarkdown(outputText);
+    // 2.1.302 transcripts carry literal output even when it resembles an XML entity.
+    const literalOutput = isRecord(rawObject) && rawObject.version === '2.1.302';
+    const outputText = readClaudeShellOutputText(literalOutput ? shellRow : decodeClaudeShellOutput(shellRow));
     return {
       ...base,
       messageRole: 'agent',
-      content: { kind: 'message', text: outputText },
-      semanticParts: markdown === null ? [] : [{ kind: 'text', text: markdown }],
+      content: { kind: 'message', text: outputText ?? '' },
+      semanticParts: outputText === null ? [] : [{ kind: 'text', text: outputText }],
       lifecycle: { kind: 'shell_output' },
     };
   }

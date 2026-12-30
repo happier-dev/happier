@@ -6,6 +6,10 @@ import type { OnOpenedToolOutput } from '@/sync/encryption/sessionEncryption';
 import { createSessionEncryptionUnavailableError } from '@/sync/encryption/sessionEncryptionUnavailableError';
 import { applyTranscriptAccountActorMetadata, qualifyTranscriptAccountActor } from "@happier-dev/session-core/messages";
 import { publishSessionMessagePageReactions, type SessionReactionEncryption } from '@/sync/api/session/sessionMessageReactions';
+import { readRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
+import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import { readSessionRowPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { isLegacyMemoryArtifactTranscriptRow } from './legacyMemoryArtifactTranscriptRows';
 import {
@@ -552,6 +556,13 @@ export async function runSessionMessagesPagePipeline(params: {
     const normalizationState = createRawMessageNormalizationSequenceState();
     const isPlainAlreadyAdmitted = params.sessionEncryptionMode === 'plain';
     const sessionReceivedAtNormalize = params.sessionReceivedMessages.get(params.sessionId);
+    const state = readRegisteredStorageState();
+    const session = state?.sessions[params.sessionId];
+    const sourceSession = session && (!params.serverId
+        || (session.serverId && areServerProfileIdentifiersEquivalent(session.serverId, params.serverId)))
+        ? session
+        : readSessionListRowForServerId(state?.sessionListRowsByServerId, params.serverId, params.sessionId);
+    const agentId = sourceSession ? readSessionRowPresentationAgentId(sourceSession) : null;
     measureMessageNormalization(params.purpose, decryptedMessages.length, () => {
         for (let i = 0; i < decryptedMessages.length; i++) {
             const decrypted = decryptedMessages[i];
@@ -599,6 +610,7 @@ export async function runSessionMessagesPagePipeline(params: {
             }
             const normalized = normalizeRawMessageInSequence({
                 id: decrypted.id,
+                agentId,
                 localId: decrypted.localId,
                 createdAt: decrypted.createdAt,
                 raw: rawRecord,

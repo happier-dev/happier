@@ -35,29 +35,46 @@ function readOutputStreams(text: string): Readonly<{ stdout: string; stderr: str
 const UNESCAPED_MARKUP = /[<>]|&(?!(?:lt|gt|amp);)/u;
 const ESCAPED_CHARACTERS: Readonly<Record<string, string>> = { '&lt;': '<', '&gt;': '>', '&amp;': '&' };
 
-/**
- * Claude Code 2.1.302 wrote literal output; 2.1.334 to 2.1.358 XML-escape it. Escaped output cannot
- * contain raw markup characters, so output that does is literal and stays as it is.
- */
 function decodeShellOutput(text: string): string {
-  if (UNESCAPED_MARKUP.test(text)) return text;
   return text.replace(/&(?:lt|gt|amp);/gu, (entity) => ESCAPED_CHARACTERS[entity] ?? entity);
 }
 
-/** Parses the user rows Claude Code writes for a `!` shell command and its output. */
+/** Reads the structure without changing the recorded command or streams. */
 export function readClaudeShellRow(text: string): ClaudeShellRow | null {
   const trimmed = text.trim();
   if (!trimmed.startsWith('<bash-')) return null;
   const input = readTagBody(trimmed, 'bash-input');
   if (input !== null) return { kind: 'input', command: `!${input}` };
   const output = readOutputStreams(trimmed);
-  if (!output) return null;
+  return output ? { kind: 'output', ...output } : null;
+}
+
+type ClaudeShellOutput = Extract<ClaudeShellRow, { kind: 'output' }>;
+
+export function decodeClaudeShellOutput(output: ClaudeShellOutput): ClaudeShellOutput {
+  // Either stream can prove that an older Claude CLI recorded the row literally.
+  if (UNESCAPED_MARKUP.test(output.stdout) || UNESCAPED_MARKUP.test(output.stderr)) return output;
   return { kind: 'output', stdout: decodeShellOutput(output.stdout), stderr: decodeShellOutput(output.stderr) };
 }
 
-/** Terminal output is not Markdown, so messages carry it as a code block. Null when there is nothing to show. */
-export function formatClaudeShellOutputMarkdown(output: string): string | null {
-  if (output.trim().length === 0) return null;
+export function readClaudeRelayedShellRow(params: Readonly<{
+  text: string;
+  agentId?: string | null;
+  sentFrom?: unknown;
+}>): ClaudeShellRow | null {
+  if (params.agentId !== 'claude' || (params.sentFrom !== undefined && params.sentFrom !== 'cli')) return null;
+  const row = readClaudeShellRow(params.text);
+  return row?.kind === 'output' ? decodeClaudeShellOutput(row) : row;
+}
+
+export function readClaudeShellOutputText({ stdout, stderr }: ClaudeShellOutput): string | null {
+  const separator = stdout && stderr && !stdout.endsWith('\n') && !stderr.startsWith('\n') ? '\n' : '';
+  const text = `${stdout}${separator}${stderr}`;
+  return text.trim().length > 0 ? text : null;
+}
+
+/** Wraps visible output for the transcript while leaving literal backticks readable. */
+export function formatClaudeShellOutputMarkdown(output: string): string {
   let longestRun = 0;
   for (const match of output.matchAll(/`+/gu)) longestRun = Math.max(longestRun, match[0].length);
   const fence = '`'.repeat(Math.max(3, longestRun + 1));

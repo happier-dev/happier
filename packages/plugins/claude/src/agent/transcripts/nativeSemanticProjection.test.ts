@@ -75,6 +75,14 @@ describe('Claude native transcript semantic projection', () => {
         data: { type: 'message', message: '````\n> tsc && echo &lt;\n```\nwarning\n````' } } } }]);
   });
 
+  it('keeps entity-like output literal in a transcript from Claude Code 2.1.302', () => {
+    const output = { type: 'user', uuid: 'shell-output', version: '2.1.302', message: { role: 'user',
+      content: '<bash-stdout>&lt;</bash-stdout><bash-stderr>warning</bash-stderr>' } };
+    expect(projectClaudeJsonlLineToDirectMessages({ fileRelPath: 'projects/session.jsonl', lineStartOffsetBytes: 0, lineValue: output }))
+      .toMatchObject([{ messageRole: 'agent', raw: { role: 'agent', content: {
+        data: { type: 'message', message: '```\n&lt;\nwarning\n```' } } } }]);
+  });
+
   it('shows nothing for a shell command that printed nothing', () => {
     const output = { type: 'user', uuid: 'shell-output', message: { role: 'user', content: '<bash-stdout></bash-stdout><bash-stderr></bash-stderr>' } };
     expect(classifyClaudeNativeTranscriptRow(output).lifecycle).toEqual({ kind: 'shell_output' });
