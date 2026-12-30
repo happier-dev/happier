@@ -588,7 +588,7 @@ function servingCells(
   const { content, deployment, facts } = receipt;
   const revision = facts.source ? deploymentRevisionLabel(facts.source) : null;
   // A redeploy of the same version keeps a release of the same name: naming it again would tell nothing apart.
-  const keptVersion = facts.retainedRollbackTarget ? deploymentRevisionLabel(facts.retainedRollbackTarget.revision) : null;
+  const keptVersion = facts.retainedRollbackTarget ? deploymentRevisionLabel(facts.retainedRollbackTarget) : null;
   const cells: HappierFactStripFact[] = [];
   if (revision)
     cells.push({

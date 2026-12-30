@@ -590,7 +590,7 @@ export const DeploymentReceiptDetail = React.memo(
           : recoveryCode === 'failed' ? t('projects.deployments.receipt.recoveryCodeFailed')
             : t('projects.deployments.receipt.recoveryCodeStatus', { status: deploymentStateLabel(recoveryCode) });
     const retryRollbackTo = deployment.state === 'failed' && !laterReleaseServes && rollback !== null
-      && !rollbackTarget ? retryTarget?.deploymentId ?? null : null;
+      && !rollbackTarget ? retryTarget : null;
     const rollbackUnavailable = rollback !== null && !laterReleaseServes && !rollbackTarget && !retryRollbackTo && missingRollbackContent
       ? readDeploymentRefusalRecovery('deployment_content_unavailable')?.remedy : null;
     // Deploy again leads the failure when nothing better does; a phone already holds it in its pinned bar.
@@ -619,7 +619,7 @@ export const DeploymentReceiptDetail = React.memo(
     // A rollback is the failure's one filled way back (lab d3d `failed`); finding out why stays beside it, quiet.
     // Without one, Investigate leads and Deploy again stays quiet (K12-6).
     const recoveryLeads = rollbackTarget !== null || retryRollbackTo !== null;
-    const bannerRollbackId = pressAttention ? null : rollbackTarget?.deploymentId ?? retryRollbackTo;
+    const bannerRollbackId = pressAttention ? null : rollbackTarget?.deploymentId ?? retryRollbackTo?.deploymentId ?? null;
     // A narrow banner stacks its ways forward; the split controls stack with them at the same width.
     // The cause's own fix leads when the receipt names one (R15-D7); Investigate is then the quiet way to find out more.
     const investigateControl = ({ stacked }: Readonly<{ stacked: boolean }>) => (
@@ -672,7 +672,7 @@ export const DeploymentReceiptDetail = React.memo(
       <RoundButton
         testID="project-deployments.receipt.rollback"
         display="inverted"
-        title={t('projects.deployments.rollbackTo', { version: deploymentRevisionLabel(retainedTarget.revision) })}
+        title={t('projects.deployments.rollbackTo', { version: deploymentRevisionLabel(retainedTarget) })}
         loading={requestingRollback}
         disabled={rollbackDisabled(retainedTarget.deploymentId)}
         onPress={() => { rollBack(retainedTarget.deploymentId); }}
@@ -876,7 +876,7 @@ export const DeploymentReceiptDetail = React.memo(
                 action={rollbackTarget ? {
                   label: backupTarget ? t('projects.deployments.restoreBackupAndCode')
                     : migrationRan && !missingRecoveryBackup ? t('projects.deployments.rollbackCodeOnly')
-                      : t('projects.deployments.rollbackTo', { version: deploymentRevisionLabel(rollbackTarget.revision) }),
+                      : t('projects.deployments.rollbackTo', { version: deploymentRevisionLabel(rollbackTarget) }),
                   icon: 'arrow-arc-left',
                   display: 'default',
                   loading: requestingRollback,
@@ -884,13 +884,12 @@ export const DeploymentReceiptDetail = React.memo(
                   onPress: () => rollBack(rollbackTarget.deploymentId, backupTarget ? backupId : undefined),
                 } : retryRollbackTo ? {
                   // A failed rollback's way forward is the same rollback again, to the release it was restoring.
-                  label: sourceLabel === null ? t('projects.deployments.rollback')
-                    : t('projects.deployments.rollbackTo', { version: sourceLabel }),
+                  label: t('projects.deployments.rollbackTo', { version: deploymentRevisionLabel(retryRollbackTo) }),
                   icon: 'arrow-arc-left',
                   display: 'default',
                   loading: requestingRollback,
                   disabled: requestingRollback || reviewPending,
-                  onPress: () => rollBack(retryRollbackTo),
+                  onPress: () => rollBack(retryRollbackTo.deploymentId),
                 } : recoveryNext ? { ...recoveryNext, display: 'default' } : againAction}
                 // Recovery leads when there is one; finding out why is the way forward beside it.
                 control={investigateControl}
@@ -1387,7 +1386,7 @@ function receiptFacts(input: Readonly<{
   }
   const target = input.facts.previousVersion;
   const servingVersion = input.facts.servingVersion;
-  if (servingVersion && !input.restoredSaid) {
+  if (servingVersion?.revision && !input.restoredSaid) {
     list.push({ key: 'serving-version', label: t('projects.deployments.servingNow'),
       value: deploymentRevisionLabel(servingVersion.revision) });
   } else if (target !== undefined && !input.restoredSaid) {

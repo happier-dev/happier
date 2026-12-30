@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createDeploymentReceiptDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { DeploymentDataTeardownContentV1Schema, readDeploymentReceiptActionFactsV1 } from '@happier-dev/deployments/contracts/v1';
-import { projectDeploymentReceiptFactsV1, projectDeploymentReceiptHistoryEntryV1, projectDeploymentReceiptSourceFactsV1, projectOpenedDeploymentHistoryEntryV1, selectDeploymentReceiptRetainedHistoryV1 } from './deploymentReceiptFacts';
+import { deploymentRevisionLabelV1, projectDeploymentReceiptFactsV1, projectDeploymentReceiptHistoryEntryV1, projectDeploymentReceiptSourceFactsV1, projectOpenedDeploymentHistoryEntryV1, selectDeploymentReceiptRetainedHistoryV1 } from './deploymentReceiptFacts';
 
 describe('receipt facts', () => {
     it.each([
@@ -359,6 +359,63 @@ describe('receipt facts', () => {
         const facts = selectDeploymentReceiptRetainedHistoryV1({ receipt: deployment, items: [b, a], complete: true, runtime,
             targetLinks: [runtime], retainPreviousDeployments: 1, placement: 'machine' });
         expect(facts.servingVersion?.deploymentId).toBe(outcome === 'running' ? deployment.id : undefined);
+    });
+
+    it('reopens hosted rollback by exact provider deployment when the branch has no captured SHA', () => {
+        const runtime = createDeploymentTargetLinkHeaderV1({ activeDeploymentId: 'serving' });
+        const release = (id: string, requestedAtMs: number, providerDeploymentId: string,
+            overrides: Parameters<typeof createDeploymentReceiptHeaderV1>[0] = {}) => {
+            const receipt = createDeploymentReceiptDetailV1();
+            receipt.deployment = createDeploymentReceiptHeaderV1({ id, requestedAtMs, startedAtMs: requestedAtMs + 1,
+                settledAtMs: requestedAtMs + 2, ...overrides });
+            receipt.content = { sourceMethod: 'gitIntegration', sourceIntent: {
+                kind: 'repositoryRef', projectSourceId: 'site', sourceRevision: 1, branch: 'main',
+            }, images: [], machines: [], machineResults: [], steps: [], platform: {
+                targetLinkRevision: 1,
+                credentialPrincipal: { kind: 'account', accountId: 'actor',
+                    purpose: { consumer: { pluginId: 'acme.alpha', localId: 'inspect' }, purpose: 'deploy' },
+                    target: { kind: 'account', account: { service: { pluginId: 'acme.alpha', localId: 'account' }, accountId: 'provider' } } },
+                providerIdentity: { providerAccountId: 'provider', providerResourceId: 'project', providerEnvironment: 'production' },
+                providerEnvironment: { kind: 'native', selection: { kind: 'production' } },
+                observation: { v: 1, state: 'succeeded', observedAtMs: requestedAtMs + 2, providerDeploymentId },
+            } };
+            return receipt;
+        };
+        const prior = release('prior', 1000, 'dpl_prior');
+        const serving = release('serving', 3000, 'dpl_serving');
+        const retry = release('failed', 4000, 'dpl_failed', {
+            state: 'failed', operation: 'rollback', rollbackOfDeploymentId: prior.deployment.id,
+        });
+        retry.content.platform!.observation.state = 'failed';
+        const intervening = release('intervening', 2000, 'dpl_intervening');
+        const read = (viewed: typeof prior, history: readonly (typeof prior)[]) =>
+            projectDeploymentReceiptFactsV1(viewed, { receipt: viewed.deployment,
+                items: history.map(row => projectOpenedDeploymentHistoryEntryV1(row, 'Site')),
+                complete: true, runtime, targetLinks: [runtime], retainPreviousDeployments: 0 });
+        const target = { deploymentId: prior.deployment.id, revision: null, hostedPrior: {
+            environmentId: prior.deployment.environmentId, deploymentId: prior.deployment.id,
+            expectedRevision: prior.deployment.revision, providerDeploymentId: 'dpl_prior',
+        } };
+
+        for (const viewed of [prior, serving, retry]) {
+            const history = viewed === retry ? [retry, serving, intervening, prior] : [serving, prior];
+            const facts = read(viewed, history);
+            expect.soft(facts.source).toBeNull();
+            expect.soft(facts.retainedRollbackTarget).toEqual(target);
+            if (facts.retainedRollbackTarget) expect(deploymentRevisionLabelV1(facts.retainedRollbackTarget)).toBe('dpl_prior');
+            expect.soft(facts).not.toHaveProperty('retainedRollbackContentMissing');
+        }
+        expect(read(retry, [retry, serving, intervening])).toMatchObject({
+            retainedRollbackTarget: null, retainedRollbackContentMissing: prior.deployment.id,
+        });
+        const laterServing = release('serving', 5000, 'dpl_serving');
+        expect(read(retry, [laterServing, retry, prior]).servingVersion).toMatchObject({
+            deploymentId: laterServing.deployment.id, revision: null, requestedAtMs: laterServing.deployment.requestedAtMs,
+        });
+        expect(read(serving, [serving, release('duplicate', 2000, 'dpl_serving')]).retainedRollbackTarget).toBeNull();
+        expect(read(serving, [serving, release('elsewhere', 2000, 'dpl_elsewhere', {
+            targetLinkId: 'other-link',
+        })]).retainedRollbackTarget).toBeNull();
     });
 
     it('does not offer a rollback to a successful receipt whose private content was removed', () => {

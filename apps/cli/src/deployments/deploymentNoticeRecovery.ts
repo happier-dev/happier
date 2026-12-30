@@ -108,7 +108,7 @@ export function deploymentNoticeRollbackChoice(environment: DeploymentEnvironmen
         retainPreviousDeployments: content.retainPreviousDeployments });
     if (!target) return null;
     const input = deploymentNoticeRollbackInput(environment.environment, link, target.deploymentId, receipt.deployment.id);
-    return input && { actionId: DEPLOYMENT_ROLLBACK_ACTION_ID_V1, label: `Roll back to ${deploymentRevisionLabelV1(target.revision)}`, input };
+    return input && { actionId: DEPLOYMENT_ROLLBACK_ACTION_ID_V1, label: `Roll back to ${deploymentRevisionLabelV1(target)}`, input };
 }
 
 function deploymentNoticeRollbackInput(
