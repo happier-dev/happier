@@ -2,6 +2,7 @@ import { parse as parseHtml, serialize, defaultTreeAdapter, type DefaultTreeAdap
 import { parse as parseModule } from 'es-module-lexer/js';
 
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
+import type { ArtifactHtmlDeferredResourceV1 } from './artifactHtmlDeferredResourcesV1.js';
 import { isArtifactHtmlNetworkHintRelV1 } from './artifactHtmlFrameAdmissionV1.js';
 import artifactHtmlGuest from './artifactHtmlGuest.generated.json' with { type: 'json' };
 import { artifactHtmlBundleFromBodyV1, ArtifactHtmlBundleV1Schema, GeneratedArtifactHtmlBundleV1Schema, type ArtifactHtmlBundleV1 } from './artifactHtmlV1.js';
@@ -30,6 +31,10 @@ export const ARTIFACT_HTML_SHELL_CSP_V1 = buildArtifactHtmlContentCspV1({ networ
 
 const BUNDLE_ORIGIN = 'https://happier-bundle.invalid';
 const JAVASCRIPT_MIMES = new Set(['text/javascript', 'application/javascript', 'application/ecmascript', 'text/ecmascript']);
+export function isArtifactHtmlGeneratedWorkerPathV1(path: string): boolean {
+  return /\.worker-[A-Z0-9]+\.js$/u.test(path);
+}
+
 type Element = DefaultTreeAdapterTypes.Element;
 type ParentNode = DefaultTreeAdapterTypes.ParentNode;
 type ImportMap = Readonly<Record<string, string | null>>;
@@ -58,13 +63,7 @@ function scriptJson(value: unknown): string {
   return JSON.stringify(value).replaceAll('<', '\\u003c').replaceAll('\u2028', '\\u2028').replaceAll('\u2029', '\\u2029');
 }
 
-/**
- * The single portable bundle resolver and document/CSP owner. Parsing happens
- * without a DOM so native, authenticated and public consumers share the same
- * decisions. Module import maps use data URLs: opaque-origin browser tests
- * prove cycles work, while relative imports from a data/blob URL do not.
- */
-export function buildArtifactHtmlDocumentV1(bundleInput: ArtifactHtmlBundleV1, options: Readonly<{
+type ArtifactHtmlDocumentOptionsV1 = Readonly<{
   bootstrapConfig?: PluginHostedWebBridgeBootstrapConfigV1;
   /** Host-owned browser client, executed under the same CSP before author code. */
   guestBootstrapScript?: string;
@@ -80,18 +79,58 @@ export function buildArtifactHtmlDocumentV1(bundleInput: ArtifactHtmlBundleV1, o
    * HTML from agents or other people keeps the default ceiling.
    */
   pluginAuthored?: boolean;
-}> = {}): string {
+  /** Browser-only runtime resources served by this verified document's channel. */
+  deferredResources?: Readonly<Record<string, string>>;
+}>;
+
+type DeferredDependencyDiscovery = Readonly<{
+  candidates: ReadonlySet<string>;
+  required: Set<string>;
+}>;
+
+/** Find resources required by native HTML, CSS, or module loading. */
+export function findStaticArtifactHtmlDependenciesV1(
+  bundle: ArtifactHtmlBundleV1,
+  candidates: ReadonlySet<string>,
+): ReadonlySet<string> {
+  const required = new Set<string>();
+  inspectArtifactHtmlDocumentV1(bundle, { generatedArtifactNonce: 'dependency-discovery', pluginAuthored: true }, { candidates, required });
+  return required;
+}
+
+/**
+ * The single portable bundle resolver and document/CSP owner. Parsing happens
+ * without a DOM so native, authenticated and public consumers share the same
+ * decisions. Module import maps use data URLs: opaque-origin browser tests
+ * prove cycles work, while relative imports from a data/blob URL do not.
+ */
+export function buildArtifactHtmlDocumentV1(bundle: ArtifactHtmlBundleV1, options: ArtifactHtmlDocumentOptionsV1 = {}): string {
+  return inspectArtifactHtmlDocumentV1(bundle, options);
+}
+
+function inspectArtifactHtmlDocumentV1(
+  bundleInput: ArtifactHtmlBundleV1,
+  options: ArtifactHtmlDocumentOptionsV1,
+  discovery?: DeferredDependencyDiscovery,
+): string {
   const generatedNonce = options.generatedArtifactNonce;
   const egressCeiling = options.pluginAuthored !== true;
   if (generatedNonce !== undefined && !/^[A-Za-z0-9+/_-]+={0,2}$/u.test(generatedNonce)) {
     throw new Error('Invalid generated Artifact nonce');
   }
-  const bundle = (generatedNonce === undefined ? ArtifactHtmlBundleV1Schema : GeneratedArtifactHtmlBundleV1Schema).parse(bundleInput);
-  if (bundle.inert) return buildInertArtifactHtmlDocumentV1(bundle);
+  const bundle = discovery ? bundleInput
+    : (generatedNonce === undefined ? ArtifactHtmlBundleV1Schema : GeneratedArtifactHtmlBundleV1Schema).parse(bundleInput);
+  if (bundle.inert) return discovery ? '' : buildInertArtifactHtmlDocumentV1(bundle);
   // The trusted generated document gets blob-worker capability when it ships
   // a worker entry. The list resolves local URLs to the verified graph.
-  const workerPaths = generatedNonce === undefined || egressCeiling ? [] : Object.keys(bundle.files).filter((path) =>
-    /\.worker-[A-Z0-9]+\.js$/u.test(path) && JAVASCRIPT_MIMES.has(bundle.files[path]!.mime.toLowerCase()));
+  const deferred = generatedNonce !== undefined && !egressCeiling && options.deferredResources
+    && Object.keys(options.deferredResources).length > 0 ? options.deferredResources : undefined;
+  const workerPaths = generatedNonce === undefined || egressCeiling ? [] : [
+    ...Object.keys(bundle.files).filter(path =>
+      isArtifactHtmlGeneratedWorkerPathV1(path) && JAVASCRIPT_MIMES.has(bundle.files[path]!.mime.toLowerCase())),
+    ...Object.keys(deferred ?? {}).filter(isArtifactHtmlGeneratedWorkerPathV1),
+  ];
+  const connectSources = deferred ? 'data: blob:' : 'data:';
   const workerSource = workerPaths.length ? 'blob:' : "'none'";
   const styleSources = egressCeiling ? 'data:' : "'unsafe-inline' data:";
   const generatedImageOrigins = generatedNonce !== undefined && !egressCeiling && options.networkOff !== true
@@ -105,9 +144,10 @@ export function buildArtifactHtmlDocumentV1(bundleInput: ArtifactHtmlBundleV1, o
       : options.requestedCapabilities ?? bundle.requestedCapabilities)
     // Trusted plugin UI may compile WebAssembly (e.g. terminal players); script
     // execution stays bound to the verified archive nonce, and eval stays off.
-    : `default-src 'none'; script-src 'nonce-${generatedNonce}'${egressCeiling ? '' : " 'wasm-unsafe-eval'"}; style-src ${styleSources}; img-src ${generatedImageSources}; font-src data:; media-src 'none'; connect-src data:; frame-src 'none'; worker-src ${workerSource}; object-src 'none'; base-uri 'none'; form-action 'none'`;
+    : `default-src 'none'; script-src 'nonce-${generatedNonce}'${egressCeiling ? '' : " 'wasm-unsafe-eval'"}; style-src ${styleSources}; img-src ${generatedImageSources}; font-src data:; media-src 'none'; connect-src ${connectSources}; frame-src 'none'; worker-src ${workerSource}; object-src 'none'; base-uri 'none'; form-action 'none'`;
   const textDecoder = new TextDecoder('utf-8', { fatal: true });
   const textEncoder = new TextEncoder();
+  const encodeText = (value: string): string => discovery ? '' : encodeBase64(textEncoder.encode(value));
   const text = (path: string): string => textDecoder.decode(decodeBase64(bundle.files[path].contentBase64));
   // Physical names are not URL references. Escape URL metacharacters exactly
   // once while retaining the browser's spelling for ordinary path characters.
@@ -128,10 +168,16 @@ export function buildArtifactHtmlDocumentV1(bundleInput: ArtifactHtmlBundleV1, o
     }
     return decodeURIComponent(url.pathname.slice(1));
   };
+  const recordDeferredDependency = (path: string): boolean => {
+    if (!discovery?.candidates.has(path)) return false;
+    discovery.required.add(path);
+    return true;
+  };
   const resolvePath = (reference: string, from: string): string | null => {
     const path = locate(reference, from);
-    if (path !== null && !Object.hasOwn(bundle.files, path)) throw new Error('HTML bundle asset is missing: ' + path);
-    return path;
+    if (path === null || Object.hasOwn(bundle.files, path)) return path;
+    if (recordDeferredDependency(path)) return null;
+    throw new Error('HTML bundle asset is missing: ' + path);
   };
   const parsed = parseHtml(text(bundle.entrypoint));
   const elements = collectFrameElements(parsed, egressCeiling);
@@ -176,7 +222,7 @@ export function buildArtifactHtmlDocumentV1(bundleInput: ArtifactHtmlBundleV1, o
   const compiledScopes = Object.keys(scopes)
     .sort((a, b) => b.length - a.length)
     .map(scope => [scope, compileImportMap({ ...imports, ...scopes[scope] })] as const);
-  const resolveModule = (reference: string, from: string): string => {
+  const resolveModule = (reference: string, from: string, dynamic: boolean): string => {
     if (!/^(?:\.{0,2}\/|[a-zA-Z][a-zA-Z\d+.-]*:)/u.test(reference)) {
       const source = virtualUrl(from);
       let compiled = rootImportMap;
@@ -200,6 +246,9 @@ export function buildArtifactHtmlDocumentV1(bundleInput: ArtifactHtmlBundleV1, o
           }
         }
       }
+      // Browser dependencies may guard optional Node imports at runtime.
+      // Let the browser reject an unmapped import if that branch runs.
+      if (matchedKey === undefined && dynamic && generatedNonce !== undefined && !egressCeiling) return reference;
       if (matchedKey === undefined || matchedTarget === null || matchedTarget === undefined) {
         throw new Error('Unresolved HTML bundle module: ' + reference);
       }
@@ -212,6 +261,12 @@ export function buildArtifactHtmlDocumentV1(bundleInput: ArtifactHtmlBundleV1, o
   const rewriteJavaScript = (code: string, from: string): string => {
     const [references] = parseModule(code);
     if (references.length === 0) return code;
+    if (discovery) {
+      for (const reference of references) {
+        if (reference.n !== undefined) resolveModule(reference.n, from, reference.d >= 0);
+      }
+      return code;
+    }
     const fromUrl = virtualUrl(from);
     let fromUrlJson: string | undefined;
     const formatRef = (reference: (typeof references)[number]): string => {
@@ -220,7 +275,7 @@ export function buildArtifactHtmlDocumentV1(bundleInput: ArtifactHtmlBundleV1, o
         return `({url:${fromUrlJson}})`;
       }
       if (reference.n !== undefined) {
-        const target = resolveModule(reference.n, from);
+        const target = resolveModule(reference.n, from, reference.d >= 0);
         return reference.d === -1 ? target.replaceAll('\\', '\\\\').replaceAll("'", "\\'").replaceAll('"', '\\"') : scriptJson(target);
       }
       fromUrlJson ??= scriptJson(fromUrl);
@@ -258,7 +313,10 @@ export function buildArtifactHtmlDocumentV1(bundleInput: ArtifactHtmlBundleV1, o
     if (path === null) return reference;
     // As in any browser, one missing picture or stylesheet leaves the rest of the page. The bundle's own address
     // never resolves, so the browser marks the picture and nothing is asked of the Home.
-    if (!Object.hasOwn(bundle.files, path)) return virtualUrl(path);
+    if (!Object.hasOwn(bundle.files, path)) {
+      recordDeferredDependency(path);
+      return virtualUrl(path);
+    }
     const suffix = new URL(reference, virtualUrl(from)).hash;
     const asset = bundle.files[path];
     const mime = asset.mime.toLowerCase();
@@ -298,7 +356,7 @@ export function buildArtifactHtmlDocumentV1(bundleInput: ArtifactHtmlBundleV1, o
     if (mime === 'text/css') {
       const frame = { hitAncestors: new Set<string>(), deps: new Set<string>() };
       cssFrameStack.push(frame);
-      const bytes = encodeBase64(textEncoder.encode(rewriteCss(text(path), path)));
+      const bytes = encodeText(rewriteCss(text(path), path));
       cssFrameStack.pop();
       resolving.delete(path);
       result = `data:${asset.mime};base64,${bytes}`;
@@ -315,7 +373,7 @@ export function buildArtifactHtmlDocumentV1(bundleInput: ArtifactHtmlBundleV1, o
         for (const anc of frame.hitAncestors) parentCssFrame.hitAncestors.add(anc);
       }
     } else {
-      const bytes = JAVASCRIPT_MIMES.has(mime) ? encodeBase64(textEncoder.encode(rewriteJavaScript(text(path), path))) : asset.contentBase64;
+      const bytes = JAVASCRIPT_MIMES.has(mime) ? encodeText(rewriteJavaScript(text(path), path)) : discovery ? '' : asset.contentBase64;
       result = `data:${asset.mime};base64,${bytes}`;
       resolving.delete(path);
       urls.set(path, result);
@@ -386,6 +444,7 @@ export function buildArtifactHtmlDocumentV1(bundleInput: ArtifactHtmlBundleV1, o
       setContent(element, rewriteJavaScript(content(element), bundle.entrypoint).replace(/<\/script/giu, '<\\/script'));
     }
   }
+  if (discovery) return '';
   const html = parsed.childNodes.find((node): node is Element => 'tagName' in node && node.tagName === 'html')!;
   const head = html.childNodes.find((node): node is Element => 'tagName' in node && node.tagName === 'head')!;
   // Nonces authorize script requests regardless of their URL, including module
@@ -398,7 +457,8 @@ export function buildArtifactHtmlDocumentV1(bundleInput: ArtifactHtmlBundleV1, o
       : ARTIFACT_HTML_CONTENT_CSP_V1
         .replace("script-src 'unsafe-inline' data:", "script-src 'unsafe-inline' 'wasm-unsafe-eval' data:")
         .replace("worker-src 'none'", `worker-src ${workerSource}`)
-        .replace('img-src data:', `img-src ${generatedImageSources}`)}">`;
+        .replace('img-src data:', `img-src ${generatedImageSources}`)
+        .replace('connect-src data:', `connect-src ${connectSources}`)}">`;
   // The page may follow the viewer's light or dark theme: one that styles `prefers-color-scheme` does, one that sets its
   // own colours keeps them, and the browser's default ink and controls match the theme. An author's own choice stands.
   const authoredColorScheme = head.childNodes.some(node => 'tagName' in node && node.tagName === 'meta'
@@ -425,9 +485,12 @@ export function buildArtifactHtmlDocumentV1(bundleInput: ArtifactHtmlBundleV1, o
   // Compile these browser helpers at build time so Hermes-hosted documents
   // receive executable source, just as server- and browser-hosted documents do.
   const admission = egressCeiling ? `${artifactHtmlGuest.admission}();` : '';
-  const workerBootstrap = workerPaths.length
+  const workerBootstrap = workerPaths.length || deferred
     ? `,${scriptJson(workerPaths.map(virtualUrl))},${scriptJson(artifactHtmlGuest.resources)}` : '';
-  const resources = `${artifactHtmlGuest.resources}(JSON.parse(document.currentScript.previousElementSibling.textContent).imports,${scriptJson(virtualUrl(bundle.entrypoint))}${workerBootstrap});`;
+  const deferredBootstrap = deferred === undefined ? '' : ',' + scriptJson(Object.fromEntries(
+    Object.entries(deferred).map(([path, mime]) => [virtualUrl(path), { path, mime } satisfies ArtifactHtmlDeferredResourceV1]),
+  ));
+  const resources = `${artifactHtmlGuest.resources}(JSON.parse(document.currentScript.previousElementSibling.textContent).imports,${scriptJson(virtualUrl(bundle.entrypoint))}${workerBootstrap}${deferredBootstrap});`;
   setContent(bootstrap, `${config}${links}${admission}${resources}${guest}`);
   for (const node of [...prefixHead.childNodes].reverse()) {
     defaultTreeAdapter.detachNode(node);

@@ -506,6 +506,44 @@ describe('HostedPluginTarget web', () => {
         }
     });
 
+    it('refuses runtime bytes on a document channel whose ready message was rejected', async () => {
+        await import('@/components/plugins/hostedWeb/guestBootstrap.generated');
+        const identity = { instanceId: 'selected-artifact', mountNonce: 'selected-nonce' };
+        const readResource = vi.fn(async () => ({ kind: 'available' as const, bytes: new Uint8Array([0x42]) }));
+        const onMessage = vi.fn();
+        const screen = await renderScreen(
+            <HostedPluginTarget
+                title="Hosted artifact"
+                bundle={artifactHtmlBundleFromBodyV1('<p>Selected artifact</p>')}
+                generatedArtifact
+                runtimeResources={{ deferredResources: { 'engine.wasm': 'application/wasm' }, readResource }}
+                bootstrapConfig={{ identity, frameOrigin: 'null', hostOrigin: 'https://host.happier.test' }}
+                bridge={{ expectedOrigin: 'null', identity, allowedMessageKinds: new Set(['ready']), onMessage }}
+                testID="hosted-artifact"
+            />,
+        );
+        await vi.waitFor(() => expect(screen.findAllByType(WebIframeEngine)).toHaveLength(1));
+        const sendToHost = screen.findByType(WebIframeEngine).props.webMessageBridge.onMessage;
+        const replyOnDocumentPort = vi.fn();
+        await sendToHost(new MessageEvent('message', {
+            origin: 'null',
+            data: {
+                version: 1, identity: { ...identity, mountNonce: 'other-nonce' },
+                sequence: 1, kind: 'ready', payload: { ready: true },
+            },
+        }), { consumeTransientActivation: () => false });
+        await sendToHost(new MessageEvent('message', {
+            origin: 'null',
+            data: { kind: 'artifact-html-resource-read-v1', id: 1, path: 'engine.wasm' },
+        }), { consumeTransientActivation: () => false, viaDocumentPort: true, replyOnDocumentPort });
+
+        expect(onMessage).not.toHaveBeenCalled();
+        expect(readResource).not.toHaveBeenCalled();
+        expect(replyOnDocumentPort).toHaveBeenCalledWith(
+            { kind: 'artifact-html-resource-result-v1', id: 1, code: 'hosted_web_bootstrap_required' }, [],
+        );
+    });
+
     it('keeps an Artifact-backed frame opaque and unloads it after an unexpected self-navigation', async () => {
         const screen = await renderScreen(
             <HostedPluginTarget

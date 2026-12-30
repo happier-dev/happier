@@ -372,6 +372,13 @@ async function materializeExactCandidateSource(input: Readonly<{
                 : 'candidate_source_unavailable',
         });
     }
+    const files = new Map<string, Readonly<{ file: PluginUiArtifactFileV1; bytes: Uint8Array }>>();
+    for (const { file, bytes } of materialized.files) {
+        if (typeof bytes === 'function') {
+            return Object.freeze({ kind: 'unavailable', code: 'candidate_source_integrity_invalid' });
+        }
+        files.set(file.relativePath, { file, bytes });
+    }
     return Object.freeze({
         kind: 'available',
         candidateLease: createCandidateLease({
@@ -379,9 +386,7 @@ async function materializeExactCandidateSource(input: Readonly<{
             artifact: input.artifact,
             artifactGraph: input.graph,
             source: materialized.source,
-            files: new Map(materialized.files.map(
-                ({ file, bytes }) => [file.relativePath, { file, bytes }] as const,
-            )),
+            files,
         }),
     });
 }

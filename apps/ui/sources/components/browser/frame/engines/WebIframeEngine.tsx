@@ -776,7 +776,7 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
         let transientActivationConsumed = false;
         const messageWindow = window;
 
-        const createMessageReceipt = (): BrowserFrameMessageReceipt => {
+        const createMessageReceipt = (replyOnDocumentPort?: BrowserFrameMessageReceipt['replyOnDocumentPort']): BrowserFrameMessageReceipt => {
             const iframe = iframeRef.current;
             const hostNavigator = Reflect.get(globalThis, 'navigator');
             const userActivation = hostNavigator && typeof hostNavigator === 'object'
@@ -800,6 +800,7 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
             let receiptConsumed = false;
             return Object.freeze({
                 ...(documentPort ? { viaDocumentPort: true as const } : {}),
+                ...(replyOnDocumentPort ? { replyOnDocumentPort } : {}),
                 consumeTransientActivation(): boolean {
                     if (!isActive || !exactFrameFocused || receiptConsumed || transientActivationConsumed) {
                         return false;
@@ -825,10 +826,19 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
         };
         bridgeSendRef.current = send;
 
-        const dispatch = (receivedEvent: MessageEvent, origin: string, expectedSource: WindowProxy): void => {
+        const dispatch = (
+            receivedEvent: MessageEvent,
+            origin: string,
+            expectedSource: WindowProxy,
+            requestPort?: MessagePort,
+        ): void => {
             const data: unknown = receivedEvent.data;
             const event = { data, origin, source: expectedSource } as MessageEvent;
-            const receipt = createMessageReceipt();
+            const receipt = createMessageReceipt(requestPort && ((message, transfer) => {
+                if (!active || bridgeDocumentRetiredRef.current || documentPort !== requestPort
+                    || iframeRef.current?.contentWindow !== expectedSource) return;
+                requestPort.postMessage(message, transfer);
+            }));
             const bridge = webMessageBridgeRef.current;
             if (!bridge) return;
             Promise.resolve(bridge.onMessage(event, receipt)).then((response) => {
@@ -854,7 +864,7 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
                 documentPort = transferredPort;
                 documentPort.onmessage = (portEvent) => {
                     if (!active || bridgeDocumentRetiredRef.current) return;
-                    dispatch(portEvent, event.origin, expectedSource);
+                    dispatch(portEvent, event.origin, expectedSource, transferredPort);
                 };
                 documentPort.start();
             }

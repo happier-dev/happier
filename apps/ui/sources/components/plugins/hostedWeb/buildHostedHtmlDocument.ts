@@ -17,6 +17,7 @@ type HostedHtmlDocumentIsolation = Readonly<{
     generatedArtifactNonce?: string;
     /** Trusted plugin UI: no Artifact egress ceiling (owner ruling 2026-10-29). */
     pluginAuthored?: boolean;
+    deferredResources?: Readonly<Record<string, string>>;
     visualSnapshotCapture?: boolean;
 }>;
 
@@ -83,6 +84,7 @@ function renderHostedHtmlDocument(
         requestedCapabilities,
         generatedArtifactNonce: isolation?.generatedArtifactNonce,
         pluginAuthored: isolation?.pluginAuthored,
+        deferredResources: isolation?.deferredResources,
     });
 }
 

@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { buildArtifactHtmlDocumentV1 } from '@happier-dev/protocol/artifacts/artifactHtmlDocumentV1';
+
 import type { DaemonPluginUiArtifactBytesReadResponse } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import {
     computePluginUiArtifactFileSetSha256DigestV1,
@@ -104,12 +106,14 @@ it('admits the exact portable Machine installation without an Account selection 
 
 function fixture(input: Readonly<{
     materialized?: boolean;
+    entryHtml?: string;
+    scriptText?: string;
     extraFiles?: Readonly<Record<string, string>>;
 }> = {}) {
     const entryPath = 'hosted-web/hosted-artifact/index.html';
     const scriptPath = 'hosted-web/hosted-artifact/assets/app.js';
-    const entryBytes = new TextEncoder().encode('<!doctype html><script src="assets/app.js"></script>');
-    const scriptBytes = new TextEncoder().encode('export const mounted = true;');
+    const entryBytes = new TextEncoder().encode(input.entryHtml ?? '<!doctype html><script src="assets/app.js"></script>');
+    const scriptBytes = new TextEncoder().encode(input.scriptText ?? 'export const mounted = true;');
     const bytesByPath = new Map<string, Uint8Array>([
         [entryPath, entryBytes],
         [scriptPath, scriptBytes],
@@ -416,6 +420,7 @@ describe('verified hosted-web browser projection', () => {
 
         const producer = createPluginHostedWebBrowserArtifactAvailabilityProducer({ getCache: () => cache });
         const result = producer.acquire({
+            platform: 'web',
             reader: createReader(current.snapshot),
             artifactGraph: current.graph,
             cacheIdentity: current.cacheIdentity,
@@ -443,8 +448,8 @@ describe('verified hosted-web browser projection', () => {
         }
     });
 
-    it('acquires through the real Account cache operation without native resource registration', async () => {
-        const current = fixture();
+    it('keeps desktop DOM fallback resources in the document without native resource registration', async () => {
+        const current = fixture({ extraFiles: { 'assets/viewer.wasm': 'fixture engine' } });
         const persistent = createPersistentStore(current.record);
         const cache = createPluginReactNativeBundleCache({
             persistentStore: adaptPluginUiPersistentArtifactStoreForReactNativeBundleCache(persistent.store),
@@ -453,6 +458,7 @@ describe('verified hosted-web browser projection', () => {
         const policy = deriveGeneratedHostedWebAssetPolicyV1(current.graph);
         if (!policy) throw new Error('Expected a generated hosted-web policy');
         const result = await producer.acquire({
+            platform: 'desktop',
             reader: createReader(current.snapshot),
             artifactGraph: current.graph,
             cacheIdentity: current.cacheIdentity,
@@ -463,9 +469,72 @@ describe('verified hosted-web browser projection', () => {
         expect(result.kind).toBe('available');
         if (result.kind !== 'available') throw new Error('Expected cache-backed browser availability');
         expect(result.handle.bundle.entrypoint).toBe('index.html');
+        expect(result.handle.bundle.files['assets/viewer.wasm']).toMatchObject({ mime: 'application/wasm' });
+        expect(result.handle.deferredResources).toEqual({});
         expect(persistent.read).toHaveBeenCalledTimes(1);
         result.handle.dispose();
         expect(result.handle.isCurrent()).toBe(false);
+    });
+
+    it('projects only document bytes until a runtime resource is requested through the exact lease', async () => {
+        const current = fixture({
+            entryHtml: '<script type="importmap">{"imports":{"settings":"./assets/config.json"}}</script><script type="module" src="assets/app.js"></script>',
+            scriptText: 'import config from "settings" with { type: "json" }; globalThis.config = config;',
+            extraFiles: {
+                'assets/config.json': '{"initial":true}',
+                'assets/viewer.wasm': 'fixture engine',
+                'assets/engine.worker-TEST.js': 'postMessage("ready");',
+                'assets/data.json': '{"value":3}',
+                'assets/private.bin': 'not a browser asset',
+            },
+        });
+        const acquired = await acquire({
+            reader: createReader(current.snapshot),
+            artifactGraph: current.graph,
+            cacheIdentity: current.cacheIdentity,
+            accountHosted: { kind: 'accountHosted', fetch: async () => current.bytesByPath },
+        });
+        if (acquired.kind !== 'available') throw new Error('Expected the verified Account-hosted lease');
+        const read = vi.fn(acquired.lease.readFile);
+        const result = await projectSelectedHostedWebBrowserArtifactAvailability({
+            lease: { ...acquired.lease, readFile: read },
+            isCurrent: () => true,
+        });
+        if (result.kind !== 'available') throw new Error('Expected a browser projection');
+        try {
+            // The import map, unlike the fetch shim, must already hold statically imported JSON.
+            expect(() => buildArtifactHtmlDocumentV1(result.handle.bundle, {
+                generatedArtifactNonce: 'test-nonce', pluginAuthored: true, deferredResources: result.handle.deferredResources,
+            })).not.toThrow();
+            expect(read.mock.calls.map(([path]) => path).sort()).toEqual([
+                'hosted-web/hosted-artifact/assets/app.js',
+                'hosted-web/hosted-artifact/assets/config.json',
+                'hosted-web/hosted-artifact/index.html',
+            ]);
+            expect(result.handle.deferredResources).toEqual({
+                'assets/data.json': 'application/json',
+                'assets/engine.worker-TEST.js': 'text/javascript',
+                'assets/viewer.wasm': 'application/wasm',
+            });
+            await expect(result.handle.readResource('assets/private.bin')).resolves.toEqual({
+                kind: 'unavailable', code: 'artifact_file_not_declared',
+            });
+            await expect(result.handle.readResource('assets/viewer.wasm')).resolves.toEqual({
+                kind: 'available', bytes: new TextEncoder().encode('fixture engine'),
+            });
+            result.handle.dispose();
+            await expect(result.handle.readResource('assets/viewer.wasm')).resolves.toEqual({
+                kind: 'unavailable', code: 'artifact_lease_revoked',
+            });
+            expect(read.mock.calls.map(([path]) => path).sort()).toEqual([
+                'hosted-web/hosted-artifact/assets/app.js',
+                'hosted-web/hosted-artifact/assets/config.json',
+                'hosted-web/hosted-artifact/assets/viewer.wasm',
+                'hosted-web/hosted-artifact/index.html',
+            ]);
+        } finally {
+            result.handle.dispose();
+        }
     });
 
     it('projects the complete policy-qualified file graph without a native store or Machine target and revokes with its lease', async () => {
@@ -503,14 +572,19 @@ describe('verified hosted-web browser projection', () => {
                 files: {
                     'index.html': { mime: 'text/html', contentBase64: encodeBase64(current.record.bytes) },
                     'assets/app.js': { mime: 'text/javascript', contentBase64: encodeBase64(current.bytesByPath.get('hosted-web/hosted-artifact/assets/app.js')!) },
-                    'assets/app.js.map': { mime: 'application/json', contentBase64: encodeBase64(current.bytesByPath.get('hosted-web/hosted-artifact/assets/app.js.map')!) },
                     'assets/theme.css': { mime: 'text/css', contentBase64: encodeBase64(current.bytesByPath.get('hosted-web/hosted-artifact/assets/theme.css')!) },
                     'assets/icon.svg': { mime: 'image/svg+xml', contentBase64: encodeBase64(current.bytesByPath.get('hosted-web/hosted-artifact/assets/icon.svg')!) },
-                    'assets/pound#name.json': { mime: 'application/json', contentBase64: encodeBase64(current.bytesByPath.get('hosted-web/hosted-artifact/assets/pound#name.json')!) },
-                    'assets/percent%name.json': { mime: 'application/json', contentBase64: encodeBase64(current.bytesByPath.get('hosted-web/hosted-artifact/assets/percent%name.json')!) },
                     'constructor/prototype/__proto__/module.js': { mime: 'text/javascript', contentBase64: encodeBase64(current.bytesByPath.get('hosted-web/hosted-artifact/constructor/prototype/__proto__/module.js')!) },
-                    '%2e%2e/encoded.json': { mime: 'application/json', contentBase64: encodeBase64(current.bytesByPath.get('hosted-web/hosted-artifact/%2e%2e/encoded.json')!) },
                 },
+            });
+            expect(result.handle.deferredResources).toEqual({
+                'assets/app.js.map': 'application/json',
+                'assets/pound#name.json': 'application/json',
+                'assets/percent%name.json': 'application/json',
+                '%2e%2e/encoded.json': 'application/json',
+            });
+            await expect(result.handle.readResource('assets/pound#name.json')).resolves.toEqual({
+                kind: 'available', bytes: new TextEncoder().encode('{"name":"hash"}'),
             });
             const revoked = vi.fn();
             const subscription = result.handle.onRevoke(revoked);

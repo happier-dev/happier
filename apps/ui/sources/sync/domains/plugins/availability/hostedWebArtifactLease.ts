@@ -1,3 +1,7 @@
+import {
+    findStaticArtifactHtmlDependenciesV1,
+    isArtifactHtmlGeneratedWorkerPathV1,
+} from '@happier-dev/protocol/artifacts/artifactHtmlDocumentV1';
 import { type DaemonReactNativeHostRuntimeIdentityV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import {
     GeneratedArtifactHtmlBundleV1Schema,
@@ -99,6 +103,7 @@ export type PluginHostedWebArtifactLeaseInput = Readonly<{
     /** Daemon RPC boundary; production uses the canonical machine-RPC transport. */
     fetchDaemonArtifactBytes?: PluginArtifactDaemonByteFetcher;
     appExact?: PluginArtifactSourceCandidate & Readonly<{ kind: 'appExact' }>;
+    readAppExactOnDemand?: boolean;
     accountHosted?: PluginArtifactSourceCandidate & Readonly<{ kind: 'accountHosted' }>;
     daemonProjectionSelection?: PluginArtifactDaemonProjectionSelectionInput;
 }>;
@@ -182,6 +187,7 @@ export async function acquirePluginHostedWebArtifactLease(
         ...(daemonProjectionSelection ? { daemonProjectionSelection } : {}),
         artifactGraph: input.artifactGraph,
         sources,
+        readAppExactOnDemand: input.readAppExactOnDemand,
     });
     if (acquired.kind !== 'available') return acquired;
     const lease = acquired.lease;
@@ -238,12 +244,16 @@ type PluginHostedWebArtifactAvailabilityUnavailable =
  */
 export type PluginHostedWebArtifactAvailabilityInput = Omit<
     PluginHostedWebArtifactLeaseInput,
-    'persistent' | 'appExact' | 'accountHosted' | 'fetchDaemonArtifactBytes'
+    'persistent' | 'appExact' | 'accountHosted' | 'fetchDaemonArtifactBytes' | 'readAppExactOnDemand'
 > & Readonly<{
     accountLifetime: ActiveServerAccountScopeLifetime;
     /** Bound surface currentness; it never becomes Artifact/cache authority. */
     isCurrent: () => boolean;
     hostedWebPolicy: HostedWebAssetPolicyInput;
+}>;
+
+type PluginHostedWebBrowserArtifactAvailabilityInput = PluginHostedWebArtifactAvailabilityInput & Readonly<{
+    platform: 'web' | 'desktop';
 }>;
 
 /** A host consumer can receive only this opaque handle or a typed unavailable state. */
@@ -283,8 +293,14 @@ export type PluginHostedWebArtifactAvailabilityProducerDependencies = Readonly<{
     >;
 }>;
 
+export type PluginBrowserHostedWebArtifactResourceResult =
+    | Readonly<{ kind: 'available'; bytes: Uint8Array }>
+    | Extract<PluginSelectedArtifactLeaseFileResult, { kind: 'unavailable' }>;
+
 export type PluginBrowserHostedWebArtifactHandle = Readonly<{
     bundle: ArtifactHtmlBundleV1;
+    deferredResources: Readonly<Record<string, string>>;
+    readResource: (relativePath: string) => Promise<PluginBrowserHostedWebArtifactResourceResult>;
     isCurrent: () => boolean;
     onRevoke: PluginSelectedArtifactLease['onRevoke'];
     dispose: () => void;
@@ -307,9 +323,11 @@ export type PluginHostedWebBrowserArtifactAvailability =
  * Browser transport of the selected, verified graph. Policy remains with the
  * same Protocol response-table producer as native delivery; the bundle omits
  * rejected resources and retains the source lease's pushed revocation.
+ * Document assets stay in the document. Runtime reads address only the
+ * policy-qualified resources retained in this handle.
  */
 export async function projectSelectedHostedWebBrowserArtifactAvailability(
-    input: Pick<PluginSelectedHostedWebArtifactInput, 'lease' | 'isCurrent'>,
+    input: Pick<PluginSelectedHostedWebArtifactInput, 'lease' | 'isCurrent'> & Readonly<{ deferRuntimeResources?: boolean }>,
 ): Promise<PluginHostedWebBrowserArtifactAvailability> {
     const unavailable = (code: Extract<PluginHostedWebBrowserArtifactAvailability, { kind: 'unavailable' }>['code']) => {
         input.lease.dispose();
@@ -329,29 +347,72 @@ export async function projectSelectedHostedWebBrowserArtifactAvailability(
             contentTypes.set(route.outcome.resourceId, route.outcome.contentType.split(';', 1)[0].trim());
         }
     }
-    const files: Array<readonly [string, ArtifactHtmlBundleV1['files'][string]]> = [];
+    const files: ArtifactHtmlBundleV1['files'] = Object.create(null);
+    const document: ArtifactHtmlBundleV1 = {
+        v: 1,
+        entrypoint: policy.entryPath.slice(policy.assetRootId.length + 1),
+        files,
+    };
+    const readDocumentFile = async (path: string, file: string, mime: string) => {
+        const read = await input.lease.readFile(file);
+        if (read.kind !== 'available') return read.code;
+        if (!isCurrent()) return 'artifact_lease_revoked' as const;
+        files[path] = { mime, contentBase64: encodeBase64(read.bytes) };
+    };
+    const deferred = new Map<string, Readonly<{ file: string; mime: string }>>();
     for (const binding of built.resourceBindings) {
         const mime = contentTypes.get(binding.resourceId);
         if (!mime) return unavailable('hosted_web_artifact_policy_invalid');
-        const read = await input.lease.readFile(binding.relativePath);
-        if (read.kind !== 'available') return unavailable(read.code);
-        if (!isCurrent()) return unavailable('artifact_lease_revoked');
-        files.push([binding.relativePath.slice(policy.assetRootId.length + 1), {
-            mime,
-            contentBase64: encodeBase64(read.bytes),
-        }]);
+        const relativePath = binding.relativePath.slice(policy.assetRootId.length + 1);
+        // Browsers resolve static image and font URLs themselves. The shim
+        // handles these runtime content types and the builder's worker entries.
+        if (input.deferRuntimeResources !== false
+            && (mime === 'application/wasm' || mime === 'application/zstd' || mime === 'application/json'
+                || isArtifactHtmlGeneratedWorkerPathV1(relativePath))) {
+            deferred.set(relativePath, { file: binding.relativePath, mime });
+            continue;
+        }
+        const failure = await readDocumentFile(relativePath, binding.relativePath, mime);
+        if (failure) return unavailable(failure);
     }
-    const bundle = GeneratedArtifactHtmlBundleV1Schema.safeParse({
-        v: 1,
-        entrypoint: policy.entryPath.slice(policy.assetRootId.length + 1),
-        files: Object.fromEntries(files),
-    });
+    // Native imports and markup cannot call the resource shim. The document
+    // resolver finds their declared dependencies before the bundle is sent.
+    while (deferred.size > 0) {
+        let required: ReadonlySet<string>;
+        try {
+            required = findStaticArtifactHtmlDependenciesV1(document, new Set(deferred.keys()));
+        } catch {
+            return unavailable('hosted_web_artifact_bundle_invalid');
+        }
+        let loadedScript = false;
+        for (const path of required) {
+            const resource = deferred.get(path)!;
+            const failure = await readDocumentFile(path, resource.file, resource.mime);
+            if (failure) return unavailable(failure);
+            deferred.delete(path);
+            loadedScript ||= isArtifactHtmlGeneratedWorkerPathV1(path);
+        }
+        if (!loadedScript) break;
+    }
+    const bundle = GeneratedArtifactHtmlBundleV1Schema.safeParse(document);
     if (!bundle.success) return unavailable('hosted_web_artifact_bundle_invalid');
     if (!isCurrent()) return unavailable('artifact_lease_revoked');
     return Object.freeze({
         kind: 'available',
         handle: Object.freeze({
             bundle: bundle.data,
+            deferredResources: Object.freeze(Object.fromEntries(
+                [...deferred].map(([path, resource]) => [path, resource.mime]),
+            )),
+            readResource: async (relativePath: string): Promise<PluginBrowserHostedWebArtifactResourceResult> => {
+                if (!isCurrent()) return { kind: 'unavailable', code: 'artifact_lease_revoked' };
+                const resource = deferred.get(relativePath);
+                if (!resource) return { kind: 'unavailable', code: 'artifact_file_not_declared' };
+                const read = await input.lease.readFile(resource.file);
+                if (read.kind !== 'available') return read;
+                if (!isCurrent()) return { kind: 'unavailable', code: 'artifact_lease_revoked' };
+                return { kind: 'available', bytes: read.bytes };
+            },
             isCurrent,
             onRevoke: input.lease.onRevoke,
             dispose: input.lease.dispose,
@@ -380,11 +441,13 @@ async function acquireHostedWebArtifactForAvailability(input: Readonly<{
     cache: HostedWebArtifactAvailabilityCache;
     operation: PluginArtifactPersistentAccountOperation;
     persistentStore: PluginUiPersistentArtifactStore;
+    readAppExactOnDemand?: boolean;
 }>): Promise<PluginSelectedArtifactLeaseAcquireResult> {
     const availability = input.availability;
     const selected = await acquirePluginHostedWebArtifactLease({
         ...availability,
         appExact: createBundledPluginUiAppExactArtifactSource(),
+        readAppExactOnDemand: input.readAppExactOnDemand,
         persistent: Object.freeze({
             scope: availability.accountLifetime.scope,
             store: input.persistentStore,
@@ -417,7 +480,7 @@ async function acquireHostedWebArtifactForAvailability(input: Readonly<{
 
 export function createPluginHostedWebBrowserArtifactAvailabilityProducer(
     dependencies: Pick<PluginHostedWebArtifactAvailabilityProducerDependencies, 'getCache'>,
-): Readonly<{ acquire: (input: PluginHostedWebArtifactAvailabilityInput) => Promise<PluginHostedWebBrowserArtifactAvailability> }> {
+): Readonly<{ acquire: (input: PluginHostedWebBrowserArtifactAvailabilityInput) => Promise<PluginHostedWebBrowserArtifactAvailability> }> {
     return Object.freeze({
         acquire: async (input) => {
             const cache = dependencies.getCache();
@@ -438,11 +501,15 @@ export function createPluginHostedWebBrowserArtifactAvailabilityProducer(
                 },
             });
             try {
-                const selected = await acquireHostedWebArtifactForAvailability({ availability: input, cache, operation, persistentStore });
+                const deferRuntimeResources = input.platform === 'web';
+                const selected = await acquireHostedWebArtifactForAvailability({
+                    availability: input, cache, operation, persistentStore, readAppExactOnDemand: deferRuntimeResources,
+                });
                 if (selected.kind !== 'available') return selected;
                 const result = await projectSelectedHostedWebBrowserArtifactAvailability({
                     lease: selected.lease,
                     isCurrent: operation.isCurrent,
+                    deferRuntimeResources,
                 });
                 return result.kind === 'available' && selected.accountHosting
                     ? Object.freeze({
@@ -654,7 +721,7 @@ const installedHostedWebBrowserArtifactAvailabilityProducer = createPluginHosted
 });
 
 export function acquirePluginHostedWebBrowserArtifactAvailability(
-    input: PluginHostedWebArtifactAvailabilityInput,
+    input: PluginHostedWebBrowserArtifactAvailabilityInput,
 ): Promise<PluginHostedWebBrowserArtifactAvailability> {
     return installedHostedWebBrowserArtifactAvailabilityProducer.acquire(input);
 }

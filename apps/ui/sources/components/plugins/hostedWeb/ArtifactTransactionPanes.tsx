@@ -130,7 +130,7 @@ export function PluginHostedWebArtifactAdoptionPane(props: PluginHostedWebArtifa
         ownerRef.current = owner;
 
         void (async () => {
-            let useDocument = props.platform === 'web';
+            let documentPlatform: 'web' | 'desktop' | undefined = props.platform === 'web' ? 'web' : undefined;
             if (props.platform === 'desktop') {
                 const frame = await resolveHostedWebFrameAvailability();
                 if (!active || !isCurrent()) return;
@@ -138,7 +138,7 @@ export function PluginHostedWebArtifactAdoptionPane(props: PluginHostedWebArtifa
                     setUnavailableDiagnosticCode(frame?.code ?? 'transport_unavailable');
                     return;
                 }
-                useDocument = frame.capability.adapter === 'domIframe';
+                if (frame.capability.adapter === 'domIframe') documentPlatform = 'desktop';
             }
             const adoptionInput = {
                 reader: props.reader!,
@@ -166,8 +166,8 @@ export function PluginHostedWebArtifactAdoptionPane(props: PluginHostedWebArtifa
                     }
                     : {}),
             };
-            const acquired = useDocument
-                ? await owner.adoptHostedWebBrowser(adoptionInput)
+            const acquired = documentPlatform
+                ? await owner.adoptHostedWebBrowser({ ...adoptionInput, platform: documentPlatform })
                 : await owner.adoptHostedWebNative(adoptionInput);
             if (acquired.kind !== 'available') {
                 if (active && isCurrent()) {

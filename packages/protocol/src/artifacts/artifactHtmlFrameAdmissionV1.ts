@@ -1,3 +1,13 @@
+import {
+  createArtifactResourceClient,
+  installArtifactDeferredXhr,
+  launchDeferredArtifactWorker,
+  serveArtifactWorkerResources,
+  type ArtifactHtmlDeferredResourcesV1,
+} from './artifactHtmlDeferredResourcesV1.js';
+import { ARTIFACT_HTML_RESOURCE_TRANSPORT_V1 } from './artifactHtmlResourceWireV1.js';
+import { artifactHtmlClassicWorkerPartsV1 } from './artifactHtmlWorkerScriptV1.js';
+
 // Native bindings are used only by the serialized guest; host compilers need no DOM globals.
 type NativeDomPrototype = Readonly<{ prototype: object }>;
 declare const Node: NativeDomPrototype;
@@ -337,17 +347,41 @@ export function installArtifactHtmlFrameAdmissionV1(): void {
   installFrameAdmission(isArtifactHtmlNetworkHintRelV1, true);
 }
 
-/** Installed before authored code; resolves bytes locally, never via a host service. */
+/** Installed before authored code; local resources belong to this verified bundle. */
 export function installArtifactHtmlGuestResourcesV1(
   urls: Readonly<Record<string, string>>,
   entrypoint: string,
   workerPaths?: readonly string[],
   resourceInstaller?: string,
+  deferred?: ArtifactHtmlDeferredResourcesV1,
+  inWorker = false,
 ): void {
+  const client = deferred === undefined ? undefined : createArtifactResourceClient();
+  if (client && inWorker) {
+    globalThis.addEventListener('message', (event: MessageEvent) => {
+      event.stopImmediatePropagation();
+      const port = event.ports[0];
+      if (!port) {
+        client.transport.disconnect();
+        return;
+      }
+      port.onmessage = event => client.transport.receive(event.data);
+      client.transport.connect(request => port.postMessage(request));
+    }, { once: true });
+  } else if (client) {
+    Object.defineProperty(globalThis, ARTIFACT_HTML_RESOURCE_TRANSPORT_V1, { value: client.transport });
+  }
+  const entryOrigin = new URL(entrypoint).origin;
+  const deferredResource = (value: string) => {
+    const url = new URL(value, entrypoint);
+    const key = url.origin + url.pathname;
+    return deferred && Object.hasOwn(deferred, key) ? deferred[key] : undefined;
+  };
   const resolve = (value: string, from = entrypoint): string => {
     const url = new URL(value, from);
-    if (url.origin !== new URL(entrypoint).origin) return url.href;
+    if (url.origin !== entryOrigin) return url.href;
     const key = url.origin + url.pathname;
+    if (deferred && Object.hasOwn(deferred, key)) return url.href;
     if (!Object.hasOwn(urls, key)) throw new TypeError('HTML bundle resource is missing: ' + url.pathname);
     return urls[key] + url.hash;
   };
@@ -356,6 +390,13 @@ export function installArtifactHtmlGuestResourcesV1(
   globalThis.fetch = (input, init) => {
     try {
       const source = input instanceof Request ? input.url : String(input);
+      const resource = client && deferredResource(source);
+      if (resource) {
+        const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
+        if (method !== 'GET' && method !== 'HEAD') return Promise.reject(new TypeError('Bundle resources are read-only'));
+        return client.read(resource.path, init?.signal ?? (input instanceof Request ? input.signal : undefined))
+          .then(bytes => new Response(method === 'HEAD' ? null : bytes, { headers: { 'Content-Type': resource.mime } }));
+      }
       const target = resolve(source);
       return fetchResource(input instanceof Request ? new Request(target, input) : target, { ...init, credentials: 'omit' });
     } catch (error) { return Promise.reject(error); }
@@ -364,34 +405,56 @@ export function installArtifactHtmlGuestResourcesV1(
   XMLHttpRequest.prototype.open = function(method: string, url: string | URL, async = true, username?: string | null, password?: string | null) {
     return Reflect.apply(openResource, this, [method, resolve(String(url)), async, username, password]);
   };
+  if (client) installArtifactDeferredXhr(deferredResource, client.read);
   if (!workerPaths?.length || !resourceInstaller) return;
 
   const allowedWorkers = new Set(workerPaths);
   const workerUrls = new Map<string, string>();
-  const blobUrlForWorker = (source: string): string | undefined => {
-    const url = new URL(source, entrypoint);
-    if (url.origin !== new URL(entrypoint).origin) return undefined;
-    const path = url.origin + url.pathname;
-    if (!allowedWorkers.has(path)) throw new TypeError('HTML bundle worker is missing: ' + url.pathname);
-    const existing = workerUrls.get(path);
-    if (existing) return existing;
-    // The worker shares the frame's opaque origin and gets the same admitted
-    // resources, but does not inherit the frame's import map or fetch wrapper.
-    const comma = urls[path]!.indexOf(',');
-    const code = Uint8Array.from(atob(urls[path]!.slice(comma + 1)), char => char.charCodeAt(0));
-    const resources = Object.fromEntries(Object.entries(urls).filter(([url, data]) =>
-      url !== path && !/^data:(?:text|application)\/(?:javascript|ecmascript)[;,]/iu.test(data)));
-    const init = `${resourceInstaller}(${JSON.stringify(resources)},${JSON.stringify(path)});\n`;
-    const workerUrl = URL.createObjectURL(new Blob([init, code], { type: 'text/javascript' }));
-    workerUrls.set(path, workerUrl);
-    return workerUrl;
+  const readWorkerScript = (path: string) => {
+    const data = urls[path];
+    if (!data) throw new TypeError('HTML bundle worker is missing: ' + path);
+    return Uint8Array.from(atob(data.slice(data.indexOf(',') + 1)), char => char.charCodeAt(0));
   };
+  const readWorkerResources = (path: string) => Object.fromEntries(Object.entries(urls).filter(([url, data]) =>
+    url !== path && !/^data:(?:text|application)\/(?:javascript|ecmascript)[;,]/iu.test(data)));
   globalThis.Worker = new Proxy(globalThis.Worker, {
     construct(target, [source, options], newTarget) {
-      const local = blobUrlForWorker(String(source));
+      const url = new URL(String(source), entrypoint);
+      if (url.origin !== entryOrigin) return Reflect.construct(target, [source, options], newTarget);
+      const path = url.origin + url.pathname;
+      if (!allowedWorkers.has(path)) throw new TypeError('HTML bundle worker is missing: ' + url.pathname);
+      const workerOptions = { ...options, type: 'classic' } as const;
+      if (client && deferred) {
+        const workerAsset = deferredResource(path);
+        return launchDeferredArtifactWorker(async signal => {
+          const code = workerAsset ? artifactHtmlClassicWorkerPartsV1(await client.read(workerAsset.path, signal), path) : [readWorkerScript(path)];
+          if (signal.aborted) return null;
+          const init = `${resourceInstaller}(${JSON.stringify(readWorkerResources(path))},${JSON.stringify(path)},undefined,undefined,${JSON.stringify(deferred)},true);\n`;
+          const address = URL.createObjectURL(new Blob([init, ...code], { type: 'text/javascript' }));
+          const channel = new MessageChannel();
+          try {
+            const worker = Reflect.construct(target, [address, workerOptions], newTarget) as Worker;
+            serveArtifactWorkerResources(channel.port1, deferred, client.read, signal);
+            worker.postMessage(null, [channel.port2]);
+            return worker;
+          } catch (error) {
+            channel.port1.close();
+            channel.port2.close();
+            throw error;
+          } finally {
+            URL.revokeObjectURL(address);
+          }
+        });
+      }
       // The opaque frame can open a classic blob worker. The UI builder bundles
       // its declared module worker into a standalone script for this launch.
-      return Reflect.construct(target, local ? [local, { ...options, type: 'classic' }] : [source, options], newTarget);
+      let address = workerUrls.get(path);
+      if (!address) {
+        const init = `${resourceInstaller}(${JSON.stringify(readWorkerResources(path))},${JSON.stringify(path)});\n`;
+        address = URL.createObjectURL(new Blob([init, readWorkerScript(path)], { type: 'text/javascript' }));
+        workerUrls.set(path, address);
+      }
+      return Reflect.construct(target, [address, workerOptions], newTarget);
     },
   });
 }

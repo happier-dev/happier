@@ -147,6 +147,30 @@ describe('Artifact HTML bundle V1', () => {
     const entry = /<script type="module" nonce="mount-nonce">import "([^"]+)";<\/script>/u.exec(html);
     expect(imports[entry![1]!]).toContain(contentBase64);
   });
+
+  it('lets a verified plugin defer an optional bare dynamic import to the browser', () => {
+    const makeBundle = (source: string, importMap = '') => {
+      const input = artifactHtmlBundleFromBodyV1(`${importMap}<script type="module" src="main.js"></script>`);
+      input.files['main.js'] = {
+        mime: 'text/javascript', contentBase64: encodeBase64(new TextEncoder().encode(source)),
+      };
+      return input;
+    };
+    const dynamicSource = 'if (globalThis.runNodeBranch) await import("process");';
+    const verifiedPlugin = { generatedArtifactNonce: 'mount-nonce', pluginAuthored: true };
+    const optional = makeBundle(dynamicSource);
+
+    expect(buildArtifactHtmlDocumentV1(optional, verifiedPlugin)).toContain(optional.files['main.js'].contentBase64);
+    expect(() => buildArtifactHtmlDocumentV1(optional)).toThrow('Unresolved HTML bundle module: process');
+    expect(() => buildArtifactHtmlDocumentV1(makeBundle('import "process";'), verifiedPlugin))
+      .toThrow('Unresolved HTML bundle module: process');
+    expect(() => buildArtifactHtmlDocumentV1(makeBundle('await import("./missing.js");'), verifiedPlugin))
+      .toThrow('HTML bundle asset is missing: missing.js');
+    expect(() => buildArtifactHtmlDocumentV1(makeBundle(dynamicSource,
+      '<script type="importmap">{"imports":{"process":null}}</script>'), verifiedPlugin))
+      .toThrow('Unresolved HTML bundle module: process');
+  });
+
   it('authorizes only verified archive scripts and host bootstrap in the generated nonce profile', () => {
     const input = artifactHtmlBundleFromBodyV1('<script src="main.js" nonce="authored"></script>'
       + '<script nonce="mount-nonce">globalThis.injected = true</script>'

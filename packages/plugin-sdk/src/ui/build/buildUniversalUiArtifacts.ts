@@ -2,6 +2,7 @@ import { lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import type { BuildOptions, BuildResult, OutputFile } from 'esbuild';
 
+import { ARTIFACT_HTML_WORKER_MODULE_URL_BANNER_V1, ARTIFACT_HTML_WORKER_MODULE_URL_NAME_V1 } from '@happier-dev/protocol/artifacts/artifactHtmlWorkerScriptV1';
 import { PLUGIN_UI_ARTIFACT_GRAMMAR_VERSION_V2, PluginUiArtifactsManifestV2Schema } from '@happier-dev/protocol/plugins/ui/uiArtifactsManifest';
 import { PLUGIN_UI_HOST_API_VERSION_V1 } from '@happier-dev/protocol/plugins/ui/hostApiDefinition';
 import { computePluginUiArtifactFileSetSha256DigestV1, computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
@@ -203,8 +204,8 @@ async function collectHostedStaticFiles(
                     // host rewrites the banner URL and runs the same standalone
                     // body as a classic worker, which can load an opaque blob.
                     format: 'iife',
-                    define: { ...options.define, 'import.meta.url': '__happierHostedWorkerModuleUrl' },
-                    banner: { js: 'const __happierHostedWorkerModuleUrl = import.meta.url;' },
+                    define: { ...options.define, 'import.meta.url': ARTIFACT_HTML_WORKER_MODULE_URL_NAME_V1 },
+                    banner: { js: ARTIFACT_HTML_WORKER_MODULE_URL_BANNER_V1 },
                 } satisfies BuildOptions : {}),
                 plugins: [
                     ...options.plugins ?? [],

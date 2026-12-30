@@ -3,6 +3,7 @@ import * as React from 'react';
 import { createRoot } from 'react-dom/client';
 import { artifactHtmlBundleFromBodyV1, type ArtifactHtmlBundleV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { buildArtifactHtmlDocumentV1 } from '@happier-dev/protocol/artifacts/artifactHtmlDocumentV1';
+import { ARTIFACT_HTML_WORKER_MODULE_URL_BANNER_V1, ARTIFACT_HTML_WORKER_MODULE_URL_NAME_V1 } from '@happier-dev/protocol/artifacts/artifactHtmlWorkerScriptV1';
 import { HOSTED_HTML_GUEST_BOOTSTRAP_SCRIPT } from '../../../plugins/hostedWeb/guestBootstrap.generated';
 import { validatePluginHostedWebBridgeMessage } from '../../../plugins/hostedWeb/bridge';
 import { WebIframeEngine } from './WebIframeEngine';
@@ -13,6 +14,11 @@ import { HostedHtmlMcpAppSurface } from '../../../ui/surfaces/hostedHtml/HostedH
 import { createSessionCallerHostedHtmlRequestController } from '../../../ui/surfaces/hostedHtml/sessionCallerHostedHtmlRequestController';
 import { UnistylesRuntime } from 'react-native-unistyles';
 import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
+import { projectSelectedHostedWebBrowserArtifactAvailability } from '@/sync/domains/plugins/availability/hostedWebArtifactLease';
+import type { PluginSelectedArtifactLease } from '@/sync/domains/plugins/availability/artifactLease';
+import { replyToHostedArtifactResourceRequest } from '@/components/plugins/hostedWeb/replyToHostedArtifactResourceRequest';
+import { PluginUiArtifactDigestV1Schema } from '@happier-dev/protocol/plugins/ui';
+import { PLUGIN_UI_HOST_API_BASE_VERSION_V1, PLUGIN_UI_HOST_API_WIRE_VERSION_V1 } from '@happier-dev/protocol/plugins/ui';
 
 const root = createRoot(document.getElementById('root')!);
 const events: string[] = [];
@@ -103,18 +109,134 @@ function mountMcpApp(html: string, connectDomains: readonly string[]) {
     root.render(<McpApp html={html} connectDomains={connectDomains} />);
 }
 
+const runtimeResourceReadPaths: string[] = [];
+const runtimeResourceCounts = { documentBytes: 0 };
+let expireRuntimeResourceLease = () => {};
+
+async function mountRuntimeResources() {
+    runtimeResourceReadPaths.length = 0;
+    runtimeResourceCounts.documentBytes = 0;
+    const prefix = 'hosted-web/fixture/';
+    const entry = prefix + 'index.html';
+    const makeFile = (name: string, value: string) => [prefix + name, new TextEncoder().encode(value)] as const;
+    const verify = `const verify = async (url = './large.wasm') => {
+        const response = await fetch(url);
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        return response.headers.get('content-type') === 'application/wasm'
+            && bytes.length === 25_907_162 && bytes.every((value, index) => value === index % 251);
+    };`;
+    const worker = `${ARTIFACT_HTML_WORKER_MODULE_URL_BANNER_V1}
+        ${verify}
+        verify(new URL('./large.wasm', ${ARTIFACT_HTML_WORKER_MODULE_URL_NAME_V1})).then(value => postMessage(value), error => postMessage(error.code));`;
+    const bytes = new Uint8Array(25_907_162);
+    for (let index = 0; index < bytes.length; index += 1) bytes[index] = index % 251;
+    const contents = new Map<string, Uint8Array>([
+        makeFile('index.html', '<link rel="preload" as="script" href="./preloaded.worker-TEST.js"><p id="ready">Starting</p><p id="page"></p><p id="worker"></p><p id="unknown"></p><p id="expired"></p><script type="module" src="./app.js"></script>'),
+        makeFile('app.js', `
+            ${verify}
+            globalThis.readPage = async () => { document.querySelector('#page').textContent = String(await verify()); };
+            globalThis.readWorker = (preloaded) => {
+                const url = preloaded ? new URL('./preloaded.worker-TEST.js', import.meta.url) : new URL('./engine.worker-TEST.js', import.meta.url);
+                const worker = new Worker(url, { type: 'module' });
+                worker.onmessage = event => { document.querySelector('#worker').textContent = String(event.data); worker.terminate(); };
+            };
+            const probe = (name, output) => fetch(name).then(
+                () => { document.querySelector(output).textContent = 'unexpectedly allowed'; },
+                error => { document.querySelector(output).textContent = error.code ?? error.name; },
+            );
+            globalThis.readUnknown = () => probe('./undeclared.wasm', '#unknown');
+            globalThis.abortResourceRequest = () => {
+                const request = new XMLHttpRequest();
+                const events = [];
+                request.onabort = () => events.push('abort');
+                request.onloadend = () => document.querySelector('#expired').textContent = events.join(',');
+                request.open('GET', './pending.wasm');
+                request.send();
+                try { request.send(); } catch (error) { events.push(error.name); }
+                request.abort();
+            };
+            globalThis.readPending = () => probe('./pending.wasm', '#expired');
+            document.querySelector('#ready').textContent = 'Started';
+        `),
+        makeFile('engine.worker-TEST.js', worker),
+        makeFile('preloaded.worker-TEST.js', worker),
+        [prefix + 'large.wasm', bytes],
+        [prefix + 'pending.wasm', new Uint8Array([0])],
+        [prefix + 'policy-denied.bin', new Uint8Array([255])],
+    ]);
+    const digest = PluginUiArtifactDigestV1Schema.parse('sha256:' + 'a'.repeat(64));
+    const files = [...contents].map(([relativePath, body]) => ({ relativePath, digest, byteSize: body.byteLength }));
+    let current = true;
+    const revocations = new Set<() => void>();
+    expireRuntimeResourceLease = () => {
+        current = false;
+        revocations.forEach(listener => listener());
+    };
+    // This fixture supplies the already selected lease just as the browser does
+    // after real acquisition. Existing lease tests cover selection and byte verification.
+    const lease: PluginSelectedArtifactLease = {
+        artifact: { pluginId: 'com.acme.fixture', contributionId: 'fixture', artifactId: 'fixture', tier: 'hostedWeb',
+            platform: 'web', digest, hostUiApiRange: '^1.0.0', releaseVersion: '1.0.0' },
+        sourceKind: 'appExact',
+        artifactGraph: { tier: 'hostedWeb', artifactId: 'fixture', digest, hostUiApiRange: '^1.0.0',
+            entry, builtWith: { staging: 'staticDirectory' }, files },
+        files,
+        async readFile(path) {
+            runtimeResourceReadPaths.push(path.slice(prefix.length));
+            if (!current) return { kind: 'unavailable', code: 'artifact_lease_revoked' };
+            const file = files.find(item => item.relativePath === path);
+            const bytes = contents.get(path);
+            if (!file || !bytes) return { kind: 'unavailable', code: 'artifact_file_not_declared' };
+            if (path === prefix + 'pending.wasm' && runtimeResourceCounts.documentBytes > 0) return new Promise(resolve => {
+                const revoke = () => { revocations.delete(revoke); resolve({ kind: 'unavailable', code: 'artifact_lease_revoked' }); };
+                revocations.add(revoke);
+            });
+            return { kind: 'available', file, bytes: bytes.slice() };
+        },
+        isCurrent: () => current,
+        onRevoke(listener) { revocations.add(listener); return { dispose() { revocations.delete(listener); } }; },
+        releaseFiles() {},
+        dispose: () => expireRuntimeResourceLease(),
+    };
+    const result = await projectSelectedHostedWebBrowserArtifactAvailability({ lease, isCurrent: () => current });
+    if (result.kind !== 'available') throw new Error(result.code);
+    const html = buildArtifactHtmlDocumentV1(result.handle.bundle, {
+        generatedArtifactNonce: identity.mountNonce,
+        pluginAuthored: true,
+        bootstrapConfig: { identity, hostOrigin: 'null', frameOrigin: 'null' },
+        guestBootstrapScript: HOSTED_HTML_GUEST_BOOTSTRAP_SCRIPT,
+        deferredResources: result.handle.deferredResources,
+    });
+    runtimeResourceCounts.documentBytes = new TextEncoder().encode(html).byteLength;
+    renderFrame({ html }, undefined, {
+        ...bridge,
+        onMessage(event, receipt) {
+            if (replyToHostedArtifactResourceRequest(event.data, receipt, result.handle.readResource)) return;
+            const response = bridge.onMessage(event, receipt);
+            if (response) sendHost?.({ version: 1, direction: 'hostToFrame', identity, sequence: 0, origin: 'null', kind: 'bootstrap',
+                payload: { identity, apiVersion: PLUGIN_UI_HOST_API_BASE_VERSION_V1, wireVersion: PLUGIN_UI_HOST_API_WIRE_VERSION_V1 } });
+            return response;
+        },
+    });
+}
+
+function disconnectRuntimeResourceHost() {
+    sendHost?.({ version: 1, direction: 'hostToFrame', identity, sequence: 1, kind: 'hostApi',
+        payload: { wireVersion: PLUGIN_UI_HOST_API_WIRE_VERSION_V1, identity, kind: 'disconnected', reason: 'host_disposed' } });
+}
+
 function mountBundle(bundle: ArtifactHtmlBundleV1, options: Parameters<typeof buildArtifactHtmlDocumentV1>[1] = {}) {
     // The same grant owner the plugin host adapter uses.
     renderFrame({ html: buildArtifactHtmlDocumentV1(bundle, options) }, resolvePluginHostedWebFrameGrants(
         { scripts: true, sameOrigin: false, popups: false, topNavigation: false, mixedContent: false }, options.pluginAuthored));
 }
 
-function renderFrame(source: { html: string }, grants: Readonly<{ sandbox: string; allow?: 'fullscreen' }> = { sandbox: 'allow-scripts' }) {
+function renderFrame(source: { html: string }, grants: Readonly<{ sandbox: string; allow?: 'fullscreen' }> = { sandbox: 'allow-scripts' }, messageBridge: typeof bridge = bridge) {
     events.length = 0;
     activations.length = 0;
     rejections.length = 0;
     root.render(<WebIframeEngine title="Authored visual" testID="guest" {...source}
-        {...grants} revokeOnUnexpectedNavigation webMessageBridge={bridge}
+        {...grants} revokeOnUnexpectedNavigation webMessageBridge={messageBridge}
         onLoad={() => events.push('load')}
         onUnexpectedNavigation={() => events.push('retired')} />);
 }
@@ -151,7 +273,9 @@ function mountPreview(url: string) {
     renderPreview();
 }
 
-Object.assign(globalThis, { hostedFrameHarness: { mountPreview, mount, mountBundle, mountCaller, mountWidget, mountMcpApp, appToolCalls,
+Object.assign(globalThis, { hostedFrameHarness: { mountRuntimeResources, runtimeResourceReadPaths, runtimeResourceCounts,
+    expireRuntimeResourceLease: () => expireRuntimeResourceLease(), disconnectRuntimeResourceHost,
+    mountPreview, mount, mountBundle, mountCaller, mountWidget, mountMcpApp, appToolCalls,
     showMcpApp: (visible: boolean) => setAppVisible(visible), heights, events, activations, rejections,
     setCallerTheme: (theme: 'light' | 'dark') => UnistylesRuntime.setTheme(theme),
     push: (message: unknown) => sendHost?.(message) } });

@@ -21,6 +21,11 @@ type HarnessWindow = Window & { previewFrameHarness: {
     command: (kind: BrowserFrameNavigationCommand['kind']) => void;
 }; hostedFrameHarness: {
     mountPreview: (url: string) => void;
+    mountRuntimeResources: () => Promise<void>;
+    runtimeResourceReadPaths: string[];
+    runtimeResourceCounts: { documentBytes: number };
+    expireRuntimeResourceLease: () => void;
+    disconnectRuntimeResourceHost: () => void;
     mount: (body: string, network: 'none' | 'open', networkOrigins?: string[], generatedSdk?: boolean) => void;
     mountBundle: (bundle: ArtifactHtmlBundleV1, options?: Parameters<typeof buildArtifactHtmlDocumentV1>[1]) => void;
     mountCaller: (body: string) => void;
@@ -199,6 +204,56 @@ it('returns from an outside page to the last cooperative preview document', asyn
         await command('reload');
         await expect.poll(async () => (await readReports()).at(-1)).toMatchObject({ url: documentB, loading: false, navigationGeneration: 2 });
         await frame.getByRole('heading', { name: 'Page B' }).waitFor();
+    } finally {
+        await browser.close();
+    }
+}, 60_000);
+
+it('reads verified hosted resources on demand over the opaque document port', async () => {
+    const browser = await chromium.launch({ executablePath: resolveChromiumExecutable(), headless: true, args: ['--no-sandbox'] });
+    try {
+        const page = await browser.newPage();
+        const diagnostics = collectBrowserDiagnostics({ page });
+        try {
+            await page.goto(origin);
+            await page.addScriptTag({ url: `${origin}/bundle.js` });
+            await page.evaluate(() => (window as unknown as HarnessWindow).hostedFrameHarness.mountRuntimeResources());
+            const readPaths = () => page.evaluate(() => (window as unknown as HarnessWindow).hostedFrameHarness.runtimeResourceReadPaths);
+            expect((await readPaths()).sort()).toEqual(['app.js', 'index.html', 'preloaded.worker-TEST.js']);
+            const documentBytes = await page.evaluate(() => (window as unknown as HarnessWindow).hostedFrameHarness.runtimeResourceCounts.documentBytes);
+            expect(documentBytes).toBeGreaterThan(0);
+            expect(documentBytes).toBeLessThan(25_907_162);
+
+            const frame = page.frameLocator('[data-testid="guest"]').frameLocator('iframe');
+            const started = frame.locator('#ready');
+            await expect.poll(() => started.textContent(), { timeout: 15_000 }).toBe('Started');
+            expect(await started.evaluate(() => self.origin)).toBe('null');
+
+            const invoke = async (name: string, selector: string, expected: string) => {
+                await started.evaluate((_element, callback) => { void Reflect.get(globalThis, callback)(); }, name);
+                await expect.poll(() => frame.locator(selector).textContent()).toBe(expected);
+            };
+            await invoke('readPage', '#page', 'true');
+            await invoke('readWorker', '#worker', 'true');
+            await started.evaluate(() => {
+                document.querySelector('#worker')!.textContent = '';
+                Reflect.get(globalThis, 'readWorker')(true);
+            });
+            await expect.poll(() => frame.locator('#worker').textContent()).toBe('true');
+            await invoke('readUnknown', '#unknown', 'TypeError');
+            expect((await readPaths()).sort()).toEqual([
+                'app.js', 'engine.worker-TEST.js', 'index.html', 'large.wasm', 'large.wasm', 'large.wasm', 'preloaded.worker-TEST.js',
+            ]);
+
+            await invoke('abortResourceRequest', '#expired', 'InvalidStateError,abort');
+            await started.evaluate(() => { void Reflect.get(globalThis, 'readPending')(); });
+            await expect.poll(async () => (await readPaths()).filter(path => path === 'pending.wasm')).toHaveLength(2);
+            await page.evaluate(() => (window as unknown as HarnessWindow).hostedFrameHarness.disconnectRuntimeResourceHost());
+            await expect.poll(() => frame.locator('#expired').textContent()).toBe('artifact_lease_revoked');
+            await page.evaluate(() => (window as unknown as HarnessWindow).hostedFrameHarness.expireRuntimeResourceLease());
+        } catch (error) {
+            throw appendBrowserDiagnostics(error, diagnostics());
+        }
     } finally {
         await browser.close();
     }

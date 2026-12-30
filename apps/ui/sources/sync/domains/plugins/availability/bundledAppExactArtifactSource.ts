@@ -4,7 +4,7 @@ import type {
     BundledPluginUiAppArtifactInventory,
 } from './bundledPluginUiArtifactInventory';
 import { loadBundledPluginUiArtifacts } from './bundledPluginUiArtifactsLoader';
-import type { PluginArtifactSourceCandidate, PluginSelectedArtifactIdentity } from './artifactLease';
+import type { PluginArtifactSourceCandidate, PluginBundledArtifactDirectory, PluginSelectedArtifactIdentity } from './artifactLease';
 
 export type { BundledPluginUiAppArtifactInventory } from './bundledPluginUiArtifactInventory';
 
@@ -23,6 +23,23 @@ function findExactArtifact(
     // Several packaged release occurrences can contain the same immutable bytes.
     // Selection/admission belongs to the lease; these bytes ship inside the app.
     return inventory.find((candidate) => candidate.digest === artifact.digest) ?? null;
+}
+
+function openExactArtifactFiles(
+    candidate: BundledPluginUiAppArtifact,
+    readAssetBytes: ReadBundledAssetBytes,
+): PluginBundledArtifactDirectory | null {
+    if (!candidate.artifactGraph) return null;
+    const assets = new Map(candidate.files.map(({ relativePath, asset }) => [relativePath, asset] as const));
+    if (assets.size !== candidate.artifactGraph.files.length
+        || !candidate.artifactGraph.files.every(file => assets.has(file.relativePath))) return null;
+    return Object.freeze({
+        files: candidate.artifactGraph.files,
+        readFile: async (relativePath: string) => {
+            const asset = assets.get(relativePath);
+            return asset === undefined ? null : readAssetBytes(asset);
+        },
+    });
 }
 
 async function readExactArtifactFiles(
@@ -51,6 +68,10 @@ export function createBundledPluginUiAppExactArtifactSourceFromInventory(input: 
 }>): BundledPluginUiAppExactArtifactSource {
     return Object.freeze({
         kind: 'appExact' as const,
+        openBundledDirectory: async ({ artifact }) => {
+            const candidate = findExactArtifact(input.inventory, artifact);
+            return candidate ? openExactArtifactFiles(candidate, input.readBundledAssetBytes) : null;
+        },
         fetch: async ({ artifact }) => {
             const candidate = findExactArtifact(input.inventory, artifact);
             if (!candidate) return null;
@@ -63,6 +84,11 @@ export function createBundledPluginUiAppExactArtifactSourceFromInventory(input: 
 export function createBundledPluginUiAppExactArtifactSource(): BundledPluginUiAppExactArtifactSource {
     return Object.freeze({
         kind: 'appExact' as const,
+        openBundledDirectory: async ({ artifact }) => {
+            const { BUNDLED_PLUGIN_UI_APP_ARTIFACTS } = await loadBundledPluginUiArtifacts();
+            const candidate = findExactArtifact(BUNDLED_PLUGIN_UI_APP_ARTIFACTS ?? [], artifact);
+            return candidate ? openExactArtifactFiles(candidate, readBundledPluginUiAppArtifactAssetBytes) : null;
+        },
         fetch: async ({ artifact }) => {
             const { BUNDLED_PLUGIN_UI_APP_ARTIFACTS } = await loadBundledPluginUiArtifacts();
             const candidate = findExactArtifact(BUNDLED_PLUGIN_UI_APP_ARTIFACTS ?? [], artifact);

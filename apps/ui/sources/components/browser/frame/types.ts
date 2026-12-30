@@ -93,6 +93,8 @@ export type BrowserFrameHostMessageAttachment = Readonly<{
 export type BrowserFrameMessageReceipt = Readonly<{
     /** The engine bound this message to the admitted Document's port. */
     viaDocumentPort?: true;
+    /** Reply only over the exact port from which this request arrived. */
+    replyOnDocumentPort?(message: unknown, transfer: Transferable[]): void;
     /** Spend this exact receipt's transient activation at most once. */
     consumeTransientActivation(): boolean;
 }>;

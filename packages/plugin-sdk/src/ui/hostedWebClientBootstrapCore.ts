@@ -1,3 +1,7 @@
+import {
+    ARTIFACT_HTML_RESOURCE_TRANSPORT_V1,
+    type ArtifactHtmlResourceTransportV1,
+} from '@happier-dev/protocol/artifacts/artifactHtmlResourceWireV1';
 import { PLUGIN_HOSTED_WEB_ACCOUNT_DATA_BRIDGE_KIND_V1 } from '@happier-dev/protocol/plugins/data/hostedWebAccountDataBridgeKindV1';
 import type { PluginHostedWebAccountDataBridgeChangeV1, PluginHostedWebAccountDataBridgeOperationV1, PluginHostedWebAccountDataBridgeResponseV1 } from '@happier-dev/protocol/plugins/data/hostedWebAccountDataBridgeV1';
 import { wireIdentitiesEqual } from '@happier-dev/protocol/frameBridge/frameBridgeOrigin';
@@ -508,6 +512,7 @@ function createHostedWebBootstrapController(
     let intrinsicHeightCapability = false;
     let createAccountDataTransport: (() => HostedWebAccountDataTransport) | null = null;
     let documentPort: HostedWebMessagePort | null = null;
+    const artifactResources: ArtifactHtmlResourceTransportV1 | undefined = Reflect.get(realm, ARTIFACT_HTML_RESOURCE_TRANSPORT_V1);
     const listeners = new Set<(message: unknown) => void>();
     const mountedRenderListeners = new Set<(payload: unknown) => void>();
     const negotiations = createHostedWebNegotiation();
@@ -643,6 +648,7 @@ function createHostedWebBootstrapController(
         removeListener();
         removeExternalLinkCarrier();
         removePresentation();
+        artifactResources?.disconnect();
         documentPort?.close();
         documentPort = null;
         const error = new PluginUiHostApiClientError(code, message);
@@ -665,6 +671,7 @@ function createHostedWebBootstrapController(
         removeListener();
         removeExternalLinkCarrier();
         removePresentation();
+        artifactResources?.disconnect();
         documentPort?.close();
         documentPort = null;
         const error = new PluginUiHostApiClientError(
@@ -974,12 +981,25 @@ function createHostedWebBootstrapController(
             acceptBootstrap(hostMessage.payload);
             return;
         }
+        if (state === 'readySent' && artifactResources && documentPort && hostMessage?.kind === 'hostApi'
+            && hostMessage.payload.kind === 'disconnected' && addressesThisSurface(config, hostMessage)) {
+            disconnectFromHost(hostMessage.payload.reason);
+            return;
+        }
         const response = parseHostResponse(data);
         if (response
             && addressesThisSurface(config, response)
             && readySequence !== null
             && response.requestSequence === readySequence) {
             readyAcknowledged = true;
+            if (artifactResources && documentPort) {
+                if (response.kind === 'ack') {
+                    const port = documentPort;
+                    artifactResources.connect(request => port.postMessage(request));
+                } else {
+                    artifactResources.disconnect();
+                }
+            }
             accountDataCapability = response.kind === 'ack'
                 && readReadyCapability(response.payload, 'accountData');
             artifactBinaryCapability = response.kind === 'ack'
@@ -1144,7 +1164,10 @@ function createHostedWebBootstrapController(
         }
         const channel = new MessageChannel();
         documentPort = channel.port1;
-        documentPort.onmessage = (portEvent) => handleHostData(readMessageData(portEvent));
+        documentPort.onmessage = portEvent => {
+            const data = readMessageData(portEvent);
+            if (!artifactResources?.receive(data)) handleHostData(data);
+        };
         documentPort.start();
         removeListener();
         // An opaque parent has no addressable targetOrigin. The fixed parent

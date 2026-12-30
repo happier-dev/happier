@@ -19,6 +19,7 @@ import {
 import { validatePluginHostedWebBridgeMessage } from '@/components/plugins/hostedWeb/bridge';
 import type { HostedHtmlVisualSnapshotResponseHandler } from '@/components/plugins/hostedWeb/hostedHtmlVisualSnapshotCapture';
 import { useHostedHtmlDocument } from '@/components/plugins/hostedWeb/useHostedHtmlDocument';
+import { replyToHostedArtifactResourceRequest, type HostedArtifactRuntimeResources } from '@/components/plugins/hostedWeb/replyToHostedArtifactResourceRequest';
 import { BrowserFrameLoading } from '../frame/BrowserFrameLoading';
 
 import { BrowserViewFrame } from '../frame/BrowserViewFrame.web';
@@ -43,6 +44,7 @@ export type HostedPluginBridgeConfig = Readonly<{
             receipt: BrowserFrameMessageReceipt,
         ) => void | PluginHostedWebBridgeResponseEnvelopeV1 | Promise<PluginHostedWebBridgeResponseEnvelopeV1 | void>;
     onVisualSnapshotResponse?: HostedHtmlVisualSnapshotResponseHandler;
+    canReadArtifactResources?: () => boolean;
 }> & Partial<BrowserFrameHostMessageAttachment>;
 
 /** The embedding document's own origin, or nothing when it cannot be read. */
@@ -66,6 +68,7 @@ export function HostedPluginTarget(props: Readonly<{
     bootstrapConfig?: PluginHostedWebBridgeBootstrapConfigV1;
     /** Only selected, verified generated Artifact bundles use the nonce profile. */
     generatedArtifact?: boolean;
+    runtimeResources?: HostedArtifactRuntimeResources;
     sandbox?: PluginHostedWebSandboxPolicy;
     security?: PluginHostedWebSecurityPolicyV1;
     testID: string;
@@ -93,6 +96,7 @@ export function HostedPluginTarget(props: Readonly<{
     const inert = props.bundle?.inert === true;
     const bridge = inert ? undefined : props.bridge;
     const generatedArtifact = !inert && props.generatedArtifact;
+    const runtimeResources = generatedArtifact && opaqueArtifactFrame ? props.runtimeResources : undefined;
     // Never fall back to caller HTML's broader profile if a generated mount
     // lacks the host-owned identity needed to authorize its bootstrap.
     const document = useHostedHtmlDocument(generatedArtifact && !props.bootstrapConfig
@@ -100,6 +104,7 @@ export function HostedPluginTarget(props: Readonly<{
         networkOrigins: props.networkOrigins, network: props.network, externalHttpLinks: !inert && props.externalHttpLinks,
         generatedArtifactNonce: generatedArtifact ? props.bootstrapConfig?.identity.mountNonce : undefined,
         pluginAuthored: !inert && props.pluginAuthored,
+        deferredResources: runtimeResources?.deferredResources,
         visualSnapshotCapture: bridge?.onVisualSnapshotResponse !== undefined,
     });
     const onErrorRef = React.useRef(props.onError);
@@ -128,6 +133,12 @@ export function HostedPluginTarget(props: Readonly<{
             onMessage: (event: MessageEvent, receipt: BrowserFrameMessageReceipt) => {
                 const expectedOrigin = opaqueArtifactFrame ? 'null' : bridge.expectedOrigin;
                 if (receipt.viaDocumentPort && event.origin === expectedOrigin && bridge.onVisualSnapshotResponse?.(event.data)) return;
+                if (runtimeResources && event.origin === expectedOrigin
+                    && replyToHostedArtifactResourceRequest(event.data, receipt, (path) => (
+                        bridge.canReadArtifactResources?.()
+                            ? runtimeResources.readResource(path)
+                            : Promise.resolve({ kind: 'unavailable', code: 'hosted_web_bootstrap_required' })
+                    ))) return;
                 const result = validatePluginHostedWebBridgeMessage({
                     message: event.data,
                     origin: event.origin,
@@ -138,7 +149,7 @@ export function HostedPluginTarget(props: Readonly<{
                 return result.ok ? bridge.onMessage(result.envelope, receipt) : undefined;
             },
         };
-    }, [opaqueArtifactFrame, bridge]);
+    }, [opaqueArtifactFrame, bridge, runtimeResources]);
 
     const handleUnexpectedNavigation = React.useCallback(() => {
         if (!opaqueArtifactFrame) return;

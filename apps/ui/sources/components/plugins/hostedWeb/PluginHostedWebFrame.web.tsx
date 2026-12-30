@@ -19,6 +19,7 @@ import {
 import { PluginHostedArtifactDesktopViewHost } from './PluginHostedArtifactDesktopViewHost';
 import type { PluginHostedWebSandboxPolicy } from './sandbox';
 import type { HostedInlineDocumentFrameUnavailableCode } from './hostedInlineDocumentFrameTypes';
+import type { HostedArtifactRuntimeResources } from './replyToHostedArtifactResourceRequest';
 import type { McpAppFramePresentation } from './mcpAppFramePresentation';
 const McpAppSandboxFrame = React.lazy(async () => ({
     default: (await import('./McpAppSandboxFrame.web')).McpAppSandboxFrame,
@@ -32,6 +33,7 @@ export function PluginHostedWebFrame(props: Readonly<{
     mcpApp?: McpAppFramePresentation;
     /** Host-selected generated Artifact profile; never a caller HTML grant. */
     generatedArtifact?: boolean;
+    runtimeResources?: HostedArtifactRuntimeResources;
     networkOrigins?: readonly UiSurfaceNetworkOriginV1[];
     network?: 'none' | 'open';
     bootstrapConfig?: PluginHostedWebBridgeBootstrapConfigV1;
@@ -111,6 +113,7 @@ export function PluginHostedWebFrame(props: Readonly<{
             title={props.title}
             {...source}
             generatedArtifact={props.generatedArtifact}
+            runtimeResources={props.runtimeResources}
             networkOrigins={props.networkOrigins}
             network={props.network}
             bootstrapConfig={props.bootstrapConfig}
