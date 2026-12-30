@@ -438,6 +438,37 @@ describe('browser extension tab groups', () => {
     }
   });
 
+  it.each(['is dragged out', 'is handed to another view'])('never removes a page that %s while Close is still preparing', async change => {
+    const ext = await connectExtension();
+    const preparing = Promise.withResolvers<void>();
+    try {
+      await ext.routes.dispatchCommand(page('userBrowser'), ext.context);
+      const sendCommand = ext.mock.chrome.debugger.sendCommand;
+      const send = sendCommand.getMockImplementation()!;
+      sendCommand.mockImplementation(async (target, method) => {
+        if (method === 'Page.enable') await preparing.promise;
+        return send(target, method);
+      });
+      const calls = sendCommand.mock.calls.length;
+      const closing = ext.routes.dispatchCommand(close, ext.context);
+      await vi.waitFor(() => expect(sendCommand.mock.calls.slice(calls).map(call => call[1])).toContain('Page.enable'));
+      sendCommand.mockImplementation(send);
+      if (change === 'is dragged out') {
+        ext.mock.tabs.get(10)!.groupId = -1;
+        ext.mock.emitTabUpdated(10, { groupId: -1 });
+      } else {
+        await expect(ext.attachTab(10, undefined, 'destination')).resolves.toMatchObject({ status: 'attached', mine: false });
+      }
+      preparing.resolve();
+      await closing;
+      expect(ext.mock.chrome.tabs.remove).not.toHaveBeenCalled();
+      expect(ext.mock.tabs.has(10)).toBe(true);
+    } finally {
+      preparing.resolve();
+      ext.dispose();
+    }
+  });
+
   it.each(['gone', 'outside the group'])('completes Close when Chrome refuses because the tab is already %s', async state => {
     const ext = await connectExtension();
     try {

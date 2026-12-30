@@ -327,7 +327,7 @@ it('updates the connection reason on failure and recovery in an open Firefox pop
   expect(document.getElementById('copySetupBtn')?.closest('[hidden]')).toBeNull();
 });
 
-it.each(['before', 'after'] as const)('u65: shows a working capture control when Firefox reconnects %s the failed Send reply', async (order) => {
+it.each(['before', 'after', 'never'] as const)('u65: shows the failed Send and a working capture control (connection lost and back %s the reply)', async (order) => {
   const extensionDir = join(dirname(fileURLToPath(import.meta.url)), '../../../../../browser-extension');
   document.documentElement.innerHTML = readFileSync(join(extensionDir, 'popup.html'), 'utf8');
   const online = { connected: true, supportsCdpAutomation: false };
@@ -350,7 +350,7 @@ it.each(['before', 'after'] as const)('u65: shows a working capture control when
   expect(button.disabled).toBe(false);
   button.click();
   expect(submit).toHaveBeenCalledOnce();
-  update(false);
+  if (order !== 'never') update(false);
   if (order === 'before') update(true);
   failed.resolve({ ok: false, errorCode: 'daemon_unavailable', error: 'Happier daemon is unavailable.' });
   if (order === 'after') {
@@ -359,7 +359,9 @@ it.each(['before', 'after'] as const)('u65: shows a working capture control when
     update(true);
   }
   await vi.waitFor(() => expect(button.disabled).toBe(false));
-  expect(feedback.textContent).not.toContain('Happier daemon is unavailable.');
+  await vi.waitFor(() => expect(feedback.textContent).toBe('Could not send to Happier.'));
+  update(true);
+  expect(feedback.hidden).toBe(false);
   expect(submit).toHaveBeenCalledOnce();
   button.click();
   await vi.waitFor(() => expect(feedback.textContent).toBe('Could not capture active tab.'));

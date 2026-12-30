@@ -969,10 +969,13 @@ export function createExtensionController(chromeApi) {
     return error === CDP_COMMAND_INTERRUPTED_BY_DETACH && attachedTabs.get(record.tabId) === record;
   }
 
-  async function closeOwnedTab(tabId) {
+  async function closeOwnedTab(record) {
+    const { tabId } = record;
     const events = chromeApi.debugger.onEvent;
     if (!events) return chromeApi.tabs.remove(tabId);
     await chromeApi.debugger.sendCommand({ tabId }, 'Page.enable', {}).catch(() => {});
+    // The person can take the tab or hand it over during that call. It is no longer ours to remove then.
+    assertCommandAttachment(record);
     let beforeUnload = false;
     let onEvent;
     const dismissed = new Promise((_, reject) => {
@@ -1209,12 +1212,13 @@ export function createExtensionController(chromeApi) {
         let closed = false;
         try {
           if (record.mine) {
-            await closeOwnedTab(record.tabId);
+            await closeOwnedTab(record);
             closed = true;
           } else {
             await chromeApi.tabs.ungroup(record.tabId);
           }
-        } catch {
+        } catch (error) {
+          if (error instanceof EndedTabAttachment) throw error;
           const tab = await chromeApi.tabs.get(record.tabId).catch(() => null);
           if (tab && (record.mine || tab.groupId === record.groupId)) {
             replyError('tab_still_open', 'Chrome refused to close or ungroup the attached tab.');

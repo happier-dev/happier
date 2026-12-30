@@ -343,9 +343,13 @@ async function initPopup() {
 
   let feedbackCause;
   function setFeedback(text, isError = false, cause) {
+    // Once connected, a failed Send stays failed, but Happier being unavailable is no longer the reason to show.
+    if (cause === 'daemon_unavailable' && uiState.lastStatus?.connected) {
+      text = 'Could not send to Happier.';
+      cause = undefined;
+    }
     feedbackCause = cause;
-    if (!text || (cause === 'daemon_unavailable' && uiState.lastStatus?.connected)) {
-      feedbackCause = undefined;
+    if (!text) {
       feedbackText.textContent = '';
       feedbackText.hidden = true;
       feedbackText.classList.remove('error');
@@ -399,7 +403,7 @@ async function initPopup() {
   function render(status) {
     uiState.lastStatus = status;
     const vm = derivePopupViewModel(status, uiState);
-    if (vm.connected && feedbackCause === 'daemon_unavailable') setFeedback('');
+    if (vm.connected && feedbackCause === 'daemon_unavailable') setFeedback(feedbackText.textContent, true, feedbackCause);
 
     statusDot.classList.toggle('off', !vm.connected);
     statusText.textContent = vm.connectionText;
