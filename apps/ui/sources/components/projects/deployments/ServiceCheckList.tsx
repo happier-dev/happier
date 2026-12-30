@@ -159,7 +159,7 @@ function useCheckRowActions(row: ListedRow): CollectionRowActions {
   if (row.kind === 'metricCheck') {
     const { onSecondaryAction } = metricActions;
     if (!onSecondaryAction) return metricActions;
-    return { ...metricActions, onSecondaryAction: (id) => { onActed?.(row); onSecondaryAction(id); } };
+    return { ...metricActions, onSecondaryAction: (id: string) => { onActed?.(row); onSecondaryAction(id); } };
   }
   if (!saved) return NO_ROW_ACTIONS;
   return {

@@ -3,7 +3,8 @@ import * as React from 'react';
 import { MonitoringBody, type MonitoringView } from '@/components/monitoring/MonitoringScreen';
 import { useMonitoringCheckFilter } from '@/components/monitoring/useMonitoringCheckFilter';
 import { MetricCheckActionsContext, metricCheckListRows, type MetricCheckRowActions } from '@/components/projects/deployments/metricCheckRows';
-import { projectSharedServiceChecks, type ServiceCheckRow } from '@/components/projects/deployments/sharedServiceChecks';
+import { projectSharedServiceChecks } from '@/components/projects/deployments/sharedServiceChecks';
+import type { ManagedConfiguredCheckRow } from '@/components/store/inventory/managedOperationalInventory';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import type { MetricCheckReading, MetricCheckRow } from '@/components/workflows/checks/monitoringMetricChecks';
 import { createSharedHealthItemFixture } from '@/dev/testkit/fixtures/sharedServiceCheckFixtures';
@@ -67,15 +68,15 @@ const MIXED = [
   checkSpecimen('stock', 'Glaze in the store room', [14, 13, 13, 12, 9, 7], [{ value: 8, direction: 'below' }], { canChange: false, projectId: null }),
 ];
 /** The person's own address checks, as their results reach the list. */
-const ADDRESSES: readonly ServiceCheckRow[] = projectSharedServiceChecks(SCOPE, { kind: 'ready', value: { unavailable: [], items: [
-  { ...createSharedHealthItemFixture({ id: 'shop', name: 'littlekiln.example', triggerId: 't-shop', now: MORNING, state: 'up' }), environmentId: 'live', machineId: 'shop-computer', installationId: 'i', authorAccountId: 'nora' },
-  { ...createSharedHealthItemFixture({ id: 'pay', name: 'pay.littlekiln.example', triggerId: 't-pay', now: MORNING, state: 'up' }), environmentId: 'live', machineId: 'shop-computer', installationId: 'i', authorAccountId: 'nora' },
+const ADDRESSES: readonly ManagedConfiguredCheckRow[] = projectSharedServiceChecks(SCOPE, { kind: 'ready', value: { unavailable: [], items: [
+  { ...createSharedHealthItemFixture({ id: 'shop', name: 'littlekiln.example', triggerId: 't-shop', now: MORNING, state: 'up' }), environmentId: 'live', machineId: 'shop-computer', authorAccountId: 'nora' },
+  { ...createSharedHealthItemFixture({ id: 'pay', name: 'pay.littlekiln.example', triggerId: 't-pay', now: MORNING, state: 'up' }), environmentId: 'live', machineId: 'shop-computer', authorAccountId: 'nora' },
 ] } }, new Map(), new Map()).rows.map((row) => ({ ...row, kind: 'configuredCheck',
   definitionFacts: { kind: 'available', observerMachineId: 'home', checks: [{ checkId: row.native.name === 'littlekiln.example' ? 'shop' : 'pay', name: 'HTTP',
     targetLabel: `https://${row.native.name}`, titleTarget: { kind: 'host', label: row.native.name }, periodMs: 60_000, domainId: null, keyFlow: null }] },
-  native: { ...row.native, templateVersion: 1, triggers: [] } }) as unknown as ServiceCheckRow);
+  native: { ...row.native, templateVersion: 1, triggers: [] } }) as unknown as ManagedConfiguredCheckRow);
 
-const NO_CHECKS: readonly ServiceCheckRow[] = [];
+const NO_CHECKS: readonly ManagedConfiguredCheckRow[] = [];
 const NOTHING = () => {};
 const REFUSED = async (): Promise<never> => { throw new WorkflowActionError({ rawCode: 'home_unreachable', message: 'You’re offline. Nothing was changed.' }); };
 

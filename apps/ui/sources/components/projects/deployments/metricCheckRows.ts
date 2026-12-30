@@ -39,10 +39,10 @@ const NO_READINGS: readonly MetricCheckReading[] = Object.freeze([]);
 function withLastLooks(metric: MetricCheckRow, readings: readonly MetricCheckReading[]): MetricCheckRow {
   const last = readings.at(-1);
   if (!last) return metric;
-  const reached = readings.findLast((reading) => reading.state !== 'source_not_reachable');
+  const reached = [...readings].findLast((reading) => reading.state !== 'source_not_reachable');
   return { ...metric,
     lastValue: metric.lastValue.kind === 'available' ? metric.lastValue
-      : readings.findLast((reading) => reading.value.kind === 'available')?.value ?? metric.lastValue,
+      : [...readings].findLast((reading) => reading.value.kind === 'available')?.value ?? metric.lastValue,
     lastReadingAt: metric.lastReadingAt ?? reached?.at ?? null,
     state: metric.state.kind === 'unavailable' ? { kind: last.state } : metric.state };
 }
