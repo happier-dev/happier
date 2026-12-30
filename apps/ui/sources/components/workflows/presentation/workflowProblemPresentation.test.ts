@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { WORKFLOW_OPERATION_ERROR_CODES_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { normalizeWorkflowActionThrownError } from '@happier-dev/protocol/actions/executor/workflowAccountActions';
+import { WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { WorkflowActionFailureV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { actionStartTargetUnavailableV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
@@ -169,6 +170,19 @@ describe('workflowProblemPresentation', () => {
             message: 'broker_signer_unavailable', rawCode: 'broker_signer_unavailable', rawDetails })).message;
         expect(refused()).toBe('workflows.bi.hostedBrokerSignerUnavailable');
         expect(refused({ databaseLogin: true })).toBe('workflows.bi.hostedBrokerSignerOrLoginUnavailable');
+    });
+
+    it.each([
+        ['broker_signer_unavailable', 'workflows.bi.hostedBrokerSignerUnavailable'],
+        ['broker_scope_mismatch', 'workflows.bi.hostedBrokerPackageInvalid'],
+    ])('keeps the Broker refusal visible after a failed Stop Action (%s)', (rawCode, message) => {
+        const failure = normalizeWorkflowActionThrownError(
+            actionError(rawCode), undefined, true, WORKFLOW_TRIGGER_UPDATE_ACTION_ID,
+        );
+        const error = new WorkflowActionError({
+            message: failure.error, rawCode: failure.errorCode, failure, actionFailure: failure,
+        });
+        expect(resolveWorkflowProblemPresentation(error)).toMatchObject({ message, repair: 'none' });
     });
 
     it.each([

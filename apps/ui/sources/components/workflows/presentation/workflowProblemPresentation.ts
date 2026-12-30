@@ -545,6 +545,17 @@ function resolveWorkflowProblemCopy(
     if (error instanceof WorkflowActionError && error.code === WORKFLOW_TRIGGER_PROJECT_REQUIRED) return present(null, {
         ...GENERIC_SHAPE, messageKey: 'projects.noneOpenDescription', repair: 'none',
     });
+    if (error instanceof WorkflowActionError) {
+        const brokerCode = code === 'storage_unavailable' ? error.failureCause?.errorCode : code ?? error.rawCode;
+        const details = error.rawDetails;
+        if (brokerCode === 'broker_signer_unavailable') return present(null, {
+            ...GENERIC_SHAPE, messageKey: details && typeof details === 'object' && 'databaseLogin' in details
+                ? 'workflows.bi.hostedBrokerSignerOrLoginUnavailable' : 'workflows.bi.hostedBrokerSignerUnavailable', repair: 'none',
+        });
+        if (brokerCode === 'broker_enrollment_invalid' || brokerCode === 'broker_scope_mismatch') return present(null, {
+            ...GENERIC_SHAPE, messageKey: 'workflows.bi.hostedBrokerPackageInvalid', repair: 'none',
+        });
+    }
     if (code === null && error instanceof WorkflowActionError) {
         const details = error.rawDetails;
         if (error.rawCode === 'profile_launch_unavailable'
@@ -570,13 +581,6 @@ function resolveWorkflowProblemCopy(
         });
         if (error.rawCode === 'mcp_sign_in_required') return present(null, {
             ...GENERIC_SHAPE, messageKey: 'workflows.problem.mcpWebhookSignInRequired', repair: 'none',
-        });
-        if (error.rawCode === 'broker_signer_unavailable') return present(null, {
-            ...GENERIC_SHAPE, messageKey: details && typeof details === 'object' && 'databaseLogin' in details
-                ? 'workflows.bi.hostedBrokerSignerOrLoginUnavailable' : 'workflows.bi.hostedBrokerSignerUnavailable', repair: 'none',
-        });
-        if (error.rawCode === 'broker_enrollment_invalid' || error.rawCode === 'broker_scope_mismatch') return present(null, {
-            ...GENERIC_SHAPE, messageKey: 'workflows.bi.hostedBrokerPackageInvalid', repair: 'none',
         });
         if (error.rawCode === 'hosted_data_view_schedule_start_past') return present(null, {
             ...GENERIC_SHAPE, messageKey: 'workflows.bi.hostedScheduleStartPast', repair: 'none',

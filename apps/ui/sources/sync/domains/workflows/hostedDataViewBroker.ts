@@ -335,7 +335,10 @@ export async function disarmHostedDataViewTriggers(
         const account = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
         try {
             const custody = bindUiBrokerAccount(account, signal);
-            if (custody.kind !== 'bound') brokerRefusal('broker_scope_mismatch');
+            if (custody.kind !== 'bound') {
+                requireInstalledDataViewBrokerClient(operation);
+                brokerRefusal('broker_scope_mismatch');
+            }
             const { withdrawHostedDataViewBrokerDelivery } = await import('./hostedDataViewDeliveryBroker');
             await withdrawHostedDataViewBrokerDelivery(custody.broker, scope.accountId, brokerDelivery, brokerDeliveryReview,
                 { automationId: definition.id, triggerId: affected[0]!.id });
