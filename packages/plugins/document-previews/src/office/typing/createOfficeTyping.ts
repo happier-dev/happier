@@ -79,13 +79,24 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
     let refused: Refusal | undefined;
     let active: { place: OfficePlace; base: Editable; label: string; applied?: Entry; latest?: Entry } | undefined;
     let work: Promise<void> = Promise.resolve();
+    let tinted = false;
     const entries = new Map<string, Entry>();
     const listeners = new Set<() => void>();
     let state: OfficeTypingState = { canSave: typeof host.saveOpenableContent === 'function', phase: ready, editing: null, drafts: [], following: [] };
 
+    /** A cell two people typed in is tinted in the newer file, where it stands now, until the person answers. */
+    function tintAsked(phase: OfficeTypingState['phase']) {
+        const places = phase.kind === 'changed' && phase.reviewing
+            ? phase.places.flatMap(({ draft }) => comparison?.places.get(keyOf(draft.place)) ?? []).filter(place => place.format === 'xlsx') : [];
+        if (!places.length && !tinted) return;
+        tinted = places.length > 0;
+        adapter.mark?.(places.map(place => ({ place, kind: 'asked' })));
+    }
+
     function publish(patch: Partial<OfficeTypingState>) {
         if (signal?.aborted) return;
         state = { ...state, ...patch };
+        if (patch.phase) tintAsked(patch.phase);
         for (const listener of listeners) listener();
     }
 

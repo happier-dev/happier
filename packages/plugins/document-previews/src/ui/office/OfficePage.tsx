@@ -13,7 +13,7 @@ import { OfficeChangeCard } from './OfficeChangeCard.js';
 import { OfficeParagraphFrame } from './OfficeWord.js';
 import { OfficeParts } from './OfficeParts.js';
 import { OfficeSelectionBar } from './OfficeSelectionBar.js';
-import { OfficeTypingActions, OfficeTypingInPlace, OfficeTypingSeat } from './OfficeTyping.js';
+import { OfficeTypingActions, OfficeTypingInPlace, OfficeTypingNotice, OfficeTypingSeat } from './OfficeTyping.js';
 import { OfficeGlyph, useNarrowOfficePage } from './officeUi.js';
 import { officePlaceWords, paragraphWords } from './placeWords.js';
 import { useOfficeHead } from './useOfficeHead.js';
@@ -188,6 +188,7 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
         }) : copy(password || unsupported ? 'handoff' : 'retryOrMenu')}
         onRetry={tooLarge || password || unsupported ? undefined : () => { void office.checkReview(); }} /> : null;
     return <div className="office-page" data-testid="office-page" data-format={file.format} data-theme={colorScheme} data-viewer={viewer.status}>
+        <OfficeTypingNotice state={typed} />
         {ready && (parts && parts.labels.length > 0 || localTyping) ? <div className="office-top">
             {parts && parts.labels.length > 0 ? <OfficeParts labels={parts.labels} current={parts.current} onShow={index => { void office.showPart(index); }} /> : null}
             {localTyping ? <OfficeTypingActions {...localTyping} narrow={narrow} /> : null}

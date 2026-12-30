@@ -127,6 +127,8 @@ it('publishes the Office typing journey to the file head and reopens the saved v
     await press({ press: 'save' });
     expect(setHead).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'saving', unsaved: true }));
     await act(async () => { pending.resolve({ status: 'changed' }); });
+    expect(page.element('office-typing-changed')).not.toBeNull();
+    expect(page.element('office-typing-review')).toBeNull();
     expect(setHead).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'asks' }));
     expect(page.element('office-typing-which')).not.toBeNull();
 

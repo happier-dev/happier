@@ -35,10 +35,10 @@ export type OfficeSelection = Readonly<{
     readOnlyReason?: string;
 }>;
 
-/** A place the change card talks about. `before` is what stood there, when the format shows it in place. */
+/** A place the change card talks about. `before` is what stood there, when the format shows it in place. `asked`: two people typed there. */
 export type OfficeMark = Readonly<{
     place: OfficePlace;
-    kind: 'change' | 'consequence';
+    kind: 'change' | 'consequence' | 'asked';
     before?: string | number | boolean | null;
     after?: string | number | boolean | null;
     name?: string;
@@ -67,6 +67,7 @@ export type OfficeTypingAdapter = Readonly<{
     edit(edit: OfficeTypedEdit): Promise<void>;
     following(edits: readonly OfficeTypedEdit[]): Promise<readonly OfficeFollowing[]>;
     save(): Promise<Uint8Array>;
+    mark?(marks: readonly OfficeMark[]): void;
     formatNumber?(place: OfficePlace, value: number): Promise<string | undefined>;
     /** The accepted Word body story, in the same index space as OfficePlace. */
     paragraphs?(): Promise<readonly string[]>;

@@ -11,6 +11,12 @@
 .office-typing-in-place[data-input=number] { text-align: right; }
 .office-typing-in-place[data-input=lines] { padding: 4px 8px; font-size: 15px; line-height: 1.5; field-sizing: content; overflow: hidden; overflow-wrap: anywhere; }
 
+.office-typing-notice {
+    flex: none; display: flex; align-items: center; gap: 10px; margin: 6px 14px; padding: 12px 14px; border-radius: 12px;
+    background: color-mix(in srgb, var(--o-need) 14%, var(--o-canvas)); font-size: 14px; line-height: 20px;
+}
+.office-typing-notice b { font-weight: 600; }
+
 .office-card[data-typing=hint] { padding: 10px 16px; }
 .office-card-line[data-need] { color: var(--o-need); }
 .office-card[data-typing=which] { flex-wrap: wrap; width: 460px; padding: 14px; gap: 10px; }
@@ -44,6 +50,7 @@
 .office-typing-value[data-input=lines] { width: 100%; height: auto; min-height: 48px; max-height: 32dvh; padding: 10px 12px; font-size: 16px; line-height: 24px; field-sizing: content; resize: none; }
 .office-typing-value:focus { outline: 2px solid var(--happier-plugin-color-focus); outline-offset: 1px; }
 @media (max-width: 480px) {
+    .office-typing-notice { margin: 6px 10px; }
     .office-card[data-typing=which] { width: auto; }
     .office-card[data-typing=which] .office-card-answers { flex-wrap: wrap; }
     .office-card[data-typing=which] .office-card-answers > :first-child:not(:last-child) { order: 1; flex: 1 0 100%; }

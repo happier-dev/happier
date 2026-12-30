@@ -61,7 +61,9 @@ async function setup(initial = blank, kept = false) {
             return result;
         }),
     };
+    const asked: unknown[] = [];
     const adapter: OfficeTypingAdapter = {
+        mark(marks) { asked.splice(0, asked.length, ...marks.map(({ kind, place }) => ({ kind, place }))); },
         async open(content) { document = decode(content); opened = decode(content); },
         async save() { return encode(document); },
         async read(place) {
@@ -94,7 +96,7 @@ async function setup(initial = blank, kept = false) {
     };
     await adapter.open(original);
     const typing = createOfficeTyping({ adapter, host, ref: openedRef, bytes: original, revision: revisionOf(original), locale: 'nl-NL', onOpened: publish });
-    return { typing, host, copies, publish, openedRef, latest, savedRef, file: () => decode(bytes), viewer: () => document, lastBytes: () => bytes,
+    return { typing, host, asked, copies, publish, openedRef, latest, savedRef, file: () => decode(bytes), viewer: () => document, lastBytes: () => bytes,
         external: (next: Document) => { bytes = encode(next); return revisionOf(bytes); },
         loseReply: () => { reply = 'lost'; }, refuseEdit: () => { remainingRefusals += 1; } };
 }
@@ -157,6 +159,18 @@ it('keeps a second writer, reapplies only to the reviewed revision, and copies t
     await typing.saveCopy();
     expect(decode(copies[0]).cells).toEqual({ B6: 19, C6: 24, B7: 5 });
     expect(file().cells).toEqual({ B6: 11, C6: 16, B7: 30 });
+});
+
+it('tints the cell two people typed in until the person answers', async () => {
+    const { typing, asked, external } = await setup();
+    await typing.begin(cell('B6'));
+    typing.type('19');
+    external({ ...blank, cells: { B6: 9, C6: 14, B7: 25 } });
+    await typing.save();
+    await vi.waitFor(() => expect(typing.get().phase).toMatchObject({ kind: 'changed', reviewing: true }));
+    expect(asked).toEqual([{ kind: 'asked', place: cell('B6') }]);
+    await typing.useLatest();
+    expect(asked).toEqual([]);
 });
 
 it('lets the person finish typing when somebody saves first, and shows both values at Save', async () => {

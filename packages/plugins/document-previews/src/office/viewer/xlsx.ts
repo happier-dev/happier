@@ -264,7 +264,8 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
                 style: { position: 'absolute', pointerEvents: 'none', left: rect.x, top: rect.y, width: rect.width, height: rect.height,
                     ...(textStyle ? { fontSize: `${textStyle.fontSize * geometry.layout.zoom}pt`, fontFamily: textStyle.fontFamily } : {}) },
             }, mark.kind === 'change' ? createElement('s', null, mark.beforeText ?? String(mark.before ?? '')) : null,
-            createElement('b', null, mark.afterText ?? String(mark.after ?? '')));
+            // An asked cell keeps its own words; only its ground is tinted.
+            mark.kind === 'asked' ? null : createElement('b', null, mark.afterText ?? String(mark.after ?? '')));
         })];
     }
 

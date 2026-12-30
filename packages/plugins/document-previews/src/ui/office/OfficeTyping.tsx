@@ -4,6 +4,7 @@ import { Badge, Button } from '@happier-dev/plugin-ui';
 import type { OfficeConflictPlace, OfficeDraft, OfficeEditable, OfficeTyping, OfficeTypingState } from '../../office/typing/typing.js';
 import type { OfficeRect, OfficeTextLook } from '../../office/viewer/adapter.js';
 import { useDocumentPreviewCopy } from '../copy.js';
+import { OfficeGlyph } from './officeUi.js';
 
 type Editable = Extract<OfficeEditable, { ok: true }>;
 type Props = Readonly<{ typing: OfficeTyping; state: OfficeTypingState }>;
@@ -127,19 +128,14 @@ function useHint(state: OfficeTypingState, narrow: boolean): { text: ReactNode; 
     return { text: <>{before}<b>{total.after}</b>{after}</> };
 }
 
-const whyGlyph = { locked: 'lock', formula: 'info', macros: 'info', layout: 'info', unsupported: 'info' } as const;
-
-/** The one line under the file's head. The host draws it; it knows Download, this page doesn't. */
-export function officeTypingNotice(copy: ReturnType<typeof useDocumentPreviewCopy>, state: OfficeTypingState | null): Readonly<{
-    tone: 'quiet' | 'warning'; glyph: 'info' | 'lock' | 'users'; text: string; emphasis?: string; download?: true;
-}> | null {
-    if (state?.phase.kind === 'changed') {
-        const emphasis = copy('typing.changed');
-        return { tone: 'warning', glyph: 'users', emphasis, text: `${emphasis} ${copy('typing.kept')}` };
-    }
-    const editable = state?.editing?.editable;
-    if (!editable || editable.ok) return null;
-    return { tone: 'quiet', glyph: whyGlyph[editable.reason], text: copy(why[editable.reason]), ...(editable.reason === 'macros' ? { download: true } : {}) };
+/** Over the file while somebody else's save waits for an answer. */
+export function OfficeTypingNotice({ state }: Readonly<{ state: OfficeTypingState | null }>) {
+    const copy = useDocumentPreviewCopy();
+    if (state?.phase.kind !== 'changed') return null;
+    return <p className="office-typing-notice" data-testid="office-typing-changed" role="status">
+        <OfficeGlyph name="people" size={17} color="var(--o-need)" />
+        <span><b>{copy('typing.changed')}</b> {copy('typing.kept')}</span>
+    </p>;
 }
 
 function Card({ kind, line, small, children }: Readonly<{ kind: string; line: ReactNode; small?: ReactNode; children?: ReactNode }>) {
@@ -155,11 +151,10 @@ export function OfficeTypingSeat({ typing, state, narrow, localControls }: Props
     const hint = useHint(state, narrow);
     const { phase } = state;
     const saveCopy = <Button testID="office-typing-save-copy" variant="secondary" title={copy('typing.saveCopy')} onPress={() => { void typing.saveCopy(); }} />;
-    const review = <Button testID="office-typing-review" title={copy('typing.reviewLatest')} onPress={() => { void typing.reviewLatest(); }} />;
 
     if (phase.kind === 'changed') {
-        return phase.reviewing ? <WhichIsRight typing={typing} places={phase.places} />
-            : <Card kind="changed" line={copy('typing.changed')} small={copy('typing.kept')}>{saveCopy}{review}</Card>;
+        // The notice over the file already says it; the question comes with the newer file.
+        return phase.reviewing ? <WhichIsRight typing={typing} places={phase.places} /> : null;
     }
     if (phase.kind === 'unconfirmed') {
         return <Card kind="unconfirmed" line={copy(outcome[phase.current])}>
@@ -212,7 +207,7 @@ function WhichIsRight({ typing, places }: Readonly<{ typing: OfficeTyping; place
         <p className="office-card-line"><b>{only ? copy('typing.whichOne', { name: places[0]!.draft.name ?? places[0]!.draft.label }) : copy('typing.whichMany', { count: places.length })}</b></p>
         <div className="office-which-places">{places.map(({ draft, now }) => {
             const mine = words(draft.shown, copy('typing.youTyped'));
-            const latest = words(now ?? copy('typing.gone'), copy('typing.inLatest'));
+            const latest = words(now ?? copy('typing.gone'), copy('typing.somebodySaved'));
             return <div className="office-which" key={JSON.stringify(draft.place)}>
                 {only ? null : <small>{draft.name ?? draft.label}</small>}
                 <div className="office-which-two" data-long={draft.place.format !== 'xlsx' || undefined}>
@@ -221,12 +216,13 @@ function WhichIsRight({ typing, places }: Readonly<{ typing: OfficeTyping; place
                 </div>
             </div>;
         })}</div>
-        <div className="office-card-answers">
+        {/* One place that is still there is answered by pressing the right value. */}
+        {only && places[0]!.now !== null ? null : <div className="office-card-answers">
             <Button testID="office-typing-save-copy" variant={only ? 'secondary' : 'plain'} disabled={busy} title={copy('typing.saveCopy')} onPress={run(typing.saveCopy)} />
             {only ? null : <>
                 <Button testID="office-typing-use-latest" variant="secondary" disabled={busy} title={copy('typing.useLatest')} onPress={run(typing.useLatest)} />
                 <Button testID="office-typing-use-mine" busy={busy} disabled={places.every(place => place.now === null)} title={copy('typing.useMine')} onPress={run(typing.useMine)} />
             </>}
-        </div>
+        </div>}
     </section>;
 }
