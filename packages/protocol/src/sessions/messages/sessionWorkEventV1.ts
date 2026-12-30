@@ -13,7 +13,7 @@ export const SESSION_WORK_EVENT_LOCAL_ID_PREFIX = 'session-work-event:';
 
 export const SessionWorkEventV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
-  kind: z.enum(['stopped_all', 'went_on_all', 'stopped', 'went_on', 'paused', 'allowed', 'wrote', 'answered', 'dismissed']),
+  kind: z.enum(['stopped_all', 'went_on_all', 'stopped', 'went_on', 'paused', 'allowed', 'wrote', 'answered', 'dismissed', 'saved_as_tasks']),
   /** Who pressed. */
   accountId: z.string().check(z.minLength(1)),
   /** The helpers it was about, named as they were then. For `went_on_all`: those that did not go on. */

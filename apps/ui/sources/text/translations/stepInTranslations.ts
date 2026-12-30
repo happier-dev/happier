@@ -22,6 +22,7 @@ const en = {
     answered: ({ who, names }: Who & { names: string }) => `${who ?? 'You'} answered ${names}`,
     answeredWith: ({ who, names, answer }: Who & { names: string; answer: string }) => `${who ?? 'You'} answered ${names}: ${answer}`,
     dismissed: ({ who, names }: Who & { names: string }) => `${who ?? 'You'} dismissed the question from ${names}`,
+    savedAsTasks: ({ who }: Who) => `${who ?? 'You'} saved it as tasks. What was under way went on`,
     notConfirmed: ({ line, names, count }: { line: string; names: string } & Count) => count === 1 ? `${line}. ${names} hasn’t confirmed it` : `${line}. ${names} haven’t confirmed it`,
   },
   happened: {
@@ -144,6 +145,7 @@ export const stepInTranslations = {
       answered: ({ who, names }) => `${who === null ? 'Du hast' : `${who} hat`} ${names} geantwortet`,
       answeredWith: ({ who, names, answer }) => `${who === null ? 'Du hast' : `${who} hat`} ${names} geantwortet: ${answer}`,
       dismissed: ({ who, names }) => `${who === null ? 'Du hast' : `${who} hat`} die Frage von ${names} verworfen`,
+      savedAsTasks: ({ who }) => `${who === null ? 'Du hast' : `${who} hat`} es als Aufgaben gespeichert. Die laufende Arbeit ging weiter`,
       notConfirmed: ({ line, names, count }) => count === 1 ? `${line}. ${names} hat es nicht bestätigt` : `${line}. ${names} haben es nicht bestätigt`,
     },
     happened: {
@@ -261,6 +263,7 @@ export const stepInTranslations = {
       answered: ({ who, names }) => who === null ? `Respondiste a ${names}` : `${who} respondió a ${names}`,
       answeredWith: ({ who, names, answer }) => who === null ? `Respondiste a ${names}: ${answer}` : `${who} respondió a ${names}: ${answer}`,
       dismissed: ({ who, names }) => who === null ? `Descartaste la pregunta de ${names}` : `${who} descartó la pregunta de ${names}`,
+      savedAsTasks: ({ who }) => `${who === null ? 'Lo guardaste' : `${who} lo guardó`} como tareas. El trabajo en curso continuó`,
       notConfirmed: ({ line, names, count }) => count === 1 ? `${line}. ${names} no lo ha confirmado` : `${line}. ${names} no lo han confirmado`,
     },
     happened: {
@@ -378,6 +381,7 @@ export const stepInTranslations = {
       answered: ({ who, names }) => `${who === null ? 'Vous avez' : `${who} a`} répondu à ${names}`,
       answeredWith: ({ who, names, answer }) => `${who === null ? 'Vous avez' : `${who} a`} répondu à ${names} : ${answer}`,
       dismissed: ({ who, names }) => `${who === null ? 'Vous avez' : `${who} a`} écarté la question de ${names}`,
+      savedAsTasks: ({ who }) => `${who === null ? 'Vous avez' : `${who} a`} enregistré le travail sous forme de tâches. Le travail en cours s’est poursuivi`,
       notConfirmed: ({ line, names, count }) => count === 1 ? `${line}. ${names} ne l’a pas confirmé` : `${line}. ${names} ne l’ont pas confirmé`,
     },
     happened: {
@@ -495,6 +499,7 @@ export const stepInTranslations = {
       answered: ({ who, names }) => `${who === null ? 'Hai' : `${who} ha`} risposto a ${names}`,
       answeredWith: ({ who, names, answer }) => `${who === null ? 'Hai' : `${who} ha`} risposto a ${names}: ${answer}`,
       dismissed: ({ who, names }) => `${who === null ? 'Hai' : `${who} ha`} ignorato la domanda di ${names}`,
+      savedAsTasks: ({ who }) => `${who === null ? 'Hai' : `${who} ha`} salvato il lavoro come attività. Il lavoro in corso è proseguito`,
       notConfirmed: ({ line, names, count }) => count === 1 ? `${line}. ${names} non l’ha confermato` : `${line}. ${names} non l’hanno confermato`,
     },
     happened: {
@@ -612,6 +617,7 @@ export const stepInTranslations = {
       answered: ({ who, names }) => `${who ?? 'Você'} respondeu a ${names}`,
       answeredWith: ({ who, names, answer }) => `${who ?? 'Você'} respondeu a ${names}: ${answer}`,
       dismissed: ({ who, names }) => `${who ?? 'Você'} descartou a pergunta de ${names}`,
+      savedAsTasks: ({ who }) => `${who ?? 'Você'} salvou o trabalho como tarefas. O trabalho em curso continuou`,
       notConfirmed: ({ line, names, count }) => count === 1 ? `${line}. ${names} não confirmou` : `${line}. ${names} não confirmaram`,
     },
     happened: {
@@ -729,6 +735,7 @@ export const stepInTranslations = {
       answered: ({ who, names }) => `${who === null ? 'Has' : `${who} ha`} respost a ${names}`,
       answeredWith: ({ who, names, answer }) => `${who === null ? 'Has' : `${who} ha`} respost a ${names}: ${answer}`,
       dismissed: ({ who, names }) => `${who === null ? 'Has' : `${who} ha`} descartat la pregunta de ${names}`,
+      savedAsTasks: ({ who }) => `${who === null ? 'Ho has' : `${who} ho ha`} desat com a tasques. La feina en curs ha continuat`,
       notConfirmed: ({ line, names, count }) => count === 1 ? `${line}. ${names} no ho ha confirmat` : `${line}. ${names} no ho han confirmat`,
     },
     happened: {
@@ -846,6 +853,7 @@ export const stepInTranslations = {
       answered: ({ who, names }) => who === null ? `Twoja odpowiedź dla ${names}` : `${who}: odpowiedź dla ${names}`,
       answeredWith: ({ who, names, answer }) => who === null ? `Twoja odpowiedź dla ${names}: ${answer}` : `${who}: odpowiedź dla ${names}: ${answer}`,
       dismissed: ({ who, names }) => who === null ? `Pytanie od ${names} odrzucone przez Ciebie` : `${who}: pytanie od ${names} odrzucone`,
+      savedAsTasks: ({ who }) => who === null ? 'Zapisano przez Ciebie pracę jako zadania. Trwające prace były kontynuowane' : `${who}: zapisano pracę jako zadania. Trwające prace były kontynuowane`,
       notConfirmed: ({ line, names, count }) => count === 1 ? `${line}. ${names} jeszcze tego nie potwierdza` : `${line}. ${names} jeszcze tego nie potwierdzają`,
     },
     happened: {
@@ -963,6 +971,7 @@ export const stepInTranslations = {
       answered: ({ who, names }) => who === null ? `Вы ответили ${names}` : `${who}: ответ для ${names}`,
       answeredWith: ({ who, names, answer }) => who === null ? `Вы ответили ${names}: ${answer}` : `${who}: ответ для ${names}: ${answer}`,
       dismissed: ({ who, names }) => who === null ? `Вы отклонили вопрос от ${names}` : `${who}: вопрос от ${names} отклонён`,
+      savedAsTasks: ({ who }) => who === null ? 'Вы сохранили работу в виде задач. Начатая работа продолжилась' : `${who}: работа сохранена в виде задач. Начатая работа продолжилась`,
       notConfirmed: ({ line, names, count }) => count === 1 ? `${line}. ${names} ещё не подтвердил это` : `${line}. ${names} ещё не подтвердили это`,
     },
     happened: {
@@ -1080,6 +1089,7 @@ export const stepInTranslations = {
       answered: ({ who, names }) => `${who === null ? 'あなた' : `${who}さん`}が${names}に答えました`,
       answeredWith: ({ who, names, answer }) => `${who === null ? 'あなた' : `${who}さん`}が${names}に答えました：${answer}`,
       dismissed: ({ who, names }) => `${who === null ? 'あなた' : `${who}さん`}が${names}の質問を却下しました`,
+      savedAsTasks: ({ who }) => `${who === null ? 'あなた' : `${who}さん`}がタスクとして保存しました。進行中の作業はそのまま続きました`,
       notConfirmed: ({ line, names }) => `${line}。${names}はまだ確認していません`,
     },
     happened: {
@@ -1197,6 +1207,7 @@ export const stepInTranslations = {
       answered: ({ who, names }) => `${who ?? '你'}回答了 ${names}`,
       answeredWith: ({ who, names, answer }) => `${who ?? '你'}回答了 ${names}：${answer}`,
       dismissed: ({ who, names }) => `${who ?? '你'}忽略了 ${names} 的问题`,
+      savedAsTasks: ({ who }) => `${who ?? '你'}已将工作保存为任务。正在进行的工作继续进行`,
       notConfirmed: ({ line, names }) => `${line}。${names} 尚未确认`,
     },
     happened: {
@@ -1314,6 +1325,7 @@ export const stepInTranslations = {
       answered: ({ who, names }) => `${who ?? '你'}回答了 ${names}`,
       answeredWith: ({ who, names, answer }) => `${who ?? '你'}回答了 ${names}：${answer}`,
       dismissed: ({ who, names }) => `${who ?? '你'}略過了 ${names} 的問題`,
+      savedAsTasks: ({ who }) => `${who ?? '你'}已將工作儲存為任務。進行中的工作繼續進行`,
       notConfirmed: ({ line, names }) => `${line}。${names} 尚未確認`,
     },
     happened: {

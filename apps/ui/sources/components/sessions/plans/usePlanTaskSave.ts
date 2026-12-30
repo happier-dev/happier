@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import {
     InternalTaskCreateOutputSchema,
     InternalTaskListOutputSchema,
@@ -19,6 +21,7 @@ import { resolveSessionOwnedByViewer } from '@/components/sessions/shell/session
 import { resolveServerIdForSessionIdFromLocalCache } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerIdForSessionIdFromLocalCache';
 import { readSessionOwnTitle } from '@/utils/sessions/sessionUtils';
 import { createFrontDoorActionExecute, requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { recordSessionWorkEvent } from '@/sync/ops/sessions/sessionWorkEvents';
 
 import { canSavePlanTasks, type PlanTaskSaveState, type PlanVersionChange } from './planTaskSaveState';
 import { takePlanTasks, taskFailure } from './planTaskTakes';
@@ -294,6 +297,16 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
             if (comparing && offer.presented !== inFlight) return null;
             if (plan.revision && result.state.kind !== 'unsure') offer.lastWrite = undefined;
             publish(result);
+            const savedWork = result.saved;
+            if (plan.source.kind === 'session_work' && !comparing && savedWork?.tasks.length
+                && !plan.tasks.every(({ id }) => savedWork.alreadySaved?.includes(id))) {
+                const taskIds = savedWork.tasks.map(({ taskId }) => taskId).sort();
+                const identity = JSON.stringify(['happier.session-work-tasks-saved.v1', plan.sessionId, taskIds]);
+                recordSessionWorkEvent({
+                    lifetime: account, leadSessionId: plan.sessionId, kind: 'saved_as_tasks', helpers: [],
+                    key: `saved_as_tasks:${bytesToHex(sha256(utf8ToBytes(identity)))}`,
+                });
+            }
             return result.saved ?? null;
         }).finally(() => { offer.pending = undefined; });
         offer.pending = pending;

@@ -10,6 +10,7 @@ import type { Session } from '@/sync/domains/state/storageTypes';
 import { recordHelperWorkEvent } from '@/sync/ops/sessions/sessionWorkEvents';
 
 import { TranscriptEventRow } from './TranscriptEventRow';
+import { filterVisitorTranscriptMessageIds } from './visitorTranscriptRows';
 
 const boundary = vi.hoisted(() => ({ persist: vi.fn(), read: vi.fn() }));
 const viewer = vi.hoisted(() => ({ scope: { serverId: 'home', accountId: 'nora' }, isCurrent: () => true, onRetire: () => ({ dispose() {} }) }));
@@ -43,7 +44,7 @@ function hold(checkout?: Partial<Session> | null) {
             metadata: { path: '/work', host: 'runner', summary: { text: 'Checkout', updatedAt: 1 } }, ...checkout }) }),
     } });
 }
-async function show(event: Omit<SessionWorkEventV1, 'v'>) {
+async function show(event: Omit<SessionWorkEventV1, 'v' | 'kind'> & { kind: string }) {
     const screen = await renderScreen(<TranscriptEventRow event={{ type: 'message', message: 'Somebody did it', sessionWorkEventV1: { v: 1, ...event } }}
         messageId="line" sessionId="lead" serverId="home" createdAt={1_700_000_000_000} />);
     await flushHookEffects();
@@ -110,6 +111,26 @@ it('does not call another person "You"', async () => {
 });
 
 it('shows the plain sentence of a record it does not know', async () => {
-    const screen = await show({ kind: 'promoted' as SessionWorkEventV1['kind'], accountId: 'nora', helpers: checkout });
+    const screen = await show({ kind: 'promoted', accountId: 'nora', helpers: checkout });
     expect(screen.getTextContent()).toContain('Somebody did it');
+});
+
+it.each([
+    ['nora', 'You saved it as tasks. What was under way went on'],
+    ['sam', 'Another person saved it as tasks. What was under way went on'],
+])('shows the saved Work line for a press by %s', async (accountId, sentence) => {
+    hold();
+    const screen = await show({ kind: 'saved_as_tasks', accountId, helpers: [] });
+    expect(screen.getTextContent()).toContain(sentence);
+});
+
+it('leaves the saved Work line out of a public transcript and keeps the conversation', () => {
+    expect(filterVisitorTranscriptMessageIds(['question', 'saved'], {
+        question: { kind: 'user-text', id: 'question', localId: null, createdAt: 1, text: 'Keep working' },
+        saved: {
+            kind: 'agent-event', id: 'saved', localId: 'session-work-event:saved_as_tasks:test', createdAt: 2,
+            event: { type: 'message', message: 'Somebody saved it as tasks. What was under way went on',
+                sessionWorkEventV1: { v: 1, kind: 'saved_as_tasks', accountId: 'nora', helpers: [] } },
+        },
+    })).toEqual(['question']);
 });

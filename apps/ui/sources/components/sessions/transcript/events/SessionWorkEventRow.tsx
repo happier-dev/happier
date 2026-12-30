@@ -23,7 +23,7 @@ import { joinList } from '@/utils/text/joinList';
 
 type Completion = Parameters<typeof readCompletedQuestionAnswer>[0];
 
-const ICONS: Readonly<Partial<Record<SessionWorkEventV1['kind'], IconName>>> = { stopped_all: 'stop', stopped: 'stop', paused: 'pause' };
+const ICONS: Readonly<Partial<Record<SessionWorkEventV1['kind'], IconName>>> = { stopped_all: 'stop', stopped: 'stop', paused: 'pause', saved_as_tasks: 'check-square' };
 /** Stands for one name while the sentence is put together, so that each name can be its own link. */
 const NAME_MARK = 0xe000;
 

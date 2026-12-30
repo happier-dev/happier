@@ -1,10 +1,12 @@
+import { createHash } from 'node:crypto';
 import * as React from 'react';
+import { SESSION_WORK_EVENT_LOCAL_ID_PREFIX } from '@happier-dev/protocol/sessions/messages/sessionWorkEventV1';
 import { TaskPlanBatchRequestV1Schema } from '@happier-dev/protocol/todos/taskResourceV1';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 
 import { act, createDeferred, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
-import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
 import { installRealActionExecutorModuleLoader, serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -28,10 +30,13 @@ function readPlain(row: KvItem): { t: 'plain'; v: Record<string, unknown> } {
     return JSON.parse(Buffer.from(row.value!, 'base64').toString('utf8'));
 }
 
-async function mountHome({ versioned = false } = {}) {
+async function mountHome({ versioned = false, rejectChatWrite = false } = {}) {
     onTestFinished(await installRealActionExecutorModuleLoader());
     const rows = new Map<string, KvItem>();
     const kv = createAccountKvHttpFixture({ rows });
+    const chatWrites: unknown[] = [];
+    const chatLookups: string[] = [];
+    const chatRows = new Map<string, unknown>();
     let nextWrite: ((response: Response) => Response | Promise<Response>) | undefined;
     let nextLookup: ((response: Response) => Promise<Response>) | undefined;
     let lookups = 0;
@@ -50,6 +55,27 @@ async function mountHome({ versioned = false } = {}) {
     const served = await serveActionHomes({
         homes: [{ key: 'home', serverUrl: 'https://plan-save.test', accountId: 'owner', currentAccount: true }],
         async route({ url, method, path, body }) {
+            if (url.pathname === '/v2/sessions/lead') {
+                return Response.json(createPlainSessionByIdResponseFixture(createSessionFixture({ id: 'lead' })));
+            }
+            const transcriptPath = '/v2/sessions/lead/messages';
+            if (method === 'GET' && url.pathname.startsWith(`${transcriptPath}/by-local-id/`)) {
+                const localId = decodeURIComponent(url.pathname.slice(`${transcriptPath}/by-local-id/`.length));
+                chatLookups.push(localId);
+                const message = chatRows.get(localId);
+                return message ? Response.json({ message }) : Response.json({}, { status: 404 });
+            }
+            if (method === 'POST' && path === transcriptPath) {
+                chatWrites.push(body);
+                if (rejectChatWrite) return Response.json({ error: 'unavailable' }, { status: 503 });
+                if (!body || typeof body !== 'object' || !('localId' in body) || typeof body.localId !== 'string') {
+                    return Response.json({ error: 'missing_local_id' }, { status: 400 });
+                }
+                const localId = body.localId;
+                const didWrite = !chatRows.has(localId);
+                if (didWrite) chatRows.set(localId, { ...body, id: localId, seq: chatRows.size + 1, createdAt: 1 });
+                return Response.json({ didWrite, message: { id: localId, localId, seq: 1, createdAt: 1 } });
+            }
             if (path === '/v1/tasks/batch') {
                 const batch = TaskPlanBatchRequestV1Schema.parse(body);
                 batches.push(batch);
@@ -122,7 +148,7 @@ async function mountHome({ versioned = false } = {}) {
         get lookups() { return lookups; },
         get writes() { return writes; },
         get titleReads() { return titleReads; },
-        batches,
+        batches, chatWrites, chatRows, chatLookups,
         discuss: (id: string) => { discussionTaskId = id; },
         editTitle: (id: string, title: string) => {
             const row = rows.get(`todo.${id}`)!;
@@ -218,6 +244,7 @@ it('returns the committed job and Task ids to Start', async () => {
     expect(card.getCurrent().saved?.jobTaskId).toBeTruthy();
     expect(home.writes).toBe(1);
     expect(card.getCurrent().openHref).toContain(card.getCurrent().saved!.jobTaskId!);
+    expect(home.chatLookups).toHaveLength(0);
 });
 
 it('leaves a shared Session proposal unsaved until the colleague saves it to their own list', async () => {
@@ -274,6 +301,74 @@ it.each(['lost', 'unreadable'] as const)('checks a %s commit reply without creat
     });
     expect(card.getCurrent().state).toEqual({ kind: 'saved', count: 2 });
     expect(home.writes).toBe(1);
+});
+
+it.each(['save', 'check'] as const)('records the Work save once in the lead chat through %s', async operation => {
+    const home = await mountHome();
+    const card = await home.mount({ ...home.offer, source: { kind: 'session_work', id: 'run' }, visible: false });
+    if (operation === 'check') {
+        home.onNextWrite(() => { throw new TypeError('connection lost after commit'); });
+        await act(async () => { expect(await card.getCurrent().save()).toBeNull(); });
+        expect(card.getCurrent().state.kind).toBe('unsure');
+        expect(home.chatWrites).toHaveLength(0);
+    }
+
+    await act(async () => { await card.getCurrent()[operation](); });
+    const saved = card.getCurrent().saved;
+    expect(card.getCurrent().state).toEqual({ kind: 'saved', count: 2 });
+    expect(saved).not.toBeNull();
+    const taskIds = home.taskIds().filter(taskId => taskId !== saved?.jobTaskId);
+    expect(taskIds).toHaveLength(2);
+    const digest = createHash('sha256').update(JSON.stringify(['happier.session-work-tasks-saved.v1', 'lead', taskIds])).digest('hex');
+    const localId = `${SESSION_WORK_EVENT_LOCAL_ID_PREFIX}saved_as_tasks:${digest}`;
+    await vi.waitFor(() => expect([...home.chatRows.keys()]).toEqual([localId]));
+    expect(home.chatRows.get(localId)).toMatchObject({
+        localId, messageRole: 'event',
+        content: { t: 'plain', v: { role: 'agent', content: { type: 'event', id: localId } } },
+    });
+    const row = home.chatRows.get(localId) as { content: { v: { content: { data: unknown } } } };
+    expect(row.content.v.content.data).toEqual({
+        type: 'message', message: 'Somebody saved it as tasks. What was under way went on',
+        sessionWorkEventV1: { v: 1, kind: 'saved_as_tasks', accountId: 'owner', helpers: [] },
+    });
+    await act(async () => {
+        expect(await card.getCurrent().save()).toEqual(saved);
+        expect(await card.getCurrent().check()).toBeNull();
+    });
+    expect(home.writes).toBe(1);
+    expect(home.chatWrites).toHaveLength(1);
+});
+
+it('adds no second chat line when another device saves the same Work', async () => {
+    const home = await mountHome();
+    const offer = { ...home.offer, source: { kind: 'session_work' as const, id: 'run' }, visible: false };
+    const first = await home.mount(offer);
+    await act(async () => { expect(await first.getCurrent().save()).not.toBeNull(); });
+    await vi.waitFor(() => expect(home.chatWrites).toHaveLength(1));
+    const second = await home.mount(offer);
+    await act(async () => {
+        expect((await second.getCurrent().save())?.alreadySaved).toEqual(['build', 'review']);
+    });
+    expect(home.chatWrites).toHaveLength(1);
+    expect(home.chatRows.size).toBe(1);
+    expect(home.chatLookups).toHaveLength(1);
+
+    const later = await home.mount({ ...offer, tasks: [...offer.tasks, { id: 'release', title: 'Release' }] });
+    await act(async () => {
+        expect((await later.getCurrent().save())?.alreadySaved).toEqual(['build', 'review']);
+    });
+    await vi.waitFor(() => expect(home.chatRows.size).toBe(2));
+    expect(home.chatWrites).toHaveLength(2);
+});
+
+it('keeps saved Work saved when the chat rejects its event', async () => {
+    const home = await mountHome({ rejectChatWrite: true });
+    const card = await home.mount({ ...home.offer, source: { kind: 'session_work', id: 'run' }, visible: false });
+    await act(async () => { expect(await card.getCurrent().save()).not.toBeNull(); });
+    await vi.waitFor(() => expect(home.chatWrites).toHaveLength(1));
+    expect(home.chatRows.size).toBe(0);
+    expect(card.getCurrent().state).toEqual({ kind: 'saved', count: 2 });
+    expect(card.getCurrent().saved?.tasks).toHaveLength(2);
 });
 
 it('keeps Check save unsure when the committed Task content is unavailable', async () => {

@@ -39,6 +39,7 @@ export function describeSessionWorkEvent(
         case 'wrote': return words.wrote({ who, names });
         case 'answered': return event.answer ? words.answeredWith({ who, names, answer: event.answer }) : words.answered({ who, names });
         case 'dismissed': return words.dismissed({ who, names });
+        case 'saved_as_tasks': return words.savedAsTasks({ who });
     }
 }
 

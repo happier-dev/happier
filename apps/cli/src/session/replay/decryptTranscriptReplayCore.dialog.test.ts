@@ -20,6 +20,21 @@ function encryptedRow(params: { seq: number; createdAt: number; value: unknown }
 }
 
 describe('decryptTranscriptReplayCore dialog', () => {
+  it('keeps the Work-save receipt out of resumed agent dialogue', () => {
+    const out = readReplayDialog({
+      crypto: { mode: 'plain', ctx: null },
+      rows: [
+        { seq: 1, createdAt: 1, content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Keep working' } } } },
+        { seq: 2, createdAt: 2, content: { t: 'plain', v: { role: 'agent', content: { type: 'event', id: 'work-save', data: {
+          type: 'message', message: 'Somebody saved it as tasks. What was under way went on',
+          sessionWorkEventV1: { v: 1, kind: 'saved_as_tasks', accountId: 'owner', helpers: [] },
+        } } } } },
+      ],
+    });
+
+    expect(out).toEqual([{ role: 'User', createdAt: 1, seq: 1, text: 'Keep working' }]);
+  });
+
   it('extracts assistant text from Claude output envelopes', () => {
     const out = readReplayDialog({
       crypto: { mode: 'plain' as const, ctx: null },
