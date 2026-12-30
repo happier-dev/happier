@@ -101,7 +101,7 @@ export class AcpProviderTurns {
   }
 
   /** Flush native evidence and composer publication before admission, rejecting if the captured source retires during either wait. */
-  async catchUp(permissionToolCallId?: string): Promise<void> {
+  async catchUp(permissionToolCallId?: string, allowUnattributedPermission?: true): Promise<void | 'unattributed'> {
     const source = this.source;
     const lifetime = this.lifetime;
     const assertCurrent = () => {
@@ -115,14 +115,16 @@ export class AcpProviderTurns {
     }
     const foregroundActive = this.driver.foregroundActive()
       || (!source?.claimLiveUpdate && !this.isActive() && this.lifecycle.foregroundActive?.() === true);
-    await source?.catchUp({
+    const ownership = await source?.catchUp({
       ...(permissionToolCallId ? { permissionToolCallId } : {}),
+      ...(allowUnattributedPermission ? { allowUnattributedPermission } : {}),
       foregroundActive,
       signal: lifetime?.signal,
     });
     assertCurrent();
     await this.lifecycle.flush?.();
     assertCurrent();
+    return ownership;
   }
 
   /** Attach one source to the current native session; all callbacks and serialized updates lose authority when its lifetime ends. */

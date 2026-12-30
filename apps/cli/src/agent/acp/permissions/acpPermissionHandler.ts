@@ -36,6 +36,8 @@ export type AcpPermissionCallContext = Readonly<{
   nativePlanReview?: true;
   /** Live native confinement of this helper, supplied by the provider adapter. */
   nativeSubagentInheritsPlan?: true;
+  /** Retained tool approval context supplied by the ACP Session owner. */
+  occurrencePermissionContext?: NonNullable<import('@/agent/runtime/state/currentSessionUiTypes').HostSessionInteractionOptions['permissionContext']>;
   /** Cancellation of this exact native ACP request, independent of its turn. */
   signal?: AbortSignal;
   /** Host-only managed MCP policy input. */

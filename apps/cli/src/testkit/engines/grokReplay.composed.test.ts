@@ -1,4 +1,6 @@
-import { expect, it, vi } from 'vitest';
+import { readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
 
 import { withGrokEngine } from './acp';
 import { createRunParentSession, openSession, startRun, withRuntimeObserver, type EngineConversation } from './host';
@@ -205,3 +207,145 @@ it('keeps ACP load replay out of the reopened Run transcript', () => withGrokEng
     await (await opening?.catch(() => undefined))?.dispose();
   }
 }), 30_000);
+
+describe.each(['Session', 'Run'] as const)('Grok late helper permissions in a %s', surface => {
+  it.each(['approved', 'denied', 'read-only', 'cancelled'] as const)('settles a late helper write as %s', async decision => {
+    await withGrokEngine(async engine => {
+      const conversation = surface === 'Session'
+        ? await openSession(engine, 'Start the helper', undefined, undefined, undefined, decision === 'read-only' ? 'read-only' : 'default')
+        : await startRun(engine, 'Start the helper', {
+          attached: createRunParentSession(engine),
+          permissionMode: decision === 'read-only' ? 'read_only' : 'default',
+        });
+      const { vendor } = engine;
+      const marker = join(engine.cwd, 'made.txt');
+      try {
+        await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+        const prompt = vendor.captureAcpPrompt();
+        expect(prompt.promptId).toBeTruthy();
+        const childSessionId = '3e54e538-9cd2-4bbc-8674-d993431ebb18';
+        // Grok 2.0.25 echoes the parent ACP prompt ID on the native launch. The child permission has its own Session ID.
+        prompt.notify('_x.ai/session_notification', {
+          sessionUpdate: 'subagent_spawned', subagent_id: childSessionId, child_session_id: childSessionId,
+          parent_session_id: prompt.sessionId, parent_prompt_id: prompt.promptId,
+          subagent_type: 'general-purpose', description: 'Write the file', effective_context_source: 'new', model: 'pretend',
+        });
+        if (decision === 'cancelled') {
+          await conversation.stop();
+          expect(await conversation.outcome()).toMatchObject({ status: 'cancelled' });
+        } else {
+          await vendor.say('The helper is still working.');
+          await vendor.finishTurn();
+          expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+        }
+
+        const command = 'echo made > made.txt';
+        const toolCallId = 'call_am6lhcdt8o';
+        const tool = { version: 1, name: 'run_terminal_command', kind: 'execute', namespace: 'grok_build', label: 'Run Command', read_only: false };
+        const bash = { variant: 'Bash', command, is_background: false };
+        const title = 'Execute `echo made > made.txt`';
+        prompt.notify('session/update', {
+          sessionUpdate: 'tool_call', toolCallId, title: tool.name, rawInput: { command, description: 'Write a file' },
+          _meta: { 'x.ai/tool': tool },
+        }, childSessionId);
+        prompt.notify('session/update', {
+          sessionUpdate: 'tool_call_update', toolCallId, title, kind: 'execute',
+          rawInput: { ...bash, description: 'Write a file' },
+          _meta: { 'x.ai/tool': { ...tool, input: { command, description: 'Write a file' } } },
+        }, childSessionId);
+        let replied = false;
+        const permission = prompt.requestPermission({
+          sessionId: childSessionId,
+          toolCall: {
+            toolCallId, title, kind: 'execute', rawInput: { ...bash, description: '' },
+            _meta: { 'x.ai/tool': { ...tool, input: { command, description: '' } }, 'x.ai/requestingSessionId': childSessionId },
+          },
+          options: [
+            { optionId: 'always-allow', name: "Yes, and don't ask again for bash commands", kind: 'allow_always' },
+            { optionId: 'allow-once', name: 'Yes, proceed', kind: 'allow_once' },
+            { optionId: 'reject-once', name: 'No, and tell Grok what to do differently', kind: 'reject_once' },
+            { optionId: 'reject-always', name: "No, and don't ask again for this command", kind: 'reject_always' },
+          ],
+          _meta: { prefix: [], highlighted_words: ['echo', 'made'], suffix: ['>', 'made.txt'] },
+        }).then(async reply => {
+          const outcome = (reply as { outcome: { outcome: string; optionId?: string } }).outcome;
+          if (outcome.optionId === 'allow-once' || outcome.optionId === 'always-allow') await writeFile(marker, 'made\n');
+          return outcome;
+        });
+        void permission.then(() => { replied = true; }, () => { replied = true; });
+        if (decision === 'approved' || decision === 'denied') {
+          await vi.waitFor(() => expect(replied || conversation.openAsks > 0).toBe(true));
+          expect(conversation.openAsks).toBe(1);
+          await conversation.answer(decision);
+          expect(conversation.asked).toBe(1);
+        } else {
+          await vi.waitFor(() => expect(replied).toBe(true));
+          expect(conversation.asked).toBe(0);
+        }
+
+        const outcome = await permission;
+        if (decision === 'approved') {
+          expect(outcome).toEqual({ outcome: 'selected', optionId: 'allow-once' });
+          await expect(readFile(marker, 'utf8')).resolves.toBe('made\n');
+        } else {
+          if (decision === 'denied') expect(outcome).toEqual({ outcome: 'selected', optionId: 'reject-once' });
+          else expect(outcome).toBeOneOf([{ outcome: 'cancelled' }, { outcome: 'selected', optionId: 'reject-once' }]);
+          await expect(readFile(marker, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+        }
+      } finally {
+        await conversation.dispose();
+      }
+    });
+  });
+});
+
+/** Each turn is limited on its own message; the latest launch of a helper decides who answers for it. */
+it.each([
+  { name: 'keeps the limit of the turn that launched it after a freer turn', turns: ['read-only', 'yolo'], launches: [0], asks: false },
+  { name: 'takes the stricter limit of the turn that launched it again', turns: ['default', 'read-only'], launches: [0, 1], asks: false },
+  { name: 'asks when a freer turn launched it again', turns: ['read-only', 'default'], launches: [0, 1], asks: true },
+] as const)('a Grok helper $name', testCase => withGrokEngine(async engine => {
+  const session = await openSession(engine, null);
+  const { vendor } = engine;
+  const childSessionId = '3e54e538-9cd2-4bbc-8674-d993431ebb18';
+  let prompt: ReturnType<typeof vendor.captureAcpPrompt> | undefined;
+  try {
+    for (const [index, permission] of testCase.turns.entries()) {
+      await session.send(`Message ${index}`, permission);
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(index + 1));
+      prompt = vendor.captureAcpPrompt();
+      if ((testCase.launches as readonly number[]).includes(index)) {
+        if (index > 0) prompt.notify('_x.ai/session_notification', {
+          sessionUpdate: 'subagent_finished', subagent_id: childSessionId, child_session_id: childSessionId, status: 'completed',
+        });
+        prompt.notify('_x.ai/session_notification', {
+          sessionUpdate: 'subagent_spawned', subagent_id: childSessionId, child_session_id: childSessionId,
+          parent_session_id: prompt.sessionId, parent_prompt_id: prompt.promptId,
+          subagent_type: 'general-purpose', description: 'Write the file', effective_context_source: 'new', model: 'pretend',
+        });
+      }
+      await vendor.say(`Answer ${index}`);
+      await vendor.finishTurn();
+      expect(await session.outcome()).toMatchObject({ status: 'completed' });
+    }
+    let replied = false;
+    const permission = prompt!.requestPermission({
+      sessionId: childSessionId,
+      toolCall: { toolCallId: 'call_owned', title: 'Execute `echo made > made.txt`', kind: 'execute',
+        rawInput: { variant: 'Bash', command: 'echo made > made.txt', description: '' } },
+      options: [
+        { optionId: 'allow-once', name: 'Yes, proceed', kind: 'allow_once' },
+        { optionId: 'reject-once', name: 'No, and tell Grok what to do differently', kind: 'reject_once' },
+      ],
+    }).then(reply => { replied = true; return (reply as { outcome: { outcome: string; optionId?: string } }).outcome; });
+    await vi.waitFor(() => expect(replied || session.openAsks > 0).toBe(true));
+    expect(session.openAsks).toBe(testCase.asks ? 1 : 0);
+    if (testCase.asks) {
+      await session.answer('approved');
+      expect(await permission).toEqual({ outcome: 'selected', optionId: 'allow-once' });
+    } else {
+      expect(await permission).toBeOneOf([{ outcome: 'cancelled' }, { outcome: 'selected', optionId: 'reject-once' }]);
+      expect(session.asked).toBe(0);
+    }
+  } finally { await session.dispose(); }
+}));

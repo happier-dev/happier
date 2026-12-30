@@ -55,9 +55,11 @@ export type AgentAcpProviderTurnSource = Readonly<{
   onForegroundTurnFinished?(outcome: AgentAcpCompletionEvidenceOutcome): readonly string[];
   catchUp(input?: Readonly<{
     permissionToolCallId?: string;
+    /** Report absent native turn ownership to a host that can handle an explicit approval. */
+    allowUnattributedPermission?: true;
     foregroundActive?: boolean;
     signal?: AbortSignal;
-  }>): Promise<void>;
+  }>): Promise<void | 'unattributed'>;
   dispose(): void | Promise<void>;
 }>;
 

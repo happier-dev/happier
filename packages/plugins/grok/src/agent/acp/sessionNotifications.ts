@@ -270,7 +270,9 @@ export function projectGrokChildLifecycle(value: unknown) {
   const childSessionId = string(update?.child_session_id);
   if (!update || !parentSessionId || !childSessionId || parentSessionId === childSessionId) return null;
   if (update.sessionUpdate === 'subagent_spawned' && update.parent_session_id === parentSessionId) {
-    return { parentSessionId, childSessionId, status: 'running' as const, label: string(update.description) ?? childSessionId };
+    const parentPromptId = string(update.parent_prompt_id);
+    return { parentSessionId, childSessionId, status: 'running' as const, label: string(update.description) ?? childSessionId,
+      ...(parentPromptId ? { parentPromptId } : {}) };
   }
   if (update.sessionUpdate !== 'subagent_finished') return null;
   const status = mapSubagentTerminalStatus(update.status);

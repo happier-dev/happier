@@ -32,6 +32,7 @@ const options: AgentAcpRuntimeOptions = {
     managedHookFiles: KIMI_ACP_MANAGED_HOOK_FILES,
     permissionModeMapping: KIMI_PERMISSION_MODE_MAPPING,
     permissions: {
+      unattributedLateApproval: true,
       projectPlanReview({ toolCall, options }) {
         if (toolCall.title !== 'ExitPlanMode'
           || !options.some(option => option.optionId === 'plan_revise' && option.kind === 'reject_once')

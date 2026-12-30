@@ -385,6 +385,8 @@ export type AgentAcpRuntimeDefinition = Readonly<{
   permissions?: Readonly<{
     /** Native child requests use the root session; the provider settles the requesting tool. */
     scope?: 'session';
+    /** The root native Session can send a late child approval without a child identifier. */
+    unattributedLateApproval?: true;
     /** Add provider-specific ACP response metadata when the host declines a tool without a person's refusal. */
     projectAutomaticRefusalMeta?(): Readonly<Record<string, string>>;
     /** Identify a native plan review and project its plan. The host retains the exact ACP choices. */
@@ -520,7 +522,7 @@ export type AgentAcpRuntimeDefinition = Readonly<{
       project(notification: JsonValue): Readonly<{
         parentSessionId: string;
         childSessionId: string;
-      } & ({ status: 'running'; label: string } | { status: 'completed' | 'failed' | 'cancelled' })> | null;
+      } & ({ status: 'running'; label: string; parentPromptId?: string } | { status: 'completed' | 'failed' | 'cancelled' })> | null;
     }>;
     /** Require a registered launch when the chunk's vendor ID can differ from its launch tool-call ID. */
     requireRegisteredMessageLaunch?: true;

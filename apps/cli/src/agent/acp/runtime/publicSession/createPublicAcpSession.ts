@@ -923,7 +923,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     pendingExtensionNotifications.length = 0;
   };
   const extensions = createExtensionRegistrations(options, dispatchExtensionNotification,
-    evidence => backend.observeNativeChild(evidence), publishBackgroundReplyCompletion);
+    observeNativeChild, publishBackgroundReplyCompletion);
   const transportHandler = options.definition
     ? createAcpTransportHandlerFromDefinition({
         backendId: dependencies.agentId,
@@ -985,7 +985,35 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     turnId: string;
     stopToolId?: string;
     streamedAssistantText: boolean;
+    approval?: Readonly<{
+      permissionContext: NonNullable<ReturnType<NonNullable<PluginCurrentSessionInteractionsService['captureNativeChildPermissionContext']>>>;
+      stop: AbortController;
+    }>;
   }>();
+  function observeNativeChild(evidence: Parameters<AcpBackend['observeNativeChild']>[0]): boolean {
+    if (!backend.observeNativeChild(evidence)) return false;
+    const id = evidence.childSessionId;
+    if (evidence.status !== 'running') {
+      subagentLaunches.get(id)?.approval?.stop.abort();
+      return true;
+    }
+    const turn = activeTurn;
+    if (!turn || turn.cancelCause !== null || evidence.parentPromptId !== turn.turnId) return true;
+    const permissionContext = dependencies.interactions.captureNativeChildPermissionContext?.(turn.turnId);
+    if (!permissionContext) return true;
+    subagentLaunches.set(id, {
+      sidechainId: resolveLaunchSidechainId(turn.turnId, id),
+      turnId: turn.turnId,
+      streamedAssistantText: false,
+      approval: { permissionContext, stop: new AbortController() },
+    });
+    return true;
+  }
+  const withdrawChildApprovals = (turnId?: string): void => {
+    for (const launch of subagentLaunches.values()) {
+      if (turnId === undefined || launch.turnId === turnId) launch.approval?.stop.abort();
+    }
+  };
   const parentLaunchSidechainId = (turnId: string, toolCallId: string): string | null =>
     dependencies.sidechainSession && 'sessionId' in request
       ? createAcpToolIdentity({ sessionId: request.sessionId, turnId, sidechainId: null, toolCallId }).callLocalId
@@ -1083,6 +1111,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     if (publicationFailureDiagnostic !== null || disposed) return;
     publicationFailureDiagnostic = failureDiagnostic;
     runtimeEnded = true;
+    withdrawChildApprovals();
     accountUsageLifetime?.abort();
     if (recoverInvalidEvent && 'sessionId' in request) {
       const emittedAtMs = Math.max(0, Math.trunc(Date.now()));
@@ -1126,6 +1155,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     if (disposed || runtimeEnded && event.kind !== 'runtime-ended') return;
     if (event.kind === 'runtime-ended') {
       runtimeEnded = true;
+      withdrawChildApprovals();
       accountUsageLifetime?.abort();
     }
     const emittedAtMs = event.emittedAtMs ?? Date.now();
@@ -1528,6 +1558,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           sidechainId: sidechainId ?? message.callId,
           turnId,
           streamedAssistantText: previousLaunch?.turnId === turnId && previousLaunch.streamedAssistantText,
+          ...(previousLaunch?.turnId === turnId && previousLaunch.approval ? { approval: previousLaunch.approval } : {}),
           ...(stopToolId ? { stopToolId } : {}),
         });
       }
@@ -2090,6 +2121,9 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       || (message.type === 'event' && (message.name === 'thinking' || message.name === 'session_media'));
     if (durable && replay) pendingHolderMessageProjections.set(message, replay.beginEffect());
     if (disposed || runtimeEnded) return;
+    if (message.type === 'tool-result' && !backend.isRunningNativeChild(message.callId)) {
+      subagentLaunches.get(message.callId)?.approval?.stop.abort();
+    }
     if (message.type === 'model-output' && message.sessionScoped) {
       backendMessageProjectionTail = backendMessageProjectionTail.then(() => {
         const { textDelta, messageId } = message;
@@ -2301,7 +2335,24 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       : {}),
     ...(typeof parameterizedModelPicker === 'boolean' ? { parameterizedModelPicker } : {}),
     ...(nativeChildActivity ? { nativeChildCapabilities: nativeChildActivity.clientCapabilities } : {}),
-    ...(options.definition?.sessionUpdates?.childLifecycle ? { hasDistinctChildSessions: true as const } : {}),
+    ...(options.definition?.sessionUpdates?.childLifecycle ? {
+      hasDistinctChildSessions: true as const,
+      readNativeChildApproval(sessionId) {
+        const launch = subagentLaunches.get(sessionId);
+        return launch?.approval && {
+          permissionContext: { ...launch.approval.permissionContext, sidechainId: launch.sidechainId },
+          signal: launch.approval.stop.signal,
+        };
+      },
+    } : {}),
+    ...(!executionRunRequest && !dependencies.attachedRunPermissionMode
+      && options.definition?.permissions?.unattributedLateApproval ? {
+      readUnattributedLateApprovalSignal: () => {
+        if (runtimeEnded || disposed) return undefined;
+        const admission = dependencies.interactions.readUnattributedApproval?.('idle');
+        return admission && admission !== 'refuse' ? admission : undefined;
+      },
+    } : {}),
     ...(options.definition?.modelConfigOptionId
       ? { modelConfigOptionId: options.definition.modelConfigOptionId }
       : {}),
@@ -3098,6 +3149,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         }
         for (const [childId, launch] of subagentLaunches) {
           if (launch.stopToolId !== input.toolId || !backend.isRunningNativeChild(childId)) continue;
+          launch.approval?.stop.abort();
           try {
             if (nativeChildStop) {
               return await nativeChildStop.request({
@@ -3555,6 +3607,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         return { status: 'notRunning' as const };
       }
       turn.cancelCause = cancelRequest.reason;
+      withdrawChildApprovals(turn.turnId);
       if (!providerSessionId) {
         return {
           status: 'unavailable' as const,
@@ -3638,6 +3691,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     dispose() {
       disposePromise ??= (async () => {
         disposed = true;
+        withdrawChildApprovals();
         accountUsageLifetime?.abort();
         emittedToolCalls.clear();
         // Lifecycle listeners are downstream observers. Closing admission is

@@ -17,7 +17,7 @@ import {
   markToolCallWaitingForPermission,
   type HandlerContext,
 } from './sessionUpdateHandlers';
-import type { AcpPermissionHandler } from './permissions/acpPermissionHandler';
+import type { AcpPermissionCallContext, AcpPermissionHandler } from './permissions/acpPermissionHandler';
 import { acpPermissionOptionLabel, createAcpNativePermissionChoices } from './permissions/permissionMapping';
 import { createMcpCatalogPermissionChoiceV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
 import type { AcpClientConnectionHandlers } from './connection/types';
@@ -73,14 +73,16 @@ export function createAcpClientHandlers(params: Readonly<{
   createHandlerContext: () => HandlerContext;
   getToolNameContext: () => ToolNameContext;
   getActiveSessionId: () => string | null;
-  beforePermissionRequest?: (sessionId: string, toolCallId: string) => Promise<void>;
-  capturePermissionRequest: (sessionId: string, toolCallId: string) => Readonly<{
+  beforePermissionRequest?: (sessionId: string, toolCallId: string, toolApproval?: true) => Promise<void | 'unattributed'>;
+  capturePermissionRequest: (sessionId: string, toolCallId: string, permissionKind?: 'tool' | 'unattributed-tool') => Readonly<{
     scope: 'session' | 'turn';
     requireExplicitApproval?: true;
+    occurrencePermissionContext?: AcpPermissionCallContext['occurrencePermissionContext'];
+    signal?: AbortSignal;
     isCurrent: () => boolean;
     cancel: (failure?: Error) => Promise<void>;
   }>;
-  emitPermissionResponse: (requestId: string, approved: boolean, withdrawn?: true) => Promise<void>;
+  emitPermissionResponse: (requestId: string, approved: boolean, outsideTurn?: true) => Promise<void>;
   clearTrackedToolCall: (toolCallId: string, reason: string) => void;
   incrementToolCallCountSincePrompt: () => void;
   toolCalls: LegacyAcpToolRuntime;
@@ -163,12 +165,20 @@ export function createAcpClientHandlers(params: Readonly<{
         typeof (extendedParams as { sessionId?: unknown }).sessionId === 'string'
           ? String((extendedParams as { sessionId?: string }).sessionId)
           : (params.getActiveSessionId() ?? '');
-      try { await params.beforePermissionRequest?.(requestSessionId, toolCallId); }
+      let ownership: void | 'unattributed';
+      try { ownership = await params.beforePermissionRequest?.(requestSessionId, toolCallId, true); }
       catch {
         logger.warnLocalFile('[AcpBackend] Provider permission has no proven turn owner');
         return { outcome: { outcome: 'cancelled' } };
       }
-      const permissionRequest = params.capturePermissionRequest(requestSessionId, toolCallId);
+      const permissionRequest = params.capturePermissionRequest(
+        requestSessionId, toolCallId, ownership === 'unattributed' ? 'unattributed-tool' : 'tool',
+      );
+      const { occurrencePermissionContext } = permissionRequest;
+      const emitResponse = (approved: boolean, withdrawn?: true) =>
+        withdrawn || occurrencePermissionContext
+          ? params.emitPermissionResponse(permissionId, approved, true)
+          : params.emitPermissionResponse(permissionId, approved);
       const tracksForeground = permissionRequest.scope === 'turn';
       const requireExplicitApproval = permissionRequest.requireExplicitApproval === true;
       const withdraw = (): RequestPermissionResponse => {
@@ -187,7 +197,7 @@ export function createAcpClientHandlers(params: Readonly<{
       const knownCall = tracksForeground ? params.toolCalls.readCall(toolCallId) : undefined;
       const cancelOwnedPrompt = async (failure?: Error): Promise<void> => {
         const cancelPromise = onceOnly && !failure ? Promise.resolve() : permissionRequest.cancel(failure);
-        await params.emitPermissionResponse(permissionId, false);
+        await emitResponse(false);
         void cancelPromise.catch((error: unknown) => logger.warn('[AcpBackend] Permission cancellation failed', {
           errorType: error instanceof Error ? 'Error' : typeof error,
         }));
@@ -318,10 +328,12 @@ export function createAcpClientHandlers(params: Readonly<{
       if (params.permissionHandler) {
         const abandonment = tracksForeground ? params.trackUnansweredPermission?.(toolCallId) : undefined;
         try {
-          const sidechainId = params.resolvePermissionSidechainId?.(request.toolCall);
+          const sidechainId = occurrencePermissionContext?.sidechainId
+            ?? (occurrencePermissionContext ? undefined : params.resolvePermissionSidechainId?.(request.toolCall));
           const result = await params.permissionHandler.handleToolCall(
             toolCallId, toolName, askedInput, {
-              ...(abandonment ? { signal: abandonment.signal } : {}),
+              ...(abandonment || permissionRequest.signal ? { signal: abandonment?.signal ?? permissionRequest.signal } : {}),
+              ...(occurrencePermissionContext ? { occurrencePermissionContext } : {}),
               nativeChoices,
               ...(sidechainId ? { sidechainId } : {}),
               ...(planReview ? { nativePlanReview: true as const } : {}),
@@ -338,7 +350,7 @@ export function createAcpClientHandlers(params: Readonly<{
           );
           // The provider closed the call without waiting: answer it without cancelling the turn that keeps running.
           if (abandonment?.signal.aborted) {
-            await params.emitPermissionResponse(permissionId, false, true);
+            await emitResponse(false, true);
             return { outcome: { outcome: 'cancelled' } };
           }
           if (!permissionRequest.isCurrent()) return withdraw();
@@ -355,7 +367,7 @@ export function createAcpClientHandlers(params: Readonly<{
           if (planReview) {
             // Revise and Reject and Exit are provider answers. The provider owns the follow-on turn.
             const selected = result.decision !== 'abort' && optionId !== undefined;
-            await params.emitPermissionResponse(permissionId, selected && isApproved);
+            await emitResponse(selected && isApproved);
             if (!permissionRequest.isCurrent()) return withdraw();
             if (selected && tracksForeground) markToolCallRunningAfterPermission(toolCallId, params.createHandlerContext());
             return { outcome: selected ? { outcome: 'selected', optionId } : { outcome: 'cancelled' } };
@@ -375,7 +387,7 @@ export function createAcpClientHandlers(params: Readonly<{
             return { outcome };
           }
 
-          await params.emitPermissionResponse(permissionId, isApproved);
+          await emitResponse(isApproved);
           if (!permissionRequest.isCurrent()) return withdraw();
 
           if (tracksForeground && isApproved) {

@@ -50,6 +50,7 @@ export function createPublicAcpPermissionHandler(params: Readonly<{
     settled: Promise<void>;
     resolveSettled(): void;
     toolCallId?: string;
+    occurrence?: boolean;
   }>>();
   /** Tool calls whose pending request the provider keeps waiting on after the turn that asked it ended. */
   const retainedPastTurn = new Set<string>();
@@ -138,7 +139,9 @@ export function createPublicAcpPermissionHandler(params: Readonly<{
       if (!parsedInput.success) {
         return abortDecision('ACP tool input is not valid bounded JSON');
       }
-      const custody = resolveTurnCustody(toolCallId, context);
+      const custody = context?.occurrencePermissionContext
+        ? { ok: true as const, permissionContext: context.occurrencePermissionContext }
+        : resolveTurnCustody(toolCallId, context);
       if (!custody.ok) {
         return abortDecision(custody.rationale);
       }
@@ -150,6 +153,7 @@ export function createPublicAcpPermissionHandler(params: Readonly<{
         settled: new Promise<void>((resolve) => { resolveSettled = resolve; }),
         resolveSettled: () => resolveSettled(),
         toolCallId,
+        occurrence: context?.occurrencePermissionContext !== undefined,
       });
       pending.add(entry);
       try {
@@ -298,7 +302,7 @@ export function createPublicAcpPermissionHandler(params: Readonly<{
     },
 
     async abortPendingRequestsAndFlush(_reason?: string, options?: Readonly<{ keepRetainedPastTurn?: boolean }>) {
-      const snapshot = [...pending].filter((entry) => !(options?.keepRetainedPastTurn === true
+      const snapshot = [...pending].filter((entry) => !entry.occurrence && !(options?.keepRetainedPastTurn === true
         && entry.toolCallId !== undefined && retainedPastTurn.has(entry.toolCallId)));
       if (options?.keepRetainedPastTurn !== true) retainedPastTurn.clear();
       for (const entry of snapshot) entry.controller.abort();

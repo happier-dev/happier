@@ -453,6 +453,7 @@ export function createKimiWireSource(): AcpProviderTurnSourceFactory {
                     if (requested === currentTurn && (currentDelivery?.sink || (currentOrigin === 'user' && input?.foregroundActive))) break;
                     const pendingTaskTurn = requested === currentTurn && currentDelivery !== null;
                     if (!pendingTaskTurn && (Number(requested) <= latestTurn || (!input?.foregroundActive && tasks.size === 0))) {
+                        if (input?.allowUnattributedPermission && !input.foregroundActive) return 'unattributed';
                         throw new Error('Kimi permission request does not belong to an admitted native turn');
                     }
                     await waitForJournalChange(input?.signal);

@@ -91,6 +91,14 @@ type HeldLoad = Readonly<{
   exit(): void;
 }>;
 
+type CapturedAcpPrompt = Readonly<{
+  sessionId: string;
+  promptId: string;
+  notify(method: string, update: object, childSessionId?: string): void;
+  requestPermission(params: object): Promise<unknown>;
+  exitProgram(): void;
+}>;
+
 type Message = Readonly<{ id?: number | string; method?: string; params?: any; result?: any;
   error?: { code: number; message: string; data?: unknown }; stderr?: string }>;
 
@@ -107,6 +115,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
       loseConversation(): void;
       exitProgram(): void;
       holdNextLoad(): Promise<HeldLoad>;
+      captureAcpPrompt(): CapturedAcpPrompt;
       fsCapabilities: Readonly<{ readTextFile?: boolean; writeTextFile?: boolean }>;
       supportsFormElicitation: boolean;
     };
@@ -139,6 +148,15 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
     let recordedApproval: Promise<void> | undefined;
     let recordedStop: (() => Promise<void>) | undefined;
     const write = (socket: Socket, message: object) => { socket.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`); };
+    const request = (socket: Socket, method: string, params: object, signal?: AbortSignal): Promise<Message['result']> => {
+      const id = `request-${++calls}`;
+      const answered = new Promise<Message['result']>((resolve, reject) => answers.set(id, { socket, resolve, reject }));
+      const cancel = () => write(socket, { method: '$/cancel_request', params: { requestId: id } });
+      write(socket, { id, method, params });
+      if (signal?.aborted) cancel();
+      else signal?.addEventListener('abort', cancel, { once: true });
+      return answered.finally(() => signal?.removeEventListener('abort', cancel));
+    };
     const flush = async (socket: Socket) => {
       const id = `flush-${++calls}`;
       const flushed = new Promise<void>((resolve, reject) => answers.set(id, { socket, resolve,
@@ -577,6 +595,18 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
           emitStdout(line) { readLive().socket.write(line + '\n'); },
           exitProgram() { readLive().socket.end(); },
           prompts, steers, get stops() { return stops; }, get running() { return sockets.size; },
+          captureAcpPrompt() {
+            const { socket, sessionId, correlationId } = readLive();
+            return {
+              sessionId,
+              promptId: correlationId,
+              notify(method, update, childSessionId) {
+                write(socket, { method, params: { sessionId: childSessionId ?? sessionId, update } });
+              },
+              requestPermission(params) { return request(socket, 'session/request_permission', params); },
+              exitProgram() { socket.end(); },
+            };
+          },
           acp: {
             notify(method, update, childSessionId) {
               const { socket, sessionId } = readLive();
@@ -584,10 +614,8 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
             },
             requestPermission(params) {
               const { socket } = readLive();
-              const id = `permission-${++calls}`;
-              const answered = new Promise<Message['result']>((resolve, reject) => answers.set(id, { socket, resolve, reject }));
-              write(socket, { id, method: 'session/request_permission', params });
-              return answered.then(({ outcome }) => outcome?.optionId === 'once' ? 'allowed' : 'refused');
+              return request(socket, 'session/request_permission', params)
+                .then(({ outcome }) => outcome?.optionId === 'once' ? 'allowed' : 'refused');
             },
           },
           async say(text) {
@@ -604,13 +632,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
           },
           requestAcpExtension(method, params, signal) {
             const { socket, sessionId } = readLive();
-            const id = `extension-${++calls}`;
-            const answered = new Promise<unknown>((resolve, reject) => answers.set(id, { socket, resolve, reject }));
-            const cancel = () => write(socket, { method: '$/cancel_request', params: { requestId: id } });
-            write(socket, { id, method, params: { sessionId, ...params } });
-            if (signal?.aborted) cancel();
-            else signal?.addEventListener('abort', cancel, { once: true });
-            return answered.finally(() => signal?.removeEventListener('abort', cancel));
+            return request(socket, method, { sessionId, ...params }, signal);
           },
           askForTool({ name, input }) {
             // Gemini CLI 0.74.1 sends the shell command as the title (acpSession.ts and shell.ts).

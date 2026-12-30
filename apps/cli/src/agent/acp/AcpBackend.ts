@@ -434,6 +434,11 @@ export interface AcpBackendOptions {
   parameterizedModelPicker?: boolean;
   nativeChildCapabilities?: Readonly<Record<string, true>>;
   hasDistinctChildSessions?: true;
+  readNativeChildApproval?(sessionId: string): Readonly<{
+    permissionContext: NonNullable<import('./permissions/acpPermissionHandler').AcpPermissionCallContext['occurrencePermissionContext']>;
+    signal: AbortSignal;
+  }> | undefined;
+  readUnattributedLateApprovalSignal?(): AbortSignal | undefined;
 
   /** Declarative ACP config-option id used instead of legacy session/set_model. */
   modelConfigOptionId?: string;
@@ -1471,10 +1476,14 @@ export class AcpBackend implements CatalogAcpBackend {
         toolCallCountSincePrompt: this.toolCallCountSincePrompt,
       }),
       getActiveSessionId: () => this.acpSessionId,
-      beforePermissionRequest: async (sessionId, toolCallId) => {
-        if (sessionId === this.acpSessionId) await this.providerTurns?.catchUp(toolCallId);
+      beforePermissionRequest: async (sessionId, toolCallId, toolApproval) => {
+        if (sessionId === this.acpSessionId) return this.providerTurns?.catchUp(
+          toolCallId, this.options.readUnattributedLateApprovalSignal ? toolApproval : undefined,
+        );
       },
-      capturePermissionRequest: (sessionId, toolCallId) => {
+      capturePermissionRequest: (sessionId, toolCallId, permissionKind) => {
+        const toolApproval = permissionKind !== undefined;
+        const journalUnattributed = permissionKind === 'unattributed-tool';
         const turnGeneration = this.turnGeneration;
         const acpSessionId = this.acpSessionId;
         const scope = this.transport.getPermissionRequestScope?.() ?? 'turn';
@@ -1487,24 +1496,38 @@ export class AcpBackend implements CatalogAcpBackend {
         const ownsTurn = () => turnGeneration === this.turnGeneration
           && this.waitingForResponse && !this.isCurrentTurnGenerationClosed();
         const outlivedItsTurn = () => acpSessionId === this.acpSessionId && this.permissionsRetainedPastTurn.has(toolCallId);
-        const isCurrent = () => admitted && acpSessionId === this.acpSessionId && !this.disposed
-          && (!child || this.toolCalls.readRunningNativeChild(sessionId)?.turnId === child.turnId)
-          && (scope === 'session' || ownsTurn() || outlivedItsTurn());
+        const childApproval = child && toolApproval ? this.options.readNativeChildApproval?.(sessionId) : undefined;
+        const unattributed = toolApproval && !this.disposed && acpSessionId !== null
+          && sessionId === acpSessionId && (journalUnattributed || !ownsTurn()) && this.options.permissionHandler
+          ? this.options.readUnattributedLateApprovalSignal?.() : undefined;
+        const occurrencePermissionContext = childApproval?.permissionContext ?? (unattributed
+          ? { causalPermissionAuthority: null, requireExplicitApproval: true as const, lifetime: 'occurrence' as const } : undefined);
+        const isCurrent = () => acpSessionId === this.acpSessionId && !this.disposed
+          // A child without a launch record keeps to the turn that showed it, as long as that turn is open.
+          && (child && toolApproval && (childApproval || child.fromPriorTurn)
+            ? childApproval !== undefined && !childApproval.signal.aborted
+              && this.toolCalls.readRunningNativeChild(sessionId)?.turnId === child.turnId
+            : unattributed ? !unattributed.aborted
+              : !journalUnattributed && admitted && (scope === 'session' || ownsTurn() || outlivedItsTurn())
+                && (!child || this.toolCalls.readRunningNativeChild(sessionId)?.turnId === child.turnId));
         return {
-          scope,
+          scope: occurrencePermissionContext ? 'session' : scope,
           isCurrent,
-          ...(admitted && this.requiresExplicitApprovalForUnattributedWork() ? { requireExplicitApproval: true as const } : {}),
+          ...(occurrencePermissionContext ? { occurrencePermissionContext } : {}),
+          ...(childApproval ? { signal: childApproval.signal } : unattributed ? { signal: unattributed } : {}),
+          ...(unattributed || (!child && admitted && this.requiresExplicitApprovalForUnattributedWork())
+            ? { requireExplicitApproval: true as const } : {}),
           cancel: async (failure) => {
-            if (child || scope !== 'turn' || !isCurrent() || !ownsTurn()) return;
+            if (child || occurrencePermissionContext || scope !== 'turn' || !isCurrent() || !ownsTurn()) return;
             // Check ownership before atomically failing and cancelling this exact prompt.
             if (failure) this.failPendingResponseWait(failure);
             await this.cancel(sessionId);
           },
         };
       },
-      emitPermissionResponse: async (requestId, approved, withdrawn) => {
+      emitPermissionResponse: async (requestId, approved, outsideTurn) => {
         logger.debug(`[AcpBackend] Permission response event (UI only): ${requestId} = ${approved}`);
-        if (!withdrawn) this.refusedToolTurnGeneration = approved ? null : this.turnGeneration;
+        if (!outsideTurn) this.refusedToolTurnGeneration = approved ? null : this.turnGeneration;
         this.emit({ type: 'permission-response', id: requestId, approved });
       },
       clearTrackedToolCall: (toolCallId, reason) => this.clearTrackedToolCall(toolCallId, reason),
@@ -2317,19 +2340,21 @@ export class AcpBackend implements CatalogAcpBackend {
   }
 
   observeNativeChild(evidence: Readonly<{ parentSessionId: string; childSessionId: string } &
-    ({ status: 'running'; label: string } | { status: 'completed' | 'failed' | 'cancelled' })>): void {
+    ({ status: 'running'; label: string; parentPromptId?: string } | { status: 'completed' | 'failed' | 'cancelled' })>): boolean {
     if (this.disposed || evidence.parentSessionId !== this.acpSessionId
-      || evidence.childSessionId === evidence.parentSessionId) return;
+      || evidence.childSessionId === evidence.parentSessionId) return false;
     const toolCallId = evidence.childSessionId;
     const child = this.toolCalls.readRunningNativeChild(toolCallId);
     if (evidence.status === 'running') {
-      if (child || !this.waitingForResponse || this.isCurrentTurnGenerationClosed()) return;
-      this.toolCalls.handleRawUpdate({ sessionUpdate: 'tool_call', toolCallId, status: 'in_progress',
+      if (child || !this.waitingForResponse || this.isCurrentTurnGenerationClosed()) return false;
+      return this.toolCalls.handleRawUpdate({ sessionUpdate: 'tool_call', toolCallId, status: 'in_progress',
         title: evidence.label, kind: 'SubAgent', rawInput: { description: evidence.label },
         toolMetadata: { nativeSubagent: { kind: 'launch' } } });
     } else if (child) {
       this.toolCalls.handleRawUpdate({ sessionUpdate: 'tool_call_update', toolCallId, status: evidence.status }, child.turnId);
+      return true;
     }
+    return false;
   }
 
   private readNativeChildUpdateContext(
