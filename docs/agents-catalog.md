@@ -230,6 +230,14 @@ the Happier-tools gate, and turning status off leaves "Plan steps" to
 `planStepsGuidance`. A Session preset can override these preferences for its
 launch. For example, the built-in Work preset turns off plan-steps guidance.
 
+In 0.3 development, the Claude plugin declares `AskUserQuestion` through its
+coding prompt behavior. With response options enabled, the shared composer
+points Claude at the native tool for decisions needed in the current turn when
+the runtime exposes it. Final-reply buttons cover optional next steps or a
+question without the native tool. Required output formats take precedence over
+response buttons. The Happier decision-request tool remains available for
+decisions the session needs to track beyond the current reply.
+
 Before a Session opens, the UI reads the configured runtime through the plugin's
 `sessionExtras` behavior declaration and the shared registry resolver. A declaration
 can omit `outputKey` when it selects a runtime without adding a spawn option;

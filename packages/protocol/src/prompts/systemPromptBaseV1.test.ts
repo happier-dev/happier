@@ -8,6 +8,13 @@ import { buildExecutionRunResultContractPrompt, decodeExecutionRunProfileResult 
 import { buildCodingSessionPromptPlanBaseV1 } from './buildAppendSystemPromptBaseV1.js';
 
 describe('native prompt echo display text', () => {
+  it('removes native question and tracked decision guidance from displayed input', () => {
+    const prefix = buildHappierBaseSystemPromptV1({ nativeQuestionTool: 'AskUserQuestion' });
+    expect(prefix).toContain('# Asking the user');
+    expect(readSessionInputPromptUserTextV1(`${prefix}\n\nCheck the build.`)).toBe('Check the build.');
+    expect(readSessionInputPromptUserTextV1(`${prefix}\n\nCheck the build.`.replace(/\s+/g, ' '))).toBe('Check the build.');
+  });
+
   it('recognizes a wrapped excerpt of generated Bot title guidance', () => {
     const guidance = buildHappierSessionTitleGuidanceV1({ createdAsBot: true });
     const excerpt = guidance.split(' to choose a short persona name')[0] ?? '';

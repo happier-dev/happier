@@ -88,6 +88,32 @@ function createCredentials(): DataKeyCredentials {
 }
 
 describe('resolveEffectiveCodingPromptText', () => {
+  it('uses the installed Claude question declaration while honoring the response options preference', async () => {
+    const input = {
+      toolDelivery: 'native_mcp' as const,
+      profileId: null,
+      memoryRecallGuidanceEnabled: false,
+    };
+    const claude = await resolveEffectiveCodingPromptText({ ...input, agentId: 'claude' });
+    expect(claude).toMatch(/if .*AskUserQuestion.*available/i);
+    expect(claude).toContain('optional next steps');
+    expect(claude).toContain('<options>');
+    expect(claude).toContain('required output format');
+    expect(claude).not.toContain('# Plan mode with options');
+    expect(claude).toMatch(/tracked decision.*session_needs_you_raise/i);
+
+    const other = await resolveEffectiveCodingPromptText({ ...input, agentId: 'codex' });
+    expect(other).toContain('# Plan mode with options');
+    expect(other).not.toContain('AskUserQuestion');
+
+    const disabled = await resolveEffectiveCodingPromptText({
+      ...input, agentId: 'claude', settings: { codingPromptBehaviorV1: { responseOptions: 'disabled' } },
+    });
+    expect(disabled).not.toContain('<options>');
+    expect(disabled).not.toContain('# Asking the user');
+    expect(disabled).toContain('session_needs_you_raise');
+  });
+
   it('delivers one Session helper block after the shared base on the shell bridge', async () => {
     const result = await resolveEffectiveCodingPromptPlan({ settings: {}, profileId: null,
       toolDelivery: 'shell_bridge', toolDeliverySessionId: 'session', toolDeliveryDirectory: '/repo',

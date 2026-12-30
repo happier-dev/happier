@@ -12,6 +12,7 @@ export function buildCodingSessionPromptPlanBaseV1(args: Readonly<{
   sessionCompactionToolAvailable?: boolean;
   sessionCompactionToolName?: string;
   sessionTaskGuidance?: HappierSessionTaskGuidanceV1;
+  nativeQuestionTool?: 'AskUserQuestion';
   sessionMetadata?: unknown;
   sessionTitled?: boolean;
   createdAsBot?: boolean;
@@ -27,6 +28,7 @@ export function buildCodingSessionPromptPlanBaseV1(args: Readonly<{
         sessionCompactionToolAvailable: args.sessionCompactionToolAvailable,
         sessionCompactionToolName: args.sessionCompactionToolName,
         sessionTaskGuidance: args.sessionTaskGuidance,
+        nativeQuestionTool: args.nativeQuestionTool,
         sessionMetadata: args.sessionMetadata,
         ...(args.sessionTitled === undefined ? {} : { sessionTitled: args.sessionTitled }),
         createdAsBot: args.createdAsBot,

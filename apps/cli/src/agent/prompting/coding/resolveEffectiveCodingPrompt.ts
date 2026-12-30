@@ -20,7 +20,7 @@ import {
   resolveCliPromptStackSystemAppendBlocks,
   type CliPromptStackSystemAppendInput,
 } from '@/agent/prompts/library/resolveCliPromptStackSystemAppendBlocks';
-import { resolveCodingProviderBehaviorBlocks, resolveCodingSessionTaskGuidance } from './providerPromptBehaviorRegistry';
+import { readCodingProviderNativeQuestionTool, resolveCodingProviderBehaviorBlocks, resolveCodingSessionTaskGuidance } from './providerPromptBehaviorRegistry';
 import { resolveCodingToolDeliveryBlocks } from './toolDeliveryPromptRegistry';
 import { loadAccountLaunchProfileArtifacts, readProfileCollectionFromAccountSnapshot, readProfileSettingsForAccount } from '@/settings/profiles/readProfilesFromAccountSettings';
 import { isSessionAgentChangeTitleToolAvailable, isSessionAgentToolAvailable } from '@/agent/tools/happierTools/resolveSessionNativeToolBridge';
@@ -326,6 +326,7 @@ export async function resolveEffectiveCodingPromptPlan(
     accountSettings: settings, codingPromptBehavior,
   });
   const basePlan = buildCodingSessionPromptPlanBaseV1({
+    nativeQuestionTool: readCodingProviderNativeQuestionTool(args.agentId),
     settings: basePromptSettings,
     base: args.baseOverride === null ? '' : args.baseOverride,
     happierToolsAvailable: toolDelivery !== 'unsupported',

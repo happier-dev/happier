@@ -418,6 +418,7 @@ export const CLAUDE_PLUGIN = definePlugin({
           // host projects it through the one catalog-entry hook owner.
           agentCliSystemTool: { toolId: 'claude-cli' },
           codingPromptBehavior: {
+            nativeQuestionTool: 'AskUserQuestion',
             blocks: [{
               id: 'provider.claude.ask_user_question_isolation',
               text: [
