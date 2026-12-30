@@ -19,10 +19,10 @@ import { parseDecryptedSessionMetadata } from '@/sync/engine/sessions/parsePlain
 const settingWrites = vi.hoisted(() => ({ calls: [] as Array<{ address: unknown; value: unknown }> }));
 vi.mock('@/components/settings/catalog/useSettingActionWriter', async (importOriginal) => ({
     ...await importOriginal<typeof import('@/components/settings/catalog/useSettingActionWriter')>(),
-    useSettingActionWriter: () => async (address: unknown, value: unknown) => {
+    useSettingActionWriter: () => Object.assign(async (address: unknown, value: unknown) => {
         settingWrites.calls.push({ address, value });
         return { ok: true, result: {} };
-    },
+    }, { isCurrent: () => true, isAccountCurrent: () => true }),
 }));
 
 let translationPrefix = 'en';
@@ -301,7 +301,7 @@ describe('cockpit tab bars', () => {
         </InjectedAuthProvider>;
         const screen = await renderRealScreen(content('chat'));
         const native = screen.findByType(SystemTabBar);
-        expect(native.props.items.map((item: { id: string }) => item.id)).toEqual(['browse', 'git', 'companion', 'terminal', 'more']);
+        expect(native.props.items.map((item: { id: string }) => item.id)).toEqual(['companion', 'browse', 'git', 'more']);
         expect(native.props.selectedId).toBe('more');
         const chatSelected = () => screen.findHostByTestId('session-phone-page-strip:chat')?.props.accessibilityState?.selected;
         expect(chatSelected()).toBe(true);
@@ -386,7 +386,7 @@ describe('cockpit tab bars', () => {
         try {
             const preview = await renderRealScreen(renderPreview({ orderedIds: [], placements: {} }));
             expect(preview.findHostByTestId('session-cockpit-preview-tab-git')).not.toBeNull();
-            await preview.update(renderPreview({ orderedIds: ['terminal', 'browse'], placements: { git: 'hidden', tabs: 'overflow' } }));
+            await preview.update(renderPreview({ orderedIds: ['terminal', 'browse'], placements: { terminal: 'pinned', git: 'hidden', tabs: 'overflow' } }));
             expect(preview.findHostByTestId('session-cockpit-preview-tab-git')).toBeNull();
             expect(preview.findHostByTestId('session-cockpit-preview-tab-terminal')).not.toBeNull();
             expect(preview.findHostByTestId('session-cockpit-preview-tab-tabs')).toBeNull();
@@ -956,7 +956,7 @@ describe('cockpit tab bars', () => {
             />,
         );
 
-        for (const id of ['chat', 'browse', 'git', 'companion', 'terminal']) {
+        for (const id of ['chat', 'companion', 'browse', 'git']) {
             expect(screen.findHostByTestId(`session-cockpit-tab-${id}`)).toBeTruthy();
         }
         expect(screen.findHostByTestId('session-cockpit-tab-tabs')).toBeNull();
@@ -964,7 +964,7 @@ describe('cockpit tab bars', () => {
         const items = (await openMore(screen, 'session')).props.items as readonly Record<string, unknown>[];
         // One More presentation for every detail kind (orchestrator ruling 11-04): what is behind More,
         // pages before companions, never a second copy of the bar, then Customize.
-        expect(items.map((item) => item.id)).toEqual(expect.arrayContaining(['tabs', 'navigation', 'browser', 'services', 'customize']));
+        expect(items.map((item) => item.id)).toEqual(expect.arrayContaining(['tabs', 'terminal', 'navigation', 'browser', 'services', 'customize']));
         const behind = items.filter((item) => item.category !== 'pinned').map((item) => item.id);
         expect(behind).not.toContain('git');
         expect(behind).not.toContain('browse');
@@ -978,7 +978,7 @@ describe('cockpit tab bars', () => {
     it('renders shared placement ordering and omits hidden tools from the bar and More', async () => {
         surfacePlacementsState.value = { sessionTabBar: {
             orderedIds: ['terminal', 'browse', 'git'],
-            placements: { git: 'hidden', companion: 'overflow', tabs: 'hidden' },
+            placements: { terminal: 'pinned', git: 'hidden', companion: 'overflow', tabs: 'hidden' },
         } };
         const { SessionCockpitTabBar } = await import('./SessionCockpitTabBar');
         const screen = await renderScreen(<MountedSessionCockpitTabBar sessionId="sess_1" activeSurface="chat"
@@ -1093,7 +1093,7 @@ describe('cockpit tab bars', () => {
         const menu = await openMore(screen, 'session');
         const items = menu.props.items as readonly Record<string, unknown>[];
         const pinnedRows = items.filter((item) => item.category === 'pinned').map((item) => item.id);
-        expect(pinnedRows).toEqual(expect.arrayContaining(['browse', 'git', 'companion', 'terminal']));
+        expect(pinnedRows).toEqual(['companion', 'browse', 'git']);
         expect(menu.props.categoryTitles).toEqual({ pinned: 'en:phoneNav.bar.pinnedSection' });
         const ids = items.map((item) => item.id);
         expect(ids.indexOf('git')).toBeGreaterThan(ids.indexOf('services'));
