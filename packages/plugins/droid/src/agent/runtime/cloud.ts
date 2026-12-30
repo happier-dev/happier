@@ -272,6 +272,7 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
         sending = false;
       }
       computerId = accepted.computerId;
+      messagePages.clear();
       active = { turnId: input.delivery.turnId, messageId: accepted.messageId };
       if (sessionId === null) {
         sessionId = accepted.sessionId;
@@ -331,9 +332,9 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
           computerId = status.computerId;
           query.set('computerId', computerId);
         }
-        // The host cursor acknowledges everything before it. Keep those pages
-        // only while their prompt can still be needed to attribute new answers.
-        if (!turn || turn.terminalTurn) {
+        // A provider terminal can be replayed until the host saves its reply.
+        // Keep the accepted prompt's page for attribution until the turn is replaced.
+        if (!turn) {
           for (const cursor of messagePages.keys()) {
             if (cursor === after) break;
             messagePages.delete(cursor);

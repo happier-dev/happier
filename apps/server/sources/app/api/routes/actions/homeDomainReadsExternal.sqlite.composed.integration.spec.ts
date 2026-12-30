@@ -598,13 +598,16 @@ describe('External Home-domain reads on an encrypted Account', () => {
         () => exerciseHomeCloudRuntime({ ...devinControl, control: 'terminal stop' }), 300_000);
     it('saves a Devin answer on the next observation when its first save fails',
         () => exerciseHomeCloudRuntime({ ...devinControl, answerSaveFails: true }), 300_000);
+    it('saves and anchors a paged Droid answer after the first save fails',
+        () => exerciseHomeCloudRuntime({ ...droidControl, droidAnswerSaveFails: true }), 300_000);
     it.each(homeCloudRuntimeCases)('$name', exerciseHomeCloudRuntime, 300_000);
 
     async function exerciseHomeCloudRuntime({
         agent, service, environment, origin, refusal, ...delivery
     }: (typeof homeCloudRuntimeCases)[number] | (typeof devinControl & (
         { control: 'capability' | 'unsupported' | 'abort' | 'terminal stop' } | { answerSaveFails: true }
-    )) | (typeof droidControl & ({ heldStop: 'two clients' | 'resume' } | { control: 'abort' }))) {
+    )) | (typeof droidControl & ({ heldStop: 'two clients' | 'resume' } | { control: 'abort' }
+        | { droidAnswerSaveFails: true }))) {
         const startAnswer = 'start' in delivery ? delivery.start : undefined;
         const modelGrant = 'modelGrant' in delivery ? delivery.modelGrant : undefined;
         const sendThrows = 'sendThrows' in delivery && delivery.sendThrows;
@@ -624,7 +627,9 @@ describe('External Home-domain reads on an encrypted Account', () => {
         const readsDevinTurn = answerSaveFails || replyCase || firstFollowUp || restartingDevin || (stopReopen !== undefined && agent === 'devin');
         const heldStop = 'heldStop' in delivery ? delivery.heldStop : undefined;
         const droidAbort = agent === 'droid' && 'control' in delivery && delivery.control === 'abort';
-        const readsDroidTurn = restartingDroid || heldStop !== undefined || droidAbort || (stopReopen !== undefined && agent === 'droid');
+        const droidAnswerSaveFails = 'droidAnswerSaveFails' in delivery;
+        const droidMessageCursors: (string | null)[] = [];
+        const readsDroidTurn = droidAnswerSaveFails || restartingDroid || heldStop !== undefined || droidAbort || (stopReopen !== undefined && agent === 'droid');
         const releaseVendorStop = Promise.withResolvers<void>();
         const stopAndSendOrder: string[] = [];
         let beforeObservation: ((vendorPath: string) => Promise<void>) | undefined;
@@ -776,7 +781,16 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 return Response.json({ sessionId: vendorId, computerId: 'factory-computer', status: droidStatus });
             }
             if (readsDroidTurn && url.pathname === vendorPath + '/messages') {
-                return Response.json({ messages: droidTranscript(), pagination: { hasMore: false, nextCursor: null } });
+                const messages = droidTranscript();
+                if (droidAnswerSaveFails && messages.length > 0) {
+                    const cursor = url.searchParams.get('cursor');
+                    droidMessageCursors.push(cursor);
+                    if (cursor === null) return Response.json({
+                        messages: messages.slice(0, 1), pagination: { hasMore: true, nextCursor: '1' },
+                    });
+                    return Response.json({ messages: messages.slice(1), pagination: { hasMore: false, nextCursor: null } });
+                }
+                return Response.json({ messages, pagination: { hasMore: false, nextCursor: null } });
             }
             if (readsDroidTurn && url.pathname === vendorPath + '/elicitations') return Response.json({ elicitations: [] });
             if ((readsDevinTurn || startAnswer || sendThrows) && url.pathname === vendorPath) return Response.json({ ...devin, ...devinState });
@@ -1404,6 +1418,56 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 }, result);
                 expect(result).toHaveBeenCalledExactlyOnceWith({ ok: true, result: observed });
             };
+            if (droidAnswerSaveFails) {
+                const readAnswers = () => db.sessionMessage.findMany({
+                    where: { sessionId, localId: { startsWith: 'droid-reply-' } },
+                    orderBy: { seq: 'asc' }, select: { localId: true, content: true, seq: true },
+                });
+                await vi.waitFor(async () => expect(await readTurns()).toEqual(['in_progress']), { timeout: 30_000 });
+                await refresh();
+                expect(droidMessageCursors.slice(0, 2)).toEqual([null, '1']);
+                await db.$executeRawUnsafe(`CREATE TRIGGER reject_droid_answer BEFORE INSERT ON "SessionMessage"
+                    WHEN NEW."sessionId" = '${sessionId}' AND NEW."localId" = 'droid-reply-1'
+                    BEGIN SELECT RAISE(ABORT, 'fixture Droid answer write failed'); END`);
+                try {
+                    const beforeRefusal = droidMessageCursors.length;
+                    droidSays('Answer to the first prompt');
+                    droidStatus = 'idle';
+                    await refresh({ status: 'unavailable', code: 'target_unavailable' });
+                    expect(droidMessageCursors.slice(beforeRefusal)).toEqual(['1']);
+                    expect(await readAnswers()).toEqual([]);
+                    expect(await readTurns()).toEqual(['in_progress']);
+                } finally {
+                    await db.$executeRawUnsafe('DROP TRIGGER reject_droid_answer');
+                }
+
+                const beforeRetry = droidMessageCursors.length;
+                await refresh();
+                expect(droidMessageCursors.slice(beforeRetry)).toEqual(['1']);
+                await vi.waitFor(async () => expect(await readTurns()).toEqual(['completed']), { timeout: 30_000 });
+
+                droidStatus = 'running';
+                await send('next prompt');
+                await vi.waitFor(async () => expect(await readTurns()).toEqual(['completed', 'in_progress']), { timeout: 30_000 });
+                droidSays('Answer to the next prompt');
+                droidStatus = 'idle';
+                await refresh();
+                await vi.waitFor(async () => expect(await readTurns()).toEqual(['completed', 'completed']), { timeout: 30_000 });
+                await refresh();
+
+                const answers = await readAnswers();
+                expect(answers.map(answer => answer.localId)).toEqual(['droid-reply-1', 'droid-reply-2']);
+                expect(JSON.stringify(answers[0].content)).toContain('Answer to the first prompt');
+                expect(JSON.stringify(answers[1].content)).toContain('Answer to the next prompt');
+                const turns = await db.sessionTurn.findMany({
+                    where: { sessionId, terminalAt: { not: null } }, orderBy: { startedAt: 'asc' },
+                    select: { status: true, transcriptAnchorsJson: true },
+                });
+                expect(turns.map(turn => [turn.status, JSON.parse(turn.transcriptAnchorsJson ?? '{}').finalAssistantMessageSeq]))
+                    .toEqual([['completed', answers[0].seq], ['completed', answers[1].seq]]);
+                expect(submissions).toMatchObject([{ prompt: 'first prompt' }, { prompt: 'next prompt' }]);
+                return;
+            }
             if (answerSaveFails) {
                 await vi.waitFor(async () => expect(await readTurns()).toEqual(['in_progress']), { timeout: 30_000 });
                 const readAnswers = () => db.sessionMessage.findMany({
