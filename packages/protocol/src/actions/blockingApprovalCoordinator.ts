@@ -50,6 +50,8 @@ type BlockingApprovalWaitArgs<Request extends BlockingApprovalRequest = Blocking
   subscribeChanges?: BlockingApprovalChangeSubscription;
   /** A private waiter can receive an admitted decision before its Artifact is observable. */
   observeAfter?: Promise<void>;
+  /** The originating Action owns completion and cancellation of its effect. */
+  effectLifetime?: AbortSignal;
 }>;
 
 export type BlockingApprovalCoordinator = Readonly<{
@@ -77,6 +79,7 @@ export type BlockingApprovalCoordinator = Readonly<{
     requesterApprovalDecision?: RequesterApprovalDecision;
     decisionAuthorization?: DecisionAuthorization;
     tokenExecution?: BlockingApprovalTokenExecution;
+    waitForEffect?: boolean;
   }>) => Promise<Readonly<{ resolved: boolean }>>;
   cancelApproval: (artifactId: string, reason?: string) => void;
   dispose: (reason?: string) => void;
@@ -85,6 +88,7 @@ export type BlockingApprovalCoordinator = Readonly<{
 
 type Waiter = {
   request: BlockingApprovalRequest;
+  effectLifetime?: AbortSignal;
   resolve: (value: BlockingApprovalWaitDecision) => void;
   reject: (error: Error) => void;
   cleanup: () => void | Promise<void>;
@@ -192,7 +196,7 @@ export function createBlockingApprovalCoordinator(): BlockingApprovalCoordinator
   function waitForDecision(args: BlockingApprovalWaitArgs<ApprovalRequest>): Promise<BlockingApprovalConsent>;
   function waitForDecision(args: BlockingApprovalWaitArgs): Promise<BlockingApprovalWaitDecision>;
   function waitForDecision({ artifactId: rawArtifactId, request, signal, readRequest, subscribeChanges,
-    observeAfter }: BlockingApprovalWaitArgs): Promise<BlockingApprovalWaitDecision> {
+    observeAfter, effectLifetime }: BlockingApprovalWaitArgs): Promise<BlockingApprovalWaitDecision> {
     const artifactId = normalizeId(rawArtifactId);
     if (!artifactId) return Promise.reject(new Error('approval_artifact_id_required'));
     if (signal?.aborted) {
@@ -204,6 +208,7 @@ export function createBlockingApprovalCoordinator(): BlockingApprovalCoordinator
       let subscription: ReturnType<BlockingApprovalChangeSubscription> | undefined;
       const waiter: Waiter = {
         request,
+        effectLifetime,
         resolve: (value) => {
           if (settled) { if (value.decision === 'approve') void value.tokenExecution?.dispose(); return; }
           if (value.decision === 'approve' && value.tokenExecution) {
@@ -328,7 +333,7 @@ export function createBlockingApprovalCoordinator(): BlockingApprovalCoordinator
         },
       });
     },
-    resolveBlockingDecision: async ({ artifactId: rawArtifactId, request, decision, decisionAuthority, tokenExecution, requesterApprovalDecision, decisionAuthorization }) => {
+    resolveBlockingDecision: async ({ artifactId: rawArtifactId, request, decision, decisionAuthority, tokenExecution, requesterApprovalDecision, decisionAuthorization, waitForEffect }) => {
       const artifactId = normalizeId(rawArtifactId);
       if (!artifactId) return { resolved: false };
       const waiters = waitersByArtifactId.get(artifactId);
@@ -359,6 +364,12 @@ export function createBlockingApprovalCoordinator(): BlockingApprovalCoordinator
       waitersByArtifactId.delete(artifactId);
       for (const waiter of waiters) {
         waiter.resolve(liveDecision);
+      }
+      if (waitForEffect && liveDecision.decision === 'approve') {
+        await Promise.all([...waiters].map(({ effectLifetime }) => {
+          if (!effectLifetime || effectLifetime.aborted) return;
+          return new Promise<void>(resolve => effectLifetime.addEventListener('abort', () => resolve(), { once: true }));
+        }));
       }
       return { resolved: true };
     },

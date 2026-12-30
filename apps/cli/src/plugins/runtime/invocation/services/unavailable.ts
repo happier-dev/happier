@@ -402,6 +402,7 @@ export const PLUGIN_SERVICE_DESCRIPTORS = Object.freeze({
                             approvalContext: seed.approvalContext,
                             externalActionContext: seed.externalActionContext,
                             sessionAccount: seed.requesterAccount,
+                            approvedCollections: seed.approvedCollections,
                             agentCaller: seed.surface === 'agent' || seed.initiatingActionCaller?.kind === 'session',
                         },
                     }

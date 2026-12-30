@@ -1,4 +1,4 @@
-import { projectRequesterReviewKey, readRequesterReviewKey, readRequesterWorkspaceSyncRows, retainRequesterReviewKey, retainRequesterWorkspaceSyncRows } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { projectRequesterReviewKey, readRequesterReviewKey, readRequesterWorkspaceSyncRows, rebindRequestPluginCollectionQuery, retainRequesterReviewKey, retainRequesterWorkspaceSyncRows } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { openInstalledControllerCodec } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { readExternalActionRequesterPolicy } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { needsKnownAccountSettings, UNREAD_ACCOUNT_SETTINGS_FAILURE } from '@/settings/accountSettings/unreadAccountSettings';
@@ -813,6 +813,7 @@ export function createCliActionHost(params: CliActionExecutorParams):
         if (projected.token !== originalAuthorization.token
           || !sameStrictJsonValue(projected.binding, originalAuthorization.binding)) return null;
         authorization = retainVerifiedExternalActionRequester({ ...retainedRequester, authorization: projected });
+        rebindRequestPluginCollectionQuery(originalAuthorization, authorization);
       }
       copyAdmittedStart(originalAuthorization, authorization);
       const pressedWorkflowMaterial = readPressedWorkflowMaterial(originalAuthorization);

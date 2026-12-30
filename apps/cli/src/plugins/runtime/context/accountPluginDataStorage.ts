@@ -1719,6 +1719,8 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
             });
         };
         const sent = readRequestPluginData(authorization, context?.requesterSessionBootstrap).find(data => data.pluginId === lifecycle.pluginId);
+        const approved = requester?.approvedCollections;
+        const collectionApproval = approved?.collections.find(data => data.pluginId === lifecycle.pluginId);
         return Object.freeze({
             accountBaseUrl,
             accountScopeKey,
@@ -1738,6 +1740,8 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
             createSharingClient,
             post,
             request,
+            collectionApproval,
+            approvedCollectionQuery: approved?.query,
             continueRequestPluginCollection: readRequestPluginCollectionQuery(authorization, context?.requesterSessionBootstrap),
             queryCollections: sent?.queries,
             sentPluginData: sent?.queries && (authorization?.binding.accountEncryptionMode
@@ -2525,6 +2529,8 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                 post,
                 request,
                 sentPluginData: sent,
+                collectionApproval,
+                approvedCollectionQuery,
                 continueRequestPluginCollection,
                 queryCollections,
             } = createBoundRequestContext(lifecycle, binding.requester);
@@ -2968,10 +2974,14 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     return createUnavailableAccountCollection<TDefinition>(COLLECTION_UNDECLARED_CODE);
                 }
 
-                const continued = continueRequestPluginCollection && queryCollections?.includes(collection.contract.collectionId)
-                    ? createContinuedCollectionReads<TDefinition>(collection, lifecycle, continueRequestPluginCollection) : undefined;
-                if (sent) {
-                    const sentCollection = createSentAccountCollection<TDefinition>(collection, sent, lifecycle, randomBytes, continued);
+                const approvedForCollection = collectionApproval?.queries?.includes(collection.contract.collectionId)
+                    ? collectionApproval : undefined;
+                const sentQuery = queryCollections?.includes(collection.contract.collectionId) ? continueRequestPluginCollection : undefined;
+                const query = sentQuery ?? (approvedForCollection ? approvedCollectionQuery : undefined);
+                const continued = query ? createContinuedCollectionReads<TDefinition>(collection, lifecycle, query) : undefined;
+                const collectionData = sent ?? approvedForCollection;
+                if (collectionData) {
+                    const sentCollection = createSentAccountCollection<TDefinition>(collection, collectionData, lifecycle, randomBytes, continued);
                     boundCollections.set(definition, sentCollection);
                     return sentCollection;
                 }

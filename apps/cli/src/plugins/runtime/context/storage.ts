@@ -89,6 +89,7 @@ export type PluginAccountStorageRequester = Readonly<{
     approvalContext?: RpcActionExecutorContext;
     externalActionContext?: PluginExternalActionContext;
     sessionAccount?: SavedSecretOperationContextV1;
+    approvedCollections?: import('@/daemon/sessionEncryption/requesterAccountActionContext').ApprovedAskCollectionData;
     agentCaller?: boolean;
     authority?: RpcActionExecutorContext['authority'];
 }>;

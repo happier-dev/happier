@@ -138,6 +138,8 @@ export type TargetActionCurrentIntentRequest = Readonly<{
   executionOriginV1?: ApprovalExecutionOriginV1;
   requesterConfirmation?: ApprovalRequesterConfirmationV1;
   signal?: AbortSignal;
+  /** The registry's invocation ends this lifetime on completion or cancellation. */
+  effectLifetime?: AbortSignal;
   reportUnavailable?: (reason: TargetActionCurrentIntentUnavailableReason) => void;
   /** Host-private: a daemon-held operation reports its live-only Ask before the person decides. */
   onLiveApprovalRequested?: (artifactId: string) => void | Promise<void>;
@@ -155,6 +157,7 @@ export type TargetActionCurrentIntentResult = Pick<ActionExecuteResult, 'automat
     personReviewed?: boolean;
     /** How a live yes arrived, with what that person's App opened for it. */
     decisionAuthorization?: ActionExecutorContext['externalActionExecutionAuthorization'];
+    approvedCollections?: import('@/daemon/sessionEncryption/requesterAccountActionContext').ApprovedAskCollectionData;
     /** Captured host writer for the caller-visible outcome. */
     settleExecution?: (args: Readonly<{
       artifactId: string;

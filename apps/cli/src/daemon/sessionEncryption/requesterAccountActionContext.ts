@@ -171,6 +171,45 @@ type ApprovedAskPluginData = {
   query?: RequestPluginCollectionQuery;
 };
 const approvedAskPluginData = new WeakMap<ApprovedAskRequester, ApprovedAskPluginData>();
+
+/** Keep the same App-owned continuation when its verified root gains an HTTP projection. */
+export function rebindRequestPluginCollectionQuery(
+  previous: ExternalActionExecutionAuthorizationV1,
+  authorization: ExternalActionExecutionAuthorizationV1,
+): void {
+  const request = approvedAskPluginData.get(previous);
+  if (request?.query) approvedAskPluginData.set(authorization, request);
+}
+
+export type ApprovedAskCollectionData = Readonly<{
+  collections: readonly RequestPluginDataV1[];
+  query?: RequestPluginCollectionQuery;
+}>;
+
+function readRequestPluginCollectionApproval(decider: ExternalActionExecutionAuthorizationV1): ApprovedAskPluginData | undefined {
+  if (decider.binding.accountEncryptionMode !== 'e2ee') return undefined;
+  const request = approvedAskPluginData.get(decider);
+  return request?.query && request.data.some(data => data.queries?.length) ? request : undefined;
+}
+
+export function hasRequestPluginCollectionApproval(decider: ExternalActionExecutionAuthorizationV1): boolean {
+  return readRequestPluginCollectionApproval(decider) !== undefined;
+}
+
+/** The guest's App can open Collections for this one admitted Action. */
+export function readApprovedAskCollectionData(
+  origin: Readonly<{ accountId?: string; serverIdentityId?: string }> | undefined,
+  decider: ExternalActionExecutionAuthorizationV1,
+): ApprovedAskCollectionData | undefined {
+  const { accountId, serverIdentityId } = decider.binding;
+  if (origin?.accountId !== accountId || origin.serverIdentityId !== serverIdentityId) return undefined;
+  const request = readRequestPluginCollectionApproval(decider);
+  if (!request) return undefined;
+  return {
+    collections: request.data.filter(data => data.queries?.length).map(({ pluginId, queries }) => ({ pluginId, kv: [], queries })),
+    get query() { return request.query; },
+  };
+}
 /** An approved Ask runs under the request that asked. What the same person's App sent with their yes goes along. */
 export function retainApprovedAskPluginData(asked: ApprovedAskRequester, decided: ExternalActionExecutionAuthorizationV1): void {
   const accountId = 'binding' in asked ? asked.binding.accountId : asked.attribution.accountId;

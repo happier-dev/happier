@@ -1,8 +1,14 @@
-import { afterEach, expect, it } from 'vitest';
-import { ExternalActionExecutionAuthorizationV1Schema, type TargetActionApprovalRequestV1 } from '@happier-dev/protocol';
+import { afterEach, expect, it, vi } from 'vitest';
+import axios from 'axios';
+import nacl from 'tweetnacl';
+import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
+import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
+import { ExternalActionExecutionAuthorizationV1Schema, normalizePluginAccountCollectionContractV1, type TargetActionApprovalRequestV1 } from '@happier-dev/protocol';
+import { PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/protocol/plugins/data/collectionQueryWireV1';
 import type { RequestPluginDataV1 } from '@happier-dev/protocol/plugins/data/requestPluginDataV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { bindExternalActionExecutionAuthorizationVerifyHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { createTargetActionApprovalDecision } from '@happier-dev/protocol/actions/targetActionApprovalDecision';
 import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 import { admitTargetActionApprovalTransition } from '@happier-dev/protocol/approvals/targetActionApprovalRequestTransition';
@@ -14,8 +20,14 @@ import { PluginError } from '@happier-dev/plugin-sdk';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createTargetActionCurrentIntentAdapter } from '@/session/actions/approvals/targetActionCurrentIntent';
 import { createExternalActionRuntime } from '@/daemon/externalActions/externalActionRuntime.testkit';
-import { readRequestPluginData, requesterActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { hasRequestPluginCollectionApproval, readRequestPluginData, requesterActionContext, retainRequestPluginCollectionQuery } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
+import { createAccountPluginDataStorageHost } from '@/plugins/runtime/context/accountPluginDataStorage';
+import { createPluginInvocationServicesFactory } from '@/plugins/runtime/invocation/services/factory';
+import { createTargetActionHostBindingResolver } from '@/plugins/runtime/hostAccess/resolve';
+import { resolvePluginStorePaths } from '@/plugins/store/paths';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { withTempDir } from '@/testkit/fs/tempDir';
 import { executeContributedAction } from './executeContributedAction';
 
 afterEach(() => getSharedBlockingApprovalCoordinator().dispose());
@@ -220,9 +232,9 @@ it.each([
 const closed = { ok: false as const, errorCode: 'requester_account_material_unavailable', error: 'requester_account_material_unavailable' };
 const savedConnection: RequestPluginDataV1 = { pluginId: 'acme.saved-connection', kv: [{ key: 'connection', entry: { version: 1, value: 'shop' } }] };
 /** A request of the encrypted member, as the computer's owner receives it. */
-function memberRequest(requestId: string, pluginData: RequestPluginDataV1[] = []) {
+function memberRequest(requestId: string, pluginData: RequestPluginDataV1[] = [], accountId = 'member') {
   return Object.assign(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: `root-${requestId}`, binding: {
-    accountId: 'member', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 }, serverIdentityId: 'home',
+    accountId, custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 }, serverIdentityId: 'home',
     machineId: 'machine', installationId: 'installation', actionId: 'action.invoke', requestId, target: { kind: 'machine', machineId: 'machine' },
     accountEncryptionMode: 'e2ee', admittedMachineRole: 'manage', requestEnvelopeDigest: 'a'.repeat(43) } }),
   { requesterAccountProjection: { [requesterActionContext]: { savedSecretOperationContext: {}, retain: () => async () => {},
@@ -355,4 +367,188 @@ it.each([
   expect(call.result).toMatchObject({ matched: true, result: { ok: false, errorCode } });
   expect(call.readQuestion()).toBeNull();
   expect(call.ran).toEqual([]);
+});
+
+it("reads the encrypted guest's Collection when their App answers their Agent's Ask", async () => {
+  await withTempDir('guest-collection-ask-', async scratch => {
+    const pluginId = 'acme.guest-issues';
+    const artifactId = 'guest-issues-ask';
+    const accountId = 'member';
+    const operationId = 'guest-issues-scan';
+    const definition = {
+      id: 'issues', schemaVersion: 1, rowIdField: 'id', identityFields: [],
+      schema: { type: 'object', properties: { id: { type: 'string', maxLength: 64 } }, required: ['id'], additionalProperties: false },
+      serverReadable: ['id'], indexes: [], uiQueries: [], relations: [],
+    } as const;
+    const guestIssue = { id: 'guest-issue' };
+    const installedIssue = { id: 'owner-issue' };
+    const guestHome = 'https://guest.example.test';
+    const guestToken = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.guest`;
+    const guestAccount = createInvocationSavedSecretOperationContextV1({
+      credentials: { token: guestToken, encryption: null }, snapshot: null, serverHttpBaseUrl: guestHome,
+      machineAdmission: { actorAccountId: accountId, custodianAccountId: 'owner' }, isCurrent: async () => true,
+    });
+    const readInstalledCredentials = vi.fn(async () => ({ token: 'installed', encryption: null }));
+    const installedPage = {
+      rows: [{ rowId: installedIssue.id, revision: 1, value: installedIssue }],
+      changeCursor: 1,
+    };
+    const readInstalledCollection = vi.fn(async () => ({ status: 200, data: installedPage }));
+    const accountStorage = createAccountPluginDataStorageHost({
+      contracts: [normalizePluginAccountCollectionContractV1({ pluginId, contribution: { ...definition, migrations: [] } })],
+      readCredentials: readInstalledCredentials,
+      resolveAccountScopeKey: () => 'installed-scope',
+      http: { get: readInstalledCollection, post: readInstalledCollection },
+    });
+    const currentness = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+      expect(url).toBe(guestHome + '/v1/account/encryption/currentness');
+      expect(config?.headers?.Authorization).toBe(`Bearer ${guestToken}`);
+      return { status: 200, data: {
+        mode: 'e2ee', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+        recipientEnvelopeReadiness: { status: 'available' },
+      } };
+    });
+    const homeVerify = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+      expect(url).toBe(guestHome + bindExternalActionExecutionAuthorizationVerifyHttpPathV1('approval.request.decide'));
+      expect(body).toMatchObject({ v: 1, binding: { accountId, actionId: 'approval.request.decide' } });
+      return { status: 200, data: { ok: true } };
+    });
+    const createServices = createPluginInvocationServicesFactory({
+      loggerSink: { write: () => {} }, storagePaths: resolvePluginStorePaths({ happyHomeDir: scratch }), accountStorage,
+    });
+    let handlerError: unknown;
+    const runtime = createExternalActionRuntime('global', pluginId, undefined, undefined,
+      () => ({ serverId: 'home', machineId: 'machine' }), undefined, {
+        createServices: (seed, binding) => createServices({ ...seed, requesterAccount: guestAccount }, binding),
+        resolveHostBinding: createTargetActionHostBindingResolver(),
+      }, 'safe', undefined, {
+        surfaces: ['agent'], approvalInputCustody: 'live_only',
+        inputSchema: { type: 'object', properties: { ask: { type: 'boolean' } }, required: ['ask'], additionalProperties: false },
+        operation: { version: 1, visibility: 'activity', progress: 'indeterminate', presentation: { onStart: 'activity' } },
+        run: async (_input, context) => {
+          try {
+            const page = await context.services.storage.account!.collection(definition).query({ index: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, order: 'desc' });
+            return { rows: page.rows.map(row => row.value) };
+          } catch (error) {
+            handlerError = error;
+            throw error;
+          }
+        },
+      });
+    const host = createHostActionOperationRuntime({
+      machineId: 'machine', serverId: 'home', resolveAccountId: async () => accountId, generateOperationId: () => operationId,
+    });
+    let stored: TargetActionApprovalRequestV1 | null = null;
+    const claimReached = Promise.withResolvers<void>();
+    const allowClaim = Promise.withResolvers<void>();
+    const read = async () => stored && structuredClone(stored);
+    const update = async ({ request }: { request: TargetActionApprovalRequestV1 }) => {
+      if (request.status === 'executing') {
+        claimReached.resolve();
+        await allowClaim.promise;
+      }
+      if (!stored) throw new Error('Expected the guest Ask');
+      const transition = admitTargetActionApprovalTransition(stored, request);
+      if (transition.ok) stored = request;
+      return transition;
+    };
+    const context = {
+      surface: 'agent', runtimeAccountId: accountId, serverId: 'home', serverIdentityId: 'home',
+      authority: 'account_automation',
+      actionCaller: { kind: 'session', sessionId: 'guest-session', starterDepth: 0, turnDepth: 0 },
+    } satisfies ActionExecutorContext;
+    try {
+      const result = await executeContributedAction({
+        runtimeRegistry: runtime, actionId: `${pluginId}/inspect`, input: { ask: true },
+        context: { ...context, approvalInputCustody: 'live_only', observePluginExecution: host.observePluginExecution },
+        approvalContext: context, daemonHoldsApprovalWaiter: true,
+        actionsSettings: normalizeActionsSettingsV1({ v: 1, actions: {
+          [`${pluginId}/actions/inspect`]: { approvalRequiredSurfaces: ['agent'] },
+        } }),
+        requestCurrentIntent: createTargetActionCurrentIntentAdapter({ read, update,
+          create: async (request, onReady) => {
+            stored = request;
+            const created = { artifactId, request };
+            onReady?.(created);
+            return created;
+          } }),
+      });
+      expect(result).toMatchObject({ matched: true, result: { ok: true, result: { status: 'accepted' } } });
+      await expect.poll(read).toMatchObject({
+        status: 'open', executionOriginV1: { accountId, serverIdentityId: 'home', caller: { kind: 'session' } },
+      });
+      expect(await read()).not.toHaveProperty('askedForSavedData');
+      const answer = (authorization: ReturnType<typeof memberRequest>) => {
+        const decisionDeps = {
+          // The Home only opens the guest's approval Artifact for the guest.
+          read: () => authorization.binding.accountId === accountId ? read() : Promise.resolve(null),
+          update,
+          hasDecisionCollectionContinuation: hasRequestPluginCollectionApproval,
+        };
+        return createActionExecutor({
+          ...createUnavailableActionTransportDeps(),
+          targetActionApprovalReplay: createTargetActionApprovalDecision(decisionDeps),
+        }).execute('approval.request.decide', { artifactId, decision: 'approve' },
+          { surface: 'ui', authority: 'present_user', runtimeAccountId: authorization.binding.accountId, serverIdentityId: 'home',
+            externalActionExecutionAuthorization: authorization });
+      };
+      const owner = memberRequest('owner-app', [], 'owner');
+      expect(await answer(owner)).toMatchObject({ ok: false });
+      expect(await read()).toMatchObject({ status: 'open' });
+      const isCurrent = async () => true;
+      const guestApp = memberRequest('guest-app', [{ pluginId, kv: [], queries: [definition.id] }]);
+      const binding = { ...guestApp.binding, actionId: 'approval.request.decide' as const };
+      const appRoot = { v: guestApp.v, token: guestApp.token, binding };
+      const guest = retainVerifiedExternalActionRequester({ isCurrent, authorization: Object.defineProperties(appRoot, {
+        requesterAccountProjection: { value: {
+          accountId, serverId: 'home', accountEncryptionMode: 'e2ee', isCurrent,
+          [requesterActionContext]: {
+            authorization: appRoot, savedSecretOperationContext: guestAccount,
+            invocation: { requesterPolicy: { pluginData: [{ pluginId, kv: [], queries: [definition.id] }] } },
+          },
+        } },
+        requesterHttpProjection: { value: {
+          accountId, serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl: guestHome,
+          accountEncryptionMode: 'e2ee', isCurrent, createRequestHeaders: async () => null,
+        } },
+      }) });
+      const receivingExecutor = createCliActionExecutor({
+        token: guestToken, credentials: { token: guestToken, encryption: null, credentialProvenance: 'stored_session' },
+        sessionId: 'guest-session', mode: 'plain', ctx: null,
+        serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl: guestHome,
+        runtimeActionMachineId: binding.machineId,
+        externalActionMachineInstallationId: 'installation',
+        externalActionMachineRequestPrivateKey: nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(5)).secretKey,
+        pluginActionExecutionOwner: 'current_process',
+        actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }) },
+        targetActionApprovalReplay: createTargetActionApprovalDecision({ read, update,
+          hasDecisionCollectionContinuation: hasRequestPluginCollectionApproval }),
+      });
+      const release = retainRequestPluginCollectionQuery(guest, async () => ({
+        rows: [{ rowId: guestIssue.id, revision: 1, value: guestIssue }], changeCursor: 1,
+      }));
+      // The App's request owns the port. It closes when the decision RPC returns.
+      const decision = receivingExecutor.execute('approval.request.decide', { artifactId, decision: 'approve' }, {
+        surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+        actionRequestId: binding.requestId, runtimeAccountId: accountId, serverId: 'home', serverIdentityId: 'home',
+        defaultSessionMachineId: binding.machineId, externalActionTarget: binding.target,
+        verifyMachineAdmissionCurrent: isCurrent, externalActionExecutionAuthorization: guest,
+      }).finally(release);
+      await Promise.race([claimReached.promise, decision]);
+      allowClaim.resolve();
+      const answerResult = await decision;
+      expect(homeVerify).toHaveBeenCalled();
+      expect(answerResult, JSON.stringify(answerResult)).toMatchObject({ ok: true });
+      const terminal = await host.runner.waitForTerminal({ accountId, machineId: 'machine' }, operationId);
+      expect(terminal, handlerError instanceof Error ? handlerError.stack : JSON.stringify(terminal?.error)).toMatchObject({ state: 'succeeded' });
+      expect(await read()).toMatchObject({ status: 'executed', execution: { ok: true, result: { rows: [guestIssue] } } });
+      expect(readInstalledCredentials).not.toHaveBeenCalled();
+      expect(readInstalledCollection).not.toHaveBeenCalled();
+    } finally {
+      allowClaim.resolve();
+      host.runner.cancel({ accountId, machineId: 'machine' }, operationId);
+      currentness.mockRestore();
+      homeVerify.mockRestore();
+    }
+  });
 });

@@ -623,6 +623,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
         lifetime: PluginInvocationLifetime,
         sharedSaveAdmission?: PluginSharedSaveAdmission,
         currentIntentAdmitted?: Readonly<{ approvedBy?: Readonly<{ accountId: string }>; scopedArtifactId?: string }>,
+        approvedCollections?: PluginInvocationServicesSeed['approvedCollections'],
     ): Promise<TargetActionInvocationResult> {
         const { registration } = indexed;
         const admittedContext = invocation.approvalContext;
@@ -835,6 +836,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                     ...(context ? { approvalContext: admittedReadRoot
                         ? { ...context, admittedReadOnlyContributedAction: true as const } : context } : {}),
                     ...(invocation.requesterAccount ? { requesterAccount: invocation.requesterAccount } : {}),
+                    ...(approvedCollections ? { approvedCollections } : {}),
                     ...(invocation.requesterSavedSecretCustodyWithheld ? { requesterSavedSecretCustodyWithheld: true as const } : {}),
                     ...(invocation.accountUseRefusal ? { accountUseRefusal: invocation.accountUseRefusal } : {}),
                     actionInput: input,
@@ -1212,6 +1214,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
             let operationAcceptance = invocation.operationAcceptance;
             let operationOwnerUpdate = invocation.operationOwnerUpdate;
             let sharedSaveAdmission: PluginSharedSaveAdmission | undefined;
+            let approvedCollections: PluginInvocationServicesSeed['approvedCollections'];
             const lifetime = createPluginInvocationLifetime(AbortSignal.any([
                 registryController.signal,
                 ...(invocation.signal ? [invocation.signal] : []),
@@ -1603,6 +1606,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                         // A saved Allow is the same yes as an answered question.
                         args.currentIntentAdmitted ?? (action.answeredBySavedAllow
                             ? { scopedArtifactId: artifactApprovalScope?.artifactId } : undefined),
+                        approvedCollections,
                     );
                 },
                 ...(params.redactDiagnosticText
@@ -1628,6 +1632,18 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                     throw new PluginError({ code: 'plugin_action_generation_retired', message: 'Shared save Action authority retired' });
                 }
             };
+            const completeAfterSettlement = async () => {
+                try {
+                    await complete();
+                } catch {
+                    logger.warn('Plugin invocation private cleanup failed', {
+                        code: 'plugin_invocation_private_cleanup_failed',
+                        pluginId: diagnosticScope.pluginId,
+                        occurrenceId: diagnosticScope.occurrenceId,
+                        correlationId: diagnosticScope.correlationId,
+                    });
+                }
+            };
             const prepared = await executor.prepare({
                     pluginId: invocation.pluginId, localId: invocation.localId, input: preparedInput.input,
                     surface: invocation.surface,
@@ -1642,7 +1658,9 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                     ...(invocation.requestCurrentIntent ? {
                         requestCurrentIntent: async (request: TargetActionCurrentIntentRequest) => {
                             const reviewedSave = readReviewedSharedSaveAdmission(request.action.input, assertSharedSaveCurrent);
-                            const result = await invocation.requestCurrentIntent!(request);
+                            const result = await invocation.requestCurrentIntent!({ ...request, effectLifetime: lifetime.signal });
+                            approvedCollections = result.status === 'approved' && result.fingerprint === request.fingerprint
+                                ? result.approvedCollections : undefined;
                             sharedSaveAdmission = result.status === 'approved' && result.fingerprint === request.fingerprint
                                 ? reviewedSave : undefined;
                             if (result.status === 'approved' && result.fingerprint === request.fingerprint
@@ -1660,10 +1678,12 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                             return result;
                         },
                     } : {}),
+            }).catch(async error => {
+                await completeAfterSettlement();
+                throw error;
             });
             if (prepared.kind === 'settled') {
-                const result = await settleAutomation(prepared.result);
-                await complete();
+                const result = await settleAutomation(prepared.result).finally(completeAfterSettlement);
                 return { ...prepared, result };
             }
             let runPromise: Promise<TargetActionInvocationResult> | null = null;
@@ -1682,18 +1702,6 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                     const abortFromOperation = () => { lifetime.settleContext(); };
                     options?.signal?.addEventListener('abort', abortFromOperation, { once: true });
                     if (options?.signal?.aborted) abortFromOperation();
-                    const completeAfterSettlement = async () => {
-                        try {
-                            await complete();
-                        } catch {
-                            logger.warn('Plugin invocation private cleanup failed', {
-                                code: 'plugin_invocation_private_cleanup_failed',
-                                pluginId: diagnosticScope.pluginId,
-                                occurrenceId: diagnosticScope.occurrenceId,
-                                correlationId: diagnosticScope.correlationId,
-                            });
-                        }
-                    };
                     runPromise = (async () => {
                         let retainObservation = false;
                         try {

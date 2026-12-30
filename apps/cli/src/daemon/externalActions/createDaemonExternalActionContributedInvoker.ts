@@ -20,7 +20,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import { APPROVAL_REQUESTER_UNAVAILABLE_MESSAGE_V1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { isAccountSettingsContentInvalidError } from '@/settings/accountSettings/accountSettingsRefreshError';
 import { readOriginalRequesterSessionCustodyId } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
-import { readRequesterAccountActionContext, retainApprovedAskPluginData } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { hasRequestPluginCollectionApproval, readRequesterAccountActionContext, retainApprovedAskPluginData } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 
 import { acquireWorkflowApprovalRequester } from '../workflows/requesterCustody';
 import { projectAutomationInvocationCaller, withWorkflowStepAdmissionWitness,
@@ -200,6 +200,7 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
     update: args => targetActionApprovals.targetActionApprovalsUpdate({ ...args, initialRead: preview }),
     now,
     hasLiveInvocation: artifactId => getSharedBlockingApprovalCoordinator().getLiveWaiterCount(artifactId) > 0,
+    hasDecisionCollectionContinuation: hasRequestPluginCollectionApproval,
     isRequesterSourceCurrent,
     executeApproved: async ({ artifactId, request, context, signal, persist, nextTimestamp }) => {
       let approved = request;
