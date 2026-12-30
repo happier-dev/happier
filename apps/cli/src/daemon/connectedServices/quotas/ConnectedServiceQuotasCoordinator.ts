@@ -452,8 +452,7 @@ type GroupSwitchTargetEligibility =
     reason: 'missing_group_reader' | 'group_resolution_failed' | 'selection_unknown' | 'source_quota_unavailable' | 'source_account_usage_unavailable';
     decisionTrace?: unknown;
   }>
-  | Readonly<{ status: 'no_eligible_target'; retryAfterMs: number | null; decisionTrace?: unknown }>
-  | Readonly<{ status: 'no_meaningfully_better_target'; retryAfterMs: number | null; decisionTrace?: unknown }>;
+  | Readonly<{ status: 'no_meaningfully_better_target'; decisionTrace?: unknown }>;
 type QuotaWorkPhase = 'tick' | 'hydrate_group' | 'probe_group' | 'soft_switch' | 'same_account_fanout';
 const CONNECTED_SERVICE_GROUP_QUOTA_PROBE_MAX_CONCURRENCY = 4;
 export type ConnectedServiceQuotaCoordinatorDiagnostic = Readonly<{
@@ -2055,18 +2054,6 @@ export class ConnectedServiceQuotasCoordinator {
     return this.computeQuotaMaterialFingerprint(snapshot);
   }
 
-  private recordNoEligibleSoftSwitchTarget(
-    targetEligibility: Extract<GroupSwitchTargetEligibility, { status: 'no_eligible_target' }>,
-  ): void {
-    this.recordDiagnostic?.({
-      event: 'quota_work_suppressed',
-      phase: 'soft_switch',
-      reason: 'group_exhausted_no_eligible_target',
-      ...(targetEligibility.retryAfterMs === null ? {} : { retryAfterMs: targetEligibility.retryAfterMs }),
-      ...(targetEligibility.decisionTrace === undefined ? {} : { decisionTrace: targetEligibility.decisionTrace }),
-    });
-  }
-
   private recordNoMeaningfullyBetterSoftSwitchTarget(
     targetEligibility: Extract<GroupSwitchTargetEligibility, { status: 'no_meaningfully_better_target' }>,
   ): void {
@@ -2074,7 +2061,6 @@ export class ConnectedServiceQuotasCoordinator {
       event: 'quota_work_suppressed',
       phase: 'soft_switch',
       reason: 'soft_switch_no_meaningfully_better_target',
-      ...(targetEligibility.retryAfterMs === null ? {} : { retryAfterMs: targetEligibility.retryAfterMs }),
       ...(targetEligibility.decisionTrace === undefined ? {} : { decisionTrace: targetEligibility.decisionTrace }),
     });
   }
@@ -2139,9 +2125,11 @@ export class ConnectedServiceQuotasCoordinator {
       }
       const selection = selectConnectedServiceAuthGroupCandidate({ ...switchState,
         requiredModelIds: this.resolveRequiredModelIds?.(input), nowMs: now, reason: 'soft_threshold',
+        allowCurrentProfileRetry: sourceEvidence.status === 'above_threshold',
       });
-      if (!selection.selected) return { status: 'no_meaningfully_better_target', retryAfterMs: null,
-        decisionTrace: selection.decisionTrace };
+      if (!selection.selected || selection.selected.profileId === activeProfileId) {
+        return { status: 'no_meaningfully_better_target', decisionTrace: selection.decisionTrace };
+      }
       if (sourceEvidence.status === 'above_threshold') {
         const primaryProfileId = switchState.policy.strategy === 'priority'
           && switchState.policy.autoRestorePrimaryWhenReset
@@ -2161,7 +2149,6 @@ export class ConnectedServiceQuotasCoordinator {
         }
         return {
           status: 'no_meaningfully_better_target',
-          retryAfterMs: null,
           decisionTrace: {
             activeProfileId,
             reason: 'source_above_threshold',
@@ -2380,10 +2367,6 @@ export class ConnectedServiceQuotasCoordinator {
       if (typeof nextCheckAt === 'number' && input.now < nextCheckAt) {
         continue;
       }
-      this.groupSwitchCheckAtByKey.set(
-        key,
-        input.now + this.groupSwitchCheckMinIntervalMs + this.computeBoundedJitterMs(this.groupSwitchCheckJitterMs),
-      );
       const firstTarget = targets[0];
       if (!firstTarget) continue;
       const observedGroup = input.admittedGroup ?? lifecycleGroups?.get(key);
@@ -2392,18 +2375,9 @@ export class ConnectedServiceQuotasCoordinator {
         serviceId: firstTarget.serviceId,
         groupId: firstTarget.groupId,
       }, observedGroup ?? undefined);
-      if (targetEligibility.status === 'no_eligible_target') {
-        this.recordNoEligibleSoftSwitchTarget(targetEligibility);
-        if (targetEligibility.retryAfterMs !== null) {
-          this.groupSwitchCheckAtByKey.set(key, input.now + targetEligibility.retryAfterMs);
-        }
-        continue;
-      }
+      input.signal?.throwIfAborted();
       if (targetEligibility.status === 'no_meaningfully_better_target') {
         this.recordNoMeaningfullyBetterSoftSwitchTarget(targetEligibility);
-        if (targetEligibility.retryAfterMs !== null) {
-          this.groupSwitchCheckAtByKey.set(key, input.now + targetEligibility.retryAfterMs);
-        }
         continue;
       }
       if (targetEligibility.status === 'unknown') {
@@ -2424,6 +2398,12 @@ export class ConnectedServiceQuotasCoordinator {
           allowedTargets.push(target);
         }
       }
+      input.signal?.throwIfAborted();
+      if (allowedTargets.length === 0 || this.groupSwitchCheckAtByKey.get(key) !== nextCheckAt) continue;
+      this.groupSwitchCheckAtByKey.set(
+        key,
+        this.now() + this.groupSwitchCheckMinIntervalMs + this.computeBoundedJitterMs(this.groupSwitchCheckJitterMs),
+      );
       for (const target of allowedTargets) {
         this.recordDiagnostic?.({
           event: 'quota_work_requested',

@@ -8698,6 +8698,77 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     });
   });
 
+  it.each(['standby first', 'one group read', 'account added after exhaustion', 'keep healthy current'] as const)(
+    'checks in-band pool switches without wasting the interval (%s)', async (scenario) => {
+      let now = 1_000_000;
+      const resetAtMs = now + 1_800_000;
+      const priority = scenario === 'keep healthy current';
+      let memberProfileIds = priority ? ['primary', 'active', 'backup'] : ['active', 'backup'];
+      const serviceId = CODEX_QUALIFIED_SERVICE_ID;
+      const groupId = 'team';
+      const groupGeneration = 1;
+      const accountUsageStore = createProviderAccountUsageStore();
+      const policy = priority ? { strategy: 'priority' as const, autoRestorePrimaryWhenReset: true } : {};
+      const readGroup = vi.fn(async () => buildQualifiedConnectedAccountGroupV4Fixture({
+        memberProfileIds, policy,
+      }));
+      const switchBeforeTurn = vi.fn(async () => ({
+        status: 'switched' as const, activeProfileId: 'backup', generation: 2,
+      }));
+      const coordinator = createQuotaCoordinatorFixture({
+        api: {} as QuotaApi,
+        qualifiedConnectedAccountRuntime: createLegacyTransportQualifiedRuntimeFixture({ readGroup }),
+        credentials: { token: 'happy-token', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) } },
+        now: () => now,
+        randomBytes,
+        accountUsageStore,
+        authGroupSwitchCoordinator: { switchBeforeTurn },
+        groupSwitchCheckMinIntervalMs: 300_000,
+      });
+      const observe = async (profileId: string, remainingPct: number, time: number) => {
+        now = time;
+        const source = { serviceId, groupId, groupGeneration, profileId };
+        const snapshot = buildConnectedGroupProviderAccountUsageSnapshot({ ...source, now, remainingPct });
+        recordGroupMemberAccountUsageFixture(accountUsageStore, { ...source, snapshot });
+        await coordinator.handleAccountUsageChanged({
+          ...source, sessionId: 'source', recordId: snapshot.recordId, snapshot, source: 'in_band',
+        });
+      };
+
+      const seed = (profileId: string, remainingPct: number, resetAt?: number) => {
+        const source = { serviceId, groupId, groupGeneration, profileId };
+        const snapshot = buildConnectedGroupProviderAccountUsageSnapshot({ ...source, now, remainingPct, resetAtMs: resetAt });
+        recordGroupMemberAccountUsageFixture(accountUsageStore, { ...source, snapshot });
+      };
+
+      if (scenario === 'one group read') {
+        await observe('active', 50, now + 1);
+        await observe('backup', 90, now + 1);
+        expect(readGroup).toHaveBeenCalledTimes(2);
+      } else if (scenario === 'standby first') {
+        await observe('backup', 90, now + 1);
+      } else if (scenario === 'account added after exhaustion') {
+        seed('backup', 0, resetAtMs);
+        await observe('active', 0, now + 1);
+        memberProfileIds = ['active', 'backup', 'added'];
+        seed('added', 90);
+      } else {
+        seed('primary', 90);
+        seed('backup', 90);
+        await observe('active', 50, now + 1);
+      }
+      expect(switchBeforeTurn).not.toHaveBeenCalled();
+
+      await observe('active', 0, now + 1);
+
+      expect(switchBeforeTurn).toHaveBeenCalledOnce();
+      expect(switchBeforeTurn).toHaveBeenCalledWith(expect.objectContaining({
+        sessionId: 'source', serviceId, groupId, reason: 'soft_threshold', observedProfileId: 'active',
+      }));
+      if (scenario === 'one group read') expect(readGroup).toHaveBeenCalledTimes(3);
+    },
+  );
+
   it('uses canonical group truth when an in-band sibling still reports a predecessor profile', async () => {
     const now = 1_000_000;
     const softSwitchEligibility = createSoftSwitchEligibilityFixture({
