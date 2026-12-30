@@ -23,10 +23,10 @@ const RUNS_THROUGH_POPOVER_MAX_WIDTH_PX = 400;
 const RUNS_THROUGH_POPOVER_MAX_HEIGHT_PX = 560;
 
 /** The popover names itself and the Agent it routes (lab RT1/RT1p). */
-function resolveRunsThroughPopoverHeader(agentId: string | null | undefined): AgentInputContentPopoverHeader {
+function resolveRunsThroughPopoverHeader(agentId: string | null | undefined, agentTitle?: string): AgentInputContentPopoverHeader {
     const id = typeof agentId === 'string' ? agentId.trim() : '';
-    const core = id && isBundledAgentId(id) ? getAgentCore(id) : null;
-    const agent = core ? formatAgentLikeIdForDisplay(core.id) : id;
+    const core = !agentTitle && id && isBundledAgentId(id) ? getAgentCore(id) : null;
+    const agent = agentTitle || (core ? formatAgentLikeIdForDisplay(core.id) : id);
     return {
         title: t('connectedServices.authChip.popoverTitle'),
         ...(agent ? { description: t('connectedServices.authChip.popoverDescription', { agent }) } : {}),
@@ -45,8 +45,9 @@ export function createConnectedServicesAuthActionChip(params: Readonly<{
     connectedCount: number;
     authSource: ConnectedServicesAuthActionChipSource;
     popoverContent: AgentInputPopoverContent;
-    /** The Agent whose models the popover routes; named in its header. */
+    /** The Agent whose models the popover routes, using its resolved title when available. */
     agentId?: string | null;
+    agentTitle?: string;
     testID?: string;
     pending?: boolean;
     placementId?: string;
@@ -66,7 +67,7 @@ export function createConnectedServicesAuthActionChip(params: Readonly<{
             icon: (tint: string) =>
                 normalizeNodeForView(<Icon name="path" size={AGENT_INPUT_MENU_ICON_SIZE_PX} color={tint} />),
             renderContent: params.popoverContent,
-            header: resolveRunsThroughPopoverHeader(params.agentId),
+            header: resolveRunsThroughPopoverHeader(params.agentId, params.agentTitle),
             maxHeightCap: RUNS_THROUGH_POPOVER_MAX_HEIGHT_PX,
             maxWidthCap: RUNS_THROUGH_POPOVER_MAX_WIDTH_PX,
             scrollEnabled: false,

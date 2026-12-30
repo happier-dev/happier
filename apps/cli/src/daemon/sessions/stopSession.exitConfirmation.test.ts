@@ -15,6 +15,10 @@ import { createSessionStopOperationBarrier } from './sessionStopOperationBarrier
 import { createOnChildExited } from './onChildExited';
 import { logger } from '@/ui/logger';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import type { LegacyHostSessionSystemRecord } from '@happier-dev/protocol';
+import { createSessionSystemRecordPayloadService } from '@/session/systemRecords/sessionSystemRecordPayloadService';
+import { createGuardSessionRunnerStop } from '../guard/actuators/sessionRunnerStop';
+import { createGuardSessionStopReceipt } from '../guard/sessionStopReceipt';
 
 describe.skipIf(process.platform !== 'linux')('Stop exit confirmation', () => {
   it('stops the reported runner and settles its launcher-keyed custody while the launcher is still alive', async () => {
@@ -202,6 +206,69 @@ describe.skipIf(process.platform !== 'linux')('Stop exit confirmation', () => {
     } finally {
       diagnostic.mockRestore();
       kill.mockRestore();
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      await exited;
+    }
+  });
+
+  it('keeps Guard’s failed receipt when a later explicit Stop ends the live runner', async () => {
+    const child = spawn(process.execPath, ['-e', "process.send('ready'); setInterval(() => {}, 1000)", '--',
+      '@happier-dev/cli', '--started-by', 'daemon'], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+    const exited = once(child, 'exit');
+    try {
+      await once(child, 'message');
+      const pid = child.pid!;
+      const identity = await readProcessIdentityByPid(pid);
+      if (identity?.processStartTimeMs === undefined) throw new Error('Owned child identity unavailable');
+      const sessionId = `PID-${pid}`;
+      const at = 1000;
+      let content: LegacyHostSessionSystemRecord['content'] = { t: 'plain', v: {
+        v: 1, at, rule: 'idle_sessions', status: 'requested',
+      } };
+      const records = createSessionSystemRecordPayloadService({
+        sessionId,
+        getStoredContentEncryptionContext: () => ({ mode: 'plain' }),
+        fetchSessionSystemRecord: async ({ namespace, localId }) => ({
+          id: 'record', sessionId, namespace, localId, kind: 'session_stop.v1', content,
+          createdAt: new Date(at).toISOString(), updatedAt: new Date(at).toISOString(),
+        }),
+        upsertSessionSystemRecord: async record => { content = record.content; },
+      });
+      const receipt = createGuardSessionStopReceipt({ at, withAccess: settle => settle({ records }) });
+      const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(pid), pid, startedBy: 'daemon',
+        happySessionId: sessionId, processStartTimeMs: identity.processStartTimeMs, childProcess: child, guardStopReceipt: receipt };
+      const sessions = new Map([[tracked.trackingKey, tracked]]);
+      const onChildExited = createOnChildExited({ trackedSessionsByKey: sessions, spawnResourceCleanupByKey: new Map(),
+        sessionAttachCleanupByKey: new Map(), getApiMachineForSessions: () => null, removeSessionMarkerFn: async () => {} });
+      const stopSession = createStopSession({
+        trackedSessionsByKey: sessions, readHostAttachmentState: async () => ({ status: 'absent' }),
+        waitForTrackedRunnersExit: async () => {
+          await exited;
+          await onChildExited(pid, { reason: 'process-exited', code: child.exitCode, signal: child.signalCode });
+          return !sessions.has(tracked.trackingKey);
+        },
+      });
+      const guardStop = createGuardSessionRunnerStop({ stopSession,
+        withAccess: async () => { throw new Error('A failed Guard Stop must not send a waiting-input activation'); } });
+      const originalKill = process.kill.bind(process);
+      const kill = vi.spyOn(process, 'kill').mockImplementation((target, signal) => {
+        if (target === pid && signal === 'SIGTERM') throw Object.assign(new Error('Native signal refused'), { code: 'EPERM' });
+        return originalKill(target, signal);
+      });
+      try {
+        expect(await guardStop(sessionId, tracked, new AbortController().signal)).toBe(false);
+      } finally {
+        kill.mockRestore();
+      }
+      expect(await readProcessRunState(pid)).toBe('servable');
+      // Record the failed outcome that the Guard actuator publishes after its native Stop returns.
+      await receipt.settle('failed');
+      expect(content).toMatchObject({ t: 'plain', v: { status: 'failed' } });
+
+      expect(await stopSession(sessionId, { stopIntent: 'explicit_stop' })).toEqual({ status: 'stopped' });
+      expect(await readProcessRunState(pid)).toBe('dead');
+      expect(content).toMatchObject({ t: 'plain', v: { status: 'failed' } });
+    } finally {
       if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
       await exited;
     }

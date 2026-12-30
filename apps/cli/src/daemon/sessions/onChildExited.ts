@@ -305,7 +305,7 @@ export function createOnChildExited(params: Readonly<{
           await params.observeSessionScopeExit?.(tracked);
           if (lifetime) lifetime.scopeExitObserved = true;
         }
-        await tracked.guardStopReceipt?.settle('stopped');
+        await tracked.guardStopReceipt?.settleOnRunnerExit();
       } catch (error) {
         logger.warn('[DAEMON RUN] Session exit evidence settlement unavailable; retaining exit custody', { pid, error });
         return;

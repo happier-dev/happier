@@ -2009,15 +2009,17 @@ export function useSessionComposerController({
         ));
         const agentCatalogEntry = entry?.agentCatalogEntry;
         const identity = agentCatalogEntry?.identity ?? (agentCatalogEntry ? parseQualifiedPluginContributionKey(agentCatalogEntry.qualifiedId) : null);
+        const label = entry?.title ?? intent.selection.agentId;
         return {
             agentId: intent.selection.agentId,
             authoringTarget: agentCatalogEntry && identity ? {
                 agentId: agentCatalogEntry.agentId,
+                agentTitle: label,
                 agentIdentity: identity,
                 connectedAccounts: agentCatalogEntry.connectedAccounts,
             } : null,
             backendTargetKey: inSessionAgentPicker.agentPickerSelectedOptionId ?? undefined,
-            label: entry?.title ?? intent.selection.agentId,
+            label,
             agentCatalogEntry: entry?.agentCatalogEntry ?? null,
             sessionModeDescriptor: agentCatalogEntry?.sessionModeDescriptor ?? null,
             agentIdentity: entry?.agentCatalogEntry?.identity ?? null,

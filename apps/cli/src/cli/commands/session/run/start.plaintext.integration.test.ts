@@ -55,6 +55,42 @@ describe('happier session run start (plaintext integration)', () => {
     expect(parsed, JSON.stringify(parsed)).toMatchObject({ ok: false, error: { code: 'execution_run_target_unavailable' } });
   });
 
+  it('tells a guest where a refused Run can start and preserves the refusal in JSON', async () => {
+    const startMethod = `${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_START}`;
+    const guestHome = await startSessionCommandHome(mockIo, {
+      sessionId, mode: 'plain', active: true, machineOwner: 'account-integration-2',
+      answer: ({ method }) => method === startMethod ? {
+        ok: false, errorCode: 'target_not_local', error: 'target_not_local',
+        details: { phase: 'target_session_locality' },
+      } : undefined,
+    });
+    recipientHome = guestHome;
+
+    const { handleSessionCommand } = await import('../handleSessionCommand');
+    const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const previousExitCode = process.exitCode;
+    try {
+      const parsed = await guestHome.run(agentRun);
+      expect(parsed).toMatchObject({ ok: false, kind: 'session_run_start', error: { code: 'target_not_local' } });
+      expect(parsed.data).toBeUndefined();
+      expect(process.exitCode).toBe(1);
+
+      await handleSessionCommand(agentRun, {
+        readCredentialsFn: async () => ({ token: guestHome.token, encryption: null }),
+      });
+
+      expect(process.exitCode).toBe(1);
+      expect(guestHome.calls.map(({ method }) => method)).toEqual([startMethod, startMethod]);
+      expect(stderr).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.stringContaining('start the Run from a Session on your own Machine.'),
+      );
+    } finally {
+      stderr.mockRestore();
+      process.exitCode = previousExitCode;
+    }
+  });
+
   it('passes a different model through to the Session when its owner starts the Run', async () => {
     const parsed = await home.run([...agentRun, '--input-json', '{"modelId":"other-model"}']);
 

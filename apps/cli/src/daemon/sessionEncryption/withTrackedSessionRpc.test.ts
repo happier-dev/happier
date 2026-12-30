@@ -420,6 +420,7 @@ describe('tracked Session Guard notice acknowledgement lifetime', () => {
         await expect(owner.requestGuardStop(notice.signal)).resolves.toBe(true);
         notice.abort();
         expect(owner.receipt()?.content).toMatchObject({ t: 'plain', v: { status: 'requested' } });
+        owner.tracked.guardStopReceipt?.admitStop();
         owner.tracked.stopRequestedAtMs = Date.now();
         if (mode !== 'original') {
           const { previous } = await owner.replaceRequester(mode === 'recovered' ? 'guest' : 'outsider');

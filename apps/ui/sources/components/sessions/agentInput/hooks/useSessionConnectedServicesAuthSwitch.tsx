@@ -583,6 +583,7 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
     /** Undefined is unarmed; null is an armed target whose catalog is unavailable. */
     armedAuthoringTarget?: Readonly<{
         agentId: string;
+        agentTitle: string;
         agentIdentity: PluginContributionIdentityV1;
         connectedAccounts: readonly PluginProjectedAgentConnectedAccountPurposeV2[];
     }> | null;
@@ -1339,7 +1340,8 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
                     subtitle: !defaultsReady ? unavailableLabel : warningKey ? t(warningKey) : undefined,
                     disabled: true,
                 }]} />,
-                agentId: params.agentId,
+                agentId: target.agentId,
+                agentTitle: params.armedAuthoringTarget?.agentTitle,
                 testID: 'session-connected-services-auth-chip',
             });
         }
@@ -1384,6 +1386,7 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
                 args, armedNote, routePresentation ? readRunningRoute(routePresentation) : undefined,
             ),
             agentId: params.agentId,
+            agentTitle: params.agentTitle,
             testID: 'session-connected-services-auth-chip',
         });
     }, [
@@ -1420,6 +1423,7 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
         resolveServiceTitle,
         routePresentation,
         params.agentId,
+        params.agentTitle,
         supportedConnectedServiceIds,
     ]);
 

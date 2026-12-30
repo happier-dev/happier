@@ -93,10 +93,16 @@ export function createComputerSessionStop(input: Readonly<{
 /** The guard stops exactly the runner it judged, while its reason still holds. */
 export function createGuardSessionRunnerStop(input: Parameters<typeof createComputerSessionStop>[0]) {
   const stop = createComputerSessionStop(input);
-  return async (sessionId: string, tracked: TrackedSession, signal: AbortSignal): Promise<boolean> =>
-    isTerminalHostPhysicallyRetiredStopResult(await stop(sessionId, tracked, {
+  return async (sessionId: string, tracked: TrackedSession, signal: AbortSignal): Promise<boolean> => {
+    const receipt = tracked.guardStopReceipt;
+    return isTerminalHostPhysicallyRetiredStopResult(await stop(sessionId, tracked, {
       expectedTrackedRunner: { tracked, sessionRunnerPid: tracked.sessionRunnerPid,
         processStartTimeMs: tracked.processStartTimeMs, processCommandHash: tracked.processCommandHash },
-      beforeSignalExactTrackedRunner: () => !signal.aborted,
+      beforeSignalExactTrackedRunner: () => {
+        if (signal.aborted) return false;
+        receipt?.admitStop();
+        return true;
+      },
     }));
+  };
 }

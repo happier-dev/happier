@@ -295,6 +295,16 @@ export function createStopSession(params: Readonly<{
       const expected = expectedTrackedSessionsByPid.get(pid);
       return expected ? trackedSessionsByKey.get(expected.trackingKey) : undefined;
     };
+    const stoppedByPerson = options?.stoppedByPerson || options?.stopIntent === 'explicit_stop' ? true : undefined;
+    const claimSignalAuthority = async (pid: number, continuesAdmittedStop?: boolean): Promise<boolean> => {
+      const current = currentTrackedForCapturedPid(pid);
+      if (!current || !isCapturedTrackedRunnerCurrent(pid)) return false;
+      if (await options?.beforeSignalExactTrackedRunner?.(current, continuesAdmittedStop) === false
+        || !isCapturedTrackedRunnerCurrent(pid)) return false;
+      // A fresh explicit Stop takes over this runner. An End already reported by a host still belongs to its observer.
+      if (stoppedByPerson && !current.hostedSession?.hasReportedCommandEnd()) current.guardStopReceipt?.withdrawStopAdmission();
+      return true;
+    };
     // The host's observer settles the exact launch key.
     const hostedSessionForPid = (pid: number) => {
       const expected = expectedTrackedSessionsByPid.get(pid);
@@ -360,9 +370,7 @@ export function createStopSession(params: Readonly<{
     if (startupLaunches.length > 0 && startupLaunches.length === pidsToStop.length) {
       for (const { pid, session, cancel } of startupLaunches) {
         if (hasSettledHostedEnd(pid)) continue;
-        if (!isCapturedTrackedRunnerCurrent(pid)
-          || await options?.beforeSignalExactTrackedRunner?.(session) === false
-          || !isCapturedTrackedRunnerCurrent(pid)) {
+        if (!await claimSignalAuthority(pid)) {
           if (hasSettledHostedEnd(pid)) continue;
           return incompleteStopSession('runner_signal_incomplete');
         }
@@ -799,16 +807,8 @@ export function createStopSession(params: Readonly<{
       const session = currentTrackedForCapturedPid(pid);
       if (!session || !isCapturedTrackedRunnerCurrent(pid)) continue;
       const isSignalAuthorityCurrent = (): boolean => isCapturedTrackedRunnerCurrent(pid);
-      const claimSignalAuthority = async (): Promise<boolean> => {
-        const current = currentTrackedForCapturedPid(pid);
-        if (!current || !isCapturedTrackedRunnerCurrent(pid)) return false;
-        if (await options?.beforeSignalExactTrackedRunner?.(current) === false) return false;
-        return isCapturedTrackedRunnerCurrent(pid);
-      };
-
       try {
-        if (!await observeStopPhase('signal_authority', claimSignalAuthority)) continue;
-        const stoppedByPerson = options?.stoppedByPerson || options?.stopIntent === 'explicit_stop' ? true : undefined;
+        if (!await observeStopPhase('signal_authority', () => claimSignalAuthority(pid))) continue;
         const hosted = session.hostedSession;
         if (hosted) {
           // The session host ends this Session; a signal to its pid would end every hosted Session.
@@ -960,14 +960,6 @@ export function createStopSession(params: Readonly<{
         // Never force a host pid: the host already reported (or will report) this Session's end.
         const runner = expectedRunnerIdentities.get(pid);
         if (!expectedSession || expectedSession.hostedSession || !runner) continue;
-        const claimForceSignalAuthority = async (): Promise<boolean> => {
-          const current = currentTrackedForCapturedPid(pid);
-          if (!current || !isCapturedTrackedRunnerCurrent(pid)) return false;
-          if (await options?.beforeSignalExactTrackedRunner?.(current, signaledPids.includes(pid)) === false) {
-            return false;
-          }
-          return isCapturedTrackedRunnerCurrent(pid);
-        };
         forceSignaledAny = await forceKillTrackedRunner({
           runner,
           expectedSession,
@@ -976,7 +968,7 @@ export function createStopSession(params: Readonly<{
           // admission. Do not bypass it when this exact runner needs escalation.
           // Disconnected-host recovery without that owner retains tree cleanup.
           tree: !params.ownerRemainder,
-          claimSignalAuthority: claimForceSignalAuthority,
+          claimSignalAuthority: () => claimSignalAuthority(pid, signaledPids.includes(pid)),
           isSignalAuthorityCurrent: () => isCapturedTrackedRunnerCurrent(pid),
           logPidReuseRefusal,
           terminateTargets,

@@ -51,6 +51,7 @@ import {
 import { installConnectedAccountDescriptorProjection } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { applyConnectedAccountCatalogSnapshot } from '@/sync/store/settings/connectedAccountCatalogSnapshot';
 import { SelectionList } from '@/components/ui/selectionList';
+import { AgentInputContentPopover } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
 import { buildNewSessionConnectedServicesSelectionListModel, createConnectedServiceOptionId, foldUnavailableSelectionRows, type ConnectedServicesSelectionOptionAvailability } from '@/components/sessions/new/components/buildNewSessionConnectedServicesSelectionListModel';
 
 const useFeatureEnabledMock = vi.hoisted(() => vi.fn());
@@ -73,6 +74,10 @@ function expectConnectSheet(service: { pluginId: string; localId: string }, acco
 // Socket boundary before those imports through the canonical harness.
 vi.mock('socket.io-client', async (importOriginal) => (
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal)
+));
+
+vi.mock('@/components/ui/popover/Popover', async (importOriginal) => (
+    (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal)
 ));
 
 // Canonical qualified Connected Account service keys used across this suite.
@@ -361,6 +366,7 @@ vi.mock('@/modal', async () => {
 // Leaf import, not the barrel — see the factory-deadlock note above.
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
+    const { en } = await import('@/text/translations/en');
     return createTextModuleMock({
         translate: (key: string, params?: Record<string, unknown>) => {
             if (key === 'errors.errorWithCode') {
@@ -368,6 +374,9 @@ vi.mock('@/text', async () => {
             }
             if (key === 'connectedServices.authChip.connectedCountLabel') {
                 return `Auth: ${String(params?.count ?? '')}`;
+            }
+            if (key === 'connectedServices.authChip.popoverDescription') {
+                return en.connectedServices.authChip.popoverDescription({ agent: String(params?.agent) });
             }
             if (key === 'connectedServicesCollection.accountLabelNumbered') return `${String(params?.service)} account ${String(params?.number)}`;
             if (key === 'connectedServices.purposeTargets.ownSignIn') return `${String(params?.agent)}’s own sign-in`;
@@ -1064,15 +1073,31 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
         const service = { pluginId: consumer.pluginId, localId: 'anthropic' };
         const serviceId = `${service.pluginId}/${service.localId}`;
         const setArmedBinding = vi.fn();
-        const hook = await renderHook(() => useSessionConnectedServicesAuthSwitch({
+        const target = { agentId: 'happier.agent.claude/claude', agentTitle: 'Claude',
+            agentIdentity: consumer, connectedAccounts: [{ purpose: 'primary', service }] };
+        const hook = await renderHook((armed: boolean) => useSessionConnectedServicesAuthSwitch({
             applyBinding: setSessionConnectedServiceAuthBindingMock,
-            sessionId: 'session-1', agentId: 'happier.agent.codex/codex', machineId: 'machine-1',
+            sessionId: 'session-1', agentId: 'codex', agentTitle: 'Codex', machineId: 'machine-1',
             connectedAccounts: CODEX_CONNECTED_ACCOUNTS, sessionMetadata: {},
-            armedAuthoringTarget: { agentId: 'happier.agent.claude/claude', agentIdentity: consumer, connectedAccounts: [{ purpose: 'primary', service }] },
+            armedAuthoringTarget: armed ? target : undefined,
             setArmedBinding,
             settings: { connectedServicesDefaultProfileByServiceId: {} },
             switchingDisabledReason: null,
-        }));
+        }), { initialProps: false });
+        const renderRunsThrough = async () => {
+            const popover = hook.getCurrent().connectedServicesAuthChip?.collapsedContentPopover;
+            if (!popover) throw new Error('Expected the Runs through picker');
+            return renderScreen(<InjectedAuthProvider credentials={null}>
+                <AgentInputContentPopover
+                    open anchorRef={{ current: null }} header={popover.header}
+                    content={popover.renderContent} onRequestClose={() => {}}
+                />
+            </InjectedAuthProvider>);
+        };
+        const currentPicker = await renderRunsThrough();
+        expect(currentPicker.getTextContent()).toContain(t('connectedServices.authChip.popoverDescription', { agent: 'Codex' }));
+        await currentPicker.unmount();
+        await hook.rerender(true);
         await act(async () => { applyConnectedAccountCatalogSnapshot({ serverId: 'server-1', accountId: 'account-a' }, 'purposes', {
             status: 'ready', revision: 1, record: { key: 'purposes', value: { v: 1, bindings: [] } },
         }, true); });
@@ -1085,6 +1110,9 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
             source: 'connected', selection: 'profile', profileId: 'work',
         });
         expect(setSessionConnectedServiceAuthBindingMock).not.toHaveBeenCalled();
+        const armedPicker = await renderRunsThrough();
+        expect(armedPicker.getTextContent()).toContain(t('connectedServices.authChip.popoverDescription', { agent: 'Claude' }));
+        await armedPicker.unmount();
     });
 
     it.each(['work', 'missing-profile', null])('previews the armed qualified Agent purpose default without offering source auth changes (%s)', async (profileId) => {
@@ -1099,6 +1127,7 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
             } } },
             armedAuthoringTarget: withdrawn ? null : {
                 agentId: 'happier.agent.claude/claude', agentIdentity: consumer,
+                agentTitle: 'Claude',
                 connectedAccounts: [{ purpose: 'primary', service }],
             },
             settings: {

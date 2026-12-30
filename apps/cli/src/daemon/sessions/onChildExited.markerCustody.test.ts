@@ -3,6 +3,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { reloadConfiguration } from '@/configuration';
+import type { LegacyHostSessionSystemRecord } from '@happier-dev/protocol';
+import { createSessionSystemRecordPayloadService } from '@/session/systemRecords/sessionSystemRecordPayloadService';
+import { createGuardSessionStopReceipt } from '../guard/sessionStopReceipt';
 import { writeSessionMarker, listSessionMarkers, removeSessionMarker, hashProcessCommand } from '../sessionRegistry';
 import { createOnChildExited } from './onChildExited';
 import { spawnInlineNodeParentWithChild } from '@/testkit/process/spawn';
@@ -21,21 +24,40 @@ it('settles the exact guard receipt before requester resource retirement and ret
   const pid = 54321;
   const order: string[] = [];
   let unavailable = true;
-  const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(pid), pid, happySessionId: `PID-${pid}`, startedBy: 'terminal',
-    guardStopReceipt: { settle: async status => {
-      order.push(status);
+  const sessionId = `PID-${pid}`;
+  const at = 1000;
+  let content: LegacyHostSessionSystemRecord['content'] = { t: 'plain', v: {
+    v: 1, at, rule: 'idle_sessions', status: 'requested',
+  } };
+  const records = createSessionSystemRecordPayloadService({
+    sessionId,
+    getStoredContentEncryptionContext: () => ({ mode: 'plain' }),
+    fetchSessionSystemRecord: async ({ namespace, localId }) => ({
+      id: 'record', sessionId, namespace, localId, kind: 'session_stop.v1', content,
+      createdAt: new Date(at).toISOString(), updatedAt: new Date(at).toISOString(),
+    }),
+    upsertSessionSystemRecord: async record => {
+      order.push('write');
       if (unavailable) throw new Error('Record publication unavailable');
-    } } };
+      content = record.content;
+    },
+  });
+  const guardStopReceipt = createGuardSessionStopReceipt({ at, withAccess: settle => settle({ records }) });
+  guardStopReceipt.admitStop();
+  const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(pid), pid, happySessionId: sessionId,
+    startedBy: 'terminal', guardStopReceipt };
   const sessions = new Map([[tracked.trackingKey, tracked]]);
   const exit = createOnChildExited({ trackedSessionsByKey: sessions,
     spawnResourceCleanupByKey: new Map([[tracked.trackingKey, () => { order.push('cleanup'); }]]),
     sessionAttachCleanupByKey: new Map(), getApiMachineForSessions: () => null });
   await exit(pid, { reason: 'process-missing', code: null, signal: null });
-  expect(order).toEqual(['stopped']);
+  expect(order).toEqual(['write']);
+  expect(content).toMatchObject({ t: 'plain', v: { status: 'requested' } });
   expect(sessions.get(tracked.trackingKey)).toBe(tracked);
   unavailable = false;
   await exit(pid, { reason: 'process-missing', code: null, signal: null });
-  expect(order).toEqual(['stopped', 'stopped', 'cleanup']);
+  expect(order).toEqual(['write', 'write', 'cleanup']);
+  expect(content).toMatchObject({ t: 'plain', v: { status: 'stopped' } });
   expect(sessions.has(tracked.trackingKey)).toBe(false);
 });
 
