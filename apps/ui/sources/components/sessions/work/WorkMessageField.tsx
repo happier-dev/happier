@@ -21,13 +21,18 @@ import { sendNoteToLead } from './sendNoteToLead';
 
 /** What the page under the field needs free at its end, so its last card comes out from below it. */
 export const WORK_MESSAGE_FIELD_SPACE = 96;
+const FIELD_END = 18;
 
 /**
  * Over the end of Work where the chat isn't beside it: one line to whoever leads. Its words are the chat's own draft, so
  * what is begun here goes on there; a draft that carries files stays in the chat and the line begins empty.
  */
-export const WorkMessageField = React.memo(function WorkMessageField(props: Readonly<{ sessionId: string; lifetime: ServerAccountScopeLifetime; ground: string }>) {
-    const { sessionId, lifetime } = props;
+export const WorkMessageField = React.memo(function WorkMessageField(props: Readonly<{
+    sessionId: string; lifetime: ServerAccountScopeLifetime; ground: string;
+    /** How far above the page's end the field begins. It grows with its words, so what stands on it has to follow. */
+    onRise?: (height: number) => void;
+}>) {
+    const { sessionId, lifetime, onRise } = props;
     const { theme } = useUnistyles();
     const { serverId, accountId } = lifetime.scope;
     const [apart, setApart] = React.useState(false);
@@ -61,7 +66,7 @@ export const WorkMessageField = React.memo(function WorkMessageField(props: Read
     return (
         <View pointerEvents="box-none" style={styles.root}>
             <ScrollEdgeFades color={props.ground} size={WORK_MESSAGE_FIELD_SPACE} edges={{ bottom: true }} bottomStyle={{ zIndex: 0 }} />
-            <View style={styles.column}>
+            <View style={styles.column} onLayout={onRise ? event => onRise(Math.round(event.nativeEvent.layout.height) + FIELD_END) : undefined}>
                 {problem ? <FieldErrorText testID="work-message-problem">{problem}</FieldErrorText> : null}
                 <OneLineMessageBox testID="work-message" value={document.text} onChangeText={text => owner.replaceDocument({ ...owner.read().document, text })} agentId={agentId} onSend={send} sending={sending}
                     placeholder={t('sessionWork.computers.writeTo', { name: agentName })} style={shadowLevelStyle(theme.colors.shadowLevels[5])} />
@@ -71,6 +76,6 @@ export const WorkMessageField = React.memo(function WorkMessageField(props: Read
 });
 
 const styles = StyleSheet.create((theme) => ({
-    root: { position: 'absolute', left: 0, right: 0, bottom: 0, zIndex: 12, paddingTop: theme.space.s40, paddingBottom: 18, paddingHorizontal: theme.space.s8, alignItems: 'center' },
+    root: { position: 'absolute', left: 0, right: 0, bottom: 0, zIndex: 12, paddingTop: theme.space.s40, paddingBottom: FIELD_END, paddingHorizontal: theme.space.s8, alignItems: 'center' },
     column: { width: '100%', maxWidth: 620, gap: theme.space.s8 },
 }));

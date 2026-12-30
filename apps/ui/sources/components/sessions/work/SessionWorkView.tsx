@@ -178,6 +178,7 @@ const stylesheet = StyleSheet.create(() => ({
     },
     // What it used is read like a page: its words start on the header's title, not on the list's row edge.
     usedContent: { paddingHorizontal: HAPPIER_WORK_PANE_METRICS.contentInsetPx + 12 },
+    overField: { position: 'absolute', left: 0, right: 0, zIndex: 13 },
     // Nothing started stands where the list will be, in flow: the sections after it (Automations) follow it
     // instead of being pushed to the pane's floor.
     empty: {
@@ -637,6 +638,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
     // On a phone the chat is another screen: the Board carries the line to whoever leads.
     const { selecting } = useWorkSelection();
     const writesHere = phone && showsBoard && !selecting && lifetime;
+    const [fieldRise, setFieldRise] = React.useState(0);
     const showsFlow = view === 'flow' && projection !== null;
     const showsTimeline = view === 'timeline' && projection !== null;
     const showsList = !(showsBoard || showsFlow || showsTimeline || (view === 'map' && workMap));
@@ -1089,9 +1091,10 @@ export const SessionWorkView = React.memo((props: Readonly<{
             </PluginUiScrollActivityProvider>
             </SaveWorkAsTasksContext.Provider>
             </WriteToLeadContext.Provider>
-            {savedWorkLine}
+            {/* One place in the tree for both, so the line isn't mounted again (and doesn't save again) when the view changes. */}
+            <View style={writesHere ? [styles.overField, { bottom: fieldRise }] : null}>{savedWorkLine}</View>
             {projection && fullStateGroups ? <WorkSelectionBar groups={fullStateGroups} pieces={projection.pieces} /> : null}
-            {writesHere ? <WorkMessageField sessionId={props.sessionId} lifetime={lifetime} ground={theme.colors.surface.base} /> : null}
+            {writesHere ? <WorkMessageField sessionId={props.sessionId} lifetime={lifetime} ground={theme.colors.surface.base} onRise={setFieldRise} /> : null}
         </View>
     );
 });
