@@ -227,7 +227,11 @@ export function applyAuthorizedRuntimeAuthFailureSourceBinding(
     return classification;
   }
   return applyConnectedServiceRuntimeAuthFailureSourceBinding(classification, {
-    ...binding, credentialRevision: binding.credentialRevision as ConnectedServiceRuntimeFailureClassification['expectedCredentialRevision'],
+    ...binding,
+    // Routing authority identifies the current account. Only the report identifies its refused credential.
+    credentialRevision: classification.kind === 'auth_expired'
+      ? classification.expectedCredentialRevision
+      : binding.credentialRevision as ConnectedServiceRuntimeFailureClassification['expectedCredentialRevision'],
   });
 }
 
@@ -1270,7 +1274,7 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
   const refreshCredential = groupSelection && input.resolveRegisteredRuntimeAuthFailureSource && !authorizedBinding
     ? null
     : input.refreshConnectedServiceCredentialForRuntimeAuthFailure;
-  const refusedAtMs = classification.expectedCredentialRevision == null && !classification.failingAccessTokenFingerprint
+  const refusedAtMs = recoveryGroupId || (classification.expectedCredentialRevision == null && !classification.failingAccessTokenFingerprint)
     ? readUsageLimitIssueFailureAtMs(classification.runtimeIssueFingerprint)
     : undefined;
   const credentialPreparation = await prepareConnectedServiceRuntimeCredentialRecovery({
@@ -1283,6 +1287,7 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
         credentialRevision: classification.expectedCredentialRevision ?? null,
         accessTokenFingerprint: classification.failingAccessTokenFingerprint ?? null,
         ...(refusedAtMs !== undefined ? { refusedAtMs } : {}),
+        ...(recoveryGroupId ? { poolGroupId: recoveryGroupId } : {}),
       },
     }) : null,
     onRefreshed: async (refresh, _scope, refreshedProfileId) => {

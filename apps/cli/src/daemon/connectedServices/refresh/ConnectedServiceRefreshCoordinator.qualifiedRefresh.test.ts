@@ -130,6 +130,91 @@ describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () 
     }
   });
 
+  it('uses the single-use grant once Home commits it even when the compatibility reader goes away', async () => {
+    const harness = await createBuiltInQualifiedRefreshHarness();
+    createdRegistries.push(harness);
+    const exchange = vi.fn(async () => Response.json({
+      access_token: 'access-new', refresh_token: 'refresh-new', expires_in: 3600,
+    }));
+    vi.stubGlobal('fetch', exchange);
+    const mutate = harness.mutateCredential.getMockImplementation()!;
+    const readCredential = harness.readCredential.getMockImplementation()!;
+    harness.mutateCredential.mockImplementation(async (input) => {
+      const committed = await mutate(input);
+      harness.readCredential.mockImplementation(async (request) => {
+        if (request?.requestPurpose === 'connected-accounts:purpose-binding') throw new Error('Home reader unavailable');
+        return await readCredential(request);
+      });
+      return committed;
+    });
+
+    await expect(harness.coordinator.refreshConnectedServiceCredentialForQuota({
+      serviceId: 'openai-codex', profileId: 'work', force: true,
+    })).resolves.toMatchObject({ kind: 'oauth', oauth: { accessToken: 'access-new', refreshToken: 'refresh-new' } });
+    const accepted = await harness.readCredential();
+    expect(accepted.credentialRevision).toBe(harness.secondRevision);
+    expect(harness.mutateCredential).toHaveBeenCalledOnce();
+    expect(exchange).toHaveBeenCalledOnce();
+
+    harness.readCredential.mockImplementation(readCredential);
+    // Another computer can commit a newer sign-in after the first caller has received its renewal.
+    const laterExpiry = harness.now + 3_600_000;
+    await mutate({ token: 'fixture-only', mutation: {
+      ref: harness.account,
+      authenticationModeId: accepted.authenticationModeId,
+      expectedCredentialRevision: harness.secondRevision,
+      expectedConfigurationRevision: null,
+      refreshLeaseOwnerId: 'other-computer',
+      metadata: accepted.metadata,
+      content: sealQualifiedConnectedAccountContentEnvelope({
+        kind: 'credential', accountMode: 'plain',
+        payload: { v: 1, values: { accessToken: 'access-later', refreshToken: 'refresh-later',
+          providerAccountId: 'work', expiresAtMs: String(laterExpiry) } },
+        randomBytes: (length) => new Uint8Array(length),
+      }),
+    } });
+    await expect(harness.coordinator.refreshConnectedServiceCredentialForSpawnPreflight({
+      serviceId: 'openai-codex', profileId: 'work',
+    })).resolves.toMatchObject({ status: 'not_needed', credentialRevision: harness.thirdRevision });
+    await expect(harness.establishedRuntimeOwner.readMaterialSnapshot({ account: harness.account })).resolves.toMatchObject({
+      credentialRevision: harness.thirdRevision, credential: { values: { accessToken: 'access-later' } },
+    });
+    expect(harness.mutateCredential).toHaveBeenCalledOnce();
+    expect(exchange).toHaveBeenCalledOnce();
+    expect(harness.mutateCredentialHealth.mock.calls.map(([{ patch }]) => patch)).not.toContainEqual(
+      expect.objectContaining({ health: expect.objectContaining({ reconnectRequired: true }) }),
+    );
+  });
+
+  it('starts handing out an accepted renewal while the Home still settles its health', async () => {
+    const handOut = vi.fn(async () => {});
+    const harness = await createBuiltInQualifiedRefreshHarness({ onQualifiedConnectedAccountCredentialUpdated: handOut });
+    createdRegistries.push(harness);
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+      access_token: 'access-new', refresh_token: 'refresh-new', expires_in: 3600,
+    })));
+    const settleHealth = harness.mutateCredentialHealth.getMockImplementation()!;
+    let releaseHealth!: () => void;
+    const pendingHealth = new Promise<void>((resolve) => { releaseHealth = resolve; });
+    harness.mutateCredentialHealth.mockImplementation(async (input) => {
+      await pendingHealth;
+      return await settleHealth(input);
+    });
+    const renewal = harness.coordinator.refreshQualifiedCredential({
+      account: harness.account, expectedCredentialRevision: harness.firstRevision,
+    });
+    try {
+      await vi.waitFor(() => expect(harness.mutateCredentialHealth).toHaveBeenCalledOnce());
+      await expect(harness.readCredential()).resolves.toMatchObject({ credentialRevision: harness.secondRevision });
+      await vi.waitFor(() => expect(handOut).toHaveBeenCalledWith(harness.account, { renewal: {
+        credentialRevision: harness.secondRevision, configurationRevision: null,
+      } }));
+    } finally {
+      releaseHealth();
+      await renewal;
+    }
+  });
+
   it('refuses Claude Direct export on a confirmed profile mismatch and tolerates an unreachable profile', async () => {
     const harness = await createBuiltInQualifiedRefreshHarness({ serviceId: 'claude-subscription' });
     createdRegistries.push(harness);

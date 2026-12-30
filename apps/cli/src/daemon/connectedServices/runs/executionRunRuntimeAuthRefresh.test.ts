@@ -20,6 +20,10 @@ import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resolveConnectedServiceAuthForSpawn } from '../resolveConnectedServiceAuthForSpawn';
 import { createBuiltInQualifiedNativeRefreshHarness } from '../refresh/ConnectedServiceRefreshCoordinator.qualifiedRefresh.testkit';
 import { createExecutionRunConnectedServicesBridge } from './executionRunMaterialization';
+import { classifyConnectedServiceRuntimeFailureForTarget } from '../catalogHooks';
+import { recoverConnectedServiceRuntimeFailure } from '../runtimeAuth/handleConnectedServiceRuntimeAuthFailure';
+import { ConnectedServiceTemporaryThrottleRetryScheduler } from '../runtimeAuth/temporaryThrottleRetryScheduler';
+import { computeConnectedServiceAccessTokenFingerprint } from '../refresh/credentialFreshness/tokenFingerprint';
 
 const path = '/connected-service-run/refresh-runtime-auth';
 const controlToken = 'master';
@@ -66,6 +70,11 @@ async function harness() {
     };
     try {
         const registry = new ConnectedServiceRuntimeRegistry();
+        const temporaryThrottleScheduler = new ConnectedServiceTemporaryThrottleRetryScheduler({
+            store: null,
+            nowMs: Date.now,
+            resume: async () => { throw new Error('A replacement credential should continue without waiting'); },
+        });
         // The parent Session's runner is another process; it answers over local RPC.
         const registerSessionTranscriptSecrets = vi.fn(async (_input: Readonly<{ sessionId: string; values: readonly string[] }>) => {});
         const h = await createBuiltInQualifiedNativeRefreshHarness({ controller: pluginReloadController, happyHomeDir: home, runtimeRegistry: registry,
@@ -87,6 +96,15 @@ async function harness() {
             registerRunTargets: (registration) => { registry.registerRunTarget({ ...registration, pid: registration.runnerPid }); },
             unregisterRunTargets: (runKey) => { registry.unregisterRunKey(runKey); },
             getRunRuntimeTarget: (runKey) => registry.getRunTargetByRunKey(runKey),
+            isRunRecoveryTargetCurrent: (runKey, target, requestedService) =>
+                registry.isRunRecoveryTargetCurrent(runKey, target, requestedService),
+            classifyRuntimeFailure: classifyConnectedServiceRuntimeFailureForTarget,
+            recoverRuntimeFailure: ({ runId, interruptedOriginId, ...failure }) => recoverConnectedServiceRuntimeFailure({
+                ...failure, scope: { kind: 'run', runId },
+                switchCoordinator: null, temporaryThrottleScheduler, nowMs: Date.now,
+                continuation: { interruptedOriginId, resumePromptMode: 'standard', customResumePrompt: null,
+                    recoveryKind: failure.classification.kind },
+            }),
             adoptRunCredentialRevision: (input) => registry.adoptExactCredentialRevisionForRun(input),
             resolveRunCredentialRevisionTarget: (input) => registry.resolveExactRunCredentialRevisionTarget(input),
             resolveDaemonAuthBridge: async (requestedService) => ({ serviceId: requestedService,
@@ -101,6 +119,7 @@ async function harness() {
                         acceptSettledCredentialRevision: context.acceptSettledCredentialRevision,
                         serviceId: requestedService, profileId: selected.kind === 'profile' ? selected.profileId : selected.activeProfileId,
                         refreshAttemptId: request.refreshAttemptId, expectedCredentialRevision: request.expectedCredentialRevision,
+                        refusedCredential: request.refusedCredential,
                     });
                 },
             }),
@@ -141,6 +160,7 @@ async function harness() {
         });
         app = capturedApp;
         return { ...h, bridge: capturedBridge, close, registerSessionTranscriptSecrets,
+            readRunTarget: () => activeRunId ? registry.getRunTargetByRunKey(activeRunId) : null,
             get request() {
                 if (!request) throw new Error('Run fixture activation is not current');
                 return request;
@@ -188,13 +208,13 @@ describe('execution Run runtime auth refresh HTTP authority', () => {
     afterEach(async () => { try { await h?.releaseActivation(); } finally { vi.unstubAllGlobals(); } });
     afterAll(async () => { await h?.close(); });
 
-    it.each(['runner-session', null])('admits failure recovery through the retained Run activation (parent %s)', async (parentSessionId) => {
+    it.each(['runner-session', null])('rejects a foreign failure report through the retained Run activation (parent %s)', async (parentSessionId) => {
         await h.activate(parentSessionId);
         const selection = h.request.selection;
         if (selection.kind !== 'group') throw new Error('Expected the retained group selection');
         const failure = { runId: h.request.runId, runnerPid: h.request.runnerPid, activationId: h.request.activationId,
             nativeResumeId: 'native-checkpoint', interruptedOriginId: 'turn', classification: {
-                kind: 'capacity', serviceId: selection.serviceId, profileId: selection.activeProfileId, groupId: selection.groupId,
+                kind: 'capacity', serviceId: selection.serviceId, profileId: 'other-account', groupId: selection.groupId,
                 groupGeneration: selection.generation, expectedCredentialRevision: h.request.expectedCredentialRevision,
                 limitCategory: 'capacity', quotaScope: 'provider', resetsAtMs: null, retryAfterMs: null,
                 providerLimitId: null, action: null, planType: null, rateLimits: null, source: 'structured_provider_error',
@@ -204,6 +224,46 @@ describe('execution Run runtime auth refresh HTTP authority', () => {
         const response = await h.postFailure(failure);
         expect(response.statusCode).toBe(200);
         expect(response.json()).toMatchObject({ status: 'failed', reason: 'runtime_recovery_source_unavailable' });
+    });
+    it.each(['runner-session', null])('continues a refused native Run with the already-applied sign-in (parent %s)', async (parentSessionId) => {
+        const renewedAccessToken = parentSessionId ? 'renewed-attached-access' : 'renewed-detached-access';
+        const fetch = vi.fn()
+            .mockResolvedValueOnce(oauthResponse(renewedAccessToken))
+            .mockResolvedValueOnce(new Response('{}', { status: 400, headers: { 'content-type': 'application/json' } }));
+        vi.stubGlobal('fetch', fetch);
+        await h.activate(parentSessionId);
+        const { runId, runnerPid, activationId, selection } = h.request;
+        if (selection.kind !== 'group') throw new Error('Expected the retained group selection');
+        const installed = JSON.parse(await readFile(join(h.nativeHome, 'auth.json'), 'utf8'));
+        const failingAccessTokenFingerprint = computeConnectedServiceAccessTokenFingerprint(installed.tokens.access_token);
+        expect((await h.post()).json()).toMatchObject({ result: { status: 'refreshed' } });
+        const renewedCredential = await h.readCredential();
+        expect(fetch).toHaveBeenCalledTimes(1);
+        expect(renewedCredential.credentialRevision).not.toBe(h.request.expectedCredentialRevision);
+        expect(JSON.parse(await readFile(join(h.nativeHome, 'auth.json'), 'utf8')).tokens.access_token === renewedAccessToken).toBe(true);
+        expect(h.readRunTarget()?.connectedServiceSelections[0]?.credentialRevision).toBe(renewedCredential.credentialRevision);
+
+        const result = await h.postFailure({ runId, runnerPid, activationId,
+            nativeResumeId: 'native-checkpoint', interruptedOriginId: `provider-refused-turn:${runId}`,
+            diagnostic: { code: 'codex_provider_authentication_required', severity: 'error', message: 'OAuth token has been invalidated',
+                details: { runtimeAuthClassification: {
+                    kind: 'auth_expired', serviceId: selection.serviceId, profileId: selection.activeProfileId,
+                    groupId: selection.groupId, groupGeneration: selection.generation, failingAccessTokenFingerprint,
+                    source: 'structured_provider_error',
+                } },
+            },
+        });
+
+        expect(result.statusCode).toBe(200);
+        expect(fetch, result.body).toHaveBeenCalledTimes(1);
+        expect(result.json(), result.body).toMatchObject({ status: 'continue', rematerialize: false, input: expect.any(String) });
+        expect((await h.readCredential()).credentialRevision).toBe(renewedCredential.credentialRevision);
+        expect(h.readRunTarget()?.connectedServiceSelections).toContainEqual(expect.objectContaining({
+            kind: 'group', serviceId: selection.serviceId, groupId: selection.groupId, activeProfileId: selection.activeProfileId,
+            generation: selection.generation, credentialRevision: renewedCredential.credentialRevision,
+        }));
+        expect(JSON.parse(await readFile(join(h.nativeHome, 'auth.json'), 'utf8')))
+            .toMatchObject({ tokens: { access_token: renewedAccessToken } });
     });
     it.each(['runner-session', null])('uses real Run scope and rejects master control authority (parent %s)', async (parentSessionId) => {
         vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(oauthResponse()).mockResolvedValueOnce(oauthResponse('access-next')));

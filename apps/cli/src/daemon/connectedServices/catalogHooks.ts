@@ -97,7 +97,8 @@ export async function classifyConnectedServiceRuntimeFailureForTarget(input: Rea
     input.target.connectedServiceSelections,
     resolveCatalogAgentConnectedAccountServiceIds(agentId),
   );
-  if (failure?.kind === 'usage_limit'
+  if (failure && (failure.kind === 'usage_limit'
+    || (failure.kind === 'auth_expired' && failure.failingAccessTokenFingerprint))
     && input.target.connectedServiceSelections.some(selection => selection.serviceId === failure.serviceId)) return failure;
   const adapter = await getConnectedServiceRuntimeAuthAdapter(agentId);
   if (!adapter) return null;

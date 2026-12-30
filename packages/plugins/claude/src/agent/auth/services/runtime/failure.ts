@@ -1,3 +1,4 @@
+import { buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { readClaudeOauthCredentialOrganizationId } from '@happier-dev/plugin-sdk/connected-accounts';
 import { readClaudeNativeAccountIdentity, reconcileClaudeNativeAccountConfig } from '../native/accountIdentity.js';
 import type {
@@ -74,6 +75,7 @@ export type ClaudeConnectedServiceRuntimeFailureClassification = Readonly<{
   groupId: string | null;
   groupGeneration?: number | null;
   expectedCredentialRevision?: string | null;
+  runtimeIssueFingerprint?: string;
   sourceProviderAccountId?: string | null;
   sourceProviderOrganizationId?: string | null;
   providerReportedOrganizationId?: string | null;
@@ -400,6 +402,25 @@ export function classifyClaudeConnectedServiceRuntimeAuthFailure(
     planType: details.planType ?? null,
     rateLimits: details,
     source: 'structured_provider_error',
+  };
+}
+
+export function classifyClaudeSubscriptionRefusal(input: Readonly<{
+  error: Pick<ClaudeSessionRuntimeIssue, 'code' | 'source'>;
+  selection: unknown;
+  occurredAt: number | null;
+  agentTurnId?: string;
+}>): ClaudeConnectedServiceRuntimeFailureClassification | null {
+  const classification = classifyClaudeConnectedServiceRuntimeAuthFailure({
+    ...readSelectionIds(input.selection), error: input.error,
+  });
+  if (!classification || classification.kind !== 'auth_expired' || input.occurredAt === null) return classification;
+  return {
+    ...classification,
+    runtimeIssueFingerprint: buildUsageLimitIssueFingerprint({
+      v: 1, scope: 'primary_session', status: 'failed', agentId: 'claude',
+      ...input.error, occurredAt: input.occurredAt, ...(input.agentTurnId ? { agentTurnId: input.agentTurnId } : {}),
+    }),
   };
 }
 

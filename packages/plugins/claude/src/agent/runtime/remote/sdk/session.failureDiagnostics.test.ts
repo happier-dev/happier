@@ -32,12 +32,14 @@ describe('Claude SDK turn failure diagnostics', () => {
         {
             label: 'a structured HTTP 401 retry',
             message: { type: 'system', subtype: 'api_retry', error: 'authentication_failed',
+                timestamp: '2026-01-03T03:01:00.000Z',
                 error_status: 401, attempt: 1, max_retries: 10, retry_delay_ms: 526 },
             cause: { httpStatus: 401, providerErrorCode: 'authentication_failed' },
         },
         {
             label: 'the native authentication type on an HTTP 401',
             message: { type: 'assistant', error: 'authentication_failed', api_error_type: 'authentication_error',
+                timestamp: '2026-01-03T03:01:00.000Z',
                 api_error_status: 401, message: { role: 'assistant', content: [{ type: 'text', text: 'Invalid key' }] } },
             cause: { httpStatus: 401, providerErrorCode: 'authentication_failed' },
         },
@@ -80,6 +82,7 @@ describe('Claude SDK turn failure diagnostics', () => {
                     code: 'claude_authentication_failed',
                     details: expect.objectContaining({
                         source: 'auth_error',
+                        occurredAt: 'timestamp' in message ? Date.parse(message.timestamp!) : null,
                         failureCause: expect.objectContaining({
                             phase: 'authentication', failureReason: 'authentication_required',
                             ...cause,

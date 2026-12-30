@@ -10,7 +10,7 @@ import type { SessionBrokerApplicationFailureEvidence } from '@/providers/broker
 import { isContinuationLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { isSessionRuntimeIssueSignInFailure, readSessionRuntimeIssueNativeAuthAgentId, runtimeFailureDiagnosticLocalId } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { buildRuntimeAuthRecoveryAttemptTransitionLocalId, buildRuntimeAuthSignInReportId } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
-import { buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import { buildUndatedUsageLimitIssueFingerprint, buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { projectActionFailureCauseV1, readActionFailureCauseV1, readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SESSION_TURN_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isForegroundTurnRuntimeTranscriptEvent, isSessionScopedRuntimeTranscriptEvent } from '@happier-dev/agent-session-host/runtimeTranscriptScope';
@@ -51,6 +51,7 @@ import {
 import { registerRunnerTerminationHandlers } from '@/agent/runtime/lifecycle/runnerTerminationHandlers';
 import { onHostedSessionHandover, sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import type { CapabilitySelectionSynchronizerInput } from '@/agent/runtime/capabilitySelectionSynchronizer';
+import { readDeclaredNativeRuntimeIssueOccurredAt } from '@happier-dev/agent-session-host/nativeRuntimeDiagnostic';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { surfacePrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/surfacePrimarySessionRuntimeIssue';
 import {
@@ -992,7 +993,6 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       };
       if (release) signal.addEventListener('abort', clear, { once: true });
       const reportFailure = async (issue: SessionRuntimeIssueV1) => {
-        const runtimeIssueFingerprint = buildUsageLimitIssueFingerprint(issue);
         const inputLocalId = runtimeForPromptLoop.readTurnStartingInputId?.(event.turnId);
         const usageLimitContinuation = isContinuationLocalId(inputLocalId);
         const requestAuthFailure = isRequestAuthFailure(issue);
@@ -1001,6 +1001,12 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         // Sign-in attribution is for Turn readers. Recovery uses its original evidence.
         const reference = (signInFailure && issue.source === 'auth_error' ? initialIssue.usageLimit : usageLimit)?.connectedService;
         const account = reference && (reference.profileId !== null || reference.groupId !== null) ? reference : null;
+        const pooled = account?.groupId || parsed?.groupId || brokeredPool
+          || (connectedModel && params.isActiveModelAccountPooled?.() === true);
+        // The issue's display clock can be the host event time. An undated refusal cannot prove freshness.
+        const runtimeIssueFingerprint = pooled && readDeclaredNativeRuntimeIssueOccurredAt(event.diagnostic.details) === null
+          ? buildUndatedUsageLimitIssueFingerprint(issue)
+          : buildUsageLimitIssueFingerprint(issue);
         if (connectedModel && !requestAuthFailure && !brokerLimit && !reportsScopedSignInRefusal) return;
         if (brokerLimit || (!account && ((connectedModel && !reportsScopedSignInRefusal) || (!parsed && requestAuthFailure)))) {
           try {

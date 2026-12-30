@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 
 import type { ConnectedServiceAuthGroupSwitchCoordinator } from '../accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator';
+import { readUsageLimitIssueFailureAtMs } from '@/session/usageLimitRecoveryControls/readUsageLimitIssueFailureAtMs';
 import type { ConnectedServiceRuntimeFailureClassification } from './types';
 import type { ConnectedServiceDaemonAuthBridgeRefreshResult } from '../daemonAuthBridgeTypes';
 import { connectedServiceRecoveryScopeKey, type ConnectedServiceRecoveryScope, type ConnectedServiceRuntimeTarget } from '../runtimeRegistry/target';
@@ -371,6 +372,8 @@ export async function handleConnectedServiceRuntimeAuthFailure(input: Readonly<{
         observedProfileId: classification.profileId,
         retryAfterMs: classification.retryAfterMs,
         resetsAtMs: classification.resetsAtMs,
+        refusalObservedAtMs: classification.rejectedInput?.occurredAt
+            ?? readUsageLimitIssueFailureAtMs(classification.runtimeIssueFingerprint),
         replayedFailureObservedAtMs: classification.replayedFailureObservedAtMs,
         usageLimitRecoveryStartedAtMs: classification.usageLimitRecoveryStartedAtMs,
         allowUnprovenUsageLimitRetry: classification.allowUnprovenUsageLimitRetry,

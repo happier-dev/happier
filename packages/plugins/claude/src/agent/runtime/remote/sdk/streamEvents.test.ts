@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { extractToolResultBlocksFromSdkMessage } from './streamEvents.js';
 
 import {
-    hasClaudeAgentSdkDefinitiveSubagentRuntimeAuthFailureEvidence,
+    readClaudeAgentSdkDefinitiveSubagentRuntimeAuthFailureEvidence,
     hasClaudeAgentSdkRuntimeAuthFailureEvidence,
     readClaudeAgentSdkResultFailure,
     readClaudeAgentSdkResultText,
@@ -90,31 +90,31 @@ describe('Claude remote SDK stream event helpers', () => {
             parent_tool_use_id: null,
         })).toBe(true);
 
-        expect(hasClaudeAgentSdkDefinitiveSubagentRuntimeAuthFailureEvidence({
+        expect(readClaudeAgentSdkDefinitiveSubagentRuntimeAuthFailureEvidence({
             ...incidentMessage,
             isSidechain: true,
-        })).toBe(false);
-        expect(hasClaudeAgentSdkDefinitiveSubagentRuntimeAuthFailureEvidence({
+        })).toBeNull();
+        expect(readClaudeAgentSdkDefinitiveSubagentRuntimeAuthFailureEvidence({
             ...incidentMessage,
             isSidechain: true,
             message: {
                 content: [{ type: 'text', text: 'Please run /login · API Error: 401 OAuth access token has been revoked.' }],
             },
-        })).toBe(true);
-        expect(hasClaudeAgentSdkDefinitiveSubagentRuntimeAuthFailureEvidence({
+        })).toMatchObject({ source: 'auth_error' });
+        expect(readClaudeAgentSdkDefinitiveSubagentRuntimeAuthFailureEvidence({
             type: 'assistant',
             isSidechain: true,
             message: {
                 content: [{ type: 'text', text: 'Please run /login · API Error: 401 OAuth access token has been revoked.' }],
             },
-        })).toBe(false);
-        expect(hasClaudeAgentSdkDefinitiveSubagentRuntimeAuthFailureEvidence({
+        })).toBeNull();
+        expect(readClaudeAgentSdkDefinitiveSubagentRuntimeAuthFailureEvidence({
             type: 'assistant',
             isSidechain: true,
             message: {
                 content: [{ type: 'text', text: 'The logs mention: API Error: 401 OAuth access token has been revoked.' }],
             },
-        })).toBe(false);
+        })).toBeNull();
     });
 
     it('keeps provider-owned Claude SDK 401 retries out of runtime auth evidence', () => {

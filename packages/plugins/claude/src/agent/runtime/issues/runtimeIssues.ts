@@ -20,7 +20,7 @@ export const ClaudeSessionRuntimeIssueSchema = zReadonly(zObject({
   status: zLiteral('failed'),
   code: zString().check(zTrim(), zMinLength(1), zMaxLength(256)),
   source: ClaudeSessionRuntimeIssueSourceSchema,
-  occurredAt: zNumber().check(zInt(), zNonnegative()),
+  occurredAt: zNullable(zNumber().check(zInt(), zNonnegative())),
   sessionSeq: zOptional(zNumber().check(zInt(), zNonnegative())),
   agentId: zOptional(zString().check(zTrim(), zMinLength(1), zMaxLength(128))),
   agentTurnId: zOptional(zString().check(zTrim(), zMinLength(1), zMaxLength(256))),
@@ -51,7 +51,7 @@ export type ClaudeSessionRuntimeUsageLimitDetails = NonNullable<
 export type ClaudeSessionRuntimeIssueInput = Readonly<{
   code: string;
   source: ClaudeSessionRuntimeIssueSource;
-  occurredAt: number;
+  occurredAt: number | null;
   sessionSeq?: number | null;
   agentId?: string | null;
   agentTurnId?: string | null;
@@ -78,7 +78,7 @@ export function buildClaudeSessionRuntimeIssue(
   input: ClaudeSessionRuntimeIssueInput,
 ): ClaudeSessionRuntimeIssue {
   const code = normalizeBoundedString(input.code, 256) ?? input.source;
-  const occurredAt = normalizeNonNegativeInteger(input.occurredAt) ?? Date.now();
+  const occurredAt = normalizeNonNegativeInteger(input.occurredAt);
   const sessionSeq = normalizeNonNegativeInteger(input.sessionSeq);
   const agentId = normalizeBoundedString(input.agentId, 128);
   const agentTurnId = normalizeBoundedString(input.agentTurnId, 256);
@@ -193,7 +193,7 @@ export function projectClaudeRuntimeIssueQuotaWindows(
 
 export function buildClaudeRuntimeIssue(params: Readonly<{
   evidence: unknown;
-  occurredAt: number;
+  occurredAt: number | null;
   fallbackMessage?: string | null;
   usesConfiguredProvider?: boolean;
 }>): ClaudeSessionRuntimeIssue {

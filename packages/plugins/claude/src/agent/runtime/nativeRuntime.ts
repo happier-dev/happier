@@ -413,6 +413,7 @@ function mapEvent(event: ClaudeProviderEvent, runtimeAuthServiceId: string | nul
           details: {
             v: 1,
             source: event.issue.source,
+            occurredAt: event.issue.occurredAt,
             ...(event.issue.failureCause ? { failureCause: jsonValue(projectReason(event.issue.failureCause)) } : {}),
             ...(runtimeAuthClassification ? { runtimeAuthClassification: jsonValue(runtimeAuthClassification) } : {}),
             ...(event.issue.usageLimit ? { usageLimit: jsonValue(event.issue.usageLimit) } : {}),

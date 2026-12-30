@@ -6,6 +6,8 @@ export type RefusedRuntimeCredential = Readonly<{
   credentialRevision?: string | null;
   accessTokenFingerprint?: string | null;
   refusedAtMs?: number;
+  poolGroupId?: string;
+  requireExactAccessTokenFingerprint?: true;
 }>;
 
 export type ConnectedServiceDaemonAuthBridgeRefreshRequest = Readonly<{

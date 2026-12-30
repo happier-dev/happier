@@ -755,9 +755,9 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
   it.each([
     { end: 'Stop', terminal: { kind: 'turn-complete' } },
     { end: 'StopFailure', providerModel: undefined,
-      terminal: { kind: 'turn-failed', issue: { code: 'provider_endpoint_auth_required' } } },
+      terminal: { kind: 'turn-failed', issue: { code: 'provider_endpoint_auth_required', occurredAt: 1767409260000 } } },
     { end: 'StopFailure', providerModel: { id: 'configured-model', name: 'Configured model' },
-      terminal: { kind: 'turn-failed', issue: { code: 'claude_authentication_failed' } } },
+      terminal: { kind: 'turn-failed', issue: { code: 'claude_authentication_failed', occurredAt: 1767409260000 } } },
     { end: 'an interruption', terminal: { kind: 'turn-cancelled' } },
     { end: 'the terminal closing', terminal: { kind: 'turn-cancelled' } },
   ] as const)('settles a locally typed turn on $end with $terminal.issue.code', async (scenario) => {
@@ -813,7 +813,8 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       if (end === 'an interruption') await interruption(new Date(Date.now() + 1_000).toISOString());
       else if (end === 'the terminal closing') {
         await operations.observeTerminalExecution({ kind: 'provider_stopped', plan, exitCode: 0, signal: null });
-      } else await hook(end, end === 'StopFailure' ? { message: 'API Error: 401 Unauthorized' } : {});
+      } else await hook(end, end === 'StopFailure'
+        ? { message: 'API Error: 401 Unauthorized', timestamp: '2026-01-03T03:01:00.000Z' } : {});
       expect(turns).toHaveLength(2);
       expect(turns[1]).toMatchObject({ ...terminal, turnId: turns[0]?.turnId });
     } finally { await operations.resetOrDisposeRuntime(); }
@@ -7702,6 +7703,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       await exec.emit({
         type: 'assistant',
         uuid: 'assistant-sidechain-auth-error',
+        timestamp: '2026-01-03T03:01:00.000Z',
         error: 'authentication_failed',
         isApiErrorMessage: true,
         isSidechain: true,
@@ -7723,6 +7725,9 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
         event as { kind?: string }
       ).kind === 'turn-failed')).toHaveLength(0);
       await vi.waitFor(() => expect(refreshRuntimeAuth).toHaveBeenCalledTimes(1));
+      expect(refreshRuntimeAuth).toHaveBeenCalledWith(expect.objectContaining({
+        classification: expect.objectContaining({ runtimeIssueFingerprint: expect.stringContaining('1767409260000') }),
+      }), expect.anything());
 
       await exec.emit({
         type: 'result',

@@ -3,6 +3,7 @@ import { setTimeout, clearTimeout } from 'node:timers';
 import { isDeepStrictEqual } from 'node:util';
 import { waitForChange } from '@/utils/async/waitForChange';
 import { classifyDaemonServerWorkError } from '@/daemon/serverWork';
+import { QualifiedConnectedAccountCredentialReadError } from '@/api/client/qualifiedConnectedAccountApi';
 import type {
   DaemonServerWorkErrorClassification,
   DaemonServerWorkErrorKind,
@@ -749,6 +750,9 @@ function classifyHandlerError(error: unknown): Readonly<{
       degradedReason: 'connected_service_auth_group_switch_lease_expired',
     };
   }
+  if (error instanceof QualifiedConnectedAccountCredentialReadError && error.kind === 'unknown') {
+    return { classification: { kind: 'dependency_unavailable', retryable: true }, degradedReason: null };
+  }
   const classification = classifyDaemonServerWorkError(error);
   return {
     classification,
@@ -895,9 +899,10 @@ function readRuntimeAuthRecoveryTiming(
   return {
     classificationResetsAtMs: resetsAtMs,
     classificationRetryAfterMs: retryAfterMs,
-    classificationObservedAtMs: (kind === 'usage_limit'
-      ? rejectedInput?.occurredAt ?? readRuntimeAuthUsageLimitFailureAtMs(runtimeIssueFingerprint)
-      : undefined) ?? intent.armedAtMs,
+    classificationObservedAtMs: rejectedInput?.occurredAt
+      ?? ((kind === 'usage_limit' || kind === 'auth_expired')
+        ? readRuntimeAuthUsageLimitFailureAtMs(runtimeIssueFingerprint) : undefined)
+      ?? intent.armedAtMs,
   };
 }
 
@@ -1161,6 +1166,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
   constructor(deps: Readonly<{
     nowMs: () => number;
     switchCore?: ConnectedServiceSessionAuthSwitchCore;
+    readLatestCompletedTurnAtMs?: (sessionId: string, signal: AbortSignal) => Promise<number | null>;
     baseBackoffMs?: number;
     maxBackoffMs?: number;
     jitterMs?: () => number;
@@ -1293,6 +1299,16 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
           const execute = async () => {
             // A switch or Stop can retire the exact attempt while it is queued.
             context.signal.throwIfAborted();
+            if (!alreadyAwaitingContinuationProof && intent.status !== 'resumed_awaiting_proof' && !intent.classification.rejectedInput
+              && (intent.classification.kind === 'usage_limit' || intent.classification.kind === 'auth_expired')) {
+              // Missing completion evidence leaves the existing recovery path in charge.
+              const completedAtMs = await deps.readLatestCompletedTurnAtMs?.(intent.sessionId, context.signal)
+                .catch(() => null);
+              context.signal.throwIfAborted();
+              if (completedAtMs != null && completedAtMs > timing.classificationObservedAtMs) {
+                return { status: 'recovery_superseded', reason: 'later_turn_completed' };
+              }
+            }
             return continueAfterReset
               ? alreadyAwaitingContinuationProof
                 ? { status: 'continuation_enqueued' }

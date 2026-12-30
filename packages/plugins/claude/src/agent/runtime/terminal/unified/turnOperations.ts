@@ -79,7 +79,7 @@ import { createClaudeTaskCauseLedger, readNotifiedClaudeTasks, type ClaudeTaskCa
 import { stripConnectedServiceRuntimeMetadata } from '../../../auth/services/runtime/env.js';
 import {
   readClaudeSignInFailure,
-  createClaudeConnectedServiceRuntimeAuthAdapter,
+  classifyClaudeSubscriptionRefusal,
   readClaudeSubscriptionRuntimeAuthSelectionFromEnv,
 } from '../../../auth/services/runtime/index.js';
 import {
@@ -318,8 +318,6 @@ export type ClaudeUnifiedTerminalContext = ClaudePermissionContext & Readonly<{
   }>;
 }>;
 
-const claudeUnifiedTerminalRuntimeAuthAdapter = createClaudeConnectedServiceRuntimeAuthAdapter();
-
 function isJsonRecord(value: JsonValue): value is Readonly<Record<string, JsonValue>> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
@@ -333,7 +331,7 @@ async function reportClaudeUnifiedTerminalStopFailureRuntimeAuth(params: Readonl
   ctx: ClaudeUnifiedTerminalContext;
   happierSessionId: string;
   issue: Pick<ClaudeSessionRuntimeIssue, 'code' | 'source'>;
-  observedAtMs: number;
+  occurredAt: number | null;
   launchEnv: Readonly<Record<string, string>>;
   runtimeAuthIdentity: ClaudeRuntimeAuthIdentity;
   nativeSessionId: string | null;
@@ -343,14 +341,12 @@ async function reportClaudeUnifiedTerminalStopFailureRuntimeAuth(params: Readonl
   if (typeof refreshRuntimeAuth !== 'function') return;
   const launchSelection = readClaudeSubscriptionRuntimeAuthSelectionFromEnv(params.launchEnv);
   if (!launchSelection) return;
-  const requestIdentity = params.runtimeAuthIdentity.readFailure(params.observedAtMs, params.nativeSessionId);
+  const requestIdentity = params.runtimeAuthIdentity.readFailure(params.occurredAt, params.nativeSessionId);
   const selection = {...launchSelection, ...requestIdentity,
     activeProfileId: requestIdentity?.profileId ?? null,
     generation: requestIdentity?.groupGeneration ?? null};
-  const classification = claudeUnifiedTerminalRuntimeAuthAdapter.classifyRuntimeAuthFailure({
-    target: { agentId: 'claude' },
-    selection,
-    error: params.issue,
+  const classification = classifyClaudeSubscriptionRefusal({
+    selection, error: params.issue, occurredAt: params.occurredAt,
   });
   // Only genuine auth failures route to recovery; usage/rate/capacity classifications stay on the
   // existing usage-snapshot path.
@@ -5103,7 +5099,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
               ctx: params.ctx,
               happierSessionId: params.happierSessionId,
               issue: signIn,
-              observedAtMs: (isRecord(failureEvidence) ? readClaudeJsonlRowTimestampMs(failureEvidence) : null) ?? Date.now(),
+              occurredAt: isRecord(failureEvidence) ? readClaudeJsonlRowTimestampMs(failureEvidence) : null,
               launchEnv: params.launchEnv,
             });
           }
@@ -5139,7 +5135,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
           ctx: params.ctx,
           happierSessionId: params.happierSessionId,
           issue,
-          observedAtMs: issue.occurredAt,
+          occurredAt: issue.occurredAt,
           launchEnv: params.launchEnv,
         });
         const usageLimit = recordPrimaryProviderUnavailableForPromptDelivery(failureEvidence, Date.now());

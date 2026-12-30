@@ -16,6 +16,7 @@ async function createFixture(
   followFailure?: Promise<Error>,
   source: 'startup' | 'resume' = 'startup',
   createFailure?: PluginError,
+  auth?: Readonly<{ refreshRuntimeAuth: (request: unknown) => Promise<unknown> }>,
 ) {
   const terminal = createTerminalHostFixture();
   let exit: Parameters<NonNullable<typeof terminal.service.subscribeExit>>[1] | undefined;
@@ -23,7 +24,8 @@ async function createFixture(
     exit = listener;
     return { dispose() {} };
   });
-  const fixture = createPluginContextFixture(terminal.service, createEventsFixture().service);
+  const fixture = createPluginContextFixture(terminal.service, createEventsFixture().service,
+    auth ? { sessionAuth: { services: auth } } : undefined);
   const ctx = { ...fixture, agentRuntime: { ...fixture.agentRuntime, awaitTurnPublication } };
   // Native transcript files and terminal process are the external boundaries.
   vi.mocked(ctx.agentRuntime.transcripts.fileFollow.follow).mockResolvedValue({
@@ -36,7 +38,12 @@ async function createFixture(
   }
   const operations = createClaudeUnifiedTerminalTurnOperations({
     ctx, directory: '/tmp/claude-project', happierSessionId: 'terminal-settlement',
-    hostPreference: 'zellij', launchEnv: {}, permissionMode: 'default',
+    hostPreference: 'zellij', launchEnv: auth ? {
+      HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: JSON.stringify([{
+        kind: 'profile', serviceId: 'claude-subscription', profileId: 'profile-1',
+        credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
+      }]),
+    } : {}, permissionMode: 'default',
     ...(source === 'resume' ? { launchIntent: { kind: 'resume_native', providerSessionId: 'claude-native' } } : {}),
   });
   const session = createClaudeNativeSessionRuntimeFromOperations(operations, {
@@ -79,6 +86,55 @@ async function createFixture(
 }
 
 describe('Claude terminal native settlement', () => {
+  it.each(['usage_limit', 'auth_error'] as const)('reports a dated native %s on its original turn', async source => {
+    const refreshRuntimeAuth = vi.fn(async (_request: unknown) => ({ status: 'unavailable' as const }));
+    const f = await createFixture(undefined, undefined, 'startup', undefined, { refreshRuntimeAuth });
+    const timestamp = '2026-01-03T03:01:00.000Z';
+    try {
+      await f.send();
+      await f.user();
+      await f.hook('claude-native', { hook_event_name: 'StopFailure', session_id: 'claude-native', timestamp,
+        ...(source === 'usage_limit'
+          ? { error: 'rate_limit', last_assistant_message: "You've hit your session limit" }
+          : { error: 'invalid_grant', last_assistant_message: 'OAuth access token has been revoked.' }),
+      });
+      expect(f.events.filter(event => event.kind === 'turn-start' || event.kind === 'turn-failed' || event.kind === 'turn-complete'))
+        .toMatchObject([
+          { kind: 'turn-start', turnId: 'host-turn' },
+          { kind: 'turn-failed', turnId: 'host-turn', diagnostic: { details: { source, occurredAt: Date.parse(timestamp) } } },
+        ]);
+      if (source === 'auth_error') {
+        expect(refreshRuntimeAuth).toHaveBeenCalledWith(expect.objectContaining({
+          classification: expect.objectContaining({ runtimeIssueFingerprint: expect.stringContaining(String(Date.parse(timestamp))) }),
+        }));
+      }
+    } finally { await f.session.dispose(); }
+  });
+
+  it('reports the clock of a dated helper refusal and leaves undated refusals undated without settling the parent', async () => {
+    const refreshRuntimeAuth = vi.fn(async (_request: unknown) => ({ status: 'unavailable' as const }));
+    const f = await createFixture(undefined, undefined, 'startup', undefined, { refreshRuntimeAuth });
+    const timestamp = '2026-01-03T03:01:00.000Z';
+    try {
+      await f.send();
+      await f.user();
+      for (const date of [{ timestamp }, {}, {}]) {
+        await f.hook('claude-native', { hook_event_name: 'StopFailure', session_id: 'claude-native',
+          agent_id: 'helper', error: 'invalid_grant', last_assistant_message: 'OAuth access token has been revoked.', ...date });
+      }
+      expect(refreshRuntimeAuth.mock.calls.map(([request]) => request)).toMatchObject([
+        { classification: { kind: 'auth_expired', runtimeIssueFingerprint: expect.stringContaining(String(Date.parse(timestamp))) } },
+        { classification: { kind: 'auth_expired' } },
+        { classification: { kind: 'auth_expired' } },
+      ]);
+      for (const [request] of refreshRuntimeAuth.mock.calls.slice(1)) {
+        expect(request).not.toHaveProperty('classification.runtimeIssueFingerprint');
+      }
+      expect(f.events.filter(event => event.kind === 'turn-start' || event.kind === 'turn-failed' || event.kind === 'turn-complete'))
+        .toMatchObject([{ kind: 'turn-start', turnId: 'host-turn' }]);
+    } finally { await f.session.dispose(); }
+  });
+
   it('carries the missing CLI refusal before any prompt was written', async () => {
     const code = SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING;
     const f = await createFixture(undefined, undefined, 'startup', new PluginError({

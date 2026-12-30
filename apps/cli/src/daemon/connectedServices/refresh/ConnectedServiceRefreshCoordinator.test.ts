@@ -13,6 +13,8 @@ import {
   ConnectedServiceBindingsV2IngressSchema,
   FeaturesResponseSchema,
   QualifiedConnectedAccountCredentialSnapshotV4Schema,
+  QualifiedConnectedAccountProfileV4Schema,
+  QualifiedConnectedAccountPurposeBindingsV1Schema,
   sealAccountScopedBlobCiphertext,
   openQualifiedConnectedAccountContentEnvelope,
 } from '@happier-dev/protocol';
@@ -52,9 +54,11 @@ import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolv
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 import { createQualifiedConnectedAccountEstablishedRuntimeOwner } from '../qualifiedConnectedAccountEstablishedRuntimeOwner';
 import { createConnectedAccountPurposeBindingOwner } from '../purposeBindings/ConnectedAccountPurposeBindingOwner';
+import { createDaemonConnectedAccountPurposeBindingRuntime } from '../purposeBindings/createDaemonConnectedAccountPurposeBindingRuntime';
 import { startConnectedServiceRefreshLoop } from './startConnectedServiceRefreshLoop';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol';
 import { createDaemonControlApp } from '@/daemon/controlServer';
+import { createSessionConnectedServiceRuntimeAuthRefreshHandler } from '../sessionRuntimeAuthRefresh';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { ConnectedServiceRuntimeRegistry } from '../runtimeRegistry/registry';
 import { ConnectedServiceAuthGroupSwitchCoordinator, InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry } from '../accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator';
@@ -750,7 +754,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
     });
   });
 
-  it('rejects post-persist same-token ABA when canonical revision differs from the mutation revision', async () => {
+  it('hands out the minted sign-in and reads a same-token replacement at its own revision', async () => {
     const baseDir = await mkdtemp(join(tmpdir(), 'happier-connected-services-refresh-post-persist-aba-'));
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-connected-services-server-post-persist-aba-'));
     const now = 1_000_000;
@@ -803,14 +807,15 @@ describe('ConnectedServiceRefreshCoordinator', () => {
       updateConnectedServiceCredentialHealth,
     } as unknown as ApiClient;
     completeCredentialAuthorityBoundaryFixture(api);
-    installGlobalFetchMock(vi.fn(async () => ({
+    const exchange = vi.fn(async () => ({
       ok: true,
       json: async () => ({
         access_token: 'new-access',
         refresh_token: 'new-refresh',
         expires_in: 3600,
       }),
-    })));
+    }));
+    installGlobalFetchMock(exchange);
 
     const coordinator = createRefreshCoordinator({
       api,
@@ -824,14 +829,18 @@ describe('ConnectedServiceRefreshCoordinator', () => {
       now: () => now,
     });
 
-    const result = await coordinator.refreshConnectedServiceCredentialForQuota({
+    await expect(coordinator.refreshConnectedServiceCredentialForSpawnPreflight({
       serviceId: 'openai-codex',
       profileId: 'work',
       force: true,
-    });
-
-    expect(result).toBeNull();
+    })).resolves.toMatchObject({ status: 'refreshed', credentialRevision: mintedRevision,
+      credential: { oauth: { accessToken: 'new-access' } } });
     expect(persisted).toBe(true);
+    await expect(coordinator.refreshConnectedServiceCredentialForSpawnPreflight({
+      serviceId: 'openai-codex',
+      profileId: 'work',
+    })).resolves.toMatchObject({ status: 'not_needed', credentialRevision: supersedingRevision });
+    expect(exchange).toHaveBeenCalledOnce();
     expect(updateConnectedServiceCredentialHealth).not.toHaveBeenCalled();
   });
 
@@ -4459,7 +4468,8 @@ describe('ConnectedServiceRefreshCoordinator refused credentials reported by run
   async function createRefusedSessions(options: Readonly<{ vendorSignedOut?: boolean; renewedForSeconds?: number;
     expiresInSeconds?: number; handOut?: (sessionId: string) => Promise<void>;
     sessionIds?: readonly string[]; apply?: (sessionId: string) => Promise<void>;
-    daemonReportIntake?: boolean; exactLiveSource?: boolean; switchOnReauth?: boolean }> = {}) {
+    daemonReportIntake?: boolean; exactLiveSource?: boolean; switchOnReauth?: boolean; direct?: boolean; nativeSdkDelivery?: boolean;
+    onRefusalIntake?: () => void; proveRevoked?: boolean; rejectSubsequentRenewal?: boolean }> = {}) {
     let now = 1_000_000;
     const credentials: Credentials = { token: 'happy-token', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) } };
     let revisionNumber = 1;
@@ -4496,7 +4506,9 @@ describe('ConnectedServiceRefreshCoordinator refused credentials reported by run
     installGlobalFetchMock(vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
       if (init?.method !== 'POST') return { ok: true, json: async () => ({}) };
       renewals();
-      if (options.vendorSignedOut) return { ok: false, status: 400, json: async () => ({ error: 'invalid_grant' }) };
+      if (options.vendorSignedOut || (options.rejectSubsequentRenewal && renewals.mock.calls.length > 1)) {
+        return { ok: false, status: 400, json: async () => ({ error: 'invalid_grant' }) };
+      }
       const next = renewals.mock.calls.length + 1;
       return { ok: true, json: async () => ({ access_token: `access-${next}`, refresh_token: `refresh-${next}`,
         scope: 'user:inference user:profile user:sessions:claude_code', expires_in: options.renewedForSeconds ?? 8 * 3_600 }) };
@@ -4542,19 +4554,56 @@ describe('ConnectedServiceRefreshCoordinator refused credentials reported by run
       members: ['member-a', 'member-b'].map((connectedAccountId, priority) => ({
         v: 1 as const, connectedAccountId, priority, enabled: true, state: {}, createdAt: 1, updatedAt: 1 })),
     });
+    const qualifiedRuntime = createQualifiedServerBoundary(params);
+    const qualifiedService = BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID[serviceId].service;
+    const listAccounts = async () => ({ service: qualifiedService, accounts: ['member-a', 'member-b'].map(accountId =>
+      QualifiedConnectedAccountProfileV4Schema.parse({ ref: { service: qualifiedService, accountId },
+        status: 'connected', authenticationModeId: 'oauth', revisionSemantics: 'revisioned', credentialRevision: revision(),
+        configurationReady: true, configurationRevision: null, kind: 'oauth', expiresAt: record.expiresAt,
+        scopes: [], providerIdentity: { accountId } })) });
+    const stored = QualifiedConnectedAccountPurposeBindingsV1Schema.parse({ v: 1, bindings: [{
+      purpose: { consumer: { pluginId: 'happier.agent.claude', localId: 'claude' }, purpose: 'primary' },
+      target: { kind: 'group', service: qualifiedService, groupId: 'pool' },
+    }] });
+    const purposeRuntime = options.nativeSdkDelivery ? createDaemonConnectedAccountPurposeBindingRuntime({
+      establishedRuntimeOwner: qualifiedRuntime.establishedRuntimeOwner!, reloadController: pluginReloadController,
+      resolveQualifiedConnectedAccountV4Support: () => 'advertised',
+      qualifiedApi: { listAccountsForServices: async services => ({ services, accounts: (await listAccounts()).accounts }),
+        listAccounts, listGroups: async () => ({ groups: [await readGroup()] }), readGroup },
+      store: { read: async () => stored, update: async () => { throw new Error('Unexpected purpose mutation'); },
+        subscribe: () => ({ dispose() {} }) },
+    }) : undefined;
+    if (purposeRuntime) {
+      const real = await vi.importActual<typeof import('../materialize/materializeConnectedServicesForSpawn')>(
+        '../materialize/materializeConnectedServicesForSpawn');
+      materializeConnectedServicesForSpawnOverride.mockImplementation(() => real.materializeConnectedServicesForSpawn);
+    }
     const coordinator = createRefreshCoordinator({ ...params,
-      qualifiedConnectedAccountRuntime: { ...createQualifiedServerBoundary(params), readGroup } });
+      ...(purposeRuntime ? { connectedAccountsOwner: purposeRuntime.owner, processEnv: {},
+        activatePurposeBindings: purposeRuntime.activatePurposeBindings, registerSessionTranscriptSecrets: async () => {} } : {}),
+      qualifiedConnectedAccountRuntime: { ...qualifiedRuntime, readGroup } });
+    const purposeLeases: Array<ReturnType<NonNullable<typeof purposeRuntime>['activateSessionPurposeBindings']>> = [];
 
     const sessions = (options.sessionIds ?? ['session-1', 'session-2']).map((happySessionId, index) => ({
       trackingKey: legacyPidSessionTrackingKey(700 + index), startedBy: 'daemon' as const, pid: 700 + index,
       happySessionId, spawnOptions: { directory: '/project' } }));
     for (const session of sessions) {
+      const bindings = ConnectedServiceBindingsV2IngressSchema.parse({ v: 2, bindingsByServiceId: { [qualifiedServiceId]: options.direct
+        ? { source: 'connected', selection: 'profile', profileId: 'member-a' }
+        : { source: 'connected', selection: 'group', groupId: 'pool' } } });
+      const snapshot = purposeRuntime ? resolveQualifiedPurposeBindingSnapshotForAgentSpawn({ agentId: 'claude',
+        bindings, contributions: getResolvedContributionRegistry() }) : null;
+      const lease = snapshot ? purposeRuntime?.activateSessionPurposeBindings({ sessionId: session.happySessionId,
+        purposes: snapshot.purposes, bindings: snapshot.bindings }) : undefined;
+      if (lease) purposeLeases.push(lease);
       registry.registerTarget({ pid: session.pid, sessionId: session.happySessionId, agentId: 'claude',
         materializationKey: session.happySessionId,
-        connectedServicesBindingsRaw: { v: 2, bindingsByServiceId: { [qualifiedServiceId]: { source: 'connected', selection: 'group', groupId: 'pool' } } },
-        connectedServiceSelectionsEnv: { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{ kind: 'group',
-          serviceId: qualifiedServiceId, groupId: 'pool', activeProfileId: 'member-a', fallbackProfileId: 'member-a',
-          generation: 4, credentialRevision: revision() }]) } });
+        connectedServicesBindingsRaw: bindings,
+        ...(lease ? { exactPurposeBindingSubjectId: lease.subjectId } : {}),
+        connectedServiceSelectionsEnv: { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([options.direct
+          ? { kind: 'profile', serviceId: qualifiedServiceId, profileId: 'member-a', credentialRevision: revision() }
+          : { kind: 'group', serviceId: qualifiedServiceId, groupId: 'pool', activeProfileId: 'member-a', fallbackProfileId: 'member-a',
+              generation: 4, credentialRevision: revision() }]) } });
     }
 
     // Home owns the pool row; the switch owner above it stays real.
@@ -4571,9 +4620,14 @@ describe('ConnectedServiceRefreshCoordinator refused credentials reported by run
       return await loadState();
     });
     const recordObservedFailureState = vi.fn(async () => {});
+    const probeRevoked = vi.fn(async () => ({
+      status: 'complete' as const, requestedProfileCount: 1, completedProfileCount: 1,
+      credentialProof: { kind: 'rejected' as const },
+    }));
     const switchCoordinator = new ConnectedServiceAuthGroupSwitchCoordinator({
       leases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry(), nowMs: () => now,
       loadState, commitSwitch, recordObservedFailureState, applyGeneration: async () => ({ ok: true, mode: 'hot_apply' }),
+      ...(options.proveRevoked ? { probeQuotaSnapshotsForGroup: probeRevoked } : {}),
     });
     const registeredSource = async ({ sessionId }: Readonly<{ sessionId: string }>) =>
       readConnectedServiceRuntimeAuthFailureSourceBinding(registry.getBySessionId(sessionId)!, qualifiedServiceId);
@@ -4594,6 +4648,20 @@ describe('ConnectedServiceRefreshCoordinator refused credentials reported by run
       recover: async () => { throw new Error('Expected the report to settle in-band'); },
     }) : undefined;
     const continued: Array<{ sessionId: string; profileId: string | null; revision: string | null }> = [];
+    const sessionAuthority = {};
+    const refreshSdkCredential = createSessionConnectedServiceRuntimeAuthRefreshHandler({
+      registry, captureSessionAuthority: () => ({ identity: sessionAuthority, isCurrent: () => true }),
+      resolveDaemonAuthBridge: async serviceId => ({ serviceId, async refresh(request, context) {
+        const selection = context?.target.connectedServiceSelections.find(candidate => candidate.serviceId === serviceId);
+        if (!context || !request.refreshAttemptId || !request.expectedCredentialRevision || selection?.kind !== 'group') {
+          return { status: 'unavailable', reason: 'missing_authority' };
+        }
+        return await coordinator.refreshConnectedServiceCredentialForRuntimeAuthBridge({
+          ...context, serviceId, profileId: selection.activeProfileId, refreshAttemptId: request.refreshAttemptId,
+          expectedCredentialRevision: request.expectedCredentialRevision, refusedCredential: request.refusedCredential,
+        });
+      } }),
+    });
     const app = createDaemonControlApp({ getChildren: () => sessions, machineId: 'machine', controlToken: 'token',
       stopSession: async () => ({ status: 'not_found' }),
       spawnSession: async () => ({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED, errorMessage: 'unused' }),
@@ -4602,27 +4670,45 @@ describe('ConnectedServiceRefreshCoordinator refused credentials reported by run
         runtimeAuthRecoveryScheduler: scheduler,
         authorizeConnectedServiceRuntimeAuthFailure: input => authorizeConnectedServiceRuntimeAuthFailureSource({ ...source, ...input }),
       } : {}),
+      handleSessionConnectedServiceRuntimeAuthRefresh: refreshSdkCredential,
       handleConnectedServiceRuntimeAuthFailure: input => handleConnectedServiceRuntimeAuthFailureForSession({ ...source, ...input,
         switchCoordinator: !options.vendorSignedOut || options.switchOnReauth ? switchCoordinator : null,
-        refreshConnectedServiceCredentialForRuntimeAuthFailure: refresh =>
-          coordinator.refreshConnectedServiceCredentialForRuntimeAuthFailure({ ...refresh, serviceId }),
+        refreshConnectedServiceCredentialForRuntimeAuthFailure: refresh => {
+          const outcome = coordinator.refreshConnectedServiceCredentialForRuntimeAuthFailure({ ...refresh, serviceId });
+          options.onRefusalIntake?.();
+          return outcome;
+        },
         continueAfterRuntimeAuthSwitch: async continuation => {
           continued.push({ sessionId: continuation.sessionId, profileId: continuation.activeProfileId,
             revision: heldRevision(continuation.sessionId) });
         },
       }),
     });
-    if (scheduler) app.addHook('onClose', async () => { scheduler.dispose(); });
+    app.addHook('onClose', async () => {
+      scheduler?.dispose();
+      for (const lease of purposeLeases) lease.dispose();
+    });
     const reportRefusal = async (sessionId: string, known: Partial<NonNullable<Parameters<typeof handleConnectedServiceRuntimeAuthFailureForSession>[0]['classification']>>, reportId?: string) => {
       const response = await app.inject({ method: 'POST', url: '/connected-service-runtime-auth/failure',
         headers: { 'x-happier-daemon-token': 'token' }, payload: { sessionId, reportId, classification: { kind: 'auth_expired',
-          serviceId: qualifiedServiceId, groupId: 'pool', profileId: 'member-a', groupGeneration: 4, resetsAtMs: null,
+          serviceId: qualifiedServiceId, groupId: options.direct ? null : 'pool', profileId: 'member-a',
+          groupGeneration: options.direct ? null : 4, resetsAtMs: null,
           planType: null, rateLimits: null, source: 'structured_provider_error', ...known } } });
       return response.json();
     };
+    const reportSdkRefusal = async (sessionId: string, expectedCredentialRevision: ConnectedServiceCredentialRevisionV1,
+      refreshAttemptId: string, failingAccessTokenFingerprint?: string) => {
+      const response = await app.inject({ method: 'POST', url: '/connected-service-auth/session/refresh-runtime-auth',
+        headers: { 'x-happier-daemon-token': 'token' }, payload: { sessionId, serviceId: qualifiedServiceId,
+          refreshAttemptId, expectedCredentialRevision, failingAccessTokenFingerprint,
+          reason: failingAccessTokenFingerprint ? 'claude_agent_sdk_oauth_token_refresh' : 'claude_agent_sdk_subagent_oauth_revoked',
+          selection: { kind: 'group', serviceId: qualifiedServiceId, groupId: 'pool', activeProfileId: 'member-a',
+            fallbackProfileId: 'member-a', generation: 4 } } });
+      return response.json();
+    };
     return { coordinator, registry, checkedAccounts, app, renewals, updatedSessions, commitSwitch, recordObservedFailureState, updateHealth, heldRevision,
-      reportRefusal, revision, continued, scheduler, readGroup, now: () => now, advance: (ms: number) => { now += ms; },
-      movePool: (active: string) => { pool = { active, generation: pool.generation + 1 }; }, acknowledge: () => { acknowledges = true; }, renew: () =>
+      reportRefusal, reportSdkRefusal, revision, continued, scheduler, readGroup, probeRevoked, now: () => now, advance: (ms: number) => { now += ms; },
+      movePool: (active: string) => { pool = { active, generation: pool.generation + 1 }; purposeRuntime?.invalidate(); }, acknowledge: () => { acknowledges = true; }, renew: () =>
         coordinator.refreshConnectedServiceCredentialForSpawnPreflight({ ...memberA, force: true }) };
   }
 
@@ -4647,7 +4733,8 @@ describe('ConnectedServiceRefreshCoordinator refused credentials reported by run
         : { profileId: null, groupGeneration: null, providerReportedOrganizationId: 'member-a-org', runtimeIssueFingerprint: fingerprint };
       h.advance(1);
       h.acknowledge();
-      const first = await h.reportRefusal('session-1', { expectedCredentialRevision: old }, 'first-refusal');
+      const first = await h.reportRefusal('session-1', { expectedCredentialRevision: old,
+        failingAccessTokenFingerprint: computeConnectedServiceAccessTokenFingerprint('access-1') }, 'first-refusal');
       expect(first).toMatchObject({ ok: true, result: { status: 'credential_refreshed' } });
       const renewed = h.revision();
       expect(renewed).not.toBe(old);
@@ -4665,12 +4752,130 @@ describe('ConnectedServiceRefreshCoordinator refused credentials reported by run
     } finally { await h.app.close(); }
   });
 
+  it('moves a pool only for a new dated refusal after the Session took the current sign-in', async () => {
+    const sessionId = 'session-1';
+    const h = await createRefusedSessions({ daemonReportIntake: true, sessionIds: [sessionId], switchOnReauth: true, nativeSdkDelivery: true });
+    try {
+      const launchRevision = h.revision();
+      const delayed = { runtimeIssueFingerprint: refusalFingerprint(h.now(), 'late-turn') };
+      h.advance(1);
+      h.acknowledge();
+      const first = await h.reportRefusal(sessionId, {
+        failingAccessTokenFingerprint: computeConnectedServiceAccessTokenFingerprint('access-1'),
+      }, 'proven-refusal');
+      expect(first).toMatchObject({ ok: true, result: { status: 'credential_refreshed' } });
+      const renewed = h.revision();
+      expect(h.heldRevision(sessionId)).toBe(renewed);
+
+      h.advance(3 * 60_000);
+      const lateMain = await h.reportRefusal(sessionId, delayed, 'late-main-turn');
+      expect.soft(lateMain).toMatchObject({ ok: true, result: { status: 'credential_refreshed' } });
+      for (const attempt of ['late-helper-1', 'late-helper-2']) {
+        expect.soft(await h.reportSdkRefusal(sessionId, launchRevision, attempt)).toMatchObject({ ok: true,
+          result: { status: 'refreshed', result: { credentialRevision: renewed } } });
+      }
+      expect.soft(h.renewals).toHaveBeenCalledOnce();
+      expect.soft(h.heldRevision(sessionId)).toBe(renewed);
+      expect.soft(h.commitSwitch).not.toHaveBeenCalled();
+      expect.soft(h.recordObservedFailureState).not.toHaveBeenCalled();
+
+      const currentTurn = refusalFingerprint(h.now(), 'current-turn');
+      h.advance(1);
+      expect(h.registry.adoptExactGroupApplicationForSession({ sessionId, serviceId: qualifiedServiceId, groupId: 'pool',
+        profileId: 'member-a', generation: 4, credentialRevision: renewed })).not.toBeNull();
+      const current = await h.reportRefusal(sessionId, {
+        runtimeIssueFingerprint: currentTurn,
+      }, 'current-refusal');
+      expect(current).toMatchObject({ ok: true, result: { status: 'switch_attempted', result: { status: 'switched', activeProfileId: 'member-b' } } });
+      expect((await h.readGroup()).activeConnectedAccountId).toBe('member-b');
+      expect(h.commitSwitch).toHaveBeenCalledOnce();
+      expect(h.renewals).toHaveBeenCalledOnce();
+    } finally { await h.app.close(); }
+  });
+
+  it('moves the pool when an undated Claude SDK helper refuses its current revoked sign-in', async () => {
+    const sessionId = 'session-1';
+    const h = await createRefusedSessions({ sessionIds: [sessionId], switchOnReauth: true, nativeSdkDelivery: true,
+      daemonReportIntake: true, vendorSignedOut: true, proveRevoked: true });
+    try {
+      const refusedRevision = h.revision();
+      h.acknowledge();
+      expect.soft(await h.reportSdkRefusal(sessionId, refusedRevision, 'helper-1')).toMatchObject({
+        ok: true, result: { status: 'failed' },
+      });
+      expect.soft(h.renewals).toHaveBeenCalledOnce();
+      expect(await h.reportRefusal(sessionId, { expectedCredentialRevision: refusedRevision }, 'helper-refusal')).toMatchObject({
+        ok: true, result: { status: 'switch_attempted', result: { status: 'switched', activeProfileId: 'member-b' } },
+      });
+      expect(h.probeRevoked).toHaveBeenCalledOnce();
+      expect(h.recordObservedFailureState).toHaveBeenCalledOnce();
+      expect(h.commitSwitch).toHaveBeenCalledOnce();
+    } finally { await h.app.close(); }
+  });
+
+  it('rejects a delayed Claude SDK helper refusal after a pool move even if the new sign-in expired', async () => {
+    const sessionId = 'session-1';
+    const h = await createRefusedSessions({ sessionIds: [sessionId], switchOnReauth: true, nativeSdkDelivery: true, expiresInSeconds: -1 });
+    try {
+      const old = h.revision();
+      h.movePool('member-b');
+      const current = await h.readGroup();
+      expect(h.registry.adoptExactGroupApplicationForSession({ sessionId, serviceId: qualifiedServiceId, groupId: 'pool',
+        profileId: 'member-b', generation: current.generation, credentialRevision: h.revision() })).not.toBeNull();
+      expect.soft(await h.reportSdkRefusal(sessionId, old, 'old-helper')).toEqual({ ok: false,
+        errorCode: 'connected_service_session_refresh_forbidden' });
+      expect.soft(await h.reportSdkRefusal(sessionId, old, 'old-account-token',
+        computeConnectedServiceAccessTokenFingerprint('access-from-previous-account'))).toMatchObject({ ok: true,
+        result: { status: 'failed' } });
+      expect(h.renewals).not.toHaveBeenCalled();
+      expect(await h.reportSdkRefusal(sessionId, old, 'current-account-token',
+        computeConnectedServiceAccessTokenFingerprint('access-1'))).toMatchObject({ ok: true,
+        result: { status: 'refreshed', result: { credentialRevision: h.revision() } } });
+      expect(h.renewals).toHaveBeenCalledOnce();
+      expect(h.recordObservedFailureState).not.toHaveBeenCalled();
+    } finally { await h.app.close(); }
+  });
+
+  it('does not charge a delayed refusal to the expired pool account applied after it', async () => {
+    const sessionId = 'session-1';
+    const h = await createRefusedSessions({ sessionIds: [sessionId], switchOnReauth: true, expiresInSeconds: -1 });
+    try {
+      const delayed = { runtimeIssueFingerprint: refusalFingerprint(h.now(), 'old-account-turn') };
+      h.advance(1);
+      h.movePool('member-b');
+      const current = await h.readGroup();
+      expect(h.registry.adoptExactGroupApplicationForSession({
+        sessionId, serviceId: qualifiedServiceId, groupId: 'pool', profileId: 'member-b',
+        generation: current.generation, credentialRevision: h.revision(),
+      })).not.toBeNull();
+
+      const response = await h.reportRefusal(sessionId, delayed, 'old-account-refusal');
+      expect(response).toMatchObject({ ok: true, result: { status: 'recovery_superseded' } });
+      expect((await h.readGroup()).activeConnectedAccountId).toBe('member-b');
+      expect(h.renewals).not.toHaveBeenCalled();
+      expect(h.commitSwitch).not.toHaveBeenCalled();
+      expect(h.recordObservedFailureState).not.toHaveBeenCalled();
+    } finally { await h.app.close(); }
+  });
+
+  it('renews an expired pool sign-in without a matching token fingerprint', async () => {
+    const h = await createRefusedSessions({ daemonReportIntake: true, expiresInSeconds: -1 });
+    try {
+      h.acknowledge();
+      const response = await h.reportRefusal('session-1', {}, 'expired-sign-in');
+      expect(response).toMatchObject({ ok: true, result: { status: 'credential_refreshed' } });
+      expect(h.renewals).toHaveBeenCalledOnce();
+      expect(h.commitSwitch).not.toHaveBeenCalled();
+    } finally { await h.app.close(); }
+  });
+
   it('keeps an old report superseded when the provider supplies an exact current binding', async () => {
     const h = await createRefusedSessions({ daemonReportIntake: true });
     try {
       const old = h.revision();
       h.acknowledge();
-      const first = await h.reportRefusal('session-1', { expectedCredentialRevision: old }, 'first-refusal');
+      const first = await h.reportRefusal('session-1', { expectedCredentialRevision: old,
+        failingAccessTokenFingerprint: computeConnectedServiceAccessTokenFingerprint('access-1') }, 'first-refusal');
       expect(first).toMatchObject({ ok: true, result: { status: 'credential_refreshed' } });
       expect(h.heldRevision('session-2')).toBe(h.revision());
       const late = await h.reportRefusal('session-2', { expectedCredentialRevision: old }, 'late-refusal');
@@ -4680,16 +4885,18 @@ describe('ConnectedServiceRefreshCoordinator refused credentials reported by run
     } finally { await h.app.close(); }
   });
 
-  it('renews again when an organization refusal is observed after the stored renewal', async () => {
+  it('renews a current rejected token identified by its reported organization', async () => {
     const h = await createRefusedSessions({ daemonReportIntake: true, exactLiveSource: false });
     try {
       h.acknowledge();
-      const first = await h.reportRefusal('session-1', { expectedCredentialRevision: h.revision() }, 'first-refusal');
+      const first = await h.reportRefusal('session-1', { expectedCredentialRevision: h.revision(),
+        failingAccessTokenFingerprint: computeConnectedServiceAccessTokenFingerprint('access-1') }, 'first-refusal');
       expect(first).toMatchObject({ ok: true, result: { status: 'credential_refreshed' } });
       const renewed = h.revision();
       h.advance(1);
       const response = await h.reportRefusal('session-2', {
         profileId: null, groupGeneration: null, providerReportedOrganizationId: 'member-a-org',
+        failingAccessTokenFingerprint: computeConnectedServiceAccessTokenFingerprint('access-2'),
         runtimeIssueFingerprint: refusalFingerprint(h.now(), 'current-turn'),
       }, 'current-refusal');
       expect(response).toMatchObject({ ok: true, result: { status: 'credential_refreshed' } });
@@ -4703,7 +4910,8 @@ describe('ConnectedServiceRefreshCoordinator refused credentials reported by run
   it('moves to the next pool account when renewal of the currently refused sign-in fails', async () => {
     const h = await createRefusedSessions({ daemonReportIntake: true, exactLiveSource: false, vendorSignedOut: true, switchOnReauth: true });
     try {
-      const response = await h.reportRefusal('session-1', { expectedCredentialRevision: h.revision() }, 'current-refusal');
+      const response = await h.reportRefusal('session-1', { expectedCredentialRevision: h.revision(),
+        failingAccessTokenFingerprint: computeConnectedServiceAccessTokenFingerprint('access-1') }, 'current-refusal');
       expect(response).toMatchObject({ ok: true, result: { status: 'switch_attempted', result: { status: 'switched', activeProfileId: 'member-b' } } });
       expect((await h.readGroup()).activeConnectedAccountId).toBe('member-b');
       expect(h.renewals).toHaveBeenCalledOnce();
@@ -4714,7 +4922,6 @@ describe('ConnectedServiceRefreshCoordinator refused credentials reported by run
     { evidence: 'credential revision', known: (old: string) => ({ expectedCredentialRevision: old }) },
     { evidence: 'token fingerprint', known: (old: string) => ({ expectedCredentialRevision: old,
       failingAccessTokenFingerprint: computeConnectedServiceAccessTokenFingerprint('access-1') }) },
-    { evidence: 'nothing but the Session binding', known: () => ({}) },
   ])('hands the current credential to Sessions refused with its predecessor ($evidence)', async ({ known }) => {
     const h = await createRefusedSessions();
     try {
@@ -4770,7 +4977,8 @@ describe('ConnectedServiceRefreshCoordinator refused credentials reported by run
       });
       if (!result.ok) throw createConnectedServiceAuthGenerationApplyFailureError(result);
     } });
-    const known = { expectedCredentialRevision: h.revision() };
+    const known = { expectedCredentialRevision: h.revision(),
+      failingAccessTokenFingerprint: computeConnectedServiceAccessTokenFingerprint('access-1') };
     const report = async (id: string) => (await h.reportRefusal(id, known)).result.status;
     try {
       // The seventh comes first, so that its trouble meets the shared hand-out before the others.
@@ -4791,13 +4999,15 @@ describe('ConnectedServiceRefreshCoordinator refused credentials reported by run
     } finally { await h.app.close(); }
   });
 
-  it('renews once when Sessions without token evidence are refused one after another', async () => {
+  it('renews when an undated pool refusal has no predecessor evidence', async () => {
     const h = await createRefusedSessions();
     try {
-      expect((await h.reportRefusal('session-1', {})).result.status).toBe('credential_refreshed');
       h.acknowledge();
-      expect((await h.reportRefusal('session-2', {})).result.status).toBe('credential_refreshed');
-      expect(h.renewals).toHaveBeenCalledTimes(1);
+      const refusedRevision = h.revision();
+      expect((await h.reportRefusal('session-1', {})).result.status).toBe('credential_refreshed');
+      expect(h.renewals).toHaveBeenCalledOnce();
+      expect(h.heldRevision('session-1')).toBe(h.revision());
+      expect(h.heldRevision('session-1')).not.toBe(refusedRevision);
       expect(h.commitSwitch).not.toHaveBeenCalled();
     } finally { await h.app.close(); }
   });
@@ -4830,6 +5040,155 @@ describe('ConnectedServiceRefreshCoordinator refused credentials reported by run
       expect(reports[1].status).toBe('refreshed');
       expect(h.renewals).toHaveBeenCalledTimes(2);
     } finally { await h.app.close(); }
+  });
+
+  it('continues 14 Sessions refused with the old sign-in while their renewal is still being handed out', async () => {
+    const sessionIds = Array.from({ length: 14 }, (_, index) => `session-${index + 1}`);
+    const firstApplications = new Set<string>();
+    const broadcastStarted = Promise.withResolvers<void>();
+    const releaseBroadcast = Promise.withResolvers<void>();
+    const h = await createRefusedSessions({
+      daemonReportIntake: true,
+      sessionIds,
+      apply: async sessionId => {
+        if (firstApplications.has(sessionId)) return;
+        firstApplications.add(sessionId);
+        if (firstApplications.size === sessionIds.length) broadcastStarted.resolve();
+        await releaseBroadcast.promise;
+      },
+    });
+    h.acknowledge();
+    const old = h.revision();
+    const previousRenewal = h.renew();
+    let recoveries: ReturnType<typeof h.reportRefusal>[] = [];
+    try {
+      await broadcastStarted.promise;
+      const renewed = h.revision();
+      expect(renewed).not.toBe(old);
+      expect(sessionIds.map(h.heldRevision)).toEqual(sessionIds.map(() => old));
+
+      let refusalResults: unknown[] | undefined;
+      recoveries = sessionIds.map(sessionId => h.reportRefusal(sessionId, {
+        expectedCredentialRevision: old,
+        failingAccessTokenFingerprint: computeConnectedServiceAccessTokenFingerprint('access-1'),
+      }, 'refused-predecessor'));
+      void Promise.all(recoveries).then(results => { refusalResults = results; }, () => {});
+
+      await vi.waitFor(() => expect(refusalResults).toEqual(sessionIds.map(() => expect.objectContaining({
+        ok: true, result: expect.objectContaining({ status: 'credential_refreshed' }),
+      }))), { timeout: 15_000 });
+      expect(h.continued).toHaveLength(sessionIds.length);
+      expect(h.continued).toEqual(expect.arrayContaining(
+        sessionIds.map(sessionId => ({ sessionId, profileId: 'member-a', revision: renewed })),
+      ));
+      expect(sessionIds.map(h.heldRevision)).toEqual(sessionIds.map(() => renewed));
+      expect(h.renewals).toHaveBeenCalledOnce();
+      expect(h.commitSwitch).not.toHaveBeenCalled();
+    } finally {
+      releaseBroadcast.resolve();
+      await Promise.allSettled([previousRenewal, ...recoveries]);
+      await h.app.close();
+    }
+  });
+
+  it.each([
+    { selection: 'pool helper', direct: false },
+    { selection: 'single account', direct: true },
+  ])('joins the in-flight renewal for an undated $selection refusal', async ({ direct }) => {
+    const broadcastStarted = Promise.withResolvers<void>();
+    const releaseBroadcast = Promise.withResolvers<void>();
+    const refusalArrived = Promise.withResolvers<void>();
+    const blockedSession = direct ? 'session-2' : 'session-1';
+    const refusedSession = direct ? 'session-1' : 'session-2';
+    const h = await createRefusedSessions({
+      direct, onRefusalIntake: refusalArrived.resolve,
+      handOut: async sessionId => {
+        if (sessionId !== blockedSession) return;
+        broadcastStarted.resolve();
+        await releaseBroadcast.promise;
+      },
+    });
+    h.acknowledge();
+    const previousRenewal = h.renew();
+    let refusal: ReturnType<typeof h.reportRefusal> | undefined;
+    try {
+      await broadcastStarted.promise;
+      const renewed = h.revision();
+      let recovered = false;
+      if (direct) expect(h.heldRevision(refusedSession)).toBe(renewed);
+      refusal = h.reportRefusal(refusedSession, {})
+        .then(report => { recovered = report.result?.status === 'credential_refreshed'; return report; });
+      await refusalArrived.promise;
+      if (direct) {
+        await new Promise<void>(resolve => setImmediate(resolve));
+      } else {
+        await vi.waitFor(() => expect(recovered).toBe(true), { timeout: 15_000 });
+      }
+      releaseBroadcast.resolve();
+      expect((await refusal).result?.status).toBe('credential_refreshed');
+      expect(h.renewals).toHaveBeenCalledOnce();
+      expect(h.heldRevision(refusedSession)).toBe(renewed);
+      expect(h.commitSwitch).not.toHaveBeenCalled();
+    } finally {
+      releaseBroadcast.resolve();
+      await Promise.allSettled([previousRenewal, refusal]);
+      await h.app.close();
+    }
+  });
+
+  it('proves an undated refusal of the issued revision during delivery and adopts it for its predecessor', async () => {
+    const finishDelivery = Promise.withResolvers<void>();
+    const currentRefusalArrived = Promise.withResolvers<void>();
+    let refusalCount = 0;
+    let distributionBlocked = false;
+    const h = await createRefusedSessions({
+      daemonReportIntake: true, switchOnReauth: true, proveRevoked: true, rejectSubsequentRenewal: true,
+      onRefusalIntake: () => { if (++refusalCount === 2) currentRefusalArrived.resolve(); },
+      handOut: async sessionId => {
+        if (sessionId !== 'session-2' || distributionBlocked) return;
+        distributionBlocked = true;
+        await finishDelivery.promise;
+      },
+    });
+    h.acknowledge();
+    const predecessor = h.revision();
+    const delivery = h.renew();
+    let currentRefusal: ReturnType<typeof h.reportRefusal> | undefined;
+    try {
+      await vi.waitFor(() => expect(distributionBlocked).toBe(true));
+      const issued = h.revision();
+      expect(issued).not.toBe(predecessor);
+      expect(h.heldRevision('session-1')).toBe(issued);
+      expect(h.heldRevision('session-2')).toBe(predecessor);
+
+      let predecessorReport: unknown;
+      const predecessorRefusal = h.reportRefusal('session-2', { expectedCredentialRevision: predecessor }, 'helper-predecessor');
+      void predecessorRefusal.then(report => { predecessorReport = report; });
+      await vi.waitFor(() => expect(predecessorReport).toBeDefined());
+      expect(predecessorReport).toMatchObject({
+        ok: true, result: { status: 'credential_refreshed' },
+      });
+      expect(h.heldRevision('session-2')).toBe(issued);
+      expect(h.renewals).toHaveBeenCalledOnce();
+      expect(h.probeRevoked).not.toHaveBeenCalled();
+
+      currentRefusal = h.reportRefusal('session-1', { expectedCredentialRevision: issued }, 'helper-issued');
+      await Promise.race([currentRefusalArrived.promise, currentRefusal]);
+      expect(refusalCount).toBe(2);
+      finishDelivery.resolve();
+
+      expect(await currentRefusal).toMatchObject({
+        ok: true, result: { status: 'switch_attempted', result: { status: 'switched', activeProfileId: 'member-b' } },
+      });
+      expect(h.renewals).toHaveBeenCalledTimes(2);
+      expect(h.probeRevoked).toHaveBeenCalledOnce();
+      expect(h.recordObservedFailureState).toHaveBeenCalledOnce();
+      expect(h.commitSwitch).toHaveBeenCalledOnce();
+    } finally {
+      finishDelivery.resolve();
+      await Promise.allSettled([delivery, currentRefusal]);
+      await h.app.close();
+    }
   });
 
   it('renews a credential refused by a Session while that same credential is still being distributed', async () => {
@@ -4923,7 +5282,8 @@ describe('ConnectedServiceRefreshCoordinator refused credentials reported by run
   it('still asks to sign in again when the vendor ended the account', async () => {
     const h = await createRefusedSessions({ vendorSignedOut: true });
     try {
-      const report = await h.reportRefusal('session-1', { expectedCredentialRevision: h.revision() });
+      const report = await h.reportRefusal('session-1', { expectedCredentialRevision: h.revision(),
+        failingAccessTokenFingerprint: computeConnectedServiceAccessTokenFingerprint('access-1') });
       expect(h.renewals).toHaveBeenCalledTimes(1);
       expect(report.result).toMatchObject({ status: 'recovery_action_required', action: { kind: 'reconnect_profile' } });
       expect(h.updateHealth).toHaveBeenCalledWith(expect.objectContaining({ health: expect.objectContaining({ status: 'needs_reauth', reconnectRequired: true }) }));

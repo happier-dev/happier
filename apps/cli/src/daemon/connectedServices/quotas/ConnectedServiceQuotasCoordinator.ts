@@ -93,7 +93,8 @@ import {
   reconcileMemberRuntimeStateWithFreshQuotaEvidence,
 } from '../accountGroups/state/memberRuntimeState';
 import { updateConnectedServiceAuthGroupRuntimeStateWithRetry } from '../accountGroups/runtimeState/updateConnectedServiceAuthGroupRuntimeStateWithRetry';
-import type { ConnectedServiceAuthGroupQuotaProbeResult } from '../accountGroups/quotas/preTurnQuotaProbe';
+import type { ConnectedServiceAuthGroupQuotaProbeResult, ConnectedServiceQuotaCredentialProof } from '../accountGroups/quotas/preTurnQuotaProbe';
+import { QualifiedConnectedAccountMaterialError } from '../qualifiedConnectedAccountMaterialError';
 
 type ConnectedServiceAccountUsageSwitchState = NonNullable<
   ReturnType<typeof buildConnectedServiceAuthGroupSwitchStateFromAccountUsage>
@@ -138,6 +139,7 @@ import type { ConnectedServiceAuthGroupGenerationConsumptionOutcome } from '../a
 import { hasExactConnectedServiceTargetAdoptionProof } from '../sessionAuthSwitch/resolveCommittedGenerationFromRuntimeAuthRecovery';
 import {
   createQualifiedConnectedAccountQuotaBatchReader,
+  QualifiedConnectedAccountCredentialReadError,
   readQualifiedConnectedAccountQuotaV4,
   readQualifiedProviderAccountUsageRecordV4,
   writeQualifiedProviderAccountUsageV4,
@@ -751,6 +753,18 @@ type RecoveryCreditConsumeInFlight = Readonly<{
   automaticProviderLimitIds: readonly string[] | undefined;
 }>;
 
+function readQuotaCredentialProofFailure(error: unknown): ConnectedServiceQuotaCredentialProof | undefined {
+  if ((error instanceof QualifiedConnectedAccountCredentialReadError && error.kind === 'present_but_unusable')
+    || (error instanceof QualifiedConnectedAccountMaterialError
+      && (error.code === 'credential_snapshot_unavailable' || error.code === 'credential_content_unavailable'))) {
+    return { kind: 'missing' };
+  }
+  // The runtime has already refused this sign-in. A 403 here corroborates that refusal,
+  // including Codex's provider_backoff envelope. Ordinary usage still renews only on a 401.
+  if (isQuotaSignInRefused(error) || (isRecord(error) && error.status === 403)) return { kind: 'rejected' };
+  return undefined;
+}
+
 export class ConnectedServiceQuotasCoordinator {
   private readonly api: QuotaApi;
   private readonly credentials: StoredCredentials;
@@ -784,7 +798,7 @@ export class ConnectedServiceQuotasCoordinator {
     QualifiedConnectedAccountQuotaRuntime | null;
   private readonly qualifiedHealth: Pick<ConnectedServiceRefreshCoordinator,
     'prepareScheduledQualifiedHealth' | 'retainScheduledQualifiedHealthAccounts'>
-    & Partial<Pick<ConnectedServiceRefreshCoordinator, 'refreshQualifiedCredential'>> | null;
+    & Partial<Pick<ConnectedServiceRefreshCoordinator, 'refreshQualifiedCredential' | 'hasPendingQualifiedAccountCredentialDelivery'>> | null;
   private readonly failureStateByBindingKey = new Map<string, FailureState>();
   private readonly readAccountSettings: () => unknown;
   private readonly quotaConsentFactsByServiceKey = new Map<string, QualifiedQuotaConsentFacts>();
@@ -877,7 +891,7 @@ export class ConnectedServiceQuotasCoordinator {
     readAccountSettings?: () => unknown;
     qualifiedHealth?: Pick<ConnectedServiceRefreshCoordinator,
       'prepareScheduledQualifiedHealth' | 'retainScheduledQualifiedHealthAccounts'>
-      & Partial<Pick<ConnectedServiceRefreshCoordinator, 'refreshQualifiedCredential'>> | null;
+      & Partial<Pick<ConnectedServiceRefreshCoordinator, 'refreshQualifiedCredential' | 'hasPendingQualifiedAccountCredentialDelivery'>> | null;
   }>) {
     this.api = params.api;
     this.qualifiedHealth = params.qualifiedHealth ?? null;
@@ -2928,6 +2942,9 @@ export class ConnectedServiceQuotasCoordinator {
     groupId: string;
     profileIds: ReadonlyArray<string>;
     reconcileMemberBlockers?: true;
+    /** A single-account proof must use the exact sign-in and must never rotate it. */
+    verifyCredentialRevision?: string;
+    proveActiveUsageRefusal?: true;
   }>, allowUnprovenUsageLimitRetry?: boolean): Promise<ConnectedServiceAuthGroupQuotaProbeResult> {
     input.signal?.throwIfAborted();
     const serviceId = input.serviceId;
@@ -2939,6 +2956,9 @@ export class ConnectedServiceQuotasCoordinator {
     const deferredProfiles = new Map<string, number>();
     const profilesWithoutQuotaReader: string[] = [];
     let readProfileCount = 0;
+    let credentialProof: ConnectedServiceQuotaCredentialProof | undefined;
+    const verifyCredential = input.verifyCredentialRevision !== undefined;
+    const provingRefusal = verifyCredential || input.proveActiveUsageRefusal === true;
     const retainRetryBoundary = (profile: QualifiedConnectedAccountProfileV4): void => {
       const failure = this.failureStateByBindingKey.get(`qualified:${qualifiedAccountQuotaKey(profile.ref)}`);
       const boundary = failure?.nextAllowedAt;
@@ -3003,13 +3023,16 @@ export class ConnectedServiceQuotasCoordinator {
           const target = targetsByAccountId.get(profileId);
           const profile = target?.profile;
           if (!target || !profile) continue;
-          if (!isConnectedServiceCredentialHealthStatusUsable(profile.status)) {
+          if (!verifyCredential && !isConnectedServiceCredentialHealthStatusUsable(profile.status)) {
             completedProfileIds.add(profileId);
             continue;
           }
+          if (input.verifyCredentialRevision !== undefined
+            && this.qualifiedHealth?.hasPendingQualifiedAccountCredentialDelivery?.(profile.ref, input.verifyCredentialRevision)) continue;
           // Reads off: nothing to probe. Selection proceeds on runtime evidence and classified failures.
           const accountStatus = await this.resolveQualifiedAccountStatusConsent(profile, signal);
           if (!accountStatus.consented) {
+            if (verifyCredential) credentialProof = { kind: 'unsupported' };
             completedProfileIds.add(profileId);
             continue;
           }
@@ -3019,16 +3042,26 @@ export class ConnectedServiceQuotasCoordinator {
               accountStatus,
               signal,
               cancellationSignal: input.signal,
+              ...(provingRefusal ? { verifyCredential: true, expectedCredentialRevision: input.verifyCredentialRevision } : {}),
             });
             signal.throwIfAborted();
             // A null result says the service has no usage reader: nothing to probe, as with reads off.
             if (invocation?.result === null && invocation.basis.isCurrent()) {
               profilesWithoutQuotaReader.push(profileId);
+              if (verifyCredential) credentialProof = { kind: 'unsupported' };
               completedProfileIds.add(profileId);
               continue;
             }
             if (!invocation?.result || !invocation.basis.isCurrent()) {
               retainRetryBoundary(profile);
+              continue;
+            }
+            if (verifyCredential) {
+              const limits = invocation.result.limits;
+              credentialProof = limits.every(limit => limit.details?.code === 'quota_unknown')
+                ? { kind: 'unsupported' }
+                : { kind: 'verified', acquiredAtMs: invocation.acquiredAtMs };
+              completedProfileIds.add(profileId);
               continue;
             }
             const snapshot = normalizeAcquiredProviderAccountUsageSnapshot(buildProviderAccountUsageSnapshotFromPluginConnectedAccountQuota({
@@ -3056,8 +3089,17 @@ export class ConnectedServiceQuotasCoordinator {
             });
             readProfileCount += 1;
             completedProfileIds.add(profileId);
-          } catch {
+          } catch (error) {
             if (signal.aborted) return;
+            if (provingRefusal) {
+              if (error instanceof QualifiedConnectedAccountCredentialReadError && error.kind === 'unknown') throw error;
+              const failure = readQuotaCredentialProofFailure(error);
+              if (failure) {
+                credentialProof = failure;
+                completedProfileIds.add(profileId);
+                continue;
+              }
+            }
             retainRetryBoundary(profile);
           }
         }
@@ -3072,13 +3114,15 @@ export class ConnectedServiceQuotasCoordinator {
       if (signal.aborted) return incomplete(completedProfileIds.size, 'deadline_exceeded');
       if (completedProfileIds.size + deferredProfiles.size !== profileIds.length) return incomplete(completedProfileIds.size, 'probe_unavailable');
       return { status: 'complete', requestedProfileCount: profileIds.length, completedProfileCount: completedProfileIds.size,
+        ...(credentialProof === undefined ? {} : { credentialProof }),
         ...(readProfileCount > 0 ? { readProfileCount } : {}),
         ...quotaReaderAvailability(),
         ...(deferredProfiles.size ? { deferredProfiles: Array.from(deferredProfiles, ([profileId, retryAtMs]) => ({ profileId, retryAtMs })) } : {}) };
     }
     return incomplete(0, 'probe_unavailable');
-    } catch {
+    } catch (error) {
       input.signal?.throwIfAborted();
+      if (provingRefusal && error instanceof QualifiedConnectedAccountCredentialReadError && error.kind === 'unknown') throw error;
       return incomplete(
         completedProfileIds.size,
         signal.aborted ? 'deadline_exceeded' : 'probe_unavailable',
@@ -3648,6 +3692,7 @@ export class ConnectedServiceQuotasCoordinator {
     scheduledHealth?: Readonly<{ work: ScheduledQualifiedAccountHealth; dispatched(): void }>;
     stageDaySummaries?: (recordId: string, throughMs: number) => void;
     onUnauthorizedRefresh?: (status: Awaited<ReturnType<ConnectedServiceRefreshCoordinator['refreshQualifiedCredential']>>['status']) => void;
+    verifyCredential?: true;
   }>) {
     const runtime = this.qualifiedConnectedAccountRuntime;
     if (!runtime) return null;
@@ -3696,6 +3741,7 @@ export class ConnectedServiceQuotasCoordinator {
         scheduledHealth: input.scheduledHealth,
         now: this.now,
         recoverUnauthorized: async signal => {
+          if (input.verifyCredential) return false;
           signal?.throwIfAborted();
           if (!admittedBasis?.credentialRevision || !admittedBasis.isCurrent()
             || !this.qualifiedHealth?.refreshQualifiedCredential
@@ -3720,7 +3766,7 @@ export class ConnectedServiceQuotasCoordinator {
         },
         beforeInvoke: async (basis, signal) => {
           signal?.throwIfAborted();
-          if (previousSnapshot) {
+          if (input.verifyCredential || previousSnapshot) {
             admittedBasis = basis;
             return 'basis-unchanged' as const;
           }
@@ -3744,7 +3790,7 @@ export class ConnectedServiceQuotasCoordinator {
       }
       return { ...invocation, profile, usageIdentity };
     } catch (error) {
-      if (input.signal?.aborted) throw error;
+      if (input.signal?.aborted || (input.verifyCredential && readQuotaCredentialProofFailure(error))) throw error;
       const deferred = providerDeferred !== undefined && error === providerDeferred;
       if (deferred && input.refreshRequestedAt === undefined) return null;
       if (!admittedBasis?.isCurrent()) throw error;

@@ -111,12 +111,13 @@ export function createClaudeRuntimeAuthIdentity(input: Readonly<{
       organizations.set(currentNativeSessionId, history);
       return input.phase === 'initial_replay' || selection?.kind !== 'group' ? null : observation;
     },
-    readFailure(occurredAtMs: number, nativeSessionId?: string | null): ClaudeIssuedRequestIdentity | null {
+    readFailure(occurredAtMs: number | null, nativeSessionId?: string | null): ClaudeIssuedRequestIdentity | null {
       // The materialized API key stays bound to this process.
       if (serviceId === 'happier.agent.claude/anthropic') {
         return issued && launchCredential ? { ...unknownIdentity(), ...launchCredential } : null;
       }
       if (serviceId !== 'happier.agent.claude/claude-subscription') return null;
+      if (occurredAtMs === null) return issued ?? unknownIdentity();
       // Claude reads its credential for each request, so an earlier row can name another account of the Session.
       const earliestMs = issued?.profileId ? issuedAtMs : 0;
       let evidence: ClaudeCredentialOrganizationObservation | null = null;

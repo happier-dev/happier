@@ -67,7 +67,7 @@ export function publishClaudeUnifiedTurnFailed(params: Readonly<{
       kind: 'turn-failed',
       sessionId: params.sessionId,
       turnId: params.turnId,
-      emittedAtMs: params.issue.occurredAt,
+      emittedAtMs: params.issue.occurredAt ?? Date.now(),
       issue: params.issue,
     },
   });

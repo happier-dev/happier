@@ -1,3 +1,4 @@
+import { logger } from '@/ui/logger';
 import { isDeepStrictEqual } from 'node:util';
 import type { QualifiedConnectedAccountCredentialSnapshotV4, QualifiedConnectedAccountRef } from '@happier-dev/protocol';
 import { waitForAccountEncryptionObservation as waitForSharedOperation } from '@happier-dev/sync-client';
@@ -21,7 +22,7 @@ import { qualifiedAccountKey } from './tick';
 import type { QualifiedConnectedAccountV4Support } from '../qualifiedConnectedAccountV4Support';
 import { QualifiedConnectedAccountRefreshLeaseError, refreshQualifiedConnectedAccountAtOwner } from '@happier-dev/cli-common/connectedAccounts';
 export { QualifiedConnectedAccountRefreshLeaseError, QualifiedConnectedAccountRefreshSettlementError } from '@happier-dev/cli-common/connectedAccounts';
-export type { QualifiedConnectedAccountRefreshSettlement } from '@happier-dev/cli-common/connectedAccounts';
+import type { QualifiedConnectedAccountRefreshSettlement as OwnerRefreshSettlement } from '@happier-dev/cli-common/connectedAccounts';
 
 type RefreshLeaseClient =
   typeof acquireQualifiedConnectedAccountRefreshLeaseV4;
@@ -43,15 +44,20 @@ type RefreshInput = Readonly<{
   readCredential?: typeof readQualifiedConnectedAccountCredentialV4;
   onCredentialDeliveryDeferred?(): void;
 }>;
-type RefreshSettlement = import('@happier-dev/cli-common/connectedAccounts').QualifiedConnectedAccountRefreshSettlement;
+export type QualifiedConnectedAccountRefreshSettlement = Exclude<OwnerRefreshSettlement, { status: 'refreshed' }>
+  | (Extract<OwnerRefreshSettlement, { status: 'refreshed' }> & Readonly<{
+      replacement?: Readonly<{ authenticationModeId: string; plaintext: unknown }>;
+    }>);
+type RefreshSettlement = QualifiedConnectedAccountRefreshSettlement;
 type CredentialDelivery = NonNullable<Parameters<typeof refreshQualifiedConnectedAccountAtOwner>[0]['onCredentialDeliveryFailed']>;
 type RetryDelivery = Parameters<CredentialDelivery>[1];
-type RefreshedCredential = Awaited<ReturnType<RetryDelivery>>;
+type RefreshedCredential = Extract<RefreshSettlement, { status: 'refreshed' }>;
 type RenewalOwner = Pick<RefreshInput, 'token' | 'ownerId'>;
 type SharedRenewal = {
   readonly scope: string;
   readonly token: string;
   readonly account: QualifiedConnectedAccountRef;
+  readonly replacedCredentialRevision: RefreshInput['expectedCredential']['credentialRevision'];
   running?: Promise<RefreshSettlement>;
   pendingDelivery?: RetryDelivery;
 };
@@ -72,13 +78,30 @@ function canRetryDelivery(error: unknown): boolean {
  * A renewal may already have used up the old token, so its save is waited for before the service stops, or before the
  * Account runtime that signed in with `homeToken` does.
  */
-export async function settleQualifiedConnectedAccountRenewals(homeToken?: string): Promise<void> {
+export async function settleQualifiedConnectedAccountRenewals(homeToken?: string, signal?: AbortSignal): Promise<void> {
   const running = () => [...renewalsInFlight].flatMap(([renewal, token]) =>
     homeToken === undefined || token === homeToken ? [renewal] : []);
-  for (let renewals = running(); renewals.length > 0; renewals = running()) await Promise.allSettled(renewals);
-  for (const [key, entry] of sharedRenewals) {
-    if (homeToken === undefined || entry.token === homeToken) sharedRenewals.delete(key);
+  for (let renewals = running(); renewals.length > 0 && !signal?.aborted; renewals = running()) {
+    const settled = Promise.allSettled(renewals);
+    if (!signal) await settled;
+    else await waitForSharedOperation(settled, signal).catch(() => undefined);
   }
+  await Promise.all([...sharedRenewals].map(async ([key, entry]) => {
+    if (homeToken !== undefined && entry.token !== homeToken) return;
+    try {
+      if (entry.pendingDelivery) {
+        signal?.throwIfAborted();
+        const delivery = entry.running ?? trackRenewal(entry.token, retryPendingDelivery(key, entry, entry.pendingDelivery, signal));
+        await (signal ? waitForSharedOperation(delivery, signal) : delivery);
+      }
+    } catch {
+      logger.warn('[DAEMON RUN] Retained Connected Account renewal could not be saved during shutdown', {
+        service: entry.account.service,
+      });
+    } finally {
+      if (sharedRenewals.get(key) === entry) sharedRenewals.delete(key);
+    }
+  }));
 }
 
 async function trackRenewal<T>(token: string, renewal: Promise<T>): Promise<T> {
@@ -113,9 +136,15 @@ function retryPendingDelivery(key: string, entry: SharedRenewal, deliver: RetryD
   });
 }
 
-export function hasPendingQualifiedConnectedAccountDeliveries(owner: RenewalOwner): boolean {
+export function hasPendingQualifiedConnectedAccountDeliveries(owner: RenewalOwner, refusal?: Readonly<{
+  account: QualifiedConnectedAccountRef;
+  refusedCredentialRevision: string;
+}>): boolean {
   const scope = renewalScope(owner);
-  return [...sharedRenewals.values()].some(entry => entry.scope === scope && entry.pendingDelivery);
+  const accountKey = refusal && qualifiedAccountKey(refusal.account);
+  return [...sharedRenewals.values()].some(entry => entry.scope === scope && entry.pendingDelivery
+    && (!refusal || (entry.replacedCredentialRevision === refusal.refusedCredentialRevision
+      && qualifiedAccountKey(entry.account) === accountKey)));
 }
 
 export async function retryPendingQualifiedConnectedAccountDeliveries(owner: RenewalOwner & Readonly<{
@@ -171,7 +200,8 @@ async function performRefresh(input: RefreshInput): Promise<RefreshSettlement> {
       return await trackRenewal(existing.token, retryPendingDelivery(key, existing, existing.pendingDelivery));
     }
   }
-  const entry: SharedRenewal = { scope, token: input.token, account: input.account };
+  const entry: SharedRenewal = { scope, token: input.token, account: input.account,
+    replacedCredentialRevision: input.expectedCredential.credentialRevision };
   sharedRenewals.set(key, entry);
   // Home-identified Sessions share lease admission. An opaque caller can still cancel before exchange.
   const initiatingSignal = readAccountIdFromToken(input.token) ? undefined : input.signal;
@@ -190,6 +220,11 @@ async function exchangeAndSave(
   onCredentialDeliveryFailed?: CredentialDelivery,
 ): Promise<RefreshSettlement> {
   let replacement: Readonly<{ payload: unknown }> | undefined;
+  let admissionModeId: string | undefined;
+  const withReplacement = <T extends RefreshSettlement>(settlement: T) =>
+    settlement.status === 'refreshed' && replacement && admissionModeId !== undefined
+      ? { ...settlement, replacement: { authenticationModeId: admissionModeId, plaintext: replacement.payload } }
+      : settlement;
   const sealCredential = admittedSeal && ((payload: unknown) => {
     replacement = { payload };
     return admittedSeal(payload);
@@ -199,14 +234,17 @@ async function exchangeAndSave(
   let sealedAgain = false;
   let answerLost = false;
   let resealedContent: QualifiedConnectedAccountCredentialSnapshotV4['content'] | undefined;
-  return refreshQualifiedConnectedAccountAtOwner({
+  const settlement = await refreshQualifiedConnectedAccountAtOwner({
     account: input.account,
     ownerId: input.ownerId,
     leaseMs: input.leaseMs,
     operationId: input.operationId,
     ...(input.reason ? { reason: input.reason } : {}),
     expectedCredential: input.expectedCredential,
-    onCredentialDeliveryFailed,
+    ...(onCredentialDeliveryFailed ? {
+      onCredentialDeliveryFailed: (error, deliver) =>
+        onCredentialDeliveryFailed(error, async (signal) => withReplacement(await deliver(signal))),
+    } : {}),
     ...(input.signal ? { signal: input.signal } : {}),
     invokeRefreshWithReceipt: request => input.establishedRuntimeOwner.invokeWithReceipt({
       ...request,
@@ -228,6 +266,7 @@ async function exchangeAndSave(
         }
       };
       if (input.reason === 'provider_context') return await save();
+      admissionModeId = mutation.authenticationModeId;
       const saveWithRecovery = async () => {
         try {
           return await save();
@@ -264,4 +303,5 @@ async function exchangeAndSave(
       }, saveWithRecovery);
     },
   });
+  return withReplacement(settlement);
 }

@@ -20,7 +20,7 @@ import { IrohNativeOperationError } from '@happier-dev/iroh-native/node';
 import { createProviderBrokerRouteGrantSigningInputV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { DIRECT_ROUTE_GRANT_TTL_MS } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantCachePolicyV1';
 import { afterAll, afterEach, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
-import { DEFAULT_PROVIDER_SETTINGS_V1, ProviderConnectionIdSchema, splitProviderSettingsV1 } from '@happier-dev/protocol';
+import { buildUsageLimitIssueFingerprint, ConnectedServiceCredentialRevisionV1Schema, DEFAULT_PROVIDER_SETTINGS_V1, ProviderConnectionIdSchema, splitProviderSettingsV1 } from '@happier-dev/protocol';
 import { ProviderModelBindingSourceV1Schema } from '@happier-dev/protocol/providers/binding-compatibility';
 import type { TeamCredentialProviderModelCatalogEntryV1 } from '@happier-dev/protocol/teams';
 import type { startDaemonControlServer } from '@/daemon/controlServer';
@@ -910,6 +910,56 @@ it.each([['guest', 'direct'], ['guest', 'brokered'], ['owner', 'direct']] as con
     });
     recorded = binding;
     await expect(open()).resolves.toMatchObject({ ok: true, result: { providerBinding: { model: { id: 'team-model' } } } });
+  }
+  if (person === 'guest' && deliveryMode === 'brokered') {
+    // A real scoped report waits on the guest's account. By the time the
+    // scheduler wakes, a different turn completed and another turn started.
+    const requester = h.tracked.scopedSessionRequester!;
+    const startValues = { ...requester.startValues, automaticUsageLimitWait: true };
+    h.tracked.scopedSessionRequester = { ...requester, startValues };
+    const serviceId = 'happier.agent.codex/openai-codex';
+    const credentialRevision = ConnectedServiceCredentialRevisionV1Schema.parse('csr_abcdefghijklmnopqrstuv');
+    h.tracked.sessionGrantConnectedAccountAccess = new Map([[serviceId, {
+      profileId: 'guest-account', credentialRevision, expiresAtMs: Date.now() + 60_000,
+    }]]);
+    let nowMs = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
+    const occurredAt = nowMs - 10_000;
+    const resetAtMs = nowMs + 1000;
+    const runtimeIssueFingerprint = buildUsageLimitIssueFingerprint({
+      v: 1, scope: 'primary_session', status: 'failed', source: 'usage_limit', code: 'usage_limit', agentId: 'codex', occurredAt,
+    });
+    const read = vi.mocked(axios.get).getMockImplementation()!;
+    const readCompletedTurns = vi.fn(() => ({ status: 200, data: {
+      v: 1, sessionId: h.sessionId, latestTurnId: 'ongoing', updatedAt: occurredAt + 4,
+      turns: [
+        { turnId: 'completed', status: 'completed', startedAt: occurredAt + 1, updatedAt: occurredAt + 2, terminalAt: occurredAt + 2 },
+        { turnId: 'ongoing', status: 'in_progress', startedAt: occurredAt + 3, updatedAt: occurredAt + 4 },
+      ],
+    } }));
+    vi.mocked(axios.get).mockImplementation(async (url, options) => {
+      if (!String(url).endsWith('/v1/sessions/' + h.sessionId + '/turns')) return read(url, options);
+      expect(signedAs(options?.headers)).toEqual(signedByThisComputer);
+      return readCompletedTurns();
+    });
+    const control = boundary.control!;
+    const result = await nativeFetch('http://127.0.0.1:' + boundary.port + '/connected-service-runtime-auth/failure', {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-happier-daemon-token': control.controlToken },
+      body: JSON.stringify({ sessionId: h.sessionId, inputLocalId: 'interrupted-input', reportId: 'runtime-auth-report:retained-guest', classification: {
+        kind: 'usage_limit', quotaScope: 'account', serviceId, profileId: 'guest-account', groupId: null,
+        expectedCredentialRevision: credentialRevision, runtimeIssueFingerprint, resetsAtMs: resetAtMs, planType: null,
+        rateLimits: null, source: 'structured_provider_error',
+      } }),
+    });
+    const report = await result.json();
+    expect(report).toMatchObject({ ok: true, result: { status: 'recovery_retry_scheduled' } });
+    const scheduler = control.runtimeAuthRecoveryScheduler!;
+    nowMs = resetAtMs;
+    const wake = await scheduler.wake!({ sessionId: h.sessionId, reason: 'manual' });
+    expect(readCompletedTurns).toHaveBeenCalledOnce();
+    expect(wake).toEqual({ status: 'superseded' });
+    clock.mockRestore();
+    vi.mocked(axios.get).mockImplementation(read);
   }
   if (rotated && grant && replacement && replacementGrant) {
     storedGrants = [grant];

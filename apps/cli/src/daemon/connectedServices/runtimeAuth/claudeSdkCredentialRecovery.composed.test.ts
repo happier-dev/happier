@@ -5,10 +5,11 @@ import type {
 import {
     QualifiedConnectedAccountProfileV4Schema, SPAWN_SESSION_ERROR_CODES, resolveSessionRuntimeIssueSignInRecovery,
 } from '@happier-dev/protocol';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { createExecutionRunDiagnosticError, projectExecutionRunError } from '@/agent/runtime/bridges/executionRun/errors';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
+import { publishServerHttpRuntimeOrigin } from '@/api/client/serverHttpBaseUrl';
 import { createDaemonControlApp } from '@/daemon/controlServer';
 import { createSessionRunnerRespawnManager } from '@/daemon/processSupervision/sessionRunnerRespawn';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
@@ -52,6 +53,7 @@ const revokedAssistant = { type: 'assistant', isApiErrorMessage: true, message: 
 ] } };
 
 it.each(['renewed before answer', 'renewed after tool and text', 'refused after renewal', 'stopped during renewed refusal', 'invalid_grant', 'setup token', 'unavailable', 'projection_pending'] as const)('settles a directly selected Claude Session: %s', async outcome => {
+    onTestFinished(publishServerHttpRuntimeOrigin('http://127.0.0.1:1', 'https'));
     const registry = new ConnectedServiceRuntimeRegistry();
     const setupToken = outcome === 'setup token' ? 'stand-in-claude-setup-token' : undefined;
     const resumes = !setupToken && outcome !== 'invalid_grant' && outcome !== 'unavailable';
@@ -225,13 +227,17 @@ it.each(['renewed before answer', 'renewed after tool and text', 'refused after 
                 expect.objectContaining({ kind: 'tool-result', toolCallId: 'toolu_read_1' }),
             ])));
         }
-        await sdk.emit({ ...revokedAssistant, error: 'authentication_failed', api_error_status: 401 });
+        const refusalOccurredAt = 90;
+        await sdk.emit({ ...revokedAssistant, error: 'authentication_failed', api_error_status: 401, timestamp: refusalOccurredAt });
         const failure = () => events.find(event => event.kind === 'turn-failed');
         await vi.waitFor(() => expect(failure()).toBeDefined());
         const classification = readConnectedServiceRuntimeFailureFromDiagnostic(failure()?.diagnostic);
         expect(classification).toMatchObject({ kind: 'auth_expired', groupId: null, profileId: selection.profileId,
             expectedCredentialRevision: harness.firstRevision });
-        const publishedIssue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', agentId: 'claude', error: failure()?.diagnostic });
+        const publishedIssue = classifyPrimarySessionRuntimeIssue({
+            cause: 'session_error', error: failure()?.diagnostic, occurredAt: 120,
+        });
+        expect(publishedIssue.occurredAt).toBe(refusalOccurredAt);
         expect(resolveSessionRuntimeIssueSignInRecovery(publishedIssue, 'stand-in-machine')).toBeNull();
         const source = {
             getChildren: () => [tracked], sessionId,

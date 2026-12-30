@@ -1,5 +1,5 @@
 import { AGENT_TURN_OUTPUT_LIMIT, AGENT_TURN_OUTPUT_LIMIT_PREVIEW } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
-import { readDeclaredNativeRuntimeIssueSource } from '@happier-dev/agent-session-host/nativeRuntimeDiagnostic';
+import { readDeclaredNativeRuntimeIssueOccurredAt, readDeclaredNativeRuntimeIssueSource } from '@happier-dev/agent-session-host/nativeRuntimeDiagnostic';
 import { memoizeActionSpecValue } from '@happier-dev/protocol/actions/lazyActionSpecValue';
 import { projectProviderSessionFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type {
@@ -770,7 +770,7 @@ export function classifyPrimarySessionRuntimeIssue(
     : input.cause === 'status_error'
     ? refineProviderFailureSource(input, input.fallbackSource ?? causeSourceMap[input.cause])
     : causeSourceMap[input.cause ?? 'unknown'] ?? 'unknown';
-  const occurredAt = normalizeNonNegativeInteger(input.occurredAt) ?? Date.now();
+  const occurredAt = readDeclaredNativeRuntimeIssueOccurredAt(typedDiagnostic?.details) ?? normalizeNonNegativeInteger(input.occurredAt) ?? Date.now();
   const declaredUsageLimit = declaredSource || source === 'usage_limit'
     ? SessionRuntimeUsageLimitDetailsV1Schema.safeParse(readRecord(readRecord(input.error)?.details)?.usageLimit).data ?? null
     : null;

@@ -1623,6 +1623,7 @@ export function createExecutionRunConnectedServicesBridge(
             const isCurrent = () => hasCurrentAuthority()
                 && deps.isRunRecoveryTargetCurrent?.(input.runId, target, selection.serviceId) === true;
             if (!isCurrent()) return { status: 'failed', reason: 'runtime_recovery_source_unavailable' };
+            const failingAccessTokenFingerprint = failure.failingAccessTokenFingerprint;
             const result = await deps.recoverRuntimeFailure({ runId: input.runId, parentSessionId: runner.parentSessionId,
                 requesterSessionBootstrap: runner.requesterSessionBootstrap,
                 nativeResumeId: input.nativeResumeId, interruptedOriginId: input.interruptedOriginId, selection,
@@ -1634,6 +1635,7 @@ export function createExecutionRunConnectedServicesBridge(
                     if (!current) return { status: 'unavailable', reason: 'runtime_recovery_stale' };
                     return await refreshRuntimeAuth({ runId: input.runId, runnerPid: input.runnerPid, activationId: input.activationId,
                         serviceId: selection.serviceId, selection: current.selection, expectedCredentialRevision: binding.credentialRevision,
+                        ...(failingAccessTokenFingerprint === undefined ? {} : { failingAccessTokenFingerprint }),
                         refreshAttemptId: `runtime-auth-failure:${input.interruptedOriginId}`, reason: 'runtime_auth_failure',
                     });
                 } });

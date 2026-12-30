@@ -33,7 +33,7 @@ import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClie
 import { PushNotificationClient } from '@/api/pushNotifications';
 import { logger } from '@/ui/logger';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { readQualifiedConnectedAccountQuotaV4 } from '@/api/client/qualifiedConnectedAccountApi';
+import { QualifiedConnectedAccountCredentialReadError, readQualifiedConnectedAccountQuotaV4 } from '@/api/client/qualifiedConnectedAccountApi';
 import { projectProviderAccountUsageSnapshotToConnectedServiceQuotaSnapshotV1 } from '@happier-dev/protocol/connect/accountUsage';
 import type { startDaemonConnectedServiceRuntime } from '../../startup/startDaemonRuntimeBootstrap';
 import { createConnectedServiceQuotaLoopCoordinator } from '../../startup/connectedServiceLoopCoordinators';
@@ -180,6 +180,7 @@ async function createQualifiedQuotaRuntimeFixture(profile: QualifiedConnectedAcc
   scriptedObservation?: true;
   encrypted?: true;
   unavailableProfileIds?: readonly string[];
+  primaryCredential?: () => 'missing' | 'unusable' | 'home_unavailable' | 'unknown' | undefined;
   retryAfterMs?: number;
   resetAtMs?: number;
   retryAfterMsByProfileId?: Readonly<Record<string, number>>;
@@ -263,6 +264,11 @@ async function createQualifiedQuotaRuntimeFixture(profile: QualifiedConnectedAcc
       candidate.ref.accountId === ref.accountId && candidate.ref.service.pluginId === ref.service.pluginId
       && candidate.ref.service.localId === ref.service.localId);
     if (!selectedProfile) throw new Error('Unexpected quota account credential read');
+    const primaryCredential = ref.accountId === profile.ref.accountId ? options?.primaryCredential?.() : undefined;
+    if (primaryCredential === 'missing') return null;
+    if (primaryCredential === 'home_unavailable') throw new Error('Home unavailable');
+    if (primaryCredential === 'unknown') throw new QualifiedConnectedAccountCredentialReadError(404, 'unknown');
+    if (primaryCredential === 'unusable') throw new QualifiedConnectedAccountCredentialReadError(409, 'present_but_unusable');
     const payload = { v: 1 as const, values: { token: 'fixture-token',
       ...(options?.organizationQuota ? { organizationUuid: selectedProfile.providerIdentity?.organizationId ?? '' } : {}) } };
     const content = material
@@ -302,6 +308,96 @@ async function createQualifiedQuotaRuntimeFixture(profile: QualifiedConnectedAcc
       runtime!.registry.contributes.connectedAccountDescriptorsById.get(`${serviceRef.pluginId}/${serviceRef.localId}`)?.definition.usageIdentity ?? null,
   };
 }
+
+it.each([
+  { name: 'accepted', vendor: undefined, credential: undefined, recoverAs: undefined, unnamed: false, move: false, waits: false, reads: 1 },
+  { name: 'rejected with 403', vendor: { status: 403, quotaFetchErrorCode: 'provider_backoff' }, credential: undefined, recoverAs: undefined, unnamed: true, move: true, waits: false, reads: 1 },
+  { name: 'provider unavailable', vendor: { status: 429, quotaFetchErrorCode: 'provider_backoff' }, credential: undefined, recoverAs: undefined, unnamed: false, move: false, waits: true, reads: 1 },
+  { name: 'missing from Home', vendor: undefined, credential: 'missing', recoverAs: undefined, unnamed: true, move: true, waits: false, reads: 0 },
+  { name: 'unreadable on Home', vendor: undefined, credential: 'unusable', recoverAs: undefined, unnamed: false, move: true, waits: false, reads: 0 },
+  { name: 'Home unavailable', vendor: undefined, credential: 'home_unavailable', recoverAs: undefined, unnamed: false, move: false, waits: true, reads: 0 },
+  { name: 'quota reader skipped', vendor: 'empty', credential: undefined, recoverAs: undefined, unnamed: false, move: true, waits: false, reads: 1 },
+  { name: 'quota endpoint disabled', vendor: 'placeholder', credential: undefined, recoverAs: undefined, unnamed: false, move: true, waits: false, reads: 1 },
+  { name: 'Home recovers with a missing sign-in', vendor: undefined, credential: 'unknown', recoverAs: 'missing', unnamed: true, move: true, waits: false, reads: 0 },
+  { name: 'Home recovers with a readable sign-in', vendor: undefined, credential: 'unknown', recoverAs: 'readable', unnamed: true, move: false, waits: false, reads: 1 },
+] as const)('uses the present pool sign-in when a dated auth refusal is $name', async ({ vendor, credential, recoverAs, unnamed, move, waits, reads }) => {
+  const { handleConnectedServiceRuntimeAuthFailure } = await import('../runtimeAuth/handleConnectedServiceRuntimeAuthFailure');
+  const now = 1_000_000;
+  let clock = now;
+  let primaryCredential = credential;
+  const service = { pluginId: 'example.refused-sign-in', localId: 'account' };
+  const serviceId = buildQualifiedPluginContributionKey(service);
+  const profiles = ['primary', 'backup'].map((accountId): QualifiedConnectedAccountProfileV4 => ({
+    ref: { service, accountId }, status: 'connected', authenticationModeId: 'manual', revisionSemantics: 'revisioned',
+    credentialRevision: 'csr_abcdefghijklmnopqrstuv', configurationRevision: null, configurationReady: true,
+    providerIdentity: { accountId: `provider-${accountId}` }, scopes: [],
+  }));
+  const fixture = await createQualifiedQuotaRuntimeFixture(profiles[0]!, now, {
+    profiles, scriptedObservation: true, primaryCredential: () => primaryCredential,
+  });
+  await writeFile(fixture.observationScript, JSON.stringify(vendor === 'placeholder'
+    ? { limits: [{ id: 'weekly', unit: 'unknown', status: 'unavailable', details: { code: 'quota_unknown' } }] }
+    : vendor === 'empty' ? { limits: [] } : vendor ? { failure: vendor } : {}));
+  const usage = createProviderAccountUsageStore();
+  const quotas = createQuotaCoordinatorFixture({
+    api: { getAccountEncryptionMode: async () => 'plain', getConnectedServiceQuotaSnapshotSealed: async () => null,
+      getConnectedServiceCredentialSealed: async () => null } satisfies QuotaApi,
+    credentials: fixture.credentials, now: () => clock, randomBytes: length => new Uint8Array(length), accountUsageStore: usage,
+    qualifiedConnectedAccountRuntime: { resolvePeerClass: () => 'advertised_v4', establishedRuntimeOwner: fixture.owner,
+      listScheduledAccounts: async () => profiles,
+      listGroupQuotaTargets: async input => profiles.filter(item => !input.accountIds || input.accountIds.includes(item.ref.accountId))
+        .map(profile => ({ profile, groupGeneration: 1 })),
+      readQuota: async () => null, writeProviderAccountUsage: async () => ({ success: true }) },
+  });
+  onTestFinished(() => quotas.disposeInBandQuotaPersistence());
+  let activeProfileId = 'primary';
+  const marks: string[] = [];
+  const loadState = async (): Promise<ConnectedServiceAuthGroupSwitchState> => ({
+    serviceId, activeProfileId, generation: activeProfileId === 'primary' ? 1 : 2,
+    credentialRevision: 'csr_abcdefghijklmnopqrstuv', lastSwitchAt: now - 100,
+    policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, autoSwitch: true, strategy: 'priority', cooldownMs: 0 },
+    memberStatesByProfileId: new Map(marks.map(id => [id, { lastFailureKind: 'auth_expired' }])),
+    members: profiles.map(({ ref }, priority) => ({ profileId: ref.accountId, priority, enabled: true, createdAtMs: 0 })),
+  });
+  const switchCoordinator = new ConnectedServiceAuthGroupSwitchCoordinator({
+    leases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry(), nowMs: () => clock, loadState,
+    probeQuotaSnapshotsForGroup: input => quotas.probeGroupQuotaSnapshots(input),
+    recordObservedFailureState: async input => { if (input.observedProfileId) marks.push(input.observedProfileId); },
+    commitSwitch: async input => { activeProfileId = input.toProfileId; return loadState(); },
+    applyGeneration: async () => ({ ok: true }),
+  });
+  const classification = { kind: 'auth_expired', serviceId, groupId: 'pool', profileId: unnamed ? null : 'primary',
+    source: 'structured_provider_error', resetsAtMs: null, planType: null, rateLimits: null,
+    runtimeIssueFingerprint: `usage-limit:claude:failed-turn:${now - 50}:no-reset`,
+  } as const;
+  const recover = () => handleConnectedServiceRuntimeAuthFailure({
+    sessionId: 'session', selection: { kind: 'group', serviceId, groupId: 'pool', activeProfileId: 'primary' },
+    classification, switchCoordinator,
+  });
+  if (recoverAs === undefined) {
+    expect(await recover()).toMatchObject({ status: 'switch_attempted', result: {
+      status: move ? 'switched' : waits ? 'quota_proof_unavailable' : 'observed_generation',
+      activeProfileId: move ? 'backup' : 'primary',
+    } });
+  } else {
+    const scheduler = new RuntimeAuthRecoveryScheduler({ nowMs: () => clock, baseBackoffMs: 100, jitterMs: () => 0, recover });
+    onTestFinished(() => scheduler.dispose());
+    const scheduled = await recover().catch((error: unknown) => scheduler.enqueueHandlerFailure({ sessionId: 'session', classification, error }));
+    expect(scheduled).toMatchObject({ status: 'scheduled', retryable: true });
+    const [intent] = scheduler.readForSession('session');
+    expect(intent).toMatchObject({ status: 'waiting' });
+    if (intent?.nextRetryAtMs == null) throw new Error('Expected the Home credential read to be retried');
+    expect(marks).toEqual([]);
+    primaryCredential = recoverAs === 'readable' ? undefined : 'missing';
+    clock = intent.nextRetryAtMs;
+    await scheduler.wake({ sessionId: 'session', reason: 'manual' });
+    expect(scheduler.readForSession('session')).toEqual([expect.objectContaining({ status: 'resumed_awaiting_proof' })]);
+  }
+  expect(activeProfileId).toBe(move ? 'backup' : 'primary');
+  expect(marks).toEqual(move ? ['primary'] : []);
+  expect((await readFile(fixture.marker, 'utf8').catch(() => '')).trim().split('\n').filter(Boolean))
+    .toEqual(Array(reads).fill('primary'));
+});
 
 it('uses fresh Account authority on every due quota tick that can reseal retained quota Refresh outcomes', async () => {
   const homeUrl = 'https://quota-rotated-home.test';

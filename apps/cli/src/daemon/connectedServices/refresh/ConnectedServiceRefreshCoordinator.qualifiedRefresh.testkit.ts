@@ -27,6 +27,7 @@ import {
 } from '@happier-dev/protocol';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import type { ApiClient } from '@/api/api';
+import type { readQualifiedConnectedAccountCredentialV4 } from '@/api/client/qualifiedConnectedAccountApi';
 import type { Credentials } from '@/persistence';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createPluginReloadController, type PluginReloadController } from '@/plugins/runtime/reload/controller';
@@ -38,7 +39,6 @@ import { createDaemonConnectedAccountPurposeBindingRuntime } from '../purposeBin
 import { DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2 } from '../accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
 import { ConnectedServiceRefreshCoordinator } from './ConnectedServiceRefreshCoordinator';
 
-const service = Object.freeze({ pluginId: 'happier.agent.codex', localId: 'openai-codex' });
 const firstRevision = 'csr_abcdefghijklmnopqrstuv';
 const secondRevision = 'csr_bcdefghijklmnopqrstuvw';
 const thirdRevision = 'csr_cdefghijklmnopqrstuvwx';
@@ -142,7 +142,7 @@ export async function createBuiltInQualifiedRefreshHarness(input: Readonly<{
     oauth: { accessToken: 'access-backup', refreshToken: 'refresh-backup', idToken: 'id-backup',
       providerAccountId: 'backup', providerEmail: null, scope: null, tokenType: 'Bearer' },
   });
-  const readCredential = vi.fn(async (input?: Readonly<{ ref: QualifiedConnectedAccountRef }>) => {
+  const readCredential = vi.fn(async (input?: Pick<Parameters<typeof readQualifiedConnectedAccountCredentialV4>[0], 'ref' | 'requestPurpose'>) => {
     const ref = input?.ref ?? account;
     if (ref.service.pluginId !== service.pluginId || ref.service.localId !== service.localId) {
       throw new Error('Fixture credential service unavailable');
@@ -338,11 +338,15 @@ export async function createBuiltInQualifiedRefreshHarness(input: Readonly<{
 
 /** Real selection, purpose resolution and file materialization over the same HTTP/storage fixture. */
 export async function createBuiltInQualifiedNativeRefreshHarness(
-  resources: Pick<NonNullable<Parameters<typeof createBuiltInQualifiedRefreshHarness>[0]>, 'controller' | 'happyHomeDir' | 'runtimeRegistry' | 'isAccountRuntimeCurrent' | 'onAuthUpdated' | 'registerSessionTranscriptSecrets' | 'onQualifiedConnectedAccountCredentialUpdated' | 'onReauthRequired' | 'backupNeedsReauth' | 'additionalPluginIds' | 'readGroup'> & Readonly<{
+  resources: Pick<NonNullable<Parameters<typeof createBuiltInQualifiedRefreshHarness>[0]>, 'controller' | 'happyHomeDir' | 'serviceId' | 'runtimeRegistry' | 'isAccountRuntimeCurrent' | 'onAuthUpdated' | 'registerSessionTranscriptSecrets' | 'onQualifiedConnectedAccountCredentialUpdated' | 'onReauthRequired' | 'backupNeedsReauth' | 'additionalPluginIds' | 'readGroup' | 'refreshLeaseMs'> & Readonly<{
     groupBinding?: boolean;
+    observeGroupRead?: () => Promise<void>;
     groupPolicy?: ConnectedServiceAuthGroupPolicyV2;
   }> = {},
 ) {
+  const serviceId = resources.serviceId ?? 'openai-codex';
+  const { service } = BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID[serviceId];
+  const agentId = serviceId === 'openai-codex' ? 'codex' : 'claude';
   let group = QualifiedConnectedAccountGroupV4Schema.parse({ v: 1,
     ref: { service, groupId: 'pool' }, incarnation: 'pool-lifetime', displayName: 'Pool',
     policy: resources.groupPolicy ?? DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, activeConnectedAccountId: 'work', generation: 7,
@@ -364,21 +368,23 @@ export async function createBuiltInQualifiedNativeRefreshHarness(
   // The real foreground claim compares its exact lease against the Account's
   // durable selected purpose; an empty store is not a selected Account launch.
   let stored = QualifiedConnectedAccountPurposeBindingsV1Schema.parse({ v: 1, bindings: [{
-    purpose: { consumer: { pluginId: 'happier.agent.codex', localId: 'codex' }, purpose: 'primary' },
+    purpose: { consumer: { pluginId: service.pluginId, localId: agentId }, purpose: 'primary' },
     target: resources.groupBinding ? { kind: 'group', service, groupId: 'pool' } : { kind: 'account', account: { service, accountId: 'work' } },
   }] });
   const listeners = new Set<() => void>();
   let api!: ApiClient;
   const harness = await createBuiltInQualifiedRefreshHarness({ ...resources,
-    readGroup: resources.readGroup ?? (async ({ service: requestedService, groupId }) => (
-      requestedService.pluginId === service.pluginId
-      && requestedService.localId === service.localId
-      && groupId === group.ref.groupId ? group : null
-    )),
+    readGroup: async (request) => {
+      await resources.observeGroupRead?.();
+      if (resources.readGroup) return await resources.readGroup(request);
+      const { service: requestedService, groupId } = request;
+      return requestedService.pluginId === service.pluginId
+        && requestedService.localId === service.localId && groupId === group.ref.groupId ? group : null;
+    },
     createPurposeRuntime(prepared) {
       readCurrentCredential = prepared.readCredential;
       api = Object.assign(prepared.api, {
-        listConnectedServiceProfiles: async () => ({ serviceId: 'openai-codex' as const,
+        listConnectedServiceProfiles: async () => ({ serviceId,
           profiles: [{ profileId: 'work', status: 'connected' as const, kind: 'oauth' as const },
             { profileId: 'backup', status: 'connected' as const, kind: 'oauth' as const }] }),
       });
@@ -386,7 +392,10 @@ export async function createBuiltInQualifiedNativeRefreshHarness(
         establishedRuntimeOwner: prepared.establishedRuntimeOwner, reloadController: prepared.controller,
         resolveQualifiedConnectedAccountV4Support: () => 'advertised',
         qualifiedApi: { listAccountsForServices: async services => ({ services, accounts: (await listAccounts()).accounts }),
-          listAccounts, listGroups: async () => ({ groups: [group] }), readGroup: async () => group },
+          listAccounts, listGroups: async () => ({ groups: [group] }), readGroup: async () => {
+            await resources.observeGroupRead?.();
+            return group;
+          } },
         store: { read: async () => stored, update: async (mutate) => {
           stored = QualifiedConnectedAccountPurposeBindingsV1Schema.parse(mutate(stored));
           for (const listener of listeners) listener();

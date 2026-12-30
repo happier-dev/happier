@@ -208,7 +208,14 @@ export function buildUsageLimitIssueFingerprint(issue: SessionRuntimeIssueV1, fa
     String(issue.occurredAt), String(issue.usageLimit?.resetAtMs ?? 'no-reset')].join(':');
 }
 
-/** Remove the clock from a failure fingerprint. Legacy opaque IDs retain exact identity. */
+const undatedUsageLimitIssueFingerprintPrefix = 'undated:' as const;
+
+/** A display clock identifies the issue to wait controls without establishing refusal freshness. */
+export function buildUndatedUsageLimitIssueFingerprint(issue: SessionRuntimeIssueV1): string {
+  return undatedUsageLimitIssueFingerprintPrefix + buildUsageLimitIssueFingerprint(issue);
+}
+
+/** Remove reset time from a dated failure fingerprint. Opaque IDs retain exact identity. */
 export function readUsageLimitIssueFailureIdentity(fingerprint: string): string {
   if (!/^usage-limit:.+:.+:[0-9]+:(?:[0-9]+|no-reset)$/.test(fingerprint)) return fingerprint;
   return fingerprint.slice(0, fingerprint.lastIndexOf(':'));
@@ -226,10 +233,13 @@ export function isSessionUsageLimitRecoveryForIssue(
   recovery: Pick<SessionUsageLimitRecoveryV1, 'issueFingerprint'>,
   fallbackAgentId?: string,
 ): boolean {
-  return sameUsageLimitIssueFingerprint(recovery.issueFingerprint, buildUsageLimitIssueFingerprint(issue, fallbackAgentId))
+  const fingerprint = recovery.issueFingerprint.startsWith(undatedUsageLimitIssueFingerprintPrefix)
+    ? recovery.issueFingerprint.slice(undatedUsageLimitIssueFingerprintPrefix.length)
+    : recovery.issueFingerprint;
+  return sameUsageLimitIssueFingerprint(fingerprint, buildUsageLimitIssueFingerprint(issue, fallbackAgentId))
     // 0.2 used this sentinel when the issue carried no provider identity. The issue ingress
     // already translates provider/providerTurnId; this preserves only the absent-id spelling.
-    || (!issue.agentId && sameUsageLimitIssueFingerprint(recovery.issueFingerprint, buildUsageLimitIssueFingerprint(issue, 'unknown-provider')));
+    || (!issue.agentId && sameUsageLimitIssueFingerprint(fingerprint, buildUsageLimitIssueFingerprint(issue, 'unknown-provider')));
 }
 
 /** A different observed failure cannot inherit an earlier recovery's authority. */

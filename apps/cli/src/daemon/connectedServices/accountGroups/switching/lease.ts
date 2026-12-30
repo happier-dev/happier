@@ -9,6 +9,7 @@ export type LeaseCompletion<TServiceIdentity = string> = Readonly<{
     activeProfileId: string | null;
     generation: number;
     credentialRevision?: ConnectedServiceCredentialRevisionV1 | null;
+    verifiedCredentialAtMs?: number;
     switchedFrom?: Readonly<{
         activeProfileId: string | null;
         generation: number;

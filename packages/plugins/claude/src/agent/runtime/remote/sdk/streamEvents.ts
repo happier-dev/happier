@@ -85,9 +85,10 @@ export function shouldSurfaceClaudeAgentSdkRuntimeFailure(message: unknown): boo
     return true;
 }
 
-export function hasClaudeAgentSdkDefinitiveSubagentRuntimeAuthFailureEvidence(message: unknown): boolean {
-    return isClaudeSidechainRuntimeEvidence(message)
-        && readClaudeSignInFailure(message, false, true)?.source === 'auth_error';
+export function readClaudeAgentSdkDefinitiveSubagentRuntimeAuthFailureEvidence(message: unknown) {
+    if (!isClaudeSidechainRuntimeEvidence(message)) return null;
+    const refusal = readClaudeSignInFailure(message, false, true);
+    return refusal?.source === 'auth_error' ? refusal : null;
 }
 
 export function hasClaudeAgentSdkRuntimeAuthFailureEvidence(message: unknown): boolean {

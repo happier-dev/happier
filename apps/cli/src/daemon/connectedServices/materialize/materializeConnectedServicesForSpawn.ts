@@ -17,7 +17,7 @@ import {
   runWithConnectedAccountMaterializationPurposeScope,
   runWithConnectedAccountMaterializationSnapshotReuse,
 } from '../establishedAccountRead';
-import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
+import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import { resolveConnectedServicesProviderStateSharingPolicyV1 } from '@happier-dev/protocol/account/settings/connected-services';
 import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import { isCloudRuntimeDescriptor } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
@@ -40,7 +40,7 @@ import { resolveAgentContributionQualifiedId } from '@/plugins/projection/regist
 import type { AgentSpawnQualifiedPurposeBindingSnapshot } from '@/daemon/connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn';
 import { resolveQualifiedPurposeBindingSnapshotForAgentSpawn } from '@/daemon/connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn';
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
-import type { StablePluginConnectedAccountsOwner } from '@/plugins/runtime/invocation/services/connectedAccounts';
+import type { ConnectedAccountMaterializationCredentialRevisionBasis, StablePluginConnectedAccountsOwner } from '@/plugins/runtime/invocation/services/connectedAccounts';
 import {
   applyConnectedServiceStateSharingDescriptor,
   resolveConnectedServiceNativeHomeRoot,
@@ -219,6 +219,7 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
   recordsByServiceId: ReadonlyMap<ConnectedServiceId, ConnectedServiceCredentialRecordV1>;
   exactPurposeBindingSubjectId?: string;
   purposeBindingSessionId?: string;
+  nativeCredentialRevisionBasisForAccount?: (account: QualifiedConnectedAccountRef) => ConnectedAccountMaterializationCredentialRevisionBasis | undefined;
   writeArtifacts?: MaterializationArtifactWrite;
   waitForArtifactWrite?: () => Promise<void>;
   registerSecretValues?: (values: readonly string[]) => Promise<void>;
@@ -849,7 +850,8 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
               });
               throw error;
             }
-            return { scope, expectedAccount };
+            const credentialRevisionBasis = params.nativeCredentialRevisionBasisForAccount?.(expectedAccount);
+            return { scope, expectedAccount, credentialRevisionBasis };
           });
           const fileRequest = Object.freeze({
             kind: 'files' as const,
@@ -858,7 +860,7 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
           const snapshotFiles = (files: Readonly<Record<string, Uint8Array>>) => Object.freeze(Object.fromEntries(
             Object.entries(files).map(([fileId, contents]) => [fileId, Buffer.from(contents)]),
           ));
-          const materializations = await settleAllOrThrowFirst(preparedScopes.map(({ scope, expectedAccount }) =>
+          const materializations = await settleAllOrThrowFirst(preparedScopes.map(({ scope, expectedAccount, credentialRevisionBasis }) =>
             observeConnectedServiceMaterializationPhase({
               agentId: params.agentId, materializationKey: params.materializationKey,
               service: expectedAccount.service,
@@ -872,6 +874,7 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
                 ? { sessionId: params.purposeBindingSessionId }
                 : {}),
               expectedAccount,
+              ...(credentialRevisionBasis ? { credentialRevisionBasis } : {}),
               existingFiles: snapshotFiles(preparedCredentialFiles),
               sourceFiles: snapshotFiles(sourceConfigFiles),
               request: fileRequest,
@@ -1065,6 +1068,7 @@ export async function materializeConnectedServicesForSpawn(params: Readonly<{
   qualifiedPurposeBindingSnapshot?: AgentSpawnQualifiedPurposeBindingSnapshot | null;
   exactPurposeBindingSubjectId?: string;
   purposeBindingSessionId?: string;
+  nativeCredentialRevisionBasisForAccount?: (account: QualifiedConnectedAccountRef) => ConnectedAccountMaterializationCredentialRevisionBasis | undefined;
   accountSettings?: AccountSettings | Readonly<Record<string, unknown>> | null;
   processEnv?: ProcessEnvInput;
   allowNativeAccountState?: boolean;
@@ -1120,6 +1124,7 @@ async function materializeConnectedServicesForSpawnUnlocked(params: Readonly<{
   qualifiedPurposeBindingSnapshot?: AgentSpawnQualifiedPurposeBindingSnapshot | null;
   exactPurposeBindingSubjectId?: string;
   purposeBindingSessionId?: string;
+  nativeCredentialRevisionBasisForAccount?: (account: QualifiedConnectedAccountRef) => ConnectedAccountMaterializationCredentialRevisionBasis | undefined;
   accountSettings?: AccountSettings | Readonly<Record<string, unknown>> | null;
   processEnv?: ProcessEnvInput;
   allowNativeAccountState?: boolean;

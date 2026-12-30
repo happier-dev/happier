@@ -1645,7 +1645,7 @@ export function createConnectedAccountPurposeBindingOwner(
       try {
         return await readAuthorizedResolved({ ...authorizationInput,
           ...(input.nativeService ? { requireSelected: true as const } : {}),
-          ...(!input.credentialRevisionBasis ? { useAdmittedExactAccount: true as const } : {}) });
+          ...(!input.credentialRevisionBasis?.expectedCredentialRevision ? { useAdmittedExactAccount: true as const } : {}) });
       } catch (error) {
         const reason = readUnavailableBindingReason(error);
         if (input.nativeService && reason === 'unselected') return null;
@@ -1712,10 +1712,11 @@ export function createConnectedAccountPurposeBindingOwner(
         }));
     input.signal.throwIfAborted();
     if (input.credentialRevisionBasis) {
-      if (materializedCredentialRevision === null) throw bindingOutOfScope();
-      input.credentialRevisionBasis.captureCredentialRevision(
-        materializedCredentialRevision,
-      );
+      if (materializedCredentialRevision !== null) {
+        input.credentialRevisionBasis.captureCredentialRevision(materializedCredentialRevision);
+      } else if (!input.nativeService || input.credentialRevisionBasis.expectedCredentialRevision !== null) {
+        throw bindingOutOfScope();
+      }
     }
     if (recordCredentialUse) {
       recordCredentialUse(projectCredentialUse({

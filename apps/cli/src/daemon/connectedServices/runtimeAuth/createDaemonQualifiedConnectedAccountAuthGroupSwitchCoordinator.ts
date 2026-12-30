@@ -38,6 +38,7 @@ import {
     buildQualifiedConnectedAccountAuthGroupAccountUsageView,
     type AccountUsageStoreForAuthGroupSwitchState,
 } from '../accountGroups/switching/buildConnectedServiceAuthGroupSwitchStateFromAccountUsage';
+import { reconcileMemberRuntimeStateWithFreshQuotaEvidence } from '../accountGroups/state/memberRuntimeState';
 import type { ConnectedServiceAuthGroupQuotaProbeResult } from '../accountGroups/quotas/preTurnQuotaProbe';
 import type { ConnectedServiceQuotaRecoveryCreditConsumeResult } from '../quotas/ConnectedServiceQuotasCoordinator';
 
@@ -140,6 +141,8 @@ export function createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator(
         probeQuotaSnapshotsForGroup?: (input: Readonly<{
             signal?: AbortSignal;
             serviceId: QualifiedConnectedAccountServiceRef; groupId: string; profileIds: ReadonlyArray<string>; reason: string;
+            verifyCredentialRevision?: string;
+            proveActiveUsageRefusal?: true;
         }>, allowUnprovenUsageLimitRetry?: boolean) => Promise<ConnectedServiceAuthGroupQuotaProbeResult | void>;
         consumeAvailableRecoveryCreditForProfile?: (input: Readonly<{
             serviceId: QualifiedConnectedAccountServiceRef; groupId: string; profileId: string;
@@ -416,6 +419,15 @@ export function createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator(
                             && candidate.connectedAccountId === observedAccountId,
                     );
                     if (!member) return null;
+                    const refuted = input.refutedUsageLimit;
+                    const reconciled = refuted ? reconcileMemberRuntimeStateWithFreshQuotaEvidence({
+                        state: member.state, quotaSnapshot: refuted.quotaSnapshot, policy: group.policy, nowMs: params.nowMs(),
+                        refutedUsageLimit: refuted,
+                    }) : null;
+                    if (refuted && (!reconciled || reconciled === member.state
+                        || group.activeConnectedAccountId !== observedAccountId
+                        || group.incarnation !== input.loaded.incarnation
+                        || group.generation !== input.loaded.generation)) return null;
                     return {
                         expectedIncarnation: group.incarnation,
                         observedMemberIsInactive: group.activeConnectedAccountId !== observedAccountId,
@@ -424,7 +436,7 @@ export function createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator(
                                 connectedAccountId:
                                     observedAccountId,
                                 state:
-                                    buildConnectedServiceAuthGroupObservedFailureMemberState({
+                                    reconciled ?? buildConnectedServiceAuthGroupObservedFailureMemberState({
                                         existing: member.state,
                                         reason: input.reason,
                                         limitCategory:

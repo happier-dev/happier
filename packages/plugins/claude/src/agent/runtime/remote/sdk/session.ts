@@ -138,6 +138,7 @@ import { createClaudeUnifiedGoalRuntime } from '../../terminal/unified/goalRunti
 import { computeClaudeSubscriptionAccessTokenFingerprint } from '../../../auth/services/cloud/refreshBridge.js';
 import {
     CLAUDE_AUTHENTICATION_FAILED_CODE,
+    classifyClaudeSubscriptionRefusal,
     isClaudeNativeAssistantApiError,
     normalizeClaudeProviderErrorCode,
     readClaudeSignInFailure,
@@ -154,7 +155,7 @@ import {
     extractTextStartFromStreamEvent,
     extractToolResultBlocksFromSdkMessage,
     extractToolUseBlocksFromSdkMessage,
-    hasClaudeAgentSdkDefinitiveSubagentRuntimeAuthFailureEvidence,
+    readClaudeAgentSdkDefinitiveSubagentRuntimeAuthFailureEvidence,
     readClaudeAgentSdkResultFailure,
     readClaudeAgentSdkResultFailureCode,
     shouldSurfaceClaudeAgentSdkRuntimeFailure,
@@ -268,7 +269,7 @@ type ClaudeProviderFailureEvidence = Readonly<{
     code: string;
     source: ClaudeSessionRuntimeIssueSource;
     preview: string | null;
-    occurredAtMs?: number;
+    occurredAtMs?: number | null;
     failureCause?: ClaudeSessionRuntimeIssue['failureCause'];
     usageLimit?: ClaudeSessionRuntimeUsageLimitDetails | null;
 }>;
@@ -506,7 +507,7 @@ function readStructuredProviderRefusal(
     // Classify the actual type without Claude's generic wrapper or an ambiguous HTTP 403.
     const decoded = projectProviderSessionFailureCause(undefined, 'turn', { code: providerErrorCode });
     if (decoded?.phase === 'authentication') return null;
-    const occurredAtMs = readClaudeJsonlRowTimestampMs(record) ?? Date.now();
+    const occurredAtMs = readClaudeJsonlRowTimestampMs(record);
     if (usageLimit?.limitCategory === 'usage_limit') {
         return {
             code: 'claude.provider.usage_limit', source: 'usage_limit', occurredAtMs, preview: null, usageLimit,
@@ -547,7 +548,7 @@ function readSdkProviderRefusal(
     if (credits) {
         return {
             ...credits,
-            occurredAtMs: readClaudeJsonlRowTimestampMs(message) ?? Date.now(),
+            occurredAtMs: readClaudeJsonlRowTimestampMs(message),
             preview: null,
         };
     }
@@ -556,7 +557,7 @@ function readSdkProviderRefusal(
         const refusal = readStructuredProviderRefusal(message, details, usesConfiguredProvider);
         return {
             code: 'claude.provider.usage_limit', source: 'usage_limit',
-            occurredAtMs: refusal?.occurredAtMs ?? readClaudeJsonlRowTimestampMs(message) ?? Date.now(),
+            occurredAtMs: refusal?.occurredAtMs ?? readClaudeJsonlRowTimestampMs(message),
             preview: null, usageLimit: details,
             failureCause: { ...refusal?.failureCause, phase: 'turn', failureReason: 'usage_limit', providerErrorCode },
         };
@@ -573,7 +574,7 @@ function readSdkProviderRefusal(
     const billing = permissionRefusal && 'error' in message && message.error === 'billing_error';
     return {
         ...failure,
-        occurredAtMs: readClaudeJsonlRowTimestampMs(message) ?? Date.now(),
+        occurredAtMs: readClaudeJsonlRowTimestampMs(message),
         preview: failure.sanitizedPreview ?? (billing
             ? 'The provider refused this for billing. Add credit there, or choose another model.'
             : permissionRefusal ? null : preview),
@@ -606,7 +607,7 @@ function readProviderFailureEvidence(
         } : undefined;
     return {
         code: normalizeClaudeProviderErrorCode(providerErrorCode ?? 'provider_error'),
-        occurredAtMs: readClaudeJsonlRowTimestampMs(record) ?? Date.now(),
+        occurredAtMs: readClaudeJsonlRowTimestampMs(record),
         source: 'agent_session_error',
         preview,
         ...(failureCause ? { failureCause } : {}),
@@ -628,7 +629,7 @@ function buildResultFailureEvidence(
     const said = preview?.replace(/^error_[a-z_]+(?:: |$)/u, '');
     return {
         code,
-        occurredAtMs: readClaudeJsonlRowTimestampMs(message) ?? Date.now(),
+        occurredAtMs: readClaudeJsonlRowTimestampMs(message),
         source: 'agent_session_error',
         preview,
         failureCause: said && !usageLimit ? {
@@ -2330,6 +2331,7 @@ export function createClaudeAgentSdkTurnOperations(
             reason: string;
             signal?: AbortSignal;
             failingAccessTokenFingerprint?: string | null;
+            classification?: Readonly<Record<string, JsonValue>>;
         }>): Promise<unknown> => {
             // The SDK calls this again after a delivered token fails; carry only the previous
             // token fingerprint so the daemon can adopt a newer stored token before forcing rotation.
@@ -2349,6 +2351,7 @@ export function createClaudeAgentSdkTurnOperations(
                 selection: claudeSubscriptionRuntimeAuthSelectionJson,
                 expectedCredentialRevision,
                 reason: input.reason,
+                ...(input.classification ? { classification: input.classification } : {}),
                 ...(input.failingAccessTokenFingerprint !== undefined
                     ? { failingAccessTokenFingerprint: input.failingAccessTokenFingerprint }
                     : {}),
@@ -2610,7 +2613,7 @@ export function createClaudeAgentSdkTurnOperations(
                 issue: buildClaudeSessionRuntimeIssue({
                     code: failure.code,
                     source: failure.source,
-                    occurredAt: failure.occurredAtMs ?? Date.now(),
+                    occurredAt: failure.occurredAtMs ?? null,
                     agentId: 'claude',
                     sanitizedPreview: failure.preview,
                     failureCause: failure.failureCause,
@@ -2737,13 +2740,17 @@ export function createClaudeAgentSdkTurnOperations(
                     providerActivityLedger.noteObservationLost(turnQuery);
                     reconcileProviderTaskRuntimeActivityForCurrentQuery('hook-response-observation-lost');
                 }
-                if (
-                    requestClaudeSdkRuntimeAuthRefresh
-                    && !currentProviderModel
-                    && hasClaudeAgentSdkDefinitiveSubagentRuntimeAuthFailureEvidence(message)
-                ) {
+                const helperRefusal = requestClaudeSdkRuntimeAuthRefresh && !currentProviderModel
+                    ? readClaudeAgentSdkDefinitiveSubagentRuntimeAuthFailureEvidence(message) : null;
+                if (requestClaudeSdkRuntimeAuthRefresh && helperRefusal) {
+                    const classification = readAgentToolInputRecord(classifyClaudeSubscriptionRefusal({
+                        error: helperRefusal, selection: claudeSubscriptionRuntimeAuthSelection,
+                        occurredAt: readClaudeJsonlRowTimestampMs(message),
+                        agentTurnId: readString(message.uuid) ?? undefined,
+                    }));
                     await requestClaudeSdkRuntimeAuthRefresh({
                         reason: 'claude_agent_sdk_subagent_oauth_revoked',
+                        ...(classification ? { classification } : {}),
                     }).catch(() => undefined);
                 }
                 const isRateLimitEvent = message.type === 'rate_limit_event';
@@ -2773,7 +2780,8 @@ export function createClaudeAgentSdkTurnOperations(
                         failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error',
                             providerErrorMessage: hookRefusal } }
                     : providerRetryAuthFailure
-                        ? { ...providerRetryAuthFailure, preview: providerRetryAuthFailure.sanitizedPreview ?? null }
+                        ? { ...providerRetryAuthFailure, preview: providerRetryAuthFailure.sanitizedPreview ?? null,
+                            occurredAtMs: readClaudeJsonlRowTimestampMs(message) }
                         : readProviderFailureEvidence(message, rejectedAllowance, usesConfiguredProvider);
                 const isUsageLimitFailure = Boolean(nextProviderFailure?.usageLimit);
                 // Seal writes immediately. finishReading awaits receipt settlement after the turn fails.

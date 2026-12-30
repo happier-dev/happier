@@ -660,7 +660,7 @@ import { isOldLayoutKeptForWaitingMessage, updateSessionMetadataWithRetry } from
 import { resolveSessionMachineWorkspacePath } from '@/session/machineControlLocality';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
 import { createManagedSessionDirectories } from '@/session/creation/managedSessionDirectories';
-import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
+import { fetchSessionByIdCompat, fetchSessionTurnsProjection } from '@/session/transport/http/sessionsHttp';
 import { observePublishedTerminalHostAttachments, readTerminalHostAttachmentInfo } from '@/terminal/attachment/terminalAttachmentInfo';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
@@ -2792,6 +2792,8 @@ export async function startDaemonSessionControlRuntime(
         groupId: string;
         profileIds: ReadonlyArray<string>;
         reason: string;
+        verifyCredentialRevision?: string;
+        proveActiveUsageRefusal?: true;
       }>,
       allowUnprovenUsageLimitRetry?: boolean,
     ) => {
@@ -2801,7 +2803,7 @@ export async function startDaemonSessionControlRuntime(
             ...input,
             serviceId: buildQualifiedPluginContributionKey(input.serviceId),
           }, allowUnprovenUsageLimitRetry)
-        : {
+        : input.verifyCredentialRevision || input.proveActiveUsageRefusal ? undefined : {
             status: 'incomplete' as const,
             requestedProfileCount: input.profileIds.length,
             completedProfileCount: 0,
@@ -7519,6 +7521,7 @@ export async function startDaemonSessionControlRuntime(
               allowUnprovenUsageLimitRetry?: boolean,
             ) => {
               await assertCoordinatorCurrent(request.signal);
+              if (!accountContext.connectedServiceQuotasCoordinator && (request.verifyCredentialRevision || request.proveActiveUsageRefusal)) return undefined;
               return (
                 (await accountContext.connectedServiceQuotasCoordinator?.probeGroupQuotaSnapshots(
                   {
@@ -10589,6 +10592,30 @@ export async function startDaemonSessionControlRuntime(
       jitterMs: () =>
         Math.floor(Math.random() * runtimeAuthRecoveryJitterMaxMs),
       recover: runConnectedServiceRuntimeAuthFailureRecovery,
+      readLatestCompletedTurnAtMs: async (sessionId, signal) => {
+        const requester = await readKeptScopedSessionRequester(sessionId);
+        const projection = await (requester ? async () => {
+          const home = { token: params.credentials.token, serverId: params.serverId, serverHttpBaseUrl: params.serverBaseUrl };
+          const signed = await readScopedSessionHomeAuthority(home, requester);
+          if (!signed) throw new Error('continued_turn_session_unavailable');
+          return await runWithServerHttpBaseUrl(signed.authority.projection.serverHttpBaseUrl, () => fetchSessionTurnsProjection({
+            token: home.token, sessionId, signal, resolveAuthorizationHeaders: request => signed.authority.authorizeRequest(request, signal),
+          }));
+        } : async () => await withSessionAccountContext(sessionId, async (context) => {
+          const result = await withSessionAccountHome(context, () => fetchSessionTurnsProjection({
+            token: context?.bootstrap.credentials.token ?? params.credentials.token, sessionId, signal,
+          }));
+          await assertSessionAccountCurrent(sessionId, context);
+          return result;
+        }))();
+        signal.throwIfAborted();
+        if (projection?.sessionId !== sessionId) return null;
+        let latestCompletedAt: number | null = null;
+        for (const turn of projection.turns) {
+          if (turn.status === 'completed') latestCompletedAt = Math.max(latestCompletedAt ?? 0, turn.terminalAt ?? turn.updatedAt);
+        }
+        return latestCompletedAt;
+      },
       readInputReportSource: (sessionId, issue) => {
         const tracked = findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), sessionId);
         if (!tracked || tracked.reattachedFromDiskMarker || tracked.reportMarkerCustody?.retiring) return null;

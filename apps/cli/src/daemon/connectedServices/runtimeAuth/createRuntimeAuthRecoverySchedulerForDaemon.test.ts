@@ -949,6 +949,50 @@ describe('createRuntimeAuthRecoverySchedulerForDaemon', () => {
     }
   });
 
+  it.each([
+    { latestCompletedAt: 1_500, shouldRecover: false },
+    { latestCompletedAt: 500, shouldRecover: true },
+    { latestCompletedAt: new Error('Home unavailable'), shouldRecover: true },
+  ])('replays a saved refusal only without later completion evidence ($latestCompletedAt)', async ({
+    latestCompletedAt, shouldRecover,
+  }) => {
+    const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-runtime-auth-completed-turn-'));
+    const sessionId = 'session-restarted';
+    let nowMs = 1_000;
+    const recover = vi.fn(async () => ({ status: 'recovery_superseded', reason: 'replacement_proved' }));
+    const first = createRuntimeAuthRecoverySchedulerForDaemon({ activeServerDir, nowMs: () => nowMs, recover });
+    let second: ReturnType<typeof createRuntimeAuthRecoverySchedulerForDaemon> | undefined;
+    try {
+      const report = { reportId: 'runtime-auth-report:before-restart', sessionId, switchesThisTurn: 0, classification };
+      const intake = await first.beginClassifiedFailure(report);
+      if (!('attemptId' in intake)) throw new Error('expected an admitted refusal');
+      await first.enqueueHandlerFailure({
+        ...report, expectedAttemptId: intake.attemptId,
+        error: Object.assign(new Error('Home unavailable'), { code: 'ECONNRESET' }),
+      });
+      const scheduledAt = first.read(sessionId)?.nextRetryAtMs;
+      expect(scheduledAt).toBeGreaterThan(nowMs);
+      first.dispose();
+      nowMs = scheduledAt!;
+      second = createRuntimeAuthRecoverySchedulerForDaemon({
+        activeServerDir, nowMs: () => nowMs, recover,
+        readLatestCompletedTurnAtMs: async () => {
+          if (latestCompletedAt instanceof Error) throw latestCompletedAt;
+          return latestCompletedAt;
+        },
+      });
+      await second.wake({ sessionId, reason: 'manual' });
+      expect(recover).toHaveBeenCalledTimes(shouldRecover ? 1 : 0);
+      expect(second.read(sessionId)).toBeNull();
+      await second.wake({ sessionId, reason: 'manual' });
+      expect(recover).toHaveBeenCalledTimes(shouldRecover ? 1 : 0);
+    } finally {
+      first.dispose();
+      second?.dispose();
+      await rm(activeServerDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 10 });
+    }
+  });
+
   it('retries pending presentation delivery until ACK and disposal prevents re-arming', async () => {
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-runtime-auth-delivery-retry-'));
     const recover = vi.fn(async () => ({ status: 'credential_refreshed' as const }));

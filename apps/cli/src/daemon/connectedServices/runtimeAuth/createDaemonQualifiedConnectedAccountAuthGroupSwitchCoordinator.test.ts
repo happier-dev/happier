@@ -28,6 +28,8 @@ import { parseClaudeSubscriptionUsageMeters } from '../../../../../../packages/p
 import { readQuotaRecoveryTrigger } from '../usageLimitRecovery/readQuotaRecoveryTrigger';
 import { subscribeRuntimeAuthQuota } from '../usageLimitRecovery/subscribeRuntimeAuthQuota';
 import { readRuntimeAuthUsageLimitFailureAtMs, RuntimeAuthRecoveryScheduler } from './RuntimeAuthRecoveryScheduler';
+import { createDaemonControlApp } from '@/daemon/controlServer';
+import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { handleConnectedServiceRuntimeAuthFailureForSession } from './handleConnectedServiceRuntimeAuthFailureForSession';
 import { checkRuntimeAuthUsageLimitRecovery } from './checkRuntimeAuthUsageLimitRecovery';
@@ -153,16 +155,17 @@ function accountScopedUsageFailure() {
     } as const;
 }
 
-function createPoolWakeCoordinator({ poolService, groupId, accountUsageStore, readGroup, writeGroup }: Readonly<{
+function createPoolWakeCoordinator({ poolService, groupId, accountUsageStore, readGroup, writeGroup, probeQuotaSnapshotsForGroup }: Readonly<{
     poolService: QualifiedConnectedAccountServiceRef;
     groupId: string;
     accountUsageStore: ReturnType<typeof createProviderAccountUsageStore>;
     readGroup: () => QualifiedConnectedAccountGroupV4;
     writeGroup: (group: QualifiedConnectedAccountGroupV4) => void;
+    probeQuotaSnapshotsForGroup?: Parameters<typeof createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator>[0]['probeQuotaSnapshotsForGroup'];
 }>) {
     const serviceId = buildQualifiedPluginContributionKey(poolService);
     return createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator({
-        token: 'server-token', nowMs: Date.now, accountUsageStore,
+        token: 'server-token', nowMs: Date.now, accountUsageStore, probeQuotaSnapshotsForGroup,
         api: {
             readGroup: async () => readGroup(),
             listAccounts: async () => ({ ...accounts({ accountService: poolService }), service: poolService }),
@@ -203,6 +206,160 @@ function createPoolWakeCoordinator({ poolService, groupId, accountUsageStore, re
 }
 
 describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () => {
+    it.each([
+        { name: 'recovered attributed account', scope: 'account', meter: 'included', remaining: 70, reports: 1, move: false },
+        { name: 'recovered account with a saved mark', scope: 'account', meter: 'included', remaining: 70, reports: 1, move: false, marked: true },
+        { name: 'old unnamed sign-in refusal', scope: 'account', meter: 'included', remaining: null, reports: 1, move: false, authStale: true },
+        { name: 'recovered unknown scope', scope: 'unknown', meter: null, remaining: 70, reports: 1, move: false },
+        { name: '40 refusals for the recovered account', scope: 'account', meter: 'included', remaining: 70, reports: 40, move: false },
+        { name: '40 refusals for the depleted account', scope: 'account', meter: 'included', remaining: 0, reports: 40, move: true },
+        { name: 'the named allowance is absent', scope: 'account', meter: 'unread', remaining: 70, reports: 1, move: true },
+        { name: 'the account reader is disabled', scope: 'account', meter: 'included', remaining: null, reports: 1, move: true },
+        { name: 'a transient account reading fails', scope: 'account', meter: 'included', remaining: null, reports: 1, move: false, transient: true },
+        { name: 'organization limit without an allowance id', scope: 'organization', meter: null, remaining: 70, reports: 1, move: true },
+        { name: 'workspace limit without an allowance id', scope: 'workspace', meter: null, remaining: 70, reports: 1, move: true },
+        { name: 'old refusal from the former account', scope: 'account', meter: 'included', remaining: 70, reports: 1, move: false, former: true },
+    ] as const)('checks current quota for a dated usage report with $name', async test => {
+        const poolService = test.scope === 'organization' || test.scope === 'workspace'
+            ? { pluginId: 'happier.agent.codex', localId: 'openai-codex' }
+            : { pluginId: 'happier.agent.claude', localId: 'claude-subscription' };
+        const serviceId = buildQualifiedPluginContributionKey(poolService);
+        const groupId = 'fallbacks';
+        const former = 'former' in test;
+        const initial = group({ activeConnectedAccountId: former ? 'backup' : 'primary', generation: former ? 8 : 7, runtimeStateRevision: 3 });
+        let pool = { ...initial, ref: { ...initial.ref, service: poolService } };
+        const observedProfiles: string[][] = [];
+        const accountUsageStore = createProviderAccountUsageStore();
+        const now = Date.now();
+        const refusalAt = now - 1_000;
+        const staleAuth = 'authStale' in test;
+        if (staleAuth) pool = { ...pool, state: { ...pool.state, activeSince: { accountId: 'primary', atMs: now - 500 } } };
+        if ('marked' in test) pool = { ...pool, members: pool.members.map(member =>
+            isOwnedQualifiedConnectedAccountGroupMemberV4(member) && member.connectedAccountId === 'primary' ? {
+                ...member, state: { ...member.state, lastFailureKind: 'usage_limit' as const,
+                    lastFailureProviderLimitId: 'included', lastObservedAtMs: refusalAt - 5, quotaExhaustedUntilMs: now + 60_000 },
+            } : member),
+        };
+        let recoveringAtMs = now;
+        let transient = 'transient' in test;
+        const observe = (profileId: string, remaining: number, observedAtMs: number) => {
+            const recordKey = { providerId: 'vendor', accountSubjectId: profileId, subjectKind: 'account' as const, quotaScope: 'account' as const };
+            accountUsageStore.recordSnapshot({
+                v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey, providerId: 'vendor',
+                accountSubject: { kind: 'providerSubject', id: profileId },
+                observedAtMs, fetchedAtMs: observedAtMs, staleAfterMs: 120_000,
+                source: 'providerHttp', confidence: 'confirmed', state: 'loaded_data',
+                meters: [{ meterId: 'included', label: 'Included allowance', used: 100 - remaining, limit: 100, unit: 'unknown',
+                    utilizationPct: 100 - remaining, remainingPct: remaining, resetsAt: now + 60_000, status: 'ok',
+                    details: { limitCategory: 'usage_limit', providerLimitId: 'included' } }],
+            }, { sources: [{ serviceId, profileId, bindingKind: 'group_member', groupId, groupGeneration: pool.generation }], live: true });
+        };
+        // Previously cached room cannot disprove a newer refusal.
+        observe('primary', 80, refusalAt - 1);
+        observe('backup', 90, refusalAt - 1);
+        const coordinator = createPoolWakeCoordinator({
+            poolService, groupId, accountUsageStore,
+            readGroup: () => pool, writeGroup: next => { pool = next; },
+            probeQuotaSnapshotsForGroup: async ({ profileIds }) => {
+                observedProfiles.push([...profileIds]);
+                if (transient) return { status: 'incomplete', reason: 'probe_unavailable',
+                    requestedProfileCount: profileIds.length, completedProfileCount: 0 };
+                if (staleAuth) return { status: 'complete', requestedProfileCount: 1, completedProfileCount: 1,
+                    credentialProof: { kind: 'rejected' } };
+                if (test.remaining === null && !('transient' in test)) return { status: 'complete',
+                    requestedProfileCount: profileIds.length, completedProfileCount: profileIds.length };
+                for (const profileId of profileIds) observe(profileId, test.remaining ?? 70, now);
+                return { status: 'complete', requestedProfileCount: profileIds.length,
+                    completedProfileCount: profileIds.length, readProfileCount: profileIds.length };
+            },
+        });
+        const children = Array.from({ length: test.reports }, (_, index) => {
+            const pid = 255 + index;
+            return { trackingKey: legacyPidSessionTrackingKey(pid), pid, startedBy: 'daemon', happySessionId: `session-${index}` };
+        });
+        const recover = (sessionId: string, classification: ConnectedServiceRuntimeFailureClassification, retry: boolean) =>
+            handleConnectedServiceRuntimeAuthFailureForSession({
+                getChildren: () => children,
+                sessionId,
+                recoveryInvocationSource: retry ? 'scheduler_retry' : 'daemon_report',
+                classification,
+                resolveRegisteredRuntimeAuthFailureSource: async () => ({ serviceId, groupId,
+                    profileId: former ? 'backup' : 'primary', generation: former ? 8 : 7,
+                    credentialRevision: former ? backupCredentialRevision : primaryCredentialRevision }),
+                resolveCurrentRuntimeAuthFailureSource: async () => ({ serviceId, groupId,
+                    profileId: pool.activeConnectedAccountId!, generation: pool.generation,
+                    credentialRevision: pool.activeConnectedAccountId === 'primary' ? primaryCredentialRevision : backupCredentialRevision }),
+                switchCoordinator: {
+                    switchAfterClassifiedFailure: input => coordinator.switchAfterClassifiedFailure({ ...input, serviceId: poolService }),
+                    confirmMemberQuotaExhausted: input => coordinator.confirmMemberQuotaExhausted({ ...input, serviceId: poolService }),
+                },
+            });
+        const scheduler = new RuntimeAuthRecoveryScheduler({
+            nowMs: () => recoveringAtMs, recover: ({ sessionId, classification }) => recover(sessionId, classification, true),
+        });
+        const controlToken = 'fixture-control-token';
+        const app = createDaemonControlApp({
+            getChildren: () => children, machineId: 'fixture-machine', controlToken,
+            stopSession: async () => ({ status: 'not_found' }),
+            spawnSession: async () => ({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED, errorMessage: 'unused' }),
+            requestShutdown: () => {}, onHappySessionWebhook: () => {}, runtimeAuthRecoveryScheduler: scheduler,
+            handleConnectedServiceRuntimeAuthFailure: ({ sessionId, classification }) => recover(sessionId, classification, false),
+        });
+        const post = async (sessionId: string) => {
+            const response = await app.inject({
+                method: 'POST', url: '/connected-service-runtime-auth/failure',
+                headers: { 'x-happier-daemon-token': controlToken },
+                payload: { sessionId, reportId: `test-report-${sessionId}`,
+                    classification: { kind: staleAuth ? 'auth_expired' : 'usage_limit', limitCategory: staleAuth ? null : 'usage_limit', serviceId, groupId,
+                    profileId: staleAuth ? null : 'primary', groupGeneration: staleAuth ? undefined : 7,
+                    expectedCredentialRevision: staleAuth ? undefined : primaryCredentialRevision,
+                    resetsAtMs: staleAuth || 'transient' in test ? null : now + 60_000, retryAfterMs: null, quotaScope: test.scope,
+                    providerLimitId: test.meter, action: null, planType: null, rateLimits: null, source: test.scope === 'unknown' ? 'stable_provider_message' : 'structured_provider_error',
+                    ...(test.scope === 'unknown' ? { pendingQuotaScope: 'account' } : {}),
+                    runtimeIssueFingerprint: `usage-limit:vendor:input-${sessionId}:${refusalAt}:no-reset` },
+                },
+            });
+            expect(response.statusCode).toBe(200);
+            return response.json().result;
+        };
+        const results = await Promise.all(children.map(({ happySessionId }) => post(happySessionId)))
+            .finally(() => app.close());
+        if ('transient' in test) {
+            const waiting = scheduler.read('session-0');
+            expect(waiting?.status).toBe('waiting');
+            expect(pool.activeConnectedAccountId).toBe('primary');
+            expect(pool.runtimeStateRevision).toBe(3);
+            transient = false;
+            recoveringAtMs = Math.max(now, waiting?.nextRetryAtMs ?? 0);
+            await scheduler.wake({ sessionId: 'session-0', reason: 'manual' });
+        }
+        scheduler.dispose();
+        const memberState = (profileId: string) => pool.members.find(member =>
+            isOwnedQualifiedConnectedAccountGroupMemberV4(member) && member.connectedAccountId === profileId)?.state;
+        expect({
+            active: pool.activeConnectedAccountId,
+            generation: pool.generation,
+            runtimeStateRevision: pool.runtimeStateRevision,
+            primaryMarked: memberState('primary')?.lastObservedAtMs !== undefined,
+            backupMarked: memberState('backup')?.lastObservedAtMs !== undefined,
+            probes: observedProfiles,
+        }).toEqual({
+            active: test.move || former ? 'backup' : 'primary',
+            generation: test.move || former ? 8 : 7,
+            runtimeStateRevision: test.move || 'marked' in test ? 4 : 3,
+            primaryMarked: test.move,
+            backupMarked: false,
+            probes: former || staleAuth || test.scope === 'organization' || test.scope === 'workspace' ? []
+                : 'transient' in test ? [['primary'], ['primary']] : [['primary']],
+        });
+        if (!test.move && !former && !staleAuth && test.scope !== 'unknown' && !('transient' in test)) {
+            expect(results).toHaveLength(test.reports);
+            for (const result of results) expect(result).toMatchObject({
+                status: 'switch_attempted', result: { status: 'observed_generation', quotaRecovery: { quotaSnapshot: { capturedAtMs: now } } },
+            });
+        }
+    });
+
     it.each([
         { requestedModel: 'model-b', exhaustedModel: 'model-a', blockedModel: null, selected: 'primary', includeRequestedMeter: true },
         { requestedModel: 'model-a', exhaustedModel: 'model-a', blockedModel: null, selected: null, includeRequestedMeter: true },

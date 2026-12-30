@@ -1,3 +1,5 @@
+import { parseQualifiedConnectedAccountCredentialPlaintextV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
+import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import { isOwnedQualifiedConnectedAccountGroupMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import type { AgentPluginAccountSettingsSource } from '@/plugins/runtime/agentPluginSettings';
 import { ConnectedServiceIdSchema, readBuiltInLegacyConnectedAccountServiceKeyIngress } from '@happier-dev/protocol/connect/connected-service-bindings';
@@ -35,6 +37,7 @@ import {
   resolveConnectedServiceCredentialSource,
   resolveConnectedServiceCredentialResolutions,
 } from '@/cloud/connectedServices/resolveConnectedServiceCredentials';
+import { projectQualifiedConnectedServiceCredentialRecord } from '@/cloud/connectedServices/resolveQualifiedConnectedServiceCredentials';
 import {
   resolveConnectedServiceAccountMode,
   type ConnectedServiceAccountMode,
@@ -368,7 +371,7 @@ type RematerializedTargetFailure = Readonly<{
 
 type RematerializedTargetsResult = Readonly<{
   affectedTargets: ReadonlyArray<SpawnTarget>;
-  rematerializedTargets: ReadonlyArray<SpawnTarget>;
+  rematerializedTargets: ReadonlyArray<SpawnTarget & Readonly<{ materializedCredentialRevision: ConnectedServiceCredentialRevisionV1 | null }>>;
   failedTargets: ReadonlyArray<RematerializedTargetFailure>;
   /** Sessions whose running Agent could not take the credential, each with its own error. */
   failedApplications?: ReadonlyMap<string, unknown>;
@@ -384,13 +387,11 @@ function inFlightResultSatisfiesCaller(
   if (result.adoptedCurrent) return false;
   if (options.force !== true) return true;
   if (result.status === 'not_needed') return false;
-  // A true rotation failure is shared by concurrent callers. Successful rotation
-  // only helps if it did not hand out the very credential this caller was refused.
   const refused = options.refusedCredential;
-  return result.status !== 'refreshed'
-    || !refused
-    || (!normalizeConnectedServiceAccessTokenFingerprint(refused.accessTokenFingerprint) && !refused.credentialRevision)
-    || storedCredentialReplacedRefused({ record: result.credential, credentialRevision: result.credentialRevision }, refused);
+  if (result.status !== 'refreshed' || !refused) return true;
+  const fingerprint = normalizeConnectedServiceAccessTokenFingerprint(refused.accessTokenFingerprint);
+  if (!fingerprint && !refused.credentialRevision) return true;
+  return storedCredentialReplacedRefused({ record: result.credential, credentialRevision: result.credentialRevision }, refused);
 }
 
 function storedCredentialReplacedRefused(
@@ -405,6 +406,8 @@ function storedCredentialReplacedRefused(
   const fingerprint = normalizeConnectedServiceAccessTokenFingerprint(refused.accessTokenFingerprint);
   // The token itself is exact; a revision also changes when only account details are saved.
   if (fingerprint) return computeConnectedServiceAccessTokenFingerprint(source.record.oauth.accessToken) !== fingerprint;
+  // Dated pool reports continue through the Session's recorded application time below.
+  if (refused.poolGroupId && refused.refusedAtMs !== undefined) return true;
   if (refused.credentialRevision) {
     return Boolean(source.credentialRevision) && refused.credentialRevision !== source.credentialRevision;
   }
@@ -1222,6 +1225,13 @@ export class ConnectedServiceRefreshCoordinator {
     }
   }
 
+  hasPendingQualifiedAccountCredentialDelivery(account: QualifiedConnectedAccountRef, refusedCredentialRevision: string): boolean {
+    return hasPendingQualifiedConnectedAccountDeliveries({
+      token: this.params.credentials.token,
+      ownerId: this.params.ownerIdProvider?.()?.trim() || this.params.machineIdProvider().trim(),
+    }, { account, refusedCredentialRevision });
+  }
+
   async tickOnce(options?: Readonly<{ skipQualified?: boolean; signal?: AbortSignal }>): Promise<SingleFlightLoopSchedule> {
     const owner = {
       token: this.params.credentials.token,
@@ -1274,19 +1284,22 @@ export class ConnectedServiceRefreshCoordinator {
     settlement: Extract<QualifiedConnectedAccountRefreshSettlement, { status: 'refreshed' }>,
     signal?: AbortSignal,
   ): Promise<void> {
-    // The existing distribution transaction retains custody of a confirmed credential.
-    await this.settleQualifiedConnectedAccountHealth({
-      account,
-      basis: settlement.basis,
-      settledCredentialRevision: settlement.credentialRevision,
-      health: buildCredentialHealthFromPluginRefresh(settlement, this.params.now()),
-    });
-    this.resetQualifiedConnectedAccountHealthBackoff(account);
+    // Publishing the committed sign-in can start while its health is settling.
     const handOut = this.notifyQualifiedConnectedAccountCredentialUpdated(account, { renewal: {
       credentialRevision: settlement.credentialRevision,
       configurationRevision: settlement.basis.credentialConfigurationRevision,
     } });
-    if (signal?.aborted) await handOut;
+    try {
+      await this.settleQualifiedConnectedAccountHealth({
+        account,
+        basis: settlement.basis,
+        settledCredentialRevision: settlement.credentialRevision,
+        health: buildCredentialHealthFromPluginRefresh(settlement, this.params.now()),
+      });
+      this.resetQualifiedConnectedAccountHealthBackoff(account);
+    } finally {
+      if (signal?.aborted) await handOut;
+    }
   }
 
   private async maybeRefreshScheduledQualifiedAccount(
@@ -1570,6 +1583,25 @@ export class ConnectedServiceRefreshCoordinator {
     const result = input.sessionId ? this.renewalByFailedDistribution.get(settled) ?? settled : settled;
     if (result.status !== 'refreshed') return result;
 
+    const refused = input.refusedCredential;
+    const serviceId = readBuiltInLegacyConnectedAccountServiceKeyIngress(input.serviceId);
+    if (result.adoptedCurrent && result.credentialRevision && input.sessionId && serviceId && refused?.poolGroupId) {
+      const appliedAtMs = this.runtimeRegistry.readAppliedPoolCredentialAt({
+        sessionId: input.sessionId, serviceId, groupId: refused.poolGroupId, profileId: input.profileId,
+        credentialRevision: result.credentialRevision,
+      });
+      if (appliedAtMs !== undefined) {
+        // Only a refusal known to follow this sign-in's application may advance pool recovery.
+        if (refused.refusedAtMs !== undefined && refused.refusedAtMs > appliedAtMs
+          && !normalizeConnectedServiceAccessTokenFingerprint(refused.accessTokenFingerprint)
+          && (!refused.credentialRevision || refused.credentialRevision === result.credentialRevision)) {
+          return { status: 'not_needed', credential: null, credentialRevision: result.credentialRevision,
+            diagnostic: { ...result.diagnostic, status: 'not_needed' } };
+        }
+        return result;
+      }
+    }
+
     // RR-1: the 'refreshed' completion path already rematerialized + notified every registered target
     // by construction. Consume that result to derive this session's outcome instead of running (and
     // notifying) a second distribution — preserving single-materialize under concurrent callers.
@@ -1700,7 +1732,7 @@ export class ConnectedServiceRefreshCoordinator {
       force: true, reason: 'provider_auth_bridge', expectedCredentialRevision: input.expectedCredentialRevision,
       ...(input.refusedCredential ? { refusedCredential: input.refusedCredential } : {}),
     });
-    if (result.status !== 'refreshed' || !result.credentialRevision) {
+    if (result.status !== 'refreshed' || !result.credentialRevision || result.credential?.kind !== 'oauth') {
       if (!targetIsCurrent()) return unavailable;
       throw new ConnectedServiceCredentialRefreshError(result.diagnostic);
     }
@@ -1712,29 +1744,29 @@ export class ConnectedServiceRefreshCoordinator {
       : this.lastRefreshedDistributionByKey.get(bindingKey(binding));
     const exactMaterialized = distribution?.rematerializedTargets.some((target) => {
       const selection = target.childSelectionsByServiceId?.get(input.serviceId);
-      return selection && runtimeTargetOwnsConnectedServiceRuntimeAuthRefreshSelection({ target: input.target, selection })
+      return target.materializedCredentialRevision === result.credentialRevision
+        && selection && runtimeTargetOwnsConnectedServiceRuntimeAuthRefreshSelection({ target: input.target, selection })
       && target.pid === input.target.pid && target.agentId === input.target.agentId
       && target.materializationKey === input.target.materializationKey
       && this.resolveBoundProfiles(target).some((candidate) => candidate.serviceId === binding.serviceId
         && candidate.profileId === input.profileId);
     });
     if (!exactMaterialized) return unavailable;
-    const persisted = await this.readCredentialForRefresh({ api: this.params.api, credentials: this.params.credentials, binding });
-    if (!persisted || persisted.record.kind !== 'oauth' || persisted.revisionSemantics !== 'revisioned'
-      || persisted.credentialRevision !== result.credentialRevision) return unavailable;
+    // The writer's receipt and the exact native delivery identify the same sign-in.
+    const { credentialRevision, credential } = result;
     // A genuine Session hot-apply can replace its own registry projection while
     // distributing this exact CAS. Only the request's captured runner authority
     // may accept that one-service revision transition after native-home proof.
     if (!targetIsCurrent()) {
-      const accepted = input.acceptSettledCredentialRevision?.(persisted.credentialRevision);
+      const accepted = input.acceptSettledCredentialRevision?.(credentialRevision);
       if (!accepted) return unavailable;
       target = accepted;
     }
     if (!targetIsCurrent()) return unavailable;
     return { status: 'refreshed', result: {
-      credentialRevision: persisted.credentialRevision,
-      accessToken: persisted.record.oauth.accessToken,
-      providerAccountId: persisted.record.oauth.providerAccountId,
+      credentialRevision,
+      accessToken: credential.oauth.accessToken,
+      providerAccountId: credential.oauth.providerAccountId,
     } };
   }
 
@@ -2034,6 +2066,14 @@ export class ConnectedServiceRefreshCoordinator {
       }
       const health = buildCredentialHealthFromPluginRefresh(settlement, this.params.now());
       const settlementSignal = settlement.status === 'refreshed' ? undefined : input.signal;
+      if (settlement.status === 'refreshed') {
+        this.resetQualifiedConnectedAccountHealthBackoff(input.account);
+        // The committed sign-in can go out while its health is settling. Each Session takes its own lock.
+        void runOutsideConnectedServiceAuthSwitch(() => this.notifyQualifiedConnectedAccountCredentialUpdated(input.account, { renewal: {
+          credentialRevision: settlement.credentialRevision,
+          configurationRevision: settlement.basis.credentialConfigurationRevision,
+        } }));
+      }
       try {
         await this.settleQualifiedConnectedAccountHealth({
           account: input.account,
@@ -2053,13 +2093,6 @@ export class ConnectedServiceRefreshCoordinator {
         if (settlement.status !== 'refreshed' && !settlement.basis.isCurrent()) return { status: 'refresh_failed' };
       }
       if (settlement.status === 'refreshed') {
-        this.resetQualifiedConnectedAccountHealthBackoff(input.account);
-        // The sign-in is stored, so the caller goes on with it. Other Sessions take it over under their own
-        // switch locks, which can take minutes; two callers holding such locks would wait for each other.
-        void runOutsideConnectedServiceAuthSwitch(() => this.notifyQualifiedConnectedAccountCredentialUpdated(input.account, { renewal: {
-          credentialRevision: settlement.credentialRevision,
-          configurationRevision: settlement.basis.credentialConfigurationRevision,
-        } }));
         return { status: 'refreshed', credentialRevision: settlement.credentialRevision, metadata: settlement.metadata,
           ...('expiresAt' in settlement.result ? { expiresAt: settlement.result.expiresAt } : {}) };
       }
@@ -2264,6 +2297,18 @@ export class ConnectedServiceRefreshCoordinator {
         // A rejecting credential rotation represents an attempt that re-running concurrently would
         // not improve; every joiner adopts the same rejection rather than firing a duplicate refresh.
         const observed = await (signal ? waitForSharedOperation(existing.credentialReady, signal) : existing.credentialReady);
+        const refused = options.refusedCredential;
+        if (options.reason === 'runtime_auth_failure' && observed.status === 'refreshed'
+          && observed.credential && refused
+          && this.isOauthRecordAdoptableForForcedBridgeRefresh(observed.credential)
+          && (storedCredentialReplacedRefused({
+            record: observed.credential, credentialRevision: observed.credentialRevision,
+          }, refused) || (refused.poolGroupId && !refused.credentialRevision
+            && !normalizeConnectedServiceAccessTokenFingerprint(refused.accessTokenFingerprint)))) {
+          // The Session can take the committed replacement even while peers are applying it.
+          await this.assertAccountRuntimeCurrent(signal);
+          return { ...observed, adoptedCurrent: true };
+        }
         if (inFlightResultSatisfiesCaller(observed, options)) {
           const result = (scheduled || options.adoptCredentialReadyFromInFlightRefresh === true) && observed.status === 'refreshed'
             ? observed
@@ -2808,31 +2853,29 @@ export class ConnectedServiceRefreshCoordinator {
           throw new Error('connected_service_credential_revision_mismatch');
         }
         if (settlement.status === 'refreshed') {
-          const persisted = await this.readCredentialForRefresh({
-            api: this.params.api,
-            credentials: this.params.credentials,
-            binding,
-          });
-          if (
-            !persisted
-            || persisted.revisionSemantics !== 'revisioned'
-            || persisted.credentialRevision
-              !== settlement.credentialRevision
-          ) {
-            throw new Error(
-              'Qualified Connected Account refreshed credential is unavailable through the compatibility reader',
-            );
+          if (!settlement.replacement) {
+            throw new Error('Qualified Connected Account renewal is missing its staged replacement');
           }
+          const snapshot = {
+            ref: account,
+            authenticationModeId: settlement.replacement.authenticationModeId,
+            metadata: settlement.metadata,
+          };
+          const credential = projectQualifiedConnectedServiceCredentialRecord(
+            binding.serviceId,
+            snapshot,
+            parseQualifiedConnectedAccountCredentialPlaintextV1({ ...snapshot, plaintext: settlement.replacement.plaintext }),
+          );
           this.resetCredentialHealthReprobe(binding);
           return {
             status: 'refreshed',
-            credential: persisted.record,
-            credentialRevision: persisted.credentialRevision,
+            credential,
+            credentialRevision: settlement.credentialRevision,
             diagnostic: buildRefreshDiagnostic({
               binding,
               reason: options.reason,
               status: 'refreshed',
-              expiresAt: persisted.expiresAt,
+              expiresAt: credential.expiresAt,
               now,
               refreshWindowMs: this.params.refreshWindowMs,
             }),
@@ -2992,6 +3035,18 @@ export class ConnectedServiceRefreshCoordinator {
           now,
           refreshWindowMs: this.params.refreshWindowMs,
         }),
+      };
+    }
+    if (options.refusedCredential?.requireExactAccessTokenFingerprint
+      && source.record.kind === 'oauth'
+      && !this.isOauthRecordAdoptableForForcedBridgeRefresh(source.record)
+      && (!normalizeConnectedServiceAccessTokenFingerprint(options.refusedCredential.accessTokenFingerprint)
+        || storedCredentialReplacedRefused(source, options.refusedCredential))) {
+      // After a pool move only proof of this account's token may trigger renewal.
+      return {
+        status: 'not_needed', credential: null, credentialRevision: source.credentialRevision,
+        diagnostic: buildRefreshDiagnostic({ binding, reason: options.reason, status: 'not_needed',
+          expiresAt: source.expiresAt, now, refreshWindowMs: this.params.refreshWindowMs }),
       };
     }
     if (
@@ -3312,9 +3367,13 @@ export class ConnectedServiceRefreshCoordinator {
         candidate.serviceId === binding.serviceId && candidate.profileId === binding.profileId,
       ),
     );
-    const rematerialized: SpawnTarget[] = [];
+    const rematerialized: Array<RematerializedTargetsResult['rematerializedTargets'][number]> = [];
     const failed: RematerializedTargetFailure[] = [];
-    for (const rawTarget of affected) {
+    const usesPool = (target: SpawnTarget) => [...(target.childSelectionsByServiceId ?? [])].some(([serviceId, selection]) =>
+      selection.kind === 'group'
+      && resolveFirstPartyLegacyConnectedServiceIdForQualifiedServiceKey(serviceId) === binding.serviceId,
+    );
+    for (const rawTarget of [...affected.filter(usesPool), ...affected.filter(target => !usesPool(target))]) {
       const target = await this.canonicalizeTargetSelectionsForRefresh(rawTarget, binding.serviceId, signal);
       if (target === null) continue;
       if (target === undefined) {
@@ -3446,6 +3505,8 @@ export class ConnectedServiceRefreshCoordinator {
           })
         : null;
       let rematerializedTarget = target;
+      let materializedCredentialRevision: ConnectedServiceCredentialRevisionV1 | null = null;
+      const service = resolveFirstPartyQualifiedConnectedAccountServiceForLegacyServiceInput(binding.serviceId);
       const {
         ConnectedServiceMaterializationBlockedError,
         materializeConnectedServicesForSpawn,
@@ -3459,6 +3520,13 @@ export class ConnectedServiceRefreshCoordinator {
           activeServerDir: this.params.activeServerDir,
           baseDir: this.params.baseDir,
           recordsByServiceId: records,
+          nativeCredentialRevisionBasisForAccount: (account) => {
+            if (!service || !sameQualifiedConnectedAccountRef(account, { service, accountId: binding.profileId })) return;
+            return {
+              expectedCredentialRevision: null,
+              captureCredentialRevision(revision) { materializedCredentialRevision = revision; },
+            };
+          },
           accountSettings: this.params.accountSettingsProvider?.() ?? null,
           processEnv: this.params.processEnv ?? process.env,
           allowNativeAccountState: this.params.allowNativeAccountState,
@@ -3537,7 +3605,7 @@ export class ConnectedServiceRefreshCoordinator {
         rematerializationAuthorityCurrent = false;
         rematerializationPurposeLease?.dispose();
       }
-      rematerialized.push(rematerializedTarget);
+      rematerialized.push({ ...rematerializedTarget, materializedCredentialRevision });
     }
     return {
       affectedTargets: affected,

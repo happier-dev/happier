@@ -156,11 +156,16 @@ type ConnectedServiceAppliedParentSelection = Readonly<
   | { status: 'applied'; connectedServices: ConnectedServiceBindingsV2 }
 >;
 
+type PoolProviderObservation = Readonly<{
+  observedAtMs: number;
+  appliedCredential?: Readonly<{ profileId: string; generation: number; credentialRevision: ConnectedServiceCredentialRevisionV1; atMs: number }>;
+}>;
+
 export class ConnectedServiceRuntimeRegistry {
   private readonly sessionTargetsByKey: Map<string, IndexedTarget>;
   // Only an owned group application carries recipient lineage across its bookkeeping.
   private readonly exactApplicationLineageByTarget: WeakMap<ConnectedServiceRuntimeTarget, object>;
-  private readonly providerObservationTimes: WeakMap<ConnectedServiceRuntimeTarget, ReadonlyMap<string, number>>;
+  private readonly providerObservationTimes: WeakMap<ConnectedServiceRuntimeTarget, ReadonlyMap<string, PoolProviderObservation>>;
   private readonly targetRegistrationListeners: Set<ConnectedServiceRuntimeTargetRegistrationListener>;
   // Execution-run targets live in a SEPARATE keyspace: a run shares its RUNNER's pid with its
   // Session target, so keying runs like Sessions would clobber the Session registration (and
@@ -406,10 +411,7 @@ export class ConnectedServiceRuntimeRegistry {
       && binding.groupGeneration === generation
       && binding.credentialRevision === input.credentialRevision
     ))) {
-      const observations = new Map(this.providerObservationTimes.get(target));
-      const key = `${input.serviceId}\0${groupId}`;
-      observations.set(key, Math.max(observations.get(key) ?? 0, Date.now()));
-      this.providerObservationTimes.set(target, observations);
+      this.recordExactPoolCredentialApplication(target, { ...input, groupId, profileId, generation });
       return target;
     }
     const connectedServiceSelectionsEnv = buildExactGroupApplicationSelectionEnv(target, {
@@ -424,13 +426,51 @@ export class ConnectedServiceRuntimeRegistry {
       pid: target.pid,
       connectedServiceSelectionsEnv,
     }, target, { preserveObservedBindings: false });
-    const observations = new Map(this.providerObservationTimes.get(updated));
-    const key = `${input.serviceId}\0${groupId}`;
-    observations.set(key, Math.max(observations.get(key) ?? 0, Date.now()));
-    this.providerObservationTimes.set(updated, observations);
+    this.recordExactPoolCredentialApplication(updated, { ...input, groupId, profileId, generation });
     this.carryGroupApplicationLineage(target, updated);
     if (updated !== target) this.notifyTargetRegistration(updated);
     return updated;
+  }
+
+  private recordExactPoolCredentialApplication(target: ConnectedServiceRuntimeTarget, application: Readonly<{
+    serviceId: ConnectedAccountServiceKey;
+    groupId: string;
+    profileId: string;
+    generation: number;
+    credentialRevision: ConnectedServiceCredentialRevisionV1;
+  }>): void {
+    const { serviceId, groupId, profileId, generation, credentialRevision } = application;
+    const key = `${serviceId}\0${groupId}`;
+    const observations = new Map(this.providerObservationTimes.get(target));
+    const previous = observations.get(key);
+    const applied = previous?.appliedCredential;
+    const now = Date.now();
+    observations.set(key, {
+      observedAtMs: Math.max(previous?.observedAtMs ?? 0, now),
+      appliedCredential: applied?.profileId === profileId && applied.generation === generation
+        && applied.credentialRevision === credentialRevision
+        ? applied : { profileId, generation, credentialRevision, atMs: now },
+    });
+    this.providerObservationTimes.set(target, observations);
+  }
+
+  public readAppliedPoolCredentialAt(input: Readonly<{
+    sessionId: string;
+    serviceId: ConnectedAccountServiceKey;
+    groupId: string;
+    profileId: string;
+    credentialRevision: ConnectedServiceCredentialRevisionV1;
+  }>): number | undefined {
+    const target = this.getBySessionId(input.sessionId);
+    if (!target) return undefined;
+    const binding = target.activeBindings.find(candidate => candidate.serviceId === input.serviceId
+      && candidate.groupId === input.groupId && candidate.profileId === input.profileId
+      && candidate.credentialRevision === input.credentialRevision);
+    const applied = this.providerObservationTimes.get(target)
+      ?.get(`${input.serviceId}\0${input.groupId}`)?.appliedCredential;
+    if (binding && applied?.profileId === input.profileId && applied.generation === binding.groupGeneration
+      && applied.credentialRevision === input.credentialRevision) return applied.atMs;
+    return undefined;
   }
 
   /** Provider identity proves the account, independently of desired child materialization. */
@@ -451,9 +491,10 @@ export class ConnectedServiceRuntimeRegistry {
     if (!binding) return null;
     const key = `${input.serviceId}\0${groupId}`;
     const observations = new Map(this.providerObservationTimes.get(existing));
-    if (input.observedAtMs <= (observations.get(key) ?? -1)) return null;
-    observations.set(key, input.observedAtMs);
+    const previous = observations.get(key);
+    if (input.observedAtMs <= (previous?.observedAtMs ?? -1)) return null;
     if (binding.profileId === profileId) {
+      observations.set(key, { ...previous, observedAtMs: input.observedAtMs });
       this.providerObservationTimes.set(existing, observations);
       return existing;
     }
@@ -464,6 +505,7 @@ export class ConnectedServiceRuntimeRegistry {
         ...candidate, profileId, groupGeneration: null, credentialRevision: null,
       } : candidate),
     });
+    observations.set(key, { observedAtMs: input.observedAtMs });
     this.providerObservationTimes.set(updated, observations);
     return updated;
   }
@@ -601,10 +643,21 @@ export class ConnectedServiceRuntimeRegistry {
     if (!indexed || indexed.target !== input.target) return null;
     const next = this.buildExactCredentialRevisionTarget(input);
     if (!next) return null;
-    if (next.target === input.target) return input.target;
-    if (runEntry) this.runTargetsByRunKey.set(runEntry[0], next);
-    else this.sessionTargetsByKey.set(sessionTargetKey(input.target), next);
-    this.notifyTargetRegistration(next.target);
+    const changed = next.target !== input.target;
+    if (runEntry) {
+      if (changed) this.runTargetsByRunKey.set(runEntry[0], next);
+    } else {
+      if (changed) {
+        this.sessionTargetsByKey.set(sessionTargetKey(input.target), next);
+        this.providerObservationTimes.set(next.target, new Map(this.providerObservationTimes.get(input.target)));
+      }
+      const selection = next.target.connectedServiceSelections.find(candidate => candidate.serviceId === input.serviceId);
+      if (selection?.kind === 'group') {
+        this.recordExactPoolCredentialApplication(next.target, { serviceId: selection.serviceId, groupId: selection.groupId,
+          profileId: selection.activeProfileId, generation: selection.generation, credentialRevision: input.credentialRevision });
+      }
+    }
+    if (changed) this.notifyTargetRegistration(next.target);
     return next.target;
   }
 

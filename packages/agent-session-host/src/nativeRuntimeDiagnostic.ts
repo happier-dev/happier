@@ -43,6 +43,7 @@ function projectPublicNativeAgentRuntimeDiagnostic(
     const source = readDeclaredNativeRuntimeIssueSource(diagnostic.details);
     const details = diagnostic.details && typeof diagnostic.details === 'object' && !Array.isArray(diagnostic.details)
         ? diagnostic.details as Readonly<Record<string, unknown>> : null;
+    const occurredAt = readDeclaredNativeRuntimeIssueOccurredAt(details);
     const failureCause = SessionRuntimeFailureCauseV1Schema.safeParse(details?.failureCause);
     const publicClassification = source ? projectPublicAuthClassification?.(details?.runtimeAuthClassification) : undefined;
     const measuredQuota = SessionRuntimeUsageLimitDetailsV1Schema.safeParse(details?.usageLimit).data;
@@ -55,6 +56,7 @@ function projectPublicNativeAgentRuntimeDiagnostic(
         ...(source || failureCause.success ? { details: {
             v: 1,
             ...(source ? { source } : {}),
+            ...(occurredAt !== undefined ? { occurredAt } : {}),
             ...(failureCause.success ? { failureCause: failureCause.data } : {}),
             ...(publicClassification ? { runtimeAuthClassification: publicClassification } : {}),
             // The Agent supplies measurements and the public issue link. Account
@@ -87,6 +89,16 @@ export function readDeclaredNativeRuntimeIssueSource(details: unknown) {
     if (candidate.v !== 1) return null;
     const source = SessionRuntimeIssueSourceV1Schema.safeParse(candidate.source);
     return source.success ? source.data : null;
+}
+
+/** An explicit null records that the provider refusal had no source clock. */
+export function readDeclaredNativeRuntimeIssueOccurredAt(details: unknown): number | null | undefined {
+    if (!details || typeof details !== 'object' || Array.isArray(details)) return undefined;
+    const candidate = details as Readonly<Record<string, unknown>>;
+    if (candidate.v !== 1) return undefined;
+    const occurredAt = candidate.occurredAt;
+    return occurredAt === null || (typeof occurredAt === 'number' && Number.isSafeInteger(occurredAt) && occurredAt >= 0)
+        ? occurredAt : undefined;
 }
 
 export function projectPublicNativeAgentRuntimeEvent(

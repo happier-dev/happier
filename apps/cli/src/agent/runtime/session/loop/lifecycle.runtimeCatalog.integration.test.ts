@@ -9,6 +9,7 @@ import { projectRuntimeIssueForServer } from '@/api/session/client/transport/mut
 import { resolveSpawnChildEnvironment } from '@/daemon/spawn/resolveSpawnChildEnvironment';
 import { captureSessionLaunchControlMetadata } from '@/agent/runtime/createSessionMetadata';
 import { runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { readUsageLimitIssueFailureAtMs } from '@/session/usageLimitRecoveryControls/readUsageLimitIssueFailureAtMs';
 import { projectUsageLimitWait } from '@/session/usageLimitRecoveryControls/projectUsageLimitWait';
 import type { MaterializeNextPendingResult } from '@/api/session/sessionClientPort';
 import { readSessionInputRequest } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -17,7 +18,7 @@ import type { RuntimeAuthRecoveryScheduler } from '@/daemon/connectedServices/ru
 import { buildRuntimeAuthUsageLimitRecoveryProjection } from '@/daemon/connectedServices/runtimeAuth/projection/connectedServiceRuntimeAuthRecoveryUsageLimitMetadata';
 import { answerLatestTurnInputsRead, createTurnInputFixture } from '@/testkit/backends/latestTurnInputs';
 import { encryptSessionPayload, openSessionStoredContent, sealSessionStoredContent } from '@/session/transport/encryption/sessionStoredContentCodec';
-import { buildUsageLimitIssueFingerprint, SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol';
+import { buildUsageLimitIssueFingerprint, isSessionUsageLimitRecoveryForIssue, SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol';
 import { createDaemonControlApp } from '@/daemon/controlServer';
 import { createRuntimeAuthRecoverySchedulerForDaemon } from '@/daemon/connectedServices/runtimeAuth/createRuntimeAuthRecoverySchedulerForDaemon';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -4414,6 +4415,8 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
     { connected: false, acceptsFailure: true, recoveryUnavailable: false, unnamed: true },
     { connected: false, acceptsFailure: true, recoveryUnavailable: false, unnamed: true, wrappedBilling: true, gateway: true },
     { connected: false, acceptsFailure: true, recoveryUnavailable: false, unnamed: true, wrappedBilling: true, gateway: false },
+    { connected: true, acceptsFailure: true, recoveryUnavailable: false, refusalClock: 'recorded' },
+    { connected: true, acceptsFailure: true, recoveryUnavailable: false, refusalClock: 'absent' },
     { connected: true, acceptsFailure: true, recoveryUnavailable: false, waiting: true },
     { connected: false, acceptsFailure: true, recoveryUnavailable: false, waiting: true, foreground: true },
     { connected: false, acceptsFailure: true, recoveryUnavailable: false, waiting: true, foreground: true, deferredRestart: true },
@@ -4424,16 +4427,17 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
     ...(['claude', 'codex'] as const).map(singleAccount =>
       ({ connected: false, acceptsFailure: true, recoveryUnavailable: false, waiting: true, singleAccount, restoredCredit: true })),
   ] as const)('reports valid quota evidence only after the host accepts its failed turn (%j)', async (scenario) => {
-    const { connected, acceptsFailure, recoveryUnavailable, unnamed, wrappedBilling, gateway, waiting, foreground, deferredRestart, signInRefusal, structuredStatus, directShare, nativeSignIn, singleAccount, encryptionMode, restoredCredit } =
+    const { connected, acceptsFailure, recoveryUnavailable, unnamed, wrappedBilling, gateway, waiting, foreground, deferredRestart, signInRefusal, structuredStatus, directShare, nativeSignIn, singleAccount, encryptionMode, restoredCredit, refusalClock } =
       { unnamed: false, wrappedBilling: false, gateway: false, waiting: false, foreground: false, deferredRestart: false, signInRefusal: undefined,
-        structuredStatus: undefined, directShare: false, nativeSignIn: undefined, singleAccount: undefined, encryptionMode: 'plain' as const, restoredCredit: false, ...scenario };
-    const nativeAgent = nativeSignIn?.agent ?? singleAccount;
+        structuredStatus: undefined, directShare: false, nativeSignIn: undefined, singleAccount: undefined, encryptionMode: 'plain' as const, restoredCredit: false, refusalClock: undefined, ...scenario };
+    const nativeAgent = nativeSignIn?.agent ?? singleAccount ?? (refusalClock ? 'claude' : undefined);
     const serviceId = nativeAgent === 'claude' ? restoredCredit ? 'happier.agent.claude/anthropic' : 'happier.agent.claude/claude-subscription'
       : nativeAgent === 'codex' ? restoredCredit ? 'happier.voice.openai/openai' : 'happier.agent.codex/openai-codex'
         : 'happier.agent.antigravity/antigravity-account';
     const sessionId = singleAccount ? 'c123456789012345678901234' : 'session-1';
     let nowMs = Date.now();
     const resetAtMs = nowMs + 120_000;
+    const providerRefusedAt = refusalClock === 'recorded' ? nowMs - 200 : null;
     const apiKeySelection = { kind: 'profile', serviceId, profileId: 'selected-profile',
       credentialRevision: 'csr_abcdefghijklmnopqrstuv' } as const;
     const apiKeySelectionsRaw = serializeConnectedServiceChildSelectionValues([apiKeySelection]) ?? '';
@@ -4732,7 +4736,7 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
                 failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error', httpStatus: structuredStatus },
               }) : {
                 code: 'provider_usage_limit', severity: 'error', message: 'Usage Limit Reached',
-                details: { v: 1, source: 'usage_limit', ...(restoredCredit ? { failureCause: {
+                details: { v: 1, source: 'usage_limit', ...(refusalClock ? { occurredAt: providerRefusedAt } : {}), ...(restoredCredit ? { failureCause: {
                   phase: 'turn', failureReason: 'usage_limit', providerErrorCode: 'billing_error',
                 } } : {}), ...(unnamed ? {} : { runtimeAuthClassification: {
                   kind: signInRefusal ? 'auth_expired' : 'usage_limit',
@@ -4762,15 +4766,19 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
           }, undefined, [], undefined, undefined, async () => ({ status: 'admitted' }),
         );
         const reports: unknown[] = [];
+        let publicIssue: SessionRuntimeIssueV1 | undefined;
         recoveryNotify.mockImplementation(async (body: unknown) => {
           expect(vi.mocked(base.session.enqueueAgentMessageCommitted!).mock.calls.some(([, value]) => value.type === 'turn_failed')).toBe(true);
           expect(failedTurnAccepted).toBe(true);
           const mutation = vi.mocked(base.session.enqueueSessionTurnMutation!).mock.calls
             .map(([value]) => value).findLast((value) => value.action === 'fail');
           if (!mutation || mutation.action !== 'fail') throw new Error('Missing accepted failure issue');
-          expect(body).toMatchObject({ [unnamed ? 'modelSourceFailure' : 'classification']: {
-            runtimeIssueFingerprint: buildUsageLimitIssueFingerprint(mutation.issue),
-          } });
+          publicIssue = mutation.issue;
+          if (!refusalClock) {
+            expect(body).toMatchObject({ [unnamed ? 'modelSourceFailure' : 'classification']: {
+              runtimeIssueFingerprint: buildUsageLimitIssueFingerprint(mutation.issue),
+            } });
+          }
           reports.push(body);
           if (daemon) {
             const response = await daemon.inject({ method: 'POST', url: '/connected-service-runtime-auth/failure',
@@ -4989,6 +4997,17 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
             type: 'message', message: expect.stringContaining('Ask the person who shared this credential to fix it.'),
           });
           return;
+        }
+        if (refusalClock) {
+          const report = reports[0] as { classification?: { runtimeIssueFingerprint?: string } } | undefined;
+          const fingerprint = report?.classification?.runtimeIssueFingerprint;
+          expect(fingerprint).toEqual(expect.any(String));
+          expect(readUsageLimitIssueFailureAtMs(fingerprint)).toBe(providerRefusedAt ?? undefined);
+          if (!publicIssue || !fingerprint) throw new Error('Missing published issue or recovery fingerprint');
+          expect(isSessionUsageLimitRecoveryForIssue(publicIssue, { issueFingerprint: fingerprint })).toBe(true);
+          expect(isSessionUsageLimitRecoveryForIssue(
+            { ...publicIssue, occurredAt: publicIssue.occurredAt + 1 }, { issueFingerprint: fingerprint },
+          )).toBe(false);
         }
         // The daemon's request-auth owner can have evidence even when the Agent has no named Account.
         const expectNamedReport = acceptsFailure && (structuredStatus

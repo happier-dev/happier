@@ -26,6 +26,9 @@ import { createQualifiedConnectedAccountEstablishedRuntimeOwner } from '../quali
 import { requireConnectedAccountCryptoMaterial, resolveConnectedAccountCryptoMaterial } from '../accountScopedCryptoMaterial';
 import { refreshQualifiedConnectedAccount, settleQualifiedConnectedAccountRenewals } from './refreshQualifiedConnectedAccount';
 import { revokeQualifiedConnectedAccount } from '../revokeQualifiedConnectedAccount';
+import { cleanupAndShutdown } from '../../lifecycle/cleanupAndShutdown';
+import { getDaemonShutdownWatchdogTimeoutMs } from '../../shutdownPolicy';
+import { logger } from '@/ui/logger';
 
 // Home admits an E2EE credential write against the Account's current encryption identity.
 const accountHome = vi.hoisted(() => ({ answer: vi.fn<() => unknown>() }));
@@ -538,6 +541,60 @@ describe('refreshQualifiedConnectedAccount', () => {
       await renewal;
       timeout.mockRestore();
       expect(harness.mutateCredential).not.toHaveBeenCalled();
+    });
+
+    it('offers the retained renewal to Home during normal stop', async () => {
+      const { harness, start } = await renew(2_500);
+      harness.mutateCredential.mockRejectedValue(homeDown());
+      await expect(start()).rejects.toMatchObject({ providerExchange: 'succeeded', persistenceOutcome: 'unknown' });
+      harness.mutateCredential.mockClear().mockResolvedValue(saved);
+      await settleQualifiedConnectedAccountRenewals();
+      expect(savedTokens(harness)).toEqual([renewedToken]);
+      expect(fetch).toHaveBeenCalledOnce();
+    });
+
+    it('warns and ends the last retained save at the service shutdown watchdog', async () => {
+      const { harness, start } = await renew(2_500);
+      harness.mutateCredential.mockRejectedValue(homeDown());
+      await expect(start()).rejects.toMatchObject({ providerExchange: 'succeeded', persistenceOutcome: 'unknown' });
+      const entered = Promise.withResolvers<AbortSignal | undefined>();
+      const silentHome = Promise.withResolvers<typeof saved>();
+      harness.mutateCredential.mockImplementation(async ({ signal }) => {
+        entered.resolve(signal);
+        const cancel = () => silentHome.reject(signal?.reason);
+        signal?.addEventListener('abort', cancel, { once: true });
+        try { return await silentHome.promise; }
+        finally { signal?.removeEventListener('abort', cancel); }
+      });
+      const warn = vi.spyOn(logger, 'warn');
+      const exit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const noop = async () => {};
+      const shutdown = cleanupAndShutdown({
+        source: 'happier-cli', processEnv: {}, resolvePositiveIntEnv: (_raw, fallback) => fallback,
+        restartOnStaleVersionAndHeartbeat: null, connectedServiceRefreshLoopHandle: null,
+        connectedServiceQuotasLoopHandle: null, apiMachine: null, machineConnectionStateCleanup: null,
+        automationWorker: null, roleActivations: null, trackedSessionCount: 0,
+        stopDirectPeerServer: noop, stopTailscaleTransferServeLifecycle: noop, stopControlServer: noop,
+        stopKeepAwake: noop, daemonLockHandle: null, releaseDaemonLock: noop,
+      });
+      try {
+        const signal = await entered.promise;
+        await vi.advanceTimersByTimeAsync(getDaemonShutdownWatchdogTimeoutMs());
+        expect.soft(signal?.aborted).toBe(true);
+        expect.soft(warn).toHaveBeenCalledWith(
+          expect.stringContaining('Retained Connected Account renewal could not be saved'), expect.anything(),
+        );
+        await vi.runOnlyPendingTimersAsync();
+        expect(exit).toHaveBeenCalledWith(0);
+        expect(fetch).toHaveBeenCalledOnce();
+      } finally {
+        silentHome.resolve(saved);
+        await shutdown;
+        vi.useRealTimers();
+        warn.mockRestore();
+        exit.mockRestore();
+      }
     });
 
     it('is waited for when the service stops', async () => {
