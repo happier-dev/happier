@@ -389,7 +389,7 @@ describe("private viewer read state (SQLite integration)", () => {
                 const committed = await inTx(tx => writeSessionTranscriptMessageInTx(tx, {
                     sessionId: session.id, writeAuthority: "hosted", sessionEncryptionMode: "e2ee", storagePolicy: "optional",
                     content: { t: "encrypted", c: "ZmFrZSBjaXBoZXJ0ZXh0" }, localId: options.localId,
-                    sidechainId: null, messageRole: "event", createdAt: new Date(options.createdAt),
+                    sidechainId: null, messageRole: "event", createdAt: new Date(options.createdAt ?? now),
                 }));
                 if (!committed.ok) throw new Error("Failure marker was not committed");
                 return { persisted: true, delivered: true, committedSequence: committed.message.seq };
@@ -402,7 +402,7 @@ describe("private viewer read state (SQLite integration)", () => {
                 const appended = await inTx(tx => writeSessionTranscriptMessageInTx(tx, {
                     sessionId: session.id, writeAuthority: "hosted", sessionEncryptionMode: "e2ee", storagePolicy: "optional",
                     content: { t: "encrypted", c: "ZmFrZSBjaXBoZXJ0ZXh0" }, localId: crypto.randomUUID(),
-                    sidechainId: null, messageRole: "assistant", createdAt: new Date(now + 1),
+                    sidechainId: null, messageRole: "agent", createdAt: new Date(now + 1),
                 }));
                 if (!appended.ok) throw new Error("Initial transcript row was not committed");
                 if (scenario === "caught up" || !hasMarker) {
