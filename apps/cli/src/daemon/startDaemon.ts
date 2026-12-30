@@ -1129,6 +1129,7 @@ export async function startDaemon(
     };
     const releaseMachineAdmissionTransport = installDaemonMachineAdmissionTransport({
       serverId: configuration.activeServerId,
+      ...(externalActionAccountId ? { accountId: externalActionAccountId } : {}),
       transport: machineAdmissionTransport,
       resolveServiceFindingHomeIdentity: () => resolveBoundHomeServerIdentityId(),
       async openServiceDatabaseFinding(request, signal) {

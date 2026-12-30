@@ -1,3 +1,9 @@
+import { readSessionInputRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { buildAcpAgentMessageEnvelope } from '@/api/session/acpMessageEnvelope';
+import { resolveAcpSessionMessageRole } from '@/api/session/messageRole';
+import { installDaemonMachineAdmissionTransport } from '@/daemon/machineAdmissionTransport';
+import type { CliActionMachineAdmissionTransport } from '@/session/actions/createCliActionExecutorFromCredentials';
+import { SessionPendingEnqueueByMachineRequestV1Schema, type SessionPendingEnqueueByMachineRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { readCapturedField } from '@/testkit/http/capturedRequest';
 import axios from 'axios';
@@ -136,6 +142,121 @@ it.each([
     expect(rows.size, 'a distinct Turn must still reach the receiving Session').toBe(expected.length + 1);
     expect(admissions).toBe(expected.length + 1);
   } finally { source.dispose(); receiver.dispose(); }
+});
+
+it.each(['accepts', 'refuses', 'has another daemon Account'] as const)(
+  'reopens a held helper quiet original when the Home %s',
+  async outcome => {
+  const accountId = 'account-1';
+  const requesterAccountId = outcome === 'accepts' ? accountId : 'another-account';
+  const homeIdentityId = 'srv_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+  const sourceSessionId = 'c111111111111111111111111';
+  const destinationSessionId = 'c222222222222222222222222';
+  const sourceMessage = { seq: 4, localId: 'helper-quiet-original' };
+  const requester = { requestRef: 'start-helper', requester: { serverId: homeIdentityId, accountId: requesterAccountId },
+    persona: { serverId: homeIdentityId, sessionId: destinationSessionId }, origin: null };
+  const body = { type: 'helper-quiet-v1', summary: 'The helper has been quiet for 10 minutes.',
+    quietV1: { elapsedMs: 600_000 }, permissionCeiling: 'read-only', requester };
+  const observation = SessionFollowSessionPendingObservationV1Schema.parse({ sourceSessionId, destinationSessionId,
+    attachedAt: 1, relation: 'manager', policy: { preset: 'important' },
+    delivered: { ...SESSION_FOLLOW_ZERO_FRONTIER_V1, transcriptSeq: 3 },
+    observed: { ...SESSION_FOLLOW_ZERO_FRONTIER_V1, transcriptSeq: sourceMessage.seq } });
+  const expectedLocalId = deriveSessionFollowInputLocalIdV1({ destinationSessionId, original: { sourceSessionId, sourceMessage } });
+  const features = FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeIdentityId } } });
+  const record = (id: string) => ({ ...createSessionNotificationContextFixture(id), ...createSessionRecordFixture({
+    id, ownerAccountId: accountId, encryptionMode: 'plain', dataEncryptionKey: null, active: true, archivedAt: null,
+    metadata: JSON.stringify({ machineId: 'machine', path: '/work', host: 'host' }), origin: { kind: 'none' },
+    seq: id === sourceSessionId ? sourceMessage.seq : 0,
+  }) });
+  vi.spyOn(axios, 'get').mockImplementation(async url => {
+    const path = new URL(String(url)).pathname;
+    if (path === '/v1/account/encryption/currentness') return { status: 200,
+      data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
+    if (path === '/v2/account/session-follow-rules') return { status: 200, data: { rules: [] } };
+    if (path === '/v2/account/session-follow-preferences') return { status: 200,
+      data: { assigned: false, direct: false, team: false, group: false } };
+    if (path.endsWith('/delivery-mutes')) return { status: 200, data: { scopes: [] } };
+    if (path === `/v1/sessions/${sourceSessionId}/messages`) return { status: 200, data: { messages: [{
+      id: 'quiet-row', ...sourceMessage, createdAt: 600_000, updatedAt: 600_000, messageRole: resolveAcpSessionMessageRole(body),
+      content: { t: 'plain', v: buildAcpAgentMessageEnvelope({ provider: 'happier', body }) },
+    }], hasMore: false } };
+    if (path === `/v2/sessions/${destinationSessionId}/pending`) return { status: 200, data: { pending: [] } };
+    if (path === `/v2/sessions/${sourceSessionId}`) return { status: 200, data: { session: record(sourceSessionId) } };
+    if (path === `/v2/sessions/${destinationSessionId}`) return { status: 200, data: { session: record(destinationSessionId) } };
+    throw new Error(`Unexpected GET ${path}`);
+  });
+  const httpPost = vi.spyOn(axios, 'post').mockImplementation(async url => {
+    const path = new URL(String(url)).pathname;
+    if (path === `/v2/sessions/${sourceSessionId}/follows/occurrence-routes`) return { status: 200,
+      data: { ok: true, v: 1, sourceSessionId, routes: [observation] } };
+    throw new Error(`Unexpected POST ${path}`);
+  });
+  const log = vi.spyOn(logger, 'debug').mockImplementation(() => {});
+  const accepted = new Map<string, SessionPendingEnqueueByMachineRequestV1>();
+  const machineHome = vi.fn<CliActionMachineAdmissionTransport>(async raw => {
+    const request = SessionPendingEnqueueByMachineRequestV1Schema.parse(raw);
+    expect(request).toMatchObject({ sessionId: destinationSessionId, targetMachineId: 'machine', localId: expectedLocalId,
+      followDeliveryV1: { delivery: 'wake', original: { sourceSessionId, sourceMessage }, event: { kind: 'helper_quiet' } },
+      followRelations: [{ relation: 'manager', attachedAt: 1 }],
+    });
+    expect(request.content.t === 'plain' ? readSessionInputRequestV1(readCapturedField(request.content.v, 'meta')) : null)
+      .toMatchObject({ actionRequestAttributionV1: requester, permission: { requestedPermissionCeiling: 'read-only' } });
+    if (outcome === 'refuses') return { status: 'rejected', code: 'session_access_forbidden' };
+    if (accepted.has(request.localId)) return { status: 'alreadyAccepted', localId: request.localId };
+    accepted.set(request.localId, request);
+    return { status: 'accepted', localId: request.localId };
+  });
+  const createDispatcher = () => createSessionFollowOccurrenceDispatcher({ accountId, credentials: {
+    token: 'e30.eyJzdWIiOiJhY2NvdW50LTEifQ.signature', encryption: null }, serverId: 'home',
+    serverHttpBaseUrl: 'http://follow-helper-quiet.test', machineId: 'machine', installationId: 'installation',
+    signal: new AbortController().signal, isCurrent: async () => true, subscribeInvalidation: () => () => {},
+    resolveSourceKeyContext: async () => null, isPersonalCurrent: () => false, dispatchPersonal: async () => {},
+    resolveServerFeaturesSnapshot: async () => ({ status: 'ready', features }),
+  });
+  let dispatcher = createDispatcher();
+  const recover = () => dispatcher.dispatchReceiverRange({ destinationSessionId, sourceSessionId, observations: [observation] });
+  let releaseTransport: (() => void) | undefined;
+  try {
+    await recover();
+    expect(log).toHaveBeenCalledWith('[Session Follow] Original admission held', { code: 'machine_admission_transport_unavailable' });
+    dispatcher.dispose();
+    log.mockClear();
+    const binding = { serverId: 'home', accountId: outcome === 'has another daemon Account' ? 'custodian-account' : accountId,
+      transport: machineHome };
+    releaseTransport = installDaemonMachineAdmissionTransport(binding);
+    dispatcher = createDispatcher();
+    await recover();
+    if (outcome === 'has another daemon Account') {
+      expect(machineHome).not.toHaveBeenCalled();
+      expect(log).toHaveBeenCalledWith('[Session Follow] Original admission held', { code: 'machine_admission_transport_unavailable' });
+    } else if (outcome === 'refuses') {
+      expect(machineHome).toHaveBeenCalledTimes(1);
+      expect(log).toHaveBeenCalledWith('[Session Follow] Original admission completed', expect.objectContaining({
+        ok: false, admissionResultCode: 'session_access_forbidden',
+      }));
+      expect(accepted.size).toBe(0);
+    } else {
+      expect(machineHome).toHaveBeenCalledTimes(1);
+      expect(accepted.size).toBe(1);
+      expect(log).toHaveBeenCalledWith('[Session Follow] Original admission completed', expect.objectContaining({
+        ok: true, localInputId: expectedLocalId,
+      }));
+      // Reopen against the same stale frontier after Home has consumed the wake.
+      log.mockClear();
+      dispatcher.dispose();
+      dispatcher = createDispatcher();
+      await recover();
+      expect(machineHome).toHaveBeenCalledTimes(2);
+      expect(accepted.size).toBe(1);
+      expect(log).toHaveBeenCalledWith('[Session Follow] Original admission completed', expect.objectContaining({
+        ok: true, localInputId: expectedLocalId,
+      }));
+    }
+    expect(httpPost.mock.calls.some(([url]) => String(url).endsWith('/pending'))).toBe(false);
+  } finally {
+    dispatcher.dispose();
+    releaseTransport?.();
+  }
 });
 
 it('delivers a completed Turn during recovery from a source shared only through a Team', async () => {

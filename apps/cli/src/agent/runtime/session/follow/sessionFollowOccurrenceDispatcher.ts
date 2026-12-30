@@ -25,6 +25,7 @@ import { readSessionDeliveryMutedScopes } from '@/api/sessionDeliveryMuteTranspo
 import { readCliSessionListFilterFactsV1 } from '@/cli/output/session/sessionListFilterFacts';
 import type { StoredCredentials } from '@/persistence';
 import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
+import { getDaemonMachineAdmissionTransport } from '@/daemon/machineAdmissionTransport';
 import { sendSessionMessage } from '@/session/services/sendSessionMessage';
 import { resolveSessionMessageAdmissionTimeoutMs } from '@/session/transport/shared/sessionTimeouts';
 import type { PersonalFollowOccurrenceDispatch, PersonalFollowOccurrenceDispatchResult } from '@/notifications/activity/dispatchPersonalFollowOccurrence';
@@ -122,6 +123,13 @@ export function createSessionFollowOccurrenceDispatcher(input: Readonly<{
     isCurrent: input.isCurrent,
   });
   const current = async () => !input.signal.aborted && await input.isCurrent();
+  const sendFollowInput = (send: Parameters<typeof sendSessionMessage>[0], scopedReceiver?: ScopedFollowReceiver) => {
+    if (scopedReceiver) return scopedReceiver.send(send);
+    const machineAdmissionTransport = getDaemonMachineAdmissionTransport(input.serverId, input.accountId);
+    return runWithServerHttpBaseUrl(input.serverHttpBaseUrl, () => sendSessionMessage({
+      ...send, ...(machineAdmissionTransport ? { machineAdmissionTransport } : {}),
+    }));
+  };
   const runRoutes = input.runRoutes ?? createAccountRunFollowRoutes({ ...input, isCurrent: current });
   // Reconnect/configuration owns Account discovery. Session arrivals select
   // from that same compact projection; final route admission stays fresh.
@@ -238,7 +246,7 @@ export function createSessionFollowOccurrenceDispatcher(input: Readonly<{
           : { expectedTerminalEventId: route.expectedTerminalEventId }) };
       const admission = buildTrustedHostSessionInputAdmissionV1('agent');
       const features = await input.resolveServerFeaturesSnapshot?.();
-      await runWithServerHttpBaseUrl(input.serverHttpBaseUrl, () => sendSessionMessage({ credentials: input.credentials,
+      await sendFollowInput({ credentials: input.credentials,
         idOrPrefix: route.destinationSessionId, wait: false,
         localId: deriveSessionFollowInputLocalIdV1({ destinationSessionId: route.destinationSessionId, original: delivery.original }),
         timeoutMs: resolveSessionMessageAdmissionTimeoutMs(), message: `Followed Run ${occurrence.event.kind}: ${JSON.stringify(source)}. ${SESSION_FOLLOW_INFORMATION_NOTICE}`,
@@ -246,7 +254,7 @@ export function createSessionFollowOccurrenceDispatcher(input: Readonly<{
           request: SessionInputRequestV1Schema.parse({ ...admission.request, followDeliveryV1: delivery }) },
         followRelations: SessionFollowRelationWitnessesV1Schema.parse([relation]), informationDelivery: 'session_follow', executionAuthority: 'account_automation', unattendedStart: true,
         resumeInactiveSession: selected.session.wake, ...(input.spawnSession ? { spawnSession: input.spawnSession } : {}),
-        ...(features ? { serverFeaturesSnapshot: features } : {}), signal: input.signal }));
+        ...(features ? { serverFeaturesSnapshot: features } : {}), signal: input.signal });
     }
   };
   runRoutes.bindDispatch((request, context) => dispatchRun(request, context.receiverSessionId, context.personalOnly));
@@ -822,8 +830,7 @@ export function createSessionFollowOccurrenceDispatcher(input: Readonly<{
             ...(input.spawnSession ? { spawnSession: input.spawnSession } : {}),
             ...(features ? { serverFeaturesSnapshot: features } : {}), signal: input.signal,
           };
-          const result = scoped ? await scoped.receiver.send(send)
-            : await runWithServerHttpBaseUrl(input.serverHttpBaseUrl, () => sendSessionMessage(send));
+          const result = await sendFollowInput(send, scoped?.receiver);
           if (!result) {
             workWaitingFor = 'receiver';
             return;
