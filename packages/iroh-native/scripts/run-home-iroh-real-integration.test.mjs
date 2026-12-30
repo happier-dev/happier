@@ -153,3 +153,26 @@ test('Docker source journey runs Home HTTP and Socket.IO against the stock relay
   assert.match(calls[7].args.join(' '), /home\.iroh\.composedPersonalHome\.real\.e2e\.test\.ts/u);
   assert.equal(calls[7].options.env.HAPPIER_TEST_IROH_EXTERNAL_RELAY_URL, 'http://127.0.0.1:49123');
 });
+
+test('reports cleanup separately without replacing a failed integration step', (t) => {
+  const primary = new Error('workspace preparation failed');
+  const cleanup = new Error('fixture cleanup failed');
+  const diagnostics = t.mock.method(console, 'error', () => {});
+
+  assert.throws(() => runHomeIrohRealIntegration({
+    execPnpmImpl: () => { throw primary; },
+    makeTempDirImpl: () => '/tmp/happier-iroh-home-test-stable',
+    removeDirImpl: () => { throw cleanup; },
+  }), (error) => error === primary);
+  assert.ok(diagnostics.mock.calls.some(({ arguments: args }) => args.includes(cleanup)));
+});
+
+test('fails on cleanup when all integration steps succeeded', () => {
+  const cleanup = new Error('fixture cleanup failed');
+  assert.throws(() => runHomeIrohRealIntegration({
+    execPnpmImpl: () => {},
+    copyFileImpl: () => {},
+    makeTempDirImpl: () => '/tmp/happier-iroh-home-test-stable',
+    removeDirImpl: () => { throw cleanup; },
+  }), (error) => error === cleanup);
+});

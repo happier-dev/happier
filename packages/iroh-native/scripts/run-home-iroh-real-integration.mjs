@@ -145,6 +145,7 @@ export function runHomeIrohRealIntegration({
   // ordinary addon is rebuilt only after every fixture journey has consumed
   // this copy, immediately before the production-loader composed journey.
   const stableDir = makeTempDirImpl(join(tmpdir(), 'happier-iroh-home-test-'));
+  let integrationFailed = false;
   try {
     const stableRelayFixtureAddonPath = join(stableDir, 'relay-fixture.node');
     // A clean checkout has no Protocol output yet, and the package build below reads it.
@@ -208,8 +209,16 @@ export function runHomeIrohRealIntegration({
       },
       stdio: 'inherit',
     });
+  } catch (error) {
+    integrationFailed = true;
+    throw error;
   } finally {
-    removeDirImpl(stableDir, { recursive: true, force: true });
+    try {
+      removeDirImpl(stableDir, { recursive: true, force: true });
+    } catch (cleanupError) {
+      if (!integrationFailed) throw cleanupError;
+      console.error('Iroh integration fixture cleanup failed:', cleanupError);
+    }
   }
 }
 
