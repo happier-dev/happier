@@ -46,8 +46,8 @@ export async function acquireHostedQualifiedCredential<Material>(input: Readonly
     signal?: AbortSignal;
     /** Read inside the caller's transaction. Such a caller never refreshes: its `materialize` returns material or throws. */
     tx?: Tx;
-    /** Supplied only by the Home Cloud Saved Secret reader after exact owner/purpose admission. */
-    cloudSessionCredential?: HomeCloudSessionCredentialCopyV1;
+    /** Supplied only by the Home Cloud Saved Secret reader after exact owner/purpose admission. Null: the owner's permission holds no key now. */
+    cloudSessionCredential?: HomeCloudSessionCredentialCopyV1 | null;
     readReferencedSecrets?(references: readonly string[]): Promise<ReadonlyMap<string, string> | Readonly<{ error: 'broker_operation_unavailable' }>>;
     materialize(input: HostedQualifiedCredentialInvocation): Promise<Material | null>;
     refresh(input: HostedQualifiedCredentialInvocation & Readonly<{ stagedCredentials: ConnectedAccountCredentialStore }>):
@@ -60,7 +60,9 @@ export async function acquireHostedQualifiedCredential<Material>(input: Readonly
     if (!owner) return { ok: false, error: 'cloud_credential_missing' };
     const encryptedAccount = owner.encryptionMode === 'e2ee';
     const copy = encryptedAccount ? input.cloudSessionCredential : undefined;
-    if (owner.encryptionMode !== 'plain' && !copy) return { ok: false, error: 'secret_requires_home_managed_storage' };
+    if (owner.encryptionMode !== 'plain' && !copy) {
+        return { ok: false, error: copy === null ? 'cloud_credential_missing' : 'secret_requires_home_managed_storage' };
+    }
     if (isHappierCloudCredentialDeployment()) {
         const readCustody = (tx: Tx) => readQualifiedConnectedAccountCredentialCustodyInTx(tx, { accountId: ownerAccountId, ref });
         const custody = input.tx ? await readCustody(input.tx) : await inReadSnapshot(readCustody);
