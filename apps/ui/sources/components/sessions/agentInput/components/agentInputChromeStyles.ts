@@ -88,6 +88,23 @@ export function resolveAgentInputPanelLayoutStyle(theme: Theme) {
     };
 }
 
+/**
+ * A document's composer card: live, at rest or read-only. It stands in flow on the page's white paper, where neither
+ * its fill nor its inner shade shows an edge, so in light it draws the flat line the cards beside it have. The line
+ * takes its pixel from the padding: words and buttons stay where they stand.
+ */
+export function resolveAgentInputDocumentPanelStyle(theme: Theme) {
+    const layout = resolveAgentInputPanelLayoutStyle(theme);
+    return theme.dark ? layout : {
+        ...layout,
+        borderWidth: 1,
+        borderColor: theme.colors.border.surface,
+        paddingTop: layout.paddingTop - 1,
+        paddingBottom: layout.paddingBottom - 1,
+        paddingHorizontal: layout.paddingHorizontal - 1,
+    };
+}
+
 export function resolveAgentInputPhonePanelLayoutStyle(theme: Theme) {
     const paddingHorizontal = resolveAgentInputPhonePanelPaddingX(theme);
     return { paddingHorizontal, paddingTop: resolveAgentInputPanelPaddingTop(paddingHorizontal) };

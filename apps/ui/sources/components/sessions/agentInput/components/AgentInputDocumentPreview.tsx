@@ -35,7 +35,10 @@ import {
   AGENT_INPUT_ACTION_CHIP_STYLE,
   AGENT_INPUT_QUIET_ICON_SIZE_PX,
   resolveAgentInputActionChipTextStyle,
+  resolveAgentInputDocumentPanelStyle,
   resolveAgentInputPanelLayoutStyle,
+  resolveAgentInputPanelMaterial,
+  resolveAgentInputPanelShadowStyle,
 } from './agentInputChromeStyles';
 import { AgentInputAttachmentsRow } from './AgentInputAttachmentsRow';
 import { useAttachmentRowFocus } from './useAttachmentRowFocus';
@@ -63,10 +66,14 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: 'center',
     width: '100%',
   },
+  /** Its cast shadow, as the live composer's, so pressing it moves nothing. */
+  shadow: resolveAgentInputPanelShadowStyle(theme, true),
   panel: {
-    ...resolveAgentInputPanelLayoutStyle(theme),
+    ...resolveAgentInputDocumentPanelStyle(theme),
     width: '100%',
   },
+  /** Inside a card its host draws, that card is the edge. */
+  embeddedPanel: { ...resolveAgentInputPanelLayoutStyle(theme), borderWidth: 0 },
   /** The field's inset inside the panel: the input container plus its scroll section's bottom pad. */
   field: {
     paddingTop: 4,
@@ -152,6 +159,8 @@ export const AgentInputDocumentPreview = React.memo(
       value: string;
       references: readonly AgentInputDocumentPreviewReference[];
       placeholder: string;
+      /** The host draws the card around it. */
+      embedded?: boolean;
       inputAccessibilityLabel?: string;
       /** The engine chip as the live row names it: the Agent's mark and the engine summary. */
       engine?: Readonly<{
@@ -388,15 +397,12 @@ export const AgentInputDocumentPreview = React.memo(
     return (
       <View
         testID={props.testID ?? 'agent-input-document-preview'}
-        style={styles.container}
+        style={[styles.container, props.embedded ? null : styles.shadow]}
       >
         <GlassSurface
           testID="agent-input-document-preview-surface"
-          surfaceGroup="card"
-          nested
-          solidColor={theme.colors.input.background}
-          finishRole="composer"
-          style={styles.panel}
+          {...resolveAgentInputPanelMaterial({ theme, glass: false, embedded: props.embedded })}
+          style={[styles.panel, props.embedded ? styles.embeddedPanel : null]}
         >
           {attachments.length > 0 ? (
             <View testID="agent-input-document-preview-attachments">

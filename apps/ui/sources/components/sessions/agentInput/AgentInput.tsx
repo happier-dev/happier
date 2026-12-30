@@ -253,6 +253,7 @@ import {
     NEW_SESSION_RESTING_RAILS_HEIGHT_PX,
     resolveAgentInputActionChipTextStyle,
     resolveAgentInputBandStyle,
+    resolveAgentInputDocumentPanelStyle,
     resolveAgentInputPanelLayoutStyle,
     resolveAgentInputPanelMaterial,
     resolveAgentInputPanelInnerShadowStyle,
@@ -1076,7 +1077,7 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
             textAlign: 'left',
         },
         /** The same composer edge in a document, editable or read-only (C1: read-only is interaction, not an edge). */
-        documentPanel: resolveAgentInputPanelLayoutStyle(theme),
+        documentPanel: resolveAgentInputDocumentPanelStyle(theme),
         /**
          * Inside a card its host draws: the card is the edge and its rhythm places the text, so the composer draws
          * none and adds no inset above or below (a step's prompt stands where it stood at rest). Its tools may
@@ -4868,7 +4869,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             <TextSelectabilityScope selectable>
                 <View ref={overlayAnchorRef} testID="agent-input-composer" style={[styles.container, documentPanel ? styles.containerDocument : null, { paddingHorizontal: props.contentPaddingHorizontal ?? 0 }]}>
                     {instrumentStrip}
-                    <GlassSurface testID="agent-input-material-surface" themeSurface={{ surface: 'composer', part: 'root', state: props.disabled ? 'disabled' : 'default' }} {...panelMaterialProps} style={[styles.unifiedPanel, isMobileLayoutWidth(screenWidth) ? styles.unifiedPanelPhone : null, rhythmStyles.panel, props.panelStyle, styles.readOnlyPanel, embeddedPanel ? styles.embeddedPanel : null]}>
+                    <GlassSurface testID="agent-input-material-surface" themeSurface={{ surface: 'composer', part: 'root', state: props.disabled ? 'disabled' : 'default' }} {...panelMaterialProps} style={[styles.unifiedPanel, isMobileLayoutWidth(screenWidth) ? styles.unifiedPanelPhone : null, rhythmStyles.panel, props.panelStyle, styles.readOnlyPanel, documentPanel ? styles.documentPanel : null, embeddedPanel ? styles.embeddedPanel : null]}>
                         {composerPresentationFeedback}
                         {headerControlsLine}
                         <AgentInputAttachmentsRow items={attachmentRowItems} />
@@ -5340,7 +5341,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                 {/* Box 2: Action Area (Input + Send) */}
                 <WebDropTargetView
                     ref={composerEntityDropRef}
-                    style={isGlassComposer ? styles.panelShadowGlass : styles.panelShadow}
+                    style={isGlassComposer || (documentPanel && !embeddedPanel) ? styles.panelShadowGlass : styles.panelShadow}
                     onLayout={(event) => {
                         updateNullableLayoutHeight(setPanelHeightPx, event.nativeEvent.layout.height);
                         measureComposerDrop();

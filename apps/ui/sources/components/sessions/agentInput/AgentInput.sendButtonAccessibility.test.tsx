@@ -529,8 +529,8 @@ describe('AgentInput (send button accessibility)', () => {
         // Placed references render inline as chips; the complete authored paragraph still reads through.
         expect(screen.getTextContent()).toContain(document.text.slice(document.text.indexOf('\n') + 1));
         const card = screen.findByTestId('agent-input-material-surface');
-        // Embedded in a step, the host card owns the edge: the document adds no line of its own.
-        expect(flattenTestStyle(card?.props.style)).toMatchObject({ width: '100%', alignSelf: 'stretch', borderWidth: 0 });
+        // Embedded in a step, the host card owns the edge and the document adds none. A Wait has no such card.
+        expect(flattenTestStyle(card?.props.style)).toMatchObject({ width: '100%', alignSelf: 'stretch', borderWidth: kind === 'agent' ? 0 : 1 });
         expect(flattenTestStyle(prompt?.props.style)).toMatchObject({ textAlign: 'left' });
         // Who runs the step is the card header's engine chip; the prompt itself carries none.
         expect(screen.findByTestId('agent-input-agent-chip')).toBeNull();
