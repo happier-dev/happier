@@ -5,7 +5,7 @@ import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import nacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { deriveAccountMachineKeyFromRecoverySecret, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
-import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionRequestEnvelopeSchema, ExternalActionResponseEnvelopeV1Schema, openExternalActionRequestV2, prepareExternalActionResponseV2 } from '@happier-dev/protocol/actions';
+import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionMachineRpcExecutionV1Schema, ExternalActionRequestEnvelopeSchema, ExternalActionResponseEnvelopeV1Schema, openExternalActionRequestV2, prepareExternalActionResponseV2, verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -16,10 +16,11 @@ import { writeDaemonState } from '@/persistence';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { reconcileExternalActionTarget } from '@/daemon/externalActions/reconcileExternalActionTarget';
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
-import { createAccountEncryptionCurrentnessFixture, createAccountEncryptionCurrentnessRequestFixture, createCurrentSessionProjectionRecordFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createAccountEncryptionCurrentnessRequestFixture, createCurrentSessionProjectionRecordFixture, createMutableApiSessionClientFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { decryptSessionPayload, encryptSessionPayload } from '@/session/transport/encryption/sessionEncryptionContext';
 import { createCliActionExecutorFromCredentials } from './createCliActionExecutorFromCredentials';
+import { createCliActionDeps } from './createCliActionDeps';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { prepareApiTokenDeploymentAccountProjection } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
@@ -40,6 +41,10 @@ import { createDaemonExternalActionTargetResolver } from '@/daemon/externalActio
 import { dispatchOriginalAccountAction } from '@/api/externalActionExecutionAuthorization';
 import { authorizedDispatch, testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 import { buildChildExitBeforeWebhookFailure } from '@/daemon/spawn/childStderrDiagnostic';
+import { BasePermissionHandler } from '@/agent/permissions/BasePermissionHandler';
+import { createRpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
+import { apiTokenEncryptionAccessRequired } from '@/auth/apiTokenDeploymentCustody';
 
 /** Home names the withdrawal to the Session's own person. */
 const accessRemoved = { phase: 'session.input.committed_machine_binding', errorClass: 'HttpStatusError', errorCode: 'access_removed', httpStatus: 403 };
@@ -532,9 +537,132 @@ describe('original CLI Session Action delivery', () => {
                         items: [{ id: row.id, seq: row.seq,
                         content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: 'answer from the encrypted Session' } } },
                     }] } });
+                expect(await follow(authorize(sessionId))).toMatchObject({ ok: false, errorCode: 'client_required' });
+                expect(await follow(authorization, anotherSessionId)).toMatchObject({ ok: false, errorCode: 'client_required' });
             } finally {
                 custody?.dispose();
                 await registry.dispose();
+            }
+        });
+    });
+
+    it('applies a scoped token permission response on the encrypted Session host with automation attribution', async () => {
+        await withConfiguredDaemonTestHome({ prefix: 'happier-cli-token-permission-' }, async () => {
+            const actionId = 'session.permission.respond';
+            const requestId = 'permission-request';
+            const sessionId = 'c123456789012345678901234';
+            const otherSessionId = 'c223456789012345678901234';
+            const target = { kind: 'session' as const, sessionId };
+            const accountId = 'token-approver';
+            const custodianAccountId = 'session-custodian';
+            const credentialId = '11111111-1111-4111-8111-111111111111';
+            const serverIdentityId = 'srv_home';
+            const machineId = 'session-machine';
+            const installationId = 'session-installation';
+            const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(48));
+            const key = new Uint8Array(32).fill(35);
+            const ctx = { encryptionKey: key, encryptionVariant: 'dataKey' as const };
+            const ownerKey = new Uint8Array(32).fill(22);
+            const recipient = nacl.box.keyPair.fromSecretKey(ownerKey).publicKey;
+            const session = createSessionRecordFixture({ id: sessionId, active: true, encryptionMode: 'e2ee', share: null,
+                metadataLayoutVersion: 1, metadata: encryptSessionPayload({ ctx, payload: { v: 1 } }),
+                ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
+                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                    material: { type: 'dataKey', machineKey: ownerKey, publicKey: recipient },
+                    ownerMetadata: { v: 1 }, randomBytes: length => new Uint8Array(length).fill(24),
+                }),
+                dataEncryptionKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy',
+                    dataKey: key, recipientPublicKey: recipient, randomBytes: length => new Uint8Array(length).fill(23) })).toString('base64') });
+            const otherKey = new Uint8Array(32).fill(36);
+            const otherSession = { ...session, id: otherSessionId,
+                metadata: encryptSessionPayload({ ctx: { ...ctx, encryptionKey: otherKey }, payload: { v: 1 } }),
+                dataEncryptionKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy',
+                    dataKey: otherKey, recipientPublicKey: recipient, randomBytes: length => new Uint8Array(length).fill(25) })).toString('base64') };
+            const grant = { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [actionId] },
+                targets: { sessions: [sessionId], machines: [] } };
+            const authorize = () => Object.defineProperty(
+                ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-token', binding: {
+                    accountId, principalId: accountId, custodianAccountId, serverIdentityId, accountEncryptionMode: 'e2ee',
+                    credentialId, grant, actionId, requestId, machineId, installationId, target,
+                    requestEnvelopeDigest: 'a'.repeat(43),
+                } }), 'requesterHttpProjection', { value: { accountId, serverId: serverIdentityId, serverIdentityId,
+                    serverHttpBaseUrl: 'https://home.test', accountEncryptionMode: 'e2ee' as const,
+                    isCurrent: async () => true, createRequestHeaders: async () => ({ authorization: 'Bearer admitted-token' }) } },
+            );
+            vi.stubGlobal('fetch', async () => Response.json({ features: { sessions: { enabled: true } }, capabilities: {} }));
+            vi.spyOn(axios, 'get').mockImplementation(async url => {
+                const path = new URL(url).pathname;
+                if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
+                    mode: 'e2ee', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+                } };
+                if (path === `/v2/sessions/${sessionId}`) return { status: 200, data: { session } };
+                if (path === `/v2/sessions/${otherSessionId}`) return { status: 200, data: { session: otherSession } };
+                throw new Error(`Unexpected Home read: ${url}`);
+            });
+            const rpcHandlerManager = createRpcHandlerManager({ scopeKind: 'session', scopePrefix: sessionId,
+                encryptionMode: 'e2ee', ...ctx, logger: () => {} });
+            const host = createMutableApiSessionClientFixture({ sessionId, overrides: { rpcHandlerManager } });
+            class PermissionHost extends BasePermissionHandler {
+                protected getLogPrefix(): string { return '[Token permission test]'; }
+                request(id: string) { return this.requestPermissionDecision(id, 'Edit', { file_path: '/fixture.txt' }); }
+            }
+            const permissionHost = new PermissionHost(host);
+            const pending = permissionHost.request(requestId);
+            const settled = Promise.allSettled([pending]);
+            const authorization = authorize();
+            const custody = await prepareApiTokenDeploymentAccountProjection(authorization, undefined, { metadataOnly: true, exactSessionKey: key });
+            try {
+                expect(custody).not.toBeNull();
+                await expect.poll(() => host.getAgentStateSnapshot()?.requests?.[requestId]).toBeDefined();
+                // The socket boundary verifies the admitted token's machine-signed request and delivers it to the real Session host.
+                const relay = vi.fn(async (event: string, value: unknown) => {
+                    expect(event).toBe(SOCKET_RPC_EVENTS.CALL);
+                    const packet = value as SocketRpcRequestPayload;
+                    const { externalActionExecution, ...request } = packet;
+                    const execution = ExternalActionMachineRpcExecutionV1Schema.parse(externalActionExecution);
+                    expect(execution.authorization.binding).toMatchObject({ accountId, credentialId, target });
+                    if (!packet.requestId) throw new Error('Missing signed RPC request ID');
+                    expect(verifyExternalActionMachineRpcRequestV1({
+                        publicKey: installation.publicKey, signature: execution.machineSignature,
+                        authorizationToken: execution.authorization.token, effectActionId: actionId, target,
+                        installationId, event, method: packet.method, requestId: packet.requestId, params: packet.params,
+                    })).toBe(true);
+                    const result = await rpcHandlerManager.handleRequest({
+                        ...request, callerAuthority: 'account_automation',
+                        authorization: { kind: actionId, sessionId,
+                            actor: { kind: 'accountUser', accountId, relationship: 'sharedApprover' } },
+                    }, undefined, 'authenticated_home_socket');
+                    return { ok: true, result };
+                });
+                network.observe = () => createApiSessionSocketStub({ emitWithAck: relay });
+                const deps = createCliActionDeps({
+                    token: 'custodian-token',
+                    sessionId,
+                    credentials: { token: 'custodian-token', encryption: null, encryptionUnavailable: apiTokenEncryptionAccessRequired() },
+                    serverIdentityId,
+                    externalActionMachineInstallationId: installationId,
+                    externalActionMachineRequestPrivateKey: installation.secretKey,
+                    actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }) },
+                });
+                const respond = (authorization: ReturnType<typeof authorize>, id = sessionId) => deps.sessionPermissionRespond({
+                    sessionId: id, requestId, decision: 'deny', context: { surface: 'rpc', authority: 'account_automation',
+                        externalActionTarget: target, externalActionExecutionAuthorization: authorization },
+                });
+                await expect(respond(authorize())).rejects.toMatchObject({ errorCode: 'client_required' });
+                await expect(respond(authorization, otherSessionId)).rejects.toMatchObject({ errorCode: 'client_required' });
+                expect(relay).not.toHaveBeenCalled();
+                expect(host.getAgentStateSnapshot()?.requests?.[requestId]).toBeDefined();
+                const result = await respond(authorization);
+                expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+                await expect(pending).resolves.toMatchObject({ decision: 'denied' });
+                expect(host.getAgentStateSnapshot()?.completedRequests?.[requestId]).toMatchObject({
+                    status: 'denied', permissionDecisionActorV1: { kind: 'automation', accountId },
+                });
+            } finally {
+                custody?.dispose();
+                await permissionHost.abortPendingRequestsAndFlush();
+                await settled;
+                await host.close();
             }
         });
     });

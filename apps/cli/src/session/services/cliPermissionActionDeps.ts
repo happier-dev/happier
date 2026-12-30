@@ -1,6 +1,6 @@
 import type { CliActionDepsParams, PendingAgentRequestKind } from '../actions/cliActionDeps/types';
 import { SESSION_PERMISSION_MODE_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { readOwnEmbedComposerCredentials } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { readOwnEmbedComposerCredentials, readRequesterApiTokenExactSessionMaterial } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { readRpcRequestDisposition } from '@happier-dev/sync-client';
 import { randomUUID } from 'node:crypto';
@@ -411,6 +411,7 @@ export function createCliPermissionActionDeps(
             idOrPrefix: sessionId,
             serverFeaturesSnapshot: await params.resolveServerFeaturesSnapshot?.(),
             resolveAuthorizationHeaders,
+            exactSessionMaterial: readRequesterApiTokenExactSessionMaterial(context?.externalActionExecutionAuthorization, sessionId),
             ...(signal ? { signal } : {}),
           })
         : await resolveTransportForSession(sessionId, signal);
