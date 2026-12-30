@@ -1,5 +1,6 @@
 import * as React from 'react';
 import type { WorkflowSessionCaptureResultV1, WorkflowSessionCaptureSourcesV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { workflowStepPromptLabel } from '@happier-dev/protocol/workflows/workflowStepLabel';
 
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
@@ -35,9 +36,13 @@ function suggestedItems(items: readonly SourceItem[]): ReadonlySet<string> {
     return new Set(items.filter(item => item.kind === kind && item.outcome !== 'cancelled').map(item => item.id));
 }
 
+/** A piece goes by the name its step gets in the editor: what it asks for. */
+function stepName(text: string): string | null {
+    return workflowStepPromptLabel({ document: { text, references: [], attachments: [] } });
+}
+
 function itemTitle(item: SourceItem): string {
-    // A request has no name of its own: its words are its title.
-    return item.kind === 'request' ? item.requestText.trim() : item.title;
+    return stepName(item.requestText) ?? item.title;
 }
 
 function itemState(item: SourceItem): string | null {
@@ -143,7 +148,7 @@ export function SessionWorkflowCapture(props: Readonly<{
     const steps = draft?.steps.map(({ dependsOnIds, instruction, ...step }): WorkflowCaptureStep => {
         const item = itemById.get(step.id);
         return { ...step, usesIds: dependsOnIds, perRun: true, work: {
-            title: (item ? itemTitle(item) : step.text.trim()) || t('workflows.start.capture.roleStep'),
+            title: stepName(instruction ?? step.text) ?? (item?.title || t('workflows.start.capture.roleStep')),
             who: who(item), instruction: choices.get(step.id)?.instruction ?? instruction ?? step.text } };
     });
     const describe = (point: UnresolvedPoint): WorkflowCaptureOpenPoint => {
@@ -195,7 +200,7 @@ export function SessionWorkflowCapture(props: Readonly<{
                 groups: GROUPS.flatMap(([kind, label]) => {
                     const group = items.filter(item => item.kind === kind);
                     return group.length === 0 ? [] : [{ id: kind, title: t(`workflows.start.capture.session.${label}`), items: group.map(item => {
-                        const facts = [who(item), itemState(item), item.kind === 'helper_run' ? item.requestText.trim() : null].filter(Boolean);
+                        const facts = [item.kind === 'helper_run' ? item.title : null, who(item), itemState(item)].filter(Boolean);
                         return { id: item.id, title: itemTitle(item), detail: facts.length ? facts.join(' · ') : undefined };
                     }) }];
                 }),
