@@ -90,11 +90,12 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
     const goTo = office.goTo;
     // The card goes once the answer is in; a short word says so where it stood.
     const keeping = useRef(false);
-    const [kept, setKept] = useState(false);
+    const [said, setSaid] = useState<Readonly<{ text: string; turn: number; stays?: boolean; kept?: boolean }> | null>(null);
+    const say = useCallback((text: string, stays = false) => setSaid(last => ({ text, stays, turn: (last?.turn ?? 0) + 1 })), []);
     useEffect(() => {
-        if (review) { setKept(false); keeping.current &&= review.busy; }
-        else if (keeping.current) { keeping.current = false; setKept(true); }
-    }, [review]);
+        if (review) { setSaid(last => last?.kept ? null : last); keeping.current &&= review.busy; }
+        else if (keeping.current) { keeping.current = false; setSaid({ text: copy('officePage.kept'), turn: 0, kept: true }); }
+    }, [copy, review]);
     useEffect(() => {
         if (!ready || !initialPlace || initialPlace === openedPlace.current) return;
         openedPlace.current = initialPlace;
@@ -112,10 +113,10 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
     const { typing } = office;
     const find = ready ? office.find : null;
     const [findingWorkbook, setFindingWorkbook] = useState(false);
-    const hostedHead = useOfficeHead(context.hostApi, typing, typeable, { computerAway, waits: review !== null, opening: content.status !== 'failed' && (viewer.status === 'loading' || viewer.status === 'ready' && viewer.opening === true) }, find ? () => {
+    const hostedHead = useOfficeHead(context.hostApi, typing, typeable, { computerAway, say, waits: review !== null, opening: content.status !== 'failed' && (viewer.status === 'loading' || viewer.status === 'ready' && viewer.opening === true) }, find ? () => {
         if (find.kind === 'document') void find.open().catch(() => undefined);
         else setFindingWorkbook(true);
-    } : undefined, useWordMenu(office, context.hostApi));
+    } : undefined, useWordMenu(office, say));
     const localTyping = !hostedHead && typed && typing ? { state: typed, typing } : null;
     const editing = typed?.editing ?? null;
     const editable = editing?.editable;
@@ -226,6 +227,8 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
                 ? copy('officePage.font', { font: missingFonts[0]! })
                 : copy('officePage.fonts', { fonts: new Intl.ListFormat(locale).format(missingFonts) })}</span></p> : null}
         {typing && hasTypingSeat(typed) ? <OfficeTypingSeat typing={typing} state={typed} narrow={narrow} localControls={!hostedHead} /> : null}
+        <div role="status" className="office-said">{said ? <p key={said.turn} className="office-done" data-testid={said.kept ? 'office-kept' : 'office-said'} data-kept={said.kept} data-stays={said.stays || undefined}
+            onAnimationEnd={() => { if (!said.stays) setSaid(null); }}>{said.text}</p> : null}</div>
         {review ? <OfficeChangeCard readOnly={computerAway} key={review.change?.changeId} review={review}
             head={paragraph ? paragraphNamed ? copy('officePage.paragraphNew', { paragraph: paragraphNamed }) : copy('officePage.newWords') : undefined}
             notes={paragraph ? [
@@ -239,7 +242,6 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
             onShow={() => { const delta = review.change?.changes[review.index]; if (delta) void office.goTo(delta.place); }}
             onUndo={() => { void office.undo(); }} onKeep={() => { keeping.current = review.state === 'prepared'; void office.keep(); }}
             onApplyAgain={() => { void office.applyAgain(); }} onCheckAgain={() => { void office.checkReview(); }} /> : null}
-        <div role="status">{kept ? <p className="office-done" data-testid="office-kept" onAnimationEnd={() => setKept(false)}>{copy('officePage.kept')}</p> : null}</div>
     </div>;
 }
 

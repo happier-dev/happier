@@ -62,6 +62,11 @@ it.skipIf(!assetDirectory)('makes a separate Word copy with old revisions and th
         { id: '64', author: 'Final author', date: '2024-06-07T08:09:10Z' },
     ]);
     expect(new Set([...changes, ...old].map(change => change.id)).size).toBe(4);
+    // Somebody whose Account has no name still gets a copy that says where its changes come from.
+    const unnamed = await trackedCopy({ before: originalBefore.buffer, after: originalAfter.buffer, author: undefined }, options);
+    if (!('bytes' in unnamed)) throw new Error(unnamed.code);
+    const inserted = [...descendants(parseXml(strFromU8(unzipSync(new Uint8Array(unnamed.bytes))[documentPart]!)), 'ins')];
+    expect(inserted.map(mark => attribute(mark, 'author'))).toEqual(['Happier']);
     expect(Uint8Array.from(before)).toEqual(originalBefore);
     expect(after).toEqual(originalAfter);
 });

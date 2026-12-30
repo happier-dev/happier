@@ -213,9 +213,8 @@ it('keeps Find and Edit in the file head while a change waits and while its Undo
     const find: OfficeWorkbookFind = { kind: 'workbook', reveal: async () => {}, clear() {}, search: async () => ({ places: [], truncated: false }) };
     const file = fileFixture(find, undefined, waiting);
     const setHead = vi.fn(async (_head: HostedFileHead | null) => {});
-    const notify = vi.fn(async () => {});
     let receive: ((press: HostedFileHeadPress) => void) | undefined;
-    const page = await file.open({ setHead, notify, async onHeadPress(listener) {
+    const page = await file.open({ setHead, async onHeadPress(listener) {
         receive = listener;
         return { dispose() {} };
     } });
@@ -224,7 +223,7 @@ it('keeps Find and Edit in the file head while a change waits and while its Undo
     const reading = { mode: 'view', edit: true, find: true };
     await vi.waitFor(() => expect(setHead).toHaveBeenLastCalledWith(reading));
     await press({ press: 'edit' });
-    expect(notify).toHaveBeenLastCalledWith('Keep or undo the last change first');
+    expect(page.element('office-said')?.textContent).toBe('Keep or undo the last change first');
     expect(setHead).toHaveBeenLastCalledWith(reading);
     await press({ press: 'find' });
     expect(page.element('office-workbook-find.input')).not.toBeNull();
@@ -252,11 +251,9 @@ it("puts a letter's copy with tracked changes into the file's menu and says how 
         change: { changeId: '0b0f3a7e-6f0f-4c0a-9a53-0d1f7f1f2a11', source, before: { sha256, revision: 'rev0' },
             after: { sha256, revision: 'rev1' }, changes: [], consequences: [], notices: [] },
     } });
-    file.saveOpenableContent.mockResolvedValue({ status: 'saved', revision: 'copy', name: 'Letter, with changes.docx' });
     const setHead = vi.fn(async (_head: HostedFileHead | null) => {});
-    const notify = vi.fn(async () => {});
     let receive: ((press: HostedFileHeadPress) => void) | undefined;
-    await file.open({ setHead, notify, async onHeadPress(listener) {
+    const page = await file.open({ setHead, async onHeadPress(listener) {
         receive = listener;
         return { dispose() {} };
     } });
@@ -265,13 +262,16 @@ it("puts a letter's copy with tracked changes into the file's menu and says how 
     expect(make).not.toHaveBeenCalled();
 
     await act(async () => { receive!({ press: 'menu', id: row.id }); });
-    await vi.waitFor(() => expect(notify).toHaveBeenLastCalledWith(
-        'Couldn’t load what the copy needs. Try again from the menu.', { severity: 'error' }));
+    await vi.waitFor(() => expect(page.element('office-said')?.textContent).toBe('Couldn’t load what the copy needs. Try again from the menu.'));
     expect(setHead).toHaveBeenCalledWith(expect.objectContaining({ menu: [{ ...row, busy: true }] }));
     expect(setHead).toHaveBeenLastCalledWith(expect.objectContaining({ menu: [row] }));
     expect(file.saveOpenableContent).not.toHaveBeenCalled();
 
+    const saved = Promise.withResolvers<Awaited<ReturnType<typeof file.saveOpenableContent>>>();
+    file.saveOpenableContent.mockReturnValue(saved.promise);
     await act(async () => { receive!({ press: 'menu', id: row.id }); });
-    await vi.waitFor(() => expect(notify).toHaveBeenLastCalledWith('Saved as Letter, with changes.docx', { severity: 'info' }));
+    expect(page.element('office-said')?.textContent).toBe('Making the copy…');
+    await act(async () => { saved.resolve({ status: 'saved', revision: 'copy', name: 'Letter, with changes.docx' }); });
+    await vi.waitFor(() => expect(page.element('office-said')?.textContent).toBe('Saved as Letter, with changes.docx'));
     expect(file.saveOpenableContent).toHaveBeenCalledWith(expect.objectContaining({ as: 'copy' }), expect.anything());
 });

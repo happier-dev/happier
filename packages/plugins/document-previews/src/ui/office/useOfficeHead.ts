@@ -10,7 +10,7 @@ export function useOfficeHead(
     typing: OfficeTyping | null,
     state: OfficeTypingState | null,
     /** `waits`: a change is to be kept or undone first. `opening`: the viewer starts, also with the next version of the same file. */
-    { waits, opening, computerAway }: Readonly<{ waits: boolean; opening: boolean; computerAway?: boolean }>,
+    { waits, opening, computerAway, say }: Readonly<{ waits: boolean; opening: boolean; computerAway?: boolean; say: (text: string) => void }>,
     openFind?: () => void,
     menu?: Readonly<{ rows: NonNullable<HostedFileHead['menu']>; press(id: string): void }>,
 ): boolean {
@@ -36,7 +36,7 @@ export function useOfficeHead(
     const run = useEffectEvent((press: 'find' | 'edit') => {
         if (press === 'find') { if (canFind) openFind?.(); return; }
         if (!canEdit) return;
-        if (waits) void host.notify(copy('officePage.answerFirst')).catch(() => undefined);
+        if (waits) say(copy('officePage.answerFirst'));
         else void typing?.begin();
     });
     useEffect(() => {

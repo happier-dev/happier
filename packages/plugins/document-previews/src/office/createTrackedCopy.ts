@@ -42,7 +42,8 @@ export function createTrackedCopy(runtime: URL, importLoader: () => Promise<Runt
             const bytes = await docxDiffCompare(new Uint8Array(before), new Uint8Array(after), {
                 preserveInputRevisions: true,
                 dateTimeForRevisions: new Date().toISOString(),
-                ...(author === undefined ? {} : { authorForRevisions: author }),
+                // Without a name the library would sign the changes with its own.
+                authorForRevisions: author ?? 'Happier',
             });
             return { bytes: Uint8Array.from(bytes).buffer };
         } catch {
