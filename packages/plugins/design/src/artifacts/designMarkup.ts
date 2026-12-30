@@ -310,7 +310,7 @@ export function readDesignRepoStylesheet(source: string, report: (line: number, 
                     ? !mayPreserveBreaks && repoPreservesBreaks(declaration.value, false)
                     : !mayDisplayInline && repoDisplayAllowsInline(declaration.value);
                 if (!mayAffectText) return;
-                for (let ancestor = declaration.parent; ancestor; ancestor = ancestor.parent) {
+                for (let ancestor: postcss.Node | undefined = declaration.parent; ancestor; ancestor = ancestor.parent) {
                     if (ancestor.type !== 'atrule') continue;
                     if (declaration.prop === 'white-space') mayPreserveBreaks = true;
                     else mayDisplayInline = true;
