@@ -387,10 +387,14 @@ describe('ComputerScreenViewer', () => {
     expect(onRefresh).not.toHaveBeenCalled();
   });
 
-  it.each([undefined, 'phone'] as const)('offers a soft keyboard only on phone surfaces (size=%s)', async size => {
+  it.each([
+    // A Machine's page and a Session's floating picture are not phone-sized panes, yet a phone shows them.
+    { compact: true, size: undefined }, { compact: true, size: 'pane' }, { compact: true, size: 'phone' },
+    { compact: false, size: undefined }, { compact: false, size: 'details' },
+  ] as const)('offers a soft keyboard on a phone whichever host shows it (compact=$compact, size=$size)', async ({ compact, size }) => {
     pointer.coarse = true;
     const screen = await renderScreen(<SurfaceStateSizeProvider size={size}>
-      <ComputerScreenViewer {...props({ presence: { kind: 'human', controlEpoch: 1, interruptedCompletion: null },
+      <ComputerScreenViewer {...props({ compact, presence: { kind: 'human', controlEpoch: 1, interruptedCompletion: null },
         stream: { machineName: 'machine', input: { sourceId: 'computer-source', streamId: 'stream', send: vi.fn() },
           playerState: { phase: 'playing', selectedCodec: 'image.mjpeg', activeRenderer: 'mjpeg',
             lastFrameUrl: 'data:image/jpeg;base64,AQID', decodedFrames: 1, droppedFrames: 0, bufferedBytes: 0 } } })} />
@@ -398,7 +402,7 @@ describe('ComputerScreenViewer', () => {
     await act(async () => pictureStage(screen).props.onLayout({ nativeEvent: { layout: { width: 800, height: 600 } } }));
     try {
       const keyboard = screen.root.findByType(RemoteViewerControlBar).props.actions.keyboard;
-      if (size === 'phone') {
+      if (compact) {
         expect(keyboard).toMatchObject({ available: true, showKeyboard: expect.any(Function), hideKeyboard: expect.any(Function) });
         expect(screen.findByTestId('v-input-controls-keyboard')?.props.disabled).toBe(false);
       } else {

@@ -21,7 +21,6 @@ import { BrowserFrameStatusCapsule } from '@/components/browser/frame/BrowserFra
 import { RemoteViewerStage, remoteViewerFillTransform, useRemoteViewerFillsPane, type RemoteViewerStageControls, type RemoteViewerHostActions } from '@/components/stream/RemoteViewerStage';
 import { useRemoteViewerActions } from '@happier-dev/plugin-ui/presentation';
 import { RemoteViewerControlBar, RemoteViewerHandBackScope } from '@/components/stream/RemoteViewerControlBar';
-import { useSurfaceStateSize } from '@/components/ui/surfaces/surfaceStateSize';
 import { useBrowserSoftKeyboard } from '@/components/browser/streamed/useBrowserSoftKeyboard';
 import { LiveStreamInputLayer } from '@/components/stream/LiveStreamInputLayer';
 import { LiveStreamPlayer } from '@/components/stream/LiveStreamPlayer';
@@ -186,7 +185,7 @@ export type ComputerScreenViewerProps = Readonly<{
     onStopSharing: () => void;
     /** The docked desktop pane's way back to the floating frame, offered only while that frame fits. */
     onFloat?: () => void;
-    /** Phone and narrow panes: the capsule spans the frame in thumb reach. */
+    /** On a phone, in any host: the capsule spans the frame in thumb reach, and the person in control gets the keyboard. */
     compact?: boolean;
     /**
      * `bar` names the window above the picture (the Details pane). `none`: the picture is the
@@ -272,6 +271,8 @@ function ViewerStreamInput(props: Readonly<{
     label: string;
     controls: RemoteViewerStageControls;
     controlling: boolean;
+    /** The viewer's `compact`: a phone has no keys of its own, so the bar offers its keyboard. */
+    phone: boolean;
     onRemoteActionsChange?: (actions: RemoteViewerHostActions | null) => void;
     testID: string;
 }>): React.ReactElement {
@@ -284,7 +285,7 @@ function ViewerStreamInput(props: Readonly<{
     const sequence = React.useRef(0);
     const sendAction = React.useCallback((action: LiveStreamInputGesture) => sendGesture({eventId: `viewer:${Date.now()}:${++sequence.current}`, action}), [sendGesture]);
     const actions = useRemoteViewerActions({enabled: props.controlling, sendGesture: sendAction, clipboardShortcut: props.input.clipboardShortcut});
-    const phone = useSurfaceStateSize() === 'phone';
+    const { phone } = props;
     const keyboard = useBrowserSoftKeyboard({enabled: phone && props.controlling, target: null, manual: true, sendText: actions.sendText, sendKey: actions.sendKey});
     const keyboardActions = React.useMemo(() => phone ? ({available: keyboard.available, focused: keyboard.focused,
         showKeyboard: keyboard.showKeyboard, hideKeyboard: keyboard.hideKeyboard}) : undefined,
@@ -590,7 +591,7 @@ function ComputerScreenViewerBody(props: ComputerScreenViewerProps): React.React
                 enabled={Boolean(stream.input && viewport && pageRect && inputOpen)} testID={testID}
                 renderInput={controls => stream.input && viewport && pageRect && inputOpen ? (
                     <ViewerStreamInput input={stream.input} viewport={viewport} content={pageRect} controls={controls}
-                        controlling={props.presence.kind === 'human'} onRemoteActionsChange={props.onRemoteActionsChange}
+                        controlling={props.presence.kind === 'human'} phone={props.compact === true} onRemoteActionsChange={props.onRemoteActionsChange}
                         label={t('computerUse.presentation.inputA11y', {target})} testID={`${testID}-input`} />
                 ) : null}>
             <View
