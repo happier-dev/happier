@@ -1103,7 +1103,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channelEmail.text.registerAnApplicationInMicrosoftEntraAnd": "在 Microsoft Entra 中注册一个应用，并创建客户端密钥。",
   "plugins.channelEmail.text.resendApiKey": "Resend API 密钥",
   "plugins.channelEmail.text.resendReceivingAddress": "Resend 接收地址",
-  "plugins.channelEmail.text.selectAMailboxConnectedAccountConfiguredWith": "仅在使用 Resend 时开启。上面的邮件账户需要有 Resend API 密钥。读取邮件的电脑关机时，邮件会等待。",
+  "plugins.channelEmail.text.selectAMailboxConnectedAccountConfiguredWith": "仅在使用 Resend 时开启。上面的邮件账户需要有 Resend API 密钥。读取邮件的电脑关机时，邮件会等待。云端电脑可以在收到邮件时唤醒。",
   "plugins.channelEmail.text.smtpSecurity": "发件加密方式",
   "plugins.channelEmail.text.smtpSubmissionPort": "发件端口",
   "plugins.channelEmail.text.theEmailAddressToNotify": "要通知的电子邮件地址。",

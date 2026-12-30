@@ -1103,7 +1103,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channelEmail.text.registerAnApplicationInMicrosoftEntraAnd": "Registra una aplicació a Microsoft Entra i crea un secret de client.",
   "plugins.channelEmail.text.resendApiKey": "Clau d’API de Resend",
   "plugins.channelEmail.text.resendReceivingAddress": "Adreça de recepció de Resend",
-  "plugins.channelEmail.text.selectAMailboxConnectedAccountConfiguredWith": "Només si fas servir Resend. El compte de correu de dalt necessita llavors una clau API de Resend. El correu espera mentre l’ordinador que el llegeix està apagat.",
+  "plugins.channelEmail.text.selectAMailboxConnectedAccountConfiguredWith": "Només si fas servir Resend. El compte de correu de dalt necessita llavors una clau API de Resend. El correu espera mentre l’ordinador que el llegeix està apagat. Un ordinador al núvol es pot despertar per llegir-lo.",
   "plugins.channelEmail.text.smtpSecurity": "Xifratge de sortida",
   "plugins.channelEmail.text.smtpSubmissionPort": "Port de sortida",
   "plugins.channelEmail.text.theEmailAddressToNotify": "L’adreça electrònica que rebrà la notificació.",

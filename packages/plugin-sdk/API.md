@@ -3429,6 +3429,7 @@
 | `./protocol` | `growthPlacementHasCloudHistory` | value | any |
 | `./protocol` | `growthRowKindSchema` | value | any |
 | `./protocol` | `growthRowSchema` | value | any |
+| `./protocol` | `hasTodoEarlierWorkV1` | value | any |
 | `./protocol` | `internalTaskLocalRefV1` | value | any |
 | `./protocol` | `internalTaskOwnerAccountIdV1` | value | any |
 | `./protocol` | `isInternalTaskReferenceV1` | value | any |
@@ -3459,6 +3460,7 @@
 | `./protocol` | `readOwnedNoticeArtifactV1` | value | any |
 | `./protocol` | `readPaddedBase64DecodedLength` | value | any |
 | `./protocol` | `readSessionStartCheckoutChoiceV1` | value | any |
+| `./protocol` | `readTodoClaimedSessionIdV1` | value | any |
 | `./protocol` | `readTodoReturnAcceptanceV1` | value | any |
 | `./protocol` | `resolveAccountDisplayLabelV1` | value | any |
 | `./protocol` | `resolveLaunchProfilePlacementDirectoryIntentV1` | value | any |
@@ -3466,6 +3468,7 @@
 | `./protocol` | `sameTriageEntryReference` | value | any |
 | `./protocol` | `selectCurrentPreviewEnvironmentsV1` | value | any |
 | `./protocol` | `selectPublicTelemetryCollectorDomainV1` | value | any |
+| `./protocol` | `selectTodoStatusSessionsV1` | value | any |
 | `./protocol` | `startsOnlyPreviewDatabase` | value | any |
 | `./protocol` | `stripMarkdown` | value | any |
 | `./protocol` | `tryReadGitHubChannelRepositoryCredentialSelectionV1` | value | any |
