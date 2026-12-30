@@ -7566,7 +7566,10 @@ class Sync {
                     invalidateSnapshot: options?.invalidateSnapshot,
                     reason: options?.reason,
                     encryption,
-                    readBinding,
+                    // Saved Account Main opens carry an admitted-start recovery request.
+                    readBinding: !accountLifetime || (options?.reason === 'session_open' && recipient === undefined)
+                        ? readBinding
+                        : undefined,
                     request,
                     outboxScope,
                     isOutboxScopeCurrent: isCurrent,
@@ -7917,6 +7920,13 @@ class Sync {
             }
             return await withServerWireMode({
                 outboxScope: expectedAccountLifetime.scope,
+                ...(authority.context.scope === 'scoped' && authority.context.readTransport ? {
+                    readBinding: {
+                        key: authority.context.readTransport.key,
+                        scope: authority.context.readTransport.scope,
+                        currentness: expectedAccountLifetime,
+                    },
+                } : {}),
                 request: async (path, init) => {
                     if (!isCurrent()) throw new Error('Pending owner server-account scope changed');
                     return await authority.request(path, init);

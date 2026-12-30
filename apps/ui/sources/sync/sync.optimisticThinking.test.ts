@@ -5,7 +5,7 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { createAnsweredMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { createPlainAccountActionAdmissionHttpResponse } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createLegacyAccountEncryptionCurrentnessFixture, createPlainAccountActionAdmissionHttpResponse } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createPlainSessionByIdResponseFixture, createPlainSessionCurrentProjectionRecordFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
@@ -26,6 +26,7 @@ import { SESSION_CONSUMPTION_REPLACE_EVENT, SessionConsumptionReplaceV1Schema, S
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import type { ResumeSessionOptions } from '@/sync/ops/sessions';
+import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 
 vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -121,6 +122,8 @@ vi.mock('@/voice/context/voiceHooks', () => ({
 }));
 
 import { Encryption } from '@/sync/encryption/encryption';
+import { encodeBase64 } from '@/encryption/base64';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { storage } from './domains/state/storage';
 import { useSessionPendingMessages } from './domains/state/storage';
 import type { Session } from './domains/state/storageTypes';
@@ -1161,6 +1164,162 @@ describe('sync.sendMessage optimistic thinking', () => {
         vi.spyOn(apiSocket, 'request').mockResolvedValue(Response.json({ pending: [] }));
         await sync.fetchPendingMessages(sessionId);
         expect(storage.getState().sessionPending[sessionId]?.isLoaded).toBe(true);
+    });
+
+    it.each([
+        { case: 'shared reader', firstReason: 'session_open', distinctReader: false, recoveryFlags: ['1'] },
+        { case: 'ordinary refresh', firstReason: undefined, distinctReader: false, recoveryFlags: [null, '1'] },
+        { case: 'retired reader', firstReason: 'session_open', distinctReader: true, recoveryFlags: ['1', '1'] },
+        { case: 'retired cold reader', firstReason: 'session_open', distinctReader: true, recoveryFlags: ['1'] },
+        { case: 'newer revision', firstReason: 'session_open', distinctReader: false, recoveryFlags: ['1', '1'] },
+        { case: 'unavailable encryption', firstReason: 'session_open', distinctReader: false, recoveryFlags: [] },
+    ] as const)('settles saved Account queue reads with the expected recovery requests ($case)', async ({
+        case: scenario, firstReason, distinctReader, recoveryFlags,
+    }) => {
+        const { sync } = await import('./sync');
+        const sessionId = `s_saved_pending_${scenario.replaceAll(' ', '_')}`;
+        const serverUrl = `https://${sessionId.replaceAll('_', '-')}.example.test`;
+        const home = await upsertServerProfile({ serverUrl, name: 'Saved' });
+        const secret = new Uint8Array(32).fill(17);
+        const tokenForSignIn = (signInId: string) => createAccountTokenForTests('saved-pending-account', { currentAccount: true, signInId });
+        const initialToken = tokenForSignIn('saved-pending-original');
+        let token = initialToken;
+        const credentials = {
+            secret: encodeBase64(secret, 'base64url'),
+        };
+        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockImplementation(async (url) =>
+            new URL(url).origin === serverUrl ? { ...credentials, token } : null);
+        const session = { ...createSession({ sessionId }), serverId: home.id, pendingVersion: 1 };
+        if (scenario === 'newer revision') {
+            storage.getState().applyServerScopedSessionListRows(home.id, [session], { source: 'ordinary', mode: 'replace' });
+        }
+        const encryption = await Encryption.create(secret);
+        await encryption.initializeSessions(new Map([[sessionId, null]]));
+        const ciphertext = await encryption.getSessionEncryption(sessionId)!.encryptRawRecord({
+            role: 'user', content: { type: 'text', text: 'saved encrypted pending text' }, meta: {},
+        });
+        const homeRead = (path: string) => {
+            if (path === '/v1/account/encryption') return Response.json({ mode: 'e2ee', updatedAt: 1 });
+            if (path === '/v1/account/encryption/currentness') {
+                return Response.json(createLegacyAccountEncryptionCurrentnessFixture({ secret }));
+            }
+            if (path === `/v2/sessions/${sessionId}`) {
+                if (scenario === 'unavailable encryption') return new Response(null, { status: 404 });
+                return Response.json({ session: {
+                    id: sessionId, seq: 1, createdAt: 1, updatedAt: 1, active: true, activeAt: 1, archivedAt: null,
+                    encryptionMode: 'e2ee', metadata: ciphertext, metadataVersion: 1, agentState: null, agentStateVersion: 0,
+                    pendingCount: 1, pendingVersion: 1, dataEncryptionKey: null,
+                } });
+            }
+            return scopedPendingHomeRead(path);
+        };
+        const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+        let startColdRead!: () => void;
+        let releaseColdRead!: () => void;
+        const coldReadStarted = new Promise<void>(resolve => { startColdRead = resolve; });
+        const coldReadGate = new Promise<void>(resolve => { releaseColdRead = resolve; });
+        const request = createSessionReadBatchFetchBoundary(async (input, init) => {
+            const path = new URL(String(input)).pathname;
+            if (scenario === 'retired cold reader' && path === `/v2/sessions/${sessionId}`
+                && new Headers(init?.headers).get('authorization') === `Bearer ${initialToken}`) {
+                startColdRead();
+                await coldReadGate;
+            }
+            return homeRead(path) ?? new Response(null, { status: 404 });
+        });
+        setRuntimeFetch(request);
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => { release = resolve; });
+        const recoveryRequests: (string | null)[] = [];
+        let pendingVersion = 1;
+        runtimeFetchWithServerReachabilityMock.mockImplementation(async ({ url, init }: { url: string; init?: RequestInit }) => {
+            const { origin, pathname, searchParams } = new URL(url);
+            if (origin === serverUrl && pathname === `/v2/sessions/${sessionId}/pending`) {
+                recoveryRequests.push(searchParams.get('reconcileAdmittedStart'));
+                const revision = pendingVersion;
+                await gate;
+                return Response.json({ pendingVersion: revision, pending: [{
+                    localId: `saved-encrypted-pending-${revision}`, status: 'queued', position: 0, createdAt: 1, updatedAt: 1,
+                    content: { t: 'encrypted', c: ciphertext },
+                }] });
+            }
+            return request(url, init);
+        });
+        const firstReader = await renderHook(() => useServerCredentialAccountScopeBinding(home.id));
+        const otherReader = await renderHook(() => useServerCredentialAccountScopeBinding(home.id));
+        await vi.waitFor(() => {
+            expect(firstReader.getCurrent().binding?.isCurrent()).toBe(true);
+            expect(otherReader.getCurrent().binding?.isCurrent()).toBe(true);
+        });
+        const firstBinding = firstReader.getCurrent().binding!;
+        const secondBinding = distinctReader ? otherReader.getCurrent().binding! : firstBinding;
+        const reads = [sync.fetchPendingMessages(sessionId, firstBinding.scope, undefined, {
+            accountLifetime: firstBinding, reason: firstReason,
+        })];
+        try {
+            if (scenario === 'unavailable encryption') {
+                await expect(reads[0]).rejects.toMatchObject({ code: 'scoped_session_encryption_unavailable' });
+                expect(recoveryRequests).toEqual([]);
+                expect(storage.getState().sessionPending[sessionId]).toMatchObject({
+                    readState: 'error',
+                    mainReadScopes: { [serverAccountScopeKeySuffix(firstBinding.scope)]: true },
+                });
+                return;
+            }
+            if (scenario === 'retired cold reader') {
+                const retiredRead = Promise.allSettled(reads);
+                await Promise.race([coldReadStarted, reads[0]]);
+                await firstReader.unmount();
+                token = tokenForSignIn('saved-pending-replacement');
+                expect(firstBinding.isCurrent()).toBe(false);
+                expect(secondBinding.isCurrent()).toBe(true);
+                reads.push(sync.fetchPendingMessages(sessionId, secondBinding.scope, undefined, {
+                    accountLifetime: secondBinding, reason: 'session_open',
+                }));
+                await Promise.race([vi.waitFor(() => expect(recoveryRequests).toHaveLength(1)), reads[1]]);
+                releaseColdRead();
+                await retiredRead;
+                release();
+                await reads[1];
+                expect(recoveryRequests).toEqual(recoveryFlags);
+                expect(storage.getState().sessionPending[sessionId]?.messages).toEqual([
+                    expect.objectContaining({ text: 'saved encrypted pending text' }),
+                ]);
+                return;
+            }
+            await Promise.race([vi.waitFor(() => expect(recoveryRequests).toHaveLength(1)), reads[0]]);
+            if (scenario === 'newer revision') {
+                pendingVersion = 2;
+                storage.getState().applyServerScopedSessionListRowPatches(home.id, [{ sessionId, patch: { pendingVersion } }]);
+            }
+            reads.push(sync.fetchPendingMessages(sessionId, secondBinding.scope, undefined, {
+                accountLifetime: secondBinding, reason: 'session_open',
+            }));
+            if (recoveryFlags.length > 1) {
+                await Promise.race([vi.waitFor(() => expect(recoveryRequests).toHaveLength(2)), reads[1]]);
+            } else {
+                // The first GET is still open while already-warm authority resolution runs for the next caller.
+                await new Promise<void>(resolve => setImmediate(resolve));
+            }
+            if (distinctReader) {
+                await firstReader.unmount();
+                expect(firstBinding.isCurrent()).toBe(false);
+                expect(secondBinding.isCurrent()).toBe(true);
+            }
+        } finally {
+            releaseColdRead();
+            release();
+            await Promise.allSettled(reads);
+        }
+        await Promise.all(reads);
+        expect(recoveryRequests).toEqual(recoveryFlags);
+        expect(storage.getState().sessionPending[sessionId]).toMatchObject({
+            mainSnapshot: { version: pendingVersion, scope: secondBinding.scope },
+            messages: [expect.objectContaining({
+                localId: `saved-encrypted-pending-${pendingVersion}`, text: 'saved encrypted pending text',
+                pendingOutboxScope: secondBinding.scope,
+            })],
+        });
     });
 
     it('reconciles a server-delivering row when its committed twin arrives without pending-changed', async () => {

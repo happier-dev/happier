@@ -373,11 +373,12 @@ async function readRecipientEnvelopeReadiness(read: () => Promise<AccountEncrypt
  * `null` when this device holds no Account keys.
  */
 export function createScopedSessionEncryptionSource(context: ScopedSessionEncryptionContext): Readonly<{
-  getSessionEncryption: (sessionId: string) => Promise<SessionEncryption | null>;
+  getSessionEncryption: (sessionId: string) => SessionEncryption | Promise<SessionEncryption | null>;
 }> | null {
   const encryption = resolveSessionContentReader<SessionContentReader>(context.encryption, context.targetServerId);
   if (!encryption) return null;
   return {
-    getSessionEncryption: (sessionId) => resolveScopedSessionContentReader({ context: { ...context, encryption }, sessionId }),
+    getSessionEncryption: (sessionId) => encryption.getSessionEncryption(sessionId)
+      ?? resolveScopedSessionContentReader({ context: { ...context, encryption }, sessionId }),
   };
 }

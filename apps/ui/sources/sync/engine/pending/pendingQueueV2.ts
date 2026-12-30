@@ -1271,7 +1271,7 @@ const deletedPendingLocalIdsByScopedSession = new Map<string, Set<string>>();
  * Each borrower still admits its own authority and retains its transport until completion.
  */
 export type PendingSnapshotReadBinding = Readonly<Pick<CapturedServerReadTransport, 'key' | 'scope'> & {
-    currentness: 'session-route' | 'active-account' | `explicit-server:${string}`;
+    currentness: 'session-route' | 'active-account' | `explicit-server:${string}` | ServerAccountScopeLifetime;
 }>;
 
 /**
@@ -1296,7 +1296,7 @@ type PendingSnapshotRefreshToken = {
     readonly committedTranscriptSeqAtCapture: number | null;
     readonly pendingVersionAtCapture: number | null;
     readonly skipHttpRead: boolean;
-    readonly sessionEncryptionAtCapture: ReturnType<PendingQueueUpdateEncryption['getSessionEncryption']>;
+    sessionEncryptionAtCapture: ReturnType<PendingQueueUpdateEncryption['getSessionEncryption']>;
     readonly transcriptAtCapture: ReturnType<typeof storage.getState>['sessionMessages'][string] | undefined;
     readonly requestAtCapture: Parameters<typeof fetchAndApplyPendingMessagesV2>[0]['request'];
     readonly isOutboxScopeCurrentAtCapture: Parameters<typeof fetchAndApplyPendingMessagesV2>[0]['isOutboxScopeCurrent'];
@@ -2305,9 +2305,8 @@ export async function fetchAndApplyPendingMessagesV2(params: {
     let sessionEncryptionAtCapture = sessionEncryptionMode === 'plain'
         ? null
         : params.encryption?.getSessionEncryption(sessionId) ?? null;
-    if (params.readBinding) {
-        // Scoped sources return a fresh Promise for the same installed Session reader.
-        // Compare the reader, then capture freshness after its asynchronous admission.
+    if (typeof params.readBinding?.currentness === 'string') {
+        // These callers capture freshness after their scoped Session reader is admitted.
         sessionEncryptionAtCapture = (await sessionEncryptionAtCapture) ?? null;
         pendingVersionAtCapture = readCurrentPendingSnapshotVersion(params.outboxScope, sessionId);
         transcriptAtCapture = storage.getState().sessionMessages[sessionId];
@@ -2400,6 +2399,11 @@ async function fetchAndApplyPendingMessagesV2Owned(
         || (message.pendingOutboxScope !== undefined && !isPendingOutboxProjectionInScope(message, params.outboxScope));
     try {
     const sessionEncryption = await refreshToken.sessionEncryptionAtCapture ?? null;
+    if (typeof params.readBinding?.currentness === 'object') {
+        // A saved reader registers before cold crypto can wait past a later refresh.
+        // Once admitted, its token can match callers that see the same installed reader.
+        refreshToken.sessionEncryptionAtCapture = sessionEncryption;
+    }
     if (!await isRefreshScopeCurrent()) return;
     let rows: PendingRow[] = [];
     let snapshotVersion: number | null = refreshToken.skipHttpRead ? 0 : null;
