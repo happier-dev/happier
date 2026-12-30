@@ -61,7 +61,7 @@ import { DeploymentTelemetryAssignmentConflictError } from '@/app/deployments/de
 import { cancelDeploymentPendingInTx, cancelDeploymentPendingOperationInTx } from '@/app/deployments/deploymentPendingService';
 import { promoteDeploymentInTx } from '@/app/deployments/deploymentPromotionService';
 import { readDeploymentExecutionBindingFromRequest, readDeploymentExecutionEffectFromRequest } from '@/app/deployments/deploymentAcceptedExecution';
-import { projectHostedDeploymentBrokerEntryInTx, readDeploymentEnvironmentInTx, readDeploymentReceiptInTx, readDeploymentEnvironmentAccessInTx, readDeploymentApprovalEnvironmentInTx,
+import { projectHostedDeploymentBrokerEntryInTx, readDeploymentEnvironmentInTx, readDeploymentReceipt, readDeploymentEnvironmentAccessInTx, readDeploymentApprovalEnvironmentInTx,
     readDeploymentEnvironmentControllerInTx,
     listDeploymentEnvironmentsInTx, listDeploymentReceiptsInTx, readDeploymentReceiptsBatchInTx, readDeploymentMachineReferencesInTx, readDeploymentTelemetryAssignmentsInTx } from '@/app/deployments/deploymentReadService';
 import type { Fastify } from '../../types';
@@ -720,8 +720,9 @@ export function registerDeploymentRoutes(app: Fastify, hostedAnalytics?: Pick<Re
             response: responses(outputs['deployments.receipts.get']) },
     }, async (request, reply) => {
         if (request.validationError) return reply.code(400).send(invalid);
-        const result = await inReadSnapshot(tx => readDeploymentReceiptInTx(tx, request.userId, { ...request.query, ...request.params },
-            readTeamOperationAuthenticationFromRequest(request), request.externalActionAcceptedDeploymentRead));
+        const result = await readDeploymentReceipt(request.userId, { ...request.query, ...request.params },
+            readTeamOperationAuthenticationFromRequest(request), request.externalActionAcceptedDeploymentRead,
+            { id: request.id, abortSignal: () => createRequestAbortSignal(reply) });
         return reply.code(status(result)).send(result);
     });
     app.get('/v1/deployments/receipts/:deploymentId', { onSend: httpEntityTagOnSend, preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true,
@@ -731,8 +732,9 @@ export function registerDeploymentRoutes(app: Fastify, hostedAnalytics?: Pick<Re
             }), response: responses(outputs['deployments.receipts.get']) },
     }, async (request, reply) => {
         if (request.validationError) return reply.code(400).send(invalid);
-        const result = await inReadSnapshot(tx => readDeploymentReceiptInTx(tx, request.userId, { ...request.query, ...request.params },
-            readTeamOperationAuthenticationFromRequest(request), request.externalActionAcceptedDeploymentRead));
+        const result = await readDeploymentReceipt(request.userId, { ...request.query, ...request.params },
+            readTeamOperationAuthenticationFromRequest(request), request.externalActionAcceptedDeploymentRead,
+            { id: request.id, abortSignal: () => createRequestAbortSignal(reply) });
         return reply.code(status(result)).send(result);
     });
 }

@@ -49,11 +49,18 @@ const hostedReceipt = z.strictObject({
     })),
     outcome: z.optional(z.union([
         z.strictObject({ result: DeploymentTargetRoleResultV1Schema }),
-        z.strictObject({ error: z.string().check(z.minLength(1)), failureCause: z.optional(ActionFailureCauseV1Schema) }),
+        z.strictObject({ error: z.string().check(z.minLength(1)), failureCause: z.optional(ActionFailureCauseV1Schema),
+            providerDeploymentId: z.optional(DeploymentIdentifierV1Schema) }),
     ])),
 }).check(z.refine(receipt => (!receipt.pendingAtProvider || !receipt.outcome) && (!receipt.brokerCancelJob || !!receipt.brokerJob)));
 export type HostedDeploymentReceipt = z.infer<typeof hostedReceipt>;
 export type HostedDeploymentOutcome = NonNullable<HostedDeploymentReceipt['outcome']>;
+
+export function readHostedProviderDeploymentId(receipt: HostedDeploymentReceipt) {
+    const outcome = receipt.outcome;
+    return receipt.pendingAtProvider?.providerDeploymentId
+        ?? (outcome && ('result' in outcome ? outcome.result.providerDeploymentId : outcome.providerDeploymentId));
+}
 
 export function readHostedDeploymentReceipt(value: unknown): HostedDeploymentReceipt | null {
     const result = hostedReceipt.safeParse(value);

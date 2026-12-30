@@ -42,7 +42,7 @@ import {
     listDeploymentEnvironmentsInTx,
     listDeploymentReceiptsInTx,
     readDeploymentEnvironmentInTx,
-    readDeploymentReceiptInTx,
+    readDeploymentReceipt,
 } from "@/app/deployments/deploymentReadService";
 import { listDiscussions } from "@/app/discussions/queries";
 import { isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
@@ -210,11 +210,10 @@ async function getHomeDeploymentEnvironment(input: unknown, request: FastifyRequ
     return deploymentReadResult(result);
 }
 
-async function getHomeDeploymentReceipt(input: unknown, request: FastifyRequest): Promise<ActionExecuteResult> {
-    const selection = DeploymentActionInputSchemasV1["deployments.receipts.get"].parse(input);
-    const result = await inReadSnapshot(tx => readDeploymentReceiptInTx(
-        tx, request.userId, selection, readTeamOperationAuthenticationFromRequest(request),
-    ));
+async function getHomeDeploymentReceipt(input: unknown, request: FastifyRequest, context: ActionExecutorContext): Promise<ActionExecuteResult> {
+    const selection = DeploymentActionInputSchemasV1[DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1].parse(input);
+    const result = await readDeploymentReceipt(request.userId, selection, readTeamOperationAuthenticationFromRequest(request),
+        undefined, { id: request.id, abortSignal: () => context.signal ?? new AbortController().signal });
     return deploymentReadResult(result);
 }
 

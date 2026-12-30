@@ -56,7 +56,7 @@ import { admitHostedDeploymentCredentialPinInTx } from '@/app/account/savedSecre
 import { brokerFailure } from './privateBroker/runPrivateBrokerOperation';
 import { readDeploymentCredentialCustody } from './privateBroker/submitPrivateBrokerOperation';
 import { DeploymentHostedStopIntentV1Schema } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
-import { admitHostedDeploymentInTx, readHostedDeploymentReceipt, type HostedDeploymentOutcome, type HostedDeploymentReceipt } from './deploymentHostedOperation';
+import { admitHostedDeploymentInTx, readHostedDeploymentReceipt, readHostedProviderDeploymentId, type HostedDeploymentOutcome, type HostedDeploymentReceipt } from './deploymentHostedOperation';
 import { projectDeploymentReviewedCandidateV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import { readFailedDeploymentRolloutForRecoveryInTx, type DeploymentRolloutRecoveryAdmission } from './deploymentPreparationAuthorization';
 import { DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -740,9 +740,11 @@ async function transitionAdmittedDeploymentInTx(tx: Tx, actorAccountId: string, 
         executionBinding?: ExternalActionExecutionAuthorizationBindingV1;
         forwardManagedWebhook?: ForwardManagedPluginWebhookOperation;
         hosted?: HostedDeploymentReceipt;
+        recoveringHostedObservation?: true;
     }>,
 ) {
-    const { acceptedExecution, isController, isMember, authentication, executionBinding, forwardManagedWebhook, hosted } = authority;
+    const { acceptedExecution, isController, isMember, authentication, executionBinding, forwardManagedWebhook, hosted,
+        recoveringHostedObservation } = authority;
     const removeEnvironment = row.operation === 'teardown' && DeploymentTeardownDispositionV1Schema.safeParse(row.teardownProof).success;
     const removedReplay = removeEnvironment && row.state === 'succeeded' && input.state === 'succeeded';
     const retiredProviderEffect = input.state === 'failed' && hosted?.outcome && 'error' in hosted.outcome
@@ -850,7 +852,11 @@ async function transitionAdmittedDeploymentInTx(tx: Tx, actorAccountId: string, 
         const newer = await tx.deployment.findFirst({ where: { targetLinkId: link.id, id: { not: row.id },
             state: { not: DEPLOYMENT_SKIPPED_STATE_V1 },
             OR: [{ requestedAt: { gt: row.requestedAt } }, { requestedAt: row.requestedAt, id: { gt: row.id } }] }, select: { id: true } });
-        if (newer) return deploymentFailure('deployment_conflict');
+        if (newer) {
+            if (!recoveringHostedObservation) return deploymentFailure('deployment_conflict');
+            // A historical receipt can record the provider result without taking over the Link.
+            input = { ...input, expectedTargetLinkRevision: undefined };
+        }
     }
     const admittedTeardownSelection = deploymentTeardownMembershipAdmissionSchema.safeParse(row.teardownProof);
     const teardownSubjects = input.teardownProof
@@ -875,7 +881,9 @@ async function transitionAdmittedDeploymentInTx(tx: Tx, actorAccountId: string, 
                 members: admittedTeardownSelection.data.admittedMachines, mode: 'drain',
             })) return deploymentFailure('deployment_conflict');
         }
-    } else if (input.teardownProof || ((input.state === 'succeeded' || input.state === 'running_unverified' && !hosted) && input.expectedTargetLinkRevision === undefined)) return deploymentFailure('deployment_conflict');
+    } else if (input.teardownProof || (!recoveringHostedObservation
+        && (input.state === 'succeeded' || input.state === 'running_unverified' && !hosted)
+        && input.expectedTargetLinkRevision === undefined)) return deploymentFailure('deployment_conflict');
     if (resumed) {
         const busy = await tx.deployment.findFirst({ where: { environmentId: row.environmentId, id: { not: row.id }, state: { in: deploymentInProgressStates() } }, select: { id: true } });
         if (busy) return { ok: false as const, error: 'deployment_in_progress' as const, deploymentId: busy.id,
@@ -961,15 +969,15 @@ async function transitionAdmittedDeploymentInTx(tx: Tx, actorAccountId: string, 
     const now = await readTransactionDatabaseTime(tx);
     let contentUpdate = input.contentUpdate;
     const hostedOutcome = hosted?.outcome;
-    const pendingProvider = hosted?.pendingAtProvider;
-    const publishesHostedObservation = Boolean(hostedOutcome || pendingProvider);
+    const providerDeploymentId = hosted && readHostedProviderDeploymentId(hosted);
+    const publishesHostedObservation = Boolean(hostedOutcome || hosted?.pendingAtProvider);
     if (publishesHostedObservation) {
         const opened = await readPlainDeploymentReceiptContentInTx(tx, actorAccountId, loaded.owner, nextContent);
         const content = opened.ok ? opened.content : null;
         if (content?.platform) {
             const result = hostedOutcome && 'result' in hostedOutcome ? hostedOutcome.result : null;
             const observation = { ...result, v: 1 as const, state: input.state, observedAtMs: result?.observedAtMs ?? now.getTime(),
-                ...(pendingProvider ? { providerDeploymentId: pendingProvider.providerDeploymentId } : {}) };
+                ...(providerDeploymentId ? { providerDeploymentId } : {}) };
             const failureCause = result?.failureCause;
             const failure = hostedOutcome && 'error' in hostedOutcome ? { phase: 'observe', code: hostedOutcome.error, failureCause: hostedOutcome.failureCause }
                 : failureCause || input.state === 'failed' ? { phase: 'observe', code: failureCause?.errorCode ?? 'deployment_failed', failureCause }
@@ -1040,7 +1048,8 @@ async function transitionAdmittedDeploymentInTx(tx: Tx, actorAccountId: string, 
     const completion = hosted && input.state === 'running_unverified' ? null : projectDeploymentReceiptCompletionV1(currentState,
         { state: input.state, settledAt, cancelRequestedAt: row.cancelRequestedAt },
         deploymentRevision, now.getTime());
-    if (row.operation !== 'teardown' && completion?.state === 'succeeded' && row.requestedByAccountId) {
+    if (row.operation !== 'teardown' && completion?.state === 'succeeded' && row.requestedByAccountId
+        && (!recoveringHostedObservation || input.expectedTargetLinkRevision !== undefined)) {
         const { admitCloudSeoDeployInTx } = await import('@/app/automations/automationEventAdmissionService');
         await admitCloudSeoDeployInTx({ tx, requesterAccountId: row.requestedByAccountId,
             environmentId: row.environmentId, deploymentId: row.id, targetLinkId: row.targetLinkId, operation: row.operation,
@@ -1050,8 +1059,12 @@ async function transitionAdmittedDeploymentInTx(tx: Tx, actorAccountId: string, 
         !isDeepStrictEqual(projectDeploymentReceiptActivityV1(currentState),
             projectDeploymentReceiptActivityV1(input.state)), accountIds,
         completion, row.requestedByAccountId);
-    return receiptResult({ id: row.id, environmentId: row.environmentId, revision: deploymentRevision, state: input.state },
+    const result = receiptResult({ id: row.id, environmentId: row.environmentId, revision: deploymentRevision, state: input.state },
         environmentRevision, removeEnvironment && completeTeardown);
+    return recoveringHostedObservation
+        ? { ...result, deployment: projectDeploymentReceiptHeader({ ...row, ...nextContent,
+            state: input.state, revision: deploymentRevision, settledAt }) }
+        : result;
 }
 
 /** Only the Receipt owner can turn a committed queued operation into executable work. */
@@ -1310,7 +1323,10 @@ export async function recoverStaleHostedDeploymentInTx(tx: Tx,
 async function settleAdmittedHostedDeploymentInTx(tx: Tx, requesterAccountId: string, row: DeploymentTransitionRow,
     receipt: HostedDeploymentReceipt, outcome: HostedDeploymentOutcome, state: HostedDeploymentSettlementState,
 ) {
-    const { pendingAtProvider: _pendingAtProvider, ...settled } = receipt;
+    const { pendingAtProvider, ...settled } = receipt;
+    if (pendingAtProvider && 'error' in outcome) {
+        outcome = { ...outcome, providerDeploymentId: pendingAtProvider.providerDeploymentId };
+    }
     const operands = receipt.operation.operands;
     // A provider can acknowledge without confirming traffic. Only durable provider
     // confirmation activates the native target link.
@@ -1322,4 +1338,28 @@ async function settleAdmittedHostedDeploymentInTx(tx: Tx, requesterAccountId: st
     }, { acceptedExecution: null, isController: true, hosted: { ...settled, outcome } });
     if (!committed.ok) throw new Error('Hosted deployment receipt transition refused');
     return committed.environmentRemoved === true;
+}
+
+/** Reconcile the receipt from a provider read without reclaiming its execution slot. */
+export async function settleRecoveredHostedObservationInTx(tx: Tx, accountId: string,
+    observed: Pick<DeploymentReceiptHeaderV1, 'id' | 'environmentId' | 'revision'>,
+    result: Extract<HostedDeploymentOutcome, { result: unknown }>['result'],
+    state: Exclude<HostedDeploymentSettlementState, 'outcome_unknown'>,
+) {
+    await lockDeploymentEnvironmentInTx(tx, observed.environmentId);
+    const row = await readDeploymentTransitionRowInTx(tx, { environmentId: observed.environmentId, deploymentId: observed.id });
+    if (row?.state !== 'outcome_unknown' || row.revision !== observed.revision || !row.requestedByAccountId
+        || hostedProviderRetirementCause(row)) return;
+    const receipt = readHostedDeploymentReceipt(row.acceptedHostedOperation);
+    if (!receipt?.outcome || !('error' in receipt.outcome) || !receipt.outcome.providerDeploymentId) return;
+    const { operands } = receipt.operation;
+    const committed = await transitionAdmittedDeploymentInTx(tx, accountId, row, {
+        kind: 'settle', state, serverId: operands.serverId, environmentId: row.environmentId,
+        deploymentId: row.id, actionOperationId: row.actionOperationId, expectedRevision: row.revision,
+        ...(state === 'succeeded' && row.targetLink.revision === operands.expectedTargetLinkRevision
+            ? { expectedTargetLinkRevision: operands.expectedTargetLinkRevision } : {}),
+    }, { acceptedExecution: null, isController: true, hosted: {
+        ...receipt, outcome: { result: { ...result, providerDeploymentId: receipt.outcome.providerDeploymentId } },
+    }, recoveringHostedObservation: true });
+    if (committed.ok && 'deployment' in committed) return committed.deployment;
 }

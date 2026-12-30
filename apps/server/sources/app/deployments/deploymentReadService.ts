@@ -18,7 +18,7 @@ import { getActivePrismaRuntime, getDbProviderFromEnv, prismaRuntime } from '@/s
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
 import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
-import type { Tx } from '@/storage/inTx';
+import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { API_TOKEN_ENVIRONMENT_WORK_ACTION_IDS_V1, evaluateApiTokenGrantV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { deploymentFailure, resolveDeploymentEnvironmentAdmissionInTx, projectDeploymentSourceAdmission,
     readDeploymentDeployerCandidatesInTx, selectDeploymentEnvironmentDeployerIds,
@@ -38,6 +38,7 @@ import { DEPLOYMENT_RECEIPT_HEADER_SELECT, projectDeploymentReceiptHeader, readD
 import { readLiveReferencedDeploymentIdsInTx } from './deploymentLiveReferences';
 import { admitDeploymentStoredContentInTx, admitDeploymentStoredContentReadsInTx, admitDeploymentStoredContentsInTx, deploymentContentReference, projectPlainDeploymentStoredContent } from './deploymentStoredContent';
 import { readDeploymentPendingContent } from './deploymentPendingService';
+import { recoverHostedDeploymentReceipt } from './hostedDeploymentReceiptRead';
 import type { MachineDeploymentReferencesInputV1, MachineDeploymentReferencesPageV1, MachineReferenceV1 } from '@happier-dev/protocol/machines/machineReferenceCensusV1';
 import { MachineDeploymentReferenceRoleV1Schema } from '@happier-dev/protocol/machines/machineReferenceCensusV1';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
@@ -651,6 +652,17 @@ export async function readDeploymentReceiptInTx(tx: Tx, actorAccountId: string,
         cancellable: canDeployDeploymentEnvironment(loaded.admission, loaded.row)
             && deployment.cancelRequestedAtMs === undefined && canTransitionDeploymentV1(deployment.state, 'outcome_unknown')
     } satisfies ReturnType<typeof DeploymentReceiptGetResultV1Schema.parse>;
+}
+
+export async function readDeploymentReceipt(actorAccountId: string,
+    input: Parameters<typeof readDeploymentReceiptInTx>[2], authentication: DeploymentAuthentication,
+    acceptedRead: AcceptedDeploymentRead, request: Readonly<{ id: string; abortSignal: () => AbortSignal }>,
+) {
+    const receipt = await inReadSnapshot(tx => readDeploymentReceiptInTx(tx, actorAccountId, input, authentication, acceptedRead));
+    if (!receipt.ok) return receipt;
+    const deployment = await recoverHostedDeploymentReceipt(actorAccountId, authentication, input.serverId,
+        receipt.deployment, request.id, request.abortSignal);
+    return deployment ? { ok: true as const, deployment, cancellable: false } : receipt;
 }
 
 /** Content-free activity for the exact authorized Account and optional admitted Source. */

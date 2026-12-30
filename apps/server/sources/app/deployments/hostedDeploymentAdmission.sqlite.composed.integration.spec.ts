@@ -2168,10 +2168,11 @@ describe('hosted deployment admission', () => {
         }, 'plain');
     });
 
-    it('reopens the failed Railway receipt to read its build log through the Home', async () => {
+    it.each(['failed', 'observation refused', 'observation refused with a newer deploy', 'cancel refused'] as const)(
+        'reopens the Railway receipt after %s to read its build log through the Home', async (scenario) => {
         vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', undefined);
         vi.stubEnv('HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY', 'home');
-        await withHostedDeploymentFixture(async ({ account, app, other, source, createEnvironment, post }) => {
+        await withHostedDeploymentFixture(async ({ account, app, other, person, source, createEnvironment, post }) => {
             const target = apiTargets[1];
             const saved = await post('/v1/account/saved-secrets/resources', {
                 resourceId: randomUUID(), displayName: 'Provider API token', kind: 'token', encryptionMode: 'plain',
@@ -2181,25 +2182,41 @@ describe('hosted deployment admission', () => {
             expect(saved.statusCode, saved.body).toBe(200);
             const { resourceId, revision: resourceRevision } = saved.json<{ resourceId: string; revision: number }>();
             const hostedCredential = { resourceId, resourceRevision };
+            const confirmedFailure = scenario === 'failed';
+            let observationAllowed = confirmedFailure;
+            let answerBreaksOff = false;
+            const refusedCancel = scenario === 'cancel refused';
+            let deploys = 0;
+            const observedIds: string[] = [];
+            const cancelledIds: string[] = [];
             const provider = vi.fn<typeof fetch>(async (url, init) => {
                 const { origin, pathname } = new URL(String(url));
                 const body = init?.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : '';
                 expect(origin).toBe(target.origin);
                 expect(new Headers(init?.headers).get('authorization')).toBe('Bearer provider-fixture-token');
                 if (body.includes('serviceInstanceDeployV2')) {
-                    return Response.json({ data: { serviceInstanceDeployV2: 'provider-op-2' } });
+                    return Response.json({ data: { serviceInstanceDeployV2: `provider-op-${++deploys}` } });
+                }
+                if (body.includes('CancelDeployment')) {
+                    cancelledIds.push(JSON.parse(body).variables.id);
+                    return Response.json({ message: 'Access refused' }, { status: 403 });
                 }
                 if (body.includes('ObserveDeployment')) {
+                    const { id } = JSON.parse(body).variables;
+                    observedIds.push(id);
+                    if (answerBreaksOff) return new Response(new ReadableStream({ start(stream) { stream.error(new Error('connection reset')); } }));
+                    if (!observationAllowed && !refusedCancel) return Response.json({ message: 'Access refused' }, { status: 403 });
                     return Response.json({ data: {
-                        deployment: { id: 'provider-op-2', projectId: 'project', serviceId: 'service', environmentId: 'environment',
-                            status: 'FAILED', meta: {} },
+                        deployment: { id, projectId: 'project', serviceId: 'service', environmentId: 'environment',
+                            status: confirmedFailure ? 'FAILED' : observationAllowed ? 'SUCCESS' : 'BUILDING', meta: {} },
                         serviceInstance: { serviceId: 'service', environmentId: 'environment', service: { projectId: 'project' },
-                            activeDeployments: [], domains: { serviceDomains: [] } },
+                            activeDeployments: confirmedFailure || !observationAllowed ? [] : [{ id: `provider-op-${deploys}` }],
+                            domains: { serviceDomains: [{ domain: 'backend.up.railway.app', syncStatus: 'ACTIVE' }] } },
                     } });
                 }
                 if (body.includes('buildLogs')) {
-                    expect(JSON.parse(body).variables).toMatchObject({ deploymentId: 'provider-op-2' });
-                    return Response.json({ data: { buildLogs: [{ message: 'Output of the failed deploy: provider-fixture-token' }] } });
+                    expect(JSON.parse(body).variables).toMatchObject({ deploymentId: 'provider-op-1' });
+                    return Response.json({ data: { buildLogs: [{ message: 'Build output: provider-fixture-token' }] } });
                 }
                 expect(init?.method).toBe(target.method);
                 return Response.json(target.respond(pathname));
@@ -2222,19 +2239,62 @@ describe('hosted deployment admission', () => {
             });
             expect(linked.statusCode, linked.body).toBe(200);
             const { targetLinkId } = linked.json<{ targetLinkId: string }>();
-            const worker = startDeploymentWorker();
-            try {
+            let worker = startDeploymentWorker();
+            const deploy = async () => {
                 const deployed = await post(`${path}/deploy`, {
                     serverId, environmentId: env.environmentId, targetLinkId, hostedCredential, requestKey: randomUUID(), commitSha: sha,
                 });
                 expect(deployed.statusCode, deployed.body).toBe(200);
                 const accepted = DeploymentReceiptResultV1Schema.parse(deployed.json());
                 if (!accepted.ok) throw new Error(accepted.error);
+                return accepted;
+            };
+            try {
+                const accepted = await deploy();
+                if (refusedCancel) {
+                    await worker.settled();
+                    await worker.stop();
+                    const running = await db.deployment.findUniqueOrThrow({ where: { id: accepted.deploymentId } });
+                    expect(running).toMatchObject({ state: 'running',
+                        acceptedHostedOperation: { pendingAtProvider: { providerDeploymentId: 'provider-op-1' } } });
+                    const stopping = await post(`${path}/deployments/${accepted.deploymentId}/transitions`, {
+                        kind: 'cancel', serverId, environmentId: env.environmentId, deploymentId: accepted.deploymentId,
+                        expectedReceiptRevision: running.revision,
+                    });
+                    expect(stopping.statusCode, stopping.body).toBe(200);
+                    worker = startDeploymentWorker();
+                }
                 await vi.waitFor(async () => {
                     await expect(db.deployment.findUniqueOrThrow({ where: { id: accepted.deploymentId } }))
-                        .resolves.toMatchObject({ state: 'failed',
-                            acceptedHostedOperation: { outcome: { result: { providerDeploymentId: 'provider-op-2' } } } });
+                        .resolves.toMatchObject(confirmedFailure ? { state: 'failed',
+                            acceptedHostedOperation: { outcome: { result: { providerDeploymentId: 'provider-op-1' } } } }
+                            : { state: 'outcome_unknown',
+                                ...(refusedCancel ? { cancelRequestedAt: expect.any(Date) } : {}),
+                                acceptedHostedOperation: { outcome: { error: 'deployment_access_denied' } } });
                 }, { timeout: 15_000 });
+                const getReceipt = (path: string) => app.inject({ method: 'GET', url: `${path}?serverId=${serverId}`,
+                    headers: { authorization: `Bearer ${person}` } });
+                const exactReceiptPath = `/v1/deployments/receipts/${accepted.deploymentId}`;
+                if (!confirmedFailure) {
+                    const refused = await getReceipt(exactReceiptPath);
+                    expect(refused.statusCode, refused.body).toBe(200);
+                    expect(refused.json()).toMatchObject({ ok: true, deployment: { state: 'outcome_unknown' } });
+                    answerBreaksOff = true;
+                    const interrupted = await getReceipt(exactReceiptPath);
+                    answerBreaksOff = false;
+                    expect(interrupted.statusCode, interrupted.body).toBe(200);
+                    expect(interrupted.json()).toEqual(refused.json());
+                }
+                observationAllowed = true;
+                let servingDeploymentId = confirmedFailure ? null : accepted.deploymentId;
+                if (scenario === 'observation refused with a newer deploy') {
+                    const newer = await deploy();
+                    servingDeploymentId = newer.deploymentId;
+                    await vi.waitFor(async () => {
+                        await expect(db.deploymentTargetLink.findUniqueOrThrow({ where: { id: targetLinkId } }))
+                            .resolves.toMatchObject({ activeDeploymentId: newer.deploymentId });
+                    }, { timeout: 15_000 });
+                }
                 const homes = createHomeGovernanceHarness();
                 installHomeGovernanceBoundaries(homes);
                 const serverUrl = 'https://railway-logs-home.invalid';
@@ -2246,7 +2306,9 @@ describe('hosted deployment admission', () => {
                     configureSocket: configureConnectedServerSocketBoundary,
                     request: async (url, init) => {
                         const address = new URL(String(url));
-                        if (!address.pathname.startsWith('/v1/deployments/')) return homes.request(url, init);
+                        if (!address.pathname.startsWith('/v1/deployments/') && !address.pathname.startsWith('/v1/artifacts/')) {
+                            return homes.request(url, init);
+                        }
                         const reply = await app.inject({ method: (init?.method ?? 'GET') as 'GET' | 'POST',
                             url: address.pathname + address.search, headers: Object.fromEntries(new Headers(init?.headers)),
                             payload: init?.body == null ? undefined : String(init.body) });
@@ -2254,9 +2316,10 @@ describe('hosted deployment admission', () => {
                     },
                 });
                 onTestFinished(() => connection.dispose());
-                const [{ createDeploymentActions }, { captureLazyActionAccountContext }] = await Promise.all([
+                const [{ createDeploymentActions }, { captureLazyActionAccountContext }, { createDeploymentReadTransport }] = await Promise.all([
                     import('../../../../ui/sources/components/projects/deployments/deploymentActions'),
                     import('../../../../ui/sources/sync/ops/actions/actionAccountContext'),
+                    import('../../../../ui/sources/components/projects/deployments/deploymentReadTransport'),
                 ]);
                 const appAccount = await captureLazyActionAccountContext(connection.serverId);
                 onTestFinished(() => appAccount.dispose());
@@ -2264,7 +2327,30 @@ describe('hosted deployment admission', () => {
                 const readLogs = () => actions.readLogs({ environmentId: env.environmentId, deploymentId: accepted.deploymentId,
                     targetLinkId, kind: 'build', tail: true });
                 await expect(readLogs()).resolves.toMatchObject({ ok: true, kind: 'build', targetLinkId,
-                    logs: { kind: 'page', page: { sourceRevision: 'provider-op-2', text: 'Output of the failed deploy: [REDACTED]\n' } } });
+                    logs: { kind: 'page', page: { sourceRevision: 'provider-op-1', text: 'Build output: [REDACTED]\n' } } });
+                const countBeforeReopen = observedIds.length;
+                const readTransport = createDeploymentReadTransport(appAccount.accountLifetime);
+                await expect(readTransport.readReceipt(
+                    { serverId: connection.serverId, accountId: account.id, projectSourceId: source.source.id },
+                    env.environmentId, accepted.deploymentId, { signal: new AbortController().signal },
+                )).resolves.toMatchObject({ ok: true, value: {
+                    deployment: { id: accepted.deploymentId, state: confirmedFailure ? 'failed' : 'succeeded' },
+                    content: { platform: { observation: { providerDeploymentId: 'provider-op-1',
+                        state: confirmedFailure ? 'failed' : 'succeeded' } } },
+                } });
+                const reopened = await getReceipt(`${path}/deployments/${accepted.deploymentId}`);
+                expect(reopened.statusCode, reopened.body).toBe(200);
+                expect(reopened.json()).toMatchObject({ ok: true, cancellable: false, deployment: {
+                    id: accepted.deploymentId, state: confirmedFailure ? 'failed' : 'succeeded',
+                } });
+                const canonical = await getReceipt(exactReceiptPath);
+                expect(canonical.statusCode, canonical.body).toBe(200);
+                expect(canonical.json()).toEqual(reopened.json());
+                expect(observedIds.slice(countBeforeReopen)).toEqual(confirmedFailure ? [] : ['provider-op-1']);
+                expect(cancelledIds).toEqual(refusedCancel ? ['provider-op-1'] : []);
+                expect(deploys).toBe(scenario === 'observation refused with a newer deploy' ? 2 : 1);
+                await expect(db.deploymentTargetLink.findUniqueOrThrow({ where: { id: targetLinkId } }))
+                    .resolves.toMatchObject({ activeDeploymentId: servingDeploymentId });
                 provider.mockClear();
                 const logPath = `${path}/receipts/${accepted.deploymentId}/logs`;
                 const logInput = { serverId, environmentId: env.environmentId, deploymentId: accepted.deploymentId,
