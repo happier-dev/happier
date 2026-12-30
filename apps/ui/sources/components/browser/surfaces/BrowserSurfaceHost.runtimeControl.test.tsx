@@ -497,20 +497,21 @@ describe('BrowserSurfaceHost runtime control registration', () => {
             const command = BrowserCommandV1Schema.parse(input);
             if (command.kind !== 'openView') throw new Error('Expected launchpad open');
             requests.push({ target: context.target, command });
-            if (command.engineOverride === 'userBrowser') {
-                return { v: 1, commandId: command.commandId, status: 'dispatched', adapterKind: 'userBrowserExtension', events: [] };
-            }
-            const events = [BrowserEventV1Schema.parse({ kind: 'sessionCreated', eventId: 'launchpad-session',
-                browserSessionId: command.browserSessionId, profileId: 'profile_1', occurredAt: 1_000 }),
-            BrowserEventV1Schema.parse({ kind: 'viewOpened', eventId: 'launchpad-opened',
-                browserSessionId: command.browserSessionId, viewId: command.viewId, target,
-                platform: 'web', currentUrl: target.url, adapterKind: 'chromiumSidecar', engineKind: 'streamedSurface',
-                adapterCapabilities: buildBrowserAdapterCapabilities({ adapterKind: 'chromiumSidecar',
-                    supportedTargetKinds: ['externalUrl'], supportedRenderEngines: ['streamedSurface'] }), occurredAt: 1_001 }),
-            BrowserEventV1Schema.parse({ kind: 'navigationStateChanged', eventId: 'launchpad-ready',
-                browserSessionId: command.browserSessionId, viewId: command.viewId, occurredAt: 1_002,
-                currentUrl: target.url, title: 'Example documentation', loadingState: 'ready', canGoBack: false, canGoForward: false })];
-            return { v: 1, commandId: command.commandId, status: 'dispatched', adapterKind: 'chromiumSidecar', events };
+            const adapterKind = command.engineOverride === 'userBrowser' ? 'userBrowserExtension' : 'chromiumSidecar';
+            const view = { browserSessionId: command.browserSessionId, viewId: command.viewId };
+            const opened = BrowserEventV1Schema.parse({ kind: 'viewOpened', eventId: `${command.commandId}:opened`,
+                ...view, target: command.target, platform: 'web', currentUrl: target.url, adapterKind, engineKind: 'streamedSurface',
+                adapterCapabilities: buildBrowserAdapterCapabilities({ adapterKind,
+                    supportedTargetKinds: ['externalUrl'], supportedRenderEngines: ['streamedSurface'] }), occurredAt: 1_001 });
+            const events = adapterKind === 'userBrowserExtension' ? [opened] : [
+                BrowserEventV1Schema.parse({ kind: 'sessionCreated', eventId: `${command.commandId}:session`,
+                    browserSessionId: view.browserSessionId, profileId: 'profile_1', occurredAt: 1_000 }),
+                opened,
+                BrowserEventV1Schema.parse({ kind: 'navigationStateChanged', eventId: `${command.commandId}:ready`,
+                    ...view, occurredAt: 1_002, currentUrl: target.url, title: 'Example documentation',
+                    loadingState: 'ready', canGoBack: false, canGoForward: false }),
+            ];
+            return { v: 1, commandId: command.commandId, status: 'dispatched', adapterKind, events };
         } });
         actionRequest = (input, init) => boundary.handle(new URL(String(input)), init);
         const targetSwitching = browserTarget === 'userBrowser' ? {
@@ -520,14 +521,15 @@ describe('BrowserSurfaceHost runtime control registration', () => {
         const screen = await renderScreen(<BrowserSurfaceHost browserSessionId="browser-launchpad" platform="web"
             initialBrowserState={createBrowserControlState()}
             pluginBrowserActionContext={{ machineId, sessionId }}
-            {...targetSwitching}
+            {...targetSwitching} testID="browser-surface"
             policy={{ browserEnabled: true, viewTargetsEnabled: true, diagnosticsEnabled: false,
                 contextEnabled: false, automationEnabled: false, recordingEnabled: false }} />);
         await flushHookEffects();
-        if (browserTarget === 'userBrowser') {
+        const choose = async (choice: 'userBrowser' | 'managed') => {
             await screen.pressByTestIdAsync('browser-target-switcher-trigger');
-            await screen.pressByTestIdAsync('browser-target-option-userBrowser');
-        }
+            await screen.pressByTestIdAsync(`browser-target-option-${choice}`);
+        };
+        if (browserTarget === 'userBrowser') await choose('userBrowser');
         let result: unknown;
         await act(async () => { result = await screen.findByType(BrowserShell).props.onNavigateInPlace(target); });
         expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'dispatched',
@@ -539,6 +541,36 @@ describe('BrowserSurfaceHost runtime control registration', () => {
             expect(Object.values(screen.findByType(BrowserShell).props.state.viewsById))
                 .toEqual([expect.objectContaining({ browserSessionId: sessionId, target, currentUrl: target.url,
                     adapterKind: 'chromiumSidecar', engineKind: 'streamedSurface', loadingState: 'ready', title: 'Example documentation' })]);
+        } else {
+            const shell = screen.findByType(BrowserShell);
+            const viewId = shell.props.viewId;
+            if (!viewId) throw new Error('Expected the opened Chrome view');
+            const view = { browserSessionId: sessionId, viewId };
+            expect(shell.props.state.viewsById[viewId]).toMatchObject({ adapterKind: 'userBrowserExtension', currentUrl: target.url });
+
+            await choose('userBrowser');
+            await flushHookEffects();
+            expect(requests, 'Choosing the live Chrome page must preserve its tab').toHaveLength(1);
+
+            const { readRegisteredBrowserRuntimeControlAdapter } = await import('@/sync/domains/browser/actions/runtimeControlRegistry');
+            const control = readRegisteredBrowserRuntimeControlAdapter(sessionId, viewId);
+            if (!control?.applyDaemonEvents) throw new Error('Expected the registered Browser view');
+            await act(async () => { await control.applyDaemonEvents?.([
+                { kind: 'adapterUnavailable', eventId: 'launchpad-closed', ...view,
+                    adapterKind: 'userBrowserExtension', reasonCode: 'tab_closed', occurredAt: 1_003 },
+            ]); });
+            await screen.pressByTestIdAsync('browser-surface-presence-ended-action');
+            await vi.waitFor(() => {
+                expect(requests).toHaveLength(2);
+                expect(screen.findByTestId('browser-surface-presence-ended-action')).toBeNull();
+            });
+
+            await choose('managed');
+            await vi.waitFor(() => expect(screen.findByType(BrowserShell).props.state.viewsById[viewId])
+                .toMatchObject({ adapterKind: 'chromiumSidecar', currentUrl: target.url }));
+            expect(requests.slice(1)).toEqual(['userBrowser', 'managed'].map(engineOverride => expect.objectContaining({
+                command: expect.objectContaining({ kind: 'openView', ...view, engineOverride, currentUrl: target.url }),
+            })));
         }
         await screen.unmount();
     });
