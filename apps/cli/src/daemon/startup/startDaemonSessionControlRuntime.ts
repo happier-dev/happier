@@ -18605,11 +18605,12 @@ export async function startDaemonSessionControlRuntime(
               releaseReplacedUsageLimitWait: async ({ sessionId, wait }) => {
                 try {
                   await assertSessionAccountCurrent(sessionId, accountContext);
-                  if (!await releaseReplacedSessionUsageLimitWait({ credentials: sessionCredentials, sessionId, wait })) return;
-                  if (wait.runtimeAuthRecoveryAttemptId) {
-                    await runtimeAuthRecoveryScheduler.cancelExact({ sessionId, attemptId: wait.runtimeAuthRecoveryAttemptId });
+                  const released = await releaseReplacedSessionUsageLimitWait({ credentials: sessionCredentials, sessionId, wait });
+                  if (!released) return;
+                  if (released.runtimeAuthRecoveryAttemptId) {
+                    await runtimeAuthRecoveryScheduler.cancelExact({ sessionId, attemptId: released.runtimeAuthRecoveryAttemptId });
                   } else {
-                    await temporaryThrottleScheduler.cancel({ sessionId, armedAtMs: wait.armedAtMs });
+                    await temporaryThrottleScheduler.cancel({ sessionId, armedAtMs: released.armedAtMs });
                   }
                 } catch (error) {
                   logger.warn('[DAEMON RUN] The wait for a limit reset could not be ended after an account switch', {

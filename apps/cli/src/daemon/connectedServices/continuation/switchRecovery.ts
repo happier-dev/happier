@@ -6,6 +6,7 @@ import { isPendingUsageLimitRecoveryStatus, readSessionUsageLimitWaitFromMetadat
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readPendingQueueV2DeliveryEntryByLocalIdFromServer } from '@/api/session/pendingQueueV2Transport';
 import { findTranscriptEncryptedMessageByLocalIdV2 } from '@/api/session/transcriptMessageLookup';
+import { readPendingWaitForReplacedAccount } from '@/daemon/connectedServices/sessionAuthSwitch/bindingPersistence';
 import { hasSameUsageLimitRecoveryIdentity } from '@/session/usageLimitRecoveryControls/mergeUsageLimitRecoveryIntent';
 import { readLatestUsageLimitFailureIssue } from '@/session/usageLimitRecoveryControls/readLatestUsageLimitFailureIssue';
 import { isSessionRuntimeIssueSignInFailure, SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
@@ -177,9 +178,11 @@ export function createConnectedServiceContinuationHandler(
       ...(endedWait ? { isCurrent: ({ rawSession, metadata }) => {
         if (rawSession.archivedAt != null || (rawSession.latestTurnStatus ?? 'failed') !== 'failed'
           || rawSession.latestTurnId !== interruptedSession?.latestTurnId) return false;
-        const current = metadata && readSessionUsageLimitWaitFromMetadata(metadata);
+        if (!metadata) return false;
+        const current = readSessionUsageLimitWaitFromMetadata(metadata);
         return Boolean(current && isPendingUsageLimitRecoveryStatus(current.status)
-          && hasSameUsageLimitRecoveryIdentity(current, endedWait));
+          && (hasSameUsageLimitRecoveryIdentity(current, endedWait)
+            || readPendingWaitForReplacedAccount(metadata, endedWait)));
       } } : {}),
       ...(afterSignIn && signInTurnId ? {
         isCurrent: ({ rawSession, metadata }) => readTurnEndedBySignIn(rawSession, afterSignIn) === signInTurnId

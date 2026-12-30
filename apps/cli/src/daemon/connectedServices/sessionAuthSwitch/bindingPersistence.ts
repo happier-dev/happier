@@ -1,7 +1,10 @@
+import { isDeepStrictEqual } from 'node:util';
+
 import { projectProviderObservedAccountMetadata } from './providerObservedAccountMetadata';
 import { readConnectedServiceMaterializationIdentityV1FromMetadata, writeConnectedServiceMaterializationIdentityV1ToMetadata } from '@happier-dev/protocol/sessions/metadata/connectedServiceMaterializationIdentityV1';
 import type { ConnectedServiceBindingsV2, ConnectedServiceMaterializationIdentityV1, SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol';
-import { isPendingUsageLimitRecoveryStatus, readSessionUsageLimitRecoveryFromMetadata, SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import { isPendingUsageLimitRecoveryStatus, readSessionUsageLimitRecoveryFromMetadata, SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY, SessionUsageLimitRecoveryV1Schema } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import type { CatalogAgentId } from '@/agent/catalog/types';
 import { hasSameUsageLimitRecoveryIdentity } from '@/session/usageLimitRecoveryControls/mergeUsageLimitRecoveryIntent';
 import { matchesCurrentBinding, readUsageLimitWaitOfReplacedAccount } from '@/session/usageLimitRecoveryControls/usageLimitRecoverySelectedAuth';
@@ -87,32 +90,41 @@ export async function persistSessionConnectedServiceBindings(
   return { endedUsageLimitWait };
 }
 
-/** Releases only the hold retained by this switch. A rollback or a new refusal keeps its own wait. */
+/** A continuation can refuse again on the old account while its replacement is being applied. */
+export function readPendingWaitForReplacedAccount(
+  metadata: Record<string, unknown>, wait: SessionUsageLimitRecoveryV1,
+): SessionUsageLimitRecoveryV1 | null {
+  const current = createStoredReadSchema(SessionUsageLimitRecoveryV1Schema)
+    .safeParse(metadata[SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]).data;
+  return current && isPendingUsageLimitRecoveryStatus(current.status)
+    && isDeepStrictEqual(current.selectedAuth, wait.selectedAuth) ? current : null;
+}
+
+/** Releases the replaced account's hold. A rollback or a refusal on the new account keeps its own wait. */
 export async function releaseReplacedSessionUsageLimitWait(input: Readonly<{
   credentials: Parameters<typeof updateSessionMetadataWithRetry>[0]['credentials'];
   sessionId: string;
   wait: SessionUsageLimitRecoveryV1;
-}>): Promise<boolean> {
+}>): Promise<SessionUsageLimitRecoveryV1 | null> {
   const { credentials, sessionId, wait } = input;
   const token = credentials.token;
   const rawSession = await fetchSessionByIdCompat({ reason: 'session-control', token, sessionId });
   if (!rawSession) throw new Error('session_not_found');
-  let replaced = false;
+  let released: SessionUsageLimitRecoveryV1 | null = null;
   await updateSessionMetadataWithRetry({
     token, credentials, sessionId, rawSession,
     updater: (metadata) => {
-      replaced = !matchesCurrentBinding(metadata, wait.selectedAuth, Boolean(wait.runtimeAuthRecoveryAttemptId));
-      if (!replaced) return metadata;
-      const current = readSessionUsageLimitRecoveryFromMetadata(metadata);
-      if (!current || !isPendingUsageLimitRecoveryStatus(current.status)
-        || !hasSameUsageLimitRecoveryIdentity(current, wait)) return metadata;
+      const current = readPendingWaitForReplacedAccount(metadata, wait);
+      const replaced = current ?? wait;
+      released = matchesCurrentBinding(metadata, replaced.selectedAuth, Boolean(replaced.runtimeAuthRecoveryAttemptId)) ? null : replaced;
+      if (!released || !current) return metadata;
       return {
         ...metadata,
-        [SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]: { ...current, status: 'cancelled', nextCheckAtMs: null },
+        [SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]: Object.assign({}, metadata[SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY], { status: 'cancelled', nextCheckAtMs: null }),
       };
     },
   });
-  return replaced;
+  return released;
 }
 
 /**

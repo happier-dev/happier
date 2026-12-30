@@ -1623,12 +1623,15 @@ describe('switchSessionConnectedServiceAuth', () => {
     },
   );
 
-  it.each(['restart', 'rollback', 'stop', 'hot apply', 'reset first'] as const)(
+  it.each(['restart', 'rollback', 'stop', 'hot apply', 'reset first', 'reset then refuses again'] as const)(
     'orders a due account reset with the manual switch during %s', async mode => {
       const sessionId = 'c123456789012345678901234';
-      const agentId = mode === 'hot apply' ? 'codex' : 'claude';
-      const select = mode === 'hot apply' ? codexBindings : bindings;
-      const serviceId = mode === 'hot apply' ? 'happier.agent.codex/openai-codex' : 'happier.agent.claude/anthropic';
+      const secondRefusal = mode === 'reset then refuses again';
+      const resetFirst = mode === 'reset first' || secondRefusal;
+      const hotApply = mode === 'hot apply' || secondRefusal;
+      const agentId = hotApply ? 'codex' : 'claude';
+      const select = hotApply ? codexBindings : bindings;
+      const serviceId = hotApply ? 'happier.agent.codex/openai-codex' : 'happier.agent.claude/anthropic';
       const originalProfile = 'old-profile';
       const providerAccountId = 'original-quota-subject';
       const nextProfile = 'new-profile';
@@ -1671,7 +1674,7 @@ describe('switchSessionConnectedServiceAuth', () => {
       }));
       const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
         const path = String(url);
-        const turnRead = answerLatestTurnInputsRead(path, sessionId, turnId, [turnInput]);
+        const turnRead = answerLatestTurnInputsRead(path, sessionId, rawSession.latestTurnId ?? turnId, [turnInput]);
         if (turnRead) return turnRead;
         if (path.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
           mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
@@ -1800,7 +1803,7 @@ describe('switchSessionConnectedServiceAuth', () => {
         return { scheduler, completion };
       })() : undefined;
 
-      if (mode === 'reset first') {
+      if (resetFirst) {
         nowMs = wait.nextRetryAtMs!;
         await scheduler.wake({ sessionId, reason: 'timer' });
         expect([...admitted.values()]).toEqual([originalProfile]);
@@ -1810,7 +1813,7 @@ describe('switchSessionConnectedServiceAuth', () => {
         core, postSwitchVerificationMode: testOnlyPostSwitchVerificationBypass(), getChildren: () => [tracked],
         api: { listConnectedServiceProfiles: async () => ({ serviceId,
           profiles: [originalProfile, nextProfile].map(profileId => ({ profileId, status: 'connected' as const })) }) },
-        resolveContinuity: async () => ({ mode: mode === 'hot apply' ? 'hot_apply' : 'restart_rematerialize' }),
+        resolveContinuity: async () => ({ mode: hotApply ? 'hot_apply' : 'restart_rematerialize' }),
         restartSession: async () => {
           applying.resolve();
           await finishApplication.promise;
@@ -1828,8 +1831,9 @@ describe('switchSessionConnectedServiceAuth', () => {
           token: credentials.token, credentials, sessionId, normalizedBindings, restoredUsageLimitWait, retainReplacedUsageLimitWait: true,
         }),
         releaseReplacedUsageLimitWait: async ({ wait }) => {
-          if (await releaseReplacedSessionUsageLimitWait({ credentials, sessionId, wait }) && wait.runtimeAuthRecoveryAttemptId) {
-            await scheduler.cancelExact({ sessionId, attemptId: wait.runtimeAuthRecoveryAttemptId });
+          const released = await releaseReplacedSessionUsageLimitWait({ credentials, sessionId, wait });
+          if (released?.runtimeAuthRecoveryAttemptId) {
+            await scheduler.cancelExact({ sessionId, attemptId: released.runtimeAuthRecoveryAttemptId });
           }
         },
         continueAfterRuntimeAuthSwitch: createConnectedServiceContinuationHandler({
@@ -1846,7 +1850,7 @@ describe('switchSessionConnectedServiceAuth', () => {
           throw new Error(`Switch settled before applying the account: ${JSON.stringify(result)}`);
         })]);
         expect(readMetadata().connectedServices).toEqual(select(nextProfile));
-        if (mode !== 'reset first') {
+        if (!resetFirst) {
           nowMs = wait.nextRetryAtMs!;
           wake = scheduler.wake({ sessionId, reason: 'timer' });
           await Promise.race([resetQueued.promise, wake]);
@@ -1859,6 +1863,35 @@ describe('switchSessionConnectedServiceAuth', () => {
             expect(appliedProfile).toBe(originalProfile);
           }
         }
+        if (secondRefusal) {
+          const secondIssue = {
+            ...issue, agentTurnId: 'refused-continuation', occurredAt: nowMs + 1,
+            usageLimit: { ...issue.usageLimit, resetAtMs: nowMs + 10_000 },
+          };
+          nowMs = secondIssue.occurredAt;
+          rawSession.latestTurnId = secondIssue.agentTurnId;
+          rawSession.lastRuntimeIssue = secondIssue;
+          await scheduler.beginClassifiedFailure({
+            sessionId, reportId: 'continuation-refusal', inputLocalId: [...admitted.keys()][0]!,
+            usageLimitContinuation: true,
+            classification: {
+              kind: 'usage_limit', limitCategory: 'usage_limit', quotaScope: 'account', source: 'structured_provider_error',
+              serviceId, profileId: originalProfile, groupId: null, resetsAtMs: secondIssue.usageLimit.resetAtMs,
+              planType: null, rateLimits: null, sourceProviderAccountId: providerAccountId,
+              runtimeIssueFingerprint: buildUsageLimitIssueFingerprint(secondIssue),
+            },
+          });
+          const nextAttempt = scheduler.readForSession(sessionId)[0]!;
+          await scheduler.settleResultByKey({
+            sessionId, serviceId, profileId: originalProfile, groupId: null, expectedAttemptId: nextAttempt.attemptId,
+            classificationFailureKind: 'usage_limit', classificationResetsAtMs: secondIssue.usageLimit.resetAtMs,
+            result: { status: 'recovery_action_required', action: { kind: 'profile_action_required', reason: 'usage_limit' } },
+          });
+          writeMetadata({ ...readMetadata(),
+            sessionUsageLimitRecoveryV1: buildRuntimeAuthUsageLimitRecoveryProjection(scheduler.readForSession(sessionId)[0]!),
+          });
+          rawSession.metadataVersion++;
+        }
         if (mode === 'stop') {
           await scheduler.cancel({ sessionId, reason: 'session_stopped' });
           await cancelStoredSessionUsageLimitWait({ sessionId, credentials, mutationCustody });
@@ -1868,11 +1901,11 @@ describe('switchSessionConnectedServiceAuth', () => {
         await Promise.all([switching, wake]);
       }
       expect(await switching).toMatchObject(mode === 'rollback' ? { ok: false, errorCode: 'restart_failed' }
-        : { ok: true, action: mode === 'hot apply' ? 'hot_applied' : 'restart_requested' });
+        : { ok: true, action: hotApply ? 'hot_applied' : 'restart_requested' });
       expect(readMetadata().connectedServices).toEqual(select(mode === 'rollback' ? originalProfile : nextProfile));
       await scheduler.wake({ sessionId, reason: 'timer' });
       expect([...admitted.values()]).toEqual(mode === 'stop' ? [] :
-        [mode === 'rollback' || mode === 'reset first' ? originalProfile : nextProfile]);
+        [mode === 'rollback' || resetFirst ? originalProfile : nextProfile, ...(secondRefusal ? [nextProfile] : [])]);
       if (mode !== 'rollback') {
         expect(readSessionUsageLimitRecoveryFromMetadata(readMetadata())).toMatchObject({ status: 'cancelled' });
       }

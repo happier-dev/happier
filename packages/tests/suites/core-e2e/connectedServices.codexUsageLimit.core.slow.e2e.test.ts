@@ -29,7 +29,7 @@ import { listPendingQueueV2 } from '../../src/testkit/pendingQueueV2';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { sendUserMessage } from '../../src/testkit/sessionUserMessage';
 import { fetchMessagesSince, fetchSessionV2 } from '../../src/testkit/sessions';
-import { sleep, waitForApi } from '../../src/testkit/timing';
+import { waitForApi } from '../../src/testkit/timing';
 
 const run = createRunDirs({ runLabel: 'codex-usage-limit' });
 const serviceId = 'openai-codex';
@@ -284,8 +284,9 @@ it.each(['free', 'limited', 'past-old-reset'] as const)('continues before older 
   if (!choice) throw new Error(`The replacement account was not offered: ${JSON.stringify(choices)}`);
   const { selectedServiceId: _selectedServiceId, ...routing } = choice.routing;
   if (scenario === 'past-old-reset') {
-    await sleep(Math.max(0, oldReset - Date.now() + 1));
-    expect(await readWait()).toMatchObject({ status: 'armed' });
+    await until('the old account receives the continuation after its reset', () =>
+      attempts.filter(attempt => attempt.profileId === account).length >= 3);
+    expect(Date.now()).toBeGreaterThanOrEqual(oldReset);
     expect(await readPending()).toEqual(expect.arrayContaining([expect.objectContaining({ localId: queuedId })]));
   }
   const switched = await daemonControlPostJson({
