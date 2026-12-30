@@ -296,7 +296,9 @@ export function describePresetArchiveShareRecordFailure(code: unknown, details: 
         ? t('machinePresets.archiveShareRecordUnavailable') : null;
 }
 
-function readFailureMessage(value: unknown, options?: FailurePresentationOptions): string | null {
+type FailureMessageOptions = FailurePresentationOptions & Readonly<{ onQuestionHomeUnreachable?: () => void }>;
+
+function readFailureMessage(value: unknown, options?: FailureMessageOptions): string | null {
     if (isDemoUnavailable(value)) return t('common.demo.notInDemoReason');
     const record = asRecord(value);
     if (!record) return null;
@@ -406,7 +408,7 @@ export function describeDeploymentMoveStorageFailure(code: unknown, details: unk
 }
 
 /** Host code copy is the fallback when the author supplied no reason. */
-function readFailureFallbackMessage(record: Record<string, unknown>, options?: FailurePresentationOptions): string | null {
+function readFailureFallbackMessage(record: Record<string, unknown>, options?: FailureMessageOptions): string | null {
     const childSession = readSessionSpawnNewFailure(record);
     if (childSession) {
         return resolveSessionSpawnNewResultFailureMessage(childSession, undefined, options?.spawnCodePlacement);
@@ -738,9 +740,11 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
         && isFetchTransportFailure(fetchMessage, record instanceof TypeError || cause?.errorClass === 'TypeError');
     if (isHomeUnreachableFailureCode(code)
         || (options?.transportTarget === 'home' && (fetchTransportFailed || code === RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE))) {
-        return options?.retryIntent === 'send-question-answer'
-            ? t('tools.askUserQuestion.offlineRetry')
-            : t('settingsPlugins.targetSelection.unreachableThisHome');
+        if (options?.retryIntent === 'send-question-answer') {
+            options.onQuestionHomeUnreachable?.();
+            return t('tools.askUserQuestion.offlineRetry');
+        }
+        return t('settingsPlugins.targetSelection.unreachableThisHome');
     }
     if (code === 'unreachable' || (code == null && record.kind === 'unreachable')) return t('errors.networkError');
     if (code === 'invalid_encrypted_envelope' || code === 'plugin_action_input_schema_invalid') return t('common.requestFailed');
@@ -884,6 +888,22 @@ function readTransientFailure(record: Record<string, unknown> | null, options?: 
 /** Thrown adapters retain the same typed failure copy as Action result envelopes. */
 export function resolveActionExecutionErrorMessage(error: unknown, fallbackMessage: string, options?: FailurePresentationOptions): string {
     return readFailureMessage(error, options) ?? fallbackMessage;
+}
+
+export type QuestionAnswerFailure = Readonly<{ failure: string; homeUnreachable?: true }>;
+
+/** Preserve the Home refusal for the question presenter that owns the retry interaction. */
+export function resolveQuestionAnswerFailure(
+    error: unknown,
+    fallbackMessage: string,
+): QuestionAnswerFailure {
+    let homeUnreachable = false;
+    const failure = readFailureMessage(error, {
+        retryIntent: 'send-question-answer',
+        transportTarget: 'home',
+        onQuestionHomeUnreachable: () => { homeUnreachable = true; },
+    }) ?? fallbackMessage;
+    return homeUnreachable ? { failure, homeUnreachable: true } : { failure };
 }
 
 export function resolveSideChatFailureMessage(reason?: string): string {

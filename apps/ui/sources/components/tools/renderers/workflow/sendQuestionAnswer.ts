@@ -8,17 +8,20 @@ import {
     readPermissionActionDisposition,
 } from '@/components/tools/shell/permissions/permissionActionFailure';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
-import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { resolveQuestionAnswerFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import type { buildQuestionFormAnswers } from './questionAnswers';
 import type { GroupedQuestionResult } from './QuestionSendGroup';
 import type { QuestionFormRequest } from './useQuestionForm';
 
+function readQuestionResponseFailure(error: unknown) {
+    return readPermissionActionDisposition(error) === 'awaitingApproval'
+        ? { failure: describeAnswerAwaitingApproval() }
+        : resolveQuestionAnswerFailure(error, t('errors.failedToSendMessage'));
+}
+
 export function describeQuestionResponseFailure(error: unknown): string {
-    return readPermissionActionDisposition(error) === 'awaitingApproval' ? describeAnswerAwaitingApproval() : resolveActionExecutionErrorMessage(error, t('errors.failedToSendMessage'), {
-        retryIntent: 'send-question-answer',
-        transportTarget: 'home',
-    });
+    return readQuestionResponseFailure(error).failure;
 }
 
 export function readQuestionSendFailure(
@@ -32,7 +35,7 @@ export function readQuestionSendFailure(
     }
     reportFailure?.(error);
     if (readActionErrorCodeV1(error) === 'permission_request_not_found') return 'replaced';
-    return { failure: describeQuestionResponseFailure(error) };
+    return readQuestionResponseFailure(error);
 }
 
 export function sessionQuestionAnswerKey(address: SessionAddress, accountId: string, request: QuestionFormRequest): string {

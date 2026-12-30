@@ -9,10 +9,11 @@ import { SurfaceCard } from '@/components/ui/cards/SurfaceCard';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { workTextStyle } from '@/components/work/workTextStyle';
+import type { QuestionAnswerFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 
 /** `waiting`: the Home keeps the answer for the computer. The question itself says so, so no outcome repeats it. */
-export type GroupedQuestionResult = 'sent' | 'waiting' | 'replaced' | 'unconfirmed' | Readonly<{ failure: string }>;
+export type GroupedQuestionResult = 'sent' | 'waiting' | 'replaced' | 'unconfirmed' | QuestionAnswerFailure;
 
 type ReadyQuestion = Readonly<{
     id: string;
@@ -29,7 +30,13 @@ type ReadyQuestion = Readonly<{
 /** A question as the group holds it: who asked it travels beside the question, never inside its words. */
 type GroupedQuestion = ReadyQuestion & Readonly<{ asker: string | null }>;
 
-type QuestionOutcome = Readonly<{ id: string; label: string; asker: string | null; result: Exclude<GroupedQuestionResult, 'waiting'> }>;
+type QuestionOutcome = Readonly<{
+    id: string;
+    label: string;
+    asker: string | null;
+    result: Exclude<GroupedQuestionResult, 'waiting'>;
+    composerOffline?: true;
+}>;
 
 type QuestionGroupState = Readonly<{
     ready: readonly GroupedQuestion[];
@@ -78,7 +85,11 @@ function createReadyQuestionGroup() {
         return question?.replyFromComposer === undefined || settledIds.has(question.id)
             || state.results.some(({ id, result }) => id === question.id && result === 'replaced') ? undefined : question;
     }
-    async function sendAnswers(sendingNow: readonly GroupedQuestion[]) {
+    function clearComposerReplyFailure(id: string) {
+        const matches = (outcome: QuestionOutcome) => outcome.id === id && outcome.composerOffline === true;
+        if (state.results.some(matches)) publish({ results: state.results.filter(outcome => !matches(outcome)) });
+    }
+    async function sendAnswers(sendingNow: readonly GroupedQuestion[], isCurrentComposerDraft?: () => boolean) {
         if (state.sendingCount > 0 || sendingNow.length === 0) return [];
         publish({ sendingCount: sendingNow.length });
         try {
@@ -91,8 +102,10 @@ function createReadyQuestionGroup() {
                 }
                 const outcome = { id, label, asker, result };
                 const previous = state.results.findIndex(entry => entry.id === id);
+                const composerOffline = isCurrentComposerDraft && typeof result === 'object' && result.homeUnreachable === true;
+                if (composerOffline && !isCurrentComposerDraft()) return outcome;
                 if (result !== 'waiting') {
-                    const row = { ...outcome, result };
+                    const row: QuestionOutcome = { ...outcome, result, ...(composerOffline ? { composerOffline: true } : {}) };
                     const results = previous < 0 ? [...state.results, row]
                         : state.results.map((entry, index) => index === previous ? row : entry);
                     publish({ results });
@@ -115,13 +128,15 @@ function createReadyQuestionGroup() {
         readState: () => state,
         async send() { await sendAnswers(state.ready); },
         readComposerReplyId: () => readComposerQuestion()?.id ?? null,
-        async sendComposerReply(id: string, text: string) {
+        clearComposerReplyFailure,
+        async sendComposerReply(id: string, text: string, isCurrentDraft = () => true) {
             if (state.sendingCount > 0) return 'waiting';
+            clearComposerReplyFailure(id);
             const question = readComposerQuestion();
             const reply = question?.replyFromComposer;
             // The caller presents a missing request because no card can publish that outcome.
             if (!question || !reply || question.id !== id) return null;
-            const [answer] = await sendAnswers([{ ...question, send: () => reply(text) }]);
+            const [answer] = await sendAnswers([{ ...question, send: () => reply(text) }], isCurrentDraft);
             return answer?.result ?? 'replaced';
         },
         settle,
@@ -172,7 +187,7 @@ function createReadyQuestionGroup() {
 }
 
 type ReadyQuestionGroup = ReturnType<typeof createReadyQuestionGroup>;
-export type ComposerQuestionReply = Pick<ReadyQuestionGroup, 'readComposerReplyId' | 'sendComposerReply' | 'subscribe'>;
+export type ComposerQuestionReply = Pick<ReadyQuestionGroup, 'readComposerReplyId' | 'sendComposerReply' | 'clearComposerReplyFailure' | 'subscribe'>;
 
 const QuestionGroup = React.createContext<Readonly<{ group: ReadyQuestionGroup; single: boolean }> | null>(null);
 export const QuestionGroupAsker = React.createContext<string | null>(null);
@@ -338,7 +353,7 @@ function QuestionSendResults({ group, chrome, onResults }: Readonly<{ group: Rea
 /** One answer's outcome: sent, refused because its question changed (the draft stays held), or unconfirmed. */
 function QuestionSendResult(props: Readonly<{ outcome: QuestionOutcome; first: boolean }>) {
     const { theme } = useUnistyles();
-    const { id, label, asker, result } = props.outcome;
+    const { id, label, asker, result, composerOffline } = props.outcome;
     const sent = result === 'sent';
     const statusColor = sent || result === 'unconfirmed' ? theme.colors.text.secondary
         : result === 'replaced' ? theme.colors.state.attention.textForeground : theme.colors.state.danger.textForeground;
@@ -350,7 +365,8 @@ function QuestionSendResult(props: Readonly<{ outcome: QuestionOutcome; first: b
                 {asker ? <Text numberOfLines={1} style={styles.resultMeta}>{asker}</Text> : null}
                 {sent ? null : (
                     <Text style={[styles.resultMeta, { color: statusColor }]}>
-                        {typeof result === 'string' ? t(`sessionWork.questions.${result}`) : result.failure}
+                        {composerOffline ? t('tools.askUserQuestion.composerOfflineRetry')
+                            : typeof result === 'string' ? t(`sessionWork.questions.${result}`) : result.failure}
                     </Text>
                 )}
             </View>

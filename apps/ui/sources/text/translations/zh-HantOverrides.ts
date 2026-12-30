@@ -10841,6 +10841,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         },
         askUserQuestion: {
             offlineRetry: '無法連線到此 Home。請重試以傳送答案。',
+            composerOfflineRetry: '你的答案沒有傳送出去。請再傳送一次。',
+            sendAnswer: '傳送答案',
             attachedTerminalNotice: {
                 header: '終端機對話框',
                 question: '代理正在顯示對話框。請開啟已連接的終端機查看並選擇如何繼續。',

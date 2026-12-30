@@ -11,6 +11,7 @@ import type { ComposerOptionsInputV1 } from '@happier-dev/protocol/embed';
 import { normalizeSessionAddress, sessionAddressKey, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { reportSessionTypingEdit, stopSessionTyping } from '@/sync/domains/session/humanPresence/sessionHumanPresenceRuntime';
 import * as React from 'react';
+import { createStore } from 'zustand/vanilla';
 import { Image } from 'expo-image';
 import {
     View,
@@ -1971,9 +1972,16 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const questionReplyId = React.useSyncExternalStore(questionReply?.subscribe ?? subscribeWithoutQuestion, readComposerReplyId, readNoComposerQuestion);
     const composerSession = React.useRef(props.sessionId);
     composerSession.current = props.sessionId;
-    const composerQuestionDraft = React.useRef<{ sessionId: string; id: string; text: string } | null>(null);
+    const [composerQuestionDraft] = React.useState(() => createStore<Readonly<{ sessionId: string; id: string; text: string }> | null>(() => null));
     const canReplyFromComposer = props.questionReplyEnabled === true && submitEnabled && !enterSendDisabled && !redirectTargets
         && !props.attachmentRowItems?.length && !props.attachmentsLoading;
+    const readComposerQuestionDraft = React.useCallback((text: string, hasMentions: boolean) => {
+        if (!canReplyFromComposer || hasMentions) return null;
+        const draft = composerQuestionDraft.getState();
+        // Keep a stale binding until Send can surface the replaced notice.
+        return draft && draft.sessionId === props.sessionId && draft.text === text && !text.trimStart().startsWith('/')
+            ? draft : null;
+    }, [canReplyFromComposer, composerQuestionDraft, props.sessionId]);
     // An authoring-only composer never turns Enter into a send.
     const enterToSendEnabled = submitEnabled && (Platform.OS === 'web'
         ? agentInputEnterToSend === true
@@ -2033,26 +2041,22 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         }
         messageHistory.reset();
         setHistoryFlicksArmed(false);
-        const structuredInputMetaOverrides = buildStructuredInputMetaOverrides({
-            mentions: structuredInputMentionsRef.current,
-            text: liveInputText,
-        });
-        const hasStructuredInputMeta = Object.keys(structuredInputMetaOverrides).length > 0;
-        const sessionId = props.sessionId;
-        const questionDraft = composerQuestionDraft.current;
-        if (options === undefined && canReplyFromComposer && structuredInputMentionsRef.current.length === 0
-            && sessionId && questionDraft?.sessionId === sessionId && questionDraft.text === liveInputText && liveInputText.trim()
-            && !liveInputText.trimStart().startsWith('/')) {
+        const mentions = structuredInputMentionsRef.current;
+        const questionDraft = options?.resetStart || options?.permissionRedirect ? null
+            : readComposerQuestionDraft(liveInputText, mentions.length > 0);
+        if (questionDraft) {
+            const { id, sessionId } = questionDraft;
+            const isCurrentDraft = () => composerQuestionDraft.getState() === questionDraft && composerSession.current === sessionId;
             fireAndForget((async () => {
-                const result = questionReply ? await questionReply.sendComposerReply(questionDraft.id, liveInputText) : null;
-                const currentDraft = composerQuestionDraft.current;
+                const result = questionReply ? await questionReply.sendComposerReply(id, liveInputText, isCurrentDraft) : null;
+                const currentDraft = composerQuestionDraft.getState();
                 if (result === null || result === 'replaced') {
-                    if (currentDraft?.sessionId !== sessionId || currentDraft.id !== questionDraft.id) return;
-                    composerQuestionDraft.current = null;
+                    if (currentDraft?.sessionId !== sessionId || currentDraft.id !== id) return;
+                    composerQuestionDraft.setState(null, true);
                     if (result === null) Modal.alert(t('common.error'), t('sessionWork.questions.replaced'));
                 }
                 if (result === 'sent' && currentDraft === questionDraft) {
-                    composerQuestionDraft.current = null;
+                    composerQuestionDraft.setState(null, true);
                     if (composerSession.current === sessionId && (inputRef.current?.getText?.() ?? readText()) === liveInputText) {
                         props.onChangeText?.('');
                     }
@@ -2060,6 +2064,8 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             })(), { tag: 'AgentInput.replyToQuestion' });
             return;
         }
+        const structuredInputMetaOverrides = buildStructuredInputMetaOverrides({ mentions, text: liveInputText });
+        const hasStructuredInputMeta = Object.keys(structuredInputMetaOverrides).length > 0;
         const shouldCarryLiveInputText = !props.sessionId || liveInputText !== readText();
         onSendProp(
             options?.forceImmediate === true || options?.deliveryIntent != null || options?.afterSend != null || options?.resetStart != null || options?.permissionRedirect != null || hasStructuredInputMeta
@@ -2083,7 +2089,8 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         sendActionDisabled,
         stopTyping,
         commitLiveTextStatus,
-        canReplyFromComposer,
+        composerQuestionDraft,
+        readComposerQuestionDraft,
         questionReply,
         props.onChangeText,
     ]);
@@ -2164,6 +2171,15 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const structuredInputMentions = props.structuredInputMentions ?? uncontrolledStructuredInputMentions;
     const composerPlaceholder = canReplyFromComposer && questionReplyId && structuredInputMentions.length === 0
         ? t('tools.askUserQuestion.replyInOwnWords') : props.placeholder;
+    const subscribeToComposerReply = React.useCallback((listener: () => void) => {
+        if (!canReplyFromComposer) return subscribeWithoutQuestion();
+        const unsubscribeText = textSource.subscribe(listener);
+        // Controlled text publishes each edit. The binding also clears independently when Send settles.
+        const unsubscribeDraft = composerQuestionDraft.subscribe((draft) => { if (!draft) listener(); });
+        return () => { unsubscribeText(); unsubscribeDraft(); };
+    }, [canReplyFromComposer, composerQuestionDraft, textSource]);
+    const readComposerReplyMode = () => readComposerQuestionDraft(readText(), structuredInputMentions.length > 0) !== null;
+    const composerRepliesToQuestion = React.useSyncExternalStore(subscribeToComposerReply, readComposerReplyMode, readComposerReplyMode);
     const structuredInputMentionsRef = React.useRef<readonly ComposerStructuredInputMention[]>(structuredInputMentions);
     const applyingReferenceEdit = React.useRef(false);
     const historyAppliedInputStateRef = React.useRef<ProgrammaticHistoryInputState | null>(null);
@@ -2513,16 +2529,17 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         const previousText = readText();
         const sessionId = props.sessionId;
         if (sessionId && text !== previousText) {
-            const questionDraft = composerQuestionDraft.current;
+            const questionDraft = composerQuestionDraft.getState();
+            if (questionDraft?.sessionId === sessionId) questionReply?.clearComposerReplyFailure(questionDraft.id);
             // Existing conversation drafts keep their destination. New words bind to the exact visible request.
             const id = questionDraft?.sessionId === sessionId && questionDraft.text === previousText ? questionDraft.id
                 : canReplyFromComposer && !previousText.trim() && structuredInputMentionsRef.current.length === 0
                     ? readComposerReplyId() : null;
-            composerQuestionDraft.current = id && text.trim() ? { sessionId, id, text } : null;
+            composerQuestionDraft.setState(id && text.trim() ? { sessionId, id, text } : null, true);
         }
         props.onChangeText?.(text);
         props.onUserTextEdit?.(text);
-    }, [canReplyFromComposer, props.onChangeText, props.onUserTextEdit, props.sessionId, readComposerReplyId, readText]);
+    }, [canReplyFromComposer, composerQuestionDraft, props.onChangeText, props.onUserTextEdit, props.sessionId, questionReply, readComposerReplyId, readText]);
 
     React.useEffect(() => {
         const selection = props.inputPersistence?.initialSelection;
@@ -4823,16 +4840,17 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     }
 
     // Send (or Stop) for this composer; one node, placed by the footer below.
+    const questionSendLabel = composerRepliesToQuestion ? t('tools.askUserQuestion.sendAnswer') : undefined;
     const submitButtonNode = !controlsOnly && (submitEnabled || dictationPressHandler) ? (
         <AgentInputSubmitButton
             testID={isConversation ? AGENT_INPUT_TEST_IDS.sessionSend : AGENT_INPUT_TEST_IDS.newSessionSend}
             sessionId={props.sessionId}
-            submitAccessibilityLabel={submitAccessibilityLabel}
+            submitAccessibilityLabel={questionSendLabel ?? submitAccessibilityLabel}
             submitLabel={redirectLabel ?? props.submitLabel}
             fillsRow={namedSubmitFillsRow}
             // A named Send says its key too ("Post to GitHub (⌘↵)"): the second send key, as the person bound it.
-            submitTooltipLabel={props.submitTooltipLabel === undefined ? undefined
-                : withShortcut(props.submitTooltipLabel, alternateSendMode === null ? undefined : sendMenuShortcuts[alternateSendMode])}
+            submitTooltipLabel={questionSendLabel ?? (props.submitTooltipLabel === undefined ? undefined
+                : withShortcut(props.submitTooltipLabel, alternateSendMode === null ? undefined : sendMenuShortcuts[alternateSendMode]))}
             submitDisabledReason={props.submitDisabledReason}
             disabled={submitButtonDisabled}
             isSending={props.isSending}
@@ -4850,7 +4868,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             armedContinuationIdentityMark={armedContinuationIdentityMark}
             onSend={handleSend}
             onPrimarySend={handlePrimarySend}
-            sendMenuItems={sendMenuItems}
+            sendMenuItems={composerRepliesToQuestion ? undefined : sendMenuItems}
             onStop={handleAbortPress}
         />
     ) : null;

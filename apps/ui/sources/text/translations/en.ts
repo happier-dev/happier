@@ -13954,6 +13954,8 @@ const enTools = {
     answeringBelow: 'Answering below',
     askedLead: 'Asked',
     offlineRetry: 'No connection to this Home. Retry to send your answer.',
+    composerOfflineRetry: 'Your answer didn\'t go out. Send it again.',
+    sendAnswer: 'Send answer',
     replyInOwnWords: 'Or reply in your own words…',
     trayAsks: ({ name }: { name: string }) => `${name} asks · waiting for your answer`,
     trayWaits: 'Waiting for your answer',

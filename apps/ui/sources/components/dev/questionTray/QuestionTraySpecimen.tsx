@@ -162,6 +162,7 @@ export function QuestionTraySpecimen(
     /** Where answers go; by default nowhere, so a sent question stays waiting. */
     answerUserAction?: AnswerQuestion;
     onSend?: (text: string) => void;
+    composerSendOptions?: Pick<React.ComponentProps<typeof AgentInput>, 'sendMenuModes' | 'newSessionAfterSendMode'>;
     sessionId?: string;
     /** The Home the tray belongs to; by default the active one. */
     serverId?: string;
@@ -244,6 +245,7 @@ export function QuestionTraySpecimen(
               engineControls="none"
               permissionRequests={NO_PERMISSIONS}
               questionRequests={questionRequests}
+              {...props.composerSendOptions}
               questionReplyEnabled
               canApprovePermissions
             />

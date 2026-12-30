@@ -13294,6 +13294,8 @@ localTailscale: {
       answeringBelow: '下で回答中',
       askedLead: '質問',
       offlineRetry: 'この Home に接続できません。回答を送信するには、もう一度お試しください。',
+      composerOfflineRetry: '回答を送信できませんでした。もう一度送信してください。',
+      sendAnswer: '回答を送信',
       replyInOwnWords: 'または自分の言葉で返信…',
       trayAsks: ({ name }: { name: string }) => `${name} が質問中 · 回答を待っています`,
       trayWaits: '回答を待っています',
