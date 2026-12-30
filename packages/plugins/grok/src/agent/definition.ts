@@ -18,6 +18,7 @@ export const AGENT_DEFINITION = Object.freeze({
     resume: { vendorResume: 'supported' as const, vendorResumeIdField: 'grokSessionId' },
     sessionStorage: { direct: false, persisted: true },
     sessionCapabilities: {
+      stopScope: { smallHelpers: 'ends', backgroundCommands: 'ends' },
       sessionListing: 'unsupported',
       sessionFork: { conversation: 'supported', fromMessage: 'supported' },
       sessionRollback: { conversation: 'supported' },

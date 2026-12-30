@@ -5,6 +5,12 @@ import { GROK_PREFLIGHT_SESSION_CONTROLS } from './preflight/models.js';
 import { PLUGIN_MANIFEST } from '../manifest.js';
 
 describe('Grok native Agent definition', () => {
+  it('advertises that confirmed Session Stop ends native helpers and background commands', () => {
+    expect(PLUGIN_MANIFEST.contributes.agents[0]?.capabilities.sessions.stopScope).toEqual({
+      smallHelpers: 'ends',
+      backgroundCommands: 'ends',
+    });
+  });
   it('keeps dynamic models and leaves CLI/auth authority to the native manifest', () => {
     expect(AGENT_DEFINITION).toMatchObject({
       id: 'grok',

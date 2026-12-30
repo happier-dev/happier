@@ -15,6 +15,7 @@ export const AGENT_DEFINITION = Object.freeze({
     sessionStorage: { direct: false, persisted: true },
     nativeSandbox: { off: true as const },
     sessionCapabilities: {
+      stopScope: { smallHelpers: 'ends', backgroundCommands: 'ends' },
       sessionListing: 'unsupported',
       sessionFork: { conversation: 'supported', fromMessage: 'unsupported' },
       sessionRollback: { conversation: 'unsupported' },
