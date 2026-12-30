@@ -564,11 +564,71 @@ describe('HomeAdministrationCommunityReportsScreen', () => {
       expect(textUnder(screen.findByTestId('home-community-report-versions'))).toContain('Updated the pricing icon');
       expect(screen.findByTestId('home-activity-row:listing-restriction')).not.toBeNull();
     });
+    const listingReads = harness.requestsFor(REPORT_LISTING_PATH).length;
     await screen.pressByTestIdAsync('home-community-report-version:1.0.0');
     await waitForHomeGovernance(() => {
       const text = textUnder(screen.root).replaceAll('|', '');
       expect(text).toContain('Original pricing icon');
     });
+    expect(harness.requestsFor(REPORT_LISTING_PATH)).toHaveLength(listingReads);
+  });
+
+  it('refreshes the current version and gallery after comparing a newer reported listing', async () => {
+    const home = await addHome();
+    const { listing, olderVersion } = reportedListingFixture();
+    const picture = (letter: string, contentBase64: string) => ({ key: letter.repeat(64), mediaType: 'image/png', contentBase64 });
+    const previousPicture = picture('a', 'QUFB');
+    const currentPicture = picture('b', 'QkJC');
+    harness.answer(home, `GET ${REPORT_LISTING_PATH}`, { body: { reports: [], listing: { ...listing, gallery: [previousPicture] } } });
+    const screen = await renderReports(home);
+    await openReport(screen, REPORTS[0].id);
+    const listingReads = harness.requestsFor(REPORT_LISTING_PATH).length;
+
+    const version = '3.0.0';
+    const current = {
+      ...listing,
+      preview: {
+        ...listing.preview,
+        summary: { ...listing.preview.summary, version },
+        payload: {
+          ...listing.preview.payload,
+          version,
+          items: listing.preview.payload.items.map(item => ({ ...item, label: 'Redrawn pricing icon' })),
+        },
+        listingDetails: { markdownDescription: '', tags: [], galleryKeys: [currentPicture.key] },
+      },
+      versions: [{ version, changelog: null, createdAt: REPORTS[0].createdAt + 1000 }, ...listing.versions],
+    };
+    const refresh = createDeferred<void>();
+    harness.answer(home, `GET ${REPORT_LISTING_PATH}`, {
+      respondAfter: refresh.promise,
+      body: { reports: [], listing: { ...current, gallery: [currentPicture] } },
+    });
+    harness.answer(home, `GET ${REPORT_COMPARISON_PATH}`, {
+      body: { reports: [], listing: { ...current, comparison: olderVersion } },
+    });
+    const galleryImages = () => screen.findAll(node => node.props.testID === 'store.listing.gallery.image' && typeof node.props.uri === 'string')
+      .map(node => node.props.uri);
+    try {
+      await screen.pressByTestIdAsync('home-community-report-listing');
+      expect(screen.findByTestId('home-community-report-version:2.0.0.current')).not.toBeNull();
+      expect(galleryImages()).toEqual(['data:image/png;base64,QUFB']);
+      await screen.pressByTestIdAsync('home-community-report-version:1.0.0');
+      await waitForHomeGovernance(() => {
+        expect(textUnder(screen.findByTestId('store.asset.comparison'))).toContain('Redrawn pricing icon');
+      });
+      await act(async () => Modal.hideAll());
+      expect(screen.findByTestId('store.asset.comparison')).toBeNull();
+      expect(galleryImages()).toEqual(['data:image/png;base64,QUFB']);
+    } finally {
+      refresh.resolve();
+    }
+    await waitForHomeGovernance(() => {
+      expect(screen.findByTestId('home-community-report-version:3.0.0.current')).not.toBeNull();
+      expect(screen.findByTestId('home-community-report-version:2.0.0.current')).toBeNull();
+      expect(galleryImages()).toEqual(['data:image/png;base64,QkJC']);
+    });
+    expect(harness.requestsFor(REPORT_LISTING_PATH)).toHaveLength(listingReads + 1);
   });
 
   it('shows the pictures and the long description of a restricted listing as they are now', async () => {

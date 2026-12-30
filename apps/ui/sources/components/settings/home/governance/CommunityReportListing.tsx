@@ -17,6 +17,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { Modal } from '@/modal';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import {
@@ -63,10 +64,18 @@ export function useCommunityReportListing(
   reportId: string,
   readAt: number | null,
 ) {
-  const [attempt, retry] = React.useReducer((count: number) => count + 1, 0);
+  const [attempt, readAgain] = React.useReducer((count: number) => count + 1, 0);
   const [result, setResult] = React.useState<HomeGovernanceQueryOutcome<CommunityIndexReportedListingV1> | null>(null);
 
-  React.useLayoutEffect(() => { setResult(null); }, [lifetime, reportId, attempt]);
+  const retry = React.useCallback(() => {
+    setResult(null);
+    readAgain();
+  }, []);
+  const refreshIfVersionChanged = useEventCallback((version: string) => {
+    if (result?.kind === 'succeeded' && result.value.preview?.summary.version !== version) readAgain();
+  });
+
+  React.useLayoutEffect(() => { setResult(null); }, [lifetime, reportId]);
   React.useEffect(() => {
     if (!lifetime) return;
     const controller = new AbortController();
@@ -80,14 +89,15 @@ export function useCommunityReportListing(
     );
     return () => controller.abort();
   }, [lifetime, reportId, attempt, readAt]);
-  return { result, retry };
+  return { result, retry, refreshIfVersionChanged };
 }
 
-export function CommunityReportListing({ lifetime, reportId, result, retry }: Readonly<{
+export function CommunityReportListing({ lifetime, reportId, result, retry, refreshIfVersionChanged }: Readonly<{
   lifetime: ServerAccountScopeLifetime;
   reportId: string;
   result: ReturnType<typeof useCommunityReportListing>['result'];
   retry: () => void;
+  refreshIfVersionChanged: (version: string) => void;
 }>) {
   const router = useRouter();
   const compareRequest = React.useRef<AbortController | null>(null);
@@ -118,6 +128,7 @@ export function CommunityReportListing({ lifetime, reportId, result, retry }: Re
         void Modal.alertAsync(t('common.error'), t('capabilities.store.community.listing.previewUnavailable'));
         return;
       }
+      refreshIfVersionChanged(preview.summary.version);
       const title = preview.summary.title;
       const subtitle = `${comparison.summary.version} → ${preview.summary.version}`;
       if (comparison.payload.kind === 'asset' && preview.payload.kind === 'asset') {

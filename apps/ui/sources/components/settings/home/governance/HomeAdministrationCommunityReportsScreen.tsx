@@ -118,7 +118,7 @@ function CommunityReportPane(
   const [pending, setPending] = React.useState<DecisionOperation | null>(null);
   const inFlightRef = React.useRef(false);
   const canRequestDecision = context.mutationsAvailable && context.projection.capabilities.manageAccounts;
-  const { result: reportedListing, retry: retryReportedListing } = useCommunityReportListing(
+  const { result: reportedListing, retry: retryReportedListing, refreshIfVersionChanged } = useCommunityReportListing(
     listingOpen || canRequestDecision ? lifetime : null, report.id, props.readAt,
   );
   // The exact report read admits the actor against this publisher through Home's moderation policy.
@@ -233,7 +233,7 @@ function CommunityReportPane(
             />
           </ItemGroup>
           {listingOpen ? <CommunityReportListing lifetime={lifetime} reportId={report.id}
-            result={reportedListing} retry={retryReportedListing} /> : null}
+            result={reportedListing} retry={retryReportedListing} refreshIfVersionChanged={refreshIfVersionChanged} /> : null}
         </>
       ) : null}
       <ItemGroup
