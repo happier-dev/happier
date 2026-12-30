@@ -4,11 +4,13 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import * as React from 'react';
-import { afterEach, describe, expect, it } from 'vitest';
-import { connectUiPersonActionClient } from '@happier-tests/ui-action-client';
+import { afterEach, describe, expect, it, onTestFinished } from 'vitest';
+import { connectUiPersonActionClient, installPersonFirstUseAnswerBoundary } from '@happier-tests/ui-action-client';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { evaluateWorkflowGoalV1 } from '@happier-dev/protocol/workflows/workflowGoalEvaluationV1';
 import { WorkflowAddressedReadingV1Schema } from '@happier-dev/protocol/workflows/workflowReadingV1';
@@ -32,6 +34,10 @@ import { buildWorkflowDefinitionCandidate, buildWorkflowEditorDraftFromDefinitio
 import { createWorkflowEditorDraft } from '../../../../apps/ui/sources/sync/domains/workflows/workflowEditorDraft';
 import { createWorkflowRunListRowRoute, readWorkflowRunTarget } from '../../../../apps/ui/sources/sync/domains/workflows/workflowRunRoute';
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
+import { createIsolatedFakeClaudeControlShim } from '../../src/testkit/fakeClaude';
+import { joinSessionStart } from '../../src/testkit/joinSessionStart';
+import { bindSessionMcpAgent, settleReviewedSessionMcpAction } from '../../src/testkit/sessionMcpAgent';
+import { addFriend, fetchAccountId, setUsername } from '../../src/testkit/socialFriends';
 import { connectStdioMcp, parseToolJson } from '../../src/testkit/externalMcp';
 import { reserveAvailablePort } from '../../src/testkit/network/reserveAvailablePort';
 import { resolveCliTestLaunchSpec } from '../../src/testkit/process/cliLaunchSpec';
@@ -795,3 +801,87 @@ HTTPServer(('127.0.0.1', ${listener.port}), Handler).serve_forever()
     expect(history.runs.map(run => run.id)).toEqual(expect.arrayContaining([first.run.id, second.run.id]));
   });
 });
+
+it('reopens a measured Workflow started by a guest Agent Session on its custodian’s computer', async () => {
+  const testDir = createRunDirs({ runLabel: 'fin-guest-reading' }).testDir(randomUUID());
+  const features = { HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1', HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' };
+  const home = await startProjectDaemonFixture({ testDir, dbProvider: 'sqlite', daemonAuthentication: 'existing-terminal',
+    personActionSurface: 'coreAction', serverEnv: { ...features, HAPPIER_FEATURE_SOCIAL_FRIENDS__ENABLED: '1',
+      HAPPIER_FEATURE_SOCIAL_FRIENDS__ALLOW_USERNAME: '1', HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+      HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain' } });
+  onTestFinished(() => home.stop());
+  onTestFinished(installPersonFirstUseAnswerBoundary());
+  const custodian = await home.createAccount('custodian', { encryptionMode: 'plain' });
+  const guest = await home.createAccount('guest requester', { encryptionMode: 'plain' });
+  const provider = await createIsolatedFakeClaudeControlShim({ testDir: join(testDir, 'agent'),
+    scenario: 'session-mcp-tool', captureEnvironmentKeys: [], logFullStdin: false });
+  const runner = await home.enrollDaemon(custodian, { env: { ...features, HAPPIER_CLAUDE_PATH: provider.executablePath,
+    HAPPIER_CLAUDE_CONFIG_DIR: provider.configDir } });
+  const serverUrl = home.server.baseUrl;
+  const custodianId = await fetchAccountId(serverUrl, custodian.auth.token);
+  const guestId = await fetchAccountId(serverUrl, guest.auth.token);
+  expect(guestId).not.toBe(custodianId);
+  await setUsername(serverUrl, custodian.auth.token, 'reading_custodian');
+  await setUsername(serverUrl, guest.auth.token, 'reading_requester');
+  await addFriend(serverUrl, custodian.auth.token, guestId);
+  await addFriend(serverUrl, guest.auth.token, custodianId);
+  expect(await custodian.executeAsPerson('machines.access.grant.set', {
+    ...runner.target, principal: { kind: 'account', accountId: guestId }, level: 'admin', accessClass: 'full',
+  })).toMatchObject({ ok: true, result: { kind: 'saved' } });
+
+  const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
+  const started = await joinSessionStart(guest, runner.target.serverId, await guest.executeAsPerson(SESSION_SPAWN_NEW_ACTION_ID_V1, {
+    executionTarget: runner.target, directory: { kind: 'path', path: runner.workspaceDir }, agentTarget,
+    permissionMode: 'default', approvalProfileId: null, connectedServices: { v: 2, bindingsByServiceId: {} },
+  }));
+  if (!started.ok) throw new Error(`The guest Session was refused (${started.errorCode}): ${started.error}`);
+  const session = SessionSpawnNewActionResultV1Schema.parse(started.result);
+  if (session.type !== 'success') throw new Error(`The guest Session did not start (${session.type})`);
+  const executeAsPerson = (actionId: ActionId, input: unknown) => guest.executeAsPerson(actionId, input);
+  const agent = await bindSessionMcpAgent({ sessionId: session.sessionId, logPath: provider.logPath, executeAsPerson });
+  const act = async (actionId: ActionId, input: unknown) => {
+    const outcome = await executeAsPerson(actionId, input);
+    if (!outcome.ok) throw new Error(`${actionId} was refused (${outcome.errorCode}): ${outcome.error}`);
+    return outcome.result;
+  };
+
+  const period = { from: Date.UTC(2026, 11, 1), to: Date.UTC(2026, 11, 2) };
+  const reading = { kind: 'value', measure: 'latency', unit: 's', subject: 'guest-workload', period,
+    value: 7, coverage: 'complete' } as const;
+  await initGitRepo({ repoDir: runner.workspaceDir });
+  await writeFile(join(runner.workspaceDir, 'guest-reading.json'), JSON.stringify(reading));
+  const runId = randomUUID();
+  const admitted = await settleReviewedSessionMcpAction(await agent.execute('workflow.run.start', {
+    runId, executionTarget: { kind: 'session' }, source: { kind: 'inline', definition: { version: 1, blocks: [{
+      kind: 'action', id: 'measure', actionId: 'machines.command.run', report: { kind: 'reading' },
+      input: { command: { kind: 'literal', value: 'cat guest-reading.json' } },
+    }], finalOutput: { kind: 'result', producer: { blockId: 'measure', scope: { kind: 'current' } }, path: ['reading'] } } },
+  }), { serverId: runner.target.serverId, serverHttpBaseUrl: home.actionServerApiUrl, token: guest.credentials.token,
+    execute: guest.execute, decide: artifactId => executeAsPerson('approval.request.decide', { artifactId, decision: 'approve' }) });
+  if (!admitted.ok) throw new Error(`The Agent’s Workflow was refused (${admitted.errorCode}): ${admitted.error}`);
+  expect(WorkflowRunStartResultV1Schema.parse(admitted.result).run.id).toBe(runId);
+
+  const wait = () => act('workflow.run.wait', { runId, conditions: ['terminal', 'attention'] }).then(
+    value => WorkflowRunWaitResultV1Schema.parse(value));
+  const progress = () => act('workflow.run.invocations.list', { runId, includeContent: true }).then(
+    value => WorkflowInvocationListResultV1Schema.parse(value));
+  if ((await wait()).observation === 'needs_attention') {
+    const held = (await progress()).invocationDetails?.find(row => row.progress.invocationPath.blockId === 'measure');
+    if (held?.progress.execution?.kind !== 'action') throw new Error('The measured Command did not expose its held approval');
+    const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse(held.progress.execution.output);
+    await act('approval.request.decide', { artifactId, decision: 'approve' });
+  }
+  expect(await wait()).toMatchObject({ observation: 'terminal', run: { id: runId, state: 'succeeded',
+    machineId: runner.target.machineId, origin: { kind: 'direct', originSessionId: session.sessionId } } });
+
+  const measured = (await progress()).invocationDetails?.find(row => row.progress.invocationPath.blockId === 'measure');
+  if (!measured) throw new Error('The guest’s measure invocation did not settle');
+  const target = { runId, invocationId: measured.index.id };
+  expect(await custodian.executeAsPerson('workflow.run.invocations.get', target)).toMatchObject({ ok: false });
+  const reopened = WorkflowInvocationGetResultV1Schema.parse(await act('workflow.run.invocations.get', target));
+  const addressed = WorkflowAddressedReadingV1Schema.parse(reopened.invocation.progress.reading);
+  expect(addressed).toMatchObject({ reading, source: { runner: runner.target.machineId,
+    invocation: { runId, invocationRecordId: measured.index.id, invocationAttempt: measured.index.attempt } } });
+  const run = WorkflowRunGetResultV1Schema.parse(await act('workflow.run.get', { runId }));
+  expect(run.result).toEqual(addressed);
+}, 600_000);
