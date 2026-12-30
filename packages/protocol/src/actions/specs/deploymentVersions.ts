@@ -11,41 +11,57 @@ import {
 } from '../../deployments/deploymentVersionsV1.js';
 import { homeDomainActionRow } from './homeDomainRow.js';
 
-const writeRows = {
-    [DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1]: ['save', 'Save deployment version', DeploymentVersionSaveInputV1Schema],
-    [DEPLOYMENT_VERSION_START_ACTION_ID_V1]: ['start', 'Start test with visitors', DeploymentVersionStartInputV1Schema],
-    [DEPLOYMENT_VERSION_STOP_ACTION_ID_V1]: ['stop', 'Stop test with visitors', DeploymentVersionStopInputV1Schema],
-    [DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1]: ['keep', 'Keep tested version', DeploymentVersionKeepInputV1Schema],
-    [DEPLOYMENT_VERSION_TURN_OFF_ACTION_ID_V1]: ['turn-off', 'Turn off deployment version', DeploymentVersionTurnOffInputV1Schema],
-    [DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1]: ['set-audience', 'Change deployment version audience', DeploymentVersionSetAudienceInputV1Schema],
-} as const;
+const writePaths = {
+    [DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1]: 'save',
+    [DEPLOYMENT_VERSION_START_ACTION_ID_V1]: 'start',
+    [DEPLOYMENT_VERSION_STOP_ACTION_ID_V1]: 'stop',
+    [DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1]: 'keep',
+    [DEPLOYMENT_VERSION_TURN_OFF_ACTION_ID_V1]: 'turn-off',
+    [DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1]: 'set-audience',
+} as const satisfies Record<DeploymentVersionWriteActionIdV1, string>;
 
 export function deploymentVersionWriteHttpPathV1(id: DeploymentVersionWriteActionIdV1): string {
-    return `/v1/deployments/environments/:environmentId/versions/${writeRows[id][0]}`;
+    return `/v1/deployments/environments/:environmentId/versions/${writePaths[id]}`;
 }
 
-function versionWrite<Id extends DeploymentVersionWriteActionIdV1>(id: Id) {
-    const [leaf, title, inputSchema] = writeRows[id];
-    return {
-        ...homeDomainActionRow({
-            id, title, description: title, safety: 'danger', sideEffectClass: 'write', changesAccount: true,
-            approval: { result: 'required' }, approvalPolicy: { uiConfirmation: 'policy' },
-            inputSchema, outputSchema: DeploymentVersionWriteResultV1Schema,
-            path: deploymentVersionWriteHttpPathV1(id), preservePathFieldsInBody: true,
-            cliPath: ['deployments', 'versions', leaf],
-        }),
-        approvalScope: 'environment' as const,
-    };
-}
+const versionWrite = {
+    safety: 'danger', sideEffectClass: 'write', changesAccount: true, approval: { result: 'required' },
+    approvalPolicy: { uiConfirmation: 'policy' }, preservePathFieldsInBody: true,
+} as const;
 
+// Each row names its own schemas: the SDK's Action types are generated from these rows as written.
 export function deploymentVersionActionSpecsV1() {
     return [
-        versionWrite(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1),
-        versionWrite(DEPLOYMENT_VERSION_START_ACTION_ID_V1),
-        versionWrite(DEPLOYMENT_VERSION_STOP_ACTION_ID_V1),
-        versionWrite(DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1),
-        versionWrite(DEPLOYMENT_VERSION_TURN_OFF_ACTION_ID_V1),
-        versionWrite(DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1),
+        { ...homeDomainActionRow({
+            ...versionWrite, id: DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, title: 'Save deployment version', description: 'Save deployment version',
+            path: deploymentVersionWriteHttpPathV1(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1), cliPath: ['deployments', 'versions', 'save'],
+            inputSchema: DeploymentVersionSaveInputV1Schema, outputSchema: DeploymentVersionWriteResultV1Schema,
+        }), approvalScope: 'environment' as const },
+        { ...homeDomainActionRow({
+            ...versionWrite, id: DEPLOYMENT_VERSION_START_ACTION_ID_V1, title: 'Start test with visitors', description: 'Start test with visitors',
+            path: deploymentVersionWriteHttpPathV1(DEPLOYMENT_VERSION_START_ACTION_ID_V1), cliPath: ['deployments', 'versions', 'start'],
+            inputSchema: DeploymentVersionStartInputV1Schema, outputSchema: DeploymentVersionWriteResultV1Schema,
+        }), approvalScope: 'environment' as const },
+        { ...homeDomainActionRow({
+            ...versionWrite, id: DEPLOYMENT_VERSION_STOP_ACTION_ID_V1, title: 'Stop test with visitors', description: 'Stop test with visitors',
+            path: deploymentVersionWriteHttpPathV1(DEPLOYMENT_VERSION_STOP_ACTION_ID_V1), cliPath: ['deployments', 'versions', 'stop'],
+            inputSchema: DeploymentVersionStopInputV1Schema, outputSchema: DeploymentVersionWriteResultV1Schema,
+        }), approvalScope: 'environment' as const },
+        { ...homeDomainActionRow({
+            ...versionWrite, id: DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1, title: 'Keep tested version', description: 'Keep tested version',
+            path: deploymentVersionWriteHttpPathV1(DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1), cliPath: ['deployments', 'versions', 'keep'],
+            inputSchema: DeploymentVersionKeepInputV1Schema, outputSchema: DeploymentVersionWriteResultV1Schema,
+        }), approvalScope: 'environment' as const },
+        { ...homeDomainActionRow({
+            ...versionWrite, id: DEPLOYMENT_VERSION_TURN_OFF_ACTION_ID_V1, title: 'Turn off deployment version', description: 'Turn off deployment version',
+            path: deploymentVersionWriteHttpPathV1(DEPLOYMENT_VERSION_TURN_OFF_ACTION_ID_V1), cliPath: ['deployments', 'versions', 'turn-off'],
+            inputSchema: DeploymentVersionTurnOffInputV1Schema, outputSchema: DeploymentVersionWriteResultV1Schema,
+        }), approvalScope: 'environment' as const },
+        { ...homeDomainActionRow({
+            ...versionWrite, id: DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1, title: 'Change deployment version audience', description: 'Change deployment version audience',
+            path: deploymentVersionWriteHttpPathV1(DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1), cliPath: ['deployments', 'versions', 'set-audience'],
+            inputSchema: DeploymentVersionSetAudienceInputV1Schema, outputSchema: DeploymentVersionWriteResultV1Schema,
+        }), approvalScope: 'environment' as const },
         homeDomainActionRow({
             id: DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, title: 'List deployment versions',
             description: 'Read saved versions in the selected Project’s deployment Environments.',
