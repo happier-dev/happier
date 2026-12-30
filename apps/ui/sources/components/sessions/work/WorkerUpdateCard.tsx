@@ -104,7 +104,8 @@ function buildWorkerUpdateDisplayText(update: WorkerUpdateV1, options: Readonly<
         state: describeWorkerUpdateHeadline(update, { title, stateWord: options.stateWord }),
         // A Run named by its kind does not say the kind again beside the state word.
         kind: joinHappierFacts(title === kind ? null : kind, age),
-        result: result?.text,
+        result: result?.format === 'plain' ? undefined : result?.text,
+        quietResult: result?.format === 'plain' ? result.text : undefined,
         reviewId: result?.reviewId ?? null,
         deviations: update.deviations,
         nextStep: update.nextStep,
@@ -406,8 +407,10 @@ const WorkerUpdateCardBody = React.memo(function WorkerUpdateCardBody(props: Wor
         ? <WorkflowRunReview runId={update.workerId} reviewId={content.reviewId} scope={activeScope} enabled workflowTranscript testID="worker-update-review" />
         : null;
     const resultBody = props.children === undefined
-        ? (content.result || review ? <>
+        ? (content.result || content.quietResult || review ? <>
             {review}
+            {content.quietResult ? <StructuredFindText blockId="structured-worker-quietResult" testID="worker-update-result"
+                selectable style={styles.result} text={content.quietResult} /> : null}
             {content.result ? <ClippedMarkdown testID="worker-update-result" markdownTestID="worker-update-result" markdown={content.result} lines={6} selectable textStyle={styles.result}
                 showMore={t('session.returnedAnswer.showMore')} showLess={t('session.returnedAnswer.showLess')}
                 findBlockId="structured-worker-result" /> : null}

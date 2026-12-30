@@ -14835,6 +14835,14 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, a quiet helper's stored worker update and Session Follow
+original can carry optional `quietV1` durations and a command label in the
+transcript content. The new App localizes those facts. It uses the original
+result for older reports. Earlier 0.3 Apps read stored worker updates through
+the additive stored-transcript projection and show the original result. The
+strict Session Follow original reader requires a matching helper host and
+receiving daemon when the original carries the new facts.
+
 In unreleased 0.3, the Plugin UI Host API 1.12 adds `watchOpenableContent`
 for the file bound to a viewer. The App negotiates the method on eligible
 mounts. Older hosts still serve `statOpenableContent` and `readOpenableContent`.

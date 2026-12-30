@@ -19575,6 +19575,9 @@ const fr: typeof en = {
         notifyOnlyReportedNeedsResult: "Utilise le résultat texte d’une étape Agent précédente comme message.",
     },
     workerUpdate: {
+        quiet: ({ duration }: { duration: string }) => `Sans nouvelle depuis ${duration}. Le travail continue.`,
+        quietWithCommand: ({ duration, command, runningFor }: { duration: string; command: string; runningFor: string }) =>
+            `Sans nouvelle depuis ${duration}. « ${command} » s’exécute depuis ${runningFor}.`,
         state: {
             needsYou: "a besoin de toi",
             neededYou: "avait besoin de toi",

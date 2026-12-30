@@ -143,7 +143,7 @@ const BODY_CONTENT_FIELDS = {
     'terminal-output': ['data'],
     'permission-request': ['description', 'options'],
     'context-compaction': ['sanitizedErrorPreview'],
-    'helper-quiet-v1': ['summary'],
+    'helper-quiet-v1': ['summary', 'quietV1'],
     task_started: [],
     task_complete: [],
     turn_failed: [],
@@ -214,6 +214,10 @@ function readContentFields(fields: Readonly<Record<string, readonly string[]>>, 
 }
 
 function redactEventBody(data: Record<string, unknown>, mask: TranscriptTextMask): Record<string, unknown> {
+    if (data.type === 'worker-update' && isRecord(data.update)) {
+        const update = redactFields(data.update, ['quietV1'], mask);
+        return update === data.update ? data : { ...data, update };
+    }
     const fields = readContentFields(EVENT_CONTENT_FIELDS, data.type);
     return fields ? redactFields(data, fields, mask) : redactUnknownBody(data, mask);
 }

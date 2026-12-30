@@ -390,10 +390,11 @@ describe('Session Follow source hydrator', () => {
 
   it('hydrates the exact admitted quiet notice for the lead', async () => {
     const summary = 'The helper is still working on the draft.';
+    const quietV1 = { elapsedMs: 300_000, command: { name: 'npm test', elapsedMs: 720_000 } };
     const original = {
       id: 'quiet-row', localId: 'quiet-original', seq: 2, createdAt: 2, updatedAt: 2, messageRole: 'agent',
       content: { t: 'plain', v: { role: 'agent', content: { type: 'acp', data: {
-        type: 'helper-quiet-v1', summary, permissionCeiling: 'default',
+        type: 'helper-quiet-v1', summary, quietV1, permissionCeiling: 'default',
         requester: { requestRef: 'turn', requester: null, persona: { serverId: 'home', sessionId: 'source' }, origin: null },
       } } } },
     } satisfies SessionMessagesPageV1['messages'][number];
@@ -415,7 +416,7 @@ describe('Session Follow source hydrator', () => {
           original: { sourceSessionId: 'source', sourceMessage: { localId: 'quiet-original', seq: 2 } } }) },
     });
     expect(envelope?.workerUpdate).toMatchObject({
-      ownerState: 'running', result: summary, transcriptPointer: { kind: 'session', sessionId: 'source', seq: 2 },
+      ownerState: 'running', result: summary, quietV1, transcriptPointer: { kind: 'session', sessionId: 'source', seq: 2 },
     });
   });
   it('represents an admitted original report and its deliverables without consuming a later report or terminal turn', async () => {

@@ -27,6 +27,7 @@ import { presentExecutionRunFailure } from '@/components/sessions/presentation/s
 import { SessionWorkSourcesProvider, type SessionWorkSources } from './sessionWorkSources';
 import { WorkerUpdateCard } from './WorkerUpdateCard';
 import type { Message } from '@happier-dev/session-core/messages';
+import { normalizeRawMessage } from '@happier-dev/session-core/raw';
 import { AppSessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/appSessionTranscriptSource';
 import { TranscriptEventRow } from '@/components/sessions/transcript/events/TranscriptEventRow';
 
@@ -117,6 +118,46 @@ describe('WorkerUpdateCard states (lab cards-T1/T2)', () => {
         const withOutput = await renderCard(update('The first check passed.'), getActiveServerSnapshot().serverId);
         expect(withOutput.getTextContent()).toContain('The first check passed.');
     });
+    it('renders stored Run and Session quiet reports with person-facing durations and keeps the legacy result', async () => {
+        const { serverId } = home;
+        const legacyResult = 'No material progress for 300 seconds.';
+        const reports = [
+            { workerKind: 'execution_run', quietV1: { elapsedMs: 300_000 } },
+            { workerKind: 'session', quietV1: { elapsedMs: 300_000, command: { name: 'npm test', elapsedMs: 720_000 } } },
+            { workerKind: 'session' },
+        ] as const;
+        const messages = reports.map((report, index) => {
+            const id = `quiet-${index}`;
+            const normalized = normalizeRawMessage(id, null, 1, {
+                role: 'agent', content: { type: 'event', id, data: { type: 'worker-update', update: {
+                    v: 1, workerId: id, ownerState: 'running', wake: 'quiet',
+                    headline: report.workerKind === 'execution_run' ? composeExecutionRunWorkerUpdateHeadlineV1('running') : 'Helper is quiet',
+                    result: legacyResult, canInspect: false, ...report,
+                } } },
+            });
+            if (normalized?.role !== 'event' || normalized.content.type !== 'worker-update') {
+                throw new Error('Stored quiet report did not load as a worker update');
+            }
+            return workerMessage(id, normalized.content.update);
+        });
+        const source = createTestSessionTranscriptSource({ sessionId: 'lead', serverId, messages });
+        const sources = { sessionId: 'lead', serverId, agentActivity: {
+            readExecutionRunEntry: (runId: string) => runId === 'quiet-0' ? { title: t('runPage.intentTitles.delegate') } : null,
+        } } as unknown as SessionWorkSources;
+        screen = await renderWithSessionTranscriptSource(<SessionWorkSourcesProvider value={sources}>
+            {messages.map(({ id, event }) => event.type === 'worker-update' && (
+                <WorkerUpdateCard key={id} update={event.update} messageId={id} serverId={serverId} at={1} />
+            ))}
+        </SessionWorkSourcesProvider>, source);
+        const copy = screen.getTextContent();
+        expect(copy).toContain(legacyResult);
+        expect(copy).toContain('Delegated task');
+        expect(copy).toContain('Running');
+        expect(copy).toContain('Quiet for 5 minutes. It keeps working.');
+        expect(copy).toContain('Quiet for 5 minutes. “npm test” has been running for 12 minutes.');
+        expect(copy.split(legacyResult)).toHaveLength(2);
+    });
+
     async function renderMuteCards(workerIds: readonly string[], canMute = true) {
         const { serverId } = home;
         act(() => storage.getState().applySessions([createSessionFixture({ id: 'lead', serverId, active: true })]));

@@ -1,7 +1,7 @@
 import { win32 } from 'node:path';
 
 import { extractShellCommand, stripShellCommandPreludeForDisplay } from '@happier-dev/protocol/activity/shellCommand';
-import { workerDeliverableResultMaxLengthV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
+import { workerDeliverableResultMaxLengthV1, type WorkerQuietFactsV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { tokenizeShellWords } from '@happier-dev/protocol/tools/shellWords';
 import { isShellToolNameAlias } from '@happier-dev/protocol/tools/v2/aliases';
 import type { AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -16,12 +16,14 @@ export type HelperQuietEvidence = Readonly<{
   command?: Readonly<{ name: string; elapsedMs: number }>;
 }>;
 
+/** "npm test": the program and its subcommand. Paths, options and other arguments stay with the helper. */
 function readQuietCommandName(toolName: string, input: unknown): string | null {
   if (!isShellToolNameAlias(toolName)) return null;
   const command = extractShellCommand(input);
-  const executable = command && tokenizeShellWords(stripShellCommandPreludeForDisplay(command))?.[0];
+  const [executable, subcommand] = command ? tokenizeShellWords(stripShellCommandPreludeForDisplay(command)) ?? [] : [];
   const basename = executable ? win32.basename(executable) : '';
-  return /^[\w.-]+$/u.test(basename) ? basename : toolName;
+  if (!/^[\w.-]+$/u.test(basename)) return toolName;
+  return subcommand && /^[a-z][a-z:-]*$/u.test(subcommand) ? `${basename} ${subcommand}` : basename;
 }
 
 /** One deadline on an opted-in runtime's active turn. Provider presence and reasoning do not advance it. */
@@ -122,6 +124,11 @@ export function createHelperQuietDeadline(input: Readonly<{
       }
     },
   };
+}
+
+/** The same evidence for the person's card, which says it in the person's language. */
+export function projectHelperQuietFacts({ elapsedMs, command }: HelperQuietEvidence): WorkerQuietFactsV1 {
+  return { elapsedMs, ...(command ? { command } : {}) };
 }
 
 export function formatHelperQuietForLead(evidence: HelperQuietEvidence): string {

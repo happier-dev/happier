@@ -39,6 +39,9 @@ export const en = {
         notifyOnlyReportedNeedsResult: "Use the text result from an earlier Agent step as the message.",
     },
     workerUpdate: {
+        quiet: ({ duration }: { duration: string }) => `Quiet for ${duration}. It keeps working.`,
+        quietWithCommand: ({ duration, command, runningFor }: { duration: string; command: string; runningFor: string }) =>
+            `Quiet for ${duration}. “${command}” has been running for ${runningFor}.`,
         state: {
             needsYou: "needs you",
             neededYou: "needed you",

@@ -1,5 +1,5 @@
 import { WorkerUpdateV1Schema, composeExecutionRunWorkerUpdateV1, SessionUpdatePostInputV1Schema, workerDeliverableResultMaxLengthV1, workerDeliverablesBelongToSessionV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
-import { formatHelperQuietForLead, type HelperQuietEvidence } from '@/agent/runtime/session/activity/helperQuietDeadline';
+import { formatHelperQuietForLead, projectHelperQuietFacts, type HelperQuietEvidence } from '@/agent/runtime/session/activity/helperQuietDeadline';
 import type { RetainedExecutionRunWorkerUpdate } from '@/daemon/executionRunRegistry';
 import type { ExecutionRunState } from './executionRunTypes';
 import { readExecutionRunWorkAuthority } from './takeExecutionRunInput';
@@ -57,7 +57,7 @@ export function composeExecutionRunQuietWorkerUpdate(
   if (!run.sessionId) return null;
   const update = WorkerUpdateV1Schema.parse({
     v: 1, workerKind: 'execution_run', workerId: run.runId, ownerState: 'running', wake: 'quiet',
-    headline: 'Background run is quiet', result: formatHelperQuietForLead(evidence),
+    headline: 'Background run is quiet', result: formatHelperQuietForLead(evidence), quietV1: projectHelperQuietFacts(evidence),
     transcriptPointer: { kind: 'execution_run', sessionId: run.sessionId, runId: run.runId },
     canInspect: run.retentionPolicy === 'resumable',
   });

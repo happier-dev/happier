@@ -19538,6 +19538,9 @@ const ca: typeof en = {
         notifyOnlyReportedNeedsResult: "Fes servir el resultat de text d’un pas anterior de l’agent com a missatge.",
     },
     workerUpdate: {
+        quiet: ({ duration }: { duration: string }) => `Fa ${duration} que no hi ha novetats. Continua treballant.`,
+        quietWithCommand: ({ duration, command, runningFor }: { duration: string; command: string; runningFor: string }) =>
+            `Fa ${duration} que no hi ha novetats. «${command}» fa ${runningFor} que s’executa.`,
         state: {
             needsYou: "et necessita",
             neededYou: "et necessitava",

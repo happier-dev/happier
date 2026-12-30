@@ -19437,6 +19437,9 @@ const es: typeof en = {
         notifyOnlyReportedNeedsResult: "Usa como mensaje el resultado de texto de un paso anterior del agente.",
     },
     workerUpdate: {
+        quiet: ({ duration }: { duration: string }) => `Sin novedades desde hace ${duration}. Sigue trabajando.`,
+        quietWithCommand: ({ duration, command, runningFor }: { duration: string; command: string; runningFor: string }) =>
+            `Sin novedades desde hace ${duration}. «${command}» lleva ${runningFor} en ejecución.`,
         state: {
             needsYou: "te necesita",
             neededYou: "te necesitaba",

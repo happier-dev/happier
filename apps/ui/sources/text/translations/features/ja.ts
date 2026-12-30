@@ -19483,6 +19483,9 @@ const ja: typeof en = {
         notifyOnlyReportedNeedsResult: "前のエージェントステップのテキスト結果をメッセージに使ってください。",
     },
     workerUpdate: {
+        quiet: ({ duration }: { duration: string }) => `${duration}間、動きがありません。作業は続いています。`,
+        quietWithCommand: ({ duration, command, runningFor }: { duration: string; command: string; runningFor: string }) =>
+            `${duration}間、動きがありません。「${command}」は${runningFor}間実行中です。`,
         state: {
             needsYou: "対応が必要",
             neededYou: "対応が必要だった",

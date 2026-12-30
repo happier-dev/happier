@@ -67,10 +67,10 @@ it('wakes a lead once per silent stretch and carries the helper’s requester af
             await vendor.replay!([{
               type: 'assistant', uuid: '$id', session_id: '$conversation', parent_tool_use_id: null,
               message: { id: '$id', role: 'assistant', type: 'message', content: [
-                { type: 'tool_use', id: 'toolu_command', name: 'Bash', input: { command: 'sleep 15 "customer-private-path"' } },
+                { type: 'tool_use', id: 'toolu_command', name: 'Bash', input: { command: 'npm test "customer-private-path"' } },
               ] },
             }]);
-            await vi.waitFor(() => expect(JSON.stringify(run.readAppTranscriptSources().rows)).toContain('sleep 15'));
+            await vi.waitFor(() => expect(JSON.stringify(run.readAppTranscriptSources().rows)).toContain('npm test'));
           }
           const turnRequester = createTurnRequester(createMutableApiSessionClientFixture({
             sessionId: lead.session.sessionId, metadata: createTestMetadata({}),
@@ -84,8 +84,11 @@ it('wakes a lead once per silent stretch and carries the helper’s requester af
           });
           await vi.advanceTimersByTimeAsync(interval);
           const received = await vi.waitFor(takeWake);
+          expect(received.update).toHaveProperty('quietV1', behavior === 'command'
+            ? { elapsedMs: interval, command: { name: 'npm test', elapsedMs: interval } }
+            : { elapsedMs: interval });
           if (behavior === 'command') {
-            expect(received.update.result).toMatch(/sleep.*still running.*2 seconds/u);
+            expect(received.update.result).toMatch(/npm test.*still running.*2 seconds/u);
             expect(received.update.result).not.toContain('customer-private-path');
           }
           const attributed = await turnRequester.resolve({
@@ -124,6 +127,28 @@ it('wakes a lead once per silent stretch and carries the helper’s requester af
   }
 }, 30_000);
 
+it('protects quiet command content in both stored transcript envelopes', () => {
+  const quietV1 = { elapsedMs: 300_000, command: { name: 'npm test --token=credential', elapsedMs: 720_000 } };
+  const mask = (text: string) => text.replace('credential', '[masked]');
+  const maskedFacts = { ...quietV1, command: { ...quietV1.command, name: 'npm test --token=[masked]' } };
+  const body = {
+    type: 'helper-quiet-v1', summary: 'Summary with credential', quietV1, permissionCeiling: 'default',
+    requester: { requestRef: 'credential', requester: null, persona: null, origin: null },
+  } as const;
+  const envelope = buildAcpAgentMessageEnvelope({ provider: 'happier', body });
+  const worker = {
+    v: 1, workerKind: 'execution_run', workerId: 'credential', ownerState: 'running', wake: 'quiet',
+    headline: 'Helper is quiet', result: 'No material progress for 300 seconds.', canInspect: false, quietV1,
+  };
+  const event = { role: 'agent', content: { type: 'event', id: 'notice', data: { type: 'worker-update', update: worker } } };
+  expect.soft(redactSessionMessageContentSecrets(envelope, mask)).toEqual(buildAcpAgentMessageEnvelope({
+    provider: 'happier', body: { ...body, summary: 'Summary with [masked]', quietV1: maskedFacts },
+  }));
+  expect(redactSessionMessageContentSecrets(event, mask)).toEqual({
+    ...event, content: { ...event.content, data: { ...event.content.data, update: { ...worker, quietV1: maskedFacts } } },
+  });
+});
+
 it('reopens a managed Session with its admitted quiet interval', async () => {
   const interval = 2_000;
   await withClaudeEngine(async engine => {
@@ -138,6 +163,7 @@ it('reopens a managed Session with its admitted quiet interval', async () => {
         const retained: unknown[] = JSON.parse(session.shown());
         const originalRow = retained.find(row => Array.isArray(row) && row[1]?.type === 'helper-quiet-v1');
         if (!Array.isArray(originalRow)) throw new Error('The active Session owed a committed Follow original');
+        expect(originalRow[1]).toHaveProperty('quietV1', { elapsedMs: interval });
         const envelope = buildAcpAgentMessageEnvelope({ provider: 'happier', body: originalRow[1] });
         expect(requireTranscriptMessageAppendProvenance(originalRow[2].provenance)).toEqual({
           kind: 'non_dependent', source: 'background',

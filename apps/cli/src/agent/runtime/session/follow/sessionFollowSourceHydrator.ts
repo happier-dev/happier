@@ -582,7 +582,7 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
       const quietOriginal = 'kind' in observation && 'event' in observation.delivery
         && observation.delivery.event.kind === 'helper_quiet' && 'sourceMessage' in observation.delivery.original
         ? observation.delivery.original.sourceMessage : null;
-      let quietReport: Readonly<{ text: string; seq: number }> | null = null;
+      let quietReport: Readonly<{ text: string; seq: number } & Pick<WorkerUpdateV1, 'quietV1'>> | null = null;
       let publishedReport: Readonly<{ text: string; seq: number }
         & Pick<Extract<WorkerUpdateV1, { workerKind: 'session' }>, 'deliverables' | 'deviations' | 'nextStep' | 'directionReport'>> | null = null;
       let reachedObservedTranscript = observation.observed.transcriptSeq <= observation.delivered.transcriptSeq;
@@ -621,6 +621,7 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
           v: 1, workerKind: 'session', workerId: observation.sourceSessionId, ownerState,
           wake,
           headline, ...(result ? { result: result.text } : {}),
+          ...(quietReport?.quietV1 ? { quietV1: quietReport.quietV1 } : {}),
           ...(publishedReport?.deliverables ? { deliverables: publishedReport.deliverables } : {}),
           ...(publishedReport?.deviations === undefined ? {} : { deviations: publishedReport.deviations }),
           ...(publishedReport?.nextStep === undefined ? {} : { nextStep: publishedReport.nextStep }),
@@ -909,7 +910,7 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
           const content = recordValue(row.content);
           const report = row.role === 'agent' && content?.type === 'acp' ? readSessionHelperQuietBodyV1(content.data) : null;
           if (!report) return { ...buildUnavailableEnvelope({ observation, awareness }), sourceRecencyMs };
-          quietReport = { text: report.summary, seq: row.seq };
+          quietReport = { text: report.summary, seq: row.seq, quietV1: report.quietV1 };
         }
         if ('kind' in observation && 'sourceMessage' in observation.delivery.original
           && row.seq === observation.delivery.original.sourceMessage.seq && row.role === 'agent'

@@ -469,7 +469,8 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
     }), transcriptScope);
     const lastWords = React.useMemo(() => new Map(workerReports.flatMap((message) => {
         if (message?.kind !== 'agent-event' || message.event.type !== 'worker-update') return [];
-        const text = normalizeActivityPreviewText(readWorkerResult(message.event.update).text ?? '');
+        const result = readWorkerResult(message.event.update);
+        const text = result.format === 'plain' ? result.text : normalizeActivityPreviewText(result.text ?? '');
         return text ? [[message.event.update.workerId, text] as const] : [];
     })), [workerReports]);
     // Every Session this one names, for its header, cards and panels alike: who leads it, who it leads and who

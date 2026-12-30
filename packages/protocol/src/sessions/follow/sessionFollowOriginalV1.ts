@@ -15,6 +15,7 @@ import { assertSessionInputAdmissionReceiptForAuthorityV1, readSessionInputAutho
 import { isAuthoritativeHumanSessionFollowMessageV1 } from './sessionFollowUpdateEnvelopeV1.js';
 import { SessionIdSchema } from '../idsV1.js';
 import { resolveTranscriptBodySessionMessageRole } from '../messages/sessionMessageRole.js';
+import { WorkerQuietFactsV1Schema } from '../relations/workerUpdateV1.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -25,6 +26,7 @@ import { ActionRequestAttributionV1Schema } from '../../actions/actionRequestAtt
 const SessionHelperQuietBodyV1Schema = lazyZodSchema(() => z.strictObject({
   type: z.literal('helper-quiet-v1'),
   summary: z.string().check(z.minLength(1)),
+  quietV1: z.optional(WorkerQuietFactsV1Schema),
   requester: ActionRequestAttributionV1Schema,
   permissionCeiling: z.enum(AGENT_PERMISSION_INTENTS_V1),
 }));

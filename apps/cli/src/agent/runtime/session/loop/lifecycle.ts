@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { createHelperQuietDeadline, DEFAULT_TELL_LEAD_WHEN_QUIET_AFTER_MS, formatHelperQuietForLead } from '../activity/helperQuietDeadline';
+import { createHelperQuietDeadline, DEFAULT_TELL_LEAD_WHEN_QUIET_AFTER_MS, formatHelperQuietForLead, projectHelperQuietFacts } from '../activity/helperQuietDeadline';
 import { resolveSessionModeKind } from '@happier-dev/agents/sessionModes';
 import { applyRunnerMcpSessionContext } from '@/mcp/runtime/applyRunnerMcpSessionContext';
 import { isFromAnotherPersonV1, type ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
@@ -549,8 +549,10 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         const witness = hookRuntimeForCallbacks.readActiveTurnAdmissionWitness?.();
         const permissionCeiling = witness?.turnId === turnId
           ? witness.causalPermissionAuthority?.admittedPermissionCeiling ?? 'default' : 'default';
+        const content = redactTranscriptSecrets(evidence);
         void session.enqueueAgentMessageCommitted('happier', {
-          type: 'helper-quiet-v1', summary: formatHelperQuietForLead(redactTranscriptSecrets(evidence)), requester, permissionCeiling,
+          type: 'helper-quiet-v1', summary: formatHelperQuietForLead(content), quietV1: projectHelperQuietFacts(content),
+          requester, permissionCeiling,
         }, { localId: randomUUID(), provenance: { kind: 'non_dependent', source: 'background' } })
           .then(result => result.whenCommitted)
           .catch(() => logger.debug('[Session Follow] Quiet occurrence could not be retained'));

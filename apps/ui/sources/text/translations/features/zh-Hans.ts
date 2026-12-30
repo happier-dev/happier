@@ -19423,6 +19423,9 @@ const zhHans: typeof en = {
         notifyOnlyReportedNeedsResult: "使用之前智能体步骤的文本结果作为消息。",
     },
     workerUpdate: {
+        quiet: ({ duration }: { duration: string }) => `已安静 ${duration}。仍在继续工作。`,
+        quietWithCommand: ({ duration, command, runningFor }: { duration: string; command: string; runningFor: string }) =>
+            `已安静 ${duration}。“${command}”已运行 ${runningFor}。`,
         state: {
             needsYou: "需要你",
             neededYou: "曾需要你",

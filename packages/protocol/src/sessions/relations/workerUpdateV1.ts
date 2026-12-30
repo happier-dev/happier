@@ -138,6 +138,16 @@ export const WorkerUpdateTranscriptPointerV1Schema = lazyZodSchema(() => z.discr
 ]));
 export type WorkerUpdateTranscriptPointerV1 = z.infer<typeof WorkerUpdateTranscriptPointerV1Schema>;
 
+/** Authored command content and elapsed times observed by the active helper's host. */
+export const WorkerQuietFactsV1Schema = lazyZodSchema(() => z.strictObject({
+  elapsedMs: z.number().check(z.int(), z.nonnegative()),
+  command: z.optional(z.strictObject({
+    name: z.string().check(z.minLength(1)),
+    elapsedMs: z.number().check(z.int(), z.nonnegative()),
+  })),
+}));
+export type WorkerQuietFactsV1 = z.infer<typeof WorkerQuietFactsV1Schema>;
+
 const WorkerUpdateFieldsV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   wake: z.enum(['finished', 'needs_you', 'stalled', 'published', 'quiet']),
@@ -149,6 +159,7 @@ const WorkerUpdateFieldsV1Schema = lazyZodSchema(() => z.strictObject({
   // Native final messages remain complete until the receiving host fits its
   // optional context against the active Provider's actual allowance.
   result: z.optional(z.string()),
+  quietV1: z.optional(WorkerQuietFactsV1Schema),
   deliverables: z.optional(WorkerDeliverablesV1Schema),
   deviations: WorkerReportNote,
   nextStep: WorkerReportNote,
@@ -187,6 +198,9 @@ export const WorkerUpdateV1Schema = lazyZodSchema(() => z.discriminatedUnion('wo
   if ((update.wake === 'quiet') !== isQuiet || (isQuiet && update.workerKind === 'execution_run'
     && update.executionRunOutcome !== undefined)) {
     context.addIssue({ code: 'custom', path: ['wake'], message: 'A quiet update describes an active helper' });
+  }
+  if (update.quietV1 && !isQuiet) {
+    context.addIssue({ code: 'custom', path: ['quietV1'], message: 'Quiet facts belong to an active helper' });
   }
   if (update.workerKind === 'session' && update.directionReport && update.ownerState !== 'published') {
     context.addIssue({ code: 'custom', path: ['directionReport'], message: 'A direction report belongs to an explicit worker update' });

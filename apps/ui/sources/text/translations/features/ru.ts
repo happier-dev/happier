@@ -19580,6 +19580,9 @@ const ru: typeof en = {
         notifyOnlyReportedNeedsResult: "Используйте текстовый результат предыдущего шага агента как сообщение.",
     },
     workerUpdate: {
+        quiet: ({ duration }: { duration: string }) => `${duration} без новостей. Работа продолжается.`,
+        quietWithCommand: ({ duration, command, runningFor }: { duration: string; command: string; runningFor: string }) =>
+            `${duration} без новостей. Время выполнения команды «${command}» — ${runningFor}.`,
         state: {
             needsYou: "нужны вы",
             neededYou: "были нужны вы",
