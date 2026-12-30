@@ -26641,6 +26641,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         runProvenance: ({ run }) => `Estat del pas · ${run}`,
         retryCount: ({ count }) => `Reintent ×${count}`,
         moveHere: "Mou aquí",
+        dropHere: "Deixa-ho aquí",
         inputs: "Entrades",
         defaults: "Valors per defecte",
         roles: "Rols",

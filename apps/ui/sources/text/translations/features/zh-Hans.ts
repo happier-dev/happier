@@ -26500,6 +26500,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         runProvenance: ({ run }) => `步骤状态 · ${run}`,
         retryCount: ({ count }) => `重试 ×${count}`,
         moveHere: "移到这里",
+        dropHere: "放到这里",
         inputs: "输入",
         defaults: "默认值",
         roles: "角色",

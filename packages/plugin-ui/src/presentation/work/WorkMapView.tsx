@@ -53,6 +53,8 @@ export type HappierWorkMapNodePresentation = Readonly<{
   tone?: HappierWorkStatusTone;
   /** A quieter card for something that does not happen (a refused hand-off): same anatomy, softer ink. */
   muted?: boolean;
+  /** The Run went through this frame (a failure path, an end card): its edge is stronger. */
+  reached?: true;
   /** The node's number, read inline before its name in secondary ink ("1 Fetch release board"). */
   ordinal?: string;
   /**
@@ -823,6 +825,12 @@ function StructuredWorkMapView<TNode extends HappierWorkMapNode>(props: HappierW
     );
   };
 
+  /** A frame's own ground, and how a shown Run left it: gone through it is stronger, never reached it is quiet. */
+  const spineRunFrame = (presentation: HappierWorkMapNodePresentation): readonly (ViewStyle | null)[] => [
+    presentation.failurePath !== true ? null : presentation.muted === true ? spineStyles.failureFrameQuiet : spineStyles.failureFrame,
+    presentation.reached !== true ? null : presentation.failurePath === true ? spineStyles.failureFrameReached : spineStyles.frameReached,
+  ];
+
   /** A step's own handler beside it: a frame on its own spine (lab `.wc-grp.err`). */
   const renderSpineBeside = (nodeId: string): ReactElement | null => {
     const node = props.map.nodesById.get(nodeId);
@@ -836,7 +844,7 @@ function StructuredWorkMapView<TNode extends HappierWorkMapNode>(props: HappierW
           rowWidth: frameWidth - 2,
           labelRole: 'mapHeadingCompact',
           rowStyle: spineStyles.besideHead,
-          frameStyle: [styles.frame, spineStyles.besideFrame, presentation.failurePath === true ? spineStyles.failureFrame : null],
+          frameStyle: [styles.frame, spineStyles.besideFrame, ...spineRunFrame(presentation)],
           ...(presentation.failurePath === true ? { labelColor: theme.colors.danger.textForeground ?? theme.colors.danger.foreground } : {}),
           // Its heading leads straight into its first step (lab `.wc-grp.err`): the place to add is after each.
           children: (
@@ -972,7 +980,7 @@ function StructuredWorkMapView<TNode extends HappierWorkMapNode>(props: HappierW
       return nodeItem(node, {
         presentation,
         rowWidth: extent.l + extent.r - 2 * S.framePadding,
-        frameStyle: [styles.frame, spineStyles.frame, presentation.failurePath === true ? spineStyles.failureFrame : null],
+        frameStyle: [styles.frame, spineStyles.frame, ...spineRunFrame(presentation)],
         // A step's frame (a loop) holds a place before its first step; what runs after the run leads straight in.
         children: renderSpineColumn(node.nodeId, label, node.childNodeIds,
           { l: extent.l - S.framePadding, r: extent.r - S.framePadding }, slotsFor(node, presentation),
@@ -1096,6 +1104,12 @@ function createWorkMapSpineStyles(theme: HappierWorkTheme) {
       backgroundColor: softenHappierWorkColor(failure, 0.04) ?? theme.colors.danger.background,
       borderColor: softenHappierWorkColor(failure, 0.22) ?? theme.colors.danger.border,
     } satisfies ViewStyle,
+    failureFrameQuiet: {
+      backgroundColor: softenHappierWorkColor(failure, 0.02) ?? theme.colors.danger.background,
+      borderColor: softenHappierWorkColor(failure, 0.12) ?? theme.colors.danger.border,
+    } satisfies ViewStyle,
+    failureFrameReached: { borderColor: softenHappierWorkColor(failure, 0.45) ?? theme.colors.danger.border } satisfies ViewStyle,
+    frameReached: { borderColor: ink } satisfies ViewStyle,
     besideRow: { flexDirection: 'row', alignItems: 'flex-start' } satisfies ViewStyle,
     empty: {
       height: S.emptyHeight, alignItems: 'center', justifyContent: 'center', borderRadius: theme.radii.card,

@@ -356,7 +356,16 @@ describe('workflow canvas authoring', () => {
       expect(shown.screen.findHostByTestId('canvas-node-fetch-state')).not.toBeNull();
       expect(shown.screen.findHostByTestId('canvas-node-fetch-not-started')).toBeNull();
       expect(shown.screen.findHostByTestId('canvas-node-post-not-started')?.props.children).toBe('Not reached');
+      expect(shown.screen.findHostByTestId('canvas-node-group-not-started')?.props.children).toBe('Not reached');
+      // A test that has ended leaves the workflow open for its next step.
+      expect(shown.screen.findByTestId('canvas-slot-root-0')).not.toBeNull();
       await shown.screen.unmount();
+      // While a test runs, or a Run is debugged, the map draws that Run and offers no places between its steps.
+      const only = await renderCanvas(null, runId, undefined, undefined, definition, undefined, false, { onlyRun: true });
+      expect(only.screen.findHostByTestId('canvas-node-fetch-state')).not.toBeNull();
+      expect(only.screen.findByTestId('canvas-slot-root-0')).toBeNull();
+      expect(only.screen.findByTestId('canvas-grip-fetch')).toBeNull();
+      await only.screen.unmount();
       // The last Run behind ordinary editing takes nothing away from the steps it never reached.
       const { screen } = await renderCanvas(null, runId);
       expect(screen.findHostByTestId('canvas-node-post-not-started')).toBeNull();

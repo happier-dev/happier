@@ -20,9 +20,16 @@ function selectedCardRing(colors: HappierWorkColors, tone: HappierWorkStatusTone
   return { boxShadow: `0 0 0 2px ${colors.surface}, 0 0 0 3.5px ${ring}` };
 }
 
-/** A held card is warmed amber; a failed one stays paper, its failure said by its status glyph alone (red on the glyph only). */
-function cardToneSurface(tone: HappierWorkStatusTone, colors: HappierWorkColors) {
-  return tone === 'danger' ? null : resolveHappierWorkStatusSurfaceStyle(tone, colors);
+/**
+ * A held card is warmed amber; a failed one stays paper. In a list of rows its status glyph alone says the failure;
+ * on the spine, where a card stands by itself, its edge is rose too (lab `.wc-node.st-fail`).
+ */
+function cardToneSurface(tone: HappierWorkStatusTone, colors: HappierWorkColors, onSpine: boolean) {
+  if (tone !== 'danger') return resolveHappierWorkStatusSurfaceStyle(tone, colors);
+  if (!onSpine) return null;
+  const edge = softenHappierWorkColor(colors.danger.foreground, 0.55) ?? colors.danger.border;
+  const lift = softenHappierWorkColor(colors.danger.foreground, 0.1);
+  return { borderColor: edge, boxShadow: `0 0 0 0.5px ${edge}${lift === null ? '' : `, 0 6px 18px ${lift}`}` };
 }
 
 function detailRole(compact: boolean): HappierWorkTextRole {
@@ -164,7 +171,7 @@ function WorkMapItemView<TNode extends HappierWorkMapNode>(props: Omit<WorkMapIt
         props.rowStyle ?? null,
         wrapRow ? styles.rowWrap : null,
         props.keepsControlsRoom ? styles.cardWithControls : null,
-        appearance === 'card' ? cardToneSurface(tone, theme.colors) : null,
+        appearance === 'card' ? cardToneSurface(tone, theme.colors, props.detailBelow === true) : null,
         presentation.muted ? styles.cardMuted : null,
         selected ? appearance === 'card' ? selectedCardRing({ ...theme.colors, surface: surfaceColor }, tone) : styles.rowSelected : null,
         pressed && !disabled && !editingLabel ? styles.rowPressed : null,

@@ -26652,6 +26652,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         runProvenance: ({ run }) => `Stan kroku · ${run}`,
         retryCount: ({ count }) => `Ponów ×${count}`,
         moveHere: "Przenieś tutaj",
+        dropHere: "Upuść tutaj",
         inputs: "Dane wejściowe",
         defaults: "Domyślne",
         roles: "Role",

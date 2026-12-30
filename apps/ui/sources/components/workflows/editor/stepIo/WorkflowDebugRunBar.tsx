@@ -3,11 +3,12 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { GlassSurface } from '@/components/ui/glass/GlassSurface';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
+
+import { WorkflowFloatingBar } from './WorkflowFloatingBar';
 
 export type WorkflowDebugRerun = Readonly<{ stepNumber: string | null; pending: boolean; onPress: () => void }>;
 
@@ -34,7 +35,7 @@ export function WorkflowDebugRunBar(props: Readonly<{
 }>): React.ReactElement {
   const { theme } = useUnistyles();
   return (
-    <GlassSurface surfaceGroup="floating" style={styles.bar}>
+    <WorkflowFloatingBar radius={theme.borderRadius.lg}>
       <View testID={props.testID} style={styles.row}>
         <Icon name="bug" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
         <View style={styles.copy}>
@@ -48,12 +49,11 @@ export function WorkflowDebugRunBar(props: Readonly<{
           {props.rerun === null ? null : <WorkflowDebugRerunButton rerun={props.rerun} testID="workflow-editor-debug-rerun" />}
         </View>
       </View>
-    </GlassSurface>
+    </WorkflowFloatingBar>
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
-  bar: { borderRadius: theme.borderRadius.lg },
   row: {
     flexDirection: 'row',
     flexWrap: 'wrap',

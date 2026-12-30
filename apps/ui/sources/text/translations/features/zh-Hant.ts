@@ -26521,6 +26521,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         runProvenance: ({ run }) => `步驟狀態 · ${run}`,
         retryCount: ({ count }) => `重試 ×${count}`,
         moveHere: "移到這裡",
+        dropHere: "放到這裡",
         inputs: "輸入",
         defaults: "預設值",
         roles: "角色",

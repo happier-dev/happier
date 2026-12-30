@@ -738,7 +738,8 @@ export function WorkflowStepIoFrame(props: Readonly<{
     ? 'settings' : selectedTab;
   const showCompactNotice = tabs && compactTab !== 'output' && props.compactNonOutputNotice != null;
   const inputPane = typeof props.inputPane === 'function' ? props.inputPane(showCompactNotice) : props.inputPane;
-  const centreTab: WorkflowStepIoCentreTab = compactTab === 'step' ? 'step' : 'settings';
+  // Beside its Input and Output a step is read where it is written, whichever pane opened it.
+  const centreTab: WorkflowStepIoCentreTab = hasStepTab && compactTab !== 'settings' ? 'step' : 'settings';
   const outputScrollRef = React.useRef<ScrollView>(null);
   const onShowResult = React.useCallback(() => {
     onSelectOutputResult?.();

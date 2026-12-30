@@ -222,6 +222,7 @@ export function WorkflowFlowView(props: Readonly<{
             notStartedLabel: props.notStartedLabel,
             notTaken: notTaken.has(node.nodeId),
             unreached: unreached.has(node.nodeId),
+            reached: props.quietsUnreached === true && runStates !== undefined && !unreached.has(node.nodeId),
             loopView: node.kind === 'loop' ? loopScope.loops.get(node.nodeId) : undefined,
             itemNamedBySelector: occurrences.some(state => state.repetitions?.some(repetition =>
                 (loopScope.loops.get(repetition.loopNodeId)?.items.length ?? 0) > 1) === true),
@@ -251,6 +252,7 @@ export function WorkflowFlowView(props: Readonly<{
         props.runStateInHeader,
         props.preview,
         props.notStartedLabel,
+        props.quietsUnreached,
         notTaken,
         unreached,
         loopScope.loops,

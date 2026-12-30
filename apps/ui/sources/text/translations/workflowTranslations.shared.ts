@@ -519,6 +519,7 @@ export const en = {
         runProvenance: ({ run }: { run: string }) => `Step status · ${run}`,
         retryCount: ({ count }: { count: number }) => `Retry ×${count}`,
         moveHere: "Move here",
+        dropHere: "Drop here",
         inputs: "Inputs",
         defaults: "Defaults",
         roles: "Roles",

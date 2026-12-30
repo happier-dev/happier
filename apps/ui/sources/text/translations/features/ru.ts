@@ -26663,6 +26663,7 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
         runProvenance: ({ run }) => `Состояние шага · ${run}`,
         retryCount: ({ count }) => `Повтор ×${count}`,
         moveHere: "Переместить сюда",
+        dropHere: "Отпустите здесь",
         inputs: "Входные данные",
         defaults: "По умолчанию",
         roles: "Роли",

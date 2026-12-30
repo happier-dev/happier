@@ -26560,6 +26560,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         runProvenance: ({ run }) => `ステップの状態 · ${run}`,
         retryCount: ({ count }) => `再試行 ×${count}`,
         moveHere: "ここに移動",
+        dropHere: "ここにドロップ",
         inputs: "入力",
         defaults: "デフォルト",
         roles: "ロール",

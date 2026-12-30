@@ -161,6 +161,9 @@ const CANVAS_CONTAINER_GLYPH: Readonly<Partial<Record<WorkflowFlowNode['kind'], 
     alwaysAtEnd: 'broom',
 };
 
+/** The containers that are one block of the workflow, so the Canvas says when a Run never reached them. */
+const CANVAS_BLOCK_FRAMES: ReadonlySet<WorkflowFlowNode['kind']> = new Set(['if', 'loop', 'group']);
+
 const MAP_LABELS = {
     or: () => t('workflows.map.or'),
     allLanesFinish: (count: number) => t('workflows.map.allLanesFinish', { count }),
@@ -189,6 +192,8 @@ type FlowNodeInputs = Readonly<{
     notTaken: boolean;
     /** The Run the editor shows on purpose never came here: the card steps back. */
     unreached: boolean;
+    /** That Run came here: a failure path or an end card it went through is drawn stronger. */
+    reached: boolean;
     reused: boolean;
     /** A loop's item selection; the node's occurrences are already scoped to the selected item. */
     loopView: WorkflowFlowLoopView | undefined;
@@ -283,7 +288,8 @@ function createNodeSlots(props: FlowNodeInputs) {
         })(),
         presentNode: ((): HappierWorkMapNodePresentation => {
             const grammar = resolveHappierWorkflowMapNodePresentation(node, MAP_LABELS);
-            const layout = props.notTaken || props.unreached ? { ...grammar, muted: true } : grammar;
+            const layout = props.notTaken || props.unreached ? { ...grammar, muted: true }
+                : props.reached && (grammar.failurePath === true || grammar.afterRun !== undefined) ? { ...grammar, reached: true } : grammar;
             // INT I3: the ring and tint come from the shared status tone, never a local colour rule.
             const toneOf = (state: (typeof occurrences)[number]) => resolveWorkflowFlowOccurrenceStatus(state, node.kind, props.invocationStatusContext).tone;
             let presentation: HappierWorkMapNodePresentation;
@@ -341,7 +347,7 @@ function createNodeSlots(props: FlowNodeInputs) {
                                 step is its rose mark too, since the Run's outcome already says "Failed" (once per surface,
                                 WAVE-ACCEPT-1117C). Lanes that are still going speak for themselves, so their group adds no
                                 word of its own (DESIGN-17 R7; lab run-A shows none). */}
-                            {node.kind === 'parallel' && !PARALLEL_SETTLED_LIFECYCLES.has(runState.lifecycle) ? null : <WorkflowLifecycleStatus
+                            {node.kind === 'parallel' && (props.hasSlots !== undefined || !PARALLEL_SETTLED_LIFECYCLES.has(runState.lifecycle)) ? null : <WorkflowLifecycleStatus
                                 testID={`${testIDPrefix}-node-${node.nodeId}-state`}
                                 lifecycle={runState.lifecycle}
                                 presentation={runState.statusPresentation}
@@ -349,12 +355,13 @@ function createNodeSlots(props: FlowNodeInputs) {
                                 context={props.invocationStatusContext}
                                 chrome={failedHere ? 'pill' : 'plain'}
                                 markerOnly={!failedHere && (!props.stateWordShown || runState.statusPresentation?.named !== true && (runState.lifecycle === 'completed' || runState.lifecycle === 'failed'
-                                    || workflowLifecycleAwaitsDecision(runState.lifecycle)))}
+                                    // The Canvas card that waits for a person says so (lab `edge-waiting`).
+                                    || props.hasSlots === undefined && workflowLifecycleAwaitsDecision(runState.lifecycle)))}
                             />}
                         </View>
                     ) : reusedLabel !== null ? (
                         <Text testID={`${testIDPrefix}-node-${node.nodeId}-reused`} style={styles.meta}>{reusedLabel}</Text>
-                    ) : stateLabel === null ? (props.notStartedLabel !== undefined && props.hasRunStates && FLOW_MARKED_KINDS.has(node.kind) && !node.observed && occurrences.length === 0
+                    ) : stateLabel === null ? (props.notStartedLabel !== undefined && props.hasRunStates && (FLOW_MARKED_KINDS.has(node.kind) || props.hasSlots !== undefined && CANVAS_BLOCK_FRAMES.has(node.kind)) && !node.observed && occurrences.length === 0
                         ? <Text testID={`${testIDPrefix}-node-${node.nodeId}-not-started`} style={styles.meta}>{props.notStartedLabel}</Text> : null) : (
                         <Text testID={`${testIDPrefix}-node-${node.nodeId}-state`} style={styles.meta}>
                             {stateLabel}
@@ -471,6 +478,7 @@ const FLOW_NODE_INPUT_KEYS: readonly (keyof FlowNodeInputs)[] = [
     'notStartedLabel',
     'notTaken',
     'unreached',
+    'reached',
     'reused',
     'loopView',
     'itemNamedBySelector',

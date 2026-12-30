@@ -26701,6 +26701,7 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         runProvenance: ({ run }) => `État de l’étape · ${run}`,
         retryCount: ({ count }) => `Réessai ×${count}`,
         moveHere: "Déplacer ici",
+        dropHere: "Dépose ici",
         inputs: "Entrées",
         defaults: "Valeurs par défaut",
         roles: "Rôles",

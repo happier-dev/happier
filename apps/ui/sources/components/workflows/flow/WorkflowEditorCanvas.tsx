@@ -52,7 +52,6 @@ import type { ZoomSize } from '@/components/ui/media/zoom/zoomGeometry';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { SurfaceCard } from '@/components/ui/cards/SurfaceCard';
-import { GlassSurface } from '@/components/ui/glass/GlassSurface';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { InlineTextField } from '@/components/ui/text/InlineTextField';
@@ -68,8 +67,10 @@ import { parseThemeColor } from '@/theme/parseThemeColor';
 import { WORKFLOW_BLOCK_KIND_GLYPH } from '../presentation/workflowBlockKindGlyph';
 import { WorkflowAddBlockMenu } from '../editor/WorkflowAddBlockMenu';
 import { WorkflowAgentChangeTint } from '../editor/WorkflowAgentChangeTint';
+import { workflowEditorStyles } from '../editor/workflowEditorStyles';
 import { addWorkflowEditorBlock } from '../editor/WorkflowBlockListEditor';
 import { resolveWorkflowStepAgentId, useWorkflowStepEngineSummary, WorkflowRetryPill } from '../editor/WorkflowBlockSummary';
+import { WorkflowFloatingBar } from '../editor/stepIo/WorkflowFloatingBar';
 import { WorkflowBlockActionsMenu, type WorkflowBlockAction } from '../editor/WorkflowBlockActionsMenu';
 import type { WorkflowSettingsPart } from '../editor/workflowSettingsReveal';
 import {
@@ -139,8 +140,11 @@ type Props = Readonly<{
   runId: string | null;
   runTitle?: string;
   runContinuation?: React.ReactNode;
-  /** The Run is shown on purpose (a test, a debugged Run), with what a step it never reached says once it ended. */
-  runShown?: Readonly<{ unreachedLabel?: string }>;
+  /**
+   * The Run is shown on purpose (a test, a debugged Run), with what a step it never reached says once it ended.
+   * `onlyRun`: the drawing shows that Run and takes no new steps (a test while it runs, a debugged Run until Exit).
+   */
+  runShown?: Readonly<{ unreachedLabel?: string; onlyRun?: true }>;
   /** The room a bar floating over the top of the drawing takes from it. */
   topInsetPx?: number;
   runDefinition?: WorkflowDefinitionV1 | null;
@@ -222,7 +226,8 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
   const draftId = draftStore.get().draftId;
   const editable = props.editable !== false;
   const touchViewport = editable && props.touchViewport === true;
-  const dragScope = editable && !touchViewport ? (props.dragScope ?? null) : null;
+  const takesSteps = editable && props.runShown?.onlyRun !== true;
+  const dragScope = takesSteps && !touchViewport ? (props.dragScope ?? null) : null;
   const carryingNow = usePointerCarriedBlock(runtime, draftId, dragScope !== null);
   // Carrying state is consumed only by connection slots; keeping it in a readable store prevents
   // drag/Move transitions from invalidating `canvasEdit` or re-rendering any untouched node cards.
@@ -317,10 +322,10 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
   const cardEdit = React.useMemo((): WorkflowCanvasCardEdit => ({
     open: openNode,
     rename: renameFromMenu,
-    move: touchViewport ? carryingStore.set : undefined,
+    move: touchViewport && takesSteps ? carryingStore.set : undefined,
     context: { readDraft: readDraftForMenu, onChange: changeFromMenu, onSelect: selectFromMenu, onBlockRemoved: reportRemoval },
     copyYaml: props.onCopyBlockYaml,
-  }), [carryingStore, changeFromMenu, openNode, props.onCopyBlockYaml, readDraftForMenu, renameFromMenu, reportRemoval, selectFromMenu, touchViewport]);
+  }), [carryingStore, changeFromMenu, openNode, props.onCopyBlockYaml, readDraftForMenu, renameFromMenu, reportRemoval, selectFromMenu, takesSteps, touchViewport]);
   const renderMenu = React.useCallback((node: WorkflowFlowNode, block: WorkflowBlock | undefined) => {
     return block === undefined || !isOwnNode(node) ? null : (
       <WorkflowCanvasCardMenu block={block} edit={cardEdit} testID={`${testIDPrefix}-node-${node.nodeId}-actions`} />
@@ -350,8 +355,8 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
     [editable, projection],
   );
   const renderSlot = React.useCallback(
-    // A read-only map has no "+" between its steps.
-    (slot: HappierWorkMapSlot) => !editable ? null : (
+    // A read-only map, or one showing a Run, has no "+" between its steps.
+    (slot: HappierWorkMapSlot) => !takesSteps ? null : (
       <WorkflowCanvasSlot
         parentNodeId={slot.parentNodeId}
         index={slot.index}
@@ -375,7 +380,7 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
       carryingStore,
       clearMove,
       draftStore,
-      editable,
+      takesSteps,
       handleRequestPromptFocus,
       onChange,
       onSelectBlock,
@@ -755,7 +760,7 @@ function WorkflowCanvasZoomControls({
   const buttonSize = zoom === undefined ? 44 : 28;
   const percent = zoom === undefined ? null : t('workflows.canvas.zoom', { percent: Math.round(zoom * 100) });
   return (
-    <GlassSurface surfaceGroup="floating" style={[styles.zoomPill, zoom === undefined ? styles.zoomPillTouch : null]}>
+    <WorkflowFloatingBar radius={999} style={[styles.zoomPill, zoom === undefined ? styles.zoomPillTouch : null]}>
       <IconButton
         testID={`${testIDPrefix}-zoom-out`}
         iconName="minus"
@@ -810,7 +815,7 @@ function WorkflowCanvasZoomControls({
           </Text>
         </>
       )}
-    </GlassSurface>
+    </WorkflowFloatingBar>
   );
 }
 
@@ -974,6 +979,9 @@ const WorkflowCanvasSlot = React.memo(function WorkflowCanvasSlot(
       draftStore={draftStore}
       canMove={canMove}
       apply={apply}
+      testID={testID}
+      empty={count === 0}
+      carrying={carrying !== null}
     >
       {content}
     </WorkflowCanvasDropTarget>
@@ -1009,6 +1017,11 @@ const WorkflowCanvasDropTarget = React.memo(function WorkflowCanvasDropTarget(
     draftStore: WorkflowEditorDraftStore;
     canMove: (blockId: string) => boolean;
     apply: (blockId: string) => boolean;
+    testID: string;
+    /** An empty list's one place, which says in words what it takes. */
+    empty: boolean;
+    /** A step is held: the connection is a place for it. */
+    carrying: boolean;
     children: React.ReactNode;
   }>,
 ): React.ReactElement {
@@ -1023,7 +1036,7 @@ const WorkflowCanvasDropTarget = React.memo(function WorkflowCanvasDropTarget(
     id: targetId,
     scope: carry.scope,
     acceptedKinds: ['workflow-block'],
-    getBounds: () => readWindowBounds(toTreeDropMeasurableRef(host.current)),
+    getBounds: () => reachAround(readWindowBounds(toTreeDropMeasurableRef(host.current))),
     resolve: ({ item }) => {
       if (item.kind !== 'workflow-block' || item.draftId !== carry.draftId) {
         return refused('workflow_block_other_draft', t('entityDragDrop.reasons.generic'));
@@ -1053,11 +1066,42 @@ const WorkflowCanvasDropTarget = React.memo(function WorkflowCanvasDropTarget(
   });
   const over = useEntityDropTargetState(carry.runtime, targetId)?.admission?.status === 'allowed';
   return (
-    <View ref={hostRef as React.Ref<View>} style={over ? styles.dropOver : null}>
-      {props.children}
+    <View ref={hostRef as React.Ref<View>}>
+      {props.carrying
+        ? <WorkflowCanvasDropPlace testID={props.testID} over={over} empty={props.empty} />
+        : props.children}
     </View>
   );
 });
+
+/**
+ * The connection's (+) while a step is carried. The one that would take it opens into the words "Drop here";
+ * the others step back (lab `.wc-plus.hot`, `.wc-slot.hot`).
+ */
+const WorkflowCanvasDropPlace = React.memo(function WorkflowCanvasDropPlace(
+  props: Readonly<{ testID: string; over: boolean; empty: boolean }>,
+): React.ReactElement {
+  const { theme } = useUnistyles();
+  const words = props.over ? t('workflows.canvas.dropHere') : props.empty ? t('workflows.page.blocks.paletteTitle') : null;
+  return (
+    <View testID={props.testID} style={[props.empty ? workflowEditorStyles.placeAdd : workflowEditorStyles.connectionAdd,
+      words === null ? null : styles.dropWords, props.over ? styles.dropOver : styles.dropResting]}>
+      <Icon name="plus" size={props.empty ? ICON_SIZE.xs : ICON_SIZE.xxs}
+        color={props.over ? theme.colors.text.primary : theme.colors.text.secondary} />
+      {words === null ? null : (
+        <Text numberOfLines={1} style={[workflowEditorStyles.placeAddLabel, props.over ? styles.dropOverLabel : null]}>{words}</Text>
+      )}
+    </View>
+  );
+});
+
+/** A held step is caught near its place, not only on the small (+): beside it as far as the opened place, half a step gap above and below. */
+function reachAround(bounds: ReturnType<typeof readWindowBounds>): ReturnType<typeof readWindowBounds> {
+  if (bounds === null) return null;
+  const x = bounds.height * 4;
+  const y = bounds.height * 0.9;
+  return { x: bounds.x + bounds.width / 2 - x, y: bounds.y - y, width: 2 * x, height: bounds.height + 2 * y };
+}
 
 /**
  * A step of this draft held by its card: the carry names the step, the drop is the canvas's. On web the whole card is
@@ -1081,6 +1125,7 @@ const WorkflowCanvasGrip = React.memo(function WorkflowCanvasGrip(
   const { carry, block } = props;
   const sourceId = `${props.testIDPrefix}-grip-${block.id}:${carry.instance}`;
   const label = workflowBlockCardName(block);
+  const subtitle = block.kind === 'step' ? null : workflowBlockCardSubtitle(block, label);
   const host = React.useRef<unknown>(null);
   useEntityDragSource(carry.runtime, {
     id: sourceId,
@@ -1092,7 +1137,8 @@ const WorkflowCanvasGrip = React.memo(function WorkflowCanvasGrip(
       blockId: block.id,
     }),
     isCurrent: () => true,
-    describe: () => ({ title: label }),
+    // The carried card is the step's own: its mark, its name, what it runs.
+    describe: () => ({ title: label, ...(subtitle === null ? {} : { subtitle }), renderMark: () => props.children }),
     getBounds: () => readWindowBounds(toTreeDropMeasurableRef(host.current)),
   });
   const dragDom = useEntityDragDomBinding({
@@ -1109,11 +1155,19 @@ const WorkflowCanvasGrip = React.memo(function WorkflowCanvasGrip(
     [dragDom],
   );
   const { active } = useEntityDragSourceState(carry.runtime, sourceId);
+  // The whole card is what is carried, and the map draws it, so the map's card element is the one that fades.
+  React.useLayoutEffect(() => {
+    const card = active ? readCardElement(host.current) as Readonly<{ style?: { opacity: string } }> | null : null;
+    if (!card?.style) return undefined;
+    const { style } = card;
+    style.opacity = String(HAPPIER_CARRIED_SOURCE_OPACITY);
+    return () => { style.opacity = ''; };
+  }, [active]);
   return (
     <View
       ref={hostRef as React.Ref<View>}
       testID={`${props.testIDPrefix}-grip-${block.id}`}
-      style={[GRAB_CURSOR_STYLE, active ? styles.gripCarried : null]}
+      style={GRAB_CURSOR_STYLE}
     >
       {props.children}
     </View>
@@ -1259,7 +1313,6 @@ const styles = StyleSheet.create((theme) => ({
     height: 36,
     paddingLeft: theme.space.s4,
     paddingRight: theme.space.s12,
-    borderRadius: 999,
   },
   zoomPillTouch: { height: 44 },
   fitAction: {
@@ -1288,11 +1341,14 @@ const styles = StyleSheet.create((theme) => ({
   frame: { width: '100%' },
   // A zoomed map keeps its unscaled layout box, which must not widen the page; at rest a selected card's ring may pass the edge.
   frameScaled: { overflow: 'hidden' },
-  gripCarried: { opacity: HAPPIER_CARRIED_SOURCE_OPACITY },
+  dropResting: { opacity: 0.55 },
+  dropWords: { flexDirection: 'row', gap: theme.space.s6, minWidth: 132, width: 'auto', paddingHorizontal: theme.space.s12 },
   dropOver: {
-    borderRadius: theme.borderRadius.sm,
-    backgroundColor: theme.colors.surface.selected,
+    borderWidth: 1.5,
+    borderColor: parseThemeColor(theme.colors.text.primary)?.alpha(0.62).rgb().string() ?? theme.colors.border.strong,
+    backgroundColor: theme.colors.surface.base,
   },
+  dropOverLabel: { color: theme.colors.text.primary },
   startsHead: {
     flexDirection: 'row',
     alignItems: 'center',

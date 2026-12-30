@@ -26563,6 +26563,7 @@ const es = translated(workflowValueReferenceTranslations.es, {
         runProvenance: ({ run }) => `Estado del paso · ${run}`,
         retryCount: ({ count }) => `Reintentar ×${count}`,
         moveHere: "Mover aquí",
+        dropHere: "Suelta aquí",
         inputs: "Entradas",
         defaults: "Valores predeterminados",
         roles: "Roles",
