@@ -458,14 +458,19 @@ describe('SDKToLogConverter core conversion', () => {
           usage: { input_tokens: 10, output_tokens: 5, context_usage_scope: 'turn_aggregate' },
         },
       });
-      expect(logMessage?.message?.usage).not.toHaveProperty('context_window_tokens');
+      expect(logMessage).not.toHaveProperty('message.usage.context_window_tokens');
     });
 
     it('uses the new main model result before receiving its context occupancy', () => {
-      const assistant = (model: string, inputTokens: number): SDKAssistantMessage => ({
-        type: 'assistant',
-        message: { role: 'assistant', model, content: [], usage: { input_tokens: inputTokens, output_tokens: 1 } },
-      });
+      const assistant = (model: string, inputTokens: number): SDKAssistantMessage => {
+        const message = {
+          role: 'assistant' as const,
+          model,
+          content: [],
+          usage: { input_tokens: inputTokens, output_tokens: 1 },
+        };
+        return { type: 'assistant', message };
+      };
       const result: SDKResultMessage = {
         type: 'result',
         subtype: 'success',
@@ -491,7 +496,7 @@ describe('SDKToLogConverter core conversion', () => {
       expect(logMessage).toMatchObject({
         message: { model: 'claude-haiku-4-5', usage: { context_window_tokens: 200_000 } },
       });
-      expect(logMessage?.message?.usage).not.toHaveProperty('context_used_tokens');
+      expect(logMessage).not.toHaveProperty('message.usage.context_used_tokens');
     });
 
     it('does not use result usage telemetry as the next conversation parent', () => {
