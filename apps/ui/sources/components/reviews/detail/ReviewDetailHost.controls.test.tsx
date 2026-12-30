@@ -118,14 +118,16 @@ it('leads with one Implement primary while findings await, and keeps selection b
 });
 
 it.each([
-  { name: 'shows a fixed finding as Fixed, counts it on its chip and never offers to implement it again', paginated: false },
+  { name: 'shows the implementation commit as history without a Fixed filter or another implementation', paginated: false },
   { name: 'keeps New round in the menu', paginated: true },
-])('$name', async ({ paginated }) => {
+])('recorded implementation history - $name', async ({ paginated }) => {
   const reviewId = paginated ? 'paged-decision-review' : 'fixed-finding-review';
   const roundSummary = 'Captured round verification';
+  const implementationCommit = 'a'.repeat(40);
   const fixed = buildReviewCommentFixture({ id: 'fixed-root', threadId: 'fixed-root', reviewId,
     accountId: 'alice', state: 'resolved', reviewTriageStatus: 'accept', roundOrdinal: 1, findingIdentity: '8'.repeat(64),
-    finding: { id: 'fixed-finding', title: 'Fixed finding', summary: 'Already fixed', severity: 'high', category: 'correctness' } });
+    finding: { id: 'fixed-finding', title: 'Fixed finding', summary: 'Already fixed', severity: 'high', category: 'correctness' },
+    evidence: [{ kind: 'commit', sha: implementationCommit }] });
   const pending = buildReviewCommentFixture({ id: 'still-pending', threadId: 'still-pending', reviewId,
     accountId: 'alice', state: 'open', roundOrdinal: 1, findingIdentity: '9'.repeat(64),
     finding: { id: 'still-pending-finding', title: 'Pending finding', summary: 'Waiting', severity: 'medium', category: 'correctness' } });
@@ -194,8 +196,7 @@ it.each([
       return;
     }
     const row = screen.findAllByType(ReviewFindingRow).find(item => item.props.rowId === fixed.id)!;
-    // The fixed row reads Fixed and offers no decision (Implement) control.
-    expect(row.props.resolution).toBe(t('reviewWalkthrough.detail.fixed'));
+    expect(row.props.resolution).toBe(t('reviewWalkthrough.detail.fixedIn', { sha: implementationCommit.slice(0, 7) }));
     expect(row.props.decisionEditable).toBe(false);
     // Nothing is left to implement and one finding still waits: no header primary, no Implement anywhere.
     const view = screen.findByType(ReviewDetailView);
@@ -203,7 +204,7 @@ it.each([
     expect(view.props.menu.some((item: { id: string }) => item.id === 'implement')).toBe(false);
     // Totals belong to the filter chips; the shared glance keeps the verdict followed by the round's facts.
     expect(screen.findHostByTestId('review-findings:filter:all')?.props.accessibilityLabel).toBe(`${t('common.all')} 2`);
-    expect(screen.findHostByTestId('review-findings:filter:fixed')?.props.accessibilityLabel).toBe(`${t('reviewWalkthrough.detail.fixed')} 1`);
+    expect(screen.findHostByTestId('review-findings:filter:fixed')).toBeNull();
     const facts = screen.findHostByTestId('review-detail:facts');
     expect(facts?.children).toEqual([roundSummary]);
     const verdict = screen.findHostByTestId('review-detail:glance');

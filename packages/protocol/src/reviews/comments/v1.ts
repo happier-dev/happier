@@ -6,6 +6,7 @@ import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
 
 import { StoredJsonContentEnvelopeSchema } from '../../storage/storedJsonContentEnvelope.js';
 import { ScmCommitOidSchema } from '../../scm/commitPublication.js';
+import { ScmComparisonCaptureInputSchema } from '../../scm/diffSummary.js';
 import { ReviewFindingSeveritySchema, ReviewFindingScopeAttributionSchema } from '../reviewFindingClassification.js';
 import { ReviewFindingExtensionsSchema } from '../findingExtensions.js';
 import { ReviewFindingContentSchema } from '../ReviewFinding.js';
@@ -320,20 +321,78 @@ const ReviewCommentSuggestionReasonV1Schema = lazyZodSchema(() => z.discriminate
 
 export const REVIEW_COMMENT_SUGGESTION_REASONS_EXTENSION_V1 = 'happier.review.suggestion-reasons';
 
+export const ReviewFindingCheckedComparisonV1Schema = lazyZodSchema(() => z.strictObject({
+  id: z.nonoptional(ScmComparisonCaptureInputSchema.shape.comparisonId),
+  /** Also names the immutable revision if the captured working tree had no changes. */
+  commit: z.optional(ScmCommitOidSchema),
+}));
+export const ReviewFindingCheckedVersionV1Schema = lazyZodSchema(() => z.strictObject({
+  comparison: ReviewFindingCheckedComparisonV1Schema,
+  bodyVersion: z.number().check(z.int(), z.positive()),
+  expectedServerRevision: z.number().check(z.int(), z.positive()),
+}));
+export type ReviewFindingCheckedVersionV1 = z.infer<typeof ReviewFindingCheckedVersionV1Schema>;
+
 const ReviewCommentStoredSuggestionReasonV1Schema = lazyZodSchema(() => z.strictObject({
   at: ReviewCommentDispositionNoteV1Schema.shape.at,
   value: ReviewCommentSuggestionReasonV1Schema,
+  checkedFinding: z.optional(ReviewFindingCheckedVersionV1Schema),
 }));
+
+function readStoredReviewCommentSuggestionReasonV1(
+  comment: Pick<ReviewCommentV1, 'dispositionNotes' | 'extensions'>,
+  actorKey: string,
+) {
+  const note = comment.dispositionNotes?.[actorKey];
+  if (!note) return undefined;
+  const entry = readRecord(comment.extensions?.[REVIEW_COMMENT_SUGGESTION_REASONS_EXTENSION_V1])[actorKey];
+  const result = ReviewCommentStoredSuggestionReasonV1Schema.safeParse(entry);
+  return result.success && result.data.at === note.at ? result.data : undefined;
+}
 
 export function readReviewCommentSuggestionReasonV1(
   comment: Pick<ReviewCommentV1, 'dispositionNotes' | 'extensions'>,
   actorKey: string,
 ): z.infer<typeof ReviewCommentSuggestionReasonV1Schema> | undefined {
-  const note = comment.dispositionNotes?.[actorKey];
-  if (!note) return undefined;
-  const entry = readRecord(comment.extensions?.[REVIEW_COMMENT_SUGGESTION_REASONS_EXTENSION_V1])[actorKey];
-  const result = ReviewCommentStoredSuggestionReasonV1Schema.safeParse(entry);
-  return result.success && result.data.at === note.at ? result.data.value : undefined;
+  return readStoredReviewCommentSuggestionReasonV1(comment, actorKey)?.value;
+}
+
+export type ReviewFindingFixCheckV1 = { kind: 'checked' } | { kind: 'reopened'; reason: string };
+
+export function latestReviewFindingStateTransitionV1(comment: Pick<ReviewCommentV1, 'transitions'>) {
+  for (let index = comment.transitions.length - 1; index >= 0; index -= 1) {
+    const change = comment.transitions[index]!;
+    if (change.fromState !== change.toState) return change;
+  }
+  return undefined;
+}
+
+/** A check belongs to the confirmed finding body and the opened comparison's exact edition. */
+export function readReviewFindingFixCheckV1(
+  comment: Pick<ReviewCommentV1, 'state' | 'bodyVersion' | 'transitions' | 'dispositions' | 'dispositionNotes' | 'extensions'>,
+  opened: Readonly<{ reviewedHead?: string; comparisonId?: string }>,
+  implementationRunIds?: readonly string[],
+): ReviewFindingFixCheckV1 | undefined {
+  const transition = latestReviewFindingStateTransitionV1(comment);
+  const by = transition?.transitionedBy;
+  if (comment.state === 'open' && transition?.fromState === 'resolved' && transition.toState === 'open'
+      && transition.reason && by?.kind === 'workflow' && implementationRunIds?.includes(by.runId)) {
+    return { kind: 'reopened', reason: transition.reason };
+  }
+  if (comment.state !== 'resolved' || transition?.toState !== 'resolved') return undefined;
+  const fixer = formatReviewCommentActorDispositionKey(transition.transitionedBy);
+  for (const [key, note] of Object.entries(comment.dispositionNotes ?? {})) {
+    if (comment.dispositions[key] !== 'suggest_ignore' || note.by.kind !== 'workflow' || !note.by.executionRunId || key === fixer) continue;
+    const entry = readStoredReviewCommentSuggestionReasonV1(comment, key);
+    const checked = entry?.checkedFinding;
+    if (entry?.value.kind === 'already_fixed' && checked?.bodyVersion === comment.bodyVersion
+        && checked.expectedServerRevision >= (transition.serverRevision ?? 1)
+        && (checked.comparison.id === opened.comparisonId
+          || (checked.comparison.commit && checked.comparison.commit === opened.reviewedHead))) {
+      return { kind: 'checked' };
+    }
+  }
+  return undefined;
 }
 
 function validateReviewCommentDispositionNotesV1(

@@ -26,7 +26,7 @@ import type { ReadRepositoryCheckpointTranscriptPage } from '../checkpoints/read
 import { recoverRepositoryCheckpointEvidence } from '../checkpoints/recoverRepositoryCheckpointEvidence';
 import { readPullRequestComparison, type ReadPullRequestComparisonPage } from './readPullRequestComparisonPage';
 import type { ScmDiffSummaryPromptFile } from '@/agent/runtime/bridges/executionRun/kinds/scmDiffSummary/buildDiffSummaryPrompt';
-import { materializeGitRepositoryCheckpoint } from '../checkpoints/materializeGitRepositoryCheckpoint';
+import { assertReadableGitRepositoryCheckpointTrees, materializeGitRepositoryCheckpoint } from '../checkpoints/materializeGitRepositoryCheckpoint';
 import { groupGitComparisonPatchSections } from '@happier-dev/cli-common/scm/gitComparisonOutput';
 import { parseUnifiedDiffHunks } from '@happier-dev/protocol/diff/hunks';
 import { projectCapturedComparisonIndex } from './projectCapturedComparison';
@@ -453,6 +453,20 @@ export async function readCapturedScmComparisonPage(requested: ReadCapturedScmCo
   const selected = readScmComparisonOperations();
   if (selected) return selected.page(input);
   return withCapturedScmComparison(input, async (captured, reader) => {
+    if (input.projection.openEndpoints) {
+      const { endpoints, inventory, repository } = captured.comparison;
+      try {
+        if (reader.stored.workspaceReturn || !endpoints.before || !endpoints.after || inventory.state !== 'complete') {
+          throw new Error(inventory.reasons.join('\n') || 'The captured comparison has no complete Git endpoints');
+        }
+        await assertReadableGitRepositoryCheckpointTrees({
+          cwd: repository.rootPath, endpoints: [endpoints.before, endpoints.after],
+        });
+      } catch (error) {
+        throw Object.assign(new Error(error instanceof Error ? error.message : 'The captured endpoint objects are unavailable'),
+          { code: 'DIFF_UNAVAILABLE' });
+      }
+    }
     const position = input.projection.path ? await reader.findFile(input.projection.path) : undefined;
     const filtered = Boolean(input.projection.path);
     return projectCapturedComparisonIndex(captured, {

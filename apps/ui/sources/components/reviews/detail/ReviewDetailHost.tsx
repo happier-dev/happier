@@ -99,7 +99,7 @@ import { readLastReviewCheckFix, rememberAcceptedReviewCheckFix } from '@/sync/d
 import { useWorkflowComposerStart } from '@/components/workflows/run/useWorkflowComposerStart';
 import { useWorkflowRunComposerModal } from '@/components/workflows/run/useWorkflowRunComposerModal';
 import { presentWorkflowRunPlacementSelection } from '@/components/workflows/run/presentWorkflowRunPlacementSelection';
-import { reviewFindingCheckerVerdict, reviewFindingDecidedNote, reviewFindingFacts, reviewFindingFixCheck, reviewFindingSuggestions, reviewHistoryFacts, type ReviewFindingCheckerVerdict } from './reviewFindingFacts';
+import { reviewFindingCheckerVerdict, reviewFindingDecidedNote, reviewFindingFacts, reviewFindingSuggestions, reviewHistoryFacts, type ReviewFindingCheckerVerdict } from './reviewFindingFacts';
 import { projectReviewActivity, projectReviewFindingActivity, type ReviewActivityEvent } from './reviewActivity';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { useSessionRunControlAccess } from '@/components/sessions/shell/sessionViewStableSession';
@@ -264,12 +264,19 @@ function reviewersDoneOf(reviewers: readonly ReviewRoundReviewer[] | undefined) 
 }
 
 /** What a fixed finding says on its row and its page: the commit that fixed it once recorded (lab `detail-fixed`). */
-function reviewFindingFixedWords(fixCommit: string | null, checked: boolean): string {
-  if (checked) return t('reviewWalkthrough.detail.fixedChecked');
-  return fixCommit ? t('reviewWalkthrough.detail.fixedIn', { sha: formatCodeCommitShortOid(fixCommit) }) : t('reviewWalkthrough.detail.fixed');
+function reviewFindingFixedWords(row: DetailFindingRow): string | undefined {
+  if (hasCheckedFindingFix(row)) return t('reviewWalkthrough.detail.fixedChecked');
+  // The originating round may name the implementation commit as history.
+  const fixCommit = row.fixed && row.isFindingOriginRound ? row.fixCommit : null;
+  return fixCommit ? t('reviewWalkthrough.detail.fixedIn', { sha: formatCodeCommitShortOid(fixCommit) }) : undefined;
 }
 
 type DetailFindingRow = ReturnType<typeof useReviewFindingsModel>['rows'][number];
+
+function hasCheckedFindingFix(row: DetailFindingRow): boolean {
+  return row.fixed && row.fixCheck?.kind === 'checked';
+}
+
 /** What was marked fixed stays so when a round finds it again; the row then offers to open it. */
 function isFixedButFoundAgain(row: Pick<DetailFindingRow, 'fixed' | 'appearance'>): boolean {
   return row.fixed && row.appearance === 'still_there';
@@ -354,7 +361,6 @@ const ReviewDetailFindingRow = React.memo(function ReviewDetailFindingRow(props:
   viewerAccountId: string | null;
   names: ReadonlyMap<string, string> | null;
   checkerVerdict: ReviewFindingCheckerVerdict | undefined;
-  implementationRunIds: readonly string[] | undefined;
   titleForComment: (commentId: string) => string | undefined;
   onOpenFinding: (commentId: string) => void;
   suggestionReviewers: Parameters<typeof reviewFindingSuggestions>[1];
@@ -376,10 +382,9 @@ const ReviewDetailFindingRow = React.memo(function ReviewDetailFindingRow(props:
   const context = React.useMemo(() => props.serverId
     ? { reviewId: props.reviewId, commentId: row.rowId, serverId: props.serverId } : undefined,
   [props.reviewId, props.serverId, row.rowId]);
-  const fixCheck = React.useMemo(() => reviewFindingFixCheck(props.comment, props.implementationRunIds), [props.comment, props.implementationRunIds]);
   const facts = React.useMemo(() => [...reviewFindingFacts({ appearance: row.appearance, reworded: row.reworded, reopened: row.reopened && !row.fixed,
-    roundOrdinal: props.roundOrdinal, scopeAttribution: props.scopeAttribution, besidePreExisting: props.besidePreExisting, checkerVerdict: props.checkerVerdict, fixCheck }), ...props.historyFacts],
-  [fixCheck, row.appearance, row.reworded, row.reopened, row.fixed, props.roundOrdinal, props.scopeAttribution, props.besidePreExisting, props.checkerVerdict, props.historyFacts]);
+    roundOrdinal: props.roundOrdinal, scopeAttribution: props.scopeAttribution, besidePreExisting: props.besidePreExisting, checkerVerdict: props.checkerVerdict, fixCheck: row.fixCheck }), ...props.historyFacts],
+  [row.fixCheck, row.appearance, row.reworded, row.reopened, row.fixed, props.roundOrdinal, props.scopeAttribution, props.besidePreExisting, props.checkerVerdict, props.historyFacts]);
   const suggestions = expanded ? reviewFindingSuggestions(props.comment, props.suggestionReviewers) : [];
   return <ReviewFindingRow rowId={row.rowId} finding={row.finding} currentBodyMarkdown={row.currentBodyMarkdown}
     reviewContext={context} seenBefore={seenBefore} attribution={row.attribution} reviewers={row.reviewers}
@@ -392,7 +397,7 @@ const ReviewDetailFindingRow = React.memo(function ReviewDetailFindingRow(props:
       <ReviewFindingDecisionHistory key={props.comment.id} comment={props.comment}
         viewerAccountId={props.viewerAccountId} serverId={props.serverId} names={props.names} />
     </> : null}
-    resolution={row.fixed ? reviewFindingFixedWords(row.fixCommit, fixCheck?.kind === 'checked') : null} onDecide={props.onDecide}
+    resolution={reviewFindingFixedWords(row) ?? null} onDecide={props.onDecide}
     onReopen={isFixedButFoundAgain(row) ? props.onReopen : undefined}
     followUp={row.followUp ?? conversation?.followUp ?? null} threadEntries={row.threadEntries} pendingQuestion={props.pendingQuestion}
     expanded={expanded} onToggleExpanded={props.onToggleExpanded} askContext={row.askContext ?? conversation?.askContext ?? null}
@@ -750,10 +755,10 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   }, [record, roster]);
   const findingRound = React.useMemo(() => round && record ? { round: { reviewId: record.reviewId,
     roundOrdinal: round.ordinal, reviewerIds: round.reviewerIds, state: round.state,
-    comparisonCapture: round.comparisonCapture,
+    comparisonCapture: round.comparisonCapture, reviewedHead: round.reviewedHead, comparisonId: round.comparisonId,
     reviewerDisplayNames: round.reviewerDisplayNames, reviewerAgentIds: round.reviewerAgentIds,
     reviewerEngineIds: round.reviewerEngineIds }, comments: comments.comments,
-    roster, rounds: record.rounds } : undefined,
+    roster, rounds: record.rounds, implementationRunIds: record.implementationRunIds } : undefined,
   [comments.comments, record, roster, round]);
   const canControlDirectSessionRun = useSessionRunControlAccess(directRun?.sessionId ?? null, scope?.serverId);
   const directRunState = directRun ? questionRuns.runs.get(directRun.runId)?.run : undefined;
@@ -872,12 +877,12 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const previousFindingListRows = React.useRef<React.ComponentProps<typeof ReviewFindingsList>['rows']>([]);
   const findingListRows = React.useMemo(() => {
     const next = findings.rows.map(row => ({ rowId: row.rowId, title: row.finding.title,
-      severity: row.finding.severity, decision: row.decision, fixed: row.fixed, checkerVerdict: checkerVerdicts.get(row.rowId) }));
+      severity: row.finding.severity, decision: row.decision, fixed: hasCheckedFindingFix(row), checkerVerdict: checkerVerdicts.get(row.rowId) }));
     const rows = retainKeyedRows(previousFindingListRows.current, next, row => row.rowId);
     previousFindingListRows.current = rows;
     return rows;
   }, [checkerVerdicts, findings.rows]);
-  const fixedCount = React.useMemo(() => comments.cursor ? undefined : findings.rows.filter(row => row.fixed).length,
+  const fixedCount = React.useMemo(() => comments.cursor ? undefined : findings.rows.filter(hasCheckedFindingFix).length,
     [comments.cursor, findings.rows]);
   const openedFindingComment = openFinding && findingById.has(openFinding) ? commentById.get(openFinding) : undefined;
   const seenBefore = useReviewHistory({ reviewId: record?.reviewId ?? artifact.id,
@@ -1135,11 +1140,11 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       onToggleExpanded={toggleFinding} onAsk={onAsk} onCreateTask={canEdit ? onCreateTask : undefined}
       roundOrdinal={selectedRound} scopeAttribution={comment?.scopeAttribution} besidePreExisting={besidePreExisting}
       comment={comment} viewerAccountId={viewerAccountId} names={names}
-      checkerVerdict={checkerVerdicts.get(rowId)} implementationRunIds={implementationRunIds} titleForComment={titleForComment} onOpenFinding={openDuplicateFinding}
+      checkerVerdict={checkerVerdicts.get(rowId)} titleForComment={titleForComment} onOpenFinding={openDuplicateFinding}
       suggestionReviewers={suggestionReviewers}
       historyFacts={comment?.findingIdentity ? historyFactsByIdentity.get(comment.findingIdentity) ?? NO_FINDING_FACTS : NO_FINDING_FACTS}
       selection={selection} /> : null;
-  }, [besidePreExisting, canEdit, checkerVerdicts, commentById, expansion, findingById, historyFactsByIdentity, implementationRunIds, names, onAsk, onCreateTask, onDecide, onReopen,
+  }, [besidePreExisting, canEdit, checkerVerdicts, commentById, expansion, findingById, historyFactsByIdentity, names, onAsk, onCreateTask, onDecide, onReopen,
     openDuplicateFinding, pendingQuestionByRowId, reviewId, selectedRound, serverIdForRow, suggestionReviewers, titleForComment, toggleFinding, viewerAccountId]);
 
   if (!record) {
@@ -1211,7 +1216,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const findingFacts = (row: (typeof findings.rows)[number]) => {
     const comment = commentById.get(row.rowId);
     return [...reviewFindingFacts({ appearance: row.appearance, reworded: row.reworded, reopened: row.reopened && !row.fixed, roundOrdinal: selectedRound, scopeAttribution: comment?.scopeAttribution, besidePreExisting, checkerVerdict: checkerVerdicts.get(row.rowId),
-      fixCheck: reviewFindingFixCheck(comment, implementationRunIds) }),
+      fixCheck: row.fixCheck }),
       ...(comment?.findingIdentity ? historyFactsByIdentity.get(comment.findingIdentity) ?? [] : [])];
   };
   if (props.oneByOne && canEdit && !embedded && !pushedFindingId) {
@@ -1271,6 +1276,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     const comment = commentById.get(row.rowId);
     const suggestions = reviewFindingSuggestions(comment, suggestionReviewers);
     const reopenBar = canEdit && isFixedButFoundAgain(row);
+    const resolution = reviewFindingFixedWords(row);
     const decisionBar = reopenBar || (row.decision !== null && row.decisionEditable !== false);
     // The pushed finding is its own page (lab `detail-finding-390`): its title is the page title under its severity
     // and place in the Review, its facts line names where and who, and its decision waits in the bottom bar. The
@@ -1286,7 +1292,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
               // Its place is known once every finding is loaded.
               comments.cursor ? null : t('reviewWalkthrough.detail.findingPosition', { index: index + 1, total: findings.rows.length }))}
             // A fixed finding says so on its own page, as its row does.
-            meta={[...(row.fixed ? [{ key: 'fixed', icon: 'check-circle' as const, text: reviewFindingFixedWords(row.fixCommit, reviewFindingFixCheck(comment, implementationRunIds)?.kind === 'checked') }] : []),
+            meta={[...(resolution ? [{ key: 'fixed', icon: 'check-circle' as const, text: resolution }] : []),
               ...(location ? [{ key: 'location', text: location, mono: true }] : []),
               ...(row.attribution ? [{ key: 'attribution', text: row.attribution.label }] : []),
               ...facts.map(fact => ({ key: `fact:${fact}`, text: fact }))]} />

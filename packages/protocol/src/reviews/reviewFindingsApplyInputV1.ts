@@ -64,19 +64,18 @@ Dismiss an invalid finding with reviews.comments.transition toState "dismissed" 
 export const REVIEW_FINDINGS_VERIFY_AND_FIX_INSTRUCTIONS_V1 = buildReviewFindingsFixInstructionsV1(false);
 
 export function buildReviewFindingsFixInstructionsV1(checkFix: boolean): string {
-  const evidence = checkFix
-    ? 'Commit the fix before resolving any finding. Give its exact commit as evidence [{"kind":"commit","sha":"<full commit sha>"}].'
-    : 'If you committed the fix, give that commit as evidence [{"kind":"commit","sha":"<full commit sha>"}]. If you did not commit it, give a short reason and no commit evidence; never name a commit that does not contain the fix.';
+  const evidence = 'If you committed the fix, give that commit as evidence [{"kind":"commit","sha":"<full commit sha>"}]. If you did not commit it, give a short reason and no commit evidence; never name a commit that does not contain the fix.';
+  const next = checkFix ? ' The independent checker will read the captured edition after your fix.' : '';
   return `${REVIEW_FINDINGS_VERIFY_INSTRUCTIONS_V1}
 Only the findings given here were accepted for this fix. The Review can hold others that nobody has decided on yet: do not fix them and do not change their state. Mention one in your report if it matters.
-Fix the valid findings and validate the change. Then resolve all fixed comments together with one reviews.comments.bulkTransition toState "resolved" and each comment's current revision in expectedServerRevisions. ${evidence} Report what was verified, fixed, dismissed, or could not be completed.`;
+Fix the valid findings and validate the change. Then resolve all fixed comments together with one reviews.comments.bulkTransition toState "resolved" and each comment's current revision in expectedServerRevisions. ${evidence}${next} Report what was verified, fixed, dismissed, or could not be completed.`;
 }
 
 export const REVIEW_FINDINGS_VERIFY_ONLY_INSTRUCTIONS_V1 = buildReviewFindingsVerifyInstructionsV1(false);
 
 export function buildReviewFindingsVerifyInstructionsV1(checkFix: boolean): string {
   const decision = checkFix
-    ? 'Leave the finding’s triage unchanged. If a finding already marked resolved is still present in the commit, reopen it with reviews.comments.transition. Set expectedState "resolved" and toState "open", include a concrete reason, the current expectedServerRevision and a stable clientMutationId. Do not send reviewTriageStatus.'
+    ? 'Leave the finding’s triage unchanged. If a finding already marked resolved is still present in the captured edition, reopen it with reviews.comments.transition. Set expectedState "resolved" and toState "open", include a concrete reason, the current expectedServerRevision and a stable clientMutationId. Do not send reviewTriageStatus.'
     : 'The person decides what to fix or ignore. Leave the finding’s state and triage unchanged.';
   const readComments = checkFix
     ? 'Use the supplied durable comments, which were read after the fix. On a revision conflict, refetch the finding if available and report any verdict you cannot save.'

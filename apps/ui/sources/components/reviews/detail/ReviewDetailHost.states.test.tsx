@@ -3,7 +3,7 @@ import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { standardCleanup } from '@/dev/testkit';
 import { t } from '@/text';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
-import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
+import { REVIEW_COMMENT_SUGGESTION_REASONS_EXTENSION_V1, type ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import type { ActionActorV1 } from '@happier-dev/protocol/actions/actionActorV1';
 import {
   createSessionFilesViewFixture,
@@ -435,4 +435,44 @@ it('says which commit fixed a resolved finding on its row (lab detail-fixed: "Fi
   } finally {
     await screen.unmount();
   }
+});
+
+it('keeps an earlier fix checked only on the saved Review version that was confirmed', async () => {
+  const reviewId = 'checked-review-version';
+  const checkedCommit = 'a'.repeat(40);
+  const verifier = { kind: 'workflow' as const, runId: 'workflow', executionRunId: 'checker' };
+  const reviewerIds = ['step-1-reviewer-1'];
+  const checked: ReviewCommentV1 = {
+    ...buildReviewCommentFixture({
+      id: 'checked-finding', reviewId, accountId: 'alice', state: 'resolved', reviewTriageStatus: 'accept',
+      roundOrdinal: 1, findingIdentity: 'c'.repeat(64), serverRevision: 3,
+      finding: { id: 'finding', title: 'Validate input before use', summary: 'Reject invalid input.',
+        severity: 'high', category: 'correctness' },
+      appearances: [{ roundOrdinal: 1, runId: 'reviewer-run', reviewerId: reviewerIds[0]! }],
+      transitions: [{ transitionId: 'resolve', fromState: 'open', toState: 'resolved', transitionedAt: 2,
+        transitionedBy: { kind: 'user', userId: 'alice' }, serverRevision: 2 }],
+      dispositions: { 'workflow:workflow:executionRun:checker': 'suggest_ignore' },
+    }),
+    dispositionNotes: { 'workflow:workflow:executionRun:checker': { by: verifier, at: 3, reason: 'Validated the fix.' } },
+    extensions: { [REVIEW_COMMENT_SUGGESTION_REASONS_EXTENSION_V1]: {
+      'workflow:workflow:executionRun:checker': { at: 3, value: { kind: 'already_fixed' },
+        checkedFinding: { comparison: { id: 'a'.repeat(64), commit: checkedCommit }, expectedServerRevision: 2, bodyVersion: 1 } },
+    } },
+  };
+  const screen = await renderReview({
+    reviewId, state: 'completed', comments: [checked],
+    earlierRound: { ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds, runs: [], reviewedHead: checkedCommit },
+    round: { ordinal: 2, startedAt: 4, finishedAt: 5, reviewedHead: 'b'.repeat(40) },
+  });
+  const fixedChecked = t('reviewWalkthrough.detail.fixedChecked');
+  const notFound = t('reviewWalkthrough.detail.notFoundInRound', { round: 2 });
+  try {
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(notFound));
+    expect(screen.getTextContent()).not.toContain(fixedChecked);
+    await screen.pressByTestIdAsync('review-detail:round:1');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(fixedChecked));
+    await screen.pressByTestIdAsync('review-detail:round:2');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(notFound));
+    expect(screen.getTextContent()).not.toContain(fixedChecked);
+  } finally { await screen.unmount(); }
 });

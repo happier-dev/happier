@@ -9,6 +9,7 @@ import { normalizeId } from '../inputReading.js';
 import { readReviewFixWorkspaceWriteRefusalV1 } from '../../../reviews/reviewApplyV1.js';
 import type { AdmittedActionInputById } from '../../actionSpecs.js';
 import type { SessionTargetV1 } from '../../sessionTargetV1.js';
+import { matchesAdmittedReviewVerificationSuggestion } from '../../../reviews/reviewRoundBindingV1.js';
 import { publishesReviewDecisionV1, type ReviewCommentV1 } from '../../../reviews/comments/v1.js';
 import { reviewCommentFindingScopeV1 } from '../../../reviews/comments/findingIdentity.js';
 import { reviewTriageNeedsDecisionV1 } from '../../../reviews/reviewTriageStatus.js';
@@ -270,7 +271,16 @@ export async function dispatchReviewDispatch1(inv: Pick<CoreInvocation, 'actionI
           };
         }
         const serverId = normalizeId(ctx.serverId) || null;
+        const verification = detachedWorkflowRunId && reviewCommentActionId === 'reviews.comments.setDisposition'
+          && matchesAdmittedReviewVerificationSuggestion(ctx.reviewVerification, reviewCommentActionId, reviewCommentInput)
+          ? ctx.reviewVerification : undefined;
+        const checkedFinding = typeof data.commentId === 'string' ? verification?.checkedFindings?.[data.commentId] : undefined;
+        if (verification?.comparisonUnavailableReason) {
+          const reason = typeof data.reason === 'string' ? `${data.reason}\n` : '';
+          reviewCommentInput = { ...data, reason: `${reason}${verification.comparisonUnavailableReason}` };
+        }
         const requestContext = {
+          ...(checkedFinding ? { checkedFinding } : {}),
           ...(serverId ? { serverId } : {}),
           ...(reviewCommentPrincipal ? { reviewCommentPrincipal } : {}),
           ...(ctx.externalActionCredential ? { context: ctx } : {}),

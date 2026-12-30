@@ -396,7 +396,8 @@ async function runLocalScmAction(params: ExecuteScmActionOperationParams & Reado
             const admitSource = (source: ScmComparison['source']) => admitReviewScope(params, { cwd: authorized.cwd,
                 ...(request.sessionId ? { sessionId: request.sessionId } : {}),
                 ...(typeof source.sessionId === 'string' ? { sourceSessionId: source.sessionId } : {}) });
-            if (!request.comparisonId && (!request.source || !await admitSource(request.source))) return unavailable;
+            const opensEndpoints = request.projection?.kind === 'index' && request.projection.openEndpoints === true;
+            if ((!request.comparisonId || opensEndpoints) && (!request.source || !await admitSource(request.source))) return unavailable;
             const admittedSourceRead = scmRpcOperationContextStorage.getStore()?.context.localActionContext?.scmPullRequestComparisonRead;
             const readPullRequestComparisonPage = admittedSourceRead && !request.comparisonId && request.source?.kind === 'pullRequest'
                 && sameStrictJsonValue(admittedSourceRead.sourceAction, request.source.locator.sourceAction)
@@ -410,7 +411,7 @@ async function runLocalScmAction(params: ExecuteScmActionOperationParams & Reado
                 if (request.comparisonId && request.projection) {
                     const page = await readCapturedScmComparisonPage({ ...request, comparisonId: request.comparisonId,
                         cwd: authorized.cwd, projection: request.projection });
-                    if (page.success && !await admitSource(page.comparison.source)) return unavailable;
+                    if (page.success && !opensEndpoints && !await admitSource(page.comparison.source)) return unavailable;
                     return page;
                 }
                 const captured = request.comparisonId

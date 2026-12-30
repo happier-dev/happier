@@ -1,6 +1,6 @@
 import { normalizeScmRepoRootRelativePath } from '../../scm/pathScope.js';
 import { buildReviewFindingsVerifyInstructionsV1 } from '../../reviews/reviewFindingsApplyInputV1.js';
-import type { WorkflowAuthoredProducerRef, WorkflowCondition } from '../workflowReferenceV1.js';
+import type { WorkflowAuthoredProducerRef } from '../workflowReferenceV1.js';
 import { WorkflowDefinitionV1Schema, walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, type WorkflowBlock, type WorkflowDefinitionV1 } from '../workflowV1.js';
 import { document, literal, result } from './definitionParts.js';
 
@@ -50,48 +50,21 @@ export function buildImplementReviewFindingsWorkflowV1(params: Readonly<{
   const from = (blockId: string) => ({ kind: 'from_step' as const, producer: producer(blockId) });
   const workspace = groups.length === 1 ? { kind: 'project_checkout' } as const
     : { kind: 'new_worktree', source: { kind: 'original' } } as const;
-  const baseline = result('baseline', ['entries', 0, 'sha']);
-  const fixingCommit = result('head', ['entries', 0, 'sha']);
-  const freshCommit: WorkflowCondition = { kind: 'all', conditions: [
-    { kind: 'exists', value: baseline }, { kind: 'exists', value: fixingCommit },
-    { kind: 'compare', operator: 'neq', left: baseline, right: fixingCommit },
-  ] };
-  const work: WorkflowBlock[] = [];
-  if (checkFix) work.push({
-    kind: 'action', id: 'baseline', name: 'Read the starting commit',
-    actionId: 'scm.log.list', input: { limit: literal(1) }, execution: { workspace },
-  });
-  work.push({
+  const work: WorkflowBlock[] = [{
     kind: 'step', id: 'fix', name: 'Implement the findings', result: { kind: 'text' },
     document: document('Carry out the prepared verification and fix request for this group of findings.'),
     input: [result('prepare', ['prompt'], outer)],
-    execution: { participant: { kind: 'input', name: 'implementer' },
-      workspace: checkFix ? from('baseline') : workspace },
-  });
+    execution: { participant: { kind: 'input', name: 'implementer' }, workspace },
+  }];
   if (checkFix) work.push({
-    kind: 'action', id: 'head', name: 'Pin the fixing commit', actionId: 'scm.log.list',
-    input: { limit: literal(1), cwd: { kind: 'workspace', producer: producer('fix'), field: 'directory' } },
-    execution: { workspace: from('fix') },
-  }, {
-    kind: 'if', id: 'has-fixing-commit', name: 'Check the new commit', when: freshCommit, otherwise: [],
-    then: [{
-      kind: 'action', id: 'read-fixed-findings', name: 'Read the selected findings after implementation',
-      actionId: 'reviews.comments.list',
-      input: { reviewId: literal(reviewId), includeHistory: literal(true), allPages: literal(true),
-        commentIds: result('prepare', ['commentIds'], { kind: 'outer', levels: 2 }) },
-    }, {
-      kind: 'step', id: 'check', name: 'Double-check the fix', result: { kind: 'text' },
-      reviewVerification: result('prepare', ['verification'], { kind: 'outer', levels: 2 }),
-      execution: { participant: { kind: 'input', name: 'checker' },
-        workspace: { kind: 'from_step', producer: { blockId: 'fix', scope: outer } },
-        executionTarget: { kind: 'detached_run' }, permissionMode: 'read-only' },
-      document: document([
-        buildReviewFindingsVerifyInstructionsV1(true),
-        'Read the exact supplied Git commit and its change. Judge the committed code at that revision, not the working directory.',
-        'Check only the supplied comments. If a fix is present, record suggest_ignore with suggestionReason.kind "already_fixed".',
-      ].join('\n')),
-      input: [result('head', ['entries', 0, 'sha'], outer), literal(reviewId), result('read-fixed-findings', ['items'])],
-    }],
+    kind: 'step', id: 'check', name: 'Double-check the fix', input: [], result: { kind: 'text' },
+    reviewVerification: result('prepare', ['verification'], outer),
+    execution: { participant: { kind: 'input', name: 'checker' }, workspace: from('fix'),
+      executionTarget: { kind: 'detached_run' }, permissionMode: 'read-only' },
+    document: document([
+      buildReviewFindingsVerifyInstructionsV1(true),
+      'Check only the supplied comments. If a fix is present, record suggest_ignore with suggestionReason.kind "already_fixed".',
+    ].join('\n')),
   });
   body.push({ kind: 'if', id: 'implement-accepted', name: 'Implement the accepted findings',
     when: { kind: 'compare', operator: 'eq', left: result('prepare', ['status']), right: literal('prepared') }, then: work, otherwise: [] });

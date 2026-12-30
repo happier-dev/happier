@@ -18,11 +18,11 @@ import {
   ReviewCommentRedactRequestV1Schema, ReviewCommentSetDispositionRequestV1Schema,
   ReviewCommentAttachEvidenceRequestV1Schema,
   ReviewCommentEventV1Schema,
-  formatReviewCommentActorDispositionKey, isReviewCommentSuggestionDispositionV1,
+  formatReviewCommentActorDispositionKey, isReviewCommentSuggestionDispositionV1, latestReviewFindingStateTransitionV1,
   REVIEW_COMMENT_SUGGESTION_REASONS_EXTENSION_V1,
   reviewCommentStateTransitionRequiresEvidenceV1,
   validateReviewCommentScopeV1,
-  type ReviewCommentActorRefV1, type ReviewCommentV1, type ReviewCommentStateV1,
+  type ReviewCommentActorRefV1, type ReviewCommentV1, type ReviewCommentStateV1, type ReviewFindingCheckedVersionV1,
 } from './v1.js';
 import { ReviewCommentBulkTransitionRequestV1Schema, ReviewCommentOperationErrorCodeV1Schema } from './actions.js';
 
@@ -311,6 +311,7 @@ export function deriveReviewCommentStructuralMutationV1(params: Readonly<{
 export function applyReviewCommentPreparedSensitiveMutationV1(params: Readonly<{
   mutation: ReviewCommentStructuralMutationV1; input: Record<string, unknown>;
   prepared: ReviewCommentPreparedRecordV1; previous?: ReviewCommentV1;
+  checkedFinding?: ReviewFindingCheckedVersionV1;
 }>): ReviewCommentSensitiveContentV1 {
   const { mutation, prepared, previous } = params;
   const input = params.input;
@@ -358,8 +359,17 @@ export function applyReviewCommentPreparedSensitiveMutationV1(params: Readonly<{
       const previousReasons = readRecord(prior.extensions?.[namespace]);
       if (suggestionReason || Object.hasOwn(previousReasons, key)) {
         const reasons = { ...previousReasons };
-        if (suggestionReason) reasons[key] = { at: event.createdAt, value: suggestionReason };
-        else delete reasons[key];
+        if (suggestionReason) {
+          const { checkedFinding } = params;
+          const resolution = latestReviewFindingStateTransitionV1(previous);
+          const confirms = suggestionReason.kind === 'already_fixed' && mutation.input.disposition === 'suggest_ignore'
+            && event.actor.kind === 'workflow' && event.actor.executionRunId
+            && previous.state === 'resolved' && resolution?.toState === 'resolved'
+            && formatReviewCommentActorDispositionKey(resolution.transitionedBy) !== key
+            && checkedFinding?.bodyVersion === previous.bodyVersion
+            && checkedFinding.expectedServerRevision === mutation.input.expectedServerRevision;
+          reasons[key] = { at: event.createdAt, value: suggestionReason, ...(confirms ? { checkedFinding } : {}) };
+        } else delete reasons[key];
         const extensions = { ...prior.extensions };
         if (Object.keys(reasons).length > 0) sensitive.extensions = { ...extensions, [namespace]: reasons };
         else {

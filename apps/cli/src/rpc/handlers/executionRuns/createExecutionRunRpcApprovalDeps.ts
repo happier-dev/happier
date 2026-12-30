@@ -45,10 +45,11 @@ export function createExecutionRunRpcApprovalDeps(params: Readonly<{
     ...(params.isApprovalExecutionOriginCurrent
       ? { isApprovalExecutionOriginCurrent: params.isApprovalExecutionOriginCurrent }
       : {}),
-    reviewCommentAction: Object.assign(async ({ actionId, input, reviewCommentPrincipal, signal }: Parameters<NonNullable<ExecutionRunRpcApprovalDeps['reviewCommentAction']>>[0]) => {
+    reviewCommentAction: Object.assign(async ({ actionId, input, reviewCommentPrincipal, checkedFinding, signal }: Parameters<NonNullable<ExecutionRunRpcApprovalDeps['reviewCommentAction']>>[0]) => {
       const execute = await resolveReviewCommentExecutor();
       return await execute(actionId, input, {
         ...(reviewCommentPrincipal ? { principal: reviewCommentPrincipal } : {}),
+        ...(checkedFinding ? { checkedFinding } : {}),
         ...(signal ? { signal } : {}),
       });
     }, { createBatch: async (...[items, options]: Parameters<ReviewCommentCreateBatchExecutorV1>) =>

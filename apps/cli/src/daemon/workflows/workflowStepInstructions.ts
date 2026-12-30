@@ -21,12 +21,17 @@ export function withWorkflowRoleInstructions(text: string, roleInstructions?: st
 export function renderWorkflowRunStartInstructions(
   input: MaterializedWorkflowStepInput,
   roleInstructions?: string,
+  requiredSuffix?: string,
 ): string | null {
-  const text = input.renderedText ?? withWorkflowRoleInstructions(input.text, roleInstructions);
+  const render = (text: string) => {
+    const prompt = withWorkflowRoleInstructions(text, roleInstructions);
+    return requiredSuffix ? `${prompt}\n\n${requiredSuffix}` : prompt;
+  };
+  const text = input.renderedText ?? render(input.text);
   const characters = text.trim().length;
   if (characters <= EXECUTION_RUN_TASK_INSTRUCTIONS_MAX_CHARS) return text;
   if (input.renderedText !== undefined) return null;
-  const roleCharacters = characters - input.text.trim().length;
-  const compacted = input.compactForInstructions?.(EXECUTION_RUN_TASK_INSTRUCTIONS_MAX_CHARS - roleCharacters);
-  return compacted == null ? null : withWorkflowRoleInstructions(compacted, roleInstructions);
+  const requiredCharacters = characters - input.text.trim().length;
+  const compacted = input.compactForInstructions?.(EXECUTION_RUN_TASK_INSTRUCTIONS_MAX_CHARS - requiredCharacters);
+  return compacted == null ? null : render(compacted);
 }

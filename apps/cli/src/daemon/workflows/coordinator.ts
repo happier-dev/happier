@@ -5429,7 +5429,9 @@ async function executeStepBlock(
       ...(step.pauseForReview && !isReviewGeneration ? { reviewContext: { runId: context.runId,
         invocationRecordId: admitted.recordId } } : {}),
     });
-    if (!rejoining && step.inputMode !== 'none' && executionTarget.kind === 'detached_run' && input.renderedText === undefined) {
+    // Review verification renders against the comparison its Start opens in the resolved workspace.
+    if (!rejoining && !step.reviewVerification && step.inputMode !== 'none'
+      && executionTarget.kind === 'detached_run' && input.renderedText === undefined) {
       const conversation = resolveWorkflowConversationSelection({
         invocation: admitted,
         ...(recoveryPrevious?.execution ? { recoveryPreviousExecution: recoveryPrevious.execution } : {}),

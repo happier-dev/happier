@@ -145,6 +145,7 @@ const ScmComparisonIndexProjectionSchema = lazyZodSchema(() => z.strictObject({ 
   cursor: z.optional(z.number().check(z.int(), z.nonnegative())),
   limit: z.optional(z.number().check(z.int(), z.positive())),
   path: z.optional(z.string().check(z.minLength(1))),
+  openEndpoints: z.optional(z.literal(true)),
 }));
 const ScmComparisonActionProjectionSchema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   ScmComparisonIndexProjectionSchema, z.strictObject({ kind: z.literal('pullRequestHead') }),
@@ -176,6 +177,10 @@ function refineScmComparisonRequest(value: ScmComparisonRequest, ctx: z.core.$Re
   }
   if (value.projection?.kind === 'pullRequestHead' && (value.comparisonId || value.source?.kind !== 'pullRequest')) {
     ctx.addIssue({ code: 'custom', message: 'A current PR head requires a live pull-request source.', path: ['projection'] });
+  }
+  if (value.projection?.kind === 'index' && value.projection.openEndpoints
+    && (!value.comparisonId || value.source?.kind !== 'workingTree')) {
+    ctx.addIssue({ code: 'custom', message: 'Opening endpoints requires a retained working-tree comparison.', path: ['projection'] });
   }
   if (value.commitSelection && (value.comparisonId || value.source?.kind !== 'workingTree' || value.source.area !== 'included'
     || (!value.commitSelection.paths.length && !value.commitSelection.patches.length))) {

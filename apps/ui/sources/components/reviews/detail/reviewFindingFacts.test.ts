@@ -5,9 +5,9 @@ vi.mock('@/text', async () => {
   return createTextModuleMock();
 });
 
-import { REVIEW_COMMENT_SUGGESTION_REASONS_EXTENSION_V1, ReviewCommentTransitionV1Schema } from '@happier-dev/protocol/reviews/comments/v1';
+import { readReviewFindingFixCheckV1, REVIEW_COMMENT_SUGGESTION_REASONS_EXTENSION_V1, ReviewCommentTransitionV1Schema } from '@happier-dev/protocol/reviews/comments/v1';
 
-import { reviewFindingDecidedNote, reviewFindingFacts, reviewFindingFixCheck, reviewHistoryFacts } from './reviewFindingFacts';
+import { reviewFindingDecidedNote, reviewFindingFacts, reviewHistoryFacts } from './reviewFindingFacts';
 
 describe('Review finding facts', () => {
   it('says how a finding stands in the opened round, and when its lines are untouched', () => {
@@ -32,23 +32,36 @@ describe('Review finding facts', () => {
     expect(reviewFindingFacts({ appearance: 'unknown', scopeAttribution: 'in_selected_changes', roundOrdinal: 2 })).toEqual([]);
   });
 
-  it('uses the follow-up Workflow’s saved verdict and latest state change', () => {
-    const by = { kind: 'workflow' as const, runId: 'fix-check' };
+  it('keeps advice separate from independent checks of the exact comparison and finding edition', () => {
+    const by = { kind: 'workflow' as const, runId: 'fix-check', executionRunId: 'checker' };
+    const actor = 'workflow:fix-check:executionRun:checker';
     const resolution = ReviewCommentTransitionV1Schema.parse({
-      transitionId: 'resolve', fromState: 'open', toState: 'resolved', transitionedAt: 2, transitionedBy: { kind: 'user', userId: 'owner' },
+      transitionId: 'resolve', fromState: 'open', toState: 'resolved', transitionedAt: 2, serverRevision: 2,
+      transitionedBy: { kind: 'workflow', runId: 'fix-check', executionRunId: 'implementer' },
     });
     const reopen = ReviewCommentTransitionV1Schema.parse({
       transitionId: 'reopen', fromState: 'resolved', toState: 'open', transitionedAt: 4, transitionedBy: by, reason: 'The condition can still be bypassed.',
     });
     const comment = {
-      state: 'resolved' as const, transitions: [resolution],
-      dispositions: { 'workflow:fix-check': 'suggest_ignore' as const },
-      dispositionNotes: { 'workflow:fix-check': { by, at: 3, reason: 'The condition now holds.' } },
-      extensions: { [REVIEW_COMMENT_SUGGESTION_REASONS_EXTENSION_V1]: { 'workflow:fix-check': { at: 3, value: { kind: 'already_fixed' } } } },
+      state: 'resolved' as const, bodyVersion: 1, transitions: [resolution],
+      dispositions: { [actor]: 'suggest_ignore' as const },
+      dispositionNotes: { [actor]: { by, at: 3, reason: 'The condition now holds.' } },
+      extensions: { [REVIEW_COMMENT_SUGGESTION_REASONS_EXTENSION_V1]: { [actor]: { at: 3, value: { kind: 'already_fixed' } } } },
     };
-    expect(reviewFindingFixCheck(comment, ['another-workflow'])).toBeUndefined();
-    expect(reviewFindingFixCheck(comment, ['fix-check'])).toEqual({ kind: 'checked' });
-    expect(reviewFindingFixCheck({ ...comment, state: 'open', transitions: [resolution, reopen] }, ['fix-check']))
+    const comparisonId = 'a'.repeat(64);
+    expect(readReviewFindingFixCheckV1(comment, { comparisonId }, ['fix-check'])).toBeUndefined();
+    const checked = { ...comment, extensions: { [REVIEW_COMMENT_SUGGESTION_REASONS_EXTENSION_V1]: {
+      [actor]: { at: 3, value: { kind: 'already_fixed' },
+        checkedFinding: { comparison: { id: comparisonId }, expectedServerRevision: 2, bodyVersion: 1 } },
+    } } };
+    expect(readReviewFindingFixCheckV1({ ...checked, transitions: [{ ...resolution, transitionedBy: by }] }, { comparisonId }, ['fix-check'])).toBeUndefined();
+    expect(readReviewFindingFixCheckV1({ ...checked, bodyVersion: 2 }, { comparisonId })).toBeUndefined();
+    expect(readReviewFindingFixCheckV1({ ...checked, transitions: [resolution, reopen, { ...resolution, serverRevision: 5 }] }, { comparisonId })).toBeUndefined();
+    expect(readReviewFindingFixCheckV1(checked, { comparisonId: 'b'.repeat(64) })).toBeUndefined();
+    const fixCheck = readReviewFindingFixCheckV1(checked, { comparisonId });
+    expect(fixCheck).toEqual({ kind: 'checked' });
+    expect(reviewFindingFacts({ appearance: 'looks_addressed', scopeAttribution: undefined, roundOrdinal: 3, fixCheck })).toEqual([]);
+    expect(readReviewFindingFixCheckV1({ ...comment, state: 'open', transitions: [resolution, reopen] }, { comparisonId }, ['fix-check']))
       .toEqual({ kind: 'reopened', reason: reopen.reason });
   });
 

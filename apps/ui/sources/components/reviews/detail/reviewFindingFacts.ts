@@ -2,44 +2,13 @@ import type { ReviewFindingRoundStatusV1 } from '@happier-dev/protocol/reviews/c
 import type { ReviewFindingScopeAttribution } from '@happier-dev/protocol/reviews/reviewFindingClassification';
 import type { ReviewWorkflowHistoryResponseV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 
-import { isReviewCommentSuggestionDispositionV1, readReviewCommentSuggestionReasonV1, type ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
+import { isReviewCommentSuggestionDispositionV1, readReviewCommentSuggestionReasonV1, type ReviewCommentV1, type ReviewFindingFixCheckV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import { readReviewFindingDecisionV1 } from '@happier-dev/protocol/reviews/reviewTriageStatus';
 
 import { normalizeAgentCatalogId, resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { resolveAgentIdFromFlavor } from '@/agents/catalog/catalog';
 import { t } from '@/text';
 import { formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
-
-type ReviewFindingFixCheck = { kind: 'checked' } | { kind: 'reopened'; reason: string };
-
-export function reviewFindingFixCheck(
-    comment: Pick<ReviewCommentV1, 'state' | 'transitions' | 'dispositions' | 'dispositionNotes' | 'extensions'> | undefined,
-    implementationRunIds: readonly string[] | undefined,
-): ReviewFindingFixCheck | undefined {
-    if (!comment || !implementationRunIds?.length) return undefined;
-    let transition: ReviewCommentV1['transitions'][number] | undefined;
-    for (let index = comment.transitions.length - 1; index >= 0; index -= 1) {
-        const change = comment.transitions[index];
-        if (change && change.fromState !== change.toState) {
-            transition = change;
-            break;
-        }
-    }
-    if (!transition) return undefined;
-    const by = transition.transitionedBy;
-    if (comment.state === 'open' && transition.fromState === 'resolved' && transition.toState === 'open'
-        && transition.reason && by.kind === 'workflow' && implementationRunIds.includes(by.runId)) {
-        return { kind: 'reopened', reason: transition.reason };
-    }
-    if (comment.state === 'resolved' && transition.toState === 'resolved'
-        && Object.entries(comment.dispositionNotes ?? {}).some(([key, note]) => note.by.kind === 'workflow'
-            && implementationRunIds.includes(note.by.runId) && note.at > transition.transitionedAt
-            && comment.dispositions[key] === 'suggest_ignore'
-            && readReviewCommentSuggestionReasonV1(comment, key)?.kind === 'already_fixed')) {
-        return { kind: 'checked' };
-    }
-    return undefined;
-}
 
 export type ReviewFindingCheckerVerdict = 'fix' | 'ignore' | 'differs';
 
@@ -76,7 +45,7 @@ export function reviewFindingFacts(input: Readonly<{
     reworded?: boolean;
     /** The opened round's reviewer found it again after an Agent had fixed it, so it is open work once more. */
     reopened?: boolean;
-    fixCheck?: ReviewFindingFixCheck;
+    fixCheck?: ReviewFindingFixCheckV1;
     scopeAttribution: ReviewFindingScopeAttribution | undefined;
     /** The list also holds a finding on untouched lines; only then does one on touched lines need the word. */
     besidePreExisting?: boolean;
@@ -88,8 +57,8 @@ export function reviewFindingFacts(input: Readonly<{
     if (input.fixCheck?.kind === 'reopened') facts.push(t('reviewWalkthrough.detail.stillThere'), input.fixCheck.reason);
     else if (input.appearance === 'still_there') facts.push(t(input.reopened ? 'reviewWalkthrough.detail.findingFoundAgain'
         : input.reworded ? 'reviewWalkthrough.detail.stillThereReworded' : 'reviewWalkthrough.detail.stillThere'));
-    if (input.appearance === 'looks_addressed') facts.push(t('reviewWalkthrough.detail.notFoundInRound', { round: input.roundOrdinal }));
-    if (input.appearance === 'not_rechecked') facts.push(t('reviewWalkthrough.detail.notRecheckedInRound', { round: input.roundOrdinal }));
+    if (input.fixCheck?.kind !== 'checked' && input.appearance === 'looks_addressed') facts.push(t('reviewWalkthrough.detail.notFoundInRound', { round: input.roundOrdinal }));
+    if (input.fixCheck?.kind !== 'checked' && input.appearance === 'not_rechecked') facts.push(t('reviewWalkthrough.detail.notRecheckedInRound', { round: input.roundOrdinal }));
     if (input.scopeAttribution === 'pre_existing') facts.push(t('reviewWalkthrough.detail.preExisting'));
     if (input.scopeAttribution === 'in_selected_changes' && input.besidePreExisting) facts.push(t('reviewWalkthrough.detail.causedByChanges'));
     if (input.checkerVerdict) facts.push(t(`reviewWalkthrough.detail.checkerVerdict.${input.checkerVerdict}`));

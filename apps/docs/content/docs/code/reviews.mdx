@@ -250,10 +250,13 @@ the Project checkout, including for a **Pending changes** Review.
 Turning on the check or choosing one Session per folder starts the
 **Implement the findings** Workflow. If you choose neither, **New session**
 opens a regular Session. For the Workflow, choose the Agent, model and account
-for the work and, if enabled, for the check. The checker reads the fixing
-commit and reopens any finding marked **Fixed** whose problem remains, with a
-reason. If there is no new commit, Happier skips the check. A finding the
-implementing Agent resolved still shows **Fixed** in that case.
+for the work and, if enabled, for the check. The independent checker reads the
+commit or working-tree snapshot captured when the check starts. It reopens a
+resolved finding if the problem remains, with a reason.
+A round shows **Fixed, checked** when the saved confirmation matches both its
+comparison and the current finding version. Other suggestions remain advice.
+In the round that first reported the finding, **Fixed in …** shows the recorded
+fix commit.
 Follow the Workflow from the Review’s **Runs** tab to see its Sessions.
 
 If the selected checker cannot be kept read-only, Start asks you to choose another Agent before any implementation begins.

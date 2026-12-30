@@ -1,5 +1,8 @@
 import { areWorkflowRetainedRuntimeSelectionsEqualV1, projectWorkflowRetainedRuntimeSelectionV1, WorkflowRetainedRuntimeSelectionV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { assertNonEscalatingPermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
+import { ReviewCommentListResponseV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
+import { ReviewFindingCheckedComparisonV1Schema } from '@happier-dev/protocol/reviews/comments/v1';
+import { ScmComparisonCaptureOutputSchema } from '@happier-dev/protocol/scm/diffSummary';
 import { resolveWorkflowStepResultContractV1 } from '@happier-dev/protocol/workflows';
 import { describeWorkflowStepProviderRefusalV1, describeWorkflowStepSignInRefusalV1, replaceWorkflowRunPoolsV1, selectWorkflowStepSignInGrantsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -8,7 +11,6 @@ import { ExecutionRunResumeHandleProviderSessionV1Schema } from '@happier-dev/pr
 import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { HappierStructuredInputV1Schema } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
-import { projectRoleInstructionStackV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ExecutionRunResultContractV1, ExecutionRunResumeHandle, WorkflowAuthoredProducerRef, WorkflowProgressEnvelopeV1, WorkflowRetainedRuntimeSelectionV1 } from '@happier-dev/protocol';
 
@@ -107,6 +109,58 @@ function isPreparedWorkflowDetachedExecutionRun(
   return typeof value === 'object' && value !== null
     && 'kind' in value && value.kind === 'workflow_detached_execution_run'
     && 'runtimeSelection' in value;
+}
+
+async function openWorkflowFixCheck(
+  deps: WorkflowDetachedExecutionRunStepExecutorDeps,
+  params: Parameters<WorkflowStepExecutor>[0],
+  context: RpcActionExecutorContext,
+) {
+  const scope = params.reviewVerification;
+  if (!scope?.commentIds) return null;
+  const project = { machineId: params.workspace.machineId, directory: params.workspace.directory };
+  const targetContext: RpcActionExecutorContext = {
+    ...context,
+    externalActionTarget: { kind: 'machine', machineId: project.machineId, project },
+  };
+  const listed = await deps.actionExecutor.execute('reviews.comments.list', {
+    reviewId: scope.reviewId, commentIds: scope.commentIds, states: ['resolved'], includeHistory: true, allPages: true,
+  }, context);
+  if (!listed.ok) return { kind: 'failed' as const, failure: listed };
+  const { items } = ReviewCommentListResponseV1Schema.parse(listed.result);
+  if (!items.length) return { kind: 'empty' as const };
+  const source = { kind: 'workingTree', area: 'both' } as const;
+  const capture = await deps.actionExecutor.execute('scm.diffSummary.capture', {
+    cwd: project.directory, source, projection: { kind: 'index', limit: 1 },
+  }, targetContext);
+  params.signal?.throwIfAborted();
+  const captured = ScmComparisonCaptureOutputSchema.safeParse(capture.ok ? capture.result : null);
+  const open = captured.success && captured.data.success
+    ? await deps.actionExecutor.execute('scm.diffSummary.capture', {
+      cwd: project.directory, source, comparisonId: captured.data.comparison.id,
+      projection: { kind: 'index', limit: 1, openEndpoints: true },
+    }, targetContext)
+    : capture;
+  params.signal?.throwIfAborted();
+  const opened = ScmComparisonCaptureOutputSchema.safeParse(open.ok ? open.result : null);
+  const comparison = opened.success && opened.data.success ? opened.data.comparison : undefined;
+  const cleanCommit = opened.success && opened.data.success && opened.data.page?.totalFiles === 0
+    ? comparison?.commitTarget?.headOid : undefined;
+  const edition = ReviewFindingCheckedComparisonV1Schema.safeParse(comparison?.endpoints.after
+    ? { id: comparison.id, ...(cleanCommit ? { commit: cleanCommit } : {}) } : undefined);
+  const comparisonUnavailableReason = !open.ok ? `${open.errorCode}: ${open.error}`
+    : opened.success && !opened.data.success ? `${opened.data.errorCode}: ${opened.data.error}` : 'The SCM host returned no readable comparison.';
+  const exactCode = edition.success && comparison?.endpoints.after
+    ? cleanCommit ? `Read the exact supplied Git commit ${cleanCommit} and its change. Inspect paths with git --no-replace-objects show ${cleanCommit}:<path>.`
+      : `Read the captured Git worktree ${edition.data.id}. Inspect paths with git --no-replace-objects show ${comparison.endpoints.after}:<path>. Compare ${comparison.endpoints.before} to ${comparison.endpoints.after}.`
+    : `Any suggestion is advisory. ${comparisonUnavailableReason}`;
+  const findings = items.map(({ id, state, body, bodyVersion, serverRevision, anchor, evidence }) =>
+    ({ id, state, body, bodyVersion, serverRevision, anchor, evidence }));
+  const { checkedFindings: _priorCheck, comparisonUnavailableReason: _priorFailure, ...verification } = scope;
+  return { kind: 'opened' as const, instruction: `${exactCode}\nReview ${scope.reviewId} findings:\n${JSON.stringify(findings)}`,
+    scope: { ...verification, ...(edition.success ? { checkedFindings: Object.fromEntries(items.map(comment => [comment.id, {
+      comparison: edition.data, bodyVersion: comment.bodyVersion, expectedServerRevision: comment.serverRevision,
+    }])) } : { comparisonUnavailableReason }) } };
 }
 
 async function actionContextFor(
@@ -941,12 +995,17 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
       if (!lent.ok) return { kind: 'failed', code: lent.code, message: lent.message };
       const { selection } = lent;
       if (!selection.agentTarget) return { kind: 'failed', code: 'target_unavailable' };
-      const instructions = renderWorkflowRunStartInstructions(params.input, roleInstructions);
+      // A recovered prompt belongs to the comparison originally opened for it.
+      const check = permissionMode === 'read-only' && params.input.renderedText === undefined
+        ? await openWorkflowFixCheck(deps, params, context) : null;
+      if (check?.kind === 'failed') return { kind: 'failed', code: check.failure.errorCode ?? 'review_record_unavailable', message: check.failure.error,
+        ...(check.failure.failureCause ? { failureCause: check.failure.failureCause } : {}) };
+      if (check?.kind === 'empty') return { kind: 'completed', result: '' };
+      const instructions = renderWorkflowRunStartInstructions(params.input, roleInstructions, check?.instruction);
       if (instructions === null) return { kind: 'failed', code: 'workflow_input_too_large' };
       await params.beforeInputAdmission(instructions);
       assertWorkflowAdmissionSignal(params.signal);
-      const startContext = workflowExecutionRunStartContext(context, localInputId, deps.workDepth,
-        params.role && projectRoleInstructionStackV1(params.role.instructions));
+      const startContext = workflowExecutionRunStartContext(check ? { ...context, reviewVerification: check.scope } : context, localInputId, deps.workDepth);
       const started = await deps.actionExecutor.execute(
         'execution.run.start',
         {

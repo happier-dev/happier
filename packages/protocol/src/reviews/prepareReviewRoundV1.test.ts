@@ -43,6 +43,20 @@ it('retains the captured PR head per round, including a person-only reround', as
   expect(records.readMetadata('pr')?.subjectKind).toBe('pull_request');
 });
 
+it.each<[ScmComparisonSource, string | undefined]>([
+  [{ kind: 'branch', head: 'topic', base: 'main' }, oid('2')],
+  [{ kind: 'commit', commit: oid('2') }, oid('2')],
+  [{ kind: 'workingTree', area: 'both' }, undefined],
+])('records the exact committed version without treating a working tree as one (%j)', async (source, reviewedHead) => {
+  const records = createInMemoryReviewRecordPortV1();
+  const comparison: ScmComparison = { id: 'a'.repeat(64), source, repository: { rootPath: '/repo' },
+    endpoints: { before: oid('1'), after: oid('2') }, inventory: { state: 'complete', files: [changedFile], reasons: [] } };
+  await prepareReviewRoundV1({ reviewInput: start({}), comparison,
+    reviewStart: { reviewId: 'round', subjectKind: 'comparison', sourceKind: 'direct', reviewerIds: [] } },
+  { reviewRecords: records, startedAt: 1, captureComparison: async () => comparison });
+  expect((await records.read('round'))?.rounds[0]?.reviewedHead).toBe(reviewedHead);
+});
+
 it.each(['Agents', 'a person'])('starts no later round by %s when all changes are gone', async by => {
   const records = createInMemoryReviewRecordPortV1();
   const source = { kind: 'workingTree', area: 'pending' } as const;

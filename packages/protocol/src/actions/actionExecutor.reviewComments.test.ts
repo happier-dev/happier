@@ -454,9 +454,7 @@ describe('createActionExecutor (review comments)', () => {
     expect(checked, JSON.stringify(checked)).toMatchObject({ ok: true, result: { status: 'prepared',
       commentIds: ['accepted'], verification: { reviewId: 'review', verify: true, commentIds: ['accepted'] } } });
     if (!checked.ok) throw new Error(checked.error);
-    expect(ReviewFindingsApplyResultV1Schema.parse(checked.result)).toMatchObject({
-      prompt: expect.stringContaining('Commit the fix before resolving'),
-    });
+    expect(ReviewFindingsApplyResultV1Schema.parse(checked.result)).not.toHaveProperty('verification.checkedFindings');
     const row = (await createInMemoryReviewRecordPortV1().start({ reviewId: 'review', title: 'Review',
       subjectKind: 'repository', sourceKind: 'direct', reviewerIds: [], startedAt: 1 })).updateHandle;
     const records = createReviewRecordPortV1({

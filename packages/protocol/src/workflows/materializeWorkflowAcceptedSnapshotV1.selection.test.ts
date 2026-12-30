@@ -69,17 +69,11 @@ describe('accepted Workflow selection bindings', () => {
     if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
     const leaves = accepted.snapshot.materializedLeaves;
     expect(leaves.find(leaf => leaf.blockId === 'fix')?.executionTarget).toEqual({ kind: 'session' });
-    expect(leaves.find(leaf => leaf.blockId === 'read-fixed-findings')).toMatchObject({
-      blockId: 'read-fixed-findings',
+    const check = walkWorkflowBlocks(graph.blocks).find(block => block.id === 'check');
+    expect(check).toMatchObject({
+      reviewVerification: { kind: 'result', producer: { blockId: 'prepare', scope: { kind: 'outer', levels: 1 } }, path: ['verification'] },
+      execution: { workspace: { kind: 'from_step', producer: { blockId: 'fix', scope: { kind: 'current' } } } },
     });
-    const blocks = walkWorkflowBlocks(graph.blocks);
-    const check = blocks.find(block => block.id === 'check');
-    expect(walkWorkflowBlocks(graph.blocks).find(block => block.id === 'read-fixed-findings')).toMatchObject({
-      input: { includeHistory: { kind: 'literal', value: true } },
-    });
-    expect(check).toMatchObject({ input: expect.arrayContaining([
-      expect.objectContaining({ kind: 'result', producer: { blockId: 'read-fixed-findings', scope: { kind: 'current' } }, path: ['items'] }),
-    ]) });
     expect(leaves.find(leaf => leaf.blockId === 'check')?.participantBindings?.selections).toEqual([
       expect.objectContaining({ executionTarget: { kind: 'detached_run' },
         selection: expect.objectContaining({ agentTarget, permissionMode: 'read-only' }) }),
@@ -216,11 +210,8 @@ describe('accepted Workflow selection bindings', () => {
     const blocks = walkWorkflowBlocks(graph.blocks);
     const checkout = { kind: 'project_checkout' };
     expect(blocks.find(block => block.id === 'fix')).toMatchObject({
-      execution: { workspace: checkFix ? { kind: 'from_step', producer: { blockId: 'baseline' } } : checkout },
+      execution: { workspace: checkout },
     });
-    if (checkFix) {
-      expect(blocks.find(block => block.id === 'baseline')).toMatchObject({ execution: { workspace: checkout } });
-    }
   });
 
   it.each(['step', 'default'] as const)('accepts an Action as a result and Workspace source but refuses its conversation (%s)', async placement => {

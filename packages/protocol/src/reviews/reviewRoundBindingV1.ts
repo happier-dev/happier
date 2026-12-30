@@ -3,7 +3,7 @@ import { BROWSER_VIEW_OPEN_ACTION_ID_V1, REVIEW_TRY_IT_BROWSER_ACTION_IDS_V1 } f
 import { BROWSER_RECORDING_ACTION_IDS_V1 } from '../actions/recordingActionIds.js';
 import { BrowserHttpOriginV1Schema } from '../browser/url.js';
 import { readRecord } from '../inputs/inputRecords.js';
-import { isReviewCommentSuggestionDispositionV1 } from './comments/v1.js';
+import { isReviewCommentSuggestionDispositionV1, ReviewFindingCheckedVersionV1Schema } from './comments/v1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
 
@@ -56,6 +56,10 @@ export const ReviewVerificationScopeV1Schema = z.strictObject({
   })),
   /** Fix checking is limited to the exact durable comments admitted by review.apply. */
   commentIds: z.optional(z.array(z.string().check(z.minLength(1))).check(z.minLength(1))),
+  /** Only the detached checker host supplies the opened comparison and finding versions. */
+  checkedFindings: z.optional(z.record(z.string(), ReviewFindingCheckedVersionV1Schema)),
+  /** A failed host open leaves the checker's suggestion advisory with this diagnostic. */
+  comparisonUnavailableReason: z.optional(z.string().check(z.minLength(1))),
 });
 export type ReviewVerificationScopeV1 = z.infer<typeof ReviewVerificationScopeV1Schema>;
 

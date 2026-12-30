@@ -29,12 +29,14 @@ import { type StoredCredentials } from '@/persistence';
 import type { RpcActionExecutor } from '@/rpc/handlers/_actionDispatchAdapter';
 import { resolveServerHttpBaseUrl } from '@/session/transport/http/serverHttpBaseUrl';
 import { createCredentialedAccountArtifactStore, projectRequesterReviewArtifactKey, type AccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import type { ReviewFindingCheckedVersionV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import type { ReviewCommentResourceCryptoV1 } from '@happier-dev/protocol/reviews/comments/content';
 
 export type ReviewCommentActionExecutionOptions = Readonly<{
     signal?: AbortSignal;
     serverId?: string | null;
     principal?: ReviewCommentPrincipalHeaderV1;
+    checkedFinding?: ReviewFindingCheckedVersionV1;
     /** Signs each request for the admitted requester. The installed Account's own sign-in is then never used. */
     authorizationHeaders?: ReviewCommentAuthorizationHeaders;
 }>;
@@ -503,6 +505,7 @@ function createCliReviewCommentActionExecutor(params: ReviewCommentExecutorOptio
                 assertLogicalIntent(context);
                 return executeReviewCommentTransportV1({
                     actionId: parsedActionId, input: parsedInput,
+                    checkedFinding: options?.checkedFinding,
                     context,
                     actor: originalPrincipal?.actor ?? { kind: 'user', userId: context.accountId },
                     ...(options?.signal ? { signal: options.signal } : {}),

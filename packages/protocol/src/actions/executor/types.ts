@@ -4,6 +4,7 @@ import type {
   AccountSignInsRevokeInputSchema, AccountSignInsRevokeOutputSchema, RevokeLegacyAccountSignInsInputSchema,
 } from '../../auth/accountSignIns.js';
 import type { ReviewRecordPortV1 } from '../../reviews/reviewArtifactV1.js';
+import type { ReviewFindingCheckedVersionV1 } from '../../reviews/comments/v1.js';
 import type { ReviewVerificationScopeV1 } from '../../reviews/reviewRoundBindingV1.js';
 import type { SessionSpaceMembershipSetInputV1 } from '../sessionSpaceMembership.js';
 import type { SessionAgentReadinessActionIdV1 } from '../../machines/managed/actionIdsV1.js';
@@ -2349,6 +2350,7 @@ export type ActionExecutorDeps = Readonly<{
     input: unknown;
     serverId?: string | null;
     reviewCommentPrincipal?: ReviewCommentPrincipalHeaderV1 | null;
+    checkedFinding?: ReviewFindingCheckedVersionV1;
     /** Present for an API token or a connected assistant: its own signed authority makes the calls. */
     context?: ActionExecutorContext;
     signal?: AbortSignal;

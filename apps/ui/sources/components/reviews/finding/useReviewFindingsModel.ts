@@ -13,7 +13,7 @@ import type { ReviewFindingsV2 } from '@happier-dev/protocol/messages/structured
 import type { ReviewQuestion } from '@happier-dev/protocol/reviews/ReviewQuestion';
 import type { PluginUiNewSessionSeedV1 } from '@happier-dev/protocol/plugins/ui';
 import { isReviewFindingFixedV1, readReviewFindingFixCommitV1, type ReviewTriageStatus } from '@happier-dev/protocol/reviews/reviewTriageStatus';
-import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
+import { readReviewFindingFixCheckV1, type ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import { REVIEW_APPLY_FINDINGS_CHANGED_V1, ReviewApplyFindingsChangedDetailsV1Schema,
     ReviewFindingsApplyResultV1Schema } from '@happier-dev/protocol/reviews/reviewApplyV1';
 import { projectSessionSpawnNewActionResultV1, projectSessionSpawnNewRefusalFailureV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -177,11 +177,12 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
     members: readonly Member[];
     /** The Review resource supplies sealed findings; it supplies no Session follow-up authority. */
     record?: Readonly<{ round: ReviewFindingRoundContextV1 & Pick<Parameters<typeof reviewRoundReviewerName>[0],
-        'reviewerDisplayNames' | 'reviewerAgentIds' | 'reviewerEngineIds'>;
+        'reviewerDisplayNames' | 'reviewerAgentIds' | 'reviewerEngineIds'> & { reviewedHead?: string; comparisonId?: string };
         /** The Review's roster (`reviewRosterOf`), so a finding names its reviewer as every round does. */
         roster?: ReturnType<typeof reviewRosterOf>;
         /** Who held each reviewer's place, round by round. */
         rounds?: Parameters<typeof projectReviewFindingRoundStatusV1>[2];
+        implementationRunIds?: readonly string[];
         comments: readonly ReviewCommentV1[] }>;
     /** The opened finding's reviewers, which a finished round doesn't read by itself. */
     openedReviewers?: FindingReviewers<Member>;
@@ -897,13 +898,20 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             const reviewer = reviewRoundReviewerIdentity(record.round, appearance.reviewerId, record.roster);
             return { label: reviewer.name, backendId: reviewer.agentId ?? '' };
         });
+        const fixed = isReviewFindingFixedV1(row.comment.state, undefined);
+        const fixCheck = readReviewFindingFixCheckV1(row.comment, record.round, record.implementationRunIds);
+        const appearance = projectReviewFindingRoundStatusV1(row.comment, record.round, record.rounds);
+        const originRound = appearance === 'new' || (!row.comment.appearances?.length
+            && (row.comment.roundOrdinal ?? 1) === record.round.roundOrdinal);
         return {
             rowId: row.rowId, finding: row.finding,
             reviewContext: reviewContextFor(row.comment),
             currentBodyMarkdown: readReviewFindingRevisedBodyV1(row.comment),
             taskOrigin: taskOriginOf([row.comment]),
             decision: readReviewFindingDecision(row.comment.reviewTriageStatus, row.comment.state, undefined),
-            fixed: isReviewFindingFixedV1(row.comment.state, undefined),
+            fixed,
+            fixCheck,
+            isFindingOriginRound: originRound,
             // The commit its fix recorded when it resolved the finding ("Fixed in a5c09e2").
             fixCommit: readReviewFindingFixCommitV1(row.comment, undefined),
             // A fixed finding has nothing left to decide: no decision control (and so no Fix it).
@@ -915,7 +923,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             original: noOriginal, followUp: rowMembers.length > 0 ? followUpOf(rowMembers) : null,
             threadEntries: threadEntriesByRowId.get(row.rowId) ?? EMPTY_THREAD,
             askContext: askContextOf(rowMembers, row.rowId),
-            appearance: projectReviewFindingRoundStatusV1(row.comment, record.round, record.rounds),
+            appearance,
             reworded: (threadEntriesByRowId.get(row.rowId) ?? EMPTY_THREAD).some(entry => entry.kind === 'comment'
                 && isReviewFindingFoundAgainReplyV1(entry.comment, record.round.roundOrdinal)),
             // The round that opens a fixed finding again names itself as the reason.
@@ -934,6 +942,8 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             taskOrigin: taskOriginOf(row.sources.flatMap(source => source.comment ? [source.comment] : [])),
             decision: rowDecision(row, NO_PENDING),
             fixed: rowFixed(row, NO_PENDING),
+            fixCheck: undefined,
+            isFindingOriginRound: false,
             fixCommit: noFixCommit,
             decisionEditable: canAct && !rowFixed(row, NO_PENDING),
             undoDecisionRevision: null,

@@ -1,5 +1,6 @@
 import { formatScmPullRequestRepository, ScmComparisonSourceSchema, ScmRevisionRangeV1Schema, type ScmComparison, type ScmComparisonSource } from '../scm/comparison.js';
 import type { ScmLogListRequest, ScmLogListResponse } from '../scm/index.js';
+import { ScmCommitOidSchema } from '../scm/commitPublication.js';
 import { isFirstPartyGitScmBackendId } from '../scm/backendIdentity.js';
 import type { ScmComparisonCaptureInput, ScmComparisonCaptureOutput } from '../scm/diffSummary.js';
 import { RpcError } from '../rpc/errors.js';
@@ -51,8 +52,12 @@ export async function resolveReviewComparisonSourceV1(input: Pick<ReviewStartInp
 }
 
 function readReviewedHead(comparison: ScmComparison | undefined): string | undefined {
-  return comparison && (comparison.source.kind === 'pullRequest' || comparison.source.kind === 'revisionRange')
-    ? comparison.endpoints.after : undefined;
+  if (!comparison) return undefined;
+  const { source, endpoints } = comparison;
+  if (source.kind === 'pullRequest' || source.kind === 'revisionRange') return endpoints.after;
+  if (source.kind !== 'branch' && source.kind !== 'commit') return undefined;
+  const commit = ScmCommitOidSchema.safeParse(endpoints.after);
+  return commit.success ? commit.data : undefined;
 }
 
 type PullRequestSource = Extract<ScmComparisonSource, { kind: 'pullRequest' }>;
