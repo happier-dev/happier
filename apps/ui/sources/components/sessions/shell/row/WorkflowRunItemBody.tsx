@@ -237,7 +237,7 @@ function WorkflowRunRowContent(props: WorkflowRunItemProps & Readonly<{
         accountLifetime: props.accountLifetime, enabled: dataActive && props.offersWaitingChoices === true && waiting === null });
     const quietOutcome = readQuietWorkflowRunRowSubtitle(summary, machineName);
     const resultEnabled = props.includeResult === true && dataActive && summary != null && summary.state !== 'missed'
-        && isTerminalWorkflowRunState(summary.state) && quietOutcome === null;
+        && summary.workflowCustodyState !== null && isTerminalWorkflowRunState(summary.state) && quietOutcome === null;
     const result = useOpenedWorkflowRunResult({ runId: props.runId, scopeKey, enabled: resultEnabled, row, accountLifetime: props.accountLifetime });
     const readablePhone = useTouchCompactRow(props.density === 'minimal');
     const [hovered, setHovered] = React.useState(false);

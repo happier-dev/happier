@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { getCACertificates, setDefaultCACertificates, TLSSocket } from 'node:tls';
+import { createElement } from 'react';
 
 import { SHARED_SAVED_SECRET_ACTION_PATHS_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { sealSavedSecretResourceStoredContentV1, SavedSecretResourceStoredContentV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
@@ -63,6 +64,20 @@ import { prepareInstalledBrokerEntry, prepareInstalledBrokerWithdrawal, verifyIn
 import { prepareInstalledBrokerPermission, signInstalledBrokerPermissionWithdrawal } from '../../../../../ui/sources/sync/ops/actions/actionBrokerSchedulePermission';
 
 import { createBrokerTestDatabase } from './privateBroker.testFixture';
+
+const historyRouter = vi.hoisted(() => ({ push: vi.fn<(href: unknown) => void>() }));
+vi.mock('expo-router', async () => {
+    const { createExpoRouterMock } = await import('../../../../../ui/sources/dev/testkit/mocks/router');
+    return createExpoRouterMock({ router: historyRouter }).module;
+});
+vi.mock('react-native', async () => {
+    const { createReactNativeWebMock } = await import('../../../../../ui/sources/dev/testkit/mocks/reactNative');
+    return createReactNativeWebMock();
+});
+vi.mock('react-native-unistyles', async () => {
+    const { createUnistylesMock } = await import('../../../../../ui/sources/dev/testkit/mocks/unistyles');
+    return createUnistylesMock();
+});
 import { sealBrokerEntrySecret } from './privateBrokerEntrySecret';
 import { createPrivateDeploymentBroker } from './privateDeploymentBroker';
 
@@ -94,7 +109,9 @@ it.each([
     ['settles a full Inbox without a Channel and retries on a later look', 'plain', false, true, 'inboxOnly'],
     ['settles a full Inbox when the Channel delivered the alert', 'plain', false, false, 'withChannel'],
     ['pauses a private Home check until tomorrow and resumes with the same approval', 'e2ee', false, true, undefined, true],
-] as const)('%s', async (_title, encryptionMode, storageHomeMismatch, inboxOnly, fullInbox, timedPause = false) => {
+    ['opens Home check History for a plain Account', 'plain', false, false, undefined, false, true],
+    ['opens Home check History for an E2EE Account', 'e2ee', false, false, undefined, false, true],
+] as const)('%s', async (_title, encryptionMode, storageHomeMismatch, inboxOnly, fullInbox, timedPause = false, historyOnly = false) => {
     const { createConnection } = await vi.importActual<typeof import('node:net')>('node:net');
     const storage = await createBrokerTestDatabase();
     const provider = await createBrokerTestDatabase();
@@ -488,6 +505,137 @@ it.each([
                 expect(stored.statusCode, stored.body).toBe(200);
                 expect(stored.json()).toMatchObject({ triggers: [{ nextRunAt: startsAt }] });
                 return { ...stored.json<{ templateVersion: number; triggers: Array<{ revision: number }> }>(), viewArtifactId: viewArtifact.id };
+            }
+            if (historyOnly) {
+                const database = await addEntry('data_view_query', target.href);
+                const startsAt = (Math.floor(Date.now() / hourMs) + 1) * hourMs;
+                const view = { id: randomUUID(), revision: 1 };
+                const privateAutomationId = randomUUID();
+                const privateTriggerId = randomUUID();
+                const permissionId = randomUUID();
+                const schedule = { kind: 'interval', everyMs: hourMs, scheduleExpr: null, timezone: null } as const;
+                const operand = {
+                    view,
+                    source: { kind: 'database_query', engine: 'postgresql', entryDigest: database.entryDigest,
+                        savedQuery: { rowId: randomUUID(), ownerAccountId: accountId, revision: 1 },
+                        definition: { statement: { sql: `SELECT TIMESTAMPTZ '${new Date(startsAt - hourMs).toISOString()}'
+                            + hours * INTERVAL '1 hour' AS period, hours + 20 AS amount FROM generate_series(-12, 2) AS hours`,
+                            parameters: [] }, connectionRef: { ownerAccountId: accountId, connectionId: randomUUID() },
+                            parameters: [], series: { periodColumn: 'period', measureColumn: 'amount', granularity: 'hour' } } },
+                    delivery: { kind: 'alert', condition: { kind: 'threshold', seasonality: 'none', direction: 'below',
+                        threshold: 10, cooldownMs: 2 * hourMs,
+                        series: { kind: 'result', producer: { blockId: 'readSeries', scope: { kind: 'current' } }, path: [] } } },
+                };
+                const input = { sealedOperand: await sealBrokerEntrySecret(key,
+                    createBrokerDataViewDeliveryOperandContextV1(permissionId, keyId), operand) };
+                const permission = await prepareInstalledBrokerPermission(authority, {
+                    brokerId, wrappingKey, actionId, input, entries: [database], permissionId,
+                    startsAt, endsAt: Number.MAX_SAFE_INTEGER,
+                    subject: { kind: 'schedule', automationId: privateAutomationId, triggerId: privateTriggerId,
+                        triggerRevision: 0, schedule },
+                });
+                if (!permission) throw new Error('Expected the App to sign the private check');
+                expect((await post(HOME_BROKER_PERMISSIONS_PATH_V1, permission.enrollment)).statusCode).toBe(201);
+                await armDelivery(view, privateAutomationId, privateTriggerId, startsAt, hourMs, {
+                    brokerId, permission: permission.ref, input,
+                });
+                const firstLook = await runDue(privateAutomationId, startsAt, 'succeeded');
+                const secondLook = await runDue(privateAutomationId, startsAt + hourMs, 'succeeded');
+                failDatabaseLook = true;
+                const failedLook = await runDue(privateAutomationId, startsAt + 2 * hourMs, 'failed');
+                failDatabaseLook = false;
+                expect(failedLook.errorCode).toBe('database_connection_unavailable');
+                const looks = [firstLook, secondLook, failedLook];
+                const { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } =
+                    await import('../../../../../ui/sources/dev/testkit/harness/homeGovernanceHarness');
+                const homes = createHomeGovernanceHarness();
+                installHomeGovernanceBoundaries(homes);
+                const { loadSyncSingletonForTests } = await import('../../../../../ui/sources/dev/testkit/harness/syncSingletonLoader');
+                const singleton = await loadSyncSingletonForTests();
+                const { storage: appStorage } = await import('../../../../../ui/sources/sync/domains/state/storageStore');
+                const { getActiveServerSnapshot } = await import('../../../../../ui/sources/sync/domains/server/serverRuntime');
+                const { publishAppliedActiveServerSnapshot } = await import('../../../../../ui/sources/sync/runtime/orchestration/appliedActiveServerRuntime');
+                const { standardCleanup, renderScreen } = await import('../../../../../ui/sources/dev/testkit');
+                const { resetWorkflowLibraryReadsForTests } = await import('../../../../../ui/sources/components/workflows/library/workflowLibraryReads');
+                const previousStorage = appStorage.getState();
+                const previousServer = getActiveServerSnapshot();
+                try {
+                    const appToken = await createAccountTokenForTests(accountId, { kind: 'account', authority: 'present_user', signIn: 'new' });
+                    const sealingCredentials = { ...authority.credentials, token: appToken };
+                    const credentials = encryptionMode === 'e2ee' ? sealingCredentials : { token: appToken };
+                    const options = { name: 'Check History Home', serverUrl: 'http://check-history.test', hostedEscrowEnabled: false,
+                        serverIdentityId: homeId, accountId, credentials };
+                    const serverId = encryptionMode === 'e2ee'
+                        ? (await (await import('../../../../../ui/sources/dev/testkit/harness/accountResourceRecipient'))
+                            .addSealingAccountHomeForTests(homes, { ...options, credentials: sealingCredentials })).serverId
+                        : await homes.addHome(options);
+                    appStorage.getState().activateProfileScope({ serverId, accountId });
+                    appStorage.setState({ settings: { ...appStorage.getState().settings, experiments: true,
+                        featureToggles: { automations: true } } });
+                    publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+                    const { createRootLayoutFeaturesResponse } = await import('../../../../../ui/sources/dev/testkit/fixtures/featureFixtures');
+                    const { primeServerFeaturesSnapshot } = await import('../../../../../ui/sources/sync/api/capabilities/serverFeaturesClient');
+                    const features = createRootLayoutFeaturesResponse({ features: { workflows: { enabled: true } },
+                        capabilities: { serverIdentity: { serverIdentityId: homeId } } });
+                    homes.answer(serverId, '/v1/features', { body: features });
+                    homes.answer(serverId, '/v1/features/authenticated', { body: features });
+                    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+                    const { captureActiveServerAccountScopeLifetime } = await import('../../../../../ui/sources/sync/domains/scope/activeServerAccountScope');
+                    const accountLifetime = captureActiveServerAccountScopeLifetime();
+                    expect(accountLifetime?.scope).toEqual({ serverId, accountId });
+                    const routeReplies = new Array<{ status: number; error?: string }>();
+                    for (const path of [WORKFLOW_RUN_STORAGE_HTTP_PATH,
+                        ...looks.map(look => `/v3/automations/${privateAutomationId}/runs/${look.id}`)]) {
+                        homes.answer(serverId, path, { select: async (_payload, { url, init }) => {
+                            const { pathname, search } = new URL(url);
+                            const reply = await api.inject({ method: init?.method === 'POST' ? 'POST' : 'GET',
+                                url: pathname + search, headers: Object.fromEntries(new Headers(init?.headers)),
+                                ...(typeof init?.body === 'string' ? { payload: init.body } : {}) });
+                            const body = reply.json<{ error?: string }>();
+                            routeReplies.push({ status: reply.statusCode, error: body.error });
+                            return { status: reply.statusCode, body };
+                        } });
+                    }
+                    const { WorkflowTriggerRunHistory } = await import('../../../../../ui/sources/components/workflows/triggers/WorkflowTriggerRunHistory');
+                    const { readWorkflowRunTarget } = await import('../../../../../ui/sources/sync/domains/workflows/workflowRunRoute');
+                    const { getAutomationRunDetail } = await import('../../../../../ui/sources/sync/api/automations/apiAutomations');
+                    const readOccurrence = (path: string, init?: RequestInit) =>
+                        homes.request(new URL(path, options.serverUrl).href, init);
+                    const screen = await renderScreen(createElement(WorkflowTriggerRunHistory, {
+                        automationId: privateAutomationId, triggerId: privateTriggerId, accountLifetime,
+                    }));
+                    for (const look of looks) {
+                        const row = `workflow-run-row:${look.id}`;
+                        await waitForHomeGovernance(() => expect(screen.findHostByTestId(row), JSON.stringify({
+                            text: screen.getTextContent(), routes: homes.requests.map(request => request.path), routeReplies,
+                        })).not.toBeNull());
+                        await screen.pressByTestIdAsync(row);
+                        const openedHref = historyRouter.push.mock.lastCall?.[0];
+                        if (typeof openedHref !== 'string') throw new Error('Expected History to open a route');
+                        const href = new URL(openedHref, options.serverUrl);
+                        expect(href.searchParams.get('serverId')).toBe(serverId);
+                        const target = readWorkflowRunTarget({ ...Object.fromEntries(href.searchParams),
+                            runId: href.pathname.split('/').at(-1) });
+                        if (target?.kind !== 'occurrence') throw new Error('Expected History to open an occurrence');
+                        const detail = await getAutomationRunDetail(credentials, target.automationId, target.runId, { serverId, request: readOccurrence });
+                        expect(detail).toMatchObject({ id: look.id, automationId: privateAutomationId, state: look.state,
+                            hostedDataViewRun: true, errorCode: look.errorCode });
+                    }
+                    expect(homes.requestsFor(WORKFLOW_RUN_STORAGE_HTTP_PATH).map(request => request.input), JSON.stringify(routeReplies))
+                        .not.toContainEqual(expect.objectContaining({ operation: 'get' }));
+                    for (const look of looks) {
+                        expect(screen.findHostByTestId(`workflow-run-result:${look.id}:retry`)).toBeNull();
+                    }
+                } finally {
+                    await standardCleanup();
+                    resetWorkflowLibraryReadsForTests();
+                    await homes.reset();
+                    singleton.dispose();
+                    appStorage.setState(previousStorage, true);
+                    publishAppliedActiveServerSnapshot(previousServer);
+                    historyRouter.push.mockClear();
+                }
+                return;
             }
             async function createAnalyticsEnvironment(ownerAccountId: string) {
                 const source = await inTx(tx => createProjectSourceInTx(tx, ownerAccountId, {
