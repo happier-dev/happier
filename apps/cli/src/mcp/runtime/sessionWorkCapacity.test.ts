@@ -4,7 +4,7 @@ import { admitAgentStartV1 } from '@happier-dev/protocol/account/settings/admitA
 import { SessionAgentSpawnPolicyV1StrictSchema } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import { createActionExecutor, type ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { EXECUTION_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { readSessionWorkCapacityV1 } from '@happier-dev/protocol/sessions/work/workCapacityV1';
+import { readSessionWorkCapacityV1, writeSessionWorkCapacityLimitV1ToMetadata } from '@happier-dev/protocol/sessions/work/workCapacityV1';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import type { HappyMcpSessionClient } from '@/mcp/startHappyServer';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
@@ -14,7 +14,7 @@ import { withSessionWorkCapacity } from './sessionWorkCapacity';
 it('loans every free place before handoff and returns them after the exact Run ends', async () => {
   const sessionId = 'lead';
   const runId = 'workflow';
-  let metadata = createTestMetadata({ workCapacityV1: { v: 1, limit: 6 } });
+  let metadata = writeSessionWorkCapacityLimitV1ToMetadata(createTestMetadata(), 6);
   let ended = false;
   const host: HappyMcpSessionClient = {
     sessionId,
@@ -35,7 +35,7 @@ it('loans every free place before handoff and returns them after the exact Run e
       kind: 'workflow_run', facts: { ...baseline, permissionMode: 'read-only' },
     }, { ...agentStartContext, workCapacityV1: capacity });
     return admitted.ok ? { ok: true, result: admitted.stamped }
-      : { ok: false, errorCode: admitted.refusal.code, details: admitted.refusal, effectAttempted: false };
+      : { ok: false, errorCode: admitted.refusal.code, error: admitted.refusal.code, details: admitted.refusal, effectAttempted: false };
   }, readFinished, id);
 
   expect.soft(await startWorkflow(runId)).toMatchObject({ ok: true, result: { workCapacityShareV1: 5 } });
@@ -44,6 +44,7 @@ it('loans every free place before handoff and returns them after the exact Run e
 
   const directRuns: string[] = [];
   const executor = createActionExecutor({ executionRunStart: async sessionId => {
+    if (sessionId === null) throw new Error('Expected a Session for the Run');
     directRuns.push(sessionId);
     return { runId: 'direct-run', callId: 'call', sidechainId: 'call' };
   } });

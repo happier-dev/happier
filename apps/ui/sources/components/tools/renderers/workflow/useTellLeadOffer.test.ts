@@ -178,7 +178,7 @@ it('withdraws the offer only after the Lead transcript rematerializes on a cold 
     await deliverReport(1, { leadSessionId: 'lead', occurrence: reportedQuestion });
     expect(hook.getCurrent()).toBeNull();
     await hook.unmount();
-    await act(async () => storage.getState().replaceSessionMessages('lead', []));
+    await act(async () => { storage.getState().replaceSessionMessages('lead', []); });
     const reopened = await renderOffer(input);
     expect(reopened.getCurrent()?.leadSessionId).toBe('lead');
     await deliverReport(1, { leadSessionId: 'lead', occurrence: reportedQuestion });

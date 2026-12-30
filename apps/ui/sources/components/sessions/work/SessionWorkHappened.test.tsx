@@ -69,7 +69,7 @@ describe('the way to what happened', () => {
     });
 
     it('waits while a piece, the lead or the goal is still open, and for one piece alone', async () => {
-        expect((await card(work([piece('a'), piece('b', 'begun')]))).shown).toBe(false);
+        expect((await card(work([piece('a'), piece('b', 'working')]))).shown).toBe(false);
         expect((await card(work([piece('a'), piece('b')], 'working'))).shown).toBe(false);
         expect((await card(work([piece('a')]))).shown).toBe(false);
         expect((await card(work([piece('a'), piece('b')]), 'active')).shown).toBe(false);

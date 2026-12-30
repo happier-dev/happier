@@ -502,7 +502,6 @@ describe('confidential approval human continuation', () => {
         const model: InboxModel = {
             confirmMachineSignIn: async () => { throw new Error('Unexpected machine sign-in'); },
             invokePluginSessionControl: async () => ({ kind: 'unavailable' }),
-            dismissFailedReceipt: () => {},
             source: { isDataReady: true, audienceScopes: new Map(), sessionsById: {}, sessionListRowsByServerId: {},
                 ordinarySessionListMembershipByServerId: {}, sessionListIndexByServerId: {}, concurrentSessionListCacheByServerId: {} },
             openApprovals: [artifact], openUsageNotices: [], friendRequests: [],

@@ -2003,6 +2003,7 @@ describe('Work selected controls', () => {
                 if (actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1) {
                     const input = getActionSpec(actionId).inputSchema.parse(envelope.input);
                     if (!('message' in input) || !input.localId || typeof input.sessionId !== 'string') throw new Error('Expected a keyed continuation message');
+                    if (envelope.requestId === undefined) throw new Error('Expected a continuation request ID');
                     const message = { sessionId: input.sessionId, message: input.message, requestId: envelope.requestId };
                     const original = admittedMessages.get(input.localId);
                     if (original) {

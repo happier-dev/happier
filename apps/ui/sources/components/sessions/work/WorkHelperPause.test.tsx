@@ -43,11 +43,12 @@ async function setup(hold?: Hold) {
     const linkedRefs = facts.map(({ title }) => ({ kind: 'task', pluginId: 'happier.triage', qualifiedId: { serverId: 'home', id: title } }) as const);
     const items = new Map(facts.map(({ title, ...task }, index) => [buildWorkBoardItemKeyV1(linkedRefs[index]!),
         { title, task: { address: { ownerAccountId: 'nora', taskId: title }, ...task } }]));
-    const pieceSources = projectSessionWorkTaskPieces({ sessionId: 'lead', scope: { serverId: 'home', accountId: 'nora' }, items: { items, linkedRefs, scope: { serverId: 'home', accountId: 'nora' } } } as unknown as Parameters<typeof projectSessionWorkTaskPieces>[0])
-        .map(source => ({ ...source, workerKeys: ['agent:writer'] }));
+    const pieceSources = projectSessionWorkTaskPieces({ sessionId: 'lead', scope: { serverId: 'home', accountId: 'nora' }, items: { items, linkedRefs, scope: { serverId: 'home', accountId: 'nora' } } } as unknown as Parameters<typeof projectSessionWorkTaskPieces>[0]);
+    if (!pieceSources) throw new Error('Expected linked Task pieces');
+    const piecesWithWriter = pieceSources.map(source => ({ ...source, workerKeys: ['agent:writer'] }));
     const projection = projectWork({
         sessionId: 'lead', reportSessions: [], workflowHeadlineRuns: [], managedRuns: [], ownTriggerRunIds: new Set(),
-        agentEntries: [writer], pieceSources, describeAgentStatus: entry => entry.status, describeProgress: () => '',
+        agentEntries: [writer], pieceSources: piecesWithWriter, describeAgentStatus: entry => entry.status, describeProgress: () => '',
     });
     const sources = { sessionId: 'lead', serverId: 'home', projection, agentActivity: { subagents: [] },
         operationBinding: { scope: { serverId: 'home', accountId: 'nora' }, isCurrent: () => true } } as unknown as SessionWorkSources;

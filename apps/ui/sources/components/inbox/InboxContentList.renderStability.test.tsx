@@ -56,7 +56,6 @@ function createModel(): InboxModel {
     return {
         confirmMachineSignIn: async () => ({ ok: false, errorCode: 'auth_request_expired', error: 'auth_request_expired' }),
         invokePluginSessionControl: async () => ({ kind: 'unavailable' }),
-        dismissFailedReceipt: () => {},
         source: {
             isDataReady: true,
             sessionsById: {},

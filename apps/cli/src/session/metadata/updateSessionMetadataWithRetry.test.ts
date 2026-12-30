@@ -354,6 +354,7 @@ describe('updateSessionMetadataWithRetry', () => {
       mode: 'owner', expectedOwnerMetadata: applied.ownerMetadata,
       ownerMetadata: { t: 'plain', v: { v: 1, workspace: { name: 'After' }, workCapacityV1 } },
     });
+    if (retried.mode !== 'owner') throw new Error('Expected retried owner capacity patch');
     expect(retried.sharedMetadata.ciphertext).not.toContain('workflow-run');
   });
 

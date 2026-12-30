@@ -33,7 +33,10 @@ describe('Session Work Board projection', () => {
             agent('queued', 'queued'), agent('done', 'succeeded'), agent('failed', 'failed'),
             agent('canceled', 'cancelled'), agent('unknown', 'unknown'),
         ]));
-        expect(groupWorkForBoard(work).map(({ item, group }) => [item.title, group])).toEqual([
+        expect(groupWorkForBoard(work).map(({ item, group }) => {
+            if (!item) throw new Error('Expected an individual Work item');
+            return [item.title, group];
+        })).toEqual([
             ['question', 'needs_you'], ['dependency', 'waiting'], ['live', 'working'], ['queued', 'waiting'],
             ['done', 'done'], ['failed', 'failed'], ['canceled', 'stopped'], ['unknown', 'waiting'],
         ]);
