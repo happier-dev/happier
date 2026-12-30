@@ -1,5 +1,5 @@
 import { expect, it, onTestFinished } from 'vitest';
-import { PluginUiHostApiRequestEnvelopeV1Schema, type PluginHostedWebBridgeEnvelopeV1 } from '@happier-dev/protocol/plugins/ui';
+import { PluginUiHostApiRequestEnvelopeV1Schema, type PluginHostedWebBridgeEnvelopeV1, type PluginUiSurfaceContextV1 } from '@happier-dev/protocol/plugins/ui';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -130,10 +130,10 @@ it.each([
         save: { revision: { headerVersion: 1, bodyVersion: 2 }, account },
         readBytes: async () => new TextEncoder().encode('opened bytes'),
     });
-    const surfaceContext = {
+    const surfaceContext: PluginUiSurfaceContextV1 = {
         pluginId: 'example.viewer', contributionId: 'docx', surfaceId: 'viewer', placement: 'sessionPane',
         platform: 'web', channel: 'internal', resourceScope: [], diagnostics: [],
-    } as const;
+    };
     const host = createPluginSurfaceHostApi({ surfaceContext, handlers: createPluginSurfaceOpenableContentHandlers({ binding }) });
     replace(latest, 3);
     homes.answer(serverId, `${path}/revisions?projection=headers`, {
