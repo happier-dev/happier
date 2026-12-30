@@ -1,10 +1,12 @@
 export { rawRecordSchema } from "./raw/schemas.js";
 export type { RawRecord, RawAgentContent, AgentEvent, UsageData } from "./raw/schemas.js";
 export {
-  createRawMessageNormalizationSequenceState, normalizeRawMessageInSequence,
+  AdmittedRawRecord, parseAdmittedRawRecord,
+  createRawMessageNormalizationSequenceState, normalizeAdmittedRawMessage,
+  normalizeAdmittedRawMessageInSequence, normalizeRawMessageInSequence,
   normalizeRawMessages, normalizeRawMessage,
 } from "./raw/normalize.js";
-export type { NormalizedMessage } from "./raw/normalize.js";
+export type { AdmittedRawMessageNormalizationInput, NormalizedMessage } from "./raw/normalize.js";
 export { createReducer, reducer } from "./reducer/reducer.js";
 export type { ReducerState, ReducerMessage } from "./reducer/reducer.js";
 export type { Message, UserTextMessage, AgentTextMessage, ToolCallMessage, ModeSwitchMessage, ToolCall } from "./messages/messageTypes.js";

@@ -453,6 +453,88 @@ function filterSuppressedEmptyCanonicalTurnDiffToolResults(
     };
 }
 
+const ADMITTED_RAW_RECORD_TOKEN = Symbol('AdmittedRawRecord');
+
+let unwrapAdmittedRawRecord!: (admitted: AdmittedRawRecord) => Readonly<{ raw: RawRecord; bodyRole: SessionMessageRole | null }>;
+
+/**
+ * Owner-minted handle proving a raw record already passed `rawRecordSchema.safeParse`
+ * inside `@happier-dev/session-core/raw`, alongside the pre-parse Codex/ACP body role
+ * before schema stripping. Cannot be constructed by callers outside this module.
+ */
+export class AdmittedRawRecord {
+    readonly #raw: RawRecord;
+    readonly #bodyRole: SessionMessageRole | null;
+
+    static {
+        unwrapAdmittedRawRecord = (admitted) => {
+            if (!(admitted instanceof AdmittedRawRecord) || !(#raw in admitted)) {
+                throw new TypeError('Expected an AdmittedRawRecord produced by parseAdmittedRawRecord');
+            }
+            return { raw: admitted.#raw, bodyRole: admitted.#bodyRole };
+        };
+    }
+
+    constructor(token: symbol, raw: RawRecord, bodyRole: SessionMessageRole | null) {
+        if (token !== ADMITTED_RAW_RECORD_TOKEN) {
+            throw new TypeError('AdmittedRawRecord must be created via parseAdmittedRawRecord');
+        }
+        this.#raw = raw;
+        this.#bodyRole = bodyRole;
+    }
+
+    get record(): RawRecord {
+        return this.#raw;
+    }
+}
+
+function readPreParseBodyRole(rawInput: unknown): SessionMessageRole | null {
+    const rawContent = isPlainRecord(rawInput) && isPlainRecord(rawInput.content) ? rawInput.content : null;
+    if (!rawContent || (rawContent.type !== 'acp' && rawContent.type !== 'codex')) return null;
+    return resolveTranscriptBodySessionMessageRole({ protocol: rawContent.type, body: rawContent.data });
+}
+
+/** Validates an unknown candidate once at the session-core owner boundary. */
+export function parseAdmittedRawRecord(rawInput: unknown): AdmittedRawRecord | null {
+    const parsed = rawRecordSchema.safeParse(rawInput);
+    if (!parsed.success) return null;
+    return new AdmittedRawRecord(ADMITTED_RAW_RECORD_TOKEN, parsed.data as RawRecord, readPreParseBodyRole(rawInput));
+}
+
+export type AdmittedRawMessageNormalizationInput = Omit<RawMessageNormalizationInput, 'raw'> & Readonly<{
+    admitted: AdmittedRawRecord;
+}>;
+
+export function normalizeAdmittedRawMessageInSequence(
+    input: AdmittedRawMessageNormalizationInput,
+    state: RawMessageNormalizationSequenceState,
+): NormalizedMessage | null {
+    const { raw } = unwrapAdmittedRawRecord(input.admitted);
+    const emptyTurnDiffCallId = readEmptyCanonicalTurnDiffToolCallId(raw);
+    const normalized = normalizeAdmittedRawMessage(
+        input.id,
+        typeof input.localId === 'string' ? input.localId : null,
+        input.createdAt,
+        input.admitted,
+        {
+            seq: typeof input.seq === 'number' ? input.seq : undefined,
+            messageRole: input.messageRole ?? undefined,
+            sidechainId: input.sidechainId ?? undefined,
+        },
+    );
+    if (!normalized) {
+        if (emptyTurnDiffCallId) {
+            rememberSuppressedEmptyCanonicalTurnDiffCallId(state, emptyTurnDiffCallId);
+        }
+        return null;
+    }
+
+    return filterSuppressedEmptyCanonicalTurnDiffToolResults(
+        normalized,
+        state,
+    );
+}
+
 export function normalizeRawMessageInSequence(
     input: RawMessageNormalizationInput,
     state: RawMessageNormalizationSequenceState,
@@ -553,7 +635,18 @@ function normalizeRawMessageFromRaw(
             // Unparsed metadata is retained only with the existing diagnostic marker at this read boundary.
             meta: raw?.meta as MessageMeta | undefined });
     }
-    const raw = parsed.data as RawRecord;
+    return normalizeParsedRawRecord(id, localId, createdAt, parsed.data as RawRecord, seq, sidechainId, opts);
+}
+
+function normalizeParsedRawRecord(
+    id: string,
+    localId: string | null,
+    createdAt: number,
+    raw: RawRecord,
+    seq: number | undefined,
+    sidechainId: string | undefined,
+    opts?: RawMessageNormalizationOptions,
+): NormalizedMessage | null {
     const event = readExplicitAgentEvent(raw);
     if (event) {
         if (!event.parsed.success) {
@@ -1339,28 +1432,20 @@ function normalizeRawMessageFromRaw(
     return null;
 }
 
-export function normalizeRawMessage(
-    id: string,
-    localId: string | null,
-    createdAt: number,
-    rawInput: unknown,
+function finalizeNormalizedRawMessage(
+    normalized: NormalizedMessage | null,
+    bodyRole: SessionMessageRole | null,
     opts?: RawMessageNormalizationOptions,
 ): NormalizedMessage | null {
-    let normalized = normalizeRawMessageFromRaw(id, localId, createdAt, rawInput, opts);
-    // Resolve before the raw schema strips provider-only fields (including Codex's role).
-    const rawContent = isPlainRecord(rawInput) && isPlainRecord(rawInput.content) ? rawInput.content : null;
-    if (normalized?.role === 'agent' && rawContent && (rawContent.type === 'acp' || rawContent.type === 'codex')) {
-        const bodyRole = resolveTranscriptBodySessionMessageRole({ protocol: rawContent.type, body: rawContent.data });
-        if (bodyRole === 'user') {
-            normalized = {
-                ...normalized,
-                role: 'user',
-                content: {
-                    type: 'text',
-                    text: normalized.content.flatMap((item) => item.type === 'text' ? [item.text] : []).join('\n'),
-                },
-            };
-        }
+    if (normalized?.role === 'agent' && bodyRole === 'user') {
+        normalized = {
+            ...normalized,
+            role: 'user',
+            content: {
+                type: 'text',
+                text: normalized.content.flatMap((item) => item.type === 'text' ? [item.text] : []).join('\n'),
+            },
+        };
     }
     const explicitSidechainId = normalizeExplicitSidechainId(opts?.sidechainId);
 
@@ -1385,4 +1470,32 @@ export function normalizeRawMessage(
                 ? { ...content, sourceToolId: content.tool_use_id, tool_use_id: scope(content.tool_use_id) }
                 : content),
     };
+}
+
+/** Normalizes a record already validated by `parseAdmittedRawRecord` without re-running `rawRecordSchema.safeParse`. */
+export function normalizeAdmittedRawMessage(
+    id: string,
+    localId: string | null,
+    createdAt: number,
+    admitted: AdmittedRawRecord,
+    opts?: RawMessageNormalizationOptions,
+): NormalizedMessage | null {
+    const { raw, bodyRole } = unwrapAdmittedRawRecord(admitted);
+    const seq = typeof opts?.seq === 'number' && Number.isFinite(opts.seq) ? Math.trunc(opts.seq) : undefined;
+    const sidechainId = normalizeExplicitSidechainId(opts?.sidechainId);
+    const normalized = normalizeParsedRawRecord(id, localId, createdAt, raw, seq, sidechainId, opts);
+    return finalizeNormalizedRawMessage(normalized, bodyRole, opts);
+}
+
+export function normalizeRawMessage(
+    id: string,
+    localId: string | null,
+    createdAt: number,
+    rawInput: unknown,
+    opts?: RawMessageNormalizationOptions,
+): NormalizedMessage | null {
+    const normalized = normalizeRawMessageFromRaw(id, localId, createdAt, rawInput, opts);
+    // Resolve before the raw schema strips provider-only fields (including Codex's role).
+    const bodyRole = normalized?.role === 'agent' ? readPreParseBodyRole(rawInput) : null;
+    return finalizeNormalizedRawMessage(normalized, bodyRole, opts);
 }
