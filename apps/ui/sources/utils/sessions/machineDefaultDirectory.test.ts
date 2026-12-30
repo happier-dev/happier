@@ -4,6 +4,7 @@ import type { Machine } from '@/sync/domains/state/storageTypes';
 
 import { resolveDefaultDirectoryForMachine, resolveMachineHomeDirectory } from './machineDefaultDirectory';
 import { MachineAgentIsolationOwnStatusV1Schema } from '@happier-dev/protocol';
+import { DevcontainerChildProjectionV1Schema } from '@happier-dev/protocol/machines/managed/devcontainerV1';
 
 function machine(id: string, homeDir: string | null): Machine {
     return {
@@ -26,7 +27,17 @@ function machine(id: string, homeDir: string | null): Machine {
     };
 }
 
-const machines = [machine('machine-1', '/home/dev'), machine('machine-2', null)];
+const devcontainerChild = DevcontainerChildProjectionV1Schema.parse({
+    relation: { managedMachineId: 'managed-child', managedMachineKind: 'devcontainer', parentMachineId: 'controller' },
+    observation: {
+        nativeResourceId: 'container', user: 'dev', workspaceFolder: '/workspaces/project',
+        storage: { kind: 'child', childPath: '/workspaces/project' },
+    },
+});
+const ordinary = machine('machine-1', '/home/dev');
+const container: Machine = { ...ordinary, metadata: { ...ordinary.metadata!, devcontainerChild } };
+
+const machines = [ordinary, machine('machine-2', null)];
 
 describe('default directory for a Machine', () => {
     it('uses requester home intent for first use without exposing custodian paths', () => {
@@ -84,7 +95,7 @@ describe('default directory for a Machine', () => {
     it('uses the projected member workspace rather than automatic custodian history, and expands home from the same fact', () => {
         const ownStatus = MachineAgentIsolationOwnStatusV1Schema.parse({ protection: 'member_separated',
             status: { kind: 'effective', platform: 'linux' }, directories: { home: '/member/home', workspace: '/member/workspace' } });
-        expect(resolveDefaultDirectoryForMachine({ machineId: 'machine-1', machines,
+        expect(resolveDefaultDirectoryForMachine({ machineId: container.id, machines: [container],
             recentPaths: ['/home/dev'], ownStatus })).toBe('/member/workspace');
         expect(resolveMachineHomeDirectory({ machine: machines[0], ownStatus })).toBe('/member/home');
     });
@@ -92,19 +103,27 @@ describe('default directory for a Machine', () => {
     it('never substitutes the custodian home when a separated older daemon omits directories', () => {
         const ownStatus = MachineAgentIsolationOwnStatusV1Schema.parse({ protection: 'member_separated',
             status: { kind: 'effective', platform: 'linux' } });
-        expect(resolveDefaultDirectoryForMachine({ machineId: 'machine-1', machines,
+        expect(resolveDefaultDirectoryForMachine({ machineId: container.id, machines: [container],
             recentPaths: ['/home/dev'], ownStatus })).toBe('');
         expect(resolveMachineHomeDirectory({ machine: machines[0], ownStatus })).toBe('');
     });
-    it('prefers the most recent folder over the home directory', () => {
+    it('uses the reported Dev Container workspace when there is no earlier folder', () => {
+        expect(resolveDefaultDirectoryForMachine({
+            machineId: container.id,
+            machines: [container],
+            recentPaths: [],
+        })).toBe('/workspaces/project');
+    });
+
+    it('prefers the most recent folder over the reported Dev Container workspace', () => {
         expect(resolveDefaultDirectoryForMachine({
             machineId: 'machine-1',
-            machines,
+            machines: [container],
             recentPaths: ['/home/dev/repo', '/home/dev/other'],
         })).toBe('/home/dev/repo');
     });
 
-    it('leaves the home default for target-side resolution when a Machine has no history', () => {
+    it('leaves home intent for target-side resolution without history or a reported workspace', () => {
         expect(resolveDefaultDirectoryForMachine({
             machineId: 'machine-1',
             machines,

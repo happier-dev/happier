@@ -3908,7 +3908,8 @@ Machine SCM keeps that typed refusal as the response's `actionErrorCode` beside
 
 In 0.3 development, automatic folder selection consumes the canonical execution
 placement policy. With isolation disabled, shared-Machine Sessions run as the
-daemon user: the most recent folder, or that user's Machine home, is the default.
+daemon user. Automatic placement uses the most recent folder, then an enrolled
+Dev Container's reported workspace when present, then the Machine home intent.
 An unavailable isolation observation does not leave this non-isolated folder
 loading. Member-separated placement instead consumes the requester's projected
 workspace and home; it never substitutes the custodian's history or home.

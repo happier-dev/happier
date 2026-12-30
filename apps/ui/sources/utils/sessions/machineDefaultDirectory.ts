@@ -45,9 +45,9 @@ export function resolveMachineHomeDirectory({ machine, ownStatus }: MachineDirec
  * Where work on a Machine starts when the author has not chosen a folder.
  *
  * A separated requester starts in their provisioned workspace. Otherwise the
- * most recent folder is the answer; the home
- * intent is the fallback for a Machine they have not used yet. Its native
- * execution owner expands `~`, which may differ from the daemon's home. New Session
+ * most recent folder wins, followed by a Dev Container's reported workspace
+ * and then home intent. The native execution owner expands `~` for the
+ * requester. New Session
  * and the Workflow editor both need this, and a second "just use homeDir"
  * policy made the same Machine open somewhere else depending on which page
  * selected it.
@@ -66,5 +66,6 @@ export function resolveDefaultDirectoryForMachine(input: Readonly<{
     if (hasUnresolvedRequesterDirectories({ machine, ownStatus: input.ownStatus })) return '';
     const recent = input.recentPaths.find((path) => typeof path === 'string' && path.trim().length > 0);
     if (recent !== undefined) return recent;
-    return machine?.metadata?.homeDir ? '~' : '';
+    return machine?.metadata?.devcontainerChild?.observation.workspaceFolder
+        ?? (machine?.metadata?.homeDir ? '~' : '');
 }

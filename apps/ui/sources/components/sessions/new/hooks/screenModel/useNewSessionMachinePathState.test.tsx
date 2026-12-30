@@ -12,6 +12,7 @@ import type { Machine, Session } from '@/sync/domains/state/storageTypes';
 import { projectSessionWorkspaceLaunchErrorV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
 import { presentSessionStartupFailureCause } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import type { ManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
+import { DevcontainerChildProjectionV1Schema } from '@happier-dev/protocol/machines/managed/devcontainerV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 
 import { createManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
@@ -628,6 +629,25 @@ describe('useNewSessionMachinePathState', () => {
             await act(async () => hook.getCurrent().setSelectedPath('/Users/Shared/project'));
             await hook.rerender({ serverId, machines: [machine], recentMachinePaths: [], machineIdParam: machine.id, pathParam: undefined });
             expect(hook.getCurrent().selectedPath).toBe('/Users/Shared/project');
+        } finally { await hook.unmount(); }
+    });
+
+    it('starts on a known Dev Container in its reported workspace and preserves a chosen folder', async () => {
+        const devcontainerChild = DevcontainerChildProjectionV1Schema.parse({
+            relation: { managedMachineId: 'managed-child', managedMachineKind: 'devcontainer', parentMachineId: 'controller' },
+            observation: {
+                nativeResourceId: 'container', user: 'dev', workspaceFolder: '/workspaces/project',
+                storage: { kind: 'child', childPath: '/workspaces/project' },
+            },
+        });
+        const machine = makeMachine({ id: 'devcontainer', metadata: { platform: 'linux', homeDir: '/home/dev', devcontainerChild } });
+        const props: HookParams = { machines: [machine], recentMachinePaths: [], machineIdParam: machine.id, pathParam: undefined };
+        const hook = await renderMachinePathState(props);
+        try {
+            expect(hook.getCurrent().selectedPath).toBe('/workspaces/project');
+            await act(async () => hook.getCurrent().setSelectedPath('/workspaces/other'));
+            await hook.rerender({ ...props, persistedMachineId: machine.id, persistedPath: '/workspaces/other' });
+            expect(hook.getCurrent().selectedPath).toBe('/workspaces/other');
         } finally { await hook.unmount(); }
     });
 
