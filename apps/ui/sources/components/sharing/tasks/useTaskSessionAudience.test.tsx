@@ -1,4 +1,5 @@
 import 'fake-indexeddb/auto';
+import * as React from 'react';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 
 import {
@@ -12,7 +13,7 @@ import {
 import { projectLegacySessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { TaskAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/todos/taskResourceV1';
 
-import { act, renderHook, standardCleanup } from '@/dev/testkit';
+import { act, pressTestInstanceAsync, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createPlainSessionWithDisplayRecordFixture } from '@/dev/testkit/fixtures/sessionDisplayFixtures';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -20,6 +21,10 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import { t } from '@/text';
+
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
@@ -222,4 +227,25 @@ it('rereads the audience after reopening, Stop and a partially refused Share Aga
     unreadableCandidate = true;
     await act(async () => publishHomeAccountChange(serverId, [sessionId]));
     await vi.waitFor(() => expect(reopened.getCurrent()).toMatchObject({ audience: null, failed: true }));
+    await reopened.unmount();
+
+    // After they stopped working on it, or lost their computer, only the Session's own sharing decides.
+    unreadableCandidate = false;
+    loseRemoveResponse = false;
+    grants = [directView(nora, 'Nora')];
+    const { FormerTaskSession } = await import('./FormerTaskSession');
+    const page = () => <FormerTaskSession taskRef={taskRef} sessionId={sessionId} availability="available" lifetime={lifetime} onSharing={() => {}} />;
+    const former = await renderScreen(page());
+    const said = () => former.getTextContent();
+    await vi.waitFor(() => expect(said()).toContain(t('sessionWork.cameBack.person.stillShared')));
+    unreadableCandidate = true;
+    await act(async () => publishHomeAccountChange(serverId, [sessionId]));
+    await vi.waitFor(() => expect(former.findByTestId('task-person:sharing')).not.toBeNull());
+    expect(said()).not.toContain(t('sessionWork.cameBack.person.stillShared'));
+    unreadableCandidate = false;
+    await act(async () => publishHomeAccountChange(serverId, [sessionId]));
+    await vi.waitFor(() => expect(former.findByTestId('task-person:stop-sharing')).not.toBeNull());
+    await pressTestInstanceAsync(former.findHostByTestId('task-person:stop-sharing'));
+    await vi.waitFor(() => expect(former.findByTestId('task-person:still-shared')).toBeNull());
+    expect(grants).toEqual([]);
 });

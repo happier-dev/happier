@@ -32,14 +32,14 @@ const READY: Extract<OpenWorkState, { kind: 'ready' }> = { kind: 'ready',
 const OPEN: TaskPersonViewProps['open'] = { choose: async () => {}, take: async () => ({ kind: 'taken' }), state: READY };
 
 /** The Task's page: the person's top, and the foot it hands its answer to. */
-function Page(props: Readonly<{ person: PersonOnTask; onAnswer?: (answer: TaskPersonAnswer) => Promise<boolean>;
+function Page(props: Readonly<{ person: PersonOnTask; former?: React.ReactNode; onAnswer?: (answer: TaskPersonAnswer) => Promise<boolean>;
     open?: Partial<TaskPersonViewProps['open']>; followers?: readonly TaskFollower[]; work?: Partial<TaskPersonViewProps['work']> }>) {
     const [foot, setFoot] = React.useState<React.ReactNode | null>(null);
     return <>
         <TaskPersonView person={props.person} name="Sam" title="Emails" serverId="home" face={() => null} viewerFace={() => null}
             agents={[{ agentId: 'claude', name: 'Claude' }]} agentId="claude" onAnswer={props.onAnswer ?? (async () => true)} onWrite={() => {}}
             open={{ ...OPEN, ...props.open }} followersOf={() => props.followers ?? []} work={{ ...WORK, ...props.work }}
-            onFoot={setFoot} completion={<View testID="mark-as-done" />} otherwise={<View testID="agents-result" />} />
+            former={props.former} onFoot={setFoot} completion={<View testID="mark-as-done" />} otherwise={<View testID="agents-result" />} />
         {foot === null ? null : <View testID="page-foot">{foot}</View>}
     </>;
 }
@@ -220,6 +220,18 @@ it.each(['unread', 'locked'] as const)('still names who can follow, with its Sto
         work={{ worker: { kind, session: SESSION }, followers: [NORA] }} />);
     expect(screen.getTextContent(screen.findByTestId('task-person:followed')!)).toContain(t('sessionWork.cameBack.person.everybodyHere'));
     expect(screen.findByTestId('task-person:stop-sharing')).not.toBeNull();
+});
+
+it('doesn’t say only they see it while a Session of theirs from before may still be shared', async () => {
+    const screen = await renderScreen(<Page person={{ kind: 'mine', accountId: 'sam' }} />);
+    expect(screen.getTextContent()).toContain(t('sessionWork.cameBack.person.onlyYouSee'));
+    await screen.update(<Page person={{ kind: 'mine', accountId: 'sam' }} former={<View testID="former-session" />} />);
+    expect(screen.getTextContent()).not.toContain(t('sessionWork.cameBack.person.onlyYouSee'));
+    expect(screen.findAllByTestId('former-session')).toHaveLength(1);
+    await screen.update(<Page person={{ kind: 'working', accountId: 'sam', mine: true }} former={<View testID="former-session" />} />);
+    expect(screen.getTextContent()).not.toContain(t('sessionWork.cameBack.person.onlyYouSee'));
+    await screen.update(<Page person={{ kind: 'waiting', accountId: 'sam' }} former={<View testID="former-session" />} />);
+    expect(screen.findAllByTestId('former-session')).toHaveLength(1);
 });
 
 it('names in the question before leaving only who can still follow', () => {

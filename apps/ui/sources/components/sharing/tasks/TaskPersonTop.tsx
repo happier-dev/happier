@@ -14,7 +14,8 @@ import { t } from '@/text';
 
 import { presentSharePrincipal } from '../sharePrincipalPresentation';
 import { shareRecipientReadinessLabels } from '../shareRecipientReadinessLabels';
-import { TaskStillSharedLine, type TaskFollower } from './TaskFollowing';
+import { FormerTaskSession } from './FormerTaskSession';
+import type { TaskFollower } from './TaskFollowing';
 import { TaskPersonView, type TaskPersonAnswer } from './TaskPersonView';
 import { useTaskPersonTop } from './useTaskPersonTop';
 import type { VisibleTaskRecipient, VisibleTaskRecipientLeftOut } from './useVisibleTaskJoin';
@@ -25,26 +26,21 @@ const openSharing = (target: SessionAddress) => { showSessionShareSheet({ target
 export function TaskPersonTop(props: TaskPersonTopProps & Readonly<{ accountLifetime: ServerAccountScopeLifetime }>) {
     const { accountLifetime, ...task } = props;
     const { scope } = task.taskRef;
-    const { person, agents, agentId, take, decline, write, openWork, worker, audience, audienceFailed, leave, stopSharing, shareAgain } = useTaskPersonTop(task);
+    const { person, agents, agentId, take, decline, write, openWork, worker, audience, audienceFailed, sharing, leave, stopSharing, shareAgain } = useTaskPersonTop(task);
     const { theme } = useUnistyles();
     const navigateToSession = useNavigateToSession();
     // Kept here, because once they stop working on it the Task no longer names their Session.
-    const [left, setLeft] = React.useState<Readonly<{ session: SessionAddress; stopped: boolean }> | null>(null);
+    const [leftSessionId, setLeftSessionId] = React.useState<string>();
     const other = person?.accountId;
     const accountIds = React.useMemo(() => other ? [other, scope.accountId] : [], [other, scope.accountId]);
     const { accounts } = useDiscussionParticipantProfiles({ scope, roster: null, accountIds, enabled: other !== undefined, accountLifetime });
-    const onStopSharing = async () => {
-        const stopped = (await stopSharing()).kind === 'stopped';
-        if (stopped) setLeft(value => value && { ...value, stopped });
-        return stopped;
-    };
-    const peopleFollow = audience ? audience.recipients.length > 0 : left?.stopped === false;
-    const stillShared = left !== null && (peopleFollow || audience?.sharedWithOthers === true);
-    const sharedLine = stillShared ? <TaskStillSharedLine byHand={!peopleFollow} onStop={onStopSharing} onSharing={() => openSharing(left.session)} /> : null;
+    const formerIds = [...new Set([props.releasedClaim?.sessionId, leftSessionId])].flatMap(id => id === undefined || id === props.claim?.sessionId ? [] : [id]);
+    const former = formerIds.length === 0 ? null : formerIds.map(sessionId => <FormerTaskSession key={sessionId} {...sharing} sessionId={sessionId}
+        onSharing={() => openSharing({ serverId: scope.serverId, sessionId })} />);
     // Whoever can only view the Task by now can't answer: for them it is an ordinary page.
     if (!person || (person.kind === 'asked' && !props.canEdit)) return <>
         {props.otherwise}
-        {sharedLine}
+        {former}
     </>;
     const face = (accountId: string, size: number) =>
         <Avatar {...resolveAccountActorAvatar({ serverId: scope.serverId, accountId }, accounts.get(accountId) ?? null, scope)} size={size} />;
@@ -68,15 +64,15 @@ export function TaskPersonTop(props: TaskPersonTopProps & Readonly<{ accountLife
         agents={agents} agentId={agentId} onAnswer={answer} onWrite={write} onFoot={props.onFoot}
         title={props.title} open={openWork} followersOf={followersOf}
         work={{
-            worker, followers: audience && followersOf(audience), followersUnread: audienceFailed, sharedWithOthers: audience?.sharedWithOthers === true, onSharing: openSharing, onStopSharing,
+            worker, followers: audience && followersOf(audience), followersUnread: audienceFailed, sharedWithOthers: audience?.sharedWithOthers === true, onSharing: openSharing,
+            onStopSharing: async () => (await stopSharing()).kind === 'stopped',
             onShareAgain: async () => (await shareAgain()).kind === 'shared',
             onOpen: session => void navigateToSession(session.sessionId, { serverId: session.serverId }),
             onLeave: async () => {
-                const session = worker.kind === 'open' || worker.kind === 'locked' ? worker.session : null;
-                const result = await leave();
-                if (result.kind === 'left' && session) setLeft({ session, stopped: false });
-                return result.kind === 'left';
+                const left = (await leave()).kind === 'left';
+                if (left) setLeftSessionId(props.claim?.sessionId);
+                return left;
             },
         }}
-        completion={props.completion} otherwise={sharedLine ? <>{props.otherwise}{sharedLine}</> : props.otherwise} />;
+        completion={props.completion} otherwise={props.otherwise} former={former} />;
 }

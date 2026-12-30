@@ -222,13 +222,13 @@ function LockedReason({ session: address }: Readonly<{ session: SessionAddress }
     return <Text variant="meta" style={styles.lineWords}>{`· ${projectSessionBlockedSurfacePresentation({ kind: 'content_blocked', availability }, { collaborationAvailable: false }).title}`}</Text>;
 }
 
-/** Under the free part, for as long as the Session of whoever stopped working on it is still shared. */
-export function TaskStillSharedLine(props: Readonly<{ byHand: boolean; onStop: () => Promise<boolean>; onSharing: () => void }>) {
+/** For as long as a Session that no longer works on the Task is still shared. `unread`: that can't be read just now. */
+export function TaskStillSharedLine(props: Readonly<{ unread: boolean; byHand: boolean; onStop: () => Promise<boolean>; onSharing: () => void }>) {
     const { theme } = useUnistyles();
     const { pressed, failed, stopped, stop } = useSharingPress(props.onStop);
     return <View testID="task-person:still-shared" style={styles.followed}>
         <View style={styles.line}>
-            <View style={styles.lineSaid}><Icon name="eye" size={14} color={theme.colors.text.secondary} /><Text variant="meta" style={styles.lineWords}>{t('sessionWork.cameBack.person.stillShared')}</Text></View>
+            {props.unread ? null : <View style={styles.lineSaid}><Icon name="eye" size={14} color={theme.colors.text.secondary} /><Text variant="meta" style={styles.lineWords}>{t('sessionWork.cameBack.person.stillShared')}</Text></View>}
             <StopSharing pressed={pressed} byHand={stopped || props.byHand} onStop={stop} onSharing={props.onSharing} />
         </View>
         {failed ? <SharingFailed /> : null}

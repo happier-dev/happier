@@ -16,6 +16,8 @@ export type TaskPersonTopProps = Readonly<{
   ask?: TodoItemV1['ask'];
   hasAgentClaim: boolean;
   claim?: TodoClaimAttemptBindingV1;
+  /** The claim still on the Task although its Session was lost with its computer. */
+  releasedClaim?: TodoClaimAttemptBindingV1;
   takeAndDeliver?(input: Readonly<{
     executeAction(action: PluginContributionRef, input: JsonValue): Promise<unknown>;
     session: Readonly<{ serverId: string; sessionId: string }>;

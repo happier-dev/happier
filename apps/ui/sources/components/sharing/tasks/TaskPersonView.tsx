@@ -59,6 +59,8 @@ export type TaskPersonViewProps = Readonly<{
     onFoot: (foot: React.ReactNode | null) => void;
     completion?: React.ReactNode;
     otherwise?: React.ReactNode;
+    /** The viewer's own Sessions that no longer work on it, each said while somebody can still read it. */
+    former?: React.ReactNode;
 }>;
 
 /**
@@ -69,14 +71,18 @@ export type TaskPersonViewProps = Readonly<{
 export function TaskPersonView(props: TaskPersonViewProps) {
     const { person, name } = props;
     if (person.kind === 'returned') {
-        return <ReturnedCard person={person} name={name} face={props.face(20)} serverId={props.serverId} completion={props.completion} />;
+        const card = <ReturnedCard person={person} name={name} face={props.face(20)} serverId={props.serverId} completion={props.completion} />;
+        return props.former ? <View style={styles.stack}>{card}{props.former}</View> : card;
     }
+    // On the closed screen it stands instead of "Only you see how you do it", which may be untrue then.
+    const onClosed = person.kind === 'mine' || (person.kind === 'working' && person.mine && props.work.worker.kind === 'closed');
     return <View style={styles.stack}>
         {person.kind === 'asked' ? <Asked {...props} />
             : person.kind === 'working' ? <Working {...props} person={person} />
-            : person.kind === 'onIt' || person.kind === 'mine' ? <OnIt person={person} name={name} />
+            : person.kind === 'onIt' || person.kind === 'mine' ? <OnIt person={person} name={name} followed={onClosed ? props.former : undefined} />
                 : <NotTaken person={person} name={name} face={props.face(40)} onWrite={person.kind === 'waiting' ? props.onWrite : undefined} />}
         {props.otherwise}
+        {onClosed ? null : props.former}
     </View>;
 }
 
@@ -213,7 +219,7 @@ function Working(props: TaskPersonViewProps & Readonly<{ person: Extract<PersonO
     const { worker } = work;
     const { theme } = useUnistyles();
     const [menu, setMenu] = React.useState(false);
-    if (worker.kind === 'closed') return <OnIt person={{ ...person, kind: person.mine ? 'mine' : 'onIt' }} name={name} />;
+    if (worker.kind === 'closed') return <OnIt person={{ ...person, kind: person.mine ? 'mine' : 'onIt' }} name={name} followed={person.mine ? props.former : undefined} />;
     const followed = (session: SessionAddress) => <TaskFollowedLine followers={work.followers} unread={work.followersUnread || worker.kind === 'unread'} sharedWithOthers={work.sharedWithOthers}
         onStop={work.onStopSharing} onShareAgain={work.onShareAgain} onSharing={() => work.onSharing(session)} />;
     if (worker.kind === 'locked' || worker.kind === 'unread') return <OnIt person={{ ...person, kind: person.mine ? 'mine' : 'onIt' }} name={name}

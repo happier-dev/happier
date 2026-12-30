@@ -159,9 +159,7 @@ export function useTaskPersonTop(props: TaskPersonTopProps) {
     const worker = useTaskWorker({ scope: stableTask.scope, claim: props.claim,
         responsibleAccountId: workerAccountId });
 
-    const [lastLeft, setLastLeft] = React.useState<{ task: typeof stableTask; session: SessionAddress }>();
-    const ownedSession = mine && 'session' in worker ? worker.session
-        : lastLeft?.task === stableTask ? lastLeft.session : null;
+    const ownedSession = mine && 'session' in worker ? worker.session : null;
     const { audience, failed: audienceFailed, stopSharing, shareAgain } = useTaskSessionAudience({ taskRef: stableTask,
         sessionId: ownedSession?.sessionId ?? null, availability, lifetime });
 
@@ -183,14 +181,13 @@ export function useTaskPersonTop(props: TaskPersonTopProps) {
 
     return {
         person, openWork, leftOut, worker, audience, audienceFailed, stopSharing, shareAgain,
+        /** Where the sharing of this Task's Sessions is read. */
+        sharing: { taskRef: stableTask, availability, lifetime },
         async leave(): Promise<{ kind: 'left' } | { kind: 'notLeft'; reason: string }> {
             if (!mine || !props.claim) return { kind: 'notLeft', reason: 'task_claim_lost' };
             try {
                 const result = await leaveClaim(props.claim);
-                if (result.kind === 'released') {
-                    setLastLeft({ task: stableTask, session: result.session });
-                    return { kind: 'left' };
-                }
+                if (result.kind === 'released') return { kind: 'left' };
                 if (result.kind === 'actionFailed') return { kind: 'notLeft', reason: result.failure.errorCode };
                 return { kind: 'notLeft', reason: 'reason' in result.release ? result.release.reason : result.kind };
             } catch (error) {

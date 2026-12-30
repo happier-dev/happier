@@ -5319,6 +5319,8 @@ it.each([false, true])('exposes an asked Task’s claim binding only while it is
         await vi.waitFor(() => {
             expect(shown.at(-1)?.hasAgentClaim).toBe(!released);
             expect(shown.at(-1)?.claim).toEqual(released ? undefined : task.attemptBinding);
+            // Its people may still read the Session of a claim that ended with its computer, so the page keeps naming it.
+            expect(shown.at(-1)?.releasedClaim).toEqual(released ? task.attemptBinding : undefined);
         });
     } finally { await graph.kit.dispose(); }
 });
