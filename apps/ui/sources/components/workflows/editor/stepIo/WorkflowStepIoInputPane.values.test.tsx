@@ -345,7 +345,7 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
           onInsertPromptValue={() => {}} renderStepTab={() => null} settings={null} valueContext={valueContext}
           runId={null} runChoices={[]} onSelectRun={() => {}} runDefinition={null} runDetail={null}
           runHistory={{ pending: false, failure: null, attempt: 1, retry: () => {}, reportFailure: () => {} }}
-          runLifetime={null} canSeedRun={false} pinScope={null} testIDPrefix="ci-starter" />
+          runLifetime={null} debugCut={null} canSeedRun={false} pinScope={null} testIDPrefix="ci-starter" />
       </WorkflowEventValueContext.Provider>, {
         createNodeMock: element => element.type === 'View'
           ? { measureInWindow: (receive: (x: number, y: number, width: number, height: number) => void) =>

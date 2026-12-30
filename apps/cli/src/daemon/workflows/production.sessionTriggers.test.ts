@@ -408,7 +408,7 @@ describe('scoped workflow claim admission', () => {
           bindingFingerprint: computeContentPublicKeyFingerprint(owner.publicKey) } },
     };
     const grant = placement === 'an installed Restricted computer' ? await prepareAutomationKeptStartGrantV1({ ...authoring,
-      mode: 'e2ee', keepStartContent: false, computer: { ...authoring.computer, automationId } }) : undefined;
+      mode: 'e2ee', keepStartContent: false }) : undefined;
     const armedWorkflow = grant ? undefined : { triggerId, sealedStart: await sealKeptWorkflowStartV1(authoring) };
     const { runInstalledRestrictedWorkflowFirstStart } = await import('./runInstalledRestrictedWorkflowFirstStart');
     const { runRetainedArmedWorkflow } = await import('./retainedArmedWorkflow');
@@ -454,12 +454,14 @@ describe('scoped workflow claim admission', () => {
               plainReservationKey = createHash('sha256').update(createCanonicalJsonSigningInput(scope)).digest('base64url');
             }
             if (operation.operation !== 'observation.reserve') return await storage.execute(operation, options);
+            const { key } = operation;
+            if (typeof key !== 'string') throw new Error('Expected a string observation reservation key');
             expect(plainReservationKey).toEqual(expect.any(String));
-            expect(operation.key).not.toBe(plainReservationKey);
-            seenKeys.push(operation.key);
-            const incumbent = reservations.get(operation.key)?.run();
+            expect(key).not.toBe(plainReservationKey);
+            seenKeys.push(key);
+            const incumbent = reservations.get(key)?.run();
             if (incumbent?.state === 'succeeded') return { reserved: false, runId: incumbent.id };
-            reservations.set(operation.key, storage);
+            reservations.set(key, storage);
             return { reserved: true, runId: currentRunId };
           } },
         })(claim);

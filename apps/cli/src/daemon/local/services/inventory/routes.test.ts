@@ -129,6 +129,8 @@ describe('createLocalServiceInventoryRoutes', () => {
         const databaseWorker = program('database', 10, 5432);
         registry.replaceSnapshot({ ...snapshotAt(1_000), entries: [database], backgroundPrograms: [databaseWorker] });
         const routes = createLocalServiceInventoryRoutes({ registry, accountId: 'owner', machineId: 'machine-a' });
+        const { getSummary } = routes;
+        if (!getSummary) throw new Error('Expected the local service summary route');
         const read = async (guest: boolean) => {
             const result = await routes.watchSessionProgramSummary({ sessionId: 'session-a' }, guest ? {
                 machineAdmission: { actorAccountId: 'guest', custodianAccountId: 'owner', machineId: 'machine-a',
@@ -142,14 +144,14 @@ describe('createLocalServiceInventoryRoutes', () => {
 
         expect(await read(true)).toEqual({ runningCount: 1, ports: [] });
         expect(await read(false)).toEqual({ runningCount: 1, ports: [5432] });
-        await expect(routes.getSummary()).resolves.toEqual({ v: 1, state: 'ready', runningCount: 1 });
+        await expect(getSummary()).resolves.toEqual({ v: 1, state: 'ready', runningCount: 1 });
 
         const web = classified(5173, 'vite', false);
         const webWorker = program('web', 11, 5173);
         registry.replaceSnapshot({ ...snapshotAt(2_000), entries: [database, web],
             backgroundPrograms: [databaseWorker, webWorker] });
         expect(await read(true)).toEqual({ runningCount: 2, ports: [5173] });
-        await expect(routes.getSummary()).resolves.toEqual({ v: 1, state: 'ready', runningCount: 2 });
+        await expect(getSummary()).resolves.toEqual({ v: 1, state: 'ready', runningCount: 2 });
 
         const onBothPorts = {
             ...databaseWorker,
@@ -157,7 +159,7 @@ describe('createLocalServiceInventoryRoutes', () => {
         };
         registry.replaceSnapshot({ ...snapshotAt(3_000), entries: [database, web], backgroundPrograms: [onBothPorts] });
         expect(await read(true)).toEqual({ runningCount: 1, ports: [5173] });
-        await expect(routes.getSummary()).resolves.toEqual({ v: 1, state: 'ready', runningCount: 1 });
+        await expect(getSummary()).resolves.toEqual({ v: 1, state: 'ready', runningCount: 1 });
     });
 
     afterEach(() => {

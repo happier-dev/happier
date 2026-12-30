@@ -537,8 +537,7 @@ it('catches up from the addressed Home B History while staying signed in on Home
     process.env.EXPO_PUBLIC_HAPPY_MULTI_SERVER_CONCURRENT = '1';
     startConcurrentSessionCacheSync();
     try {
-        expect(readCachedDaemonMergedProjectionCacheEntry({ machineId: MACHINE_ID, serverId: SERVER_ID,
-            accountLifetime: accountB.accountLifetime })).toBeNull();
+        expect(readCachedDaemonMergedProjectionCacheEntry({ machineId: MACHINE_ID, serverId: SERVER_ID })).toBeNull();
 
         const screen = await renderTriggerHistory(accountB.accountLifetime);
         try {

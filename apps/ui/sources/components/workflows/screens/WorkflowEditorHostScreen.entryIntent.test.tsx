@@ -17,6 +17,7 @@ import { createWorkflowDefinitionFixture } from '@/dev/testkit/fixtures/workflow
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import type { WorkflowJsonValue } from '../../../../../cli/src/daemon/workflows/input';
 import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 
 /**
@@ -213,7 +214,7 @@ it.each([false, true])('reads the inserted Deployment health backup schedule aft
     const selectedResult = { sets: [{ automationId: selectedBackup, health: 'available', missedSchedules: [occurrence] }] };
     const resolveInput = (reference: typeof decision.input[number]) => resolveWorkflowValueReference(reference, {
         inputs: { backupAutomationIds: [selectedBackup] },
-        resolveResult: async ({ blockId }) => {
+        resolveResult: async ({ blockId }): Promise<WorkflowJsonValue> => {
             if (blockId === readiness.id) return { facts: [{ kind: 'health', status: 'ready',
                 reason: PROJECT_READINESS_HEALTH_CHECKS_OBSERVED_REASON_V1 }, { kind: 'backups', status: 'ready' }] };
             if (blockId === schedules.id) return [{ index: 0, status: 'completed', results: { [schedule.id]: selectedResult } }];
