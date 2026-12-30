@@ -199,6 +199,7 @@ describe('uploadBulkPayloadFromFileViaMachineCarrier', () => {
     });
 
     it('scopes the finalize-recovery carrier acquisition to the recovery instead of the completed upload', async () => {
+        const expiresAt = Date.now() + 60_000;
         const batch = new AbortController();
         const acquisitionSignals: Array<AbortSignal | undefined> = [];
         const finalizeCalls: string[] = [];
@@ -269,11 +270,11 @@ describe('uploadBulkPayloadFromFileViaMachineCarrier', () => {
             expectedSizeBytes: 1,
             chunkSizeBytes: 1,
             recipientPublicKeyBase64: (await createFiniteTransferRecipient()).recipientPublicKeyBase64,
-            expiresAt: 5_000,
+            expiresAt,
             endpointCandidates: [{
                 kind: 'http',
                 url: 'http://127.0.0.1:46001/machine-transfers/direct/imports/browser-batch-recovery-1?grant=kept',
-                expiresAt: 5_000,
+                expiresAt,
             }],
         });
 

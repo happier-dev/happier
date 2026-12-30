@@ -671,6 +671,7 @@ describe('uploadBulkPayloadFromFileViaDirectImport', () => {
     });
 
     it('keeps a finalize recovery retry actionable when the machine carrier cannot be reacquired', async () => {
+        const expiresAt = Date.now() + 60_000;
         type FileUploadResponse = Readonly<{
             success: true;
             path: string;
@@ -705,11 +706,11 @@ describe('uploadBulkPayloadFromFileViaDirectImport', () => {
             expectedSizeBytes: 5,
             chunkSizeBytes: 5,
             recipientPublicKeyBase64,
-            expiresAt: 5_000,
+            expiresAt,
             endpointCandidates: [{
                 kind: 'http',
                 url: 'http://127.0.0.1:46001/machine-transfers/direct/imports/upload-recovery-unreachable',
-                expiresAt: 5_000,
+                expiresAt,
             }],
         });
         setRuntimeFetch(async (input, init) => {

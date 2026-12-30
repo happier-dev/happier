@@ -571,15 +571,15 @@ describe('prepared transfer Home RPC carrier', () => {
             })).toEqual({ ok: true, name: 'binary', sizeBytes: bytes.length });
             expect(received).toEqual([...bytes]);
         }
-        // Preview selection and the bounded byte reader each admit the file
-        // size; the accepted publication and byte phases must still run once.
+        // The preview passes its stat to the bounded byte reader. Action
+        // admission and each prepared byte phase still run once.
         expect(admittedActions).toEqual([actionId]);
         if (hidden) {
             expect(teardownDeferred).toBe(true);
             expect(teardown).toHaveBeenCalledTimes(1);
             expect(userRequestLeaseOwner.hasActiveLease()).toBe(false);
         }
-        expect(outgoing.map(value => value.method)).toEqual([...(!downloading ? [RPC_METHODS.STAT_FILE, RPC_METHODS.STAT_FILE] : []),
+        expect(outgoing.map(value => value.method)).toEqual([...(!downloading ? [RPC_METHODS.STAT_FILE] : []),
             RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT,
             RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_CHUNK, RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_FINALIZE].map(method => `${machineId}:${method}`));
         const { getSyncSingleton } = await import('@/sync/runtime/getSyncSingleton');
