@@ -157,6 +157,89 @@ it.each<{ agent: string; withEngine: WithSimulatedEngine }>([
   }
 }), 20_000);
 
+describe.each<{ agent: string; withEngine: WithSimulatedEngine }>([
+  { agent: 'Codex', withEngine: withCodexEngine },
+  { agent: 'OpenCode', withEngine: withOpenCodeEngine },
+])('$agent person Stop during Plan entry', ({ withEngine }) => {
+  it.each(['while entering', 'with a queued continuation', 'while entering before a new order'] as const)(
+    'does not continue the stopped turn %s',
+    moment => withEngine(async engine => {
+      const queuedStop = Promise.withResolvers<void>();
+      const newOrder = 'This is a new order from the person.';
+      const nextOrder = 'This is the next order from the person.';
+      let personInputWasQueued = false;
+      let unsubscribeQueue: (() => void) | undefined;
+      const conversation = await openSession({ ...engine, onRunnerInputQueue(queue) {
+        if (moment !== 'with a queued continuation') return;
+        unsubscribeQueue = queue.subscribeChanges(() => {
+          if (!queue.hasMatching((_prompt, mode) => mode.suppressUserEcho === true && mode.providerPromptAlreadyResolved === true)) return;
+          unsubscribeQueue?.();
+          void conversation.send(nextOrder);
+          personInputWasQueued = queue.hasMatching(prompt => prompt.text.includes(nextOrder));
+          queuedStop.resolve(conversation.stop());
+        });
+      } }, 'Show me the plan first');
+      const client = conversation.readSessionClient();
+      const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'engine-account' })).toString('base64url')}.signature`, encryption: null };
+      const accountSettings = accountSettingsParse({});
+      const daemon = await createSessionDaemonAuthorityFixture({
+        sessionId: client.sessionId,
+        agentStartPolicy: projectRequesterAgentStartPolicyV1(accountSettings),
+        execute: async () => { throw new Error('Work reached the destination'); },
+      });
+      const runtime = createHappierMcpServer(client, { accountSettings, credentials });
+      const writeStarted = Promise.withResolvers<void>();
+      const releaseWrite = Promise.withResolvers<void>();
+      const { vendor } = engine;
+      try {
+        await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+        if (moment !== 'with a queued continuation') {
+          // Pause the Home publisher write after the native mode has been requested.
+          const write = client.updateMetadataAsCurrentPublisher.bind(client);
+          vi.spyOn(client, 'updateMetadataAsCurrentPublisher').mockImplementationOnce(async handler => {
+            writeStarted.resolve();
+            await releaseWrite.promise;
+            return write(handler);
+          });
+        }
+        const entering = runtime.executeTool({
+          toolName: 'action_execute', args: { actionId: 'session.mode.set', input: { modeId: 'plan' } },
+        });
+        if (moment === 'with a queued continuation') {
+          expect(await entering).toMatchObject({ ok: true });
+          await queuedStop.promise;
+          expect(personInputWasQueued).toBe(true);
+        } else {
+          await writeStarted.promise;
+          await conversation.stop();
+          if (moment === 'while entering before a new order') {
+            await conversation.send(newOrder);
+            await vi.waitFor(() => expect(vendor.prompts[1]?.text).toContain(newOrder));
+          }
+          releaseWrite.resolve();
+          expect(await entering).toMatchObject({ ok: true });
+        }
+        if (moment === 'while entering before a new order') {
+          await vendor.say('The new order is still running.');
+          await vendor.finishTurn();
+          await vi.waitFor(() => expect(conversation.shown()).toContain('The new order is still running.'));
+        }
+        if (moment !== 'with a queued continuation') await conversation.send(nextOrder);
+        const nextIndex = moment === 'while entering before a new order' ? 2 : 1;
+        await vi.waitFor(() => expect(vendor.prompts[nextIndex]).toBeDefined());
+        expect(vendor.prompts[nextIndex]?.text).toContain(nextOrder);
+        expect(vendor.prompts).toHaveLength(nextIndex + 1);
+      } finally {
+        releaseWrite.resolve();
+        unsubscribeQueue?.();
+        await runtime.mcp.close();
+        await daemon.close();
+        await conversation.dispose();
+      }
+    }), 20_000,
+  );
+});
+
 describe('limited API token input to a held Session', () => {
   let home: Awaited<ReturnType<typeof createProtectedFirstInputHomeHarness>>;
 

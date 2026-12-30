@@ -1692,6 +1692,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
     ]).then(([, outcome]) => outcome);
     return { permissions, completed };
   };
+  const planContinuationInputIdPrefix = 'plan-continuation:';
   applyRunnerMcpSessionContext(params.session, {
     prepareSessionPlanContinuation() {
       const turnId = activeRuntimeTranscriptTurnId;
@@ -1701,11 +1702,17 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       const causalPermissionAuthority = witness?.causalPermissionAuthority;
       const permissionMode = params.permissionModeState.getCurrentPermissionMode() ?? params.opts.permissionMode ?? 'default';
       return () => {
-        void cancelCurrentTurn('foreground', 'runtimeRecovery').completed.then(() => {
-          if (shouldExit || resolveSessionModeKind(params.session.getMetadataSnapshot()) !== 'plan') return;
+        if (shouldExit || activeRuntimeTranscriptTurnId !== turnId || turnStoppedByPerson === turnId) return;
+        const { completed } = cancelCurrentTurn('foreground', 'runtimeRecovery');
+        // A Stop can arrive after the cancelled turn exits but before its recovery finishes.
+        const continuationSignal = abortController.signal;
+        void completed.then(() => {
+          if (shouldExit || continuationSignal.aborted || turnStoppedByPerson === turnId
+            || (activeRuntimeTranscriptTurnId !== null && activeRuntimeTranscriptTurnId !== turnId)
+            || resolveSessionModeKind(params.session.getMetadataSnapshot()) !== 'plan') return;
           params.permissionModeState.messageQueue.pushIsolate({
             text: 'Continue the previous request in Plan mode. Show the plan and wait for the person before implementing it.',
-            localId: randomUUID(),
+            localId: `${planContinuationInputIdPrefix}${randomUUID()}`,
             nobodyTyped: true,
             ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),
             ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),
@@ -1721,6 +1728,8 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
     const stoppedTurnId = activeRuntimeTranscriptTurnId;
     const stoppedAt = Date.now();
     turnStoppedByPerson = stoppedTurnId;
+    params.permissionModeState.messageQueue.discardMatching((prompt, mode) =>
+      mode.providerPromptAlreadyResolved === true && prompt.localId?.startsWith(planContinuationInputIdPrefix) === true);
     const stopNote = params.opts.startedBy === 'daemon' ? (async () => {
       try {
         const result = await notifyDaemonConnectedServiceTurnLifecycleFn({
