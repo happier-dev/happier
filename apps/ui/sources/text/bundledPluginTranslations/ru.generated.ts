@@ -1698,6 +1698,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.bindingEnableFailedDescription": "Обновите список разговоров и повторите попытку.",
   "plugins.channels.surface.bindingEnableFailedTitle": "Не удалось включить или выключить этот разговор",
   "plugins.channels.surface.bindingEnableQuotaIncompatibleDescription": "Лимит хранилища этого Home для вашего аккаунта слишком мал. Попросите администратора увеличить его и повторите попытку.",
+  "plugins.channels.surface.bindingEncryptedKeptStartUnsupportedDescription": "Рабочие процессы на компьютерах с ограниченным доступом пока не могут отвечать на сообщения из зашифрованных аккаунтов.",
+  "plugins.channels.surface.bindingEncryptedKeptStartUnsupportedTitle": "Ответы недоступны",
   "plugins.channels.surface.bindingEndpointFallback": "Внешний разговор",
   "plugins.channels.surface.bindingInputModeCapability": "Эта интеграция доставляет только сообщения, адресованные ей в общем разговоре, поэтому более широкие политики входящих сообщений недоступны.",
   "plugins.channels.surface.bindingPolicySection": "Сообщения",

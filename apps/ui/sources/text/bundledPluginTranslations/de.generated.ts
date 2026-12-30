@@ -1698,6 +1698,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.bindingEnableFailedDescription": "Lade die Unterhaltungen neu und versuche es dann erneut.",
   "plugins.channels.surface.bindingEnableFailedTitle": "Diese Unterhaltung ließ sich nicht ein- oder ausschalten",
   "plugins.channels.surface.bindingEnableQuotaIncompatibleDescription": "Das Speicherlimit dieses Home für dein Konto ist dafür zu klein. Bitte die Administration, es zu erhöhen, und versuche es dann erneut.",
+  "plugins.channels.surface.bindingEncryptedKeptStartUnsupportedDescription": "Workflows auf Rechnern mit eingeschränktem Zugriff können noch nicht auf Nachrichten von verschlüsselten Konten antworten.",
+  "plugins.channels.surface.bindingEncryptedKeptStartUnsupportedTitle": "Antworten sind nicht verfügbar",
   "plugins.channels.surface.bindingEndpointFallback": "Externe Unterhaltung",
   "plugins.channels.surface.bindingInputModeCapability": "Diese Integration stellt nur Nachrichten zu, die in einer gemeinsamen Unterhaltung an sie gerichtet sind. Daher sind weiter gefasste Richtlinien für eingehende Nachrichten nicht verfügbar.",
   "plugins.channels.surface.bindingPolicySection": "Nachrichten",

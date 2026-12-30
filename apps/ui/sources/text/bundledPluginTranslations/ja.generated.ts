@@ -1698,6 +1698,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.bindingEnableFailedDescription": "会話を再読み込みしてから、もう一度お試しください。",
   "plugins.channels.surface.bindingEnableFailedTitle": "この会話をオンまたはオフにできませんでした",
   "plugins.channels.surface.bindingEnableQuotaIncompatibleDescription": "この Home のアカウント用ストレージ上限が足りません。管理者に引き上げを依頼してから、もう一度お試しください。",
+  "plugins.channels.surface.bindingEncryptedKeptStartUnsupportedDescription": "アクセスが制限されたコンピューターで動くワークフローは、まだ暗号化されたアカウントからのメッセージに返信できません。",
+  "plugins.channels.surface.bindingEncryptedKeptStartUnsupportedTitle": "返信できません",
   "plugins.channels.surface.bindingEndpointFallback": "社外での会話",
   "plugins.channels.surface.bindingInputModeCapability": "この連携は共有会話で自分宛てに送られたメッセージのみを配信するため、より広い受信メッセージポリシーは利用できません。",
   "plugins.channels.surface.bindingPolicySection": "メッセージ",

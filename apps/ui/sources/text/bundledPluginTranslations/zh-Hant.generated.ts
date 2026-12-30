@@ -1698,6 +1698,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.bindingEnableFailedDescription": "重新載入對話後再試一次。",
   "plugins.channels.surface.bindingEnableFailedTitle": "無法開啟或關閉此對話",
   "plugins.channels.surface.bindingEnableQuotaIncompatibleDescription": "此 Home 為你的帳戶設定的儲存上限太小。請管理員調高後再試一次。",
+  "plugins.channels.surface.bindingEncryptedKeptStartUnsupportedDescription": "在存取受限的電腦上執行的工作流程暫時無法回覆來自加密帳戶的訊息。",
+  "plugins.channels.surface.bindingEncryptedKeptStartUnsupportedTitle": "暫時無法回覆",
   "plugins.channels.surface.bindingEndpointFallback": "外部對話",
   "plugins.channels.surface.bindingInputModeCapability": "此整合只會傳送在共用對話中直接稱呼它的訊息，因此更寬鬆的傳入訊息原則無法使用。",
   "plugins.channels.surface.bindingPolicySection": "訊息",

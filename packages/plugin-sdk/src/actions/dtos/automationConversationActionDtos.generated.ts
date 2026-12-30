@@ -73,7 +73,7 @@ export type AutomationConversationActionResultById = {
     };
     readonly "automation.conversation.target.verify": {
         kind: 'notVerified';
-        reason: 'notFound' | 'resultDeliveryUnsupported' | 'scopedTriggerIdentityMismatch';
+        reason: 'encryptedKeptStartUnsupported' | 'notFound' | 'resultDeliveryUnsupported' | 'scopedTriggerIdentityMismatch';
     } | {
         kind: 'verified';
     };

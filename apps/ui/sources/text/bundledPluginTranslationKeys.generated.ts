@@ -1696,6 +1696,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.bindingEnableFailedDescription'
     | 'plugins.channels.surface.bindingEnableFailedTitle'
     | 'plugins.channels.surface.bindingEnableQuotaIncompatibleDescription'
+    | 'plugins.channels.surface.bindingEncryptedKeptStartUnsupportedDescription'
+    | 'plugins.channels.surface.bindingEncryptedKeptStartUnsupportedTitle'
     | 'plugins.channels.surface.bindingEndpointFallback'
     | 'plugins.channels.surface.bindingInputModeCapability'
     | 'plugins.channels.surface.bindingPolicySection'
@@ -13742,6 +13744,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.bindingEnableFailedDescription",
   "plugins.channels.surface.bindingEnableFailedTitle",
   "plugins.channels.surface.bindingEnableQuotaIncompatibleDescription",
+  "plugins.channels.surface.bindingEncryptedKeptStartUnsupportedDescription",
+  "plugins.channels.surface.bindingEncryptedKeptStartUnsupportedTitle",
   "plugins.channels.surface.bindingEndpointFallback",
   "plugins.channels.surface.bindingInputModeCapability",
   "plugins.channels.surface.bindingPolicySection",

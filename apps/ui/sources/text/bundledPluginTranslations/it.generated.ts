@@ -1698,6 +1698,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.bindingEnableFailedDescription": "Ricarica le conversazioni, poi riprova.",
   "plugins.channels.surface.bindingEnableFailedTitle": "Impossibile attivare o disattivare questa conversazione",
   "plugins.channels.surface.bindingEnableQuotaIncompatibleDescription": "Il limite di spazio di questo Home per il tuo account è troppo basso. Chiedi all’amministratore di aumentarlo, poi riprova.",
+  "plugins.channels.surface.bindingEncryptedKeptStartUnsupportedDescription": "I flussi di lavoro eseguiti su computer con accesso limitato non possono ancora rispondere ai messaggi di account crittografati.",
+  "plugins.channels.surface.bindingEncryptedKeptStartUnsupportedTitle": "Le risposte non sono disponibili",
   "plugins.channels.surface.bindingEndpointFallback": "Conversazione esterna",
   "plugins.channels.surface.bindingInputModeCapability": "Questa integrazione consegna solo i messaggi che la interpellano in una conversazione condivisa, quindi le politiche di messaggi in arrivo più ampie non sono disponibili.",
   "plugins.channels.surface.bindingPolicySection": "Messaggi",

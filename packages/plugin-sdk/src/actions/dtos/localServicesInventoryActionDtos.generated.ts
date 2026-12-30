@@ -14,6 +14,11 @@ export type LocalServicesInventoryActionInputById = {
         sessionId?: string | undefined;
         workspaceId?: string | undefined;
     } | {
+        machineId: string;
+        sessionId: string;
+        projection: 'session_programs';
+        workspaceId?: string | undefined;
+    } | {
         projection: 'count';
         machineId?: string | undefined;
         sessionId?: string | undefined;
@@ -23,6 +28,21 @@ export type LocalServicesInventoryActionInputById = {
 };
 export type LocalServicesInventoryActionResultById = {
     readonly "localServices.inventory.list": {
+        summary: {
+            runningCount: number;
+            ports: number[];
+            programs: {
+                id: string;
+                label: string;
+                ports: {
+                    port: number;
+                    inventoryId: string;
+                }[];
+                pid?: number | undefined;
+            }[];
+            exitedCount?: number | undefined;
+        };
+    } | {
         summary: {
             v: 1;
             state: 'disabled';

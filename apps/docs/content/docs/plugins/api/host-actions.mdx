@@ -12095,7 +12095,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `localServices.inventory.list`
 
-**List local services** — List the local services detected on a machine.
+**List local services** — List local services on a Machine, or use projection "session_programs" with a sessionId to list its running programs.
 
 - Safety: `safe`; side effect: `read`.
 - Approval: `required` result; `blocking` flow.
@@ -25923,7 +25923,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `agentSessionStartupInstructionsV1` (json): Startup instructions
 - `placementOrigin` (json): Placement origin
 - `projectContext` (json): Project context
-- `roleId` (text): Role id
+- `roleId` (json): Role id
 - `approvalProfileId` (json): Approval profile id
 - `secretReferenceOverlay` (json): Secret reference overlay
 - `initialToolCalls` (select): Initial tool calls
@@ -27151,6 +27151,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `target` (json): Settings target — Optional qualified target. For the mounted Public profile draft background or Look (planet, picture and atmosphere), use &#123;kind:"public_profile_draft",serverId&#125; with an appearance anchor from settings.list. This requires the answering client's captured draft and does not Publish or Apply. This target covers only atmosphere settings, not bio, links, period or field consent.
 - `key` (text): Key
 - `expected` (json): Expected
+- `expectedRevision` (json): Expected revision
 - `clientId` (text): Client id
 
 ## `settings.set`
@@ -27170,6 +27171,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `value` (json, required): New value — Use the setting owner’s accepted value. For voiceConversations.agent, use the exact backendTargetKey from agents.backends.list (for example "agent:happier.agent.opencode/opencode"). A legacy agentId is accepted only when it identifies one enabled catalog entry.
 - `key` (text): Key
 - `expectedSettingsVersion` (integer): Expected settings version
+- `expectedRevision` (json): Expected revision
 - `reversal` (json): Reversal
 - `clientId` (text): Client id
 
@@ -29011,6 +29013,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `teamId` (text, required): Team ID
 - `v` (number): V
+- `includeManagedDefaultsRevision` (boolean): Include managed defaults revision
 
 ## `teams.groups.archive`
 
@@ -29794,6 +29797,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `managedDefaults` (json): Team member defaults
 - `managedTeamDefaults` (json): Team member defaults
 - `managedGroupDefaults` (json): Group member defaults
+- `managedSettings` (json): Member setting choices
 - `v` (number): V
 - `userBrowserExtension` (select): User browser extension
 - `previousAuthenticationPolicy` (json): Previous authentication policy
