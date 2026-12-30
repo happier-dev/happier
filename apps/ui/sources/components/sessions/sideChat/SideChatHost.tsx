@@ -1005,7 +1005,6 @@ function OpenSideChatSwitcher(props: Readonly<{
                 const key = computeCanonicalDomainSeparatedDigest('happier.composer.current-screen.record.v1', [kind, id]);
                 const appended = appendHostComposerAttachment({
                     scope, ref: { kind: 'session', sessionId: target.sessionId }, attachment: { ...attachment, key },
-                    replaceExisting: true,
                 });
                 if (appended.status === 'limitExceeded') {
                     Modal.alert(t('common.error'), t('plugins.triage.picker.refusal.attachmentLimit')

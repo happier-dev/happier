@@ -6,6 +6,7 @@ import { ComposerContentHandleV1Schema, type ComposerContentHandleV1 } from '@ha
 import { ComposerInstanceIdSchema, MAX_COMPOSER_ATTACHMENT_INSTANCES_V1, type ComposerAttachmentViewV1, type PortableComposerAttachmentV1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import { ComposerOperationV1Schema, ComposerTransactionV1Schema, type ComposerDecorationSetV1, type ComposerSnapshotV1, type ComposerTransactionResultV1, type ComposerInputLockRequestV1 } from '@happier-dev/protocol/plugins/ui/composer';
 import type { ComposerRefV1 } from '@happier-dev/protocol/plugins/ui/composerRef';
+import { CURRENT_UI_CONTEXT_ATTACHMENT_IDENTITY_V1 } from '@happier-dev/protocol/plugins/ui/currentUiContext';
 import type { SessionExecutionTargetV1 } from '@happier-dev/protocol/sessions/creation/sessionExecutionTargetV1';
 import type { SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
 import type { NewSessionDraftAgentIntent, NewSessionDraftModelIntent } from '@happier-dev/protocol/actions/appShellActionFamily';
@@ -1179,6 +1180,39 @@ function validateAttachmentOperationValues(input: Readonly<{
     return { ok: true, authoritiesByOperationIndex };
 }
 
+function readComposerAttachmentUpsert(
+    attachments: readonly ComposerAttachmentViewV1[],
+    value: Pick<PortableComposerAttachmentV1, 'attachment' | 'key'>,
+    cardinality: 'one' | 'many',
+) {
+    const replacementIndexes: number[] = [];
+    let sameIdentity: ComposerAttachmentViewV1 | undefined;
+    for (const [index, attachment] of attachments.entries()) {
+        if (!equalContributionIdentity(attachment.attachment, value.attachment)) continue;
+        const sameKey = attachment.key === value.key;
+        if (sameKey) sameIdentity ??= attachment;
+        if (cardinality === 'one' || sameKey) replacementIndexes.push(index);
+        if (sameKey && cardinality === 'many') break;
+    }
+    return { sameIdentity, replacementIndexes };
+}
+
+function upsertComposerAttachment(
+    attachments: ComposerAttachmentViewV1[],
+    next: ComposerAttachmentViewV1,
+    replacementIndexes: readonly number[],
+): void {
+    const [replacementIndex] = replacementIndexes;
+    if (replacementIndex === undefined) {
+        attachments.push(next);
+        return;
+    }
+    attachments[replacementIndex] = next;
+    for (let index = replacementIndexes.length - 1; index >= 1; index -= 1) {
+        attachments.splice(replacementIndexes[index]!, 1);
+    }
+}
+
 function resolveAttachments(input: Readonly<{
     target: ComposerPresentationTarget;
     composer: ComposerRefV1;
@@ -1248,21 +1282,12 @@ function resolveAttachments(input: Readonly<{
             ) {
                 return { ok: false, result: invalidOperation(operationIndex, 'staged_media_handle_mismatch') };
             }
-            const matchingIdentityIndexes = attachments.flatMap((attachment, attachmentIndex) => (
-                equalContributionIdentity(attachment.attachment, authority.identity) ? [attachmentIndex] : []
-            ));
-            const sameKeyIndex = attachments.findIndex((attachment) => (
-                equalContributionIdentity(attachment.attachment, authority.identity) && attachment.key === operation.value.key
-            ));
-            const replacementIndex = authority.cardinality === 'one'
-                ? (matchingIdentityIndexes[0] ?? -1)
-                : sameKeyIndex;
-            // `(attachment contribution, key)` is the immutable draft identity.
-            // Cardinality-one chooses the list slot to replace, but a different
-            // key is still remove-plus-add: it must not inherit the superseded
-            // record's host identity, staged content, or availability.
-            const sameIdentity = sameKeyIndex >= 0 ? attachments[sameKeyIndex]! : null;
-            if (replacementIndex < 0) {
+            // A different key replaces the slot of a cardinality-one attachment
+            // with a new instance and its own content and availability.
+            const { sameIdentity, replacementIndexes } = readComposerAttachmentUpsert(
+                attachments, { attachment: authority.identity, key: operation.value.key }, authority.cardinality,
+            );
+            if (replacementIndexes.length === 0) {
                 const limit = composerAttachmentLimit(attachments.length + 1);
                 if (limit) return { ok: false, result: limit };
             }
@@ -1297,16 +1322,7 @@ function resolveAttachments(input: Readonly<{
                 availability: sameIdentity?.availability ?? { status: 'ready' },
                 ...(content === undefined ? {} : { content }),
             };
-            if (replacementIndex >= 0) {
-                attachments[replacementIndex] = next;
-                if (authority.cardinality === 'one') {
-                    for (let index = matchingIdentityIndexes.length - 1; index >= 1; index -= 1) {
-                        attachments.splice(matchingIdentityIndexes[index]!, 1);
-                    }
-                }
-            } else {
-                attachments.push(next);
-            }
+            upsertComposerAttachment(attachments, next, replacementIndexes);
             attachmentInstanceIds.push(generatedId);
             continue;
         }
@@ -2017,27 +2033,27 @@ export function appendHostComposerAttachment(input: Readonly<{
     scope: ServerAccountScope;
     attachment: PortableComposerAttachmentV1;
     sessionBinding?: SessionComposerDocumentBinding;
-    replaceExisting?: boolean;
 }>): ComposerTransactionResultV1 {
     const target = readTarget(input.ref, input.scope, input.sessionBinding);
     if (!isCommittableComposerPresentationTarget(target)) return { status: 'composerUnavailable' };
     const snapshot = target.readSnapshot();
     if (!snapshot.state.editable) return { status: 'notEditable' };
     if (!snapshot.capabilities.attachments) return { status: 'composerUnavailable' };
-    const existingIndex = snapshot.attachments.findIndex(attachment =>
-        equalContributionIdentity(attachment.attachment, input.attachment.attachment) && attachment.key === input.attachment.key
+    const isCurrentScreen = equalContributionIdentity(input.attachment.attachment, CURRENT_UI_CONTEXT_ATTACHMENT_IDENTITY_V1);
+    const { sameIdentity, replacementIndexes } = readComposerAttachmentUpsert(
+        snapshot.attachments, input.attachment, isCurrentScreen ? 'one' : 'many',
     );
-    const attachments = [...snapshot.attachments];
-    const existing = attachments[existingIndex];
-    const incoming: ComposerAttachmentViewV1 = { ...input.attachment, availability: { status: 'ready' } };
-    if (existing) {
-        if (!input.replaceExisting) return { status: 'applied', revision: snapshot.revision };
-        attachments[existingIndex] = { ...incoming, instanceId: existing.instanceId };
-    } else {
-        const limit = composerAttachmentLimit(attachments.length + 1);
+    if (sameIdentity && !isCurrentScreen) return { status: 'applied', revision: snapshot.revision };
+    if (replacementIndexes.length === 0) {
+        const limit = composerAttachmentLimit(snapshot.attachments.length + 1);
         if (limit) return limit;
-        attachments.push(incoming);
     }
+    const attachments = [...snapshot.attachments];
+    upsertComposerAttachment(attachments, {
+        ...input.attachment,
+        instanceId: sameIdentity?.instanceId ?? input.attachment.instanceId,
+        availability: { status: 'ready' },
+    }, replacementIndexes);
     const result = target.commitDocument({ expectedRevision: snapshot.revision, mutation: {
         text: snapshot.text,
         selection: snapshot.selection,

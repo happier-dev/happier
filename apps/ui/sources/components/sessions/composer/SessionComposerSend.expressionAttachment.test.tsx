@@ -22,6 +22,12 @@ import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-de
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { SessionSendUserTextInputSchema } from '@happier-dev/protocol/actions/specs/session/messages';
 import { installationRecipientAnswerFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { PluginManifestV2Schema } from '@happier-dev/protocol';
+import { PluginProjectionV2Schema, type PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { CURRENT_UI_CONTEXT_ATTACHMENT_IDENTITY_V1 } from '@happier-dev/protocol/plugins/ui/currentUiContext';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { PLUGIN_MANIFEST as APP_CONTEXT_MANIFEST } from '../../../../../../packages/plugins/app-context/src/manifest';
 import { RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import type { ExpressionAttachmentHandler } from '@/components/expressions/ExpressionComposerControl';
 import type { AgentInputExtraActionChip } from '../agentInput/agentInputContracts';
@@ -93,6 +99,7 @@ const promptCatalog = createPromptLibraryCatalogBoundary({ records: [{
 const submitted: Array<ReturnType<typeof SessionSendUserTextInputSchema.parse>> = [];
 const sourceInvocationWrites: string[] = [];
 let refuseSend = false;
+let projection: PluginProjectionV2 | undefined;
 let pendingReply: ReturnType<typeof createDeferred<void>> | undefined;
 const sockets = new Set<Socket>();
 const actionPaths = new Set<string>();
@@ -105,7 +112,12 @@ const runtime = installSessionPaneRuntimeTestHarness({
         if (path.includes('/artifacts') || path.includes('/prompt-library') || path.includes('/sessions/s1/')) promptPaths.add(path);
     },
     configureSocket: (socket) => { sockets.add(socket); },
-    rpc: async () => { throw new RpcError('Daemon method unavailable', RPC_ERROR_CODES.METHOD_NOT_AVAILABLE); },
+    rpc: async method => {
+        if (projection && method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+            return { protocolVersion: 1, projection };
+        }
+        throw new RpcError('Daemon method unavailable', RPC_ERROR_CODES.METHOD_NOT_AVAILABLE);
+    },
     request: async (url, init) => {
         const path = new URL(String(url)).pathname;
         const promptResponse = await promptCatalog.handle(path, init) ?? await promptArtifacts.handle(path, init);
@@ -181,6 +193,58 @@ async function prepareMainComposer() {
 }
 
 describe('Main Session composer send', () => {
+    it('sends only the newest attached page after the composer reopens', async () => {
+        const { appendHostComposerAttachment } = await import('../presentation/sessionComposerPresentationTargets');
+        const { scope, openSession } = await prepareMainComposer();
+        submitted.length = 0;
+        const identity = CURRENT_UI_CONTEXT_ATTACHMENT_IDENTITY_V1;
+        const id = buildQualifiedPluginContributionKey(identity);
+        const definition = PluginManifestV2Schema.parse(APP_CONTEXT_MANIFEST).contributes.composerAttachments
+            ?.find(entry => entry.id === identity.localId);
+        projection = PluginProjectionV2Schema.parse({
+            v: 2, generation: 1, familiesById: { composerAttachments: {
+                family: 'composerAttachments', entriesById: {
+                    [id]: { id, pluginId: identity.pluginId, identity, occurrenceId: 'page-attachment', definition },
+                },
+            } },
+        });
+        let screen = await openSession();
+        const input = () => screen.tree.findAllByType('AgentInput' as React.ElementType).at(-1)!;
+        const earlier = {
+            v: 1 as const, instanceId: 'earlier-page', key: 'earlier-record',
+            attachment: CURRENT_UI_CONTEXT_ATTACHMENT_IDENTITY_V1,
+            value: { navigation: { area: 'hub', screen: 'first', title: 'First page' }, commands: [] },
+            presentation: { label: 'First page', typeLabel: 'Current page' },
+        };
+        const latest = {
+            ...earlier, instanceId: 'latest-page', key: 'latest-record',
+            value: { navigation: { area: 'hub', screen: 'second', title: 'Second page' }, commands: [] },
+            presentation: { ...earlier.presentation, label: 'Second page' },
+        };
+        try {
+            await act(async () => {
+                (input().props.onChangeText as (text: string) => void)('Review this page');
+                for (const attachment of [earlier, latest]) {
+                    expect(appendHostComposerAttachment({
+                        scope, ref: { kind: 'session', sessionId: 's1' }, attachment,
+                    }).status).toBe('applied');
+                }
+            });
+            await screen.unmount();
+            screen = await openSession();
+            await vi.waitFor(() => expect(input().props.hasSendableAttachments).toBe(true));
+            await act(async () => (input().props.onSend as () => void)());
+            await vi.waitFor(() => expect(submitted).toHaveLength(1));
+            expect(submitted[0]).toMatchObject({
+                message: 'Review this page',
+                structuredInput: { composerAttachments: [latest] },
+            });
+        } finally {
+            projection = undefined;
+            await screen.unmount();
+        }
+    });
+
     it('sends the expanded text of a custom slash invocation', async () => {
         submitted.length = 0;
         modalMock.alert.mockClear();

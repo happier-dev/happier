@@ -1474,14 +1474,15 @@ it.each(['Design', 'Workflow', 'refused', 'viewer', 'plain', 'limit'] as const)(
       const previousMention = { kind: 'mention', ref: 'vendor:issue-42', tokenText,
         start: previousText.indexOf(tokenText), end: previousText.length };
       const previousAttachment = {
-        v: 1 as const, instanceId: 'earlier-page', attachment: { pluginId: 'happier.app-context', localId: 'current-screen' },
-        key: 'current-screen', value: { navigation: { area: 'hub', screen: 'home' }, commands: [] },
-        presentation: { label: 'Home', typeLabel: 'Current page' },
+        v: 1 as const, instanceId: 'earlier-annotation', attachment: { pluginId: 'happier.app-context', localId: 'transcript-annotation' },
+        key: 'earlier-note', value: { quote: 'An earlier note', note: 'For review', source: { kind: 'session',
+          session: { serverId: h.scope.serverId, sessionId: session.sessionId }, messageId: 'message-1' } },
+        presentation: { label: 'Earlier note', typeLabel: 'Annotation' },
       };
       await act(async () => owner.replaceDocument({ text: previousText,
         structuredInputMentions: [previousMention], composerAttachments: scenario === 'limit'
           ? Array.from({ length: MAX_COMPOSER_ATTACHMENT_INSTANCES_V1 }, (_, index) => ({
-              ...previousAttachment, instanceId: `earlier-page-${index}`, key: `page-${index}`,
+              ...previousAttachment, instanceId: `earlier-annotation-${index}`, key: `annotation-${index}`,
             }))
           : [previousAttachment] }));
       const beforeSwitch = owner.read().document;
@@ -1646,6 +1647,15 @@ it('refreshes the same Session’s outgoing record target from Recent, Active an
       await vi.waitFor(() => expect(document.querySelector(selector)).toBeNull());
     };
 
+    const beforeCancel = owner.read().document;
+    await h.open({ ...lifecycleSeed, currentUiContext: { ...lifecycleSeed.currentUiContext, detail: { revision: 13 } } });
+    const closeDraft = h.editor()!.closest('[data-testid="side-chat-window"]')
+      ?.querySelector<HTMLElement>(`[aria-label="${t('common.close')}"]`);
+    expect(closeDraft).toBeTruthy();
+    await act(async () => { closeDraft!.click(); });
+    expect(h.editor()).toBeNull();
+    expect(owner.read().document).toEqual(beforeCancel);
+
     for (const [section, nodeId] of [['recent', 'title'], ['active', 'subtitle'], ['record', 'body']] as const) {
       const currentUiContext = { ...lifecycleSeed.currentUiContext, detail: { revision: 14, target: { nodeId } } };
       if (section === 'record') await act(async () => h.publishSocialRecord(lifecycleRecord));
@@ -1657,9 +1667,8 @@ it('refreshes the same Session’s outgoing record target from Recent, Active an
           text: saved.text, references: [], attachments: saved.composerAttachments,
         }));
         expect(saved.text).toBe(text);
-        expect(saved.composerAttachments).toHaveLength(2);
-        expect(saved.composerAttachments[0]).toEqual(otherAttachment);
-        expect(submitted?.composerAttachments?.[1]?.value).toMatchObject({
+        expect(saved.composerAttachments).toHaveLength(1);
+        expect(submitted?.composerAttachments?.[0]?.value).toMatchObject({
           entity: { reference: lifecycleRecord.id }, detail: { revision: 14, target: { nodeId } },
         });
       });
