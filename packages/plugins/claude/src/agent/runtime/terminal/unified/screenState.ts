@@ -102,7 +102,8 @@ export type ClaudeScreenState = Readonly<{
    * (`⏺ main … ↑/↓ to select · Enter to view` + unfocused `◯` rows) below a fully interactive
    * composer (remote-dev live incident cmq9x64qc — the hint-only matcher starved steering with
    * `selection_list` for the whole background-agent wait). Typing on that screen drives the
-   * composer, so it must stay steerable.
+   * composer, so it must stay steerable. This also covers a clipped foreground choice that
+   * still owns input but has no corresponding app dialog.
    */
   selectionListVisible: boolean;
   /**
@@ -732,18 +733,19 @@ function readNumberedSelectionBlocks(lines: readonly string[]): SelectionBlock[]
       && followingRows.filter((line) => line.trim()).join('\n').trim() === '>'
       && heading.slice(0, -1).some((line, index) => LEGACY_MODEL_CACHE_STATUS.startsWith(line)
         && matchesClaudeRenderedLines(heading.slice(index, -1), LEGACY_MODEL_CACHE_STATUS));
-    // Older Claude can show a permission prompt with no focus glyph. It blocks other menus
-    // but does not provide enough evidence for the generic chooser to answer it.
-    const focuslessPermission = focused.length === 0
-      && PERMISSION_PROMPT.test(heading.at(-1) ?? '')
+    // Older Claude can show a clipped permission or trust menu without a focus glyph.
+    // The title and choices establish ownership but do not expose an answer.
+    const focuslessPrompt = focused.length === 0
+      && (PERMISSION_PROMPT.test(heading.at(-1) ?? '') || TRUST_FOLDER_PROMPT.test(heading.join('\n')))
+      && block[0]!.number === 1
       && /^yes\b/iu.test(block[0]!.label)
-      && /^no\b/iu.test(block.at(-1)!.label);
-    if (focused.length === 0 && !legacyPrompt && !focuslessPermission) continue;
+      && (block.length === 1 || /^no\b/iu.test(block.at(-1)!.label));
+    if (focused.length === 0 && !legacyPrompt && !focuslessPrompt) continue;
     candidates.push({
       end: legacyPrompt ? end + 1 + followingRows.findIndex((line) => line.trim() === '>') : end,
       heading,
       focusedIndex: focused.length === 1 ? focused[0]!.index : null,
-      hasValidOptions: !focuslessPermission && focused.length <= 1 && block.length <= 9
+      hasValidOptions: !focuslessPrompt && focused.length <= 1 && block.length <= 9
         && block.every((option, index) => option.number === index + 1) && hasValidSelectionLabels(block)
         && (!legacyPrompt || (block.length === 2
           && CLAUDE_SWITCH_MODEL_LABELS.confirm.test(block[0]!.label)
@@ -804,13 +806,17 @@ function readFocusedSelectionBlocks(lines: readonly string[]): SelectionBlock[] 
     // Claude 2.1.274's effort nudge has no footer. Its indented options hide the composer.
     // A clipped trust chooser can also lose its footer, with focus at any column.
     const newerPrompt = below.some((row) => FOCUSED_SELECTION_LINE.test(row) || COMPOSER_LINE.test(row));
+    const heading = readMenuHeading(lines, start);
+    const clippedTrust = options.length === 1
+      && Object.values(CLAUDE_WORKSPACE_TRUST_LABELS).some((matcher) => matcher.test(options[0]!.label))
+      && TRUST_FOLDER_PROMPT.test(heading.join('\n'));
     const footerless = !newerPrompt && (
-      isWorkspaceTrustSelection(options) || (glyphColumn > 0 && !block.some((row) => /[\u2502|]/u.test(row)))
+      clippedTrust || isWorkspaceTrustSelection(options) || (glyphColumn > 0 && !block.some((row) => /[\u2502|]/u.test(row)))
     );
     if (!SELECTION_CONFIRM_HINT.test(below.find((row) => row.trim()) ?? '') && !footerless) continue;
     candidates.push({
       end, focusedIndex,
-      heading: readMenuHeading(lines, start),
+      heading,
       hasValidOptions: block.length >= 2 && block.length <= 9 && hasValidSelectionLabels(options),
       presentation: { kind: 'focused', options },
     });
@@ -943,10 +949,15 @@ export function parseClaudeScreenState(rawText: string, context?: ClaudeScreenPa
   const effortChangeDialogTarget = effortChangeDialogVisible
     ? ((EFFORT_CHANGE_DIALOG_TARGET.exec(titleText)?.[1] ?? EFFORT_DEFAULT_NUDGE_DIALOG.exec(titleText)?.[1])?.toLowerCase() ?? null)
     : null;
+  const trustHeading = selection?.heading ?? (
+    !composerOwnsInput && choices.length === 0 && !rewindSelectionVisible
+      ? readMenuHeading(selectionLines, selectionLines.length)
+      : []
+  );
   const trustFolderPromptVisible = !clippedWorkspaceTrustExit
-    && (TRUST_FOLDER_PROMPT.test(selectionTail) || isWorkspaceTrustSelection(visibleDialogSelection?.options ?? []));
+    && (TRUST_FOLDER_PROMPT.test(trustHeading.join('\n')) || isWorkspaceTrustSelection(visibleDialogSelection?.options ?? []));
   const permissionPromptVisible = !trustFolderPromptVisible
-    && ((answerableSelection !== undefined && PERMISSION_PROMPT.test(titleText)) || parseClaudeNativePermissionScreen(text) !== null);
+    && (PERMISSION_PROMPT.test(selection?.heading.at(-1) ?? '') || parseClaudeNativePermissionScreen(text) !== null);
   const permissionEditorOpen = PERMISSION_EDITOR_HEADER.test(selectionTail);
   const queuedMessageBannerVisible = QUEUED_MESSAGE_BANNER.test(text);
   const generating = ESC_TO_INTERRUPT.test(currentFooter) || GENERATING_SPINNER_LINE.test(selectionText) || queuedMessageBannerVisible;
@@ -1003,11 +1014,11 @@ export function parseClaudeScreenState(rawText: string, context?: ClaudeScreenPa
     || trustFolderPromptVisible
     || permissionPromptVisible
     || permissionEditorOpen;
-  const hasNonInputComposerState =
-    anyDialog
-    || rewindSelectionVisible
+  const selectionListVisible = rewindSelectionVisible
+    || (selection !== undefined && !anyDialog)
     || SELECTION_CURSOR_ROW.test(text)
     || (SELECTION_LIST_HINT.test(text) && !hasComposer);
+  const hasNonInputComposerState = anyDialog || selectionListVisible;
 
   // The mode row follows the composer frame, below the person's own status line if there is one.
   const closingRuleIndex = composer?.framedContinuation?.closingRuleIndex;
@@ -1026,10 +1037,8 @@ export function parseClaudeScreenState(rawText: string, context?: ClaudeScreenPa
 
   const inputBoxInteractive =
     !generating
-    && !anyDialog
-    && selection === undefined
+    && !hasNonInputComposerState
     && (hasComposer || WORK_PROMPT.test(tailLines(text, 10)) || (modeMarker !== null && modeMarker !== 'default'));
-  const selectionListVisible = rewindSelectionVisible || SELECTION_CURSOR_ROW.test(text) || (SELECTION_LIST_HINT.test(text) && !hasComposer);
 
   return {
     text,

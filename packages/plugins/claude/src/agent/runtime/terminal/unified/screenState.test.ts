@@ -901,6 +901,39 @@ describe('Claude menu ownership', () => {
     expect(isClaudeScreenReadyForInput(composer)).toBe(true);
   });
 
+  it('keeps quoted trust wording from changing the current chooser or composer', () => {
+    const rule = '────────────────────';
+    const history = ['● The workspace asked:', '  Do you trust the files in this folder?', rule];
+    const chooser = parseClaudeScreenState([
+      ...history, 'Proceed with the next step?', '❯ 1. Continue', '  2. Go back',
+    ].join('\n'));
+    expect(chooser.trustFolderPromptVisible).toBe(false);
+    expect(chooser.unrecognizedConfirmationDialog?.options.map(({ label }) => label)).toEqual([
+      'Continue', 'Go back',
+    ]);
+
+    const composer = parseClaudeScreenState([...history, '❯ ', rule].join('\n'), {
+      cursor: { x: 2, y: history.length },
+    });
+    expect(isClaudeScreenReadyForInput(composer)).toBe(true);
+  });
+
+  it('vetoes steering on a clipped chooser while Claude is generating', () => {
+    const row = '  ❯ Continue now';
+    const footer = '  esc to interrupt';
+    const chooser = parseClaudeScreenState([row, '', footer].join('\n'));
+    expect(chooser.generating).toBe(true);
+    expect(chooser.unrecognizedConfirmationDialogVisible).toBe(false);
+    expect(resolveClaudeScreenInFlightSteerVeto(chooser)).toBe('selection_list');
+
+    const rule = '────────────────────';
+    const composer = parseClaudeScreenState([rule, row, rule, '', footer].join('\n'), {
+      cursor: { x: 4, y: 1 },
+    });
+    expect(composer.generating).toBe(true);
+    expect(resolveClaudeScreenInFlightSteerVeto(composer)).toBeNull();
+  });
+
   it.each([
     {
       name: 'the cursor on a cropped chooser',
