@@ -33,7 +33,7 @@ export type SessionMcpCustomToolsBridge = Readonly<{
   subscribeToolsChanged?: (listener: (source: string) => void | Promise<void>) => () => void;
   /** Computed once by the Session profile owner. */
   codeMode?: Readonly<{ bootstrap: boolean; scriptRunner: boolean; onDemandServers?: readonly string[] }>;
-  list: (signal?: AbortSignal) => Promise<Readonly<{
+  list: (signal?: AbortSignal, source?: string) => Promise<Readonly<{
     tools: readonly ResolvedCustomHappierTool[];
     warnings: readonly ResolvedCustomHappierToolWarning[];
   }>>;
@@ -293,10 +293,13 @@ export function createSessionMcpCustomToolsBridge(input: Readonly<{
       return () => { toolChanges.delete(listener); };
     },
     readPreparedApprovalSettings: input.readPreparedApprovalSettings,
-    async list(signal) {
+    async list(signal, source) {
       const active = await input.pool.admit(signal);
       if (input.isConfined()) return { tools: [], warnings: [] };
-      const entries = await mapWithConcurrency([...(await input.readServers(active)).values()], MCP_DISCOVERY_PROBE_CONCURRENCY, async server => {
+      const servers = source === undefined
+        ? [...(await input.readServers(active)).values()]
+        : [await findServer(source, active)].filter(server => server !== undefined);
+      const entries = await mapWithConcurrency(servers, MCP_DISCOVERY_PROBE_CONCURRENCY, async server => {
         try {
           const snapshot = server.settings?.toolsSnapshot;
           const connection = input.pool.readOpen(server.id);

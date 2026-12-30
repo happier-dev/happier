@@ -123,19 +123,36 @@ describe('openWorkflowCodeModeMcpBroker production Ask & live policy (W1)', () =
     }
   });
 
-  it('N2-F4: skips MCP for Happier search and opens the broker during combined search', async () => {
+  it('opens only the selected MCP server for source-scoped searches', async () => {
     const remote = await startTestMcpHttpServer();
     cleanups.push(remote.stop);
+    let unavailableRequests = 0;
+    const unavailable = await startTestMcpHttpServer((_request, response) => {
+      unavailableRequests += 1;
+      response.writeHead(503).end();
+      return false;
+    });
+    cleanups.push(unavailable.stop);
     const serverHttpBaseUrl = resolveServerHttpBaseUrl();
     const credentials = {
       token: makeToken('acct-installed'),
       encryption: null,
       credentialProvenance: 'stored_session' as const,
     };
+    const catalog = makeCatalog({ url: remote.url, toolsPolicy: { default: 'allow_all', overrides: {} } });
     const snapshot = makeSnapshot({
       scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
       revision: 1,
-      catalog: makeCatalog({ url: remote.url, toolsPolicy: { default: 'allow_all', overrides: {} } }),
+      catalog: {
+        ...catalog,
+        servers: [...catalog.servers, {
+          ...catalog.servers[0], id: 'unavailable-server-id', name: 'unavailable',
+          remote: { url: unavailable.url, headers: {} },
+        }],
+        bindings: [...catalog.bindings, {
+          ...catalog.bindings[0], id: 'unavailable-binding', serverId: 'unavailable-server-id',
+        }],
+      },
     });
     const operationContext = createInvocationSavedSecretOperationContextV1({
       credentials,
@@ -188,21 +205,38 @@ describe('openWorkflowCodeModeMcpBroker production Ask & live policy (W1)', () =
     expect(await happierOnly.execute('search', { source: 'happier' }, signal)).toEqual(refused);
     const happierOpens = brokerOpens;
 
+    const scopedConnection = makeConnection();
+    cleanups.push(() => scopedConnection.close());
+    const scopedBroker = createCodeModeBroker({ connection: scopedConnection, signal });
+    const selectedMcp = await scopedBroker.tools.search({ source: 'fixture', query: 'echo' });
+    const unknownMcp = await scopedBroker.tools.search({ source: 'unknown', query: 'echo' });
+    const unavailableRequestsAfterScopedSearches = unavailableRequests;
+
     actionRead = 'held';
     const combined = makeConnection();
     cleanups.push(() => combined.close?.());
+    const opensBeforeCombined = brokerOpens;
     const running = combined.execute('search', { limit: 1 }, signal);
     let combinedOpensBeforeSettlement: number;
     try {
       await Promise.race([actionReadStarted.promise, running]);
       await setImmediate();
-      combinedOpensBeforeSettlement = brokerOpens - happierOpens;
+      combinedOpensBeforeSettlement = brokerOpens - opensBeforeCombined;
     } finally {
       releaseActionRead.resolve();
     }
 
     expect(await running).toMatchObject({
-      ok: true, result: { tools: [expect.objectContaining({ id: expect.any(String) })], more: expect.any(Number) },
+      ok: true, result: {
+        tools: [expect.objectContaining({ id: expect.any(String) })], more: expect.any(Number),
+        warnings: [{ source: 'unavailable', error: expect.any(String) }],
+      },
+    });
+    expect(unavailableRequests).toBeGreaterThan(unavailableRequestsAfterScopedSearches);
+    expect({ selectedMcp, unknownMcp, unavailableRequestsAfterScopedSearches }).toEqual({
+      selectedMcp: { tools: [expect.objectContaining({ id: 'fixture/echo' })] },
+      unknownMcp: { tools: [] },
+      unavailableRequestsAfterScopedSearches: 0,
     });
     expect(await combined.execute('search', { source: 'fixture', query: 'echo', limit: 1 }, signal)).toEqual({
       ok: true, result: { tools: [expect.objectContaining({ id: 'fixture/echo' })] },

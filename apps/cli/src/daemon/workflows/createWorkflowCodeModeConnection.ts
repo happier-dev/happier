@@ -291,12 +291,9 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
         const refusal = broker && 'failure' in broker ? broker.failure : null;
         if (sourceFilter && refusal) return refusal;
         const custom = broker && !('failure' in broker)
-          ? await broker.list(signal)
+          ? await broker.list(signal, sourceFilter)
           : { tools: [], warnings: refusal ? [{ source: 'mcp', error: refusal.errorCode }] : [] };
-        const result = projectSessionToolSearch(search.data, actionOutcome?.ok ? actionOutcome.result : undefined, {
-          ...custom,
-          tools: sourceFilter ? custom.tools.filter(tool => tool.source === sourceFilter) : custom.tools,
-        });
+        const result = projectSessionToolSearch(search.data, actionOutcome?.ok ? actionOutcome.result : undefined, custom);
         if (actionOutcome && !actionOutcome.ok && result.tools.length === 0) return actionOutcome;
         return { ok: true, result };
       }
