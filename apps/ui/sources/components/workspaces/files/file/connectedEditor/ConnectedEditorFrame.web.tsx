@@ -5,7 +5,8 @@ import { resolveWebDeploymentBaseUrl } from '@/utils/web/resolveWebDeploymentBas
 import type { ConnectedEditorFrameProps } from './connectedEditorFrameTypes';
 import { readConnectedEditorMessage } from './connectedEditorMessages';
 
-const style: React.CSSProperties = { border: 0, display: 'block', height: '100%', width: '100%' };
+// Laid over its box: on a phone that box gets its height from flex alone, where `height: 100%` falls back to 150 px.
+const style: React.CSSProperties = { border: 0, display: 'block', height: '100%', inset: 0, position: 'absolute', width: '100%' };
 
 /**
  * The App's own start page takes the launch once and posts it from inside the frame, which so becomes the
