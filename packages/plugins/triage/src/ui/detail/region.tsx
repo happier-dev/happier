@@ -50,6 +50,7 @@ import type {
 import { isInternalTaskReferenceV1, isTriageSourceConnectedAccountInstanceV1 } from '@happier-dev/triage-protocol/v1';
 import { readInternalTaskDetailDataV1, withInternalTaskDiscussionQuoteAuthors } from '../../internalTasks/detailData.js';
 import { readTriageTaskClaimReleaseV1 } from '../../internalTasks/claimRelease.js';
+import { INTERNAL_TASK_STATES_V1 } from '../../internalTasks/source.js';
 import { projectTriageEntrySessionLinkDisplay } from '../../sessions/entrySessionLinks.js';
 import { selectTriageSendRecipientV1 } from '../../sessions/entryStartChoices.js';
 import { useTriageLinkEntryOnly } from './useLinkEntryOnly.js';
@@ -1637,7 +1638,10 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   const viewerIsResponsible = observation?.viewer.involvement.includes('assignee') === true;
   // Pushed (the detail is the page), the actions pin to the foot; why the entry is here is a fact, so it stays with
   // the title and facts above the story rather than riding in the thumb bar.
-  const pinned = props.pushed === true && actionRegionAvailable;
+  // Somebody asked to take the Task answers at the foot, wide and phone; the other actions stay in the header then.
+  const [personFoot, setPersonFoot] = React.useState<React.ReactNode | null>(null);
+  const answering = personFoot !== null && tabSelection.value === 'overview' && !publishing;
+  const pinned = props.pushed === true && actionRegionAvailable && !answering;
   // A pushed phone detail on its Session tab gives the chat the page: the entry's facts step aside (the host band's
   // identity and the pinned actions stay), and return with any other tab.
   const sessionFocus = props.pushed === true && tabSelection.value === 'session';
@@ -1651,6 +1655,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   const [manualReviewStart, setManualReviewStart] = React.useState<Readonly<{ start(): void }> | null>(null);
   // Action-local state (including prompt typing) must not rerender the source's detail body: the body is built here,
   // under the task's edit owner, and handed to the action region's placement as an already-made element.
+  const personTaskRef = readTriageTaskShareRefV1(row.entryRef, context.accountScope);
   const renderDetailBody = (task: TriageEditTaskPlacementV1) => {
     // A task's whole-body source detail becomes the story's Notes chapter; any other source keeps its whole detail.
     // The story scrolls in the room the facts and the pinned actions leave, however tall those are: a source that keeps
@@ -1672,6 +1677,12 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
         agentAtWork={agentAtWork}
         claimRelease={claimRelease}
         questionSessionId={questionSessionId}
+        {...(taskReview?.ask === undefined || personTaskRef === null || snapshot === undefined || props.exactRead?.taskVersion === undefined ? {} : { person: {
+          taskRef: personTaskRef, title: snapshot.title, state: INTERNAL_TASK_STATES_V1.find(state => state === taskReview.state),
+          done: taskReview.state === 'completed', version: props.exactRead.taskVersion,
+          responsible: props.exactRead.taskFields?.assigneeIds?.[0], ask: taskReview.ask,
+          hasAgentClaim: taskReview.claim !== undefined && claimRelease === null, canEdit: canWriteTask, onFoot: setPersonFoot,
+        } })}
         {...(acceptedBy === undefined ? {} : { acceptedBy: { you: acceptedBy.kind === 'person' && acceptedPersonId === undefined,
           ...(acceptedByName == null ? {} : { name: acceptedByName }) } })}
         returnedBy={linkedSessionStates.get(taskReview?.claim?.attemptBinding.sessionId ?? taskReview?.earlierResult?.by.sessionId ?? '')?.state?.agent?.displayName}
@@ -1954,7 +1965,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
     </Stack>
   ) : (
     <Stack style={DETAIL_FILL_STYLE_V1}>
-    <TriageJobNoticeSeat foot={pinned && !publishTask ? <DetailsPaneFooter testID={TRIAGE_DETAIL_FOOTER_TEST_ID_V1}>{actionRegion}</DetailsPaneFooter> : null}>
+    <TriageJobNoticeSeat foot={answering && openTask === null ? <DetailsPaneFooter testID={TRIAGE_DETAIL_FOOTER_TEST_ID_V1}>{personFoot}</DetailsPaneFooter> : pinned && !publishTask ? <DetailsPaneFooter testID={TRIAGE_DETAIL_FOOTER_TEST_ID_V1}>{actionRegion}</DetailsPaneFooter> : null}>
     {/* The Collection's detail body owns the edge (given `detailHeader`); the footer below spans the detail. */}
     <Stack gap="medium" style={DETAIL_FILL_STYLE_V1}>
       {headerInStory || headerInTask ? null : (

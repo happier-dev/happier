@@ -31,6 +31,7 @@ import { readTriageSavedViewsForSurface } from '../actions/savedViews.js';
 import { TriageReadActionsInputV1Schema } from '../actions/actionsCatalogProtocol.js';
 import { TriageReadSavedViewsInputV1Schema } from '../actions/savedViewsProtocol.js';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
+import type { TaskPersonTopProps } from '@happier-dev/plugin-ui/components';
 import type { HostTaskOwnWork } from '@happier-dev/plugin-ui/hostApi';
 import { PluginUiPresentationHostProviderInternal, useOptionalPluginUiPresentationHost } from '../../../../plugin-ui/src/presentationHost/context.js';
 import { TriageDetailInstance, useTriagePostMutationCompletion, useTriageEvidenceDisclosure, type TriageDetailPrimaryWriteV1 } from '@happier-dev/triage-sources/ui';
@@ -995,10 +996,11 @@ let currentHarness: ReturnType<typeof createHarness> | null = null;
 let lastPageLocation: Readonly<{ subPath: string; backLocation: string | undefined }> | null = null;
 let lastPageNavigation: PluginUiPageNavigationV1 | null = null;
 
-function TaskOwnWorkHost(props: React.PropsWithChildren<{ taskOwnWork: HostTaskOwnWork }>) {
+type OwnHost = Readonly<{ taskOwnWork?: HostTaskOwnWork; renderTaskPersonTop?: (props: TaskPersonTopProps) => React.ReactNode }>;
+function OwnPresentationHost({ children, ...own }: React.PropsWithChildren<OwnHost>) {
     const host = useOptionalPluginUiPresentationHost()!;
-    return <PluginUiPresentationHostProviderInternal host={{ ...host, taskOwnWork: props.taskOwnWork }}>
-        {props.children}
+    return <PluginUiPresentationHostProviderInternal host={{ ...host, ...own }}>
+        {children}
     </PluginUiPresentationHostProviderInternal>;
 }
 
@@ -1016,6 +1018,7 @@ async function mountShell(
         absentEntryIds?: readonly string[];
         /** The host's private-work door, as the app binds it. */
         taskOwnWork?: HostTaskOwnWork;
+        renderTaskPersonTop?: OwnHost['renderTaskPersonTop'];
         responsible?: boolean;
         exactReadFailure?: TriageSourceFailureV1;
         partialScan?: boolean;
@@ -1158,8 +1161,12 @@ async function mountShell(
                         activity: { active: options.activeSurface ?? true } });
                 const shown = dataClient === undefined ? entry
                     : React.cloneElement(entry as unknown as React.ReactElement<{ dataClient?: PluginUiDataClient }>, { dataClient });
-                return options.taskOwnWork === undefined ? shown
-                    : <TaskOwnWorkHost taskOwnWork={options.taskOwnWork}>{shown as React.ReactNode}</TaskOwnWorkHost>;
+                const { taskOwnWork, renderTaskPersonTop } = options;
+                if (taskOwnWork === undefined && renderTaskPersonTop === undefined) return shown;
+                // Inside the surface's own provider, which the test host's Action buttons need too.
+                const root = shown as unknown as React.ReactElement<React.PropsWithChildren>;
+                return React.cloneElement(root, undefined, <OwnPresentationHost {...(taskOwnWork === undefined ? {} : { taskOwnWork })}
+                    {...(renderTaskPersonTop === undefined ? {} : { renderTaskPersonTop })}>{root.props.children}</OwnPresentationHost>);
             },
             surfaceContext: options.hostTarget?.ready === false
                 ? { ...accountSurface, machineConnectionPending: options.hostTarget.pending ?? true,
@@ -5145,8 +5152,9 @@ async function openGraphPage(taskGraph: TaskGraphFixture, id: string, options: {
     watchAccountData?: PluginUiDataClient['watchAccountData'];
     onOpenTaskGraphDestination?: (subPath: string) => void;
     onNotification?: (notification: Readonly<{ message: string; severity?: string }>) => void;
+    renderTaskPersonTop?: OwnHost['renderTaskPersonTop'];
 } = {}) {
-    return await mountShell({ taskGraph, sharedTask: true, accountData: true, noScannedEntries: true,
+    return await mountShell({ taskGraph, sharedTask: true, renderTaskPersonTop: options.renderTaskPersonTop, accountData: true, noScannedEntries: true,
         automaticDemandOnly: options.query === undefined,
         watchAccountData: options.watchAccountData,
         readSession: options.readSession,
@@ -5196,6 +5204,35 @@ it('shows FOLLOW readiness once on the Task page while keeping the saved status 
         await pressGraphButton(page, 'Change status, Ready for review');
         await expect(page.getByRole('menuitemradio', { name: 'In progress', state: { checked: true } })).resolves.toBeDefined();
         expect(graph.readStored('old').state).toBe('started');
+    } finally { await graph.kit.dispose(); }
+});
+
+it('gives the page’s foot to the answer of whoever is asked, and takes it back once it is given', async () => {
+    const graph = await graphFixture();
+    const shown: TaskPersonTopProps[] = [];
+    /** Stands in for the App's question, whose buttons live in the page's foot. */
+    function Question(props: TaskPersonTopProps) {
+        const [open, setOpen] = React.useState(true);
+        const { onFoot } = props;
+        React.useLayoutEffect(() => {
+            onFoot(open ? <Button title="Take it" onPress={() => setOpen(false)} /> : null);
+            return () => onFoot(null);
+        }, [onFoot, open]);
+        return null;
+    }
+    try {
+        const ask = { to: graph.viewer.accountId, by: 'colleague', at: 2 };
+        const task = { ...graph.readStored('old'), owner: ask.to, ask };
+        graph.rows.get('todo.old')!.value = task;
+        const page = await openGraphPage(graph, 'old', { renderTaskPersonTop: props => { shown.push(props); return <Question {...props} />; } });
+        const take = await page.findByRole('button', { name: 'Take it' });
+        const foots = () => [...document.querySelectorAll('[data-testid="triage-detail-footer"]')].map(foot => foot.textContent);
+        expect(foots()).toEqual(['Take it']);
+        expect(shown.at(-1)).toMatchObject({ title: task.title, state: task.state, done: false, ask, responsible: ask.to,
+            version: graph.rows.get('todo.old')!.version, hasAgentClaim: false, canEdit: true,
+            taskRef: { taskId: 'old', ownerAccountId: graph.viewer.accountId, scope: graph.viewer } });
+        await act(async () => { await page.press(take); });
+        expect(foots()).not.toContain('Take it');
     } finally { await graph.kit.dispose(); }
 });
 

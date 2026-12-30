@@ -4,7 +4,7 @@ import { lazyActionSpecArray } from './lazyActionSpecValue.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { readRecord } from '../inputs/inputRecords.js';
-import { InternalTaskGraphPreviewV1ProtocolSchema, TodoClaimAttemptBindingV1ProtocolSchema, TodoClaimMutationV1ProtocolSchema, TodoCreateInputV1Schema, TodoItemPatchV1Schema, TodoItemV1Schema,
+import { InternalTaskGraphPreviewV1ProtocolSchema, TodoAskChangeV1Schema, TodoClaimAttemptBindingV1ProtocolSchema, TodoClaimMutationV1ProtocolSchema, TodoCreateInputV1Schema, TodoItemPatchV1Schema, TodoItemV1Schema,
   TodoOutsideTakeClaimV1ProtocolSchema, TodoOutsideTakeSelectionV1ProtocolSchema, TodoOutsideTakeRefusalV1ProtocolSchema,
   TodoReadinessReasonV1ProtocolSchema, TodoReadinessV1ProtocolSchema, TodoStateV1Schema } from '../todos/todoSessionLinkV1.js';
 import type { PreNormalizedActionSpec } from './actionSpecs.js';
@@ -78,10 +78,10 @@ export const InternalTaskPlanCreateInputSchema = lazyZodSchema(() => z.strictObj
 }).check(z.refine(plan => validPlanMilestoneReferences(plan) && !(plan.copy && plan.revision))) }));
 export const InternalTaskCreateInputSchema = lazyZodSchema(() => z.union([singleTaskCreate, InternalTaskPlanCreateInputSchema]));
 export const InternalTaskEditInputSchema = lazyZodSchema(() => z.union([z.strictObject({ scope: z.optional(InternalTaskScopeSchema), ...taskAddress,
-  expectedVersion, fields: z.extend(TodoItemPatchV1Schema, {
+  expectedVersion, ask: z.optional(TodoAskChangeV1Schema), fields: z.optional(z.extend(TodoItemPatchV1Schema, {
     parentId: z.optional(z.nullable(taskParent)),
     hold: z.optional(z.nullable(z.strictObject({ reason: z.optional(z.string()) }))),
-  }) }), z.strictObject({ scope: z.optional(InternalTaskScopeSchema), ...taskAddress,
+  })) }).check(z.refine(({ fields, ask }) => fields !== undefined || ask !== undefined)), z.strictObject({ scope: z.optional(InternalTaskScopeSchema), ...taskAddress,
   expectedVersion: TaskResourceV1Schema.shape.version,
   expectedLeadSessionId: asProtocolZod(SessionIdSchema),
   fields: z.strictObject({ assignee: z.strictObject({ kind: z.literal('session'), sessionId: asProtocolZod(SessionIdSchema) }) }),
@@ -224,6 +224,7 @@ function createInternalTaskActionSpecs() {
     bindings: { mcpToolName: 'tasks_internal_read' }, cli: { acceptsServerId: true, commands: [{ path: ['tasks', 'internal', 'read'], visibility: 'canonical' }] } },
   { ...shared, id: 'tasks.internal.share', title: 'Share Happier task', description: 'Grant explicit task access, including notes, links and stored linked Session titles. Sharing grants no access to the linked resources.',
     inputHints: { description: 'Share the task’s notes, links and saved Session titles. Access to linked resources stays separate.', fields: [], },
+    approvalPolicy: { agentDefault: 'authority', uiConfirmation: 'direct' },
     sideEffectClass: 'write', changesAccount: true, approval: { result: 'required' }, inputSchema: InternalTaskShareInputSchema, outputSchema: InternalTaskMutationOutputSchema,
     bindings: { mcpToolName: 'tasks_internal_share' }, cli: { acceptsServerId: true, commands: [{ path: ['tasks', 'internal', 'share'], visibility: 'canonical' }] } },
   { ...shared, id: 'tasks.internal.unshare', title: 'Revoke Happier task access', description: 'Remove an explicit task grant; withdrawal takes effect at the next request.',
@@ -261,7 +262,7 @@ function createInternalTaskActionSpecs() {
       { path: 'scope', title: 'Task Home and Account', widget: 'json' },
       { path: 'taskId', title: 'Task', widget: 'text', required: true },
       { path: 'expectedVersion', title: 'Task revision', widget: 'number' },
-      { path: 'fields', title: 'Fields to change', widget: 'json', required: true },
+      { path: 'fields', title: 'Fields to change', widget: 'json' },
     ] },
     bindings: { mcpToolName: 'tasks_internal_edit' }, cli: { acceptsServerId: true, commands: [{ path: ['tasks', 'internal', 'edit'], visibility: 'canonical' }] } },
   { ...shared, id: 'tasks.internal.transition', title: 'Change Happier task state', description: 'Apply the task state through its canonical completion and personal ordering owner.',

@@ -166,6 +166,7 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
         services: { actions: { execute: async (id: string, input: unknown) => {
           expect(id).toBe('tasks.internal.edit');
           const edit = InternalTaskEditInputSchema.parse(input);
+          if ('expectedLeadSessionId' in edit || edit.fields === undefined) throw new Error('Expected a task fields edit');
           const entry = todos.find(item => item.id === edit.taskId)!;
           if (refuseEdit || (edit.expectedVersion !== undefined && entry.version !== edit.expectedVersion)) {
             return { status: 'refused', reason: 'task_version_conflict' };

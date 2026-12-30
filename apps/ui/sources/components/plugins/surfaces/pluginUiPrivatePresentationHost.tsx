@@ -45,6 +45,7 @@ import { useWorktreeDatabaseTargetChanges } from '@/hooks/databases/useWorktreeD
 import { useMachinePresenceSummary, type MachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { createDatabaseStatsLastLook } from '@/sync/domains/databases/lastLook';
 import type { HostDatabaseWorkbench, HostTaskOwnWork, HostTaskShareSheet } from '@happier-dev/plugin-ui/hostApi';
+import { TaskPersonTop } from '@/components/sharing/tasks/TaskPersonTop';
 import { showTaskOwnWork } from '@/components/sharing/tasks/showTaskOwnWork';
 import { showTaskShareSheet } from '@/components/sharing/tasks/showTaskShareSheet';
 import { PluginUiMenuPresentation } from './pluginUiMenuPresentation';
@@ -1111,6 +1112,12 @@ export function createPluginUiPrivatePresentationHost(
                 const lifetime = automations.isCurrent() ? automations.accountLifetime : null;
                 if (!lifetime || input.candidates.length === 0) return null;
                 return <React.Suspense fallback={null}><LazySessionQuestion {...input} lifetime={lifetime} /></React.Suspense>;
+            },
+            renderTaskPersonTop(input: import('@happier-dev/plugin-ui/components').TaskPersonTopProps) {
+                const lifetime = automations.isCurrent() ? automations.accountLifetime : null;
+                if (!lifetime || lifetime.scope.serverId !== input.taskRef.scope.serverId
+                    || lifetime.scope.accountId !== input.taskRef.scope.accountId) return input.otherwise;
+                return <TaskPersonTop {...input} accountLifetime={lifetime} />;
             },
             renderAnchoredDiscussionThread(input: Parameters<NonNullable<PluginUiPresentationHost['renderAnchoredDiscussionThread']>>[0]) {
                 const lifetime = automations.isCurrent() ? automations.accountLifetime : null;

@@ -13,6 +13,8 @@ type TriageAssigneeDirectory = Readonly<{
   choices: readonly PropertyChoice[];
   state: PropertyChoiceDirectory;
   names?: ReadonlyMap<string, string>;
+  gainingPeople?: ReadonlySet<string>;
+  giveTask?(accountId: string): Promise<string | null>;
 }>;
 const NO_PEOPLE_NAMES: ReadonlyMap<string, string> = new Map();
 
@@ -42,6 +44,8 @@ export function useTriageAssigneeDirectory(input: Readonly<{
   // The people become choices once per people list the host read, never per caller render: a draft re-renders on every
   // title keystroke while its picker is closed (round-9 P2 #2).
   const people = host?.people;
+  const giveTask = host?.giveTask;
+  const gainingPeople = React.useMemo(() => new Set(people?.filter(person => person.gainsAccess).map(person => person.accountId)), [people]);
   const choices = React.useMemo((): readonly PropertyChoice[] => people === undefined ? NO_PEOPLE_CHOICES
     : people.map(person => {
       const subtitle = [person.handle, person.note].filter(Boolean).join(' \u00b7 ');
@@ -71,7 +75,7 @@ export function useTriageAssigneeDirectory(input: Readonly<{
   const happierDirectory = React.useMemo((): TriageAssigneeDirectory => hostMissing
     ? { choices: NO_PEOPLE_CHOICES, state: { status: 'unavailable',
       unavailableLabel: text('plugins.triage.tasks.assignees.noPeople', 'People can\u2019t be listed here') } }
-    : { choices, names, state: {
+    : { choices, names, ...(giveTask === undefined ? {} : { gainingPeople, giveTask }), state: {
       onOpen: () => setOpened(count => count + 1),
       ...(search === true ? { onSearchChange: setQuery } : {}),
       ...(continuation === undefined ? {} : { continuation }),
@@ -80,7 +84,7 @@ export function useTriageAssigneeDirectory(input: Readonly<{
           ...(retry === undefined ? {} : { retry }) }
         : { status: status === 'ready' ? 'ready' : 'loading' }),
     } },
-  [hostMissing, choices, names, status, retry, search, continuation, text]);
+  [hostMissing, choices, names, gainingPeople, giveTask, status, retry, search, continuation, text]);
   if (!input.happier) return input.otherwise === undefined ? undefined : { choices: NO_PEOPLE_CHOICES, state: input.otherwise };
   return happierDirectory;
 }

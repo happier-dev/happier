@@ -89,6 +89,7 @@
   "plugins.triage.tasks.write.saving": "Saving…",
   "plugins.triage.tasks.write.unconfirmed": "Not yet confirmed",
   "plugins.triage.tasks.write.jiraRichNotes": "Edit these Notes in Jira to preserve their formatting.",
+  "plugins.triage.tasks.write.shareFirst": "This person can’t edit the Task yet. Share it as “Can edit” first.",
   "plugins.triage.tasks.write.versionConflict": "This task changed while you were editing.",
   "plugins.triage.tasks.empty.startTitle": "No tasks yet",
   "plugins.triage.tasks.empty.startDescription": "Create a task to get started. You can also bring tasks from a tracker.",

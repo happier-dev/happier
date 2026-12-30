@@ -18,6 +18,7 @@ import { buildSessionExecutionRunRouteHref } from '@/components/sessions/agents/
 import { reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { readReviewTriageRouteV1 } from '@happier-dev/triage-protocol';
 import { buildTriageEntryPageV1 } from '@happier-dev/triage-protocol/v1';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import type { DiscussionAnchorV1 } from '@happier-dev/protocol/discussions/replyTargets';
 import { buildUsageSettingsRoutePath } from '@/components/settings/usage/usageRouteParams';
 import { createNotifyMeOpenRoute } from '@/activity/actions/notifyMeOpenRoute';
@@ -130,6 +131,10 @@ export function resolveInboxNoticeOwnPageRoute(notice?: InboxNoticePageSource | 
         return homeAdministrationCommunityReportPath(serverId, notice.communityIndexReportId);
     }
     const source = notice?.kind === 'account_notice.v1' ? notice.source : undefined;
+    if (source?.kind === 'host' && source.topic === 'task_ask') {
+        return buildPluginAppPageRoutePath(buildTriageEntryPageV1({ source: INTERNAL_TASK_SOURCE_V1,
+            ...internalTaskLocalRefV1(source.task.taskId, source.task.ownerAccountId) }));
+    }
     if (source?.kind === 'host' && source.topic === 'notify_me' && source.open) {
         return createNotifyMeOpenRoute(source.open, serverId);
     }

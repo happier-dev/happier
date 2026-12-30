@@ -24,6 +24,7 @@ export function isTaskVersionConflict(result: TriageTaskWriteResultV1 | null): b
 export function taskRefusalSentence(text: PluginTranslate, result: TaskWritePresentationResult): string | undefined {
   if (result.kind !== 'refused') return undefined;
   switch (result.reason) {
+    case 'task_share_required': return text('plugins.triage.tasks.write.shareFirst', 'This person can’t edit the Task yet. Share it as “Can edit” first.');
     case 'task_version_conflict': return text('plugins.triage.tasks.write.versionConflict', 'This task changed while you were editing.');
     case 'task_dependency_cycle': return text('plugins.triage.tasks.write.dependencyCycle', 'These Tasks would wait for each other, and none of them could start.');
     case 'task_blocker_added_after_start': return text('plugins.triage.tasks.write.blockerAfterStart', 'Work on it has begun, and it goes on. Only what hasn\u2019t begun can wait for something new.');

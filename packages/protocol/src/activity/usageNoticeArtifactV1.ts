@@ -9,6 +9,7 @@ import { SessionIdSchema } from '../sessions/idsV1.js';
 import { TriageEntryRefV1Schema, TriageSourceInstanceIdV1Schema } from '../tasks/entryRefV1.js';
 import { ArtifactRevisionV1Schema } from '../artifacts/artifactRevisionV1.js';
 import type { InboxArtifactAdmissionDispositionV1 } from '../artifacts/artifactKindV1.js';
+import { TaskResourceAddressV1Schema } from '../todos/taskResourceAddressV1.js';
 import { AccountNoticeRecoveryChoicesV1Schema } from './accountNoticeRecoveryV1.js';
 import { AttentionRemindAtV1Schema, resolveAttentionReminderV1, type AttentionReminderV1 } from './attentionReminderV1.js';
 export { AccountNoticeRecoveryChoiceV1Schema, AccountNoticeRecoveryChoicesV1Schema,
@@ -106,7 +107,15 @@ const ManagedComputerNoticeSourceV1Schema = lazyZodSchema(() => {
   ]);
 });
 export type ManagedComputerNoticeSourceV1 = z.infer<typeof ManagedComputerNoticeSourceV1Schema>;
+const TaskAskNoticeSourceV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('host'), topic: z.literal('task_ask'), event: z.enum(['asked', 'taken', 'not_now']),
+  actorAccountId: TaskResourceAddressV1Schema.shape.ownerAccountId,
+  actorName: z.nullable(z.string()),
+  task: TaskResourceAddressV1Schema,
+}));
+export type TaskAskNoticeSourceV1 = z.infer<typeof TaskAskNoticeSourceV1Schema>;
 export const AccountNoticeSourceV1Schema = lazyZodSchema(() => z.union([
+  TaskAskNoticeSourceV1Schema,
   z.strictObject({ kind: z.literal('plugin'), pluginId: z.string().check(z.minLength(1)), itemId: z.string().check(z.minLength(1)) }),
   z.strictObject({ kind: z.literal('host'), topic: z.enum(['connected_service_usage', 'resource_limit']) }),
   z.strictObject({ kind: z.literal('host'), topic: z.literal('notify_me'),
@@ -215,6 +224,8 @@ function validNoticeContent(value: z.infer<ReturnType<typeof noticeContentSchema
     || value.source.topic === 'team_usage_budget' || value.source.topic === 'managed_computer') return (value.type === 'update'
       || value.source.topic === 'notify_me' && value.type === 'blocked') && !value.page && !value.notice
     && !value.healthPhase && !value.investigation && !value.recoveryChoices && !value.reviewAttention;
+  if (value.source.topic === 'task_ask') return (value.source.event === 'asked' ? value.type === 'decision' : value.type === 'update')
+    && !value.page && !value.body && !value.notice && !value.healthPhase && !value.investigation && !value.recoveryChoices && !value.reviewAttention;
   if (value.source.topic === 'home_check') return !value.page && !value.notice && !value.investigation
     && !value.recoveryChoices && !value.reviewAttention
     && (value.healthPhase === 'open' && (value.type === 'blocked' || value.type === 'update') && !value.resolved
@@ -381,6 +392,7 @@ export function projectAccountNoticeInboxItemV1(input: Readonly<{
   return { key: `notice:${serverId}:${artifactId}`, producer: 'notice' as const, type: header.type,
     view: scheduled || acknowledged ? 'updates' as const : view, title: header.title, context: header.body ?? null,
     ...(scheduled ? { remindAt: reminder.remindAt } : {}),
+    ...(header.source.kind === 'host' && header.source.topic === 'task_ask' ? { taskAsk: header.source } : {}),
     ...(header.investigation?.kind === 'alertEntry' && header.noticeActivity?.kind === 'triage'
       ? { sourceLabel: header.noticeActivity.sourceLabel } : {}),
     createdAt: header.phaseAtMs ?? input.createdAt, read: header.readAt !== undefined,

@@ -727,6 +727,65 @@ describe('Discussion direct-user creation policy', () => {
   });
 });
 
+describe('Task sharing approval', () => {
+  const grant = { taskId: 'task', scope: { serverId: 'home', accountId: 'alice' },
+    principal: { kind: 'account' as const, accountId: 'bob' } };
+  const share = { ...grant, accessLevel: 'edit' as const };
+  const person: ActionExecutorContext = { ...context, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } };
+
+  function sharing() {
+    const effects: unknown[] = [];
+    let confirmations = 0;
+    const h = harness('when_addressed', {
+      presentUserActionConfirmation: async () => { confirmations++; return true; },
+      internalTaskAction: async ({ input }) => {
+        effects.push(input);
+        return 'accessLevel' in (input as typeof share)
+          ? { status: 'applied', scope: grant.scope, todo: { id: 'task', title: 'Share a Task',
+            createdAt: 1, updatedAt: 2, done: false, state: 'unstarted', version: 1 } }
+          : { status: 'access', ownerAccountId: 'alice', taskId: 'task', access: 'owner', grants: [], ownerDisplayName: null };
+      },
+    });
+    return { ...h, effects, confirmations: () => confirmations };
+  }
+
+  it.each(['agent', 'mcp'] as const)('holds a Task grant from %s until the person approves the exact step', async surface => {
+    const h = sharing();
+    expect(await h.executor.execute('tasks.internal.share', share, { ...context, surface }))
+      .toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'private-draft' } });
+    expect(h.stored()).toMatchObject({ status: 'open', actionId: 'tasks.internal.share', actionArgs: share });
+    expect(h.effects).toEqual([]);
+    h.approve();
+    expect(await h.executor.replayApprovedApprovalRequest({ artifactId: 'private-draft', callerAuthority: 'present_user',
+      currentAccount: { accountId: 'alice', serverId: 'home', serverIdentityId: 'srv_home' } }))
+      .toMatchObject({ ok: true, result: { status: 'executed' } });
+    expect(h.effects).toEqual([share]);
+  });
+
+  it('shares directly from the App and respects a saved Task Share waiver', async () => {
+    const h = sharing();
+    expect(await h.executor.execute('tasks.internal.share', share, person))
+      .toMatchObject({ ok: true, result: { status: 'applied' } });
+    expect(await h.executor.execute('tasks.internal.share', share, { ...context, actionsSettings: normalizeActionsSettingsV1({
+      v: 1, approvalWaivedSurfaces: { 'tasks.internal.share': ['agent'] },
+    }) })).toMatchObject({ ok: true, result: { status: 'applied' } });
+    expect(h.effects).toEqual([share, share]);
+    expect(h.stored()).toBeNull();
+    expect(h.confirmations()).toBe(0);
+  });
+
+  it('still revokes a Task grant directly for both the Agent and the person', async () => {
+    const h = sharing();
+    for (const caller of [context, person]) {
+      expect(await h.executor.execute('tasks.internal.unshare', grant, caller))
+        .toMatchObject({ ok: true, result: { status: 'access', grants: [] } });
+    }
+    expect(h.effects).toEqual([grant, grant]);
+    expect(h.stored()).toBeNull();
+    expect(h.confirmations()).toBe(0);
+  });
+});
+
 describe('Discussion direct-user invitation policy', () => {
   it.each([
     { actionId: 'discussion.invite', input: { discussionId: 'discussion',

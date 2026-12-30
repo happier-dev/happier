@@ -89,6 +89,7 @@
   "plugins.triage.tasks.write.saving": "Guardando…",
   "plugins.triage.tasks.write.unconfirmed": "Aún sin confirmar",
   "plugins.triage.tasks.write.jiraRichNotes": "Edita estas notas en Jira para conservar su formato.",
+  "plugins.triage.tasks.write.shareFirst": "Esta persona todavía no puede editar la tarea. Compártela primero con «Puede editar».",
   "plugins.triage.tasks.write.versionConflict": "Esta tarea cambió mientras la editabas.",
   "plugins.triage.tasks.empty.startTitle": "Aún no hay tareas",
   "plugins.triage.tasks.empty.startDescription": "Crea una tarea para empezar. También puedes traer tareas de un gestor.",

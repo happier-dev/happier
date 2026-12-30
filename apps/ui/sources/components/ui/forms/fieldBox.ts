@@ -80,6 +80,14 @@ export function resolveFieldBoxHoverColors<Colors extends Readonly<{ backgroundC
     return { ...colors, backgroundColor: compositeRaisedEdgeColor(colors.backgroundColor, theme.colors.surface.hover) };
 }
 
+/** A `document` field standing on a card: the card already has the input's own fill, so the field takes the quiet ink on it. */
+export function resolveFieldBoxOnCardColors<Colors extends Readonly<{ backgroundColor: string }>>(
+    theme: Readonly<{ colors: Readonly<{ surface: Readonly<{ selected: string }> }> }>,
+    colors: Colors,
+): Colors {
+    return { ...colors, backgroundColor: theme.colors.surface.selected };
+}
+
 /**
  * A field box holding an unsaved edit the page has staged (a grid of limits, reviewed and applied together): the
  * theme's selection ink laid inside the box over its own fill, so the edit reads apart from the values in force. Border

@@ -1,3 +1,5 @@
+import { matchesDiscussionTaskAnchorV1 } from '@happier-dev/protocol/actions/discussionActionFamily';
+import type { TriageEntryRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import type {
     SessionDraftAddressV2} from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import type {
@@ -169,21 +171,25 @@ export const MY_WORK_DISCUSSION_LIST_SCOPE = Object.freeze({ scope: 'myWork' } a
 type DocListAnchor = Readonly<{ anchorDocArtifactId: string }>;
 /** The Discussions that hold what guests wrote through one Artifact's public links; only the links' owner has any. */
 type PublicReviewListAnchor = Readonly<{ publicReviewArtifactId: string }>;
-export type DiscussionListScope = string | DocListAnchor | PublicReviewListAnchor | typeof ITEM_COMMENTS_DISCUSSION_LIST_SCOPE | typeof MY_WORK_DISCUSSION_LIST_SCOPE;
+type TaskListAnchor = Readonly<{ anchorTask: TriageEntryRefV1 }>;
+export type DiscussionListScope = string | TaskListAnchor | DocListAnchor | PublicReviewListAnchor | typeof ITEM_COMMENTS_DISCUSSION_LIST_SCOPE | typeof MY_WORK_DISCUSSION_LIST_SCOPE;
 type ListAnchor = DiscussionListScope;
+const isTaskListAnchor = (anchor?: ListAnchor): anchor is TaskListAnchor => typeof anchor === 'object' && 'anchorTask' in anchor;
 const isDocListAnchor = (anchor?: ListAnchor): anchor is DocListAnchor => typeof anchor === 'object' && 'anchorDocArtifactId' in anchor;
 const isPublicReviewListAnchor = (anchor?: ListAnchor): anchor is PublicReviewListAnchor => typeof anchor === 'object' && 'publicReviewArtifactId' in anchor;
 const isMyWorkListScope = (anchor?: ListAnchor): anchor is typeof MY_WORK_DISCUSSION_LIST_SCOPE => typeof anchor === 'object' && 'scope' in anchor;
 const listAnchorKey = (anchor: ListAnchor) => JSON.stringify(typeof anchor === 'string' ? ['session', anchor]
+    : isTaskListAnchor(anchor) ? ['task', anchor.anchorTask.source.pluginId, anchor.anchorTask.source.localId, anchor.anchorTask.kindId, anchor.anchorTask.entryId, anchor.anchorTask.collisionScope ?? null]
     : isDocListAnchor(anchor) ? ['doc', anchor.anchorDocArtifactId]
         : isPublicReviewListAnchor(anchor) ? ['publicReview', anchor.publicReviewArtifactId] : isMyWorkListScope(anchor) ? ['myWork'] : ['itemComments']);
-function listAnchorInput(anchor?: ListAnchor): Pick<DiscussionListInputV1, 'anchorSessionId' | 'anchorDocArtifactId' | 'publicReviewArtifactId' | 'anchorKinds' | 'scope'> {
+function listAnchorInput(anchor?: ListAnchor): Pick<DiscussionListInputV1, 'anchorTask' | 'anchorSessionId' | 'anchorDocArtifactId' | 'publicReviewArtifactId' | 'anchorKinds' | 'scope'> {
     if (anchor === undefined) return {};
     if (typeof anchor === 'string') return { anchorSessionId: anchor };
-    if (isDocListAnchor(anchor) || isPublicReviewListAnchor(anchor) || isMyWorkListScope(anchor)) return anchor;
+    if (isTaskListAnchor(anchor) || isDocListAnchor(anchor) || isPublicReviewListAnchor(anchor) || isMyWorkListScope(anchor)) return anchor;
     return { anchorKinds: [...DISCUSSION_ITEM_COMMENT_ANCHOR_KINDS_V1] };
 }
-function matchesListAnchor(row: DiscussionOpenedSummaryV1, anchor?: ListAnchor): boolean {
+function matchesListAnchor(row: DiscussionOpenedSummaryV1, accountId: string, anchor?: ListAnchor): boolean {
+    if (isTaskListAnchor(anchor)) return matchesDiscussionTaskAnchorV1(row.anchor, anchor.anchorTask, accountId);
     if (typeof anchor === 'string') return row.anchor?.kind === 'session' && row.anchor.sessionId === anchor;
     if (isDocListAnchor(anchor)) return row.anchor?.kind === 'doc' && row.anchor.doc.ref.artifactId === anchor.anchorDocArtifactId && row.archivedAt === null;
     if (isPublicReviewListAnchor(anchor)) return row.publicReviewLinkV1?.artifactId === anchor.publicReviewArtifactId;
@@ -854,10 +860,10 @@ export function createDiscussionRepository(options: Readonly<{
             // Only scoped discovery can add a Doc root. An exact resource read
             // can update an admitted row, retaining that root until its own read.
             // A closed link no longer names its Artifact; what its guests wrote stays with the Document.
-            const admitted = matchesListAnchor(row, anchorSessionId) && (!docScoped || existing !== undefined)
+            const admitted = matchesListAnchor(row, options.scope.accountId, anchorSessionId) && (!docScoped || existing !== undefined)
                 || isPublicReviewListAnchor(anchorSessionId) && existing !== undefined && row.publicReviewLinkV1 === null;
             if (!admitted && !existing) continue;
-            const state = row.archivedAt === null ? 'active' : 'archived';
+            const state = isTaskListAnchor(anchorSessionId) || row.archivedAt === null ? 'active' : 'archived';
             const other = state === 'active' ? 'archived' : 'active';
             pages[other] = pages[other].map(page => {
                 if (!page.rows.some(item => item.id === row.id)) return page;
@@ -948,7 +954,8 @@ export function createDiscussionRepository(options: Readonly<{
         previous: ReadonlyMap<string, DiscussionOpenedSummaryV1>, anchorSessionId?: ListAnchor) => {
         const operationEpoch = accessLossEpoch;
         const epochs = new Map(resourceEpochs);
-        const input = { state, ...(cursor ? { cursor } : {}), ...listAnchorInput(anchorSessionId) };
+        // The exact Task lookup includes archived threads, as the item composer does.
+        const input = { ...(isTaskListAnchor(anchorSessionId) ? {} : { state }), ...(cursor ? { cursor } : {}), ...listAnchorInput(anchorSessionId) };
         const docScoped = isDocListAnchor(anchorSessionId);
         // The accepted page belongs to all joined readers, even when search demand ends.
         const outcome = await (docScoped ? readList(input, undefined) : client.list(input, undefined));
@@ -2000,8 +2007,8 @@ export function createDiscussionRepository(options: Readonly<{
                     readRetainedMessageBatch(discussionId, thread.messages.filter(message => message.id !== root?.id)));
                 for (const { anchor, collection } of retained) {
                     const known = [...collection.lists.active.items, ...collection.lists.archived.items].find(item => item.id === discussionId);
-                    if (!matchesListAnchor(row, anchor)) continue;
-                    const state = row.archivedAt === null ? 'active' : 'archived';
+                    if (!matchesListAnchor(row, options.scope.accountId, anchor)) continue;
+                    const state = isTaskListAnchor(anchor) || row.archivedAt === null ? 'active' : 'archived';
                     const list = collection.lists[state];
                     // A summary can prove archived existence without opening a
                     // disclosure the reader has not requested. Its list remains lazy.
@@ -2311,6 +2318,9 @@ export function createDiscussionRepository(options: Readonly<{
     const repository = {
         scope: options.scope,
         getSnapshot: (): DiscussionRepositorySnapshot => snapshot,
+        observeAnchoredDiscussion(summary: DiscussionOpenedSummaryV1) {
+            applySummary(summary);
+        },
         getListSnapshot,
         getDocListSnapshot,
         subscribeDoc(artifactId: string, listener: () => void): () => void {
@@ -2621,10 +2631,11 @@ export function createDiscussionRepository(options: Readonly<{
             }
             return readStateRefusal(discussionId, outcome.kind === 'failed' ? outcome.errorCode : outcome.kind);
         },
-        mount(input?: Readonly<{ anchorSessionId?: string; anchorDocArtifactId?: string; publicReviewArtifactId?: string; commentsOnItems?: true; scope?: 'myWork'; discussionId?: string; projection?: 'summary'; attention?: boolean }>) {
+        mount(input?: Readonly<{ anchorTask?: TriageEntryRefV1; anchorSessionId?: string; anchorDocArtifactId?: string; publicReviewArtifactId?: string; commentsOnItems?: true; scope?: 'myWork'; discussionId?: string; projection?: 'summary'; attention?: boolean }>) {
             const reopenedWithWaitingIntent = mountReferences === 0 && mountedWatch !== null;
             mountReferences += 1;
-            const anchor: ListAnchor | undefined = input?.anchorDocArtifactId !== undefined ? { anchorDocArtifactId: input.anchorDocArtifactId }
+            const anchor: ListAnchor | undefined = input?.anchorTask ? { anchorTask: input.anchorTask }
+                : input?.anchorDocArtifactId !== undefined ? { anchorDocArtifactId: input.anchorDocArtifactId }
                 : input?.publicReviewArtifactId !== undefined ? { publicReviewArtifactId: input.publicReviewArtifactId }
                 : input?.commentsOnItems ? ITEM_COMMENTS_DISCUSSION_LIST_SCOPE
                     : input?.scope === 'myWork' ? MY_WORK_DISCUSSION_LIST_SCOPE : input?.anchorSessionId;

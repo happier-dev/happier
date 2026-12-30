@@ -1,3 +1,7 @@
+import { useNewSessionDockBlocksComposerFocus } from '@/components/sessions/new/navigation/newSessionEntry';
+import { registerLocalDraftComposerFocus } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
+import { discussionDraftFocusKey } from './useDiscussionDraft';
+
 import type { DiscussionParticipantRoster } from './useDiscussionParticipantManagement';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import * as React from 'react';
@@ -532,6 +536,16 @@ export function DiscussionComposer(props: Readonly<{
     // `@` as a control and the one-line addressing rule beside send (lab T2-A): the trigger is written into
     // the document and the field focused, so the composer's own suggestions open on it.
     const focusRequestRef = React.useRef<(() => void) | null>(null);
+    const draftFocusKey = discussionDraftFocusKey(scope, props.draftAddress);
+    const dockBlocksComposerFocus = useNewSessionDockBlocksComposerFocus();
+    React.useEffect(() => registerLocalDraftComposerFocus(draftFocusKey, {
+        isCurrent: () => accountLifetime.isCurrent(),
+        focusComposer() {
+            if (dockBlocksComposerFocus || disabled || availability !== 'available' || !focusRequestRef.current) return false;
+            focusRequestRef.current();
+            return true;
+        },
+    }), [accountLifetime, availability, disabled, dockBlocksComposerFocus, draftFocusKey]);
     const focusOnOpen = React.useRef(props.focusOnOpen === true);
     const captureFocusRequest = React.useCallback((request: (() => void) | null) => {
         focusRequestRef.current = request;

@@ -89,6 +89,7 @@
   "plugins.triage.tasks.write.saving": "Salvataggio…",
   "plugins.triage.tasks.write.unconfirmed": "Non ancora confermato",
   "plugins.triage.tasks.write.jiraRichNotes": "Modifica queste note in Jira per conservarne la formattazione.",
+  "plugins.triage.tasks.write.shareFirst": "Questa persona non può ancora modificare l’attività. Condividila prima con “Può modificare”.",
   "plugins.triage.tasks.write.versionConflict": "Questa attività è cambiata mentre la stavi modificando.",
   "plugins.triage.tasks.empty.startTitle": "Nessuna attività per ora",
   "plugins.triage.tasks.empty.startDescription": "Crea un’attività per iniziare. Puoi anche importare attività da un gestore.",

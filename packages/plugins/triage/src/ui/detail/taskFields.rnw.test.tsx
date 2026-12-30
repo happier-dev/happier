@@ -1502,6 +1502,116 @@ it('says in the picker who can’t open the Task, and asks for this Task at ever
   expect(saved.map(write => write.fields)).toEqual([{ assigneeIds: ['mira-account'] }]);
 });
 
+it.each([
+  { name: 'new access', note: 'Gets the Task, with “Can edit”', gainsAccess: true },
+  { name: 'viewer upgrade', note: 'Gets “Can edit”', gainsAccess: true },
+  { name: 'editor cannot share', note: 'Can’t open this Task yet' },
+  { name: 'share refused', note: 'Gets “Can edit”', gainsAccess: true, warning: 'Only the owner can share this Task.' },
+] as const)('follows the access line shown at the picker press: $name', async scenario => {
+  const calls: string[] = [];
+  const { fixture, saved } = await mountEditor({ internal: true, viewerAccountId: 'viewer-account',
+    fields: ['assigneeIds'], values: { assigneeIds: [] }, version: 1,
+    writeTask: async edit => {
+      calls.push('edit');
+      return { values: edit.fields, version: (edit.expectedVersion ?? 1) + 1 };
+    },
+    peopleDirectory: () => ({ status: 'ready', retry: () => undefined, people: [
+      { accountId: 'grace-account', name: 'Grace', note: scenario.note, ...('gainsAccess' in scenario ? { gainsAccess: true } : {}) },
+    ], async giveTask(accountId) {
+      calls.push(accountId);
+      return 'warning' in scenario ? scenario.warning : null;
+    } }),
+  });
+  const press = async (role: 'button' | 'menuitemradio' | 'menuitem', name: string) =>
+    act(async () => { await fixture.press(await fixture.getByRole(role, { name })); });
+  await press('button', 'Assignees, Unassigned');
+  const label = `Grace · ${scenario.note}`;
+  expect(calls).toEqual([]);
+  await press('menuitemradio', label);
+  expect(saved.map(write => write.fields)).toEqual([{ assigneeIds: ['grace-account'] }]);
+  expect(calls).toEqual('gainsAccess' in scenario ? ['edit', 'grace-account'] : ['edit']);
+  const warnings = () => document.querySelectorAll('[data-testid="triage-task-access-refused"]');
+  if ('warning' in scenario) {
+    expect(warnings()).toHaveLength(1);
+    expect(warnings()[0]?.textContent).toBe(scenario.warning);
+    await press('menuitem', 'Unassigned');
+  }
+  expect(warnings()).toHaveLength(0);
+});
+
+it.each([
+  { name: 'access offered', offer: true, warning: null },
+  { name: 'access refused', offer: true, warning: 'Only the owner can share this Task.' },
+  { name: 'no access offer', offer: false, warning: null },
+])('presses the current Responsible in the picker: $name', async ({ offer, warning }) => {
+  const given: string[] = [];
+  const note = 'Gets the Task, with “Can edit”';
+  const { fixture, saved } = await mountEditor({ internal: true, viewerAccountId: 'viewer-account',
+    fields: ['assigneeIds'], values: { assigneeIds: ['sam-account'] }, version: 1,
+    peopleDirectory: () => ({ status: 'ready', retry: () => undefined, people: [
+      { accountId: 'sam-account', name: 'Sam', ...(offer ? { gainsAccess: true as const, note } : {}) },
+    ], async giveTask(accountId) { given.push(accountId); return warning; } }),
+  });
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Assignees, Sam' })); });
+  await act(async () => { await fixture.press(await fixture.getByRole('menuitemradio', { name: offer ? `Sam · ${note}` : 'Sam' })); });
+  expect(saved).toEqual([]);
+  expect(given).toEqual(offer ? ['sam-account'] : []);
+  const banners = [...document.querySelectorAll('[data-testid="triage-task-access-refused"]')];
+  expect(banners.map(banner => banner.textContent)).toEqual(warning === null ? [] : [warning]);
+});
+
+it('gives access only for the assignee edit that applied when another row is pressed before settlement', async () => {
+  const started = Promise.withResolvers<void>();
+  const firstEdit = Promise.withResolvers<void>();
+  const share = Promise.withResolvers<string | null>();
+  const given: string[] = [];
+  const { fixture, saved } = await mountEditor({ internal: true, viewerAccountId: 'viewer-account',
+    fields: ['assigneeIds'], values: { assigneeIds: [] }, version: 1,
+    writeTask: async edit => {
+      started.resolve();
+      await firstEdit.promise;
+      return { values: edit.fields, version: 2 };
+    },
+    peopleDirectory: () => ({ status: 'ready', retry: () => undefined, people: [
+      { accountId: 'grace-account', name: 'Grace', gainsAccess: true },
+      { accountId: 'lee-account', name: 'Lee', gainsAccess: true },
+    ], async giveTask(accountId) { given.push(accountId); return await share.promise; } }),
+  });
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Assignees, Unassigned' })); });
+  const grace = await fixture.getByRole('menuitemradio', { name: 'Grace' });
+  const lee = await fixture.getByRole('menuitemradio', { name: 'Lee' });
+  await act(async () => {
+    await fixture.press(grace);
+    await started.promise;
+    await expect(fixture.press(lee)).rejects.toMatchObject({ code: 'stale_surface' });
+    expect(given).toEqual([]);
+    firstEdit.resolve();
+  });
+  expect(saved.map(write => write.fields)).toEqual([{ assigneeIds: ['grace-account'] }]);
+  try {
+    expect(given).toEqual(['grace-account']);
+    const picker = await fixture.queryByRole('button', { name: 'Assignees, Unassigned' });
+    expect(picker?.state?.disabled ?? picker === undefined).toBe(true);
+  } finally {
+    await act(async () => { share.resolve(null); });
+  }
+});
+
+it('treats a source assignee with an Account-shaped id as an external assignee', async () => {
+  const given: string[] = [];
+  const { fixture, saved } = await mountEditor({ fields: ['assigneeIds'], values: { assigneeIds: [] },
+    snapshotCapabilities: { editFields: ['assigneeIds'], fieldChoices: true },
+    taskFieldChoices: { assigneeIds: [{ id: 'grace-account', label: 'Grace' }] },
+    peopleDirectory: () => ({ status: 'ready', retry: () => undefined,
+      people: [{ accountId: 'grace-account', name: 'Grace', gainsAccess: true }],
+      async giveTask(accountId) { given.push(accountId); return null; } }),
+  });
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Assignees, Unassigned' })); });
+  await act(async () => { await fixture.press(await fixture.getByRole('menuitemcheckbox', { name: 'Grace' })); });
+  expect(saved.map(write => write.fields)).toEqual([{ assigneeIds: ['grace-account'] }]);
+  expect(given).toEqual([]);
+});
+
 it('picks assignees from the source directory once the source declares one, committing the chosen set', async () => {
   const { fixture, saved } = await mountEditor({ fields: ['assigneeIds'], values: { assigneeIds: ['ada'] },
     snapshotCapabilities: { editFields: ['assigneeIds'], fieldChoices: true },

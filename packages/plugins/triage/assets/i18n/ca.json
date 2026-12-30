@@ -89,6 +89,7 @@
   "plugins.triage.tasks.write.saving": "S’està desant…",
   "plugins.triage.tasks.write.unconfirmed": "Encara no s’ha confirmat",
   "plugins.triage.tasks.write.jiraRichNotes": "Edita aquestes notes al Jira per conservar-ne el format.",
+  "plugins.triage.tasks.write.shareFirst": "Aquesta persona encara no pot editar la tasca. Comparteix-la primer amb «Pot editar».",
   "plugins.triage.tasks.write.versionConflict": "Aquesta tasca ha canviat mentre l’editaves.",
   "plugins.triage.tasks.empty.startTitle": "Encara no hi ha tasques",
   "plugins.triage.tasks.empty.startDescription": "Crea una tasca per començar. També pots portar tasques d’un gestor.",

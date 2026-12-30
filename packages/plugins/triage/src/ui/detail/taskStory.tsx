@@ -13,7 +13,7 @@ import {
   Text,
   usePluginTranslation,
 } from '@happier-dev/plugin-ui';
-import { SessionQuestion } from '@happier-dev/plugin-ui/components';
+import { SessionQuestion, TaskPersonTop, type TaskPersonTopProps } from '@happier-dev/plugin-ui/components';
 import { isInternalTaskReferenceV1, type TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 import type { InternalTaskDetailDataV1 } from '../../internalTasks/detailData.js';
 import type { TriageTaskClaimReleaseReasonV1 } from '../../internalTasks/claimRelease.js';
@@ -21,7 +21,7 @@ import type { TriageTaskClaimReleaseReasonV1 } from '../../internalTasks/claimRe
 import type { TriageDetailRefresh } from './useTriagePostMutationRow.js';
 import { TriageJobStory } from './job/useJobStory.js';
 import type { TriageJobRead } from './job/useTriageJob.js';
-import { TriageTaskReturned } from './taskReturned.js';
+import { TriageTaskCompletion, TriageTaskReturned } from './taskReturned.js';
 import type {
   TriageEditTaskPlacementV1,
   TriageTaskRelationChapterV1,
@@ -63,6 +63,8 @@ export function TriageTaskStory(
     onApplied?: TriageDetailRefresh;
     /** New work on this Task is paused, or is being paused: said above everything it holds back. */
     pause?(workingInside: number): React.ReactNode;
+    /** The Task was given to a person: what the page knows about it, for the host's own top of such a Task. */
+    person?: Omit<TaskPersonTopProps, 'completion' | 'otherwise'> | undefined;
     /** An agent holds this Task or works in a linked Session. */
     agentAtWork?: boolean;
     /** The detail is the page (a phone's column). */
@@ -106,6 +108,7 @@ function TaskStoryBody(props: React.ComponentProps<typeof TriageTaskStory> & Rea
         ? text('plugins.triage.tasks.released.hostLost', 'The agent’s Machine went offline, so this task is free to take again. Nothing it already did is lost.')
         : text('plugins.triage.tasks.released.runEnded', 'The agent’s Run ended before it finished, so this task is free to take again. Nothing it already did is lost.')} />
   );
+  const returned = <TriageTaskReturned review={props.review ?? null} complete={task.complete} agentName={props.returnedBy} acceptedBy={props.acceptedBy} place={job?.place} />;
   const sections: Array<readonly [string, React.ReactNode]> = [
     ['notes', (
       <Step
@@ -160,10 +163,12 @@ function TaskStoryBody(props: React.ComponentProps<typeof TriageTaskStory> & Rea
     <Stack gap="large" testID={TRIAGE_TASK_STORY_TEST_ID_V1}>
       {job?.notice}
       {props.pause?.(workingInside)}
+      {props.person === undefined ? null : <TaskPersonTop {...props.person} otherwise={returned}
+        completion={task.complete == null ? undefined : <TriageTaskCompletion complete={task.complete} acceptance={props.review?.acceptance} inJob={job?.place != null} />} />}
       {job?.top != null || task.relations.subTasks !== null || props.questionSessionId == null ? null
         : <SessionQuestion candidates={[{ sessionId: props.questionSessionId }]} />}
       {released}
-      <TriageTaskReturned review={props.review ?? null} complete={task.complete} agentName={props.returnedBy} acceptedBy={props.acceptedBy} place={job?.place} />
+      {props.person === undefined ? returned : null}
       {job?.top}
       {/* A hairline between sections, each section header the shared heading rhythm away from it (16 above, 4 over
           its body; round 2, owner 2026-12-01). */}

@@ -58,6 +58,10 @@ it.each([
     { mode: 'e2ee', binary: false, scenario: 'return and archived refusal' },
     { mode: 'e2ee', binary: false, scenario: 'return after a grant failure' },
     { mode: 'e2ee', binary: false, scenario: 'return with a long title' },
+    { mode: 'e2ee', binary: false, scenario: 'return to completed Task' },
+    { mode: 'e2ee', binary: false, scenario: 'return while paused' },
+    { mode: 'e2ee', binary: false, scenario: 'return without Take it' },
+    { mode: 'e2ee', binary: false, scenario: 'return with a review conflict' },
 ] as const)('opens the selected edition for another Account ($mode, binary=$binary, $scenario)', async ({ mode, binary, scenario }) => {
     const fixtureId = `${mode}-${binary}-${scenario.replaceAll(' ', '-')}`;
     const home = await upsertAndActivateServer({ serverUrl: `https://edition-${fixtureId}.test`, scope: 'tab' });
@@ -132,9 +136,14 @@ it.each([
     }
     const returning = scenario !== 'share' && scenario !== 'approval';
     const task = { ownerAccountId: reader, taskId: 'return-task' };
-    let explicitOwner: string | undefined;
+    let explicitOwner = scenario === 'return without Take it' ? owner : undefined;
+    let ask: import('@happier-dev/protocol/todos/todoSessionLinkV1').TodoItemV1['ask'] =
+        scenario === 'return without Take it' ? { to: owner, by: reader, at: 1 } : undefined;
     let personAssignee = owner;
     let taskVersion = 1;
+    let taskState = scenario === 'return to completed Task' ? 'completed' : 'started';
+    const initialHold = scenario === 'return while paused' ? { at: 1, by: { kind: 'person', accountId: reader } } : undefined;
+    let hold = initialHold;
     let failCopy = false;
     let failGrant = scenario === 'return after a grant failure';
     let archived = false;
@@ -158,10 +167,23 @@ it.each([
         if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
 
         if (returning && path === `/v1/tasks/${reader}/${task.taskId}`) {
+            if (method === 'PUT') {
+                expect(storedReturn).toBeDefined();
+                if (scenario === 'return with a review conflict') {
+                    return Response.json({ error: 'task_version_conflict' }, { status: 409 });
+                }
+                const request = JSON.parse(String(init?.body));
+                expect(request.expectedVersion).toBe(taskVersion);
+                if (scenario === 'return without Take it') expect(request.ask).toEqual({ kind: 'taken', accountId: reader });
+                taskState = request.content.v.state;
+                ask = request.content.v.ask;
+                hold = request.content.v.hold;
+                taskVersion += 1;
+            }
             return Response.json(TaskResourceV1Schema.parse({ ...task, access: 'edit', encryptionMode: 'plain', encryptedDataKey: null,
                 version: taskVersion, content: { t: 'plain', v: {
-                    id: task.taskId, title: `Task title ${taskVersion}`, done: false, createdAt: 1, updatedAt: taskVersion, owner: explicitOwner,
-                    assignee: { kind: 'person', accountId: personAssignee },
+                    id: task.taskId, title: `Task title ${taskVersion}`, done: taskState === 'completed', state: taskState, hold, createdAt: 1, updatedAt: taskVersion, owner: explicitOwner,
+                    ask, assignee: { kind: 'person', accountId: personAssignee },
                 } },
             }));
         }
@@ -312,7 +334,7 @@ it.each([
             const replay = await attempt(true);
             expect(replay, JSON.stringify({ replay, requests: requests.slice(sinceCommit), stored: Boolean(storedReturn) })).toMatchObject({ kind: 'returned',
                 message: { id: 'returned-message', authorAccountId: owner }, edition: { artifactId: copyId, bodyVersion: 1 } });
-            expect(requests.slice(sinceCommit).filter(request => request.includes('/v1/tasks') || request.includes('POST'))).toEqual([]);
+            expect(requests.slice(sinceCommit).filter(request => / (PUT \/v1\/tasks|POST \/v1\/(artifacts|discussions))/.test(request))).toEqual([]);
 
             archived = true;
             personAssignee = owner;
@@ -335,7 +357,17 @@ it.each([
                 failGrant = false;
             }
             const result = await attempt();
-            expect(result).toMatchObject({ kind: 'returned', edition: { artifactId: copyId, bodyVersion: 1 } });
+            expect(result, JSON.stringify(requests)).toMatchObject({ kind: 'returned', edition: { artifactId: copyId, bodyVersion: 1 } });
+            expect(taskState, JSON.stringify(requests)).toBe(scenario === 'return to completed Task' ? 'completed'
+                : scenario === 'return with a review conflict' ? 'started' : 'ready_for_review');
+            if (scenario === 'return with a review conflict') {
+                expect(requests.filter(request => request.includes('PUT /v1/tasks'))).toHaveLength(1);
+            }
+            expect(hold).toEqual(initialHold);
+            if (scenario === 'return without Take it') {
+                expect(ask).toMatchObject({ to: owner, by: reader, answer: 'taken' });
+                expect(requests.filter(request => request.includes('PUT /v1/tasks'))).toHaveLength(1);
+            }
         }
     } else {
         const share = createArtifactEditionShare({ ...edition, copyId, scope });

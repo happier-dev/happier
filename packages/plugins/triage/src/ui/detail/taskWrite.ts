@@ -23,6 +23,7 @@ import { readInternalTaskDetailDataV1 } from '../../internalTasks/detailData.js'
 
 type TaskAction = typeof TRIAGE_TASKS_CREATE_ACTION_LOCAL_ID_V1 | typeof TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1
   | typeof TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1;
+type AfterTaskWrite = (result: Extract<TriageTaskWriteResultV1, { kind: 'applied' }>) => Promise<void>;
 type TaskExecution = Readonly<{ ok: true; result: unknown }> | Readonly<{ ok: false; error: unknown }>;
 export function hostTaskExecution(execution: PluginUiActionControlExecution): TaskExecution {
   if (execution.ok) return execution;
@@ -124,7 +125,7 @@ function createTaskWriteOperation() {
       publish({ ...snapshot, result: null, busy: true, checking: false, rebase: null, progress: transition?.label ?? null });
       return { input };
     },
-    settle(host: Pick<PluginUiHostApi, 'diagnostic'>, onApplied: TriageDetailRefresh, execution: TaskExecution) {
+    settle(host: Pick<PluginUiHostApi, 'diagnostic'>, onApplied: TriageDetailRefresh, execution: TaskExecution, beforeRefresh?: AfterTaskWrite) {
       if (retired || !snapshot.busy || intent === null) return;
       const { action, input } = intent;
       let result: TriageTaskWriteResultV1;
@@ -168,11 +169,20 @@ function createTaskWriteOperation() {
       active = null;
       const reason = result.kind === 'applied' ? refreshReason() : undefined;
       if (result.kind !== 'uncertain' && !isTaskVersionConflict(result)) intent = null;
-      publish({ result, busy: false, checking: false, rebase: null,
+      const hasFollowUp = result.kind === 'applied' && beforeRefresh !== undefined;
+      publish({ result, busy: hasFollowUp, checking: false, rebase: null,
         progress: result.kind === 'uncertain' ? snapshot.progress : null, sessionLink, linkSessionId,
         sessionLinkFailure, originErrorLink, originErrorLinkFailure, originError, reviewLink, reviewLinkFailure, originReview, createdEntryRef });
-      // A slow aggregate refresh never holds the confirmed write or its UI hostage.
-      if (result.kind === 'applied' || result.kind === 'uncertain') void onApplied(reason).catch(() => {
+      // Hold the write through its follow-up, then release it before the aggregate reread.
+      const refresh = async () => {
+        try {
+          if (result.kind === 'applied' && beforeRefresh) await beforeRefresh(result);
+        } finally {
+          if (hasFollowUp && !retired) publish({ ...snapshot, busy: false });
+          await onApplied(reason);
+        }
+      };
+      if (result.kind === 'applied' || result.kind === 'uncertain') void refresh().catch(() => {
         host.diagnostic({ code: 'triage_task_reread_unavailable', severity: 'warning',
           message: 'The task write settled, but its authoritative reread was unavailable.' });
       });
@@ -361,10 +371,10 @@ export function useTriageTaskCommit(onApplied: TriageDetailRefresh, address?: Ta
       preparedOwner = operation();
       return preparedOwner?.prepare(action, input, transition) ?? null;
     },
-    settle: (execution: PluginUiActionControlExecution) => {
+    settle: (execution: PluginUiActionControlExecution, beforeRefresh?: AfterTaskWrite) => {
       const owner = preparedOwner;
       if (owner === null) return;
-      const result = owner.settle(host, reobserve, hostTaskExecution(execution));
+      const result = owner.settle(host, reobserve, hostTaskExecution(execution), beforeRefresh);
       adoptCreated(owner);
       return result;
     },

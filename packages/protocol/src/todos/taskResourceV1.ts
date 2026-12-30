@@ -48,14 +48,20 @@ export const TaskResourcesListResponseV1Schema = lazyZodSchema(() => z.strictObj
   selectionApplied: z.optional(z.literal(true)),
 }));
 export type TaskResourcesListResponseV1 = z.infer<typeof TaskResourcesListResponseV1Schema>;
+const taskResourceWriteFields = { expectedVersion: TaskResourceVersionV1Schema, content: TaskResourceContentV1Schema };
+export const TaskResourceAskEventV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.enum(['asked', 'taken', 'not_now', 'taken_back']),
+  accountId: TaskResourceAddressV1Schema.shape.ownerAccountId,
+}));
+export type TaskResourceAskEventV1 = z.infer<typeof TaskResourceAskEventV1Schema>;
 export const TaskResourceMutateRequestV1Schema = lazyZodSchema(() => z.strictObject({
-  expectedVersion: TaskResourceVersionV1Schema, content: TaskResourceContentV1Schema,
+  ...taskResourceWriteFields, ask: z.optional(TaskResourceAskEventV1Schema),
 }));
 export type TaskResourceMutateRequestV1 = z.infer<typeof TaskResourceMutateRequestV1Schema>;
 export const TASK_RESOURCE_DELETE_SUFFIX_V1 = '/delete';
 export const TaskResourceDeleteRequestV1Schema = lazyZodSchema(() => z.strictObject({
   expectedVersion: TaskResourceMutateRequestV1Schema.shape.expectedVersion,
-  changes: z.array(z.extend(TaskResourceMutateRequestV1Schema, { taskId: TaskResourceAddressV1Schema.shape.taskId })),
+  changes: z.array(z.strictObject({ ...taskResourceWriteFields, taskId: TaskResourceAddressV1Schema.shape.taskId })),
 }));
 export type TaskResourceDeleteRequestV1 = z.infer<typeof TaskResourceDeleteRequestV1Schema>;
 export const TaskResourceDeleteResponseV1Schema = lazyZodSchema(() => z.strictObject({ deleted: z.literal(true) }));
@@ -100,7 +106,7 @@ export const TaskRecipientKeyEnvelopeCommitResponseV1Schema = ResourceRecipientK
 export type TaskRecipientKeyEnvelopeCommitResponseV1 = z.infer<typeof TaskRecipientKeyEnvelopeCommitResponseV1Schema>;
 export const TaskResourceErrorV1Schema = lazyZodSchema(() => z.enum([
   'task_not_found', 'task_content_unavailable', 'task_version_conflict', 'task_encryption_mode_mismatch', 'task_invalid_content',
-  'task_has_discussion', 'task_promotion_required', 'task_access_forbidden', 'task_owner_grant_invalid', 'task_subject_not_found',
+  'task_has_discussion', 'task_promotion_required', 'task_access_forbidden', 'task_owner_grant_invalid', 'task_subject_not_found', 'task_share_required',
   'task_subject_ineligible', 'task_invalid_recipient_envelope', 'task_data_key_changed', 'team_authentication_required',
 ]));
 export type TaskResourceErrorV1 = z.infer<typeof TaskResourceErrorV1Schema>;

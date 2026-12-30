@@ -1,3 +1,4 @@
+import type { PersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import type { HostTaskOwnWork } from '@happier-dev/plugin-ui/hostApi';
 
@@ -22,30 +23,34 @@ export async function showTaskOwnWork({ taskRef, title, notes }: OwnWork): Promi
         confirmText: t('sessionWork.cameBack.toTask.ownOpen'),
     });
     if (note === null) return;
-    const opening = openWithWords(taskRef.scope, [title, notes].map(words => words?.trim()).filter(Boolean).join('\n\n'));
+    const opening = openTaskOwnWork(taskRef.scope, [title, notes].map(words => words?.trim()).filter(Boolean).join('\n\n'));
     const text = note.trim();
     await Promise.all([opening, text ? postNote({ taskRef, title }, text, randomUUID()) : undefined]);
 }
 
 /** Its own draft each time, so whatever stands unsent in another one stays there. */
-async function openWithWords(scope: OwnWork['taskRef']['scope'], prompt: string): Promise<void> {
-    const outcome = await openOrdinaryNewSessionSeed({ seed: { prompt }, scope, isCurrent: () => true });
+export async function openTaskOwnWork(scope: OwnWork['taskRef']['scope'], prompt: string,
+    agentTarget?: PersistedBackendTargetRefV2, isCurrent: () => boolean = () => true): Promise<void> {
+    const outcome = await openOrdinaryNewSessionSeed({ seed: { prompt, ...(agentTarget ? { agentTarget } : {}) }, scope, isCurrent });
     if (outcome.kind !== 'opened') await Modal.alert(t('common.error'), formatActionFailureDetails({ code: outcome.reason }));
 }
 
 /** The note never holds the composer back. One that wasn't posted stays on screen with its words until it goes out. */
 async function postNote(work: OwnWork, text: string, localId: string): Promise<void> {
-    const { scope, taskId, ownerAccountId } = work.taskRef;
-    const outcome = await import('@/sync/api/discussions/discussionActions').then(({ createDiscussionClient }) =>
-        createDiscussionClient({ scope, availability: 'available' }).post({
-            anchorTask: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(taskId, ownerAccountId) },
-            localId, content: { v: 1, parts: [{ t: 'text', text }] },
-        })).catch(() => ({ kind: 'failed' as const, errorCode: 'outcome_unknown' }));
+    const outcome = await postTaskOwnWorkNote(work.taskRef, text, localId);
     if (outcome.kind !== 'failed') return;
     publishPresentationNotice({
         key: `task-own-work:${localId}`, severity: 'warning', sticky: true, code: outcome.errorCode,
         message: `${t('sessionWork.cameBack.toTask.ownNoteNotPosted', { title: work.title, note: text })} ${discussionFailureLabel(outcome.errorCode)}`,
-        // The same id again: a note that did reach the Task is never posted twice.
         action: { label: t('common.retry'), run: () => { void postNote(work, text, localId); } },
     });
+}
+
+export async function postTaskOwnWorkNote(taskRef: OwnWork['taskRef'], text: string, localId: string) {
+    const { scope, taskId, ownerAccountId } = taskRef;
+    return await import('@/sync/api/discussions/discussionActions').then(({ createDiscussionClient }) =>
+        createDiscussionClient({ scope, availability: 'available' }).post({
+            anchorTask: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(taskId, ownerAccountId) },
+            localId, content: { v: 1, parts: [{ t: 'text', text }] },
+        })).catch(() => ({ kind: 'failed' as const, errorCode: 'outcome_unknown' }));
 }

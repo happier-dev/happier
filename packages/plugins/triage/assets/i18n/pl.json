@@ -91,6 +91,7 @@
   "plugins.triage.tasks.write.saving": "Zapisywanie…",
   "plugins.triage.tasks.write.unconfirmed": "Jeszcze nie potwierdzono",
   "plugins.triage.tasks.write.jiraRichNotes": "Edytuj te notatki w Jira, aby zachować ich formatowanie.",
+  "plugins.triage.tasks.write.shareFirst": "Ta osoba nie może jeszcze edytować zadania. Najpierw udostępnij je z dostępem „Może edytować”.",
   "plugins.triage.tasks.write.versionConflict": "To zadanie zmieniło się w trakcie edycji.",
   "plugins.triage.tasks.empty.startTitle": "Nie ma jeszcze zadań",
   "plugins.triage.tasks.empty.startDescription": "Utwórz zadanie, aby zacząć. Możesz też dodać zadania z narzędzia do ich śledzenia.",

@@ -8,8 +8,10 @@ export type HostPerson = Readonly<{
   nameIsFallback?: true;
   /** Supporting identity ("@ada", "You"), kept apart from the name. */
   handle?: string;
-  /** Why this person can't open the Task in `task`, in the Share sheet's words. */
+  /** The Task's access line for this person, as currently read by the host. */
   note?: string;
+  /** Choosing this person on the Task page can grant edit access. */
+  gainsAccess?: true;
 }>;
 
 export type HostPeopleDirectoryRequest = Readonly<{
@@ -29,6 +31,8 @@ export type HostPeopleDirectory = Readonly<{
   searchable?: true;
   continuation?: Readonly<{ label: string; loading: boolean; load(): void }>;
   retry(): void;
+  /** After applying the picker assignment, shares and asks if the current read marked this person. */
+  giveTask?(accountId: string): Promise<string | null>;
 }>;
 
 /**

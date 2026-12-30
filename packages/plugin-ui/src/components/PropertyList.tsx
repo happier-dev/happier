@@ -79,6 +79,8 @@ export type PropertyChoiceDirectory = Readonly<{
   /** The owner reads on demand: called each time the picker opens. */
   onOpen?(): void;
   onSearchChange?(query: string): void;
+  /** A directory can offer a follow-up when the current single choice is pressed again. */
+  onSelectCurrent?(id: string): unknown;
   continuation?: Readonly<{ label: string; loading: boolean; load(): void }>;
   /** Why no list can be shown, in one line. Defaults to "This list couldn't be loaded". */
   unavailableLabel?: string;
@@ -814,7 +816,12 @@ function PropertyChoiceMenu(
           void write.commit(() => editor.onCommit!(null));
           return;
         }
-        if (id !== editor.value) void write.commit(() => editor.onCommit!(id));
+        if (id !== editor.value) {
+          void write.commit(() => editor.onCommit!(id));
+        } else {
+          const selectCurrent = directory?.onSelectCurrent;
+          if (selectCurrent) void write.commit(() => selectCurrent(id));
+        }
       }}
     />{write.notice}</Stack>
   );

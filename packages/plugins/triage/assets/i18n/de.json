@@ -89,6 +89,7 @@
   "plugins.triage.tasks.write.saving": "Wird gespeichert…",
   "plugins.triage.tasks.write.unconfirmed": "Noch nicht bestätigt",
   "plugins.triage.tasks.write.jiraRichNotes": "Bearbeite diese Notizen in Jira, damit ihre Formatierung erhalten bleibt.",
+  "plugins.triage.tasks.write.shareFirst": "Diese Person kann die Aufgabe noch nicht bearbeiten. Teile sie zuerst mit „Kann bearbeiten“.",
   "plugins.triage.tasks.write.versionConflict": "Diese Aufgabe wurde geändert, während du sie bearbeitet hast.",
   "plugins.triage.tasks.empty.startTitle": "Noch keine Aufgaben",
   "plugins.triage.tasks.empty.startDescription": "Erstelle eine Aufgabe, um loszulegen. Du kannst auch Aufgaben aus einem Tracker übernehmen.",

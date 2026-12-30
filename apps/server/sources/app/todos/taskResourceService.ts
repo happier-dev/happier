@@ -4,6 +4,11 @@ import * as privacyKit from 'privacy-kit';
 import type { TaskResourceAddressV1, TaskResourceContentV1, TaskResourceV1, TaskResourceErrorV1,
     TaskResourceMutateRequestV1, TaskResourcesListResponseV1, TaskResourceUnavailableV1, TaskResourceSelectionV1 } from '@happier-dev/protocol/actions/internalTaskActions';
 import type { TaskResourceDeleteRequestV1, TaskResourceDeleteResponseV1Schema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { derivePrivateArtifactSourceIdV1 } from '@happier-dev/protocol/artifacts/idScope';
+import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { retireAccountNoticeInTx } from '@/app/artifacts/artifactWriteService';
+import { writeAccountNoticeInTx } from '@/app/activity/writeAccountNotice';
 import { inTx, inReadSnapshot, type Tx } from '@/storage/inTx';
 import { acquireUserKvRowLockInTx, applyUserKvMutationsInTx } from '@/app/kv/kvMutate';
 import { assertAndClassifyAccountJsonKvStoredContentMatchesAccountMode, assertAccountJsonKvMutationStoredContent,
@@ -257,15 +262,21 @@ type TaskMutationInput = TaskActorInput & Readonly<{ request: TaskResourceMutate
 
 /** Authorization precedes the canonical KV CAS, so denied callers never learn the current value/version. */
 export async function mutateTaskResourceInTx(tx: Tx, input: TaskMutationInput): Promise<TaskResult<TaskResourceV1>> {
-    if (!await lockTaskMutationDetailsInTx(tx, input)) return { ok: false, error: 'task_not_found' };
+    const ask = input.request.ask;
+    const recipient = ask ? { kind: 'account' as const, accountId: ask.accountId } : undefined;
+    if (!await lockTaskMutationDetailsInTx(tx, input, recipient)) return { ok: false, error: 'task_not_found' };
     return mutateLockedTaskResourceInTx(tx, input);
+}
+
+function canEditTask(access: TaskResourceV1['access']): boolean {
+    return access !== 'view';
 }
 
 async function mutateLockedTaskResourceInTx(tx: Tx, input: TaskMutationInput): Promise<TaskResult<TaskResourceV1>> {
     const resolved = await resolveTaskContextInTx(tx, input, { includeFullAudience: true });
     if (!resolved.ok) return resolved;
     const context = resolved.value;
-    if (context.access.level === 'view') return { ok: false, error: 'task_not_found' };
+    if (!canEditTask(context.access.level)) return { ok: false, error: 'task_not_found' };
     if (!context.access.encryptionMode) return { ok: false, error: 'task_encryption_mode_mismatch' };
     const actor = context.access.encryptionMode === 'e2ee'
         ? await readTaskCallerInTx(tx, input.actorAccountId,
@@ -273,7 +284,15 @@ async function mutateLockedTaskResourceInTx(tx: Tx, input: TaskMutationInput): P
     const projection = projectTaskContent(context);
     const admitted = projectTaskForCaller(context, actor, projection);
     if (!admitted.ok) return admitted;
-    const content = input.request.content;
+    const { ask, content, expectedVersion } = input.request;
+    if (context.row.version !== expectedVersion) return { ok: false, error: 'task_version_conflict' };
+    const recipient = ask && ask.kind !== 'taken_back' ? await readTaskResourceInTx(tx, {
+        ownerAccountId: input.ownerAccountId, taskId: input.taskId,
+        actorAccountId: ask.accountId, authentication: backgroundDeliveryAuthentication(),
+    }) : undefined;
+    if (ask?.kind === 'asked' && (!recipient?.ok || !canEditTask(recipient.value.access))) {
+        return { ok: false, error: 'task_share_required' };
+    }
     let nextValue: Uint8Array;
     try {
         // Account ciphertext uses one wire envelope even when the row stores raw bytes.
@@ -286,6 +305,25 @@ async function mutateLockedTaskResourceInTx(tx: Tx, input: TaskMutationInput): P
     const audience = resolveResourceGrantAudienceFromFacts(taskGrantFacts(context.row));
     const written = await writeTaskContentInTx(tx, context, input.request.expectedVersion, nextValue, audience);
     if (!written.ok) return written;
+    if (ask) {
+        const askedAccountId = ask.kind === 'taken' || ask.kind === 'not_now' ? input.actorAccountId : ask.accountId;
+        const openNoticeId = derivePrivateArtifactSourceIdV1(JSON.stringify(['task-ask', context.row.id, askedAccountId]), null);
+        const noticeKind = deriveArtifactStoredKindV1({ kind: ACCOUNT_NOTICE_ARTIFACT_KIND_V1 });
+        await retireAccountNoticeInTx(tx, askedAccountId, openNoticeId, noticeKind);
+        if (ask.kind !== 'taken_back' && recipient?.ok) {
+            const profile = input.actorAccountId === input.ownerAccountId ? context.row.account
+                : await tx.account.findUnique({ where: { id: input.actorAccountId }, select: ACCOUNT_DISPLAY_PROFILE_SELECT });
+            const actorName = profile ? resolveAccountDisplayLabelV1(projectAccountDisplayProfileV1(profile, false)) : null;
+            // The notice owner may skip delivery for quota or key readiness. The Task answer still stands.
+            await writeAccountNoticeInTx(tx, {
+                accountId: ask.accountId, ...(ask.kind === 'asked' ? { artifactId: openNoticeId } : {}),
+                title: 'task_ask', logModule: 'tasks', body: { v: 1, resolved: false,
+                    type: ask.kind === 'asked' ? 'decision' : 'update',
+                    source: { kind: 'host', topic: 'task_ask', event: ask.kind, actorAccountId: input.actorAccountId,
+                        actorName, task: { ownerAccountId: input.ownerAccountId, taskId: input.taskId } } },
+            });
+        }
+    }
     return { ok: true, value: { ...admitted.value, content, version: written.value } };
 }
 

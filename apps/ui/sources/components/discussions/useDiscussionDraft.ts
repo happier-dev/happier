@@ -1,3 +1,7 @@
+import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
+
+import { buildDiscussionAccountMentionPayload } from './discussionComposerDocument';
+
 import * as React from 'react';
 import { buildComposerAttachmentDedupeKeyV1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import type { DiscussionCommentItemModeV1 } from '@happier-dev/protocol/discussions/artifactCommentRecipientsV1';
@@ -184,6 +188,23 @@ function extractNonComposerDraftFields(
 function readDiscussionComposerSnapshot(scope: ServerAccountScope, address: DiscussionDraftAddress) {
     const snapshot = getSessionComposerDraftSnapshot(scope, address);
     return snapshot?.targetKind === address.kind ? snapshot : null;
+}
+
+export function appendDiscussionAccountMention(scope: ServerAccountScope, address: DiscussionDraftAddress, accountId: string, label: string): void {
+    const current = readCurrentDiscussionComposer(scope, address);
+    const mention = buildDiscussionAccountMentionPayload(accountId, label);
+    if (current.mentions.some(existing => 'ref' in existing && existing.ref === mention.ref)) return;
+    const prefix = current.text && !/\s$/u.test(current.text) ? current.text + ' ' : current.text;
+    const tokenText = formatInlineReferenceTokenV1(mention);
+    writeDiscussionSessionDraft({ scope, address, patch: discussionComposerDraftPatch({
+        text: prefix + tokenText,
+        mentions: [...current.mentions, { ...mention, tokenText, start: prefix.length, end: prefix.length + tokenText.length }],
+        attachments: current.attachments,
+    }) });
+}
+
+export function discussionDraftFocusKey(scope: ServerAccountScope, address: DiscussionDraftAddress): string {
+    return JSON.stringify([scope.serverId, scope.accountId, address.kind, address.kind === 'discussion' ? address.discussionId : address.draftId]);
 }
 
 export function readCurrentDiscussionComposer(scope: ServerAccountScope, address: DiscussionDraftAddress): DiscussionComposerValue {

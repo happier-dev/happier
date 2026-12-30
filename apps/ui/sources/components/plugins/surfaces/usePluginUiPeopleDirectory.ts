@@ -1,6 +1,12 @@
 import * as React from 'react';
 import type { AccountDisplayProfileV1 } from '@happier-dev/protocol/account/accountDisplayProfileV1';
-import { InternalTaskAccessOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
+import {
+  InternalTaskAccessOutputSchema,
+  InternalTaskMutationOutputSchema,
+  type InternalTaskAccessOutput,
+} from '@happier-dev/protocol/actions/internalTaskActions';
+import type { TaskAccessGrantRowV1 } from '@happier-dev/protocol/todos/taskResourceV1';
+import { hasResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import type {
   HostPeopleDirectory,
   HostPeopleDirectoryRequest,
@@ -14,6 +20,7 @@ import type {
 } from '@/components/sessions/access/sessionAccessEditorTypes';
 import { presentSharePrincipal } from '@/components/sharing/sharePrincipalPresentation';
 import { shareRecipientReadinessLabels } from '@/components/sharing/shareRecipientReadinessLabels';
+import { failureCode, presentTaskShareFailure } from '@/components/sharing/tasks/useTaskShareController';
 import { useShareViewerProfile } from '@/components/sharing/useShareViewerProfile';
 import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
@@ -41,32 +48,85 @@ function person(
   };
 }
 
-const NO_NOTES: ReadonlyMap<string, string> = new Map();
+type TaskRoster = Readonly<{
+  key: string;
+  access: Extract<InternalTaskAccessOutput, { status: 'access' }>['access'];
+  accounts: ReadonlyMap<string, TaskAccessGrantRowV1>;
+  hasGroupAudience: boolean;
+}>;
 
-/** Who the Task is shared with and can't open it, in the Share sheet's words. Read each time the picker opens. */
+function readinessNote(grant: TaskAccessGrantRowV1 | undefined): string | undefined {
+  return shareRecipientReadinessLabels(grant?.readiness, false).join(' · ') || undefined;
+}
+
+function taskAccessLine(roster: TaskRoster, accountId: string): Pick<HostPerson, 'note' | 'gainsAccess'> | undefined {
+  const grant = roster.accounts.get(accountId);
+  const note = readinessNote(grant);
+  if (note) return { note };
+  if (grant && hasResourceAccessLevelV1(grant.accessLevel, 'edit')) return undefined;
+  const mayShare = hasResourceAccessLevelV1(roster.access, 'admin');
+  if (grant) return mayShare ? { gainsAccess: true, note: t('sessionWork.cameBack.person.getsEdit') } : undefined;
+  if (roster.hasGroupAudience) return undefined;
+  return mayShare ? { gainsAccess: true, note: t('sessionWork.cameBack.person.getsTask') }
+    : { note: t('sessionWork.cameBack.person.cantOpenYet') };
+}
+
+/** The one grants read per opening supplies both the visible line and any follow-up it promises. */
 function useTaskReadinessNotes(
   scope: HostPeopleDirectoryRequest['scope'],
   task: HostPeopleDirectoryRequest['task'],
-): ReadonlyMap<string, string> {
+) {
   const { serverId, accountId } = scope;
   const { taskId, ownerAccountId, opened = 0 } = task ?? {};
-  const key = JSON.stringify([serverId, accountId, ownerAccountId, taskId]);
-  const [read, setRead] = React.useState<Readonly<{ key: string; notes: ReadonlyMap<string, string> }> | null>(null);
+  const key = JSON.stringify([serverId, accountId, ownerAccountId, taskId, opened]);
+  const [read, setRead] = React.useState<TaskRoster | null>(null);
+  const [execute] = React.useState(() => createFrontDoorActionExecute());
+  const context = React.useMemo(() => ({ surface: 'ui' as const, serverId, expectedAccountId: accountId }), [serverId, accountId]);
   React.useEffect(() => {
     if (opened === 0 || taskId === undefined || ownerAccountId === undefined) return undefined;
     let shown = true;
-    void createFrontDoorActionExecute()('tasks.internal.grants', { taskId, ownerAccountId },
-      { surface: 'ui', serverId, expectedAccountId: accountId }).then((result) => {
-      const access = result.ok ? InternalTaskAccessOutputSchema.safeParse(result.result) : null;
-      if (!shown || !access?.success || access.data.status !== 'access') return;
-      setRead({ key, notes: new Map(access.data.grants.flatMap(({ principal, readiness }) => {
-        const note = principal.kind === 'account' ? shareRecipientReadinessLabels(readiness, false).join(' · ') : '';
-        return principal.kind === 'account' && note ? [[principal.accountId, note] as const] : [];
-      })) });
+    void execute('tasks.internal.grants', { taskId, ownerAccountId }, context).then((result) => {
+      const parsed = result.ok ? InternalTaskAccessOutputSchema.safeParse(result.result) : null;
+      if (!shown || !parsed?.success || parsed.data.status !== 'access' || parsed.data.access === null
+        || parsed.data.taskId !== taskId || parsed.data.ownerAccountId !== ownerAccountId) return;
+      const { access, grants } = parsed.data;
+      const accounts = new Map<string, TaskAccessGrantRowV1>();
+      let hasGroupAudience = false;
+      for (const grant of grants) {
+        if (grant.principal.kind === 'account') accounts.set(grant.principal.accountId, grant);
+        else hasGroupAudience = true;
+      }
+      setRead({ key, access, accounts, hasGroupAudience });
     }, () => {});
     return () => { shown = false; };
-  }, [accountId, key, opened, ownerAccountId, serverId, taskId]);
-  return read?.key === key ? read.notes : NO_NOTES;
+  }, [context, execute, key, opened, ownerAccountId, taskId]);
+
+  const roster = read?.key === key ? read : null;
+  const current = React.useRef(roster);
+  React.useLayoutEffect(() => {
+    current.current = roster;
+    return () => { current.current = null; };
+  }, [roster]);
+  const giveTask = React.useCallback(async (recipient: string): Promise<string | null> => {
+    if (taskId === undefined || ownerAccountId === undefined || current.current?.key !== key) return null;
+    const address = { taskId, ownerAccountId };
+    const shared = await execute('tasks.internal.share', { ...address, scope,
+      principal: { kind: 'account', accountId: recipient }, accessLevel: 'edit' }, context).catch(() => null);
+    const share = shared?.ok ? InternalTaskMutationOutputSchema.safeParse(shared.result) : null;
+    if (!share?.success || share.data.status !== 'applied') {
+      return presentTaskShareFailure(failureCode(shared, share?.success ? share.data : null)).message;
+    }
+    if (current.current?.key !== key || share.data.todo.owner !== recipient) return null;
+    const asked = await execute('tasks.internal.edit', { ...address, scope,
+      expectedVersion: share.data.todo.version, ask: { ask: recipient } }, context).catch(() => null);
+    const ask = asked?.ok ? InternalTaskMutationOutputSchema.safeParse(asked.result) : null;
+    if (ask?.success && ask.data.status === 'applied') return null;
+    const code = failureCode(asked, ask?.success ? ask.data : null);
+    const latest = current.current;
+    const note = code === 'task_share_required' && latest?.key === key ? readinessNote(latest.accounts.get(recipient)) : undefined;
+    return note ?? presentTaskShareFailure(code).message;
+  }, [context, execute, key, ownerAccountId, scope, taskId]);
+  return { roster, giveTask };
 }
 
 /**
@@ -78,6 +138,7 @@ export function usePluginUiPeopleDirectory(
   request: HostPeopleDirectoryRequest,
 ): HostPeopleDirectory {
   const { enabled, task } = request;
+  const taskPicker = task !== undefined;
   const query = request.query?.trim() ?? '';
   const { serverId, accountId } = request.scope;
   const scope = React.useMemo(
@@ -94,7 +155,7 @@ export function usePluginUiPeopleDirectory(
     principalKinds: ACCOUNT_ONLY,
   });
   const viewerProfile = useShareViewerProfile(scope);
-  const notes = useTaskReadinessNotes(scope, task);
+  const { roster, giveTask: giveCurrentTask } = useTaskReadinessNotes(scope, task);
   const resolve = directory.sections.find(
     (section) => section.kind === 'account',
   )?.resolveCandidates;
@@ -139,17 +200,26 @@ export function usePluginUiPeopleDirectory(
           : [candidate];
       }),
     ].map((candidate): HostPerson => {
-      const note = notes.get(candidate.accountId);
-      return note === undefined ? candidate : { ...candidate, note };
+      const line = roster && candidate.accountId !== accountId && candidate.accountId !== task?.ownerAccountId
+        ? taskAccessLine(roster, candidate.accountId) : undefined;
+      return line === undefined ? candidate : { ...candidate, ...line };
     });
-  }, [accountId, notes, query, rows, viewerProfile]);
+  }, [accountId, query, roster, rows, task?.ownerAccountId, viewerProfile]);
+  // Everybody this opening told "Gets …": the list moves on (its search closes) before the edit of the pick is saved.
+  const told = React.useRef<Readonly<{ roster: TaskRoster | null; ids: Set<string> }>>({ roster: null, ids: new Set() });
+  React.useLayoutEffect(() => {
+    if (told.current.roster !== roster) told.current = { roster, ids: new Set() };
+    if (enabled) for (const person of people) if (person.gainsAccess) told.current.ids.add(person.accountId);
+  }, [enabled, people, roster]);
+  const giveTask = React.useCallback((id: string) => told.current.ids.has(id) ? giveCurrentTask(id) : Promise.resolve(null), [giveCurrentTask]);
   return React.useMemo(() => ({
     status,
     people,
     retry,
     searchable: true,
+    ...(taskPicker ? { giveTask } : {}),
     ...(page?.nextCursor && !page.failed
       ? { continuation: { label: continuationLabel, loading: page.loadingMore === true, load: loadMore } }
       : {}),
-  }), [continuationLabel, loadMore, page?.failed, page?.loadingMore, page?.nextCursor, people, retry, status]);
+  }), [continuationLabel, giveTask, loadMore, page?.failed, page?.loadingMore, page?.nextCursor, people, retry, status, taskPicker]);
 }

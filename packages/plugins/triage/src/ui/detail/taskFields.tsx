@@ -1216,6 +1216,10 @@ export function TriageEditTaskScope(props: Readonly<{
     && triageDetailKindHasTabsV1(kind?.detailTabs);
   const write = useTriageTaskCommit(props.onApplied, { entryRef: props.row.entryRef,
     sourceInstanceId: selected?.sourceInstanceId ?? '' }, props.linkedSessionIds);
+  const [accessWarning, setAccessWarning] = React.useState<{
+    result: typeof write.result;
+    message: string;
+  } | null>(null);
   const { transitionRead } = write;
   const statusHeld = write.result?.kind === 'uncertain' && transitionRead === null;
   const capabilities = snapshot?.taskCapabilities ?? kind?.taskCapabilities;
@@ -1255,8 +1259,9 @@ export function TriageEditTaskScope(props: Readonly<{
   const discussionLink = useTaskDiscussion(discussion);
   const discussionDirectory = useTriageTaskDiscussionDirectory(discussion, discussionLink);
   // A source that declares a directory but whose read carried none says so and reads the entry again on request.
+  const happierTask = sameTriageSourceIdentity(props.row.entryRef.source, INTERNAL_TASK_SOURCE_V1);
   const assigneeDirectory = useTriageAssigneeDirectory({ scope: context.accountScope,
-    happier: sameTriageSourceIdentity(props.row.entryRef.source, INTERNAL_TASK_SOURCE_V1),
+    happier: happierTask,
     task: readTriageTaskShareRefV1(props.row.entryRef, context.accountScope),
     // The source's own name for a sole assignee needs no directory.
     ...(values?.assigneeIds === undefined || (values.assigneeIds.length === 1 && snapshot?.assigneeLabel) ? {} : { assignedIds: values.assigneeIds }),
@@ -1307,6 +1312,13 @@ export function TriageEditTaskScope(props: Readonly<{
   const pending = props.disabled || executionUnavailable || props.instance === undefined || write.busy || write.checking;
   const disabled = pending || (write.result?.kind === 'uncertain' && write.rebase === null);
   const statusDisabled = pending || statusHeld;
+  const offerAccess = (assignee: string | undefined) => {
+    const giveTask = assigneeDirectory?.giveTask;
+    return happierTask && props.taskFieldChoices?.assigneeIds === undefined && giveTask
+      && assignee && assigneeDirectory?.gainingPeople?.has(assignee) ? () => giveTask(assignee) : undefined;
+  };
+  const giveCurrentAssignee = offerAccess(soleAssigneeId);
+  let giveAssignee: (() => Promise<string | null>) | undefined;
   /** One deliberate change, one `tasks/edit-v1` carrying only the changed fields; the source decides it. */
   const prepareFields: Extract<PluginUiActionBinding<TriageTaskFieldsV1>, { action: unknown }>['prepare'] = async (fields, { signal }) => {
     if (!canEdit || disabled || values === null) return null;
@@ -1320,14 +1332,23 @@ export function TriageEditTaskScope(props: Readonly<{
       : null;
     if (signal.aborted) return null;
     const prepared = write.prepare(TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1, { ...address, fields: parsed.data });
-    if (prepared !== null) preparedMove.current = move;
+    if (prepared !== null) {
+      preparedMove.current = move;
+      giveAssignee = offerAccess(parsed.data.assigneeIds?.[0]);
+      setAccessWarning(null);
+    }
     return prepared;
   };
   const fieldAction = { action: TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1, prepare: prepareFields,
     onSettled: (execution: PluginUiActionControlExecution) => {
       const move = preparedMove.current;
       preparedMove.current = null;
-      const result = write.settle(execution);
+      const give = giveAssignee;
+      giveAssignee = undefined;
+      const result = write.settle(execution, give === undefined ? undefined : async (applied) => {
+        const message = await give();
+        if (message !== null) setAccessWarning({ result: applied, message });
+      });
       setSaidAtBlockers(false);
       if (result?.kind === 'applied') void move?.afterApplied();
       // `notice` below says every outcome of this write, so the control that made it stays quiet.
@@ -1373,7 +1394,16 @@ export function TriageEditTaskScope(props: Readonly<{
   const properties = editing ? [] : projectTriageTaskPropertiesV1({
     ...(priorityFact?.value.kind === 'text' ? { priorityLabel: priorityFact.value.value } : {}), fields: editable, values: propertyValues, self: props.row.entryRef, candidates, assigneeLabels: propertyAssigneeLabels, assigneeFace: renderTriageAssigneeFace,
     ...(props.taskFieldChoices === undefined ? {} : { fieldChoices: props.taskFieldChoices }),
-    ...(assigneeDirectory === undefined ? {} : { assigneeDirectory }),
+    ...(assigneeDirectory === undefined ? {} : { assigneeDirectory: giveCurrentAssignee === undefined ? assigneeDirectory : {
+      ...assigneeDirectory,
+      state: { ...assigneeDirectory.state, async onSelectCurrent(id: string) {
+        if (id !== soleAssigneeId || !canEdit || disabled) return;
+        setAccessWarning(null);
+        const message = await giveCurrentAssignee();
+        if (message !== null) setAccessWarning({ result: write.result, message });
+        await props.onApplied().catch(() => undefined);
+      } },
+    } }),
     ...(snapshot.assigneeLabel === undefined ? {} : { assigneeLabel: snapshot.assigneeLabel }),
     ...(props.assignedAgent === undefined ? {} : { assignedAgent: props.assignedAgent }),
     ...(labelTones === null ? {} : { labelTones }),
@@ -1436,10 +1466,15 @@ export function TriageEditTaskScope(props: Readonly<{
     disabled={disabled} presentation="pills" leading={status} trailing={trailing}
     accessibilityLabel={text('plugins.triage.tasks.properties', 'Task properties')} testID={TRIAGE_TASK_PROPERTIES_TEST_ID_V1} />;
   const noticeAtBlockers = saidAtBlockers && blockers !== null;
-  const notice = <TaskWriteNotice result={write.result} sessionLink={write.sessionLink} sessionLinkFailure={write.sessionLinkFailure} checking={write.checking} onCheckAgain={write.checkAgain}
+  const showAccessWarning = accessWarning !== null && accessWarning.result === write.result;
+  const notice = <><TaskWriteNotice result={write.result} sessionLink={write.sessionLink} sessionLinkFailure={write.sessionLinkFailure} checking={write.checking} onCheckAgain={write.checkAgain}
       context={{ sourceName: descriptor?.displayName, operation: 'edit', target: write.progress, transitionObserved: transitionRead !== null }}
-      sourceUrl={selected.observation.locator.webUrl} />;
-  const controls = editing || (workflow.form === null && !readFailed && (write.result === null || noticeAtBlockers)) ? null : <Stack gap="medium">
+      sourceUrl={selected.observation.locator.webUrl} />
+    {showAccessWarning
+      ? <Banner tone="warning" title={accessWarning.message} testID="triage-task-access-refused" /> : null}
+  </>;
+  const hasNotice = showAccessWarning || write.result !== null;
+  const controls = editing || (workflow.form === null && !readFailed && (!hasNotice || noticeAtBlockers)) ? null : <Stack gap="medium">
     {workflow.form}
     {valuesNotice}
     {noticeAtBlockers ? null : notice}

@@ -154,6 +154,21 @@ it('answers the default Browser Ask only for the admitted Try it view and keeps 
   } }))).toBe(true);
 });
 
+it('runs Task Edit asks and assignments directly and still asks before clearing a hold', () => {
+  const actionId = 'tasks.internal.edit';
+  const route = (input: unknown) => resolveActionApprovalRouting({
+    actionId, input, spec: getActionSpec(actionId), settings: EMPTY_SETTINGS,
+    context: { surface: 'agent', authority: 'account_automation', agentAuthoredContent: true },
+  }).required;
+  expect(route({ taskId: 'task', fields: { title: 'Edited' } })).toBe(false);
+  expect(route({ taskId: 'task', ask: { ask: 'peer' } })).toBe(false);
+  expect(route({ taskId: 'task', fields: { owner: 'peer' } })).toBe(false);
+  expect(route({ taskId: 'task', fields: { assignee: { kind: 'person', accountId: 'peer' } } })).toBe(false);
+  expect(route({ taskId: 'task', ask: 'take' })).toBe(false);
+  expect(route({ taskId: 'task', ask: 'not_now' })).toBe(false);
+  expect(route({ taskId: 'task', fields: { hold: null } })).toBe(true);
+});
+
 it('asks an Agent for a Team access change or an explicit Ask, and allows an ordinary budget update', () => {
   const actionId = TEAM_POLICY_SET_ACTION_ID_V1;
   const budget = { v: 1, teamId: 'team', usageBudgets: [{ subject: { kind: 'team' }, monthlyUsd: 40 }] };

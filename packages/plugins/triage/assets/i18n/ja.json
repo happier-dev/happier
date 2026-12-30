@@ -89,6 +89,7 @@
   "plugins.triage.tasks.write.saving": "保存中…",
   "plugins.triage.tasks.write.unconfirmed": "未確認",
   "plugins.triage.tasks.write.jiraRichNotes": "書式を維持するには、Jira でこのノートを編集してください。",
+  "plugins.triage.tasks.write.shareFirst": "この人はまだタスクを編集できません。先に「編集可」で共有してください。",
   "plugins.triage.tasks.write.versionConflict": "編集中にこのタスクが変更されました。",
   "plugins.triage.tasks.empty.startTitle": "タスクはまだありません",
   "plugins.triage.tasks.empty.startDescription": "タスクを作成して始めましょう。タスク管理ツールから取り込むこともできます。",

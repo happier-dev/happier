@@ -21,7 +21,7 @@ import { createSessionDraftCipher } from '@/sync/encryption/sessionDraftEncrypti
 import { DiscussionDraftDocumentV2Schema, type SessionDraftRecordV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import type { DiscussionDraftSubmission } from '@/sync/ops/discussions/discussionRepository';
 
-import { seedDiscussionDraft, useDiscussionDraft, useDiscussionDraftComposerValue } from './useDiscussionDraft';
+import { appendDiscussionAccountMention, readCurrentDiscussionComposer, seedDiscussionDraft, useDiscussionDraft, useDiscussionDraftComposerValue } from './useDiscussionDraft';
 import { buildDiscussionContent, projectDiscussionEntryParts } from './discussionComposerDocument';
 
 function mention(kind: string, ref: string, label: string, start: number) {
@@ -48,6 +48,15 @@ afterEach(() => {
 });
 
 describe('useDiscussionDraft', () => {
+    it('appends one Activity mention while retaining an unsent draft and its references', () => {
+        configureSessionDraftRepository({ syncEnabled: false });
+        seedDiscussionDraft({ scope, address: existingAddress, text: 'My draft', mentions: [] });
+        appendDiscussionAccountMention(scope, existingAddress, 'account-alex', 'Alex');
+        appendDiscussionAccountMention(scope, existingAddress, 'account-alex', 'Alex');
+        expect(readCurrentDiscussionComposer(scope, existingAddress)).toMatchObject({
+            text: 'My draft ' + alex, mentions: [mention('happier.account', 'account:account-alex', 'Alex', 9)],
+        });
+    });
     it.each([
         existingAddress,
         { kind: 'newDiscussion', draftId: '00000000-0000-5000-8000-000000000003' } as const,

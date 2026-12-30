@@ -19,7 +19,7 @@ import {
 import { INTERNAL_TASK_SOURCE_V1, INTERNAL_TASK_SOURCE_LABEL_V1, INTERNAL_TASK_OWNERSHIP_SCOPE_V1, internalTaskLocalRefV1, internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1 } from './identity.js';
 export { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from './identity.js';
 import { isInternalTaskConfiguredInstanceV1 } from './configuration.js';
-import type { InternalTaskDetailDataV1 } from './detailData.js';
+import { readInternalTaskAskV1, type InternalTaskDetailDataV1 } from './detailData.js';
 import { INTERNAL_TASK_DATA_UNAVAILABLE_V1 } from './failure.js';
 export { INTERNAL_TASK_DRAFT_V1, isInternalTaskConfiguredInstanceV1 } from './configuration.js';
 
@@ -353,6 +353,7 @@ function taskGetResult(task: Task, list: Pick<TaskList, 'scope'>, localRef: Tria
   children?: TaskChildren, sessionLinks?: InternalTaskDetailDataV1['sessionLinks'], holderTask?: Task): TriageGetPresentV1 {
   const owner = ownerOf(task, list);
   const assignee = task.owner;
+  const ask = readInternalTaskAskV1(task);
   const acceptance = readTodoReturnAcceptanceV1(task);
   return { ...observation(task, list, children), localRef, taskFields: {
     title: task.title, body: task.notes ?? '', assigneeIds: assignee === undefined ? [] : [assignee],
@@ -369,6 +370,7 @@ function taskGetResult(task: Task, list: Pick<TaskList, 'scope'>, localRef: Tria
     ...(task.access === undefined ? {} : { access: task.access }),
     ...(task.links === undefined ? {} : { links: task.links }),
     ...(task.runLink === undefined ? {} : { runLink: task.runLink }),
+    ...(ask === undefined ? {} : { ask }),
     ...(task.lastReturned === undefined ? {} : { earlierResult: {
       ...task.lastReturned,
       ...(task.report === undefined ? {} : { report: task.report }),

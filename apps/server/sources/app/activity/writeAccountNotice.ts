@@ -22,7 +22,7 @@ import { inTx, type Tx } from '@/storage/inTx';
 import { log } from '@/utils/logging/log';
 
 type AccountNoticeInput = Readonly<{
-    accountId: string; title: string; logModule: string;
+    accountId: string; artifactId?: string; title: string; logModule: string;
     body: Omit<ReturnType<typeof AccountNoticeArtifactBodyV1Schema.parse>, 'metricCurve'>;
 }>;
 
@@ -32,7 +32,7 @@ export async function writeAccountNotice(input: AccountNoticeInput): Promise<str
 }
 
 export async function writeAccountNoticeInTx(tx: Tx, input: AccountNoticeInput): Promise<string | null> {
-    return (await publishAccountNoticeInTx(tx, input, randomUUID()))?.id ?? null;
+    return (await publishAccountNoticeInTx(tx, input, input.artifactId ?? randomUUID()))?.id ?? null;
 }
 
 type AccountNoticeWithPlainPresentation = AccountNoticeInput & {

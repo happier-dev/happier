@@ -18,6 +18,11 @@ const linkedSession = z.strictObject({ title: z.string(), linkedAt: z.number(), 
 export const TodoStateV1Schema = lazyZodSchema(() => z.enum(['backlog', 'unstarted', 'started', 'ready_for_review', 'completed', 'canceled']));
 export type TodoStateV1 = z.infer<typeof TodoStateV1Schema>;
 const taskIdentity = defineProtocolString({ minLength: 1 });
+const askAccount = z.string().check(z.minLength(1));
+export const TodoAskChangeV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({ ask: askAccount }), z.enum(['take', 'not_now', 'take_back']),
+]));
+export type TodoAskChangeV1 = z.infer<typeof TodoAskChangeV1Schema>;
 export const TodoClaimAttemptBindingV1ProtocolSchema = defineProtocolObject({
   sessionId: taskIdentity, runId: taskIdentity.optional(),
 }, { policy: 'closed' });
@@ -149,6 +154,8 @@ const taskFields = {
 };
 /** The existing todo.<id> record, including released bare Session-key links. */
 const TodoItemBodyV1Schema = lazyZodSchema(() => z.strictObject({
+  ask: z.optional(z.strictObject({ to: askAccount, by: askAccount, at: z.number(),
+    answer: z.optional(z.enum(['taken', 'not_now'])), answeredAt: z.optional(z.number()) })),
   id: z.string().check(z.minLength(1)), title: z.string(), done: z.boolean(), createdAt: z.number(), updatedAt: z.number(),
   completedAt: z.optional(z.number()), linkedSessions: z.optional(z.record(z.string(), linkedSession)),
   attemptBinding: z.optional(todoClaimAttempt), claimedAt: z.optional(z.number()),
@@ -455,13 +462,51 @@ function responsibleFromInput(assignee: TodoItemPatchV1['assignee'], owner: Todo
   return assignee?.kind === 'person' ? assignee.accountId : owner === undefined && assignee === null ? null : owner;
 }
 
+export function changeTodoAskV1(todo: TodoItemV1, change: TodoAskChangeV1, accountId: string, now: number):
+  { ok: true; todo: TodoItemV1 } | { ok: false; reason: 'task_ask_not_open' | 'task_ask_not_recipient' | 'task_ask_not_asker' } {
+  if (typeof change === 'object') {
+    return { ok: true, todo: openTodoAsk(todo, change.ask, accountId, now) };
+  }
+  const ask = todo.ask;
+  if (!ask || ask.answer !== undefined) return { ok: false, reason: 'task_ask_not_open' };
+  const updated = { ...normalizeTodoResponsiblePerson(todo), updatedAt: now };
+  if (change === 'take_back') {
+    if (accountId !== ask.by) return { ok: false, reason: 'task_ask_not_asker' };
+    if (updated.owner === ask.to) updated.owner = ask.by;
+    delete updated.ask;
+    return { ok: true, todo: updated };
+  }
+  if (accountId !== ask.to) return { ok: false, reason: 'task_ask_not_recipient' };
+  updated.ask = { ...ask, answer: change === 'take' ? 'taken' : 'not_now', answeredAt: now };
+  if (change === 'not_now') {
+    if (updated.owner === ask.to) updated.owner = ask.by;
+    return { ok: true, todo: updated };
+  }
+  updated.owner = ask.to;
+  const state = resolveTodoStateV1(updated);
+  return { ok: true, todo: state === 'backlog' || state === 'unstarted' ? transitionTodoItemV1(updated, 'started', now) : updated };
+}
+
+function openTodoAsk(todo: TodoItemV1, to: string, by: string, at: number): TodoItemV1 {
+  return { ...todo, ask: { to, by, at }, updatedAt: at };
+}
+
+function updateAskForResponsibleChange(todo: TodoItemV1, previousOwner: string | undefined, accountId: string | undefined, now: number) {
+  if (todo.owner === previousOwner) return todo;
+  if (todo.owner !== undefined && accountId !== undefined && todo.owner !== accountId) {
+    return openTodoAsk(todo, todo.owner, accountId, now);
+  }
+  delete todo.ask;
+  return todo;
+}
+
 export function createTodoItemV1(input: TodoCreateInputV1, now: number): TodoItemV1 {
   const { assignee, owner: inputOwner, ...fields } = TodoCreateInputV1Schema.parse(input);
   const owner = responsibleFromInput(assignee, inputOwner) ?? undefined;
   return transitionTodoItemV1({ ...fields, ...(owner === undefined ? {} : { owner }), state: 'unstarted', done: false,
     createdAt: now, updatedAt: now, linkedSessions: {} }, fields.state ?? 'unstarted', now);
 }
-export function updateTodoItemV1(todo: TodoItemV1, patch: TodoItemPatchV1, now: number): TodoItemV1 {
+export function updateTodoItemV1(todo: TodoItemV1, patch: TodoItemPatchV1, now: number, accountId?: string): TodoItemV1 {
   const updated = { ...normalizeTodoResponsiblePerson(TodoItemV1StoredSchema.parse(todo)), updatedAt: now };
   const { assignee, ...fields } = TodoItemPatchV1Schema.parse(patch);
   fields.owner = responsibleFromInput(assignee, fields.owner);
@@ -470,7 +515,7 @@ export function updateTodoItemV1(todo: TodoItemV1, patch: TodoItemPatchV1, now: 
     if (value === null) delete updated[key as keyof TodoItemV1];
     else Object.assign(updated, { [key]: value });
   }
-  return TodoItemV1Schema.parse(updated);
+  return TodoItemV1Schema.parse(updateAskForResponsibleChange(updated, readTodoResponsibleAccountIdV1(todo), accountId, now));
 }
 export function transitionTodoItemV1(todo: TodoItemV1, state: TodoStateV1, now: number): TodoItemV1 {
   const updated = { ...normalizeTodoResponsiblePerson(TodoItemV1StoredSchema.parse(todo)), state: TodoStateV1Schema.parse(state), updatedAt: now };

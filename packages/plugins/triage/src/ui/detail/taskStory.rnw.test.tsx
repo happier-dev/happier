@@ -16,6 +16,7 @@ import type { TriageEditTaskPlacementV1 } from './taskFields.js';
 import { createTaskActionControlTestkit as createPluginUiTestkit } from './taskActionControl.test-support.js';
 import { TriageTaskReturned } from './taskReturned.js';
 import { TriageTaskStory } from './taskStory.js';
+import { PluginUiPresentationHostProviderInternal, useOptionalPluginUiPresentationHost } from '../../../../../plugin-ui/src/presentationHost/context.js';
 
 (
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -142,6 +143,29 @@ it('says who accepted it and links the changes in that sentence', async () => {
   const fixture = await mountNode(<TriageTaskReturned review={review} complete={null} acceptedBy={{ you: true }} />, 'returned-accepted');
   expect(document.body.textContent).toContain('You accepted it.');
   expect(await fixture.getByRole('link', { name: 'See the changes' })).toBeTruthy();
+});
+
+/** Stands in for the App's own top of a Task given to a person: `returned` has their result, else nobody brought anything. */
+function PersonHost(props: React.PropsWithChildren<{ returned: boolean }>) {
+  const host = useOptionalPluginUiPresentationHost()!;
+  return <PluginUiPresentationHostProviderInternal host={{ ...host, renderTaskPersonTop: ({ completion, otherwise }) =>
+    props.returned ? <><Text value="Their words" />{completion}</> : otherwise }}>{props.children}</PluginUiPresentationHostProviderInternal>;
+}
+
+it.each([
+  ['a person brought it back', true, ['Their words'], ['Agent report']],
+  ['the person brought nothing back', false, ['Agent report'], ['Their words']],
+] as const)('ends a Task given to a person with one Mark as done: %s', async (_case, returned, shown, absent) => {
+  const task = { ...placement(true), complete: COMPLETE };
+  const review = { state: 'ready_for_review', ask: { to: 'sam', by: 'owner', at: 1 },
+    earlierResult: { by: { sessionId: 'lead', runId: 'run-7' }, version: 3, report: 'Agent report' } };
+  const person = { taskRef: { taskId: 'task-7', ownerAccountId: 'owner', scope: { serverId: 'home', accountId: 'owner' } },
+    title: 'Check the draft', done: false, version: 3, ask: review.ask, hasAgentClaim: false, canEdit: true, onFoot: () => {} };
+  const fixture = await mountNode(<PersonHost returned={returned}><TriageTaskStory task={task} entryRef={HAPPIER_TASK} notes={null}
+    renderAgentStep={() => null} review={review} person={person} /></PersonHost>, `person-${returned}`);
+  for (const words of shown) expect(document.body.textContent).toContain(words);
+  for (const words of absent) expect(document.body.textContent).not.toContain(words);
+  expect((await fixture.queryAllByRole('button')).filter(button => button.name === 'Mark as done')).toHaveLength(1);
 });
 
 it('attributes a Run report to Save only when the result was recorded at Save', async () => {

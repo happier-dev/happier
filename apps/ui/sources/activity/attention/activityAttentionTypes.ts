@@ -81,7 +81,7 @@ export type ActivityAttentionItem = Readonly<{
     glyph: ActivityItemGlyph;
     scope: ServerAccountScope;
     subject: Extract<FollowSourceRefV1, { kind: 'workflow_run' | 'execution_run' }>
-        | Readonly<{ kind: 'account_notice'; artifactId: string; pluginId: string; itemId: string }>;
+        | Readonly<{ kind: 'account_notice'; artifactId: string; pluginId?: string; itemId: string }>;
     sourceKey: string;
     occurrenceKey: string;
     activityInstanceKey: string;

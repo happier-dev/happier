@@ -15,7 +15,7 @@ import {
   type TaskPlanBatchRequestV1, type TaskPlanBatchSuccessV1,
   TaskRecipientKeyEnvelopeCommitResponseV1Schema, TaskResourceErrorResponseV1Schema, TaskOwedRecipientCensusPageV1Schema,
   type TaskResourceV1, type TaskResourceAddressV1, type TaskAccessGrantSetRequestV1, type TaskResourceContentV1, type TaskResourceSelectionV1,
-  type TaskResourcePromotionV1, type TaskAccessRecipientCensusResponseV1,
+  type TaskResourceAskEventV1, type TaskResourcePromotionV1, type TaskAccessRecipientCensusResponseV1,
 } from './taskResourceV1.js';
 
 export class TaskResourceClientErrorV1 extends Error {
@@ -98,6 +98,16 @@ function isUnknownRoute(status: number, body: unknown, method: string, path: str
       && detail.message.startsWith('Route ') && detail.message.endsWith(' not found'));
 }
 
+/** Derive delivery from committed content operands, never from a caller-authored notice. */
+export function projectTaskResourceAskEventV1(previous: TodoItemV1['ask'], next: TodoItemV1['ask']): TaskResourceAskEventV1 | undefined {
+  if (!next) return previous && !previous.answer ? { kind: 'taken_back', accountId: previous.to } : undefined;
+  if (!previous || next.to !== previous.to || next.by !== previous.by || next.at !== previous.at) {
+    return next.answer ? undefined : { kind: 'asked', accountId: next.to };
+  }
+  if (!previous.answer && next.answer) return { kind: next.answer, accountId: next.by };
+  return undefined;
+}
+
 export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1) {
   const request = async (method: 'GET' | 'PUT' | 'POST' | 'DELETE', path: string, body?: unknown) => {
     options.requireCurrent();
@@ -168,7 +178,8 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
     const { resource, dataKey } = current;
     const storedTodo = retainStoredFields(current.storedTodo, current.todo, todo);
     const content = await sealTaskResourceContentV1(current, storedTodo, options.crypto);
-    const write = () => request('PUT', bindTaskResourcePathV1(resource), { expectedVersion, content });
+    const ask = projectTaskResourceAskEventV1(current.todo.ask, todo.ask);
+    const write = () => request('PUT', bindTaskResourcePathV1(resource), { expectedVersion, content, ...(ask ? { ask } : {}) });
     const result = TaskResourceV1Schema.parse(await write().catch(async error => {
       // The Home refuses, before writing, an owner whose stored key wrap predates their recovery key. Refresh it, then write once.
       if (!dataKey || resource.access !== 'owner' || !(error instanceof TaskResourceClientErrorV1) || error.code !== 'task_content_unavailable') throw error;

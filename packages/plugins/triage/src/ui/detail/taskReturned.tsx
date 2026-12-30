@@ -56,6 +56,26 @@ export function TriageReturnedCard(props: Readonly<{
     </Surface>
   );
 }
+/**
+ * The one step that ends a returned Task. A job goes on from here and a pull request may wait for the yes, so it leads; a
+ * Task on its own only gets ticked off (lab stories 13, 10 and 11). Where the merge alone completes the Task, nobody is
+ * asked to accept it.
+ */
+export function TriageTaskCompletion({ complete, acceptance, inJob }: Readonly<{
+  complete: NonNullable<TriageEditTaskPlacementV1['complete']>;
+  acceptance: InternalTaskDetailDataV1['acceptance'];
+  inJob: boolean;
+}>): React.ReactElement {
+  const text = usePluginTranslation();
+  const accepts = acceptance?.pullRequest === undefined ? inJob : acceptance.asked === true;
+  return <>
+    <Action.Control action={complete.action} controller={complete.controller} variant={accepts ? 'primary' : 'secondary'}
+      title={accepts ? text('plugins.triage.tasks.returned.accept', 'Accept') : text('plugins.triage.tasks.complete', 'Mark as done')}
+      disabled={complete.disabled} />
+    {complete.changed !== true ? null : <Status tone="warning"
+      label={text('plugins.triage.tasks.returned.changed', 'It changed while you were reading. Look at it again first.')} />}
+  </>;
+}
 /** Enough to judge a short result; a long one opens in place. */
 const REPORT_LINES = 8;
 
@@ -113,10 +133,7 @@ export function TriageTaskReturned(props: Readonly<{
   );
   if (complete === null) return result === null && accepted === null ? null
     : <Stack gap="small" testID={TRIAGE_TASK_REVIEW_TEST_ID_V1}>{accepted}{result}</Stack>;
-  // A job goes on from here and a pull request may wait for the yes, so it leads; a Task on its own only gets ticked
-  // off (lab stories 13, 10 and 11). Where the merge alone completes the Task, nobody is asked to accept it.
   const pullRequest = acceptance?.pullRequest;
-  const accepts = pullRequest === undefined ? props.place != null : acceptance?.asked === true;
   const said = [
     props.agentName === undefined ? undefined
       : text('plugins.triage.tasks.returned.by', '{agent} brought it back.', { agent: props.agentName }),
@@ -130,12 +147,7 @@ export function TriageTaskReturned(props: Readonly<{
       ? text('plugins.triage.tasks.returned.newer', 'An earlier version was accepted. This one is new.') : undefined,
   ].filter(part => part !== undefined).join(' ');
   return (
-    <TriageReturnedCard waits={props.place?.waits} said={said} actions={accepted ?? <>
-      <Action.Control action={complete.action} controller={complete.controller} variant={accepts ? 'primary' : 'secondary'}
-        title={accepts ? text('plugins.triage.tasks.returned.accept', 'Accept') : text('plugins.triage.tasks.complete', 'Mark as done')}
-        disabled={complete.disabled} />
-      {complete.changed !== true ? null : <Status tone="warning"
-        label={text('plugins.triage.tasks.returned.changed', 'It changed while you were reading. Look at it again first.')} />}
-    </>}>{result}</TriageReturnedCard>
+    <TriageReturnedCard waits={props.place?.waits} said={said} actions={accepted
+      ?? <TriageTaskCompletion complete={complete} acceptance={acceptance} inJob={props.place != null} />}>{result}</TriageReturnedCard>
   );
 }

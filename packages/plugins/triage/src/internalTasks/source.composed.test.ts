@@ -224,6 +224,19 @@ describe('registered internal Happier task source', () => {
         data: { ...error.data, actionHandlerInvocation: 'notStarted' } }) : error;
     });
   });
+  it('assigns a Responsible person from the Action without reading or changing the Task grants', async () => {
+    const recipient = 'peer';
+    await withSource(async (kit, calls) => {
+      const result = await kit.invokeAction('internal/tasks/edit-v1', { v: 1, instance, localRef,
+        expectedVersion: 1, fields: { assigneeIds: [recipient] } });
+      expect(result).toMatchObject({ kind: 'applied' });
+      expect(calls.map(call => call.id)).toEqual(['tasks.internal.edit']);
+    }, undefined, (id, input) => {
+      expect(id).toBe('tasks.internal.edit');
+      expect(input).toMatchObject({ taskId: localRef.entryId, expectedVersion: 1, fields: { owner: recipient } });
+      return { status: 'applied', scope, todo: { ...predecessor, state: 'unstarted', owner: recipient, version: 2 } };
+    });
+  });
   it('finds tasks shared by different owners through the existing Scope condition without per-row reads', async () => {
     const todos = [
       { ...predecessor, id: 'mine', state: 'unstarted', ownerDisplayName: 'Mara' },

@@ -13,7 +13,7 @@ import {
 import { Platform, View, type StyleProp, type TextInputProps as RNTextInputProps, type TextStyle, type ViewStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-import { FIELD_BOX_METRICS, resolveFieldBoxColors, resolveFieldBoxStagedColors } from '@/components/ui/forms/fieldBox';
+import { FIELD_BOX_METRICS, resolveFieldBoxColors, resolveFieldBoxOnCardColors, resolveFieldBoxStagedColors } from '@/components/ui/forms/fieldBox';
 import { usePrivateEntry } from '@/components/ui/forms/privateEntry';
 import { Text, TextInput } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -136,6 +136,8 @@ export type FieldTextInputProps = Readonly<{
      * sentence's choices. `headline`: the one value a window asks for, inside its large sentence. Default `field`: the bordered box of a row's control.
      */
     presentation?: 'field' | 'document' | 'inline' | 'headline';
+    /** A `document` field that stands on a card instead of the page: its fill sets it apart from the card. */
+    onCard?: boolean;
 }>;
 
 /**
@@ -221,7 +223,8 @@ export const FieldTextInput = React.memo(React.forwardRef<React.ElementRef<typeo
             ...(scopeHeightPx === null ? {} : { heightPx: scopeHeightPx }),
         });
         const hitArea = useHappierHitArea({ restingStyle: () => inputMetrics });
-        const restingColors = resolveFieldBoxColors(theme, invalid ? 'invalid' : 'idle', presentation);
+        const baseColors = resolveFieldBoxColors(theme, invalid ? 'invalid' : 'idle', presentation);
+        const restingColors = props.onCard ? resolveFieldBoxOnCardColors(theme, baseColors) : baseColors;
         const colors = props.staged && !invalid ? resolveFieldBoxStagedColors(theme, restingColors) : restingColors;
         // A document grows with its text instead of scrolling inside a fixed box.
         const grows = (presentation === 'document' || props.growWithText === true) && multiline === true;

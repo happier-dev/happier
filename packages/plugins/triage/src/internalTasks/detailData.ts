@@ -49,6 +49,19 @@ const discussionQuoteAuthorsSchema = defineProtocolArray(defineProtocolObject({
   accountId: defineProtocolString({ minLength: 1 }),
 }, { policy: 'closed' }));
 
+const askSchema = defineProtocolObject({
+  to: defineProtocolString({ minLength: 1 }),
+  by: defineProtocolString({ minLength: 1 }),
+  at: defineProtocolNumber(),
+  answer: defineProtocolUnion([defineProtocolLiteral('taken'), defineProtocolLiteral('not_now')]).optional(),
+  answeredAt: defineProtocolNumber().optional(),
+}, { policy: 'closed' });
+/** The Task was given to a person: who asked whom, and the answer. */
+export function readInternalTaskAskV1(task: object): ReturnType<typeof askSchema.parse> | undefined {
+  const ask = askSchema.safeParse('ask' in task ? task.ask : undefined);
+  return ask.success ? ask.data : undefined;
+}
+
 export type InternalTaskDetailDataV1 = Readonly<{
   /** Added for this viewer's mounted Notes surface from the admitted Discussion read. */
   discussionQuoteAuthors?: ReturnType<typeof discussionQuoteAuthorsSchema.parse>;
@@ -57,6 +70,8 @@ export type InternalTaskDetailDataV1 = Readonly<{
   access?: InternalTaskDetailAccessV1;
   links?: readonly InternalTaskDetailLinkV1[];
   runLink?: Readonly<{ sessionId: string; runId: string }>;
+  /** The Task was given to a person: who asked whom, and the answer. */
+  ask?: ReturnType<typeof askSchema.parse>;
   /** The returned attempt's facts; the live claim is represented separately. */
   earlierResult?: InternalTaskEarlierResultV1;
   /** Whether the latest returned edition waits for a yes, or who gave it. */
@@ -102,6 +117,7 @@ export function readInternalTaskDetailDataV1(
   const access = ResourceCallerAccessV1ProtocolSchema.safeParse(record.access);
   const discussionQuoteAuthors = discussionQuoteAuthorsSchema.safeParse(record.discussionQuoteAuthors);
   const earlierResult = earlierResultSchema.safeParse(record.earlierResult);
+  const ask = readInternalTaskAskV1(record);
   const acceptance = acceptanceSchema.safeParse(record.acceptance);
   const sessionLinks = TriageSourceReadSessionLinksResultV1Schema.safeParse(record.sessionLinks);
   const links = readLinks(record.links);
@@ -137,6 +153,7 @@ export function readInternalTaskDetailDataV1(
     ...(discussionQuoteAuthors.success ? { discussionQuoteAuthors: discussionQuoteAuthors.data } : {}),
     ...(links === undefined ? {} : { links }),
     ...(runLink === undefined ? {} : { runLink }),
+    ...(ask === undefined ? {} : { ask }),
     ...(earlierResult.success ? { earlierResult: earlierResult.data } : {}),
     ...(acceptance.success ? { acceptance: acceptance.data } : {}),
     ...(sessionLinks.success && sessionLinks.data.kind === 'complete' ? { sessionLinks: sessionLinks.data } : {}),

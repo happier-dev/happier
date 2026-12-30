@@ -2202,6 +2202,14 @@ export function readComposerPresentationTarget(ref: ComposerRefV1): ComposerPres
 }
 
 /** Focuses one exact mounted composer ref through the incumbent presentation registry. */
+export function registerLocalDraftComposerFocus(key: string, target: ComposerPresentationFocusTarget): () => void {
+    return addTargetRegistration(targets, `local-draft:${key}`, target);
+}
+
+export function requestLocalDraftComposerFocus(key: string): boolean {
+    return tryFocusVisualSessionComposer(resolveTargetRegistration(targets.get(`local-draft:${key}`)));
+}
+
 export function requestRegisteredComposerFocus(ref: ComposerRefV1 | symbol): boolean {
     return tryFocusVisualSessionComposer(typeof ref === 'symbol'
         ? resolveTargetRegistration(targets.get(ref)) : readRegisteredTarget(ref));

@@ -7,6 +7,7 @@ import { describeManagedProvisionerKind } from '@/components/settings/machines/m
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { classifyInboxSessionCandidate, readInboxSessionTopRequest, type InboxSessionPresentation } from '@/activity/presentation/buildInboxSessionPresentation';
 import { type AccountNoticeArtifact } from '@/sync/domains/artifacts/usageNoticeArtifacts';
+import { taskAskNoticeTitle } from './taskAskNoticeTitle';
 import { projectAccountNoticeInboxItemV1, projectOpenUsageNoticeHeaderV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { rankPendingRequest, type PendingOccurrenceOrder, type PendingOccurrenceRank } from '@/activity/presentation/rankPendingOccurrences';
 import { compareInboxNeedsYouRanks, inboxNeedsYouRank } from './inboxItemSelection';
@@ -527,7 +528,7 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
         const checkTitle = homeCheck ? t(entry.header.healthPhase === 'recovered'
             ? 'projects.deployments.monitoring.homeCheck.inboxRecovered'
             : 'projects.deployments.monitoring.homeCheck.inboxFailing', { name: homeCheck.name }) : null;
-        const title = computerTitle ?? checkTitle;
+        const title = row.taskAsk ? taskAskNoticeTitle(row.taskAsk) : computerTitle ?? checkTitle;
         rows.push({ ...row, ...failing, ...reviewByline, ...signInPresentation,
             ...(title ? { title } : {}),
             ...(copy ? { title: copy.title, context: copy.body, excerpt: copy.body } : {}),

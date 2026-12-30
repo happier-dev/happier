@@ -1,4 +1,4 @@
-import { createTodoItemV1, readTodoLeadSessionIdV1, updateTodoItemV1, transitionTodoItemV1, resolveTodoStateV1, sameTodoAttempt,
+import { changeTodoAskV1, createTodoItemV1, readTodoLeadSessionIdV1, updateTodoItemV1, transitionTodoItemV1, resolveTodoStateV1, sameTodoAttempt,
   transitionTodoClaimV1, isSupersededTodoClaimV1, readTodoResponsibleAccountIdV1, readTodoClaimResultReplayV1, matchesTodoActiveTakeV1, matchesTodoTakeIdentityV1, matchesTodoTakeReplayV1, TodoItemV1StoredSchema, TodoIndexV1StoredSchema, type TodoAcceptanceActorV1, type TodoClaimAttemptBindingV1, type TodoClaimMutationV1,
   TodoSessionLinkErrorV1, type TodoItemV1, type TodoIndexV1 } from './todoSessionLinkV1.js';
 import { retainStoredFields } from '../json/retainStoredFields.js';
@@ -9,7 +9,7 @@ import { InternalTaskCreateInputSchema, InternalTaskEditInputSchema, InternalTas
   InternalTaskReadActionInputSchema, InternalTaskListInputSchema, InternalTaskShareInputSchema, InternalTaskUnshareInputSchema, InternalTaskGrantsInputSchema, InternalTaskPrepareInputSchema,
   InternalTaskLabelSetColorInputSchema, InternalTaskLabelClearColorInputSchema,
   type InternalTaskActionId, type InternalTaskActionOutput, type InternalTaskScope } from '../actions/internalTaskActions.js';
-import { createTaskResourceClientV1, TaskResourceClientErrorV1, type TaskResourceClientOptionsV1, type OpenedTaskResourceV1 } from './taskResourceClientV1.js';
+import { createTaskResourceClientV1, projectTaskResourceAskEventV1, TaskResourceClientErrorV1, type TaskResourceClientOptionsV1, type OpenedTaskResourceV1 } from './taskResourceClientV1.js';
 import { internalTaskLocalRefV1, internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1, sameTriageEntryReference, type TriageEntryRefV1 } from '../tasks/entryRefV1.js';
 import { TODO_LABEL_CATALOG_KEY_V1, TodoLabelCatalogV1StoredSchema, projectTodoLabelColorsV1 } from './todoLabelColoursV1.js';
 import { buildTaskAddressKeyV1, readTaskBlockerAddressV1, type TaskResourceAddressV1 } from './taskResourceV1.js';
@@ -644,7 +644,18 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
         return { ok: true as const, todo: { ...updateTodoItemV1(existing, {}, now), assignee: handover.fields.assignee } };
       }
       if (editFields) {
-        const todo = updateTodoItemV1(existing, editFields, now);
+        let todo = existing;
+        if (typeof ordinaryEdit?.ask === 'string') {
+          const answer = changeTodoAskV1(existing, ordinaryEdit.ask, args.scope.accountId, now);
+          if (!answer.ok) return answer;
+          todo = answer.todo;
+        }
+        todo = updateTodoItemV1(todo, editFields, now, args.scope.accountId);
+        if (typeof ordinaryEdit?.ask === 'object') {
+          const opened = changeTodoAskV1(todo, ordinaryEdit.ask, args.scope.accountId, now);
+          if (!opened.ok) return opened;
+          todo = opened.todo;
+        }
         const reason = await graphRefusal(existing, todo, ownerAccountId);
         if (reason) return { ok: false as const, reason };
         const clearedHold = holdEdit === null ? existing.hold : undefined;
@@ -665,15 +676,9 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
       }
       const claim = transition?.claim ?? initialTake ?? completionAcceptance(existing);
       const state = initialTake ? 'started' : transition?.state;
-      if (!claim) return { ok: true as const, todo: transitionTodoItemV1(existing, state!, now) };
-      if (isTodoLinkedMutationV1(claim)) return settleTodoLinkedWorkV1({
-        todo: existing, expectedVersion: version, claim, state, acceptedBy,
-        serverId: args.scope.serverId, now, evidence: args.linkedEvidence,
-      });
-      if (!state) return { ok: false as const, reason: 'invalid_input' };
       let readiness;
       let parentVisible = true;
-      if (claim.kind === 'take') {
+      if (claim?.kind === 'take') {
         const currentClaim = existing.attemptBinding;
         const callerSessionId = args.claimant?.sessionId;
         const replacesOwnClaim = callerSessionId !== undefined && callerSessionId === currentClaim?.sessionId
@@ -684,15 +689,26 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
         readiness = graph.readiness(row);
         parentVisible = graph.canReadParent(row);
       }
-      const result = transitionTodoClaimV1(existing, state, claim, args.claimant, readiness, now);
+      const result = claim && isTodoLinkedMutationV1(claim)
+        ? await settleTodoLinkedWorkV1({ todo: existing, expectedVersion: version, claim, state, acceptedBy,
+          serverId: args.scope.serverId, now, evidence: args.linkedEvidence })
+        : !state ? { ok: false as const, reason: 'invalid_input' as const }
+          : claim ? transitionTodoClaimV1(existing, state, claim, args.claimant, readiness, now)
+            : { ok: true as const, todo: transitionTodoItemV1(existing, state, now) };
       if (!result.ok) return result;
-      if (claim.kind === 'take') {
+      const { todo } = result;
+      const nextState = resolveTodoStateV1(todo);
+      const accepted = todo.ask?.to === args.scope.accountId && todo.ask.answer === undefined
+        && (nextState === 'started' || nextState === 'ready_for_review' || nextState === 'completed')
+        ? changeTodoAskV1(todo, 'take', args.scope.accountId, now) : result;
+      if (!accepted.ok) return accepted;
+      if (claim?.kind === 'take') {
         return { ok: true as const, parentVisible, todo: claim.takeKey !== undefined
-          ? { ...result.todo, takeReceipt: { key: claim.takeKey, requester: args.scope.accountId } } : result.todo };
+          ? { ...accepted.todo, takeReceipt: { key: claim.takeKey, requester: args.scope.accountId } } : accepted.todo };
       }
-      if (claim.kind !== 'result' || !args.claimant) return result;
-      const settled = claim.finish ? await writeTodoPullRequestHandoffV1({ todo: result.todo, claimant: args.claimant,
-        finish: claim.finish, returnVersion: version + 1, branch: claim.branch, evidence: args.linkedEvidence }) : result;
+      if (claim?.kind !== 'result' || !args.claimant || !state) return accepted;
+      const settled = claim.finish ? await writeTodoPullRequestHandoffV1({ todo: accepted.todo, claimant: args.claimant,
+        finish: claim.finish, returnVersion: version + 1, branch: claim.branch, evidence: args.linkedEvidence }) : accepted;
       if (!settled.ok) return settled;
       const snapshot = settled.todo;
       const { results: _addresses, ...request } = claim;
@@ -700,6 +716,7 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
         attempt: args.claimant, expectedVersion: version, returnReceipt: { state, claim: request, todo: snapshot },
       } } };
     };
+    let writesAsk = false;
     let preparedMutation: { version: number; next: Awaited<ReturnType<typeof applyMutation>> } | undefined;
     if (addressed && resources) {
       const address = { ownerAccountId, taskId };
@@ -740,9 +757,22 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
         const next = await applyMutation(current.todo, current.resource.version, true);
         if (!next.ok) return refuseTransition(next.reason, current.todo);
         const changesBucket = current.todo.done !== next.todo.done;
-        if (current.resource.ownerAccountId !== args.scope.accountId || current.dataKey || (expectedVersion !== undefined && !changesBucket)) {
+        const askEvent = projectTaskResourceAskEventV1(current.todo.ask, next.todo.ask);
+        writesAsk = askEvent !== undefined;
+        if (current.resource.ownerAccountId !== args.scope.accountId || current.dataKey
+          || writesAsk || (expectedVersion !== undefined && !changesBucket)) {
           const parentVisible = ('parentVisible' in next ? next.parentVisible : undefined) ?? await readParentVisibility(next.todo);
-          writing = true; const result = await resources.save(current, next.todo, expectedVersion); writing = false;
+          writing = true;
+          let result: OpenedTaskResourceV1;
+          try {
+            result = await resources.save(current, next.todo, expectedVersion);
+          } catch (error) {
+            if (ordinaryEdit?.ask !== undefined || askEvent?.kind !== 'asked' || !(error instanceof TaskResourceClientErrorV1)
+              || error.outcome !== 'refused' || error.code !== 'task_share_required') throw error;
+            const { ask: _rejectedAsk, ...reassignment } = next.todo;
+            result = await resources.save(current, reassignment, expectedVersion);
+          }
+          writing = false;
           return { status: 'applied', scope: args.scope, todo: includeVisibleParent(projectResource(result), parentVisible),
             ...claimOwnership(result.todo),
             ...('clearedHold' in next ? { clearedHold: next.clearedHold } : {}) };
@@ -759,10 +789,10 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
         }
         if (!(error instanceof TaskResourceClientErrorV1) || error.code !== 'task_resource_unsupported') throw error;
         writing = false;
-        if (address.ownerAccountId !== args.scope.accountId || share || unshare || grants || prepare) return { status: 'refused', reason: 'task_resource_unsupported' };
+        if (address.ownerAccountId !== args.scope.accountId || share || unshare || grants || prepare || ordinaryEdit?.ask !== undefined || writesAsk) return { status: 'refused', reason: 'task_resource_unsupported' };
       }
     } else if (addressed && addressed.ownerAccountId && addressed.ownerAccountId !== args.scope.accountId) return { status: 'refused', reason: 'task_resource_unsupported' };
-    if (share || unshare || grants || prepare) return { status: 'refused', reason: 'task_resource_unsupported' };
+    if (share || unshare || grants || prepare || (ordinaryEdit?.ask !== undefined && !resources)) return { status: 'refused', reason: 'task_resource_unsupported' };
     if (read) {
       const row = await args.port.read(key); args.requireCurrent();
       if (row.value === null) return { status: 'refused', reason: 'task_deleted' };

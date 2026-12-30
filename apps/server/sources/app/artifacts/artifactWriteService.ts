@@ -2511,100 +2511,118 @@ export async function publishArtifactRetirementInTx(tx: Tx, input: Readonly<{
         recipients: input.recipients, admittedAccountIds: [], workflowRevision: input.bodyVersion, removed: true });
 }
 
-async function retireArtifact(params: {
+type RetireArtifactParams = {
     actorUserId?: string;
     artifactId: string;
     authentication?: SessionAccessAuthentication;
     expectedRevision?: Readonly<{ headerVersion: number; bodyVersion: number }>;
     artifactWhereGuard?: Prisma.ArtifactWhereInput;
-}): Promise<Exclude<DeleteArtifactResult, { ok: true }> | { ok: true; cursor?: Cursor }> {
+};
+
+async function retireArtifactInTx(tx: Tx, params: RetireArtifactParams) {
     const { actorUserId, artifactId } = params;
+    await acquireArtifactPublicationLocksInTx(tx, artifactId, actorUserId ? [actorUserId] : []);
+    const artifact = await tx.artifact.findFirst({
+        where: {
+            id: artifactId,
+            ...artifactOrdinaryWhere,
+            ...(params.artifactWhereGuard ? { AND: [params.artifactWhereGuard] } : {}),
+        },
+        select: {
+            ...artifactAccessFactsSelect(actorUserId ?? []),
+            dataEncryptionKey: true,
+            deletedAt: true,
+            kind: true,
+            approvalSessionId: true,
+            headerVersion: true,
+            bodyVersion: true,
+            blobs: { select: { id: true, storageKey: true }, orderBy: { id: 'asc' } },
+        },
+    });
+    if (!artifact) {
+        return { ok: false, error: "not-found" } as const;
+    }
+    let owner: ArtifactOwnerV1;
+    if (actorUserId) {
+        const [facts] = await withArtifactAccessFactsInTx(tx, [artifact], actorUserId, undefined, undefined, params.authentication);
+        const access = facts && resolveArtifactAccessFromFacts(facts, actorUserId);
+        if (!access || (access.owner.kind === 'account' && !access.canDelete)) {
+            return { ok: false, error: 'not-found' } as const;
+        }
+        if (!access.canDelete) return { ok: false, error: 'artifact_access_forbidden' } as const;
+        owner = access.owner;
+    } else {
+        const retainedOwner = resolveArtifactOwnerFromFacts(artifact);
+        if (!retainedOwner) return { ok: false, error: 'not-found' } as const;
+        owner = retainedOwner;
+    }
+    if (owner.kind === 'account' && !artifact.deletedAt) {
+        const account = await tx.account.findUnique({
+            where: { id: owner.accountId },
+            select: artifactUpdateEncryptionSelect,
+        });
+        const currentness = account ? deriveAccountEncryptionCurrentnessFromRow(account) : null;
+        if (currentness?.status !== 'ready' || !artifactDataKeyMatchesAccountMode({
+            mode: currentness.currentness.encryptionMode, dataEncryptionKey: artifact.dataEncryptionKey,
+        })) return { ok: false, error: 'internal' } as const;
+    }
+
+    if (params.expectedRevision && (artifact.headerVersion !== params.expectedRevision.headerVersion
+        || artifact.bodyVersion !== params.expectedRevision.bodyVersion)) {
+        return { ok: false as const, error: 'version-mismatch' as const };
+    }
+    const audience = artifact.deletedAt
+        ? (actorUserId ? [actorUserId] : [])
+        : await resolveArtifactAudienceInTx(tx, artifactId);
+    // Write changes while the FK target still exists; deletion nulls the
+    // projection link, retaining the entity id for a removal refresh.
+    const recipientCursors = await markAccountsChanged(tx, { accountIds: audience, kind: "artifact", entityId: artifactId });
+    const cursor = actorUserId ? recipientCursors.find(recipient => recipient.accountId === actorUserId) : undefined;
+    if (actorUserId && !cursor) throw new Error("Artifact owner is missing from its authorized audience");
+    const deletedAt = artifact.deletedAt ?? new Date();
+    if (!artifact.deletedAt) {
+        const retired = await tx.artifact.updateMany({ where: {
+            id: artifactId, ...artifactOwnerScope(owner), deletedAt: null, ...artifactOrdinaryWhere,
+            headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion,
+            ...(params.artifactWhereGuard ? { AND: [params.artifactWhereGuard] } : {}),
+        }, data: { deletedAt } });
+        if (retired.count !== 1) throw new ArtifactDeleteVersionConflictError();
+        await tx.artifactDesignBuild.deleteMany({ where: { artifactId } });
+        if (owner.kind === 'account') {
+            if (decodeArtifactKindV1(artifact.kind).kindHint === APPROVAL_PROFILE_ARTIFACT_KIND_V1) {
+                await withdrawBoundApiTokenGrantsInTx(tx, { accountId: owner.accountId, profileId: artifactId, cause: 'deleted', now: deletedAt });
+            }
+            await removeHostedDataViewsForArtifactInTx(tx, { viewArtifactId: artifactId, accountId: owner.accountId });
+        }
+        await publishArtifactRetirementInTx(tx, { artifactId, bodyVersion: artifact.bodyVersion,
+            recipients: recipientCursors, workflowShareCreatorId: actorUserId });
+        if (owner.kind === 'account') await markApprovalSessionsChangedInTx(tx, owner.accountId, [artifact.approvalSessionId]);
+    }
+    return { ok: true as const, cursor, deletedAt, artifact, owner };
+}
+
+/** Retire a private, blobless Account notice by its exact id as part of another write. */
+export async function retireAccountNoticeInTx(tx: Tx, accountId: string, artifactId: string, noticeKind: string): Promise<void> {
+    const artifactWhereGuard = {
+        accountId, kind: noticeKind, blobs: { none: {} },
+    };
+    const retired = await retireArtifactInTx(tx, { artifactId, artifactWhereGuard });
+    if (!retired.ok) {
+        if (retired.error === 'not-found') return;
+        throw new Error(`Could not retire Account notice: ${retired.error}`);
+    }
+    await tx.artifact.delete({ where: { id: artifactId, deletedAt: retired.deletedAt } });
+}
+
+async function retireArtifact(params: RetireArtifactParams): Promise<Exclude<DeleteArtifactResult, { ok: true }> | { ok: true; cursor?: Cursor }> {
+    const { artifactId } = params;
     if (typeof artifactId !== "string" || !artifactId) {
         return { ok: false, error: "invalid-params" };
     }
 
     let retired: true | undefined;
     try {
-        const retirement = await inTx(async (tx) => {
-            await acquireArtifactPublicationLocksInTx(tx, artifactId, actorUserId ? [actorUserId] : []);
-            const artifact = await tx.artifact.findFirst({
-                where: {
-                    id: artifactId,
-                    ...artifactOrdinaryWhere,
-                    ...(params.artifactWhereGuard ? { AND: [params.artifactWhereGuard] } : {}),
-                },
-                select: {
-                    ...artifactAccessFactsSelect(actorUserId ?? []),
-                    dataEncryptionKey: true,
-                    deletedAt: true,
-                    kind: true,
-                    approvalSessionId: true,
-                    headerVersion: true,
-                    bodyVersion: true,
-                    blobs: { select: { id: true, storageKey: true }, orderBy: { id: 'asc' } },
-                },
-            });
-            if (!artifact) {
-                return { ok: false, error: "not-found" } as const;
-            }
-            let owner: ArtifactOwnerV1;
-            if (actorUserId) {
-                const [facts] = await withArtifactAccessFactsInTx(tx, [artifact], actorUserId, undefined, undefined, params.authentication);
-                const access = facts && resolveArtifactAccessFromFacts(facts, actorUserId);
-                if (!access || (access.owner.kind === 'account' && !access.canDelete)) {
-                    return { ok: false, error: 'not-found' } as const;
-                }
-                if (!access.canDelete) return { ok: false, error: 'artifact_access_forbidden' } as const;
-                owner = access.owner;
-            } else {
-                const retainedOwner = resolveArtifactOwnerFromFacts(artifact);
-                if (!retainedOwner) return { ok: false, error: 'not-found' } as const;
-                owner = retainedOwner;
-            }
-            if (owner.kind === 'account' && !artifact.deletedAt) {
-                const account = await tx.account.findUnique({
-                    where: { id: owner.accountId },
-                    select: artifactUpdateEncryptionSelect,
-                });
-                const currentness = account ? deriveAccountEncryptionCurrentnessFromRow(account) : null;
-                if (currentness?.status !== 'ready' || !artifactDataKeyMatchesAccountMode({
-                    mode: currentness.currentness.encryptionMode, dataEncryptionKey: artifact.dataEncryptionKey,
-                })) return { ok: false, error: 'internal' } as const;
-            }
-
-            if (params.expectedRevision && (artifact.headerVersion !== params.expectedRevision.headerVersion
-                || artifact.bodyVersion !== params.expectedRevision.bodyVersion)) {
-                return { ok: false as const, error: 'version-mismatch' as const };
-            }
-            const audience = artifact.deletedAt
-                ? (actorUserId ? [actorUserId] : [])
-                : await resolveArtifactAudienceInTx(tx, artifactId);
-            // Write changes while the FK target still exists; deletion nulls the
-            // projection link, retaining the entity id for a removal refresh.
-            const recipientCursors = await markAccountsChanged(tx, { accountIds: audience, kind: "artifact", entityId: artifactId });
-            const cursor = actorUserId ? recipientCursors.find(recipient => recipient.accountId === actorUserId) : undefined;
-            if (actorUserId && !cursor) throw new Error("Artifact owner is missing from its authorized audience");
-            const deletedAt = artifact.deletedAt ?? new Date();
-            if (!artifact.deletedAt) {
-                const retired = await tx.artifact.updateMany({ where: {
-                    id: artifactId, ...artifactOwnerScope(owner), deletedAt: null, ...artifactOrdinaryWhere,
-                    headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion,
-                    ...(params.artifactWhereGuard ? { AND: [params.artifactWhereGuard] } : {}),
-                }, data: { deletedAt } });
-                if (retired.count !== 1) throw new ArtifactDeleteVersionConflictError();
-                await tx.artifactDesignBuild.deleteMany({ where: { artifactId } });
-                if (owner.kind === 'account') {
-                    if (decodeArtifactKindV1(artifact.kind).kindHint === APPROVAL_PROFILE_ARTIFACT_KIND_V1) {
-                        await withdrawBoundApiTokenGrantsInTx(tx, { accountId: owner.accountId, profileId: artifactId, cause: 'deleted', now: deletedAt });
-                    }
-                    await removeHostedDataViewsForArtifactInTx(tx, { viewArtifactId: artifactId, accountId: owner.accountId });
-                }
-                await publishArtifactRetirementInTx(tx, { artifactId, bodyVersion: artifact.bodyVersion,
-                    recipients: recipientCursors, workflowShareCreatorId: actorUserId });
-                if (owner.kind === 'account') await markApprovalSessionsChangedInTx(tx, owner.accountId, [artifact.approvalSessionId]);
-            }
-            return { ok: true as const, cursor, deletedAt, artifact, owner };
-        }, { transactionClass: "artifact-delete" });
+        const retirement = await inTx(tx => retireArtifactInTx(tx, params), { transactionClass: "artifact-delete" });
         if (!retirement.ok) return retirement;
         retired = true;
         // Retired rows keep exact custody until every idempotent physical delete succeeds.

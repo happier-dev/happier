@@ -89,6 +89,7 @@
   "plugins.triage.tasks.write.saving": "正在保存…",
   "plugins.triage.tasks.write.unconfirmed": "尚未确认",
   "plugins.triage.tasks.write.jiraRichNotes": "请在 Jira 中编辑这些备注，以保留其格式。",
+  "plugins.triage.tasks.write.shareFirst": "此人还无法编辑该任务。请先以“可编辑”权限共享。",
   "plugins.triage.tasks.write.versionConflict": "此任务在你编辑时已被更改。",
   "plugins.triage.tasks.empty.startTitle": "还没有任务",
   "plugins.triage.tasks.empty.startDescription": "创建任务以开始使用。你也可以从任务跟踪器引入任务。",

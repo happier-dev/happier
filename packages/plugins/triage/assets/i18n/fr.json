@@ -89,6 +89,7 @@
   "plugins.triage.tasks.write.saving": "Enregistrement…",
   "plugins.triage.tasks.write.unconfirmed": "Pas encore confirmé",
   "plugins.triage.tasks.write.jiraRichNotes": "Modifiez ces notes dans Jira pour conserver leur mise en forme.",
+  "plugins.triage.tasks.write.shareFirst": "Cette personne ne peut pas encore modifier la tâche. Partagez-la d’abord avec « Peut modifier ».",
   "plugins.triage.tasks.write.versionConflict": "Cette tâche a été modifiée pendant que vous l’éditiez.",
   "plugins.triage.tasks.empty.startTitle": "Pas encore de tâches",
   "plugins.triage.tasks.empty.startDescription": "Créez une tâche pour commencer. Vous pouvez aussi importer des tâches depuis un outil de suivi.",

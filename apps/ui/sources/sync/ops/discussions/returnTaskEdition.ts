@@ -4,6 +4,7 @@ import {
     parseActionExecuteFailure,
     type ActionExecuteFailure,
 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { INTERNAL_TASK_READ_ACTION_ID_V1, INTERNAL_TASK_TRANSITION_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
 import { InternalTaskReadOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { ArtifactCreateIdV1Schema } from '@happier-dev/protocol/artifacts/artifactIdV1';
 import { DiscussionPostActionInputV1Schema, DiscussionPostResultV1Schema, DiscussionReadResultV1Schema, type DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussions/actions';
@@ -11,7 +12,7 @@ import { buildReturnedTaskEditionPart, readDiscussionReturnedEditions } from '@h
 import type { DiscussionParticipantsListResponseV1 } from '@happier-dev/protocol/discussions/participants';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
-import { readTodoResponsibleAccountIdV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+import { readTodoResponsibleAccountIdV1, resolveTodoStateV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import type { TaskResourceAddressV1 } from '@happier-dev/protocol/todos/taskResourceAddressV1';
 
 import type { DiscussionClientOutcome } from '@/sync/api/discussions/discussionActions';
@@ -126,9 +127,24 @@ export async function returnTaskEdition(input: ReturnInput, signal?: AbortSignal
     }
 
     const execute = createFrontDoorActionExecute();
-    const acknowledge = (message: DiscussionOpenedMessageV1): ReturnResult => {
+    const setReadyForReview = async (message: DiscussionOpenedMessageV1): Promise<void> => {
+        if (message.producerV1) return;
+        const read = await execute(INTERNAL_TASK_READ_ACTION_ID_V1, task, context);
+        if (!read.ok) return;
+        const current = InternalTaskReadOutputSchema.safeParse(read.result);
+        if (!current.success || current.data.status !== 'applied') return;
+        const { todo } = current.data;
+        const state = resolveTodoStateV1(todo);
+        if (todo.attemptBinding || readTodoResponsibleAccountIdV1(todo) !== message.authorAccountId
+            || (todo.ask?.at ?? 0) > message.createdAt || state === 'completed' || state === 'canceled'
+            || state === 'ready_for_review' || todo.version === undefined) return;
+        await execute(INTERNAL_TASK_TRANSITION_ACTION_ID_V1, { ...task, state: 'ready_for_review', expectedVersion: todo.version }, context);
+    };
+    const acknowledge = async (message: DiscussionOpenedMessageV1): Promise<ReturnResult> => {
         if (message.localId !== localId || message.authorAccountId !== scope.accountId
             || readReturnedTaskEdition(message.content)?.artifactId !== copyId) return refused('outcome_unknown', true);
+        // The published return is already durable. A refused or interrupted transition does not undo it.
+        await setReadyForReview(message).catch(() => undefined);
         return { kind: 'returned', message, edition: copy };
     };
     try {
@@ -143,7 +159,7 @@ export async function returnTaskEdition(input: ReturnInput, signal?: AbortSignal
                 return failed(read);
             }
         } else {
-            const read = await execute('tasks.internal.read', task, context);
+            const read = await execute(INTERNAL_TASK_READ_ACTION_ID_V1, task, context);
             if (!read.ok) return failed(read);
             const current = InternalTaskReadOutputSchema.parse(read.result);
             if (current.status !== 'applied') {

@@ -1,7 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import { v5 as uuidv5 } from 'uuid';
 import type { AnchoredDiscussionThreadProps } from '@happier-dev/plugin-ui/components';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
 import type { TriageEntryRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
@@ -10,7 +9,7 @@ import type { DiscussionOpenedSummaryV1 } from '@happier-dev/protocol/discussion
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { useSessionCollaborationAvailabilityState } from '@/hooks/session/useSessionCollaborationAvailability';
-import { createDiscussionClient } from '@/sync/api/discussions/discussionActions';
+import { itemCommentKey, itemDiscussionDraftAddress, useItemDiscussion } from './useItemDiscussion';
 import {
   useServerCredentialAccountScopeBindings,
   type ServerCredentialAccountScopeBinding,
@@ -43,12 +42,6 @@ type ItemThreadLookup =
   | Readonly<{ kind: 'none' }>
   | Readonly<{ kind: 'found'; discussionId: string; summary: DiscussionOpenedSummaryV1 }>
   | Readonly<{ kind: 'failed'; errorCode: string }>;
-
-const RESOLVING: ItemThreadLookup = Object.freeze({ kind: 'resolving' });
-
-function itemCommentKey(anchor: TriageEntryRefV1): string {
-  return `item:${JSON.stringify([anchor.source, anchor.kindId, anchor.entryId, anchor.collisionScope ?? null])}`;
-}
 
 /** The device key of one person's last Internal | source choice on one item. */
 function itemAudienceKey(scope: ServerCredentialAccountScopeBinding['scope'], itemKey: string): string {
@@ -95,74 +88,40 @@ function ItemDiscussionThreadContent(
     Readonly<{ binding: ServerCredentialAccountScopeBinding }>,
 ) {
   const { binding, anchor } = props;
-  const anchorKey = JSON.stringify(anchor);
-  const [lookup, setLookup] = React.useState<ItemThreadLookup>(RESOLVING);
-  const [generation, refresh] = React.useReducer(
-    (value: number) => value + 1,
-    0,
-  );
-  React.useEffect(() => {
-    const controller = new AbortController();
-    const client = createDiscussionClient({
-      scope: binding.scope,
-      availability: 'available',
-    });
-    void client
-      .list(
-        { anchorTask: JSON.parse(anchorKey) as TriageEntryRefV1 },
-        controller.signal,
-      )
-      .then((outcome) => {
-        if (controller.signal.aborted || !binding.isCurrent()) return;
-        if (outcome.kind !== 'succeeded') {
-          setLookup({
-            kind: 'failed',
-            errorCode:
-              outcome.kind === 'failed' ? outcome.errorCode : 'outcome_unknown',
-          });
-          return;
-        }
-        const thread = outcome.value.discussions[0];
-        setLookup(
-          thread
-            ? { kind: 'found', discussionId: thread.id, summary: thread }
-            : { kind: 'none' },
-        );
-      })
-      .catch(() => {
-        // Leaving the item ends its read; that isn't a failure of the thread.
-        if (controller.signal.aborted || !binding.isCurrent()) return;
-        setLookup({ kind: 'failed', errorCode: 'outcome_unknown' });
-      });
-    return () => controller.abort();
-  }, [anchorKey, binding, generation]);
+  const { list, refresh, repository } = useItemDiscussion(binding, anchor);
+  const thread = list?.items[0];
+  const lookup: ItemThreadLookup = thread ? { kind: 'found', discussionId: thread.id, summary: thread }
+    : list?.errorCode ? { kind: 'failed', errorCode: list.errorCode }
+    : list?.status === 'ready' ? { kind: 'none' } : { kind: 'resolving' };
   const { onPosted } = props;
   const created = React.useCallback(
     (discussion: DiscussionOpenedSummaryV1) => {
-      setLookup({ kind: 'found', discussionId: discussion.id, summary: discussion });
+      repository?.observeAnchoredDiscussion(discussion);
+      refresh();
       onPosted?.();
     },
-    [onPosted],
+    [onPosted, refresh, repository],
   );
   // Another device posted the first comment between our read and our Send: open the thread it made.
   const refused = React.useCallback((errorCode: string | undefined) => {
     if (errorCode === 'discussion_task_thread_exists') refresh();
-  }, []);
+  }, [refresh]);
   // An item with an external side (a GitHub issue) offers Internal | GitHub on its one composer. The choice is
   // this person's, per item, on this device; switching varies the composer's props, never its instance.
   const { externalComment } = props;
   const itemKey = itemCommentKey(anchor);
   const audienceKey = itemAudienceKey(binding.scope, itemKey);
   // The shared draft repository reopens new Discussion drafts by UUID.
-  const draftId = React.useMemo(() => uuidv5(`happier.item-comment-draft.v1:${itemKey}`, uuidv5.URL), [itemKey]);
+  const draftId = itemDiscussionDraftAddress(anchor).draftId;
   const mode: ItemCommentAudience = useItemCommentAudience(audienceKey);
   const sendsExternally = externalComment !== undefined && mode === 'external';
+  const discussionId = lookup.kind === 'found' ? lookup.discussionId : undefined;
   const draftAddress = React.useMemo(
     () =>
-      lookup.kind === 'found'
-        ? { kind: 'discussion' as const, discussionId: lookup.discussionId }
+      discussionId
+        ? { kind: 'discussion' as const, discussionId }
         : { kind: 'newDiscussion' as const, draftId },
-    [draftId, lookup],
+    [draftId, discussionId],
   );
   const testID = props.testID ?? 'item-discussion-thread';
   // An item's comments are part of its page: the composer is the page's flat card, flush with the Activity edge,

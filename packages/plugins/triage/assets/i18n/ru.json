@@ -91,6 +91,7 @@
   "plugins.triage.tasks.write.saving": "Сохранение…",
   "plugins.triage.tasks.write.unconfirmed": "Ещё не подтверждено",
   "plugins.triage.tasks.write.jiraRichNotes": "Отредактируйте эти заметки в Jira, чтобы сохранить форматирование.",
+  "plugins.triage.tasks.write.shareFirst": "Этот человек пока не может редактировать задачу. Сначала поделитесь ею с доступом «Может редактировать».",
   "plugins.triage.tasks.write.versionConflict": "Задача изменилась, пока вы её редактировали.",
   "plugins.triage.tasks.empty.startTitle": "Задач пока нет",
   "plugins.triage.tasks.empty.startDescription": "Создайте задачу, чтобы начать. Также можно подключить задачи из трекера.",
