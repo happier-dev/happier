@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createReviewRecordPortV1, openReviewArtifactV1, projectReviewRoundQualityV1, REVIEW_ARTIFACT_KIND_V1, ReviewArtifactBodyV1Schema, ReviewRoundComparisonCaptureV1Schema, type ReviewArtifactTransportV1 } from './reviewArtifactV1.js';
+import { buildScmComparisonIdentity } from '../scm/comparison.js';
+import { projectReviewResultEvidenceV1 } from './reviewListV1.js';
 import { presentReviewRoundQualityV1 } from './reviewQualityPresentationV1.js';
 import { ReviewReviewerOutcomeV1Schema } from './reviewPublicationEvidence.js';
 import { ArtifactJsonCreateHttpInputV1Schema } from '../artifacts/artifactMutationHttpV1.js';
@@ -664,5 +666,87 @@ describe('durable Review rounds', () => {
       quality: null, unavailableReason: 'partial', reviewers: [{ reviewerId: 'one', ...quality }],
     });
     expect(rounds?.[0]).not.toHaveProperty('results');
+  });
+});
+
+describe('exact Review round evidence', () => {
+  const subject = { comparisonId: 'a'.repeat(64), source: { kind: 'pullRequest' as const, locator: {
+    providerId: 'github', repository: 'example/original', number: 17,
+    baseOid: 'b'.repeat(40), headOid: 'c'.repeat(40),
+  } } };
+  const address = { reviewId: 'review', roundOrdinal: 1 };
+  const facts = { roundOrdinal: 1, requiredRepliesSettled: true, changesRequested: false, hasOpenFinding: false };
+  function open(coverage?: { scope: 'whole' | 'partial'; filesRead: number; totalFiles: number; independent: boolean }) {
+    return openReviewArtifactV1({
+      artifactId: address.reviewId,
+      header: { kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId: address.reviewId, title: 'Review' },
+      body: JSON.stringify({ v: 1, rounds: [{
+        ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: ['reviewer'], runs: [],
+        comparisonId: subject.comparisonId, reviewedHead: subject.source.locator.headOid,
+        comparisonCapture: { target: { kind: 'machine', machineId: 'machine' },
+          input: { cwd: '/repo', comparisonId: subject.comparisonId, source: { kind: 'pullRequest',
+            locator: { providerId: 'github', repository: 'example/original', number: 17 } } } },
+        subjectCoverage: coverage,
+      }, { ordinal: 2, state: 'running', startedAt: 3, finishedAt: null, reviewerIds: ['reviewer'], runs: [] }] }),
+    });
+  }
+
+  it('disambiguates matching PR numbers and uses the addressed round when a newer round is running', () => {
+    const record = open();
+    const input = { address, record, admitted: true, facts, subject };
+    expect(projectReviewResultEvidenceV1(input)).toMatchObject({ kind: 'checked', outcome: 'completed', coverage: null });
+    expect(projectReviewResultEvidenceV1({ ...input, subject: { ...subject, source: { ...subject.source,
+      locator: { ...subject.source.locator, repository: 'example/sibling' } } } })).toMatchObject({ kind: 'unknown' });
+    expect(projectReviewResultEvidenceV1({ ...input, subject: { ...subject, source: { ...subject.source,
+      locator: { ...subject.source.locator, headOid: 'd'.repeat(40) } } } })).toMatchObject({ kind: 'changed' });
+    expect(projectReviewResultEvidenceV1({ address: { ...address, roundOrdinal: 2 }, record, admitted: true }))
+      .toMatchObject({ kind: 'reported' });
+    expect(projectReviewResultEvidenceV1({ ...input, admitted: false, record: null }))
+      .toEqual(projectReviewResultEvidenceV1({ ...input, admitted: false }));
+  });
+
+  it('distinguishes a new working-tree comparison from a different checkout', () => {
+    const record = open();
+    const [round] = record.rounds;
+    const source = { kind: 'workingTree' as const };
+    const local = { machineId: 'machine', cwd: '/repo' };
+    const comparisonCapture = { target: { kind: 'machine' as const, machineId: local.machineId },
+      input: { cwd: local.cwd, source, comparisonId: subject.comparisonId } };
+    const input = { address, admitted: true, facts, record: { ...record, rounds: [{ ...round!, comparisonCapture }] } };
+    const later = { comparisonId: 'f'.repeat(64), source, local };
+    expect(projectReviewResultEvidenceV1({ ...input, subject: later })).toMatchObject({ kind: 'changed' });
+    expect(projectReviewResultEvidenceV1({ ...input, subject: { ...later, local: { ...local, cwd: '/sibling' } } }))
+      .toMatchObject({ kind: 'unknown' });
+  });
+
+  it('does not verify a local comparison captured on another Machine at the same path', () => {
+    const source = { kind: 'workingTree' as const };
+    const cwd = '/repo';
+    const comparisonId = buildScmComparisonIdentity({ source, repositoryRootPath: cwd });
+    const record = open({ scope: 'whole', filesRead: 10, totalFiles: 10, independent: true });
+    const round = record.rounds[0]!;
+    const input = {
+      address, admitted: true, facts,
+      record: { ...record, rounds: [{ ...round, comparisonId, comparisonCapture: {
+        target: { kind: 'machine' as const, machineId: 'original' },
+        input: { cwd, source, comparisonId },
+      } }] },
+    };
+    expect(projectReviewResultEvidenceV1({ ...input, subject: { comparisonId, source, local: { machineId: 'original', cwd } } }))
+      .toMatchObject({ kind: 'verified' });
+    expect(projectReviewResultEvidenceV1({ ...input, subject: { comparisonId, source, local: { machineId: 'other', cwd } } }))
+      .toMatchObject({ kind: 'unknown' });
+  });
+
+  it('retains measured coverage and verifies only an independent whole round with settled replies and findings', () => {
+    const whole = { scope: 'whole' as const, filesRead: 10, totalFiles: 10, independent: true };
+    const input = { address, admitted: true, subject, facts, record: open(whole) };
+    expect(projectReviewResultEvidenceV1(input)).toMatchObject({ kind: 'verified', coverage: { filesRead: 10, totalFiles: 10 } });
+    expect(projectReviewResultEvidenceV1({ ...input, record: open({ ...whole, scope: 'partial', filesRead: 2 }) }))
+      .toMatchObject({ kind: 'checked', coverage: { filesRead: 2, totalFiles: 10 } });
+    expect(projectReviewResultEvidenceV1({ ...input, record: open({ ...whole, independent: false }) })).toMatchObject({ kind: 'checked' });
+    for (const veto of [{ requiredRepliesSettled: false }, { changesRequested: true }, { hasOpenFinding: true }, { hasOpenFinding: null }, { roundOrdinal: 2 }]) {
+      expect(projectReviewResultEvidenceV1({ ...input, facts: { ...facts, ...veto } })).toMatchObject({ kind: 'checked' });
+    }
   });
 });

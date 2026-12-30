@@ -113,6 +113,35 @@ export function openRequestedReviewIdsSql(actorAccountId: string) {
         WHERE caller.${name('accountId')} = ${actorAccountId} AND ${requestIsOpenSql()}`;
 }
 
+/** Only for Review rounds already admitted to the caller's page. Missing rows mean there is no human veto. */
+export async function readAdmittedReviewRoundVetoesInTx(tx: Tx,
+    rounds: readonly Readonly<{ reviewId: string; roundOrdinal: number }>[]) {
+    const { sql: runtime, identifier: name } = storageSql();
+    const sql = runtime.sql;
+    const review = name('reviewId');
+    const round = name('roundOrdinal');
+    const requiredOpen = new Map<string, Set<number>>();
+    const changesRequested = new Map<string, Set<number>>();
+    function add(index: Map<string, Set<number>>, reviewId: string, roundOrdinal: number) {
+        let entries = index.get(reviewId);
+        if (!entries) index.set(reviewId, entries = new Set());
+        entries.add(roundOrdinal);
+    }
+    const pairs = (chunk: typeof rounds) => runtime.join(chunk.map(({ reviewId, roundOrdinal }) =>
+        sql`(r.${review} = ${reviewId} AND r.${round} = ${roundOrdinal})`), ' OR ');
+    for (const chunk of portableQueryChunks({ values: rounds, bindingsPerValue: 2, fixedBindings: 1 })) {
+        const open = await tx.$queryRaw<{ reviewId: string; roundOrdinal: number | bigint }[]>(sql`
+            SELECT DISTINCT r.${review}, r.${round} FROM ${name('ReviewRequestedReviewer')} r
+            WHERE r.${name('required')} AND (${pairs(chunk)}) AND ${requestIsOpenSql()}`);
+        for (const row of open) add(requiredOpen, row.reviewId, Number(row.roundOrdinal));
+        const vetoes = await tx.$queryRaw<{ reviewId: string; roundOrdinal: number | bigint }[]>(sql`
+            SELECT DISTINCT r.${review}, r.${round} FROM ${name('ReviewVerdict')} r
+            WHERE r.${name('verdict')} = ${'request_changes'} AND (${pairs(chunk)})`);
+        for (const row of vetoes) add(changesRequested, row.reviewId, Number(row.roundOrdinal));
+    }
+    return { requiredOpen, changesRequested };
+}
+
 type CurrentRequestState = Readonly<{ eligible: boolean; open: boolean; requiredOpen: boolean }>;
 const NO_CURRENT_REQUEST: CurrentRequestState = { eligible: false, open: false, requiredOpen: false };
 

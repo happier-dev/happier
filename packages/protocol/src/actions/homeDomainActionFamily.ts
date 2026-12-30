@@ -3,7 +3,7 @@ import { MachineRepairRefusalV1Schema } from '../machines/managed/repairCredenti
 export { splitCommunityIndexPublisherRequestV1, type CommunityIndexPublisherDestinationV1 } from './communityIndexPublisher.js';
 import { ReviewCreationAudienceErrorV1Schema } from '../reviews/reviewCreationAudienceV1.js';
 import { ReviewHumanErrorV1Schema } from '../reviews/reviewHumanV1.js';
-import { REVIEW_GET_CONTENT_ARTIFACT_QUERY_V1, REVIEW_GET_HEADER_ARTIFACT_QUERY_V1, REVIEW_GET_KNOWN_CONTENT_ARTIFACT_TAG_QUERY_V1, ReviewCommentReadErrorV1Schema, ReviewGetHttpResponseV1Schema, ReviewGetRequestV1Schema } from '../reviews/reviewListV1.js';
+import { REVIEW_GET_CONTENT_ARTIFACT_QUERY_V1, REVIEW_GET_HEADER_ARTIFACT_QUERY_V1, REVIEW_GET_KNOWN_CONTENT_ARTIFACT_TAG_QUERY_V1, ReviewCommentReadErrorV1Schema, ReviewGetHttpResponseV1Schema, ReviewGetRequestV1Schema, REVIEW_LIST_ROUND_EVIDENCE_QUERY_V1, ReviewListRequestV1Schema } from '../reviews/reviewListV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { AccountAvatarUpdateErrorV1Schema, AccountUsernameUpdateErrorV1Schema } from '../account/profile.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -442,6 +442,13 @@ export function bindHomeDomainActionHttpRequestV1(
     inputSchema: homeDomainActionHttpWireInputSchemaV1(actionId),
     input,
   });
+  if (actionId === 'reviews.list') {
+    const { includeRoundEvidence, ...body } = ReviewListRequestV1Schema.parse(request.body);
+    // Keep the default page read valid on Homes that predate bundled round evidence.
+    if (includeRoundEvidence === true) {
+      return { ...request, path: `${request.path}?${REVIEW_LIST_ROUND_EVIDENCE_QUERY_V1}=true`, body };
+    }
+  }
   if (actionId === 'review.get') {
     const { includeContentArtifact, includeHeaderArtifact, knownContentArtifactTag, ...body } = ReviewGetRequestV1Schema.parse(request.body);
     // Older Homes ignore projection hints and receive the same closed POST body.

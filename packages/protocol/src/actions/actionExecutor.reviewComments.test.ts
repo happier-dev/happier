@@ -187,6 +187,10 @@ describe('createActionExecutor (review comments)', () => {
     expect(preview).toMatchObject({ ok: true, result: { status: 'current', roundOrdinal: first.reviewRound.roundOrdinal,
       commentIds: [proposed.id], summary: { headRevision: head, bodyMarkdown: expect.stringContaining('Selected regression') },
     } });
+    await expect(executor.execute(id.data, { ...input, headRevision: head.toUpperCase() }, context))
+      .resolves.toMatchObject({ ok: true, result: { status: 'current', roundOrdinal: first.reviewRound.roundOrdinal } });
+    await expect(executor.execute(id.data, { ...input, headRevision: 'd'.repeat(40) }, context))
+      .resolves.toMatchObject({ ok: false, errorCode: 'review_publication_head_moved' });
     // The saved walkthrough lies on the computer that reviewed; while it can't answer, the verdict and findings still publish.
     await expect(executor.execute(id.data, { ...input, includeWalkthrough: true }, context))
       .resolves.toMatchObject({ ok: true, result: { status: 'current', commentIds: [proposed.id] } });

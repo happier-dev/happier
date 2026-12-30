@@ -11,7 +11,7 @@ import roborevSavedDocument from '../../../../../packages/plugins/review-panels/
 import type { AgentMessage } from '../../../../cli/src/agent/core/AgentMessage';
 import { createNativeAgentExecutionRunHostRuntime } from '../../../../cli/src/agent/runtime/bridges/executionRun/nativeAgentExecutionRun';
 import { readSavedReviewDocument } from '../../../../cli/src/agent/executionRuns/profiles/review/savedReviewDocument';
-import { computeReviewContentArtifactTagV1, ReviewListResponseV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
+import { computeReviewContentArtifactTagV1, projectReviewResultEvidenceV1, ReviewListResponseV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
 import { ArtifactJsonCreateHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
 import { decodeArtifactKindV1, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
@@ -24,11 +24,13 @@ import type { Fastify as AppFastify } from '@/app/api/types';
 import { db } from '@/storage/db';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
+import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { registerReviewReadRoutes } from './readRoutes';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/registerAccountEncryptionRoutes';
-import { createReviewRecordPortV1, ReviewRoundBindingV1Schema } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { createReviewRecordPortV1, openReviewArtifactV1, ReviewArtifactHeaderV1Schema, ReviewRoundBindingV1Schema } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { ExecutionRunStartRequestSchema } from '@happier-dev/protocol/execution/runs/startRequest';
 import { readReviewStartActionResultV1, readReviewWorkflowStartActionResultV1 } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
 import { createCredentialedAccountArtifactStore, createAcknowledgedAccountArtifactTransport } from '../../../../cli/src/api/artifacts/accountArtifactStore';
@@ -117,7 +119,10 @@ describe('Review read Actions through authenticated HTTP', () => {
     let origin: string;
     const observedArtifactWrites = new Map<string, Readonly<{ headerBytes: number; bodyBytes: number }>[]>();
     beforeAll(async () => {
-        harness = await createDatabaseIntegrationHarness({ tempDirPrefix: 'happier-review-read-actions-', initAuth: true, initEncrypt: true });
+        harness = await createDatabaseIntegrationHarness({
+            tempDirPrefix: 'happier-review-read-actions-', initAuth: true, initEncrypt: true,
+            env: { HAPPIER_SQL_TELEMETRY: '1' },
+        });
         app = Fastify().withTypeProvider<ZodTypeProvider>();
         enableSchemaValidation(app);
         enableAuthentication(app);
@@ -150,6 +155,59 @@ describe('Review read Actions through authenticated HTTP', () => {
         origin = `http://127.0.0.1:${address.port}`;
     }, 180_000);
     afterAll(async () => { await app?.close(); await harness?.close(); });
+
+    it.each(['plain', 'e2ee'] as const)('pages admitted Review evidence without per-Review reads or a missing-id oracle (%s)', async encryptionMode => {
+        const make = async () => {
+            if (encryptionMode === 'plain') return { id: (await db.account.create({ data: { encryptionMode } })).id, encryption: null };
+            const rotated = await createRotatedE2eeAccount();
+            return { id: rotated.accountId, encryption: { type: 'dataKey' as const, publicKey: rotated.retiredContent.publicKey,
+                machineKey: rotated.retiredContent.secretKey, contentRoot: rotated.rotatedRoot } };
+        };
+        const owner = await make();
+        const outsider = await make();
+        const tokenFor = (id: string) => auth.createToken(id, undefined, {
+            signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
+        });
+        const ownerToken = await tokenFor(owner.id);
+        const outsiderToken = await tokenFor(outsider.id);
+        const start = (token: string, encryption: typeof owner.encryption, reviewId: string) => createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport(
+            createCredentialedAccountArtifactStore({ token, encryption }),
+        )).start({ reviewId, title: 'Review evidence', subjectKind: 'repository', sourceKind: 'direct',
+            reviewerIds: ['reviewer'], startedAt: Date.now() });
+        const ids = Array.from({ length: 20 }, () => randomUUID());
+        const privateId = randomUUID();
+        await runWithServerHttpBaseUrl(origin, async () => {
+            for (const id of ids) await start(ownerToken, owner.encryption, id);
+            await start(outsiderToken, outsider.encryption, privateId);
+        });
+        async function read(reviewIds: string[], limit = 50, cursor?: string) {
+            const { result: response, summary } = await captureSqlTelemetry(() => app.inject({
+                method: 'POST', url: '/v1/reviews/list?includeRoundEvidence=true',
+                headers: { authorization: `Bearer ${ownerToken}` },
+                payload: { reviewIds, limit, cursor },
+            }));
+            expect(response.statusCode, response.body).toBe(200);
+            return { page: ReviewListResponseV1Schema.parse(response.json()), statements: summary?.sqlCount };
+        }
+        // Exclude one-time service initialization from the page scaling comparison.
+        await read(ids.slice(0, 2));
+        const two = await read(ids.slice(0, 2));
+        const twenty = await read(ids);
+        expect(two.statements).toBeGreaterThan(0);
+        expect(twenty.statements).toBe(two.statements);
+        console.info('REVIEW_EVIDENCE_PAGE_COST', { encryptionMode, two: two.statements, twenty: twenty.statements });
+        expect(twenty.page.items).toHaveLength(20);
+        for (const item of twenty.page.items) expect(item).toMatchObject({
+            roundEvidence: { rounds: [{ roundOrdinal: 1 }], contentArtifact: { id: item.reviewId } },
+        });
+        const otherIds = [...ids, ...Array.from({ length: 1_000 }, () => randomUUID())];
+        const withPrivate = await read([...otherIds, privateId], 10);
+        const withAbsent = await read([...otherIds, randomUUID()], 10);
+        expect(withPrivate.page.items).toEqual(withAbsent.page.items);
+        const last = await read([...otherIds, privateId], 10, withPrivate.page.cursor ?? undefined);
+        expect(new Set([...withPrivate.page.items, ...last.page.items].map(item => item.reviewId))).toEqual(new Set(ids));
+        expect(last.page.cursor).toBeNull();
+    });
 
     it('reopens a pinned smart match from a hybrid Review space after the Reviews stop matching', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -856,6 +914,23 @@ describe('Review read Actions through authenticated HTTP', () => {
             // Discard the port and Action executor: all following reads cross HTTP from fresh transport owners.
             expect(await recordsFor().read(binding.reviewId)).toMatchObject({ reviewId: binding.reviewId,
                 rounds: [{ ordinal: 1, state: outcome, runs: [{ kind: 'execution', runId: run.runId }] }] });
+            const listResponse = await app.inject({ method: 'POST', url: '/v1/reviews/list',
+                headers: { authorization: `Bearer ${token}` },
+                payload: { reviewIds: [binding.reviewId], includeRoundEvidence: [{ reviewId: binding.reviewId, roundOrdinal: 1 }] } });
+            expect(listResponse.statusCode, listResponse.body).toBe(200);
+            const [row] = ReviewListResponseV1Schema.parse(listResponse.json()).items;
+            const envelope = row?.roundEvidence?.contentArtifact;
+            if (!envelope) throw new Error('Expected the admitted Review content');
+            const body = decodePlainArtifactStoredContent(envelope.body);
+            if (!body || typeof body !== 'object' || !('body' in body) || typeof body.body !== 'string') {
+                throw new Error('Expected the plain Review body');
+            }
+            const opened = openReviewArtifactV1({
+                artifactId: envelope.id, header: ReviewArtifactHeaderV1Schema.parse(decodePlainArtifactStoredContent(envelope.header)), body: body.body,
+            });
+            expect(projectReviewResultEvidenceV1({ address: { reviewId: binding.reviewId, roundOrdinal: 1 },
+                admitted: true, record: opened, facts: row?.roundEvidence?.rounds[0] }))
+                .toMatchObject({ kind: 'checked', outcome, coverage: null });
             const reloaded = createActionExecutor(createAccountServerActionDeps({ token, serverId: origin, serverHttpBaseUrl: origin }));
             expect(await reloaded.execute('review.get', { reviewId: binding.reviewId },
                 { surface: 'cli', authority: 'present_user', serverId: origin, bypassApprovals: true }))
@@ -1489,7 +1564,7 @@ describe('Review read Actions through authenticated HTTP', () => {
             const id = randomUUID();
             return { id, accountId: owner.id, reviewId, findingIdentity: `finding-${index}`,
                 findingSeverity: index === 50 ? 'blocker' : 'medium',
-                threadId: id, state: 'open', reviewTriageStatus: index === 50 ? null : 'reject',
+                threadId: id, roundOrdinal: 1, state: 'open', reviewTriageStatus: index === 50 ? null : 'reject',
                 flagsJson: '{}', anchorJson: '{}', snapshotEnvelopeJson: '{}', bodyEnvelopeJson: '{}',
                 bodyVersion: 1, authorJson: '{}', editsJson: '[]', dispositionsJson: '{}', transitionsJson: '[]',
                 serverRevision: 1, createdAt: BigInt(index), updatedAt: BigInt(index) };
@@ -1504,6 +1579,42 @@ describe('Review read Actions through authenticated HTTP', () => {
             eligibleAccounts: { create: { accountId: owner.id } } } });
         await db.reviewVerdict.create({ data: { reviewId, roundOrdinal: 1, accountId: owner.id, verdict: 'approve' } });
         const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+        // A genuine Account-owned body keeps old rounds readable without using synthetic header or body bytes.
+        const evidenceReviewId = randomUUID();
+        await runWithServerHttpBaseUrl(origin, async () => {
+            const records = createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport(
+                createCredentialedAccountArtifactStore({ token, encryption: null })));
+            const initial = { reviewId: evidenceReviewId, title: 'Review evidence', subjectKind: 'repository' as const,
+                sourceKind: 'direct' as const, reviewerIds: ['reviewer'], initialState: 'completed' as const, startedAt: 1 };
+            await records.start({ ...initial, reviewedHead: '1'.repeat(40) });
+            await records.start({ ...initial, newRound: true, startedAt: 3, reviewedHead: '2'.repeat(40) });
+        });
+        // An accepted finding remains open on the later round even when no reviewer reports it again.
+        const accepted = { ...pending, id: randomUUID(), findingIdentity: 'accepted', reviewId: evidenceReviewId,
+            findingSeverity: 'medium', reviewTriageStatus: 'accept' };
+        await db.reviewComment.create({ data: { ...accepted, threadId: accepted.id } });
+        await db.reviewRequestedReviewer.create({ data: { reviewId: evidenceReviewId, roundOrdinal: 2,
+            principalKey: `account:${owner.id}`, principal: { kind: 'account', accountId: owner.id }, required: true,
+            eligibleAccounts: { create: { accountId: owner.id } } } });
+        const includeRoundEvidence = [1, ...Array.from({ length: 510 }, (_, i) => i + 3), 2]
+            .map(roundOrdinal => ({ reviewId: evidenceReviewId, roundOrdinal }));
+        const readEvidence = async () => {
+            const response = await app.inject({ method: 'POST', url: '/v1/reviews/list', headers: { authorization: `Bearer ${token}` },
+                payload: { reviewIds: [evidenceReviewId], includeRoundEvidence } });
+            expect(response.statusCode, response.body).toBe(200);
+            return ReviewListResponseV1Schema.parse(response.json()).items[0]?.roundEvidence?.rounds;
+        };
+        expect(await readEvidence()).toMatchObject(expect.arrayContaining([
+            { roundOrdinal: 1, hasOpenFinding: true, requiredRepliesSettled: true, changesRequested: false },
+            { roundOrdinal: 2, hasOpenFinding: true, requiredRepliesSettled: false, changesRequested: false },
+        ]));
+        await db.reviewVerdict.create({ data: { reviewId: evidenceReviewId, roundOrdinal: 2, accountId: owner.id, verdict: 'request_changes' } });
+        await db.reviewComment.update({ where: { id: accepted.id }, data: { state: 'resolved',
+            evidenceJson: JSON.stringify([{ kind: 'commit', sha: '2'.repeat(40) }]) } });
+        expect(await readEvidence()).toMatchObject(expect.arrayContaining([
+            { roundOrdinal: 1, hasOpenFinding: null, requiredRepliesSettled: true, changesRequested: false },
+            { roundOrdinal: 2, hasOpenFinding: null, requiredRepliesSettled: true, changesRequested: true },
+        ]));
         const executor = createActionExecutor(createAccountServerActionDeps({ token, serverId: origin, serverHttpBaseUrl: origin }));
         const read = () => executor.execute('review.get', { reviewId },
             { surface: 'cli', authority: 'present_user', serverId: origin, bypassApprovals: true });

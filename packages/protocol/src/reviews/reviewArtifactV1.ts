@@ -134,10 +134,20 @@ export const ReviewRoundReviewerOutcomeV1Schema = lazyZodSchema(() => z.strictOb
   tryIt: ReviewReviewerOutcomeV1Schema.shape.tryIt,
 }));
 export type ReviewRoundReviewerOutcomeV1 = z.infer<typeof ReviewRoundReviewerOutcomeV1Schema>;
+/** File coverage and independence recorded by the round's settlement owner. */
+const ReviewSubjectCoverageV1Schema = z.strictObject({
+  filesRead: z.number().check(z.int(), z.nonnegative()),
+  totalFiles: z.number().check(z.int(), z.nonnegative()),
+  scope: z.enum(['whole', 'partial']),
+  independent: z.boolean(),
+}).check(z.refine(({ filesRead, totalFiles, scope }) => filesRead <= totalFiles
+  && (scope !== 'whole' || filesRead === totalFiles)));
+
 export const ReviewArtifactBodyV1Schema = z.strictObject({ v: z.literal(1), rounds: z.array(z.strictObject({
   ordinal: z.number().check(z.int(), z.minimum(1)), comparisonId: z.optional(z.string()),
   comparisonCapture: z.optional(ReviewRoundComparisonCaptureV1Schema),
   reviewedHead: z.optional(z.string().check(z.minLength(1))),
+  subjectCoverage: z.optional(ReviewSubjectCoverageV1Schema),
   state: ReviewRoundStateV1Schema, startedAt: z.number(), finishedAt: z.nullable(z.number()),
   reviewerIds: z.array(z.string()), runs: z.array(ReviewRunReferenceV1Schema),
   partialTranscriptReviewerIds: z.optional(z.array(z.string())),

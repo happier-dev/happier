@@ -92,6 +92,11 @@ export class ScmStatusSync {
         const snapshot = this.projectLastSnapshot.get(projectKey) ?? (ownsCachedRoot ? cachedWorkspace : null);
         const workspace = scope ? { ...scope, rootPath: snapshot?.repo.rootPath ?? scope.rootPath } : null;
         const managedWorkspace = workspace?.workspace;
+        const publishObservation = () => {
+            if (!workspace || !scope) return;
+            projectManager.publishScmSnapshotChange(workspace);
+            if (scope.rootPath !== workspace.rootPath) projectManager.publishScmSnapshotChange(scope);
+        };
         const read = async (trigger?: PresentedAutoRefreshReadSource) => {
             const workspaceRecovered = managedWorkspace != null && (trigger === 'reconnected' || trigger === 'watch_ready');
             const source = workspaceRecovered ? 'workspace_recovery'
@@ -143,6 +148,9 @@ export class ScmStatusSync {
                 });
                 return () => watch.dispose();
             },
+            // Confirming evidence can change without replacing the snapshot other surfaces use.
+            onWatchReadSettled: publishObservation,
+            onWatchStopped: publishObservation,
             onUnavailable: (reason: ScmWorkspaceWatchUnavailable) => {
                 // A lost carrier ends the parked read. Re-admit the presented source once to learn its state.
                 if (managedWorkspace && reason.code === 'holder_disconnected') {
@@ -287,6 +295,16 @@ export class ScmStatusSync {
         request: NonNullable<ScmStatusSnapshotRequest['entriesPage']>;
         answered: boolean;
     }>();
+
+    /** Give passive consumers the forge observation of an already-watched checkout. */
+    readObservedWorkspacePullRequest(scope: WorkspaceScopeBase) {
+        const key = this.workspaceProjectKey(scope);
+        if (!key || !this.autoRefresh.hasConfirmedWatch(key) || projectManager.getWorkspaceScmSnapshotError(scope)) return null;
+        const status = projectManager.getWorkspaceScmSnapshot(scope)?.pullRequestStatus;
+        // A producer can retain a last-known PR after its forge observation goes stale.
+        if (status?.authState !== 'authenticated' || (status.cacheTtlMs ?? 0) <= 0) return null;
+        return status.openPullRequest;
+    }
 
     async loadWorkspaceEntries(scope: WorkspaceScopeBase, limit: number, path?: string): Promise<boolean> {
         const projectKey = this.workspaceProjectKey(scope);

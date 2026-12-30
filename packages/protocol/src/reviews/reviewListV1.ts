@@ -10,13 +10,120 @@ import { computeCanonicalDomainSeparatedHexDigest } from '../crypto/canonicalDig
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { ReviewCommentOperationErrorCodeV1Schema } from './comments/actions.js';
 import { ReviewFindingContentSchema } from './ReviewFinding.js';
+import { projectReviewHeadCurrentnessV1 } from './reviewPublicationEvidence.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { scmComparisonSourceMatches, type ScmComparisonSource } from '../scm/comparison.js';
+import { readScmHostingRepositoryIdentity } from '../scm/hostingRepositoryIdentity.js';
+import { resolveLegacyScmHostingProviderId, type ScmPullRequestSummary } from '../scm/pullRequests.js';
 
 const id = z.string().check(z.minLength(1));
 const ordinal = z.number().check(z.int(), z.minimum(1));
 const timestamp = z.number().check(z.int(), z.minimum(0));
 
 export const REVIEW_LIST_PAGE_LIMIT_DEFAULT_V1 = 50;
+
+const ReviewRoundEvidenceAddressV1Schema = z.strictObject({ reviewId: id, roundOrdinal: ordinal });
+export type ReviewRoundEvidenceAddressV1 = z.infer<typeof ReviewRoundEvidenceAddressV1Schema>;
+export const reviewRoundEvidenceKeyV1 = ({ reviewId, roundOrdinal }: ReviewRoundEvidenceAddressV1): string =>
+  JSON.stringify([reviewId, roundOrdinal]);
+
+const ReviewRoundEvidenceFactsV1Schema = z.strictObject({
+  roundOrdinal: ordinal,
+  requiredRepliesSettled: z.boolean(),
+  changesRequested: z.boolean(),
+  /** Null when a saved resolution has no proven association with this round. */
+  hasOpenFinding: z.nullable(z.boolean()),
+});
+export type ReviewRoundEvidenceFactsV1 = z.infer<typeof ReviewRoundEvidenceFactsV1Schema>;
+
+const ReviewRoundEvidenceReadV1Schema = z.strictObject({
+  rounds: z.array(ReviewRoundEvidenceFactsV1Schema),
+  contentArtifact: z.optional(ArtifactHttpReadV1Schema),
+});
+
+export type ReviewEvidenceRoundV1 = Pick<z.infer<typeof ReviewArtifactBodyV1Schema>['rounds'][number],
+  'ordinal' | 'comparisonId' | 'comparisonCapture' | 'reviewedHead' | 'subjectCoverage' | 'state' | 'reviewerOutcomes'>;
+type CheckedReviewEvidence = Readonly<{
+  outcome: Exclude<ReviewEvidenceRoundV1['state'], 'running'>;
+  coverage: Readonly<{ filesRead: number; totalFiles: number }> | null;
+  reviewerOutcomes: ReviewEvidenceRoundV1['reviewerOutcomes'];
+}>;
+export type ReviewResultEvidenceV1 = ReviewRoundEvidenceAddressV1 & (
+  Readonly<{ kind: 'no_access' | 'unknown' | 'reported' }>
+  | (Readonly<{ kind: 'checked' | 'verified' | 'changed' }> & CheckedReviewEvidence)
+);
+export type ReviewComparisonSubjectV1 = Readonly<{
+  comparisonId?: string;
+  source: ScmComparisonSource;
+  local?: Readonly<{ machineId: string; cwd: string }>;
+}>;
+
+/** Opened by the caller's Artifact codec. Missing pages or unavailable content never supply a review verdict. */
+export function projectReviewResultEvidenceV1(input: Readonly<{
+  address: ReviewRoundEvidenceAddressV1;
+  record: Readonly<{ reviewId: string; rounds: readonly ReviewEvidenceRoundV1[] }> | null;
+  admitted: boolean;
+  facts?: ReviewRoundEvidenceFactsV1 | undefined;
+  subject?: ReviewComparisonSubjectV1;
+  observedPullRequest?: ScmPullRequestSummary;
+}>): ReviewResultEvidenceV1 {
+  const { address, record, facts } = input;
+  if (!input.admitted) return { ...address, kind: 'no_access' };
+  const round = record?.reviewId === address.reviewId ? record.rounds.find(({ ordinal }) => ordinal === address.roundOrdinal) : undefined;
+  if (!round) return { ...address, kind: 'unknown' };
+  const coverage = round.subjectCoverage;
+  const capture = round.comparisonCapture;
+  const source = capture?.input.source;
+  const observation = input.observedPullRequest;
+  let subject = input.subject;
+  if (observation && source?.kind === 'pullRequest') {
+    const identity = readScmHostingRepositoryIdentity(observation.provider);
+    const providerId = resolveLegacyScmHostingProviderId(source.locator.providerId) ?? source.locator.providerId;
+    if (identity && observation.number && observation.headSha && providerId === observation.provider.id) {
+      // The public GitHub and Bitbucket source locators have an implicit deployment.
+      const publicDeployment = identity.kind === 'github' && identity.deployment === 'https://github.com'
+        || identity.kind === 'bitbucket' && identity.deployment === 'https://bitbucket.org';
+      const repository = publicDeployment && !source.locator.repository.includes('://')
+        ? identity.repository : `${identity.deployment}/${identity.repository}`;
+      subject = { source: { kind: 'pullRequest', locator: { providerId: source.locator.providerId,
+        repository, number: observation.number, headOid: observation.headSha } } };
+    }
+  }
+  let matches = false;
+  let changed = false;
+  if (subject) {
+    if (!source || !round.comparisonId || source.kind !== subject.source.kind) return { ...address, kind: 'unknown' };
+    if (source.kind === 'pullRequest') {
+      const current = subject.source;
+      const { providerId, repository, number } = source.locator;
+      if (current.kind !== 'pullRequest'
+          || !scmComparisonSourceMatches({ kind: 'pullRequest', locator: { providerId, repository, number } }, current)) {
+        return { ...address, kind: 'unknown' };
+      }
+      const currentness = projectReviewHeadCurrentnessV1(round.reviewedHead, current.locator.headOid);
+      if (currentness === 'unknown') return { ...address, kind: 'unknown' };
+      changed = currentness === 'changed';
+    } else {
+      if (!subject.comparisonId || !subject.local || !capture || capture.target.machineId !== subject.local.machineId
+          || capture.input.cwd !== subject.local.cwd || !scmComparisonSourceMatches(source, subject.source)) {
+        return { ...address, kind: 'unknown' };
+      }
+      changed = round.comparisonId !== subject.comparisonId;
+    }
+    matches = !changed;
+  }
+  if (round.state === 'running') return { ...address, kind: 'reported' };
+  const checked = { ...address, outcome: round.state, reviewerOutcomes: round.reviewerOutcomes,
+    coverage: coverage ? { filesRead: coverage.filesRead, totalFiles: coverage.totalFiles } : null };
+  if (changed) return { ...checked, kind: 'changed' };
+  if (matches && round.state === 'completed' && coverage?.scope === 'whole' && coverage.independent
+      && coverage.filesRead === coverage.totalFiles
+      && facts?.roundOrdinal === address.roundOrdinal && facts.requiredRepliesSettled
+      && !facts.changesRequested && facts.hasOpenFinding === false) {
+    return { ...checked, kind: 'verified' };
+  }
+  return { ...checked, kind: 'checked' };
+}
 
 export const ReviewCommentReadErrorV1Schema = lazyZodSchema(() => z.strictObject({
   error: ReviewCommentOperationErrorCodeV1Schema,
@@ -30,12 +137,20 @@ export const ReviewListRequestV1Schema = z.strictObject({
   sourceSessionIds: z.optional(z.array(ReviewListFilterV1Schema.shape.sourceSessionId._zod.def.innerType).check(z.minLength(1))),
   scope: z.optional(z.enum(['myWork', 'needsYou'])),
   reviewIds: z.optional(z.array(id).check(z.minLength(1))),
+  /** True reads the listed round. Addresses read only selected rounds of Reviews admitted to this page. */
+  includeRoundEvidence: z.optional(z.union([z.literal(true), z.array(ReviewRoundEvidenceAddressV1Schema).check(z.minLength(1))])),
   limit: z._default(ordinal, REVIEW_LIST_PAGE_LIMIT_DEFAULT_V1),
   cursor: z.optional(id),
   spaceId: z.optional(id),
   spaceMembershipMode: z.optional(ResourceSpaceMembershipV1Schema.shape.mode),
 });
 export type ReviewListRequestV1 = z.infer<typeof ReviewListRequestV1Schema>;
+
+export const REVIEW_LIST_ROUND_EVIDENCE_QUERY_V1 = 'includeRoundEvidence';
+export const ReviewListHttpBodyV1Schema = z.strictObject({
+  ...ReviewListRequestV1Schema.shape,
+  includeRoundEvidence: z.optional(z.array(ReviewRoundEvidenceAddressV1Schema).check(z.minLength(1))),
+});
 
 export const ReviewListItemV1Schema = z.strictObject({
   ...ReviewMetadataV1Schema.shape,
@@ -54,6 +169,7 @@ export const ReviewListResponseV1Schema = z.strictObject({
     ...ReviewListItemV1Schema.shape, needsYou: ReviewNeedsYouV1Schema,
     /** A later round's own Workflow run; `workflowRunId` stays the one that created the Review. */
     currentRoundWorkflowRunId: z.optional(id),
+    roundEvidence: z.optional(ReviewRoundEvidenceReadV1Schema),
   })),
   cursor: z.nullable(id),
 });

@@ -5,6 +5,8 @@ import { REVIEW_HUMAN_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/action
 import { ACTION_EXECUTE_TOOL_NAME } from '@happier-dev/protocol/actions/actionInvokeInput';
 import { bindHomeDomainActionHttpRequestV1, type HomeDomainActionIdV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import * as privacyKit from 'privacy-kit';
 
 import { registerRemoteMcpRoutes } from '@/app/api/routes/mcp/registerRemoteMcpRoutes';
 import { MCP_OAUTH_DEFAULT_SCOPE } from '@/app/api/routes/mcp/registerRemoteMcpOAuthRoutes';
@@ -162,6 +164,28 @@ describe('Review Home route admission', () => {
         const revoked = await auth.revokeApiToken({ accountId, tokenId });
         expect(revoked.revoked).toBe(true);
         expect((await remote('review.get', { reviewId: ownReviewId }, headers)).statusCode).toBe(401);
+    });
+
+    it('gives a list-only token the rows and keeps what review.get would refuse it', async () => {
+        const owner = (await db.account.create({ data: { encryptionMode: 'plain' } })).id;
+        const reviewId = randomUUID();
+        const bytes = (value: unknown) => privacyKit.decodeBase64(encodePlainArtifactStoredContent(value));
+        await db.artifact.create({ data: { id: reviewId, accountId: owner, header: bytes({ title: 'Review' }), body: bytes({ body: 'content' }),
+            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+            reviewMetadata: { create: { subjectKind: 'repository', sourceKind: 'direct', state: 'completed',
+                currentRoundOrdinal: 1, startedAt: new Date(1), finishedAt: new Date(2) } } } });
+        const scoped = async (ids: ActionId[]) => {
+            const { token } = await auth.createApiToken({ accountId: owner, tokenId: randomUUID(),
+                label: await preparePlainAccountApiTokenLabel(owner, 'Reviews list'),
+                grant: { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids } } });
+            return { authorization: `Bearer ${token}` };
+        };
+        const input = { reviewIds: [reviewId], includeRoundEvidence: [{ reviewId, roundOrdinal: 1 }] };
+        const listOnly = await remoteResult('reviews.list', input, await scoped(['reviews.list']));
+        expect(listOnly.items).toEqual([expect.objectContaining({ reviewId })]);
+        expect(listOnly.items[0].roundEvidence?.contentArtifact ?? null).toBeNull();
+        const both = await remoteResult('reviews.list', input, await scoped(['reviews.list', 'review.get']));
+        expect(both.items[0].roundEvidence.contentArtifact).toMatchObject({ id: reviewId });
     });
 
     it('requires edit access for a PAT reviewer write and hides a foreign Review', async () => {

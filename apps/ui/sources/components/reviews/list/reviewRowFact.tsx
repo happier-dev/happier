@@ -2,13 +2,13 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { HappierTone } from '@happier-dev/plugin-ui/presentation';
-import type { ReviewListResponseV1 } from '@happier-dev/protocol/reviews/reviewListV1';
+import type { OpenedReviewListRow } from '@/sync/api/reviews/list';
 import { projectHappierReviewGlance } from '@happier-dev/plugin-ui/components';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 
-type ReviewRow = ReviewListResponseV1['items'][number];
+type ReviewRow = OpenedReviewListRow;
 
 export type ReviewRowFact = Readonly<{
     label: string;
@@ -26,7 +26,14 @@ export type ReviewRowFact = Readonly<{
  */
 export function reviewRowFact(item: ReviewRow, waits = false): ReviewRowFact | null {
     if (waits) return { label: t('inbox.needsYou'), tone: 'attention', saysState: true };
-    const glance = projectHappierReviewGlance(undefined, item, {
+    const evidence = item.evidence;
+    if (!item.needsYou.needsYou) {
+        if (evidence?.kind === 'verified') return { label: t('settingsProviders.compatibility.verified'), tone: 'secondary' };
+        if (evidence?.kind === 'changed') return { label: t('sessionWork.allResults.changed'), tone: 'secondary' };
+    }
+    if (evidence?.kind === 'unknown' || evidence?.kind === 'no_access') return null;
+    const state = evidence ? ('outcome' in evidence ? evidence.outcome : 'running') : item.state;
+    const glance = projectHappierReviewGlance(undefined, { ...item, state }, {
         running: '', failed: t('reviewWalkthrough.collection.stateFailed'),
         noFindings: t('reviewWalkthrough.detail.glanceNoFindings'),
         partialNoFindings: t('reviewWalkthrough.detail.glancePartialNoFindings'),

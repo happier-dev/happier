@@ -1763,7 +1763,7 @@ function materializeArtifactBatch(captured: ArtifactBatchCapture, input: Artifac
 
 /** Parent readers share their transaction's exact admitted headers, without nested snapshots or private bodies. */
 export async function readArtifactHeadersForCallerInTx(tx: Tx, input: Readonly<{
-    actorAccountId: string; artifactIds: readonly string[];
+    actorAccountId: string; artifactIds: readonly string[]; authentication?: SessionAccessAuthentication;
 }>): Promise<ArtifactBatchReadItem[]> {
     const selection = { ...input, artifactIds: [...new Set(input.artifactIds)], projection: 'headers' as const };
     return materializeArtifactBatch(await captureArtifactBatchInTx(tx, selection, true), selection);

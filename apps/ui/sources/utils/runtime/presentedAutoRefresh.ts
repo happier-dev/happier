@@ -23,9 +23,12 @@ type Target<Snapshot, Unavailable> = Readonly<{
     onRecoveryWatchPending?(pending: boolean): void;
     watch?(callbacks: PresentedAutoRefreshWatchCallbacks<Unavailable>): () => void;
     onUnavailable?(reason: Unavailable): void;
+    onWatchReadSettled?(): void;
+    onWatchStopped?(): void;
 }>;
 type Consumer<Demand extends PresentedAutoRefreshDemand, Snapshot, Unavailable> = { demand: Demand; poll: Poll<Demand, Snapshot, Unavailable> };
-type WatchState<Unavailable> = { status: 'idle' | 'pending' | 'ready' }
+type WatchState<Unavailable> = { status: 'idle' | 'pending' }
+    | { status: 'ready'; initialReadSettled: boolean }
     | { status: 'unavailable'; reason: Unavailable };
 type Poll<Demand extends PresentedAutoRefreshDemand, Snapshot, Unavailable> = {
     key: string;
@@ -35,7 +38,7 @@ type Poll<Demand extends PresentedAutoRefreshDemand, Snapshot, Unavailable> = {
     delayMs: number;
     snapshot: Snapshot | null;
     watchState: WatchState<Unavailable>;
-    stopWatch: (() => void) | null;
+    stopWatch: ((previous: WatchState<Unavailable>['status']) => void) | null;
     stopRecovery: (() => void) | null;
 };
 
@@ -61,6 +64,10 @@ export class PresentedAutoRefresh<Demand extends PresentedAutoRefreshDemand, Sna
         this.stopListening = null;
     }
     hasReadyWatch(key: string): boolean { return this.polls.get(key)?.watchState.status === 'ready'; }
+    hasConfirmedWatch(key: string): boolean {
+        const state = this.polls.get(key)?.watchState;
+        return state?.status === 'ready' && state.initialReadSettled;
+    }
     getUnavailable(key: string): Unavailable | null {
         const state = this.polls.get(key)?.watchState;
         return state?.status === 'unavailable' ? state.reason : null;
@@ -151,8 +158,8 @@ export class PresentedAutoRefresh<Demand extends PresentedAutoRefreshDemand, Sna
         }) ?? null;
     }
 
-    private revalidate(target: Target<Snapshot, Unavailable>, source: PresentedAutoRefreshReadSource): void {
-        void target.read(source).catch(() => {
+    private revalidate(target: Target<Snapshot, Unavailable>, source: PresentedAutoRefreshReadSource, onSettled?: () => void): void {
+        void target.read(source).then(onSettled).catch(() => {
             // The status owner publishes the failure.
         });
     }
@@ -168,31 +175,40 @@ export class PresentedAutoRefresh<Demand extends PresentedAutoRefreshDemand, Sna
             onChange: () => this.revalidate(target, 'filesystem'),
             // A read after native enrollment closes the initial snapshot-to-attachment window.
             onReady: () => {
-                poll.watchState = { status: 'ready' };
+                const enrollment = { status: 'ready' as const, initialReadSettled: false };
+                poll.watchState = enrollment;
                 this.clearTimer(poll);
-                this.revalidate(target, readySource);
+                this.revalidate(target, readySource, () => {
+                    if (poll.watchState !== enrollment) return;
+                    enrollment.initialReadSettled = true;
+                    target.onWatchReadSettled?.();
+                });
             },
             onUnavailable: reason => {
-                const reconnectFailedBeforeReady = recovering && poll.watchState.status === 'pending';
+                const previous = poll.watchState.status;
                 poll.watchState = { status: 'unavailable', reason };
+                if (previous === 'ready') target.onWatchStopped?.();
                 target.onUnavailable?.(reason);
-                if (reconnectFailedBeforeReady) this.revalidate(target, 'reconnected');
+                if (recovering && previous === 'pending') this.revalidate(target, 'reconnected');
                 // The ordinary fallback remains available until a future presentation or recovery.
                 if (this.policy(poll)?.intervalMs) this.schedule(poll, poll.delayMs);
             },
         });
-        poll.stopWatch = () => {
+        poll.stopWatch = previous => {
             stopWatch();
             // Once the watch answers, the recovery read owns settlement.
-            if (recovering && poll.watchState.status === 'pending') target.onRecoveryWatchPending?.(false);
+            if (recovering && previous === 'pending') target.onRecoveryWatchPending?.(false);
+            if (previous === 'ready') target.onWatchStopped?.();
         };
         return true;
     }
 
     private releaseWatch(poll: Poll<Demand, Snapshot, Unavailable>): void {
-        poll.stopWatch?.();
-        poll.stopWatch = null;
+        const previous = poll.watchState.status;
+        const stop = poll.stopWatch;
         poll.watchState = { status: 'idle' };
+        poll.stopWatch = null;
+        stop?.(previous);
     }
 
     private policy(poll: Poll<Demand, Snapshot, Unavailable>): Demand | undefined {

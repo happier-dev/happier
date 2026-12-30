@@ -6,6 +6,7 @@ import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import type { ReviewListResponseV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod/v4-mini';
 import { checkCollectionFilterValue, readCollectionFilterProperty, readMountedCollectionFilter } from '@/dev/testkit/harness/collectionFilterDriver';
 import '@/sync/ops/actions/defaultActionExecutor';
 import { renderScreen as renderBareScreen } from '@/dev/testkit/render/renderScreen';
@@ -18,6 +19,8 @@ import { setActiveServerId } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { storage } from '@/sync/domains/state/storageStore';
 import { sync } from '@/sync/sync';
+import { createScmCapabilities, ScmWorkingSnapshotSchema, type ScmWorkspaceWatchRequest, type ScmWorkspaceWatchResponse } from '@happier-dev/protocol/scm';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { deriveArtifactStoredKindV1, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
@@ -45,7 +48,8 @@ import { UniversalSearchRuntimeProvider, type UniversalSearchRuntime } from '@/c
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { ResourceSpaceMembershipMutationV1Schema } from '@happier-dev/protocol/collections/spaces/resourceSpaceMembershipV1';
-import { ReviewListRequestV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
+import { readReviewList } from '@/sync/api/reviews/list';
+import { reviewRoundEvidenceKeyV1, ReviewListRequestV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
 import { ProjectSourceV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { reviewReviewerIdForSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
@@ -538,7 +542,11 @@ describe('/reviews live host', () => {
             createdAt: 1, updatedAt: 1, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
             header: encodePlainArtifactStoredContent({ kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId: item.reviewId, title: `Exact ${item.reviewId}` }),
             body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, rounds: [] }) }) });
-        homes.answer(serverId, 'POST /v1/reviews/list', { body: { items, cursor: null } });
+        const legacyList = z.omit(ReviewListRequestV1Schema, { includeRoundEvidence: true });
+        homes.answer(serverId, 'POST /v1/reviews/list', { select: rawInput =>
+            olderHome && !legacyList.safeParse(rawInput).success
+                ? { status: 400, body: { error: 'review_comment_invalid_request' } }
+                : { body: { items, cursor: null } } });
         const sourceReads = sourceNames.map(([sourceId, name]) => ({ sourceId, result: { ok: true,
             source: ProjectSourceV1Schema.parse({ id: sourceId, name, revision: 1, audience: [],
                 owner: { kind: 'account', accountId: 'alice' }, createdByAccountId: 'alice' }), canManage: true } }));
@@ -572,12 +580,16 @@ describe('/reviews live host', () => {
             const prefix = 'reviews:row';
             await vi.waitFor(() => expect(screen.findHostByTestId(`${prefix}:finished`)).not.toBeNull());
             expect(screen.findHostByTestId(`${prefix}:elsewhere`)).not.toBeNull();
+            if (olderHome) {
+                expect(screen.getTextContent()).not.toContain(t('settingsProviders.compatibility.verified'));
+                expect(screen.getTextContent()).not.toContain(t('sessionWork.allResults.changed'));
+            }
             await vi.waitFor(() => {
                 for (const [, name] of sourceNames) expect(screen.getTextContent()).toContain(name);
             });
             expect(screen.findAllHostsByTestId(width === 390 ? 'reviews:header' : 'reviews:scope-line')).toHaveLength(1);
             const reads = () => homes.requests.slice(before);
-            expect(reads().filter(request => request.path === '/v1/reviews/list').map(request => request.input)).toEqual([
+            expect(reads().filter(request => request.path.split('?')[0] === '/v1/reviews/list').map(request => request.input)).toEqual([
                 { limit: 50 },
             ]);
             const paths = () => reads().map(request => new URL(request.path, serverUrl).pathname);
@@ -592,7 +604,7 @@ describe('/reviews live host', () => {
             expect(screen.findHostByTestId(`${prefix}:needs`)).not.toBeNull();
             await act(async () => { screen.changeTextByTestId('reviews:search', ''); });
             await vi.waitFor(() => expect(screen.findHostByTestId(`${prefix}:finished`)).not.toBeNull());
-            expect(reads().filter(request => request.path === '/v1/reviews/list')).toHaveLength(1);
+            expect(reads().filter(request => request.path.split('?')[0] === '/v1/reviews/list')).toHaveLength(1);
             expect(reads().filter(request => /comments|machine|rpc/.test(request.path))).toEqual([]);
             for (const item of items) expect(storage.getState().artifacts[item.reviewId]?.body).toBeUndefined();
             await screen.update(page(false));
@@ -607,6 +619,292 @@ describe('/reviews live host', () => {
             const input = reads().find(request => request.path === '/v1/projects/sources/read')?.input as { sourceIds?: string[] } | undefined;
             expect(input?.sourceIds?.slice().sort()).toEqual(sourceNames.map(([id]) => id).sort());
         } finally { await screen.unmount(); await connection.dispose(); }
+    });
+    it('opens the bundled exact round through the Account and renders its title without a second Artifact read', async () => {
+        const serverUrl = 'https://review-evidence.example';
+        const serverId = await homes.addHome({ serverUrl, name: 'Review evidence', accountId: 'alice', currentAccount: true });
+        const reviewId = 'addressed-review';
+        const scope = { serverId, accountId: 'alice' };
+        const subject = { comparisonId: 'a'.repeat(64), source: { kind: 'pullRequest' as const,
+            locator: { providerId: 'github', repository: 'example/original', number: 17, headOid: 'a'.repeat(40) } } };
+        const address = { reviewId, roundOrdinal: 1 };
+        const oldRound = { ordinal: 1, reviewerIds: ['reviewer'], runs: [], startedAt: 1, finishedAt: 2, state: 'completed',
+            comparisonId: subject.comparisonId, reviewedHead: subject.source.locator.headOid,
+            comparisonCapture: { target: { kind: 'machine', machineId: 'machine' }, input: { cwd: '/repo', ...subject } },
+            subjectCoverage: { scope: 'whole', independent: true, filesRead: 10, totalFiles: 10 } };
+        homes.artifacts(serverId).replaceStoredRow({ id: reviewId, ownerAccountId: 'alice', access: 'owner',
+            publicAudience: 'none', encryptionMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1,
+            createdAt: 1, updatedAt: 2, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+            header: encodePlainArtifactStoredContent({ kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId, title: 'Addressed review' }),
+            body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, rounds: [oldRound, {
+                ordinal: 2, reviewerIds: ['reviewer'], runs: [], startedAt: 3, finishedAt: null, state: 'running',
+            }] }) }) });
+        homes.answer(serverId, 'POST /v1/reviews/list', { select: (_rawInput, request) => {
+            const ordinal = new URL(request.url).searchParams.has('includeRoundEvidence') ? 2 : 1;
+            return { body: { items: [{ reviewId, projectSourceId: null, workflowId: null, subjectKind: 'pull_request',
+                sourceKind: 'direct', state: 'running', currentRoundOrdinal: 2, startedAt: 3, finishedAt: null,
+                createdAt: 1, updatedAt: 3, counts: { total: 0, needsDecision: 0 },
+                needsYou: { reviewId, roundOrdinal: 2, reason: 'review_needs_you', needsYou: false,
+                    requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false },
+                roundEvidence: { contentArtifact: homes.artifacts(serverId).read(reviewId),
+                    rounds: [{ roundOrdinal: ordinal, requiredRepliesSettled: true, changesRequested: false, hasOpenFinding: false }] },
+            }], cursor: null } };
+        } });
+        const connection = await restoreServerAccountForTest({ serverUrl, accountId: 'alice', request: homes.request });
+        storage.getState().deleteArtifact(reviewId);
+        const before = homes.requests.length;
+        const screen = await renderScreen(<PluginSurfaceFocusEligibilityProvider active presentationActive>
+            <WorkspaceRouteBody />
+        </PluginSurfaceFocusEligibilityProvider>);
+        try {
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Addressed review'));
+            const key = reviewRoundEvidenceKeyV1(address);
+            const result = await readReviewList(scope, { reviewIds: [reviewId], includeRoundEvidence: [address], limit: 50 },
+                new AbortController().signal);
+            expect(result.kind === 'completed' && result.value.evidenceByRound?.get(key)).toMatchObject({
+                kind: 'checked', roundOrdinal: 1, outcome: 'completed', coverage: { filesRead: 10, totalFiles: 10 },
+            });
+            expect(homes.requests.slice(before).filter(request => request.path === '/v1/artifacts/read')).toEqual([]);
+        } finally { await screen.unmount(); await connection.dispose(); }
+    });
+    it('uses the existing SCM observations for two mounted Reviews and drops evidence when an observation goes away', async () => {
+        const serverUrl = 'https://review-observations.example';
+        const serverId = await homes.addHome({ serverUrl, name: 'Review observations', accountId: 'alice', currentAccount: true });
+        const machineId = 'machine';
+        const reviewedHead = 'a'.repeat(40);
+        const providerId = 'happier.scm.forge.github/github';
+        const reviews = ['first', 'second'].map(name => ({
+            reviewId: `review-${name}`, rootPath: `/workspace/${name}`, repository: `owner/${name}`,
+        }));
+        const items = reviews.map(({ reviewId, rootPath, repository }): ReviewListResponseV1['items'][number] => {
+            const comparisonId = 'a'.repeat(64);
+            const source = { kind: 'pullRequest', locator: { providerId: 'github', repository,
+                number: 17, headOid: reviewedHead } };
+            homes.artifacts(serverId).replaceStoredRow({ id: reviewId, ownerAccountId: 'alice', access: 'owner',
+                publicAudience: 'none', encryptionMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1,
+                createdAt: 1, updatedAt: 2, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                header: encodePlainArtifactStoredContent({ kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId, title: reviewId }),
+                body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, rounds: [{
+                    ordinal: 1, reviewerIds: ['reviewer'], runs: [], startedAt: 1, finishedAt: 2, state: 'completed',
+                    comparisonId, reviewedHead, comparisonCapture: { target: { kind: 'machine', machineId },
+                        input: { cwd: rootPath, comparisonId, source } },
+                    subjectCoverage: { scope: 'whole', independent: true, filesRead: 2, totalFiles: 2 },
+                }] }) }) });
+            return { reviewId, projectSourceId: null, workflowId: null, subjectKind: 'pull_request',
+                sourceKind: 'direct', state: 'completed', currentRoundOrdinal: 1, startedAt: 1, finishedAt: 2,
+                createdAt: 1, updatedAt: 2, counts: { total: 0, needsDecision: 0 },
+                needsYou: { reviewId, roundOrdinal: 1, reason: 'review_needs_you', needsYou: false,
+                    requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false },
+                roundEvidence: { contentArtifact: homes.artifacts(serverId).read(reviewId),
+                    rounds: [{ roundOrdinal: 1, requiredRepliesSettled: true, changesRequested: false, hasOpenFinding: false }] } };
+        });
+        homes.answer(serverId, 'POST /v1/reviews/list', { select: (_rawInput, request) => {
+            expect(new URL(request.url).searchParams.get('includeRoundEvidence')).toBe('true');
+            return { body: { items, cursor: null } };
+        } });
+        const connection = await restoreServerAccountForTest({ serverUrl, accountId: 'alice', request: homes.request });
+        const scope = (rootPath: string) => ({ serverId, machineId, rootPath });
+        const snapshotFor = ({ rootPath, repository }: typeof reviews[number], headSha: string) => {
+            const provider = { id: providerId, kind: 'github', displayName: 'Forge', baseUrl: 'https://github.com',
+                nameWithOwner: repository, repositoryWebUrl: `https://github.com/${repository}` };
+            const now = Date.now();
+            return ScmWorkingSnapshotSchema.parse({
+                projectKey: `${machineId}:${rootPath}`, fetchedAt: now,
+                repo: { isRepo: true, rootPath, backendId: 'git', mode: '.git' },
+                capabilities: createScmCapabilities({ readStatus: true, readPullRequestStatus: true }),
+                branch: { head: 'work', upstream: null, ahead: 0, behind: 0, detached: false },
+                hasConflicts: false, entries: [],
+                totals: { includedFiles: 0, pendingFiles: 0, untrackedFiles: 0, includedAdded: 0,
+                    includedRemoved: 0, pendingAdded: 0, pendingRemoved: 0 },
+                pullRequestStatus: { provider, headBranch: 'work', baseBranch: 'main', authState: 'authenticated',
+                    checkedAt: now, cacheTtlMs: 30000,
+                    openPullRequest: { provider, number: 17, title: 'Changes', url: `https://github.com/${repository}/pull/17`,
+                        headSha, headBranch: 'work', baseBranch: 'main', state: 'open' } },
+            });
+        };
+        const snapshots = new Map(reviews.map((review, index) => [review.rootPath,
+            snapshotFor(review, index === 0 ? reviewedHead : 'b'.repeat(40))]));
+        const changes = new Map<string, ReturnType<typeof createDeferred<ScmWorkspaceWatchResponse>>>();
+        const scmReads: string[] = [];
+        const { scmStatusSync } = await import('@/scm/scmStatusSync');
+        const transport = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc');
+        const originalCall = transport.machineRpcWithServerScope;
+        const { createServerScopedMachineRpcBoundaryMock } = await import('@/dev/testkit/mocks/serverScopedRpc');
+        const boundary = createServerScopedMachineRpcBoundaryMock(async request => {
+            if (request.machineId !== machineId || request.serverId !== serverId) return originalCall(request);
+            if (request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT) {
+                const { cwd } = request.payload as { cwd: string };
+                scmReads.push(cwd);
+                return { success: true, snapshot: snapshots.get(cwd) };
+            }
+            if (request.method !== RPC_METHODS.SCM_WORKSPACE_WATCH) return originalCall(request);
+            const { directory, observationOnly, sinceRevision } = request.payload as ScmWorkspaceWatchRequest;
+            if (!observationOnly && sinceRevision === undefined) return { status: 'ready', revision: 1 };
+            const pending = createDeferred<ScmWorkspaceWatchResponse>(request.signal);
+            if (!observationOnly) changes.set(directory, pending);
+            return await pending.promise;
+        });
+        const rpc = vi.spyOn(transport, 'machineRpcWithServerScope').mockImplementation(boundary.machineRpcWithServerScope);
+        for (const { rootPath } of reviews) await scmStatusSync.invalidateFromUserAndAwait(scope(rootPath));
+        const releases = reviews.map(({ rootPath }) => scmStatusSync.retainAutoRefresh({
+            scope: scope(rootPath), intervalMs: 0, refreshOnRetain: false,
+        }));
+        await vi.waitFor(() => expect(changes.size).toBe(2));
+        for (const { rootPath } of reviews) await scmStatusSync.getWorkspaceSync(scope(rootPath)).awaitQueue();
+        const readCount = scmReads.length;
+        const before = homes.requests.length;
+        const screen = await renderScreen(<PluginSurfaceFocusEligibilityProvider active presentationActive>
+            <WorkspaceRouteBody />
+        </PluginSurfaceFocusEligibilityProvider>);
+        try {
+            await reportCollectionLayout(screen, 'reviews:list');
+            const label = (name: string) => screen.findHostByTestId(`reviews:row:review-${name}`)?.props.accessibilityLabel;
+            const verified = t('settingsProviders.compatibility.verified');
+            const changed = t('sessionWork.allResults.changed');
+            await waitForHomeGovernance(() => expect(label('first')).toContain('review-first'));
+            expect(label('first')).toContain(verified);
+            expect(label('second')).toContain(changed);
+            await act(async () => {
+                const second = reviews[1];
+                snapshots.set(second.rootPath, snapshotFor(second, reviewedHead));
+                changes.get(second.rootPath)!.resolve({ status: 'changed', revision: 2 });
+                await flushHookEffects();
+                await scmStatusSync.getWorkspaceSync(scope(second.rootPath)).awaitQueue();
+            });
+            expect(label('second')).toContain(verified);
+            const releaseFirst = releases.shift()!;
+            await act(async () => releaseFirst());
+            expect(storage.getState().getWorkspaceScmSnapshot(scope(reviews[0].rootPath))).not.toBeNull();
+            expect(label('first')).not.toContain(verified);
+            expect(label('first')).not.toContain(changed);
+            expect(label('second')).toContain(verified);
+            expect(scmReads.slice(readCount)).toEqual([reviews[1].rootPath]);
+            const requests = homes.requests.slice(before);
+            expect(requests.filter(request => request.path.split('?')[0] === '/v1/reviews/list')).toHaveLength(1);
+            expect(requests.filter(request => /artifacts\/read|\/rpc(?:\/|\?|$)/.test(request.path))).toEqual([]);
+        } finally {
+            await screen.unmount();
+            for (const release of releases) release();
+            for (const { rootPath } of reviews) storage.getState().updateWorkspaceScmSnapshot(scope(rootPath), null);
+            rpc.mockRestore();
+            await connection.dispose();
+        }
+    });
+    it('withholds a cached PR head until the newly enrolled watch confirms its snapshot', async () => {
+        const serverUrl = 'https://review-observations.example';
+        const serverId = await homes.addHome({ serverUrl, name: 'Review observations', accountId: 'alice', currentAccount: true });
+        const machineId = 'machine';
+        const reviewedHead = 'a'.repeat(40);
+        const providerId = 'happier.scm.forge.github/github';
+        const reviews = ['first', 'second'].map(name => ({
+            reviewId: `review-${name}`, rootPath: `/workspace/${name}`, repository: `owner/${name}`,
+        }));
+        const items = reviews.map(({ reviewId, rootPath, repository }): ReviewListResponseV1['items'][number] => {
+            const comparisonId = 'a'.repeat(64);
+            const source = { kind: 'pullRequest', locator: { providerId: 'github', repository,
+                number: 17, headOid: reviewedHead } };
+            homes.artifacts(serverId).replaceStoredRow({ id: reviewId, ownerAccountId: 'alice', access: 'owner',
+                publicAudience: 'none', encryptionMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1,
+                createdAt: 1, updatedAt: 2, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                header: encodePlainArtifactStoredContent({ kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId, title: reviewId }),
+                body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, rounds: [{
+                    ordinal: 1, reviewerIds: ['reviewer'], runs: [], startedAt: 1, finishedAt: 2, state: 'completed',
+                    comparisonId, reviewedHead, comparisonCapture: { target: { kind: 'machine', machineId },
+                        input: { cwd: rootPath, comparisonId, source } },
+                    subjectCoverage: { scope: 'whole', independent: true, filesRead: 2, totalFiles: 2 },
+                }] }) }) });
+            return { reviewId, projectSourceId: null, workflowId: null, subjectKind: 'pull_request',
+                sourceKind: 'direct', state: 'completed', currentRoundOrdinal: 1, startedAt: 1, finishedAt: 2,
+                createdAt: 1, updatedAt: 2, counts: { total: 0, needsDecision: 0 },
+                needsYou: { reviewId, roundOrdinal: 1, reason: 'review_needs_you', needsYou: false,
+                    requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false },
+                roundEvidence: { contentArtifact: homes.artifacts(serverId).read(reviewId),
+                    rounds: [{ roundOrdinal: 1, requiredRepliesSettled: true, changesRequested: false, hasOpenFinding: false }] } };
+        });
+        homes.answer(serverId, 'POST /v1/reviews/list', { select: (_rawInput, request) => {
+            expect(new URL(request.url).searchParams.get('includeRoundEvidence')).toBe('true');
+            return { body: { items, cursor: null } };
+        } });
+        const connection = await restoreServerAccountForTest({ serverUrl, accountId: 'alice', request: homes.request });
+        const scope = (rootPath: string) => ({ serverId, machineId, rootPath });
+        const snapshotFor = ({ rootPath, repository }: typeof reviews[number], headSha: string) => {
+            const provider = { id: providerId, kind: 'github', displayName: 'Forge', baseUrl: 'https://github.com',
+                nameWithOwner: repository, repositoryWebUrl: `https://github.com/${repository}` };
+            const now = Date.now();
+            return ScmWorkingSnapshotSchema.parse({
+                projectKey: `${machineId}:${rootPath}`, fetchedAt: now,
+                repo: { isRepo: true, rootPath, backendId: 'git', mode: '.git' },
+                capabilities: createScmCapabilities({ readStatus: true, readPullRequestStatus: true }),
+                branch: { head: 'work', upstream: null, ahead: 0, behind: 0, detached: false },
+                hasConflicts: false, entries: [],
+                totals: { includedFiles: 0, pendingFiles: 0, untrackedFiles: 0, includedAdded: 0,
+                    includedRemoved: 0, pendingAdded: 0, pendingRemoved: 0 },
+                pullRequestStatus: { provider, headBranch: 'work', baseBranch: 'main', authState: 'authenticated',
+                    checkedAt: now, cacheTtlMs: 30000,
+                    openPullRequest: { provider, number: 17, title: 'Changes', url: `https://github.com/${repository}/pull/17`,
+                        headSha, headBranch: 'work', baseBranch: 'main', state: 'open' } },
+            });
+        };
+        const snapshots = new Map(reviews.map((review, index) => [review.rootPath,
+            snapshotFor(review, index === 0 ? reviewedHead : 'b'.repeat(40))]));
+        const changes = new Map<string, ReturnType<typeof createDeferred<ScmWorkspaceWatchResponse>>>();
+        const scmReads: string[] = [];
+        const firstWatchRead = createDeferred<void>();
+        let holdFirstWatchRead = false;
+        const { scmStatusSync } = await import('@/scm/scmStatusSync');
+        const transport = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc');
+        const originalCall = transport.machineRpcWithServerScope;
+        const { createServerScopedMachineRpcBoundaryMock } = await import('@/dev/testkit/mocks/serverScopedRpc');
+        const boundary = createServerScopedMachineRpcBoundaryMock(async request => {
+            if (request.machineId !== machineId || request.serverId !== serverId) return originalCall(request);
+            if (request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT) {
+                const { cwd } = request.payload as { cwd: string };
+                scmReads.push(cwd);
+                if (holdFirstWatchRead && cwd === reviews[0].rootPath) await firstWatchRead.promise;
+                return { success: true, snapshot: snapshots.get(cwd) };
+            }
+            if (request.method !== RPC_METHODS.SCM_WORKSPACE_WATCH) return originalCall(request);
+            const { directory, observationOnly, sinceRevision } = request.payload as ScmWorkspaceWatchRequest;
+            if (!observationOnly && sinceRevision === undefined) return { status: 'ready', revision: 1 };
+            const pending = createDeferred<ScmWorkspaceWatchResponse>(request.signal);
+            if (!observationOnly) changes.set(directory, pending);
+            return await pending.promise;
+        });
+        const rpc = vi.spyOn(transport, 'machineRpcWithServerScope').mockImplementation(boundary.machineRpcWithServerScope);
+        for (const { rootPath } of reviews) await scmStatusSync.invalidateFromUserAndAwait(scope(rootPath));
+        holdFirstWatchRead = true;
+        snapshots.set(reviews[0].rootPath, snapshotFor(reviews[0], 'b'.repeat(40)));
+        const releases = reviews.map(({ rootPath }) => scmStatusSync.retainAutoRefresh({
+            scope: scope(rootPath), intervalMs: 0, refreshOnRetain: false,
+        }));
+        await vi.waitFor(() => expect(changes.size).toBe(2));
+        await scmStatusSync.getWorkspaceSync(scope(reviews[1].rootPath)).awaitQueue();
+        await vi.waitFor(() => expect(scmReads.filter(path => path === reviews[0].rootPath)).toHaveLength(2));
+        const screen = await renderScreen(<PluginSurfaceFocusEligibilityProvider active presentationActive>
+            <WorkspaceRouteBody />
+        </PluginSurfaceFocusEligibilityProvider>);
+        try {
+            await reportCollectionLayout(screen, 'reviews:list');
+            const label = (name: string) => screen.findHostByTestId(`reviews:row:review-${name}`)?.props.accessibilityLabel;
+            const verified = t('settingsProviders.compatibility.verified');
+            const changed = t('sessionWork.allResults.changed');
+            await waitForHomeGovernance(() => expect(label('first')).toContain('review-first'));
+            expect(label('second')).toContain(changed);
+            expect(label('first')).not.toContain(verified);
+            expect(label('first')).not.toContain(changed);
+            await act(async () => {
+                firstWatchRead.resolve(undefined);
+                await scmStatusSync.getWorkspaceSync(scope(reviews[0].rootPath)).awaitQueue();
+            });
+            expect(label('first')).toContain(changed);
+        } finally {
+            firstWatchRead.resolve(undefined);
+            await screen.unmount();
+            for (const release of releases) release();
+            for (const { rootPath } of reviews) storage.getState().updateWorkspaceScmSnapshot(scope(rootPath), null);
+            rpc.mockRestore();
+            await connection.dispose();
+        }
     });
     it.each([{ width: 390, round: 1, state: 'completed' }, { width: 390, round: 3, state: 'completed' },
         { width: 1440, round: 3, state: 'completed' }, { width: 390, round: 3, state: 'running' }] as const)(
@@ -722,7 +1020,7 @@ describe('/reviews live host', () => {
             await screen.update(page(true));
             await waitForHomeGovernance(() => expect(screen.findByTestId('reviews:list')).not.toBeNull());
             await waitForHomeGovernance(() => expect(reads).toBe(1));
-            const key = reviewListKey({ serverId, accountId: 'alice' }, { limit: 50 });
+            const key = reviewListKey({ serverId, accountId: 'alice' }, { limit: 50, includeRoundEvidence: true });
             await waitForHomeGovernance(() => expect(getReviewListSnapshot(key).items?.[0]?.reviewId).toBe('review-live'));
             await reportCollectionLayout(screen, 'reviews:list');
             await waitForHomeGovernance(() => expect(screen.findHostByTestId('reviews:row:review-live')).not.toBeNull());
@@ -926,9 +1224,9 @@ describe('/reviews live host', () => {
             const southQuery = queries.at(-1)!;
             const requestedBeforeReopen = queries.length;
             await screen.unmount();
-            retireReviewList(reviewListKey(scope, southQuery));
+            retireReviewList(reviewListKey(scope, { ...southQuery, includeRoundEvidence: true }));
             const previousNorth = queries.filter(query => query.projectSourceId === north.id).at(-1);
-            if (previousNorth) retireReviewList(reviewListKey(scope, previousNorth));
+            if (previousNorth) retireReviewList(reviewListKey(scope, { ...previousNorth, includeRoundEvidence: true }));
             await sync.refreshAccountSettingsFromServer(persisted.version, scope);
             screen = await renderScreen(page());
             await waitForHomeGovernance(() => expect(queries.length).toBeGreaterThan(requestedBeforeReopen));
@@ -1103,7 +1401,7 @@ describe('/reviews live host', () => {
             await screen.unmount();
             // The Review no longer matches the Release filter when the person reopens the saved view.
             currentState = 'partial';
-            retireReviewList(reviewListKey(scope, releaseQuery));
+            retireReviewList(reviewListKey(scope, { ...releaseQuery, includeRoundEvidence: true }));
             screen = await renderScreen(page());
             await waitForHomeGovernance(() => expect(queries.length).toBeGreaterThan(beforeReload));
             expect(queries.at(-1)).toEqual(releaseQuery);
@@ -1166,8 +1464,8 @@ describe('/reviews live host', () => {
             expect(screen.findByTestId('reviews:add')).not.toBeNull();
             // An active local query remains a recovery path after the server refreshes the default view to empty.
             serverItems = [];
-            const key = reviewListKey({ serverId, accountId: 'alice' }, { limit: 50 });
-            await act(async () => { await refreshReviewList({ serverId, accountId: 'alice' }, { limit: 50 }); });
+            const key = reviewListKey({ serverId, accountId: 'alice' }, { limit: 50, includeRoundEvidence: true });
+            await act(async () => { await refreshReviewList({ serverId, accountId: 'alice' }, { limit: 50, includeRoundEvidence: true }); });
             await waitForHomeGovernance(() => expect(getReviewListSnapshot(key).items).toEqual([]));
             expect(screen.findHostByTestId('reviews:search')?.props.value).toBe('not in the loaded Reviews');
             expect(screen.findByTestId('reviews:search-scope')).not.toBeNull();
@@ -1176,7 +1474,7 @@ describe('/reviews live host', () => {
             expect(screen.findByTestId('reviews:add')).not.toBeNull();
             // Closing the search takes its query with it.
             serverItems = loadedItems;
-            await act(async () => { await refreshReviewList({ serverId, accountId: 'alice' }, { limit: 50 }); });
+            await act(async () => { await refreshReviewList({ serverId, accountId: 'alice' }, { limit: 50, includeRoundEvidence: true }); });
             await waitForHomeGovernance(() => expect(getReviewListSnapshot(key).items?.[0]?.reviewId).toBe('review-repo'));
             await screen.pressByTestIdAsync('reviews:search:close');
             await waitForHomeGovernance(() => expect(screen.findHostByTestId('reviews:row:review-repo')).not.toBeNull());

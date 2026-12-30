@@ -60,6 +60,7 @@ import {
 import { t } from '@/text';
 
 import { useReviewList } from '../useReviewList';
+import { useObservedReviewListEvidence } from './useObservedReviewListEvidence';
 import { reviewSubjectLabel } from './reviewSubjectLabel';
 
 export { reviewSubjectLabel } from './reviewSubjectLabel';
@@ -126,6 +127,7 @@ export function useReviewsCollectionView(
     (): ReviewListRequestV1 => ({
       ...(binding.filters as ReviewListFilterV1),
       limit: 50,
+      ...(!homePreview ? { includeRoundEvidence: true as const } : {}),
       ...(reviewSpaceTakesMembers(activeSpace)
         ? {
             spaceId: activeSpace.id,
@@ -133,7 +135,7 @@ export function useReviewsCollectionView(
           }
         : {}),
     }),
-    [activeSpace, binding.filters],
+    [activeSpace, binding.filters, homePreview],
   );
   // The default query stands until a saved space binds; a bound non-default space then asks once for its own rows.
   const list = useReviewList(request, { enabled: presented });
@@ -155,26 +157,34 @@ export function useReviewsCollectionView(
       ...loaded.filter(item => !needsPerson(item) && item.state === 'running'),
     ];
   }, [homePreview, list.items, waits]);
-  const artifactIds = React.useMemo(() => {
-    if (!candidates) return EMPTY_REVIEW_IDS;
-    const relevant = homePreview && !needle ? candidates.slice(0, HOME_REVIEWS_PREVIEW_ROWS) : candidates;
-    return relevant.map(item => item.reviewId);
-  }, [candidates, homePreview, needle]);
-  const openedTitles = useArtifactTitleProjections(list.scope, artifactIds, presented, openLatest ? artifactIds[0] : undefined);
-  const openedSubjects = useOpenedArtifactHeaderProjections(list.scope, artifactIds, artifact => {
+  const titleRows = React.useMemo(() => homePreview && !needle
+    ? candidates?.slice(0, HOME_REVIEWS_PREVIEW_ROWS) : candidates, [candidates, homePreview, needle]);
+  const missingTitleIds = React.useMemo(() => titleRows?.filter(item => item.openedTitle === undefined)
+    .map(item => item.reviewId) ?? EMPTY_REVIEW_IDS, [titleRows]);
+  const openedTitles = useArtifactTitleProjections(list.scope, missingTitleIds, presented,
+    openLatest ? titleRows?.[0]?.reviewId : undefined);
+  const openedSubjects = useOpenedArtifactHeaderProjections(list.scope, missingTitleIds, artifact => {
     const subject = ReviewArtifactHeaderV1Schema.shape.comparisonSubjectKind.safeParse(artifact.rawHeader?.comparisonSubjectKind);
     return subject.success ? subject.data : undefined;
   });
-  const titles = React.useMemo(() => new Map(artifactIds.map((id, index) =>
-    [id, openedTitles[index]] as const)), [artifactIds, openedTitles]);
+  const titles = React.useMemo(() => {
+    const byId = new Map<string, string | null | undefined>(missingTitleIds.map((id, index) => [id, openedTitles[index]]));
+    for (const row of titleRows ?? []) {
+      if (row.openedTitle !== undefined) byId.set(row.reviewId, row.openedTitle);
+    }
+    return byId;
+  }, [titleRows, missingTitleIds, openedTitles]);
   const comparisonSubjects = React.useMemo(() => {
     const subjects = new Map<string, NonNullable<ReviewArtifactV1['comparisonSubjectKind']>>();
-    artifactIds.forEach((id, index) => {
+    missingTitleIds.forEach((id, index) => {
       const subject = openedSubjects[index];
       if (subject) subjects.set(id, subject);
     });
+    for (const row of titleRows ?? []) {
+      if (row.comparisonSubjectKind) subjects.set(row.reviewId, row.comparisonSubjectKind);
+    }
     return subjects;
-  }, [artifactIds, openedSubjects]);
+  }, [titleRows, missingTitleIds, openedSubjects]);
   useCurrentUiContextLocalCommands(focused && commandOwner ? [{
     key: 'reviews.view',
     title: t('sessionsList.filterButton'),
@@ -189,8 +199,9 @@ export function useReviewsCollectionView(
       reviewRowWords(item, titles.get(item.reviewId)).toLowerCase().includes(needle),
     ) : candidates,
   [candidates, needle, titles]);
-  const items = React.useMemo(() => homePreview && filtered
+  const visible = React.useMemo(() => homePreview && filtered
     ? filtered.slice(0, HOME_REVIEWS_PREVIEW_ROWS) : filtered, [filtered, homePreview]);
+  const items = useObservedReviewListEvidence(presented && !homePreview ? list.scope?.serverId : undefined, visible);
   const matchingCount = filtered?.length ?? 0;
   return React.useMemo(() => ({
     focused,

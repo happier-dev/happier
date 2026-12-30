@@ -1,14 +1,14 @@
 import { z } from 'zod/mini';
 import {
-    ReviewCommentReadErrorV1Schema, ReviewListRequestV1Schema, ReviewListResponseV1Schema,
+    ReviewCommentReadErrorV1Schema, REVIEW_LIST_ROUND_EVIDENCE_QUERY_V1, ReviewListHttpBodyV1Schema, ReviewListResponseV1Schema,
     REVIEW_GET_CONTENT_ARTIFACT_QUERY_V1, REVIEW_GET_HEADER_ARTIFACT_QUERY_V1, ReviewGetHttpBodyV1Schema, ReviewGetHttpResponseV1Schema,
     REVIEW_GET_KNOWN_CONTENT_ARTIFACT_TAG_QUERY_V1, ReviewContentArtifactTagV1Schema, computeReviewContentArtifactTagV1,
     ReviewHistoryRequestV1Schema, ReviewHistoryResponseV1Schema,
 } from '@happier-dev/protocol/reviews/reviewListV1';
-import { isApiTokenGrantRestrictedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { isApiTokenGrantActionAllowedV1, isApiTokenGrantRestrictedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { isSealedLimitedTokenReviewIdV1, matchesSealedLimitedTokenReviewIdV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { ReviewHumanErrorV1Schema } from '@happier-dev/protocol/reviews/reviewHumanV1';
-import { REVIEW_CREATION_AUDIENCE_PREVIEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { REVIEW_CREATION_AUDIENCE_PREVIEW_ACTION_ID_V1, REVIEW_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ReviewCreationAudienceErrorV1Schema,
     ReviewCreationAudienceRequestV1Schema, ReviewCreationAudienceV1Schema } from '@happier-dev/protocol/reviews/reviewCreationAudienceV1';
 import { TeamErrorCodeV1Schema, TeamErrorV1Schema, teamErrorHttpStatusV1 } from '@happier-dev/protocol/teams/errors';
@@ -92,6 +92,15 @@ export async function readAdmittedReviewGetInTx(tx: Tx, input: Readonly<{
 }
 
 /** The Artifact query owner authorizes metadata; transport supplies only the authenticated Account. */
+function canReadReviewContent(request: {
+    apiTokenPrincipal?: Readonly<{ grant: Parameters<typeof isApiTokenGrantRestrictedV1>[0] }>;
+    externalActionExecutionAuthorizationBinding?: Parameters<typeof matchesSealedLimitedTokenReviewIdV1>[0];
+}, reviewId: string) {
+    return !isSealedLimitedTokenReviewIdV1(reviewId) || !request.apiTokenPrincipal
+        || !isApiTokenGrantRestrictedV1(request.apiTokenPrincipal.grant)
+        || matchesSealedLimitedTokenReviewIdV1(request.externalActionExecutionAuthorizationBinding, reviewId);
+}
+
 export function registerReviewReadRoutes(app: Fastify) {
     // This preview is advisory. Executable Review starts admit policy at the writer.
     app.post(homeDomainActionPathForMethod(REVIEW_CREATION_AUDIENCE_PREVIEW_ACTION_ID_V1, 'POST'), {
@@ -115,12 +124,20 @@ export function registerReviewReadRoutes(app: Fastify) {
         config: { allowApiToken: true, allowAdmittedRemoteMcpAction: 'reviews.list' },
         preHandler: app.authenticate,
         attachValidation: true,
-        schema: { body: ReviewListRequestV1Schema, response: { 200: ReviewListResponseV1Schema, ...errorResponses } },
+        schema: { body: ReviewListHttpBodyV1Schema,
+            querystring: z.object({ [REVIEW_LIST_ROUND_EVIDENCE_QUERY_V1]: z.optional(z.literal('true')) }),
+            response: { 200: ReviewListResponseV1Schema, ...errorResponses } },
     }, async (request, reply) => {
         if (request.validationError) return reply.code(400).send({ error: 'review_comment_invalid_request' });
         try {
             return reply.send(await inReadSnapshot(tx => listReviewsInTx(tx, {
                 ...request.body, actorAccountId: request.userId, authentication: readSessionAccessAuthenticationFromRequest(request),
+                // The list carries evidence only to a token that may also open the Review itself.
+                includeRoundEvidence: request.body.includeRoundEvidence
+                    ?? (request.query[REVIEW_LIST_ROUND_EVIDENCE_QUERY_V1] === 'true' ? true : undefined),
+                canReadEvidence: reviewId => (!request.apiTokenPrincipal
+                    || isApiTokenGrantActionAllowedV1(request.apiTokenPrincipal.grant, REVIEW_GET_ACTION_ID_V1))
+                    && canReadReviewContent(request, reviewId),
             })));
         } catch (error) { sendReadError(reply, error); return reply; }
     });
@@ -138,9 +155,7 @@ export function registerReviewReadRoutes(app: Fastify) {
         },
     }, async (request, reply) => {
         if (request.validationError) return reply.code(400).send({ error: 'review_invalid_request' });
-        if (isSealedLimitedTokenReviewIdV1(request.body.reviewId) && request.apiTokenPrincipal
-            && isApiTokenGrantRestrictedV1(request.apiTokenPrincipal.grant)
-            && !matchesSealedLimitedTokenReviewIdV1(request.externalActionExecutionAuthorizationBinding, request.body.reviewId)) {
+        if (!canReadReviewContent(request, request.body.reviewId)) {
             return reply.code(404).send({ error: 'review_not_found' });
         }
         try {

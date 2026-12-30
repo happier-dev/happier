@@ -11,6 +11,18 @@ import { SessionRuntimeIssueV1Schema } from '../sessions/control/runtimeIssueV1.
 import { projectSessionRuntimeIssueMetadataV1 } from '../sessions/control/runtimeIssueMetadataV1.js';
 import type { ExecutionRunPublicState } from '../execution/runs/responseSchemas.js';
 import { ActionExecuteFailureSchema } from '../actions/actionExecutionResult.js';
+import { ScmCommitOidSchema } from '../scm/commitPublication.js';
+
+/** Compare the observed PR head with the sealed head of the round. */
+export function projectReviewHeadCurrentnessV1(
+  reviewedHead: string | undefined, observedHead: string | undefined,
+): 'unknown' | 'current' | 'changed' {
+  if (!reviewedHead || !observedHead) return 'unknown';
+  if (reviewedHead === observedHead) return 'current';
+  const normalized = reviewedHead.toLowerCase();
+  return normalized === observedHead.toLowerCase() && ScmCommitOidSchema.safeParse(normalized).success
+    ? 'current' : 'changed';
+}
 
 /** Reviewer narrative, questions, assumptions and result evidence shown by Review detail. */
 export const ReviewQuestionSummaryV1Schema = lazyZodSchema(() => z.strictObject({

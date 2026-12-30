@@ -202,7 +202,8 @@ class ProjectManager {
         return () => { this.scmSnapshotListeners.delete(subscription); };
     }
 
-    private publishScmSnapshotChange(key: ProjectKey): void {
+    /** Publish a checkout snapshot or a change in its SCM observation. */
+    publishScmSnapshotChange(key: ProjectKey): void {
         const scopeKey = this.getProjectKeyString(key);
         for (const subscription of [...this.scmSnapshotListeners]) {
             if (subscription.scopeKeys.has(scopeKey)) subscription.listener(scopeKey);
