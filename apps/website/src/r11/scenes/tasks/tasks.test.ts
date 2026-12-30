@@ -21,7 +21,7 @@ const press = (section: Element, name: string) => [...section.querySelectorAll<H
 const line = (section: Element) => section.querySelector('.tk-say span')!.textContent!;
 
 it('reads completely before a script runs', () => {
-    for (const id of ['start', 'plan-card', 'picture', 'job-page', 'order', 'hand-over', 'on-your-phone', 'change', 'issues', 'again', 'more', 'details', 'faq']) expect(document.getElementById(id), id).not.toBeNull();
+    for (const id of ['start', 'plan-card', 'picture', 'job-page', 'order', 'hand-over', 'on-your-phone', 'ask-a-person', 'their-answer', 'change', 'issues', 'again', 'more', 'details', 'faq']) expect(document.getElementById(id), id).not.toBeNull();
     for (const text of ['14 others wait for that one', 'Which payment company?', 'The kettle waits for 15 things.', 'SHOP-44', 'Third tree']) expect(document.body.textContent).toContain(text);
     expect(document.querySelectorAll('h1')).toHaveLength(1);
 });
@@ -43,6 +43,26 @@ it('starts an agent at once and only asks a person, and there is always exactly 
     press(section, 'Priya');
     expect(line(section)).toContain('nothing starts by itself');
     expect(holders()).toBe(1);
+});
+
+it('lets a person take a task alone or with others watching, or say not now, and the task comes back', () => {
+    vi.useFakeTimers();
+    const section = open('ask-a-person'), scene = section.querySelector<HTMLElement>('.gr')!, finish = section.querySelector<HTMLButtonElement>('.gr__go')!;
+    press(section, 'Not now');
+    vi.runAllTimers();
+    expect(line(section)).toContain('can’t take it now');
+    expect(finish.disabled).toBe(true);
+    press(section, 'On my own');
+    expect(scene.dataset.at).toBe('own');
+    expect(line(section)).toContain('Nothing else');
+    vi.runAllTimers();
+    expect(line(section)).toContain('ready for review');
+    press(section, 'Mark as done');
+    expect(scene.dataset.at).toBe('done');
+    press(section, 'Everybody can follow');
+    expect(scene.dataset.at).toBe('open');
+    expect(finish.disabled).toBe(true);
+    vi.useRealTimers();
 });
 
 it('shows a changed plan before anything changes', () => {

@@ -1,13 +1,14 @@
 // Plans and tasks: a big job on one page. Each chapter is one familiar thing: a tower of glasses (the opening), pictures for a wall (#start), the plan
-// itself as a hundred squares (#picture), a removal van (#order), a sleeping cat that is passed on (#hand-over), a picnic and the rain (#change), a dinner where
+// itself as a hundred squares (#picture), a removal van (#order), a sleeping cat that is passed on (#hand-over), a dog groomer's (#ask-a-person), a picnic and the rain (#change), a dinner where
 // everybody brings something (#issues) and the school play (#again). Agent swarms tells how a lead and its crews work, Software factory how issues are
 // taken from a queue, Boards what else stands on a board, Issues the list they come from: this page links to them.
 // Truth: .project/plans/2026-12-27-agents-at-work/04-plans-and-saved-tasks.md, 05-outside-tasks.md, CONTRACT.md 1 to 3, 5, 7 and 11, design/big-plan.md.
 // What the page may say: only a person starts a plan that waits; a saved task starts by itself only through a lead or an automation somebody switched on;
 // giving to a person asks and starts nothing; there is no percentage and no forecast. Scenes: ../scenes/tasks. Styles: /features/tasks.
 import { facts } from '../scenes/markup.js';
-import { JOB_PAGE, PHONE, PLAN_CARD, REVIEW, SHARED, UNSURE } from '../scenes/tasks/app.js';
+import { ASKED, JOB_PAGE, PHONE, PLAN_CARD, REVIEW, SHARED, UNSURE } from '../scenes/tasks/app.js';
 import * as cat from '../scenes/tasks/cat.js';
+import * as groomer from '../scenes/tasks/groomer.js';
 import * as nail from '../scenes/tasks/nail.js';
 import * as picnic from '../scenes/tasks/picnic.js';
 import * as picture from '../scenes/tasks/picture.js';
@@ -138,6 +139,37 @@ export default {
           ],
           link: { href: '/features/mobile', label: 'More on the phone →' },
           pic: { html: PHONE, ar: 0.5, w: 330, alt: 'A task on a phone, and a sheet that asks who should do it.' },
+        },
+      ],
+    },
+
+    {
+      id: 'ask-a-person',
+      title: 'Ask a person.<br>See as much as they show.',
+      lede: 'Somebody you ask can take the task or say “not now”. They do it their own way, alone or with everybody watching, and the result comes back to the same task.',
+      ...scene(groomer, [
+        ['One press to ask', 'If they can’t open the task yet, the list says so, and the same press shares it with them. They find your question in their Inbox and on the task.'],
+        ['On their own', 'You see that they’re on it, and then the result. How they got there stays with them.'],
+        ['Or everybody can follow', 'The people on the task read along in the session while it runs. The page names who really can, and whoever does the work can stop sharing.'],
+        ['Back on the same task', 'The result waits as “Ready for review”, and one press on “Mark as done” closes it. Your Inbox says when somebody took your task, or can’t.'],
+      ]),
+    },
+    {
+      type: 'spotlights',
+      id: 'their-answer',
+      label: 'When somebody asks you',
+      items: [
+        {
+          id: 'take-it',
+          title: 'Your answer, your agent, your computer.',
+          text: 'Somebody asks you to take a task. You decide whether, how, and who may look over your shoulder, all before anything starts.',
+          points: [
+            '<span><b>Who does it.</b> Your own agent on your own computer, or you, by hand.</span>',
+            '<span><b>Who can follow.</b> Nobody, or everybody on the task. You see their names before you start.</span>',
+            '<span><b>Not now is fine.</b> Add a line if you like, and the task goes back to whoever asked.</span>',
+          ],
+          link: { href: '/features/teams', label: 'Working as a team →' },
+          pic: { html: ASKED, ar: 0.5, w: 330, alt: 'A task on Priya’s phone: Maya asks her to take it, with On your own, Everybody can follow, Not now and Take it.' },
         },
       ],
     },
@@ -274,6 +306,8 @@ export default {
         ['Do my GitHub or Linear issues move into Happier?', 'No. They stay where they are, with their comments, labels and people. The plan points to them. Writing to your tracker, for example closing an issue, happens when you ask for it or when you’ve set it up that way.'],
         ['What if somebody closes the issue while an agent is working on it?', 'Then the issue is closed, and the work goes on. You see both on the same page, and you decide whether to stop it.'],
         ['Can I hand a task to somebody else while an agent is working on it?', 'Yes. The new one gets the request and what there is so far. The first agent’s session stays open until you stop it, and if it still finishes, its result stays there and doesn’t replace the new work.'],
+        ['Can I give a task to a whole Team?', 'A task goes to one person, so it’s always clear who has it. Everybody else on the task sees who that is. To let more people see the task, share it.'],
+        ['Can I follow when somebody does the task by hand?', 'You see that they’re on it, and then the result. Following means reading along in an agent’s session, and by hand there is none.'],
         ['What happens if I delete a phase?', 'Its tasks stay in the job, and what waited for the phase now waits for them. If something could start because of it, Happier names it before you confirm.'],
         ['Is this a replacement for Linear, Jira or GitHub Projects?', 'It doesn’t have to be. If your team lives in one of them, keep it, and use the plan for what agents and people do next. If you have nothing like it, tasks in Happier are enough on their own.'],
         ['How does it fit with boards and the software factory?', 'A plan is the list of one job, from its first task to its last. A <a href="/features/boards">board</a> shows live work from everywhere, and a <a href="/features/software-factory">software factory</a> takes new issues as they come in and never ends. All of them use the same tasks.'],
