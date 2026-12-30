@@ -19,10 +19,17 @@ export function projectEmailObservation(input: {
 }) {
   const { mail, mailbox, receivedAtMs } = input;
   const identityActor = classifyEmailActor({ ...mail, mailbox, trust: input.trust });
-  const fromName = identityActor.kind === 'human' && mail.fromName
-    ? Array.from(mail.fromName.replace(/\s+/g, ' ').trim()).slice(0, MAX_CONVERSATION_ENDPOINT_DISPLAY_LABEL_CODE_POINTS).join('')
-    : '';
-  const actor = fromName ? { ...identityActor, label: fromName } : identityActor;
+  const address = identityActor.kind === 'human' ? identityActor.principalId : null;
+  let senderLabel: string | undefined;
+  if (address && address.length <= MAX_CONVERSATION_ENDPOINT_DISPLAY_LABEL_CODE_POINTS) {
+    const suffix = ` (${address})`;
+    const nameBudget = MAX_CONVERSATION_ENDPOINT_DISPLAY_LABEL_CODE_POINTS - suffix.length;
+    const name = mail.fromName && nameBudget > 0
+      ? Array.from(mail.fromName.replace(/\s+/g, ' ').trim()).slice(0, nameBudget).join('').trimEnd()
+      : '';
+    senderLabel = name ? `${name}${suffix}` : address;
+  }
+  const actor = senderLabel ? { ...identityActor, label: senderLabel } : identityActor;
   const identity = mail.messageId ?? input.fallbackMessageId;
   const idHash = createHash('sha256').update(identity).digest('hex');
   const providerTimestamp = mail.authoredAtMs !== null && mail.authoredAtMs >= 0 ? mail.authoredAtMs : receivedAtMs;

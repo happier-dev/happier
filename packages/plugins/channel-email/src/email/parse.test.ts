@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { load } from 'cheerio';
 import { marked } from 'marked';
 import { describe, expect, it } from 'vitest';
-import { readConversationAttachmentIdV1 } from '@happier-dev/channels-protocol/v1';
+import { MAX_CONVERSATION_ENDPOINT_DISPLAY_LABEL_CODE_POINTS, readConversationAttachmentIdV1 } from '@happier-dev/channels-protocol/v1';
 
 import { projectEmailObservation } from './observation.js';
 import { emailThreadKey, parseEmail } from './parse.js';
@@ -21,17 +21,22 @@ const clientMarkers = [
 ] as const;
 
 describe('parseEmail content at the raw MIME boundary', () => {
+  const senderSuffix = ' (bob@example.test)';
+  const maxLengthAddress = `${'a'.repeat(63)}@${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(62)}`;
   it.each([
-    ['Presets Alice <alice@example.test>', 'mx.example.test', 'Presets Alice', 'alice@example.test'],
-    ['Presets Bob <bob@example.test>', 'mx.example.test', 'Presets Bob', 'bob@example.test'],
-    ['bob@example.test', 'mx.example.test', undefined, 'bob@example.test'],
-    ['Presets Bob <bob@example.test>', 'unrecognized.example.test', undefined, null],
-  ])('projects the sender of incoming mail from %s through %s', async (from, authservId, label, principalId) => {
+    ['Presets Alice <alice@example.test>', 'example.test', 'mx.example.test', 'Presets Alice (alice@example.test)', 'alice@example.test'],
+    ['Presets Alice <bob@example.test>', 'example.test', 'mx.example.test', 'Presets Alice (bob@example.test)', 'bob@example.test'],
+    ['bob@example.test', 'example.test', 'mx.example.test', 'bob@example.test', 'bob@example.test'],
+    [`${'A'.repeat(MAX_CONVERSATION_ENDPOINT_DISPLAY_LABEL_CODE_POINTS)} <bob@example.test>`, 'example.test', 'mx.example.test',
+      `${'A'.repeat(MAX_CONVERSATION_ENDPOINT_DISPLAY_LABEL_CODE_POINTS - senderSuffix.length)}${senderSuffix}`, 'bob@example.test'],
+    [`Presets Alice <${maxLengthAddress}>`, maxLengthAddress.split('@')[1], 'mx.example.test', maxLengthAddress, maxLengthAddress],
+    ['Presets Alice <bob@example.test>', 'example.test', 'unrecognized.example.test', undefined, null],
+  ])('projects the sender of incoming mail from %s for %s through %s', async (from, domain, authservId, label, principalId) => {
     const raw = Buffer.from([
       `From: ${from}`,
       'Subject: Presets Discussion',
       'Message-ID: <incoming@example.test>',
-      `Authentication-Results: ${authservId}; dmarc=pass header.from=example.test`,
+      `Authentication-Results: ${authservId}; dmarc=pass header.from=${domain}`,
       '',
       'An incoming message.',
     ].join('\r\n'));
