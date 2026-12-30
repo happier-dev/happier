@@ -1,4 +1,4 @@
-import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
@@ -22,8 +22,11 @@ import type { ConnectedServiceBindingSelectionV2 } from '@happier-dev/protocol/c
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { TeamMembershipV1Schema } from '@happier-dev/protocol/teams/membership';
 import { TeamCredentialSourceCandidateListOutputV1Schema } from '@happier-dev/protocol/teams/credentials/sourceCandidatesV1';
-import { TeamCredentialResourceEntitledPageV1Schema, TeamCredentialResourceSummaryV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { TeamCredentialCreateActionOutputV1Schema } from '@happier-dev/protocol/teams/credentials/actionsV1';
+import { TeamCredentialResourceEntitledPageV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 
+import { routeDeploymentProviderHttp } from '../../src/testkit/deploymentProvidersHttpPreload.mjs';
+import { readEncryptedAccountWritePolicy } from '../../src/testkit/accountSettings';
 import { startGithubCliBoundary } from '../../src/testkit/githubCliBoundary';
 import type { EnvOverrides } from '../../src/testkit/env';
 import { createRunDirs } from '../../src/testkit/runDir';
@@ -119,6 +122,7 @@ describe('Team setup E: GitHub credential process admission', () => {
   let fixture: TeamSetupFFixture | undefined;
   let postgres: Awaited<ReturnType<typeof startDatabaseWorkbenchPostgres>> | undefined;
   let github: Awaited<ReturnType<typeof startGithubCliBoundary>> | undefined;
+  let stopAppGithubHttp: (() => Promise<void>) | undefined;
   let account: Awaited<ReturnType<TeamSetupFFixture['createAccount']>>;
   let machine: Awaited<ReturnType<TeamSetupFFixture['enrollDaemon']>>;
   let ui: Awaited<ReturnType<typeof connectUiActionClient>> | undefined;
@@ -179,6 +183,24 @@ describe('Team setup E: GitHub credential process admission', () => {
       if (request.method === 'PATCH') taskIssue = { ...taskIssue, ...JSON.parse(request.body) };
       return { statusCode: 200, body: taskIssue };
     } });
+    const appGithubHttp = await routeDeploymentProviderHttp({
+      proxyUrl: github.url, caPath: github.caCertPath, hosts: ['api.github.com'],
+    });
+    const realFetch = globalThis.fetch;
+    const appFetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const request = new Request(input, init);
+      if (new URL(request.url).hostname !== 'api.github.com') return realFetch(input, init);
+      return appGithubHttp.fetch(request.url, {
+        method: request.method,
+        headers: Object.fromEntries(request.headers),
+        body: request.body === null ? undefined : await request.arrayBuffer(),
+        signal: request.signal,
+      });
+    });
+    stopAppGithubHttp = async () => {
+      appFetch.mockRestore();
+      await appGithubHttp.stop();
+    };
     isolated = await isolatedNativeEnvironment(directory, github);
     const provider = join(directory, 'claude-with-native-github.mjs');
     // This substitutes only the third-party Agent executable. gh and Git are
@@ -232,9 +254,13 @@ await import(${JSON.stringify(pathToFileURL(fakeClaudeFixturePath()).href)});
 
   afterAll(async () => {
     try { await fixture?.stop(); }
-    finally { try { await github?.stop(); } finally { try { await postgres?.stop(); } finally {
-      try { restoreTaskPackage?.(); } finally { restoreTaskConfirmation?.(); }
-    } } }
+    finally {
+      try { await stopAppGithubHttp?.(); } finally {
+        try { await github?.stop(); } finally { try { await postgres?.stop(); } finally {
+          try { restoreTaskPackage?.(); } finally { restoreTaskConfirmation?.(); }
+        } }
+      }
+    }
   }, 0);
 
   async function importToken(token: string) {
@@ -245,8 +271,10 @@ await import(${JSON.stringify(pathToFileURL(fakeClaudeFixturePath()).href)});
     // authentication UI to validate this deliberately non-real token upstream.
     const payload = projectQualifiedConnectedAccountCredentialPlaintextV1({ ref,
       authenticationModeId: 'fine-grained-pat', payload: { v: 1, values: { token } }, metadata, now: Date.now() });
-    const content = sealQualifiedConnectedAccountContentEnvelope({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'credential', accountMode: 'e2ee',
-      material: { type: 'dataKey', machineKey: account.auth.accountMachineKey }, payload, randomBytes });
+    const writePolicy = await readEncryptedAccountWritePolicy({ baseUrl: fixture!.server.baseUrl, token: account.credentials.token });
+    const content = sealQualifiedConnectedAccountContentEnvelope({ writePolicy, kind: 'credential', accountMode: 'e2ee',
+      material: { type: 'dataKey', machineKey: account.auth.accountMachineKey,
+        contentRoot: deriveAccountContentRootV2(account.auth.accountSigningSeed) }, payload, randomBytes });
     const mutation = QualifiedConnectedAccountCredentialMutationV4Schema.parse({ ref,
       authenticationModeId: 'fine-grained-pat', content, metadata, expectedCredentialRevision: null,
       directExportContract: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 });
@@ -498,6 +526,9 @@ await import(${JSON.stringify(pathToFileURL(fakeClaudeFixturePath()).href)});
     const taskControlResult = TriageTaskWriteResultV1Schema.parse(taskControl.result);
     expect(taskControlResult, JSON.stringify(taskControl.result)).toMatchObject({ kind: 'applied',
       observation: { kind: 'present', snapshot: { title: 'Changed through the real Task Action' } } });
+    expect(github!.entries()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ method: 'PATCH', path: '/repos/octo-org/example-app/issues/7' }),
+    ]));
     taskIssue = { ...taskIssue, state: 'closed', state_reason: 'completed' };
     const beforeRefusal = github!.entries().length;
     const taskRefusal = await ui!.execute('action.invoke', {
@@ -543,7 +574,7 @@ await import(${JSON.stringify(pathToFileURL(fakeClaudeFixturePath()).href)});
       requestPolicy: null, allMembersAllowedRoutes: ['direct', 'brokered'], groupGrants: [], memberGrants: [], usageLimits: [],
     }, { presentUserConfirmation: { actionId: 'teams.credentials.create' } });
     if (!shared.ok) throw new Error(`GitHub Team share refused (${shared.errorCode})`);
-    TeamCredentialResourceSummaryV1Schema.parse(shared.result);
+    TeamCredentialCreateActionOutputV1Schema.parse(shared.result);
     let selection: ConnectedServiceBindingSelectionV2 | undefined;
     await waitFor(async () => {
       const listed = await member.execute('teams.credentials.entitled.list', { teamId, resourceId,
