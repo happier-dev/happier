@@ -1,34 +1,34 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
 
-import { createTestAuth } from '../../src/testkit/auth';
+import { StopSessionResultSchema } from '@happier-dev/protocol/sessionStop';
+
+import { createTestAuth, type TestAuth } from '../../src/testkit/auth';
 import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
 import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
 import { startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/daemon';
 import { fakeClaudeFixturePath, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
-import { decryptLegacyBase64 } from '../../src/testkit/messageCrypto';
-import { listPendingQueueV2 } from '../../src/testkit/pendingQueueV2';
+import { decryptDataKeyBase64, encryptDataKeyBase64 } from '../../src/testkit/rpcCrypto';
+import { enqueuePendingQueueV2, listPendingQueueV2 } from '../../src/testkit/pendingQueueV2';
 import { repoRootDir } from '../../src/testkit/paths';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
-import { enqueueSessionPromptForScenario, waitForAssistantMessageContaining } from '../../src/testkit/providers/scenarios/sessionRuntime';
+import { extractAssistantCandidateTextsFromDecryptedRecord } from '../../src/testkit/providers/scenarios/sessionRuntime';
 import { resolveAcpSdkTestRuntime } from '../../src/testkit/providers/acpSdkTestRuntime';
+import { readFakeClaudeRuntimeContinuityEvidence } from '../../src/testkit/providers/fakeClaudeContinuity';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchAllMessages, fetchSessionV2, type SessionMessageRow } from '../../src/testkit/sessions';
-import { waitFor } from '../../src/testkit/timing';
-import { postEncryptedUiTextMessage } from '../../src/testkit/uiMessages';
+import { readDecryptedSessionMetadataV2 } from '../../src/testkit/sessionHandoffMetadata';
+import { waitForApi } from '../../src/testkit/timing';
 
 const run = createRunDirs({ runLabel: 'core' });
-
-type WakeSubmitPath = 'pending_queue' | 'direct_commit';
 
 type WakeProviderCase = Readonly<{
   backend: 'fake-claude' | 'fake-gemini-acp';
   agentId: 'claude' | 'gemini';
-  submitPath: WakeSubmitPath;
-  supportsServerPending: boolean;
   assistantSubstring: string;
 }>;
 
@@ -36,22 +36,11 @@ const WAKE_PROVIDER_CASES = [
   {
     backend: 'fake-claude',
     agentId: 'claude',
-    submitPath: 'pending_queue',
-    supportsServerPending: true,
-    assistantSubstring: 'FAKE_CLAUDE_OK_',
-  },
-  {
-    backend: 'fake-claude',
-    agentId: 'claude',
-    submitPath: 'direct_commit',
-    supportsServerPending: false,
     assistantSubstring: 'FAKE_CLAUDE_OK_',
   },
   {
     backend: 'fake-gemini-acp',
     agentId: 'gemini',
-    submitPath: 'pending_queue',
-    supportsServerPending: true,
     assistantSubstring: 'FAKE_GEMINI_OK_',
   },
 ] as const satisfies readonly WakeProviderCase[];
@@ -59,7 +48,7 @@ const WAKE_PROVIDER_CASES = [
 // Extension point: add new fake backend adapters here once they can spawn deterministically in core e2e.
 
 type RunningWakeHarness = Readonly<{
-  authToken: string;
+  auth: TestAuth;
   daemon: StartedDaemon;
   daemonHomeDir: string;
   fakeBinDir: string;
@@ -67,7 +56,6 @@ type RunningWakeHarness = Readonly<{
   fakeClaudePath: string;
   fakeGeminiLogPath: string;
   fakeGeminiPath: string;
-  secret: Uint8Array;
   server: StartedServer;
   workspaceDir: string;
 }>;
@@ -117,12 +105,8 @@ async function readJsonlEvents(path: string): Promise<unknown[]> {
 }
 
 async function countFakeClaudeUserTextOccurrences(logPath: string, text: string): Promise<number> {
-  const events = await readJsonlEvents(logPath);
-  return events.filter((event) => {
-    if (!isRecord(event)) return false;
-    if (event.type !== 'sdk_stdin' || event.hasUserText !== true) return false;
-    return typeof event.userTextPreview === 'string' && event.userTextPreview.includes(text);
-  }).length;
+  const { userPromptPreviews } = await readFakeClaudeRuntimeContinuityEvidence(logPath);
+  return userPromptPreviews.filter((prompt) => prompt.includes(text)).length;
 }
 
 async function readFakeGeminiEvents(path: string): Promise<FakeGeminiEvent[]> {
@@ -175,7 +159,7 @@ async function readDecryptedMessages(params: {
 }): Promise<DecryptedMessage[]> {
   const rows = await fetchAllMessages(params.baseUrl, params.token, params.sessionId);
   return rows.flatMap((row) => {
-    const value = decryptLegacyBase64(row.content.c, params.secret);
+    const value = decryptDataKeyBase64(row.content.c, params.secret);
     return value === null ? [] : [{ row, value }];
   });
 }
@@ -285,6 +269,7 @@ function createProviderEnv(params: ProviderEnvParams): Record<string, string> {
     HAPPIER_WEBAPP_URL: params.serverBaseUrl,
     HAPPIER_CLAUDE_PATH: params.fakeClaudePath,
     HAPPIER_E2E_FAKE_CLAUDE_LOG: params.fakeClaudeLogPath,
+    HAPPIER_E2E_FAKE_CLAUDE_LOG_FULL_STDIN: '1',
     HAPPIER_GEMINI_PATH: params.fakeGeminiPath,
     HAPPIER_E2E_GEMINI_LOG: params.fakeGeminiLogPath,
     GEMINI_API_KEY: 'e2e-fake-gemini-api-key',
@@ -300,18 +285,16 @@ function createDaemonEnv(params: ProviderEnvParams): NodeJS.ProcessEnv {
   };
 }
 
-async function startWakeHarness(params: { testDir: string }): Promise<RunningWakeHarness> {
+async function startWakeHarness(params: { testDir: string; workspaceDir: string }): Promise<RunningWakeHarness> {
   const server = await startServerLight({ testDir: params.testDir, dbProvider: 'sqlite' });
   const auth = await createTestAuth(server.baseUrl);
 
   const daemonHomeDir = resolve(join(params.testDir, 'daemon-home'));
-  const workspaceDir = resolve(join(params.testDir, 'workspace'));
+  const { workspaceDir } = params;
   const fakeBinDir = resolve(join(params.testDir, 'fake-bin'));
   await mkdir(daemonHomeDir, { recursive: true });
-  await mkdir(workspaceDir, { recursive: true });
   await mkdir(fakeBinDir, { recursive: true });
 
-  const secret = auth.accountSigningSeed;
   await seedCliAuthForTestAccount({ cliHome: daemonHomeDir, serverUrl: server.baseUrl, auth, mode: 'legacy' });
 
   const fakeClaudePath = fakeClaudeFixturePath();
@@ -335,7 +318,7 @@ async function startWakeHarness(params: { testDir: string }): Promise<RunningWak
   });
 
   return {
-    authToken: auth.token,
+    auth,
     daemon,
     daemonHomeDir,
     fakeBinDir,
@@ -343,7 +326,6 @@ async function startWakeHarness(params: { testDir: string }): Promise<RunningWak
     fakeClaudePath,
     fakeGeminiLogPath,
     fakeGeminiPath,
-    secret,
     server,
     workspaceDir,
   };
@@ -353,19 +335,21 @@ async function spawnProviderSession(params: {
   harness: RunningWakeHarness;
   agentId: WakeProviderCase['agentId'];
   existingSessionId?: string;
-  initialTranscriptAfterSeq?: number;
 }): Promise<string> {
   const { harness } = params;
-  const res = await daemonControlPostJson<{ success: boolean; sessionId?: string }>({
+  const res = await daemonControlPostJson<{
+    success: boolean; sessionId?: string; errorCode?: string; errorDetail?: { kind?: string; code?: string };
+  }>({
     port: harness.daemon.state.httpPort,
     path: '/spawn-session',
     controlToken: harness.daemon.state.controlToken,
     body: {
       directory: harness.workspaceDir,
-      ...(params.existingSessionId ? { existingSessionId: params.existingSessionId } : {}),
-      ...(typeof params.initialTranscriptAfterSeq === 'number'
-        ? { initialTranscriptAfterSeq: params.initialTranscriptAfterSeq }
-        : {}),
+      ...(params.existingSessionId ? {
+        existingSessionId: params.existingSessionId,
+        // The person resumes the Session after its explicit Stop.
+        executionAuthorization: { provenance: 'user_request', requestId: randomUUID(), requestedAt: Date.now() },
+      } : {}),
       backendTarget: { kind: 'builtInAgent', agentId: params.agentId },
       terminal: { mode: 'plain' },
       environmentVariables: createProviderEnv({
@@ -379,7 +363,12 @@ async function spawnProviderSession(params: {
       }),
     },
   });
-  expect(res.status).toBe(200);
+  expect({
+    status: res.status,
+    errorCode: res.data.errorCode,
+    detailKind: res.data.errorDetail?.kind,
+    detailCode: res.data.errorDetail?.code,
+  }).toEqual({ status: 200 });
   expect(res.data.success).toBe(true);
   expect(typeof res.data.sessionId).toBe('string');
   if (typeof res.data.sessionId !== 'string' || res.data.sessionId.length === 0) {
@@ -389,17 +378,17 @@ async function spawnProviderSession(params: {
 }
 
 async function stopSession(params: { harness: RunningWakeHarness; sessionId: string }): Promise<void> {
-  const res = await daemonControlPostJson<{ success: boolean }>({
+  const res = await daemonControlPostJson<unknown>({
     port: params.harness.daemon.state.httpPort,
     path: '/stop-session',
     controlToken: params.harness.daemon.state.controlToken,
     body: { sessionId: params.sessionId },
   });
   expect(res.status).toBe(200);
-  expect(res.data.success).toBe(true);
+  expect(StopSessionResultSchema.parse(res.data).status).toBe('stopped');
 
-  await waitFor(async () => {
-    const snap = await fetchSessionV2(params.harness.server.baseUrl, params.harness.authToken, params.sessionId);
+  await waitForApi(async () => {
+    const snap = await fetchSessionV2(params.harness.server.baseUrl, params.harness.auth.token, params.sessionId);
     return snap.active === false;
   }, { timeoutMs: 30_000, context: 'session inactive after stop-session' });
 }
@@ -436,104 +425,91 @@ async function countProviderPromptTextOccurrences(params: {
   return await countFakeGeminiPromptTextOccurrences(params.harness.fakeGeminiLogPath, params.prompt);
 }
 
-async function seedBaselineTurn(params: {
-  harness: RunningWakeHarness;
-  providerCase: WakeProviderCase;
-  sessionId: string;
-  prompt: string;
-}): Promise<void> {
-  await enqueueSessionPromptForScenario({
-    baseUrl: params.harness.server.baseUrl,
-    token: params.harness.authToken,
-    sessionId: params.sessionId,
-    secret: params.harness.secret,
-    text: params.prompt,
+async function readSessionContentKey(baseUrl: string, auth: TestAuth, sessionId: string): Promise<Uint8Array> {
+  const { selectedSecret, selectedUsesDataKeyVariant } = await readDecryptedSessionMetadataV2({
+    baseUrl,
+    token: auth.token,
+    sessionId,
+    credentials: {
+      token: auth.token,
+      encryption: { type: 'legacy', secret: auth.accountSigningSeed },
+    },
   });
-  await waitForProviderPromptText({
-    harness: params.harness,
-    providerCase: params.providerCase,
-    prompt: params.prompt,
-    timeoutMs: 60_000,
-  });
-  await waitForAssistantMessageContaining({
-    baseUrl: params.harness.server.baseUrl,
-    token: params.harness.authToken,
-    sessionId: params.sessionId,
-    secret: params.harness.secret,
-    requiredSubstring: params.providerCase.assistantSubstring,
-    timeoutMs: 120_000,
-  });
+  if (!selectedSecret || !selectedUsesDataKeyVariant) throw new Error('Expected the committed Session content key');
+  return selectedSecret;
 }
 
-async function enqueueWakePrompt(params: {
+type SessionInput = Readonly<{
   harness: RunningWakeHarness;
   sessionId: string;
+  sessionKey: Uint8Array;
   prompt: string;
-  submitPath: WakeSubmitPath;
-}): Promise<number | undefined> {
-  if (params.submitPath === 'pending_queue') {
-    await enqueueSessionPromptForScenario({
-      baseUrl: params.harness.server.baseUrl,
-      token: params.harness.authToken,
-      sessionId: params.sessionId,
-      secret: params.harness.secret,
-      text: params.prompt,
-    });
-    await waitFor(async () => {
-      const pending = await listPendingQueueV2({
-        baseUrl: params.harness.server.baseUrl,
-        token: params.harness.authToken,
-        sessionId: params.sessionId,
-      });
-      return pending.status === 200 && pending.data.pending?.some((item) => item.localId) === true;
-    }, { timeoutMs: 30_000, context: 'wake prompt queued in pending queue' });
-    return undefined;
-  }
+}>;
 
-  await postEncryptedUiTextMessage({
-    baseUrl: params.harness.server.baseUrl,
-    token: params.harness.authToken,
-    sessionId: params.sessionId,
-    secret: params.harness.secret,
-    text: params.prompt,
-    timeoutMs: 20_000,
-  });
-  await waitFor(async () => {
-    const matches = await readTranscriptUserTextMatches({
-      baseUrl: params.harness.server.baseUrl,
-      token: params.harness.authToken,
-      sessionId: params.sessionId,
-      secret: params.harness.secret,
-      text: params.prompt,
-    });
-    return matches.length === 1;
-  }, { timeoutMs: 30_000, context: 'direct-commit wake prompt committed once' });
-
-  const pending = await listPendingQueueV2({
-    baseUrl: params.harness.server.baseUrl,
-    token: params.harness.authToken,
-    sessionId: params.sessionId,
-  });
-  expect(pending.status).toBe(200);
-  expect(pending.data.pending ?? []).toHaveLength(0);
-
-  const matches = await readTranscriptUserTextMatches({
-    baseUrl: params.harness.server.baseUrl,
-    token: params.harness.authToken,
-    sessionId: params.sessionId,
-    secret: params.harness.secret,
-    text: params.prompt,
-  });
-  expect(matches).toHaveLength(1);
-  const wakeSeq = matches[0]!.row.seq;
-  return Math.max(0, wakeSeq - 1);
+function encryptPrompt(params: SessionInput, localId: string): string {
+  return encryptDataKeyBase64({
+    role: 'user',
+    localId,
+    content: { type: 'text', text: params.prompt },
+    meta: { source: 'ui', sentFrom: 'e2e' },
+  }, params.sessionKey);
 }
 
-async function assertWakePromptProcessedExactlyOnce(params: {
-  harness: RunningWakeHarness;
+async function enqueuePrompt(params: SessionInput, kind: 'send_now' | 'enqueue'): Promise<string> {
+  const localId = randomUUID();
+  const response = await enqueuePendingQueueV2({
+    baseUrl: params.harness.server.baseUrl,
+    token: params.harness.auth.token,
+    sessionId: params.sessionId,
+    localId,
+    ciphertext: encryptPrompt(params, localId),
+    messageRole: 'user',
+    requestedAction: { v: 1, kind },
+  });
+  expect(response.status).toBe(200);
+  return localId;
+}
+
+async function waitForAssistantMarker(
+  params: SessionInput & { providerCase: WakeProviderCase },
+  afterSeq: number,
+): Promise<void> {
+  await waitForApi(async () => {
+    const rows = await readDecryptedMessages({
+      baseUrl: params.harness.server.baseUrl,
+      token: params.harness.auth.token,
+      sessionId: params.sessionId,
+      secret: params.sessionKey,
+    });
+    return rows.some(({ row, value }) =>
+      row.seq > afterSeq && isRecord(value)
+      && extractAssistantCandidateTextsFromDecryptedRecord(value)
+        .some((text) => text.includes(params.providerCase.assistantSubstring))
+    );
+  }, { timeoutMs: 120_000, context: `${params.providerCase.backend} committed an assistant response` });
+}
+
+async function seedBaselineTurn(params: SessionInput & { providerCase: WakeProviderCase }): Promise<void> {
+  await enqueuePrompt(params, 'send_now');
+  await waitForProviderPromptText({ ...params, timeoutMs: 60_000 });
+  await waitForAssistantMarker(params, 0);
+}
+
+async function enqueueWakePrompt(params: SessionInput): Promise<void> {
+  const { harness, sessionId } = params;
+  const localId = await enqueuePrompt(params, 'enqueue');
+  await waitForApi(async () => {
+    const pending = await listPendingQueueV2({
+      baseUrl: harness.server.baseUrl,
+      token: harness.auth.token,
+      sessionId,
+    });
+    return pending.status === 200 && pending.data.pending?.some((item) => item.localId === localId) === true;
+  }, { timeoutMs: 30_000, context: 'wake prompt queued in pending queue' });
+}
+
+async function assertWakePromptProcessedExactlyOnce(params: SessionInput & {
   providerCase: WakeProviderCase;
-  sessionId: string;
-  prompt: string;
   afterSeqStart: number;
 }): Promise<void> {
   await waitForProviderPromptText({
@@ -542,36 +518,23 @@ async function assertWakePromptProcessedExactlyOnce(params: {
     prompt: params.prompt,
     timeoutMs: 90_000,
   });
-  await waitForAssistantMessageContaining({
-    baseUrl: params.harness.server.baseUrl,
-    token: params.harness.authToken,
-    sessionId: params.sessionId,
-    secret: params.harness.secret,
-    requiredSubstring: params.providerCase.assistantSubstring,
-    afterSeqStart: params.afterSeqStart,
-    timeoutMs: 120_000,
-  });
-
-  await waitFor(async () => {
-    const count = await countProviderPromptTextOccurrences(params);
-    return count >= 1;
-  }, { timeoutMs: 10_000, context: `${params.providerCase.backend} observed wake prompt` });
+  await waitForAssistantMarker(params, params.afterSeqStart);
 
   const fakeOccurrences = await countProviderPromptTextOccurrences(params);
   expect(fakeOccurrences).toBe(1);
 
   const transcriptOccurrences = await readTranscriptUserTextMatches({
     baseUrl: params.harness.server.baseUrl,
-    token: params.harness.authToken,
+    token: params.harness.auth.token,
     sessionId: params.sessionId,
-    secret: params.harness.secret,
+    secret: params.sessionKey,
     text: params.prompt,
   });
   expect(transcriptOccurrences).toHaveLength(1);
 
   const pending = await listPendingQueueV2({
     baseUrl: params.harness.server.baseUrl,
-    token: params.harness.authToken,
+    token: params.harness.auth.token,
     sessionId: params.sessionId,
   });
   expect(pending.status).toBe(200);
@@ -581,45 +544,52 @@ async function assertWakePromptProcessedExactlyOnce(params: {
 describe('wake/resume: first message processed', () => {
   let server: StartedServer | null = null;
   let daemon: StartedDaemon | null = null;
+  let workspaceDir: string | null = null;
 
   afterEach(async () => {
     await daemon?.stop().catch(() => {});
     daemon = null;
     await server?.stop().catch(() => {});
     server = null;
+    if (workspaceDir) {
+      await rm(workspaceDir, { recursive: true, force: true });
+      workspaceDir = null;
+    }
   });
 
   it.each(WAKE_PROVIDER_CASES)(
-    'processes the first wake prompt exactly once through $backend ($submitPath, supportsServerPending=$supportsServerPending)',
+    'processes the first Pending prompt after Stop and Resume exactly once through $backend',
     async (caseItem) => {
-      const testDir = run.testDir(`wake-first-message-${caseItem.backend}-${caseItem.submitPath}`);
-      const harness = await startWakeHarness({ testDir });
+      const testDir = run.testDir(`wake-first-message-${caseItem.backend}`);
+      // A workspace below the log directory would inherit the runner's source repository.
+      workspaceDir = await mkdtemp(join(tmpdir(), 'happier-first-message-workspace-'));
+      const harness = await startWakeHarness({ testDir, workspaceDir });
       server = harness.server;
       daemon = harness.daemon;
 
       const sessionId = await spawnProviderSession({ harness, agentId: caseItem.agentId });
-      const baselinePrompt = `E2E_WAKE_BASELINE_${caseItem.submitPath}_${randomBytes(8).toString('hex')}`;
-      await seedBaselineTurn({ harness, providerCase: caseItem, sessionId, prompt: baselinePrompt });
+      const baselinePrompt = `E2E_WAKE_BASELINE_${randomBytes(8).toString('hex')}`;
+      const sessionKey = await readSessionContentKey(harness.server.baseUrl, harness.auth, sessionId);
+      await seedBaselineTurn({ harness, providerCase: caseItem, sessionId, sessionKey, prompt: baselinePrompt });
 
       await stopSession({ harness, sessionId });
 
-      const beforeWakeRows = await fetchAllMessages(harness.server.baseUrl, harness.authToken, sessionId);
+      const beforeWakeRows = await fetchAllMessages(harness.server.baseUrl, harness.auth.token, sessionId);
       const beforeWakeSeq = beforeWakeRows.length > 0
         ? Math.max(...beforeWakeRows.map((row) => row.seq))
         : 0;
-      const wakePrompt = `E2E_WAKE_FIRST_ONCE_${caseItem.submitPath}_${randomBytes(8).toString('hex')}`;
-      const initialTranscriptAfterSeq = await enqueueWakePrompt({
+      const wakePrompt = `E2E_WAKE_FIRST_ONCE_${randomBytes(8).toString('hex')}`;
+      await enqueueWakePrompt({
         harness,
         sessionId,
+        sessionKey,
         prompt: wakePrompt,
-        submitPath: caseItem.submitPath,
       });
 
       const resumedSessionId = await spawnProviderSession({
         harness,
         agentId: caseItem.agentId,
         existingSessionId: sessionId,
-        initialTranscriptAfterSeq,
       });
       expect(resumedSessionId).toBe(sessionId);
 
@@ -627,6 +597,7 @@ describe('wake/resume: first message processed', () => {
         harness,
         providerCase: caseItem,
         sessionId,
+        sessionKey,
         prompt: wakePrompt,
         afterSeqStart: beforeWakeSeq,
       });
