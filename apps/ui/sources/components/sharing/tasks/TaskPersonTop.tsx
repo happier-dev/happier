@@ -7,7 +7,7 @@ import { showSessionShareSheet } from '@/components/sessions/collaboration/showS
 import { Avatar } from '@/components/ui/avatar/Avatar';
 import { Icon } from '@/components/ui/icons/Icon';
 import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
-import { resolveAccountActorAvatar, resolveAccountActorName } from '@/sync/domains/account/accountActorPresentation';
+import { resolveAccountActorAvatar, resolveAccountActorName, resolveUnknownAccountActorName } from '@/sync/domains/account/accountActorPresentation';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { t } from '@/text';
@@ -61,7 +61,9 @@ export function TaskPersonTop(props: TaskPersonTopProps & Readonly<{ accountLife
         ...recipients.map(recipient => follower(recipient, true, shareRecipientReadinessLabels(recipient.readiness, false).join(' · ') || undefined)),
         ...leftOut.map(row => follower(row, false, cannotFollow(row))),
     ];
-    return <TaskPersonView person={person} name={resolveAccountActorName(accounts.get(person.accountId) ?? { profile: null }, false)}
+    // Only an answered read says that somebody left; until then, or when it failed, their name isn't known.
+    const actor = accounts.get(person.accountId);
+    return <TaskPersonView person={person} name={actor === undefined ? resolveUnknownAccountActorName('value') : resolveAccountActorName(actor, false)}
         serverId={scope.serverId} face={size => face(person.accountId, size)} viewerFace={size => face(scope.accountId, size)}
         agents={agents} agentId={agentId} onAnswer={answer} onWrite={write} onFoot={props.onFoot}
         title={props.title} open={openWork} followersOf={followersOf}
