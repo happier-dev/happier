@@ -1,12 +1,9 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { StyleSheet } from 'react-native-unistyles';
 
 import { useSavedDataViews, type HostedDataViewSelection } from '@/components/workflows/triggers/useSavedDataViews';
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
-import { ICON_SIZE, Icon } from '@/components/ui/icons/Icon';
-import { Item } from '@/components/ui/lists/Item';
-import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Modal } from '@/modal';
@@ -17,6 +14,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { t } from '@/text';
 
 import { CheckScriptRows } from './CheckScriptRows';
+import { CheckSourceGroup, CheckSourceRow } from './CheckSourceRows';
 
 const n = 'projects.deployments.monitoring.metric' as const;
 const TEST_ID = 'check-number';
@@ -36,7 +34,6 @@ export function showCheckNumberPickSheet(props: CheckNumberPickSheetProps): stri
 
 export function CheckNumberPickSheet(props: CheckNumberPickSheetProps & CustomModalInjectedProps) {
     const { lifetime, onClose, onPick, onPickScript, setChrome } = props;
-    const { theme } = useUnistyles();
     const gutter = useFlowSheetGutterPx();
     const { views, nextCursor, failed, loading, loadPage } = useSavedDataViews({ accountLifetime: lifetime });
     const [query, setQuery] = React.useState('');
@@ -63,13 +60,12 @@ export function CheckNumberPickSheet(props: CheckNumberPickSheetProps & CustomMo
                 <>
                     <CompactSearchField testID={`${TEST_ID}.search`} value={query} onChangeText={setQuery} placeholder={t(`${n}.pickSearch`)} />
                     {shown.length > 0 ? (
-                        <ItemGroup header="none" surface="sheet" constrainToContentWidth={false}>
+                        <CheckSourceGroup>
                             {shown.map(view => (
-                                <Item key={view.artifactId} testID={`${TEST_ID}.pick.${view.artifactId}`} title={view.title} showChevron={false}
-                                    icon={<Icon name="chart-line" size={ICON_SIZE.md} color={theme.colors.text.secondary} />}
+                                <CheckSourceRow key={view.artifactId} testID={`${TEST_ID}.pick.${view.artifactId}`} title={view.title} icon="chart-line"
                                     onPress={() => { onClose(); onPick(view); }} />
                             ))}
-                        </ItemGroup>
+                        </CheckSourceGroup>
                     ) : views !== null && !loading && !failed && scripts === 0 ? (
                         <SurfaceStateCard testID={`${TEST_ID}.no-match`} kind="empty" size="line" title={t('common.noMatches')} />
                     ) : null}

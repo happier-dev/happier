@@ -2,7 +2,6 @@ import * as React from 'react';
 import { projectProjectListV1 } from '@happier-dev/protocol/workspaces';
 import { workspaceAddressFromRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { isManagedWorkspaceRefV2, type WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
-import { useUnistyles } from 'react-native-unistyles';
 
 import { openProjectScriptPicker } from '@/components/projects/projectSetup/ProjectScriptPicker';
 import { readProjectManifestInEffect } from '@/components/projects/projectSetup/projectEffectiveDefinition';
@@ -11,9 +10,6 @@ import { projectDefinitionInspectionKey, useProjectDefinitionInspection } from '
 import { readReportingScripts, readScriptRunReading, useProjectScriptReading } from '@/components/projects/projectSetup/useProjectScriptReading';
 import { usePresentedProjectPicker } from '@/components/projects/useProjectPickerOptions';
 import { describeScriptReadingProblem, SessionGoalScriptReadingLine } from '@/components/sessions/workState/SessionGoalScriptConditions';
-import { ICON_SIZE, Icon } from '@/components/ui/icons/Icon';
-import { Item } from '@/components/ui/lists/Item';
-import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useServerCredentialAccountScopeBindings, type ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
@@ -23,6 +19,7 @@ import { t } from '@/text';
 import { formatRelativeTime } from '@/utils/time/formatShortRelativeTime';
 
 import { formatCheckNumber } from './checkFormat';
+import { CheckSourceGroup, CheckSourceRow } from './CheckSourceRows';
 import type { ScriptCheckSource } from './scriptCheck';
 import type { ScriptCheckReading } from './ScriptCheckSheet';
 
@@ -87,10 +84,10 @@ export function CheckScriptRows(props: Readonly<{
     React.useEffect(() => { onCount(shown.length); }, [onCount, shown.length]);
     return <>
         {checkouts.map(checkout => <CheckoutScripts key={checkout.key} checkout={checkout} binding={binding} onScripts={onScripts} />)}
-        {shown.length > 0 ? <ItemGroup title={t(`${n}.pickScripts`)} surface="sheet" constrainToContentWidth={false} testID="check-number.scripts">
+        {shown.length > 0 ? <CheckSourceGroup title={t(`${n}.pickScripts`)} testID="check-number.scripts">
             {shown.map(script => <ScriptRow key={script.key} script={script} binding={binding} chosen={chosen === script.key}
                 onChoose={() => choose(script.key)} onPick={props.onPick} />)}
-        </ItemGroup> : null}
+        </CheckSourceGroup> : null}
     </>;
 }
 
@@ -103,21 +100,17 @@ function ScriptRow({ script, binding, chosen, onChoose, onPick }: ScriptRowProps
     const run = useProjectScriptRun(workspace, { kind: 'named', name }, binding?.accountId ?? null, binding);
     const found = readScriptRunReading(run);
     const at = run?.snapshot.settledAt;
-    return <>
-        <CheckScriptItem name={name} project={project} computer={computer} last={found?.kind === 'value' && at ? { value: found.value, unit: found.unit, at } : null} onPress={onChoose} />
-        {chosen ? <ChosenScript script={script} binding={binding} onPick={onPick} /> : null}
-    </>;
+    return <CheckScriptItem name={name} project={project} computer={computer} last={found?.kind === 'value' && at ? { value: found.value, unit: found.unit, at } : null}
+        below={chosen ? <ChosenScript script={script} binding={binding} onPick={onPick} /> : null} onPress={onChoose} />;
 }
 
 /** One script: where it runs, and what it last reported. */
-export function CheckScriptItem({ name, project, computer, last, onPress }: Readonly<{ name: string; project: string; computer: string;
-    last: Readonly<{ value: number; unit: string; at: number }> | null; onPress: () => void }>) {
-    const { theme } = useUnistyles();
+export function CheckScriptItem({ name, project, computer, last, below, onPress }: Readonly<{ name: string; project: string; computer: string;
+    last: Readonly<{ value: number; unit: string; at: number }> | null; below?: React.ReactNode; onPress: () => void }>) {
     const place = t(`${n}.pickScriptOn`, { project, computer });
-    return <Item testID={`check-number.script.${name}`} title={name} showChevron={false}
+    return <CheckSourceRow testID={`check-number.script.${name}`} title={name} icon="terminal"
         subtitle={last ? `${place}. ${t(`${n}.pickScriptRead`, { when: formatRelativeTime(last.at, Date.now()) })}` : place}
-        detail={last ? `${formatCheckNumber(last.value)} ${last.unit}` : undefined}
-        icon={<Icon name="terminal" size={ICON_SIZE.md} color={theme.colors.text.secondary} />} onPress={onPress} />;
+        value={last ? `${formatCheckNumber(last.value)} ${last.unit}` : undefined} below={below} onPress={onPress} />;
 }
 
 /** Runs the chosen script once and goes on with the number it reported, or says what stands in the way. */
