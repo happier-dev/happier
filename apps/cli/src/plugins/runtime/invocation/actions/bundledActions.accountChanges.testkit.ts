@@ -1,4 +1,6 @@
 import { DATABASE_CONNECTION_PROVISION_READ_ONLY_ACTION_V1 } from '@happier-dev/database-protocol';
+import { OFFICE_ACTION_IDS } from '../../../../../../../packages/plugins/document-previews/src/office/officeActionIds';
+import { GITLAB_TRIAGE_ACTION_IDS } from '../../../../../../../packages/plugins/scm-gitlab/src/triage/contribution';
 
 /**
  * Actions of our own plugins that another person in the Session may still ask for, each read once. An Action that writes the
@@ -38,7 +40,8 @@ export const ACTIONS_THAT_LEAVE_THE_ACCOUNT_ALONE: Readonly<Record<string, Reado
     'scm-gitlab': 'gitlab/hosting/repository-create gitlab/hosting/merge-request-create gitlab/merge-request/merge gitlab/merge-request/mark-ready'
       + ' gitlab/merge-request/close gitlab/merge-request/reopen gitlab/issue/close gitlab/issue/reopen gitlab/merge-request/reviewer-change'
       + ' gitlab/merge-request/discussion-resolution gitlab/issue/assign gitlab/issue/label gitlab/merge-request/submit-review'
-      + ' gitlab/merge-request/review-comment-create gitlab/issue/comment gitlab/merge-request/thread-reply',
+      + ' gitlab/merge-request/review-comment-create gitlab/issue/comment gitlab/merge-request/thread-reply'
+      + ` ${GITLAB_TRIAGE_ACTION_IDS.transition}`,
     sentry: 'sentry/resolve-issue sentry/archive-issue sentry/assign-issue',
     seo: 'indexnow/submit',
   },
@@ -75,6 +78,7 @@ export const ACTIONS_THAT_LEAVE_THE_ACCOUNT_ALONE: Readonly<Record<string, Reado
       + ' connection/prepare-v1 connection/retest-v1 binding/read-v1 binding/batch-read-v1 binding/resolve-v1 binding/automation-targets-list-v1',
     'database-workbench': 'rows/export-download statement/run statement/explain edits/apply activity/cancel stats/enable insights/findings/dismiss',
     design: 'screenshot guide',
+    'document-previews': OFFICE_ACTION_IDS.edit,
     devcontainer: 'prepare-build prepare-destroy acquire bootstrap resize power destroy rebuild exec stream put-file',
     'machine-lima': 'prepare-build prepare-destroy acquire bootstrap resize power destroy exec stream put-file',
     'machine-lume': 'prepare-build prepare-destroy acquire bootstrap power destroy',
