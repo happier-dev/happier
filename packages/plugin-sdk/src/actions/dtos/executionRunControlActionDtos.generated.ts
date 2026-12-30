@@ -16,6 +16,7 @@ export type ExecutionRunControlActionInputById = {
         launchProfileId?: string | undefined;
         codingPromptBehaviorOverrides?: ActionDtoShape_80f39f2dad3a2e04;
         workflowOwnsRunFailure?: true | undefined;
+        tellLeadWhenQuietAfterMs?: null | number | undefined;
         runnerAgentTarget?: ActionDtoShape_6ebefebd9fe5f287;
         instructions?: string | undefined;
         initialInput?: ActionDtoShape_23f65358219c8355;
@@ -118,6 +119,7 @@ export type ExecutionRunControlActionInputById = {
             launchProfileId?: string | undefined;
             codingPromptBehaviorOverrides?: ActionDtoShape_80f39f2dad3a2e04;
             workflowOwnsRunFailure?: true | undefined;
+            tellLeadWhenQuietAfterMs?: null | number | undefined;
             runnerAgentTarget?: ActionDtoShape_6ebefebd9fe5f287;
             instructions?: string | undefined;
             initialInput?: ActionDtoShape_23f65358219c8355;
