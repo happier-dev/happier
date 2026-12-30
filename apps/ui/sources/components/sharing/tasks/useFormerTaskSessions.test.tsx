@@ -1,4 +1,5 @@
 import 'fake-indexeddb/auto';
+import { digestTodoWorkerSessionIdV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { TaskResourceV1Schema } from '@happier-dev/protocol/todos/taskResourceV1';
@@ -28,7 +29,7 @@ async function openPage(ownerAccountId: string) {
     homes.answer(serverId, path, { body: TaskResourceV1Schema.parse({
         ownerAccountId, taskId, version: 7, access: ownerAccountId === accountId ? 'owner' : 'edit', encryptionMode: 'plain', encryptedDataKey: null,
         content: { t: 'plain', v: { id: taskId, title: 'Review', done: false, createdAt: 1, updatedAt: 2, state: 'started',
-            previousWorkerSessionIds: ['left', 'working', 'somebody-elses'], attemptBinding: { sessionId: 'working' } } },
+            formerWorkers: ['left', 'working', 'somebody-elses'].map(digestTodoWorkerSessionIdV1), attemptBinding: { sessionId: 'working' } } },
     }) });
     const { useFormerTaskSessions } = await import('./useFormerTaskSessions');
     const taskRef = { scope: { serverId, accountId }, ownerAccountId, taskId };

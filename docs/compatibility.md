@@ -7084,9 +7084,11 @@ alone can edit the terms. Task edits accept a job period. Existing Tasks open
 without terms. A predecessor reader can omit the field from its projection
 while the retained Task writer preserves it on unrelated edits. The Task's
 existing plaintext or encrypted content envelope carries the field.
-The same envelope retains optional outgoing worker Session IDs for spending
-admission. Task Action snapshots omit this history. Existing Tasks without
-it still open.
+The same envelope retains optional outgoing worker Session digests, with the
+latest remembered Session last. Task Action snapshots expose earlier work
+through the optional `hadEarlierWorker` flag.
+Spending admission matches these digests against the owner's Usage. Existing
+Tasks without this history still open.
 
 Task resource reads project legacy raw Account ciphertext and wrapped Account
 ciphertext through the same wire envelope. Revisioned PUTs preserve each row's

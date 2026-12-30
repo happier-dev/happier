@@ -3,6 +3,7 @@ import type { WorkSpendingLimitCheckV1 } from '../usage/workSpendingLimitV1.js';
 import { indexTodoChildrenV1, readTodoDescendantIdsV1, type TaskGraphInventory } from './todoReadinessGraphV1.js';
 import type { TaskResourceAddressV1 } from './taskResourceV1.js';
 import { readTodoLeadSessionIdV1, type TodoAcceptanceActorV1, type TodoItemV1 } from './todoSessionLinkV1.js';
+import { digestTodoWorkerSessionIdV1 } from './todoWorkerSessionDigestV1.js';
 import type { VersionedTodoV1 } from './todoRemovalV1.js';
 
 export type TodoWorkSpendingPortV1 = Readonly<{
@@ -21,6 +22,7 @@ function jobMembers(job: TodoItemV1, scope: InternalTaskScope, inventory: TaskGr
   const descendants = readTodoDescendantIdsV1(job.id, indexTodoChildrenV1(owned));
   const leadSessionId = readTodoLeadSessionIdV1(job) ?? undefined;
   const members = new Set<string>();
+  const workerSessionDigests = new Set<string>();
   if (leadSessionId !== undefined) members.add(leadSessionId);
   if (job.planOrigin) members.add(job.planOrigin.sessionId);
   let omitsOtherAccounts = inventory.unavailable.some(address => address.ownerAccountId === scope.accountId);
@@ -34,11 +36,11 @@ function jobMembers(job: TodoItemV1, scope: InternalTaskScope, inventory: TaskGr
       }
       members.add(link.session?.sessionId ?? id);
     }
-    for (const sessionId of todo.previousWorkerSessionIds ?? []) members.add(sessionId);
-    if (todo.attemptBinding) members.add(todo.attemptBinding.sessionId);
-    if (todo.settledClaim) members.add(todo.settledClaim.attempt.sessionId);
+    for (const digest of todo.formerWorkers ?? []) workerSessionDigests.add(digest);
+    if (todo.attemptBinding) workerSessionDigests.add(digestTodoWorkerSessionIdV1(todo.attemptBinding.sessionId));
+    if (todo.settledClaim) workerSessionDigests.add(digestTodoWorkerSessionIdV1(todo.settledClaim.attempt.sessionId));
   }
-  return { members: [...members].map(sessionId => ({ kind: 'session' as const, sessionId })), leadSessionId, omitsOtherAccounts };
+  return { members: [...members].map(sessionId => ({ kind: 'session' as const, sessionId })), leadSessionId, workerSessionDigests: [...workerSessionDigests], omitsOtherAccounts };
 }
 
 export async function applyTodoWorkSpendingLimitV1(input: Readonly<{
@@ -57,10 +59,10 @@ export async function applyTodoWorkSpendingLimitV1(input: Readonly<{
   if (!limit || job.todo.workSpendingLimitReachedAt !== undefined || job.todo.hold !== undefined) return { status: 'proceed' };
   const inventory = await input.membership();
   if (!inventory) return { status: 'proceed' };
-  const { members, leadSessionId, omitsOtherAccounts } = jobMembers(job.todo, scope, inventory);
+  const { members, leadSessionId, workerSessionDigests, omitsOtherAccounts } = jobMembers(job.todo, scope, inventory);
   let result;
   try {
-    result = await port.check({ limit, members, requester: scope, omitsOtherAccounts,
+    result = await port.check({ limit, members, workerSessionDigests, requester: scope, omitsOtherAccounts,
       ...(leadSessionId === undefined ? {} : { leadSessionId }) });
   } catch {
     return { status: 'proceed' };

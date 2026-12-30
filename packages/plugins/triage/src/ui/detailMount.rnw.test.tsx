@@ -12,6 +12,7 @@ import type { PluginClientActionUi } from '@happier-dev/plugin-sdk/actions';
 import { SessionIdSchema } from '@happier-dev/plugin-sdk/sessions';
 import { PluginActionContributionV2Schema } from '@happier-dev/protocol/plugins/actions/v2';
 import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
+import { digestTodoWorkerSessionIdV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { executeInternalTaskAction, type AccountJsonKvCollectionPort } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import { Button, Text, defineUiSurface, usePluginTranslation } from '@happier-dev/plugin-ui';
 import type { PluginUiDataClient, PluginUiAccountCollectionForDefinition } from '@happier-dev/plugin-ui/data';
@@ -5457,7 +5458,7 @@ it.each([true, false])('gives a viewer of a finished Task no way to a chat that 
     try {
         const { parentId: _parent, ...task } = graph.readStored('old');
         graph.rows.get('todo.old')!.value = { ...task, state: 'completed', done: true, completedAt: 3,
-            assignee: { kind: 'session', sessionId: 'session' }, ...(named ? { previousWorkerSessionIds: ['session'] } : {}) };
+            assignee: { kind: 'session', sessionId: 'session' }, ...(named ? { formerWorkers: [digestTodoWorkerSessionIdV1('session')] } : {}) };
         const readIds: string[] = [];
         const page = await openGraphPage(graph, 'old', { readSession: input => { readIds.push(input.sessionId); return graphPiSession()(input); } });
         await expect(page.findByRole('heading', { name: 'Existing task' })).resolves.toBeDefined();

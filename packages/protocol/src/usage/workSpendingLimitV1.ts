@@ -3,7 +3,8 @@ import type { UsageQueryBatchResult } from './projectUsageQueryDelivery.js';
 import type { ActionExecuteFailure } from '../actions/actionExecutionResult.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
-import { resolveUsageMeasuredTokens } from './usageAggregation.js';
+import { digestTodoWorkerSessionIdV1 } from '../todos/todoWorkerSessionDigestV1.js';
+import { addUsageMeasuredTokens, aggregateUsageCostPartitions, createEmptyUsageTokens, resolveUsageMeasuredTokens } from './usageAggregation.js';
 import {
   readUsageCoverageTotalBound,
   UsageAnalyticsQueryRequestSchema,
@@ -82,6 +83,7 @@ export function decideWorkSpendingLimitV1(limit: WorkSpendingLimitV1, accounting
 export type WorkSpendingLimitCheckInputV1 = Readonly<{
   limit: WorkSpendingLimitV1;
   members: readonly Readonly<{ kind: 'session'; sessionId: string }>[];
+  workerSessionDigests?: readonly string[];
   leadSessionId?: string;
   requester: Readonly<{ serverId: string; accountId: string }>;
   omitsOtherAccounts: boolean;
@@ -94,12 +96,15 @@ export type WorkSpendingLimitCheckResultV1 =
 export type WorkSpendingLimitCheckV1 = (input: WorkSpendingLimitCheckInputV1) => Promise<WorkSpendingLimitCheckResultV1>;
 
 export async function checkWorkSpendingLimitV1(
-  { limit, members, omitsOtherAccounts }: WorkSpendingLimitCheckInputV1,
+  { limit, members, workerSessionDigests, omitsOtherAccounts }: WorkSpendingLimitCheckInputV1,
   readUsage: (request: UsageQueryBatchInput) => Promise<UsageQueryBatchResult | ActionExecuteFailure>,
   signal?: AbortSignal,
 ): Promise<WorkSpendingLimitDecisionV1> {
+  const sessionIds = new Set(members.map(({ sessionId }) => sessionId));
+  const unmatched = new Set(workerSessionDigests);
+  if (unmatched.size > 0) for (const id of sessionIds) unmatched.delete(digestTodoWorkerSessionIdV1(id));
   // Usage normalizes an empty Session filter to Account-wide scope.
-  if (members.length === 0) return decideWorkSpendingLimitV1(limit, undefined, omitsOtherAccounts);
+  if (sessionIds.size === 0 && unmatched.size === 0) return decideWorkSpendingLimitV1(limit, undefined, omitsOtherAccounts);
   const [{ normalizeUsageQuery }, { resolveUsageBucketBounds }] = await Promise.all([
     import('../inputs/usageQuery.js'),
     import('./usageCalendar.js'),
@@ -107,8 +112,7 @@ export async function checkWorkSpendingLimitV1(
   const timeZoneOffsetMinutes = limit.period.kind === 'month' ? limit.period.timeZoneOffsetMinutes : 0;
   const month = limit.period.kind === 'month' ? resolveUsageBucketBounds('month', Date.now(), timeZoneOffsetMinutes) : undefined;
   const measure = workSpendingLimitMeasureV1(limit.basis);
-  const query = normalizeUsageQuery({
-    session: members.map(({ sessionId }) => sessionId),
+  const query = {
     period: month ? { startMs: month.bucketStartMs, endMs: month.bucketEndMs } : { relative: 'all' },
     timeZoneOffsetMinutes,
     costBasis: measure === 'tokens' ? 'reported' : measure,
@@ -119,9 +123,44 @@ export async function checkWorkSpendingLimitV1(
     includeSessionEvidence: false,
     includeTranscriptEvidence: false,
     includeWorkEvidence: false,
-  });
-  const result = await readUsage({ queries: [query] });
-  signal?.throwIfAborted();
-  const accounting = 'results' in result ? result.results[0]?.accounting : undefined;
-  return decideWorkSpendingLimitV1(limit, accounting ?? undefined, omitsOtherAccounts);
+  };
+  const read = async (filters: Parameters<typeof normalizeUsageQuery>[0]) => {
+    const result = await readUsage({ queries: [normalizeUsageQuery(filters)] });
+    signal?.throwIfAborted();
+    return 'results' in result ? result.results[0] : undefined;
+  };
+  const readScoped = (ids: Iterable<string>) => read({ ...query, session: [...ids] });
+  const refused = (slice: Awaited<ReturnType<typeof readScoped>>) =>
+    slice?.sources.some(source => source.source === 'accounting' && source.errorCode === 'denied');
+
+  if (unmatched.size === 0) {
+    const scoped = await readScoped(sessionIds);
+    if (!refused(scoped)) return decideWorkSpendingLimitV1(limit, scoped?.accounting, omitsOtherAccounts);
+  }
+
+  // Account Usage can still hold counted history for a Session the scoped read cannot admit.
+  const accounting = (await read({ ...query, breakdown: ['session'], topLimit: Number.MAX_SAFE_INTEGER }))?.accounting;
+  const ranking = accounting?.coverage?.ranked.find(row => row.dimension === 'session');
+  const matched = accounting?.breakdowns?.session?.filter(row => sessionIds.has(row.key)
+    || (unmatched.size > 0 && unmatched.has(digestTodoWorkerSessionIdV1(row.key)))) ?? [];
+
+  if (unmatched.size > 0) {
+    const resolved = new Set(matched.map(row => row.key));
+    if (!ranking?.complete) for (const id of sessionIds) resolved.add(id);
+    if (resolved.size > 0) {
+      const scoped = await readScoped(resolved);
+      if (scoped?.accounting) return decideWorkSpendingLimitV1(limit, scoped.accounting,
+        omitsOtherAccounts || !ranking?.complete);
+    }
+  }
+
+  const matchedAccounting = accounting && matched.length > 0 ? {
+    coverage: accounting.coverage,
+    totals: {
+      eventCount: matched.reduce((sum, row) => sum + row.eventCount, 0),
+      tokens: matched.reduce((sum, row) => addUsageMeasuredTokens(sum, row.tokens), createEmptyUsageTokens()),
+      cost: aggregateUsageCostPartitions(matched.map(row => row.cost), measure === 'tokens' ? 'reported' : measure),
+    },
+  } : undefined;
+  return decideWorkSpendingLimitV1(limit, matchedAccounting, omitsOtherAccounts || !ranking?.complete);
 }

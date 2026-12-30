@@ -12,7 +12,7 @@ import { createTaskAcceptanceSelectionV1, executeInternalTaskAction, executeInte
 import { TODO_LABEL_CATALOG_KEY_V1 } from './todoLabelColoursV1.js';
 import { TaskResourceMutateRequestV1Schema, TaskResourceSelectionV1Schema, type TaskResourceV1 } from './taskResourceV1.js';
 import { applyTodoSessionLinkV1, buildTodoSessionLinkKeyV1, createTodoItemV1, createTodoStateReaderV1,
-  hasTodoEarlierWorkV1, readTodoClaimedSessionIdV1, selectTodoStatusSessionsV1, TodoItemV1Schema } from './todoSessionLinkV1.js';
+  digestTodoWorkerSessionIdV1, hasTodoEarlierWorkV1, readTodoClaimedSessionIdV1, selectTodoStatusSessionsV1, TodoItemV1Schema } from './todoSessionLinkV1.js';
 import { getUsageQueryKey } from '../inputs/usageQuery.js';
 import { aggregateUsageContributionCosts, createEmptyUsageTokens } from '../usage/usageAggregation.js';
 import { serializeUsageCostBasis } from '../usage/usageCostFacts.js';
@@ -255,8 +255,10 @@ describe('Internal Task Action revisions', () => {
       spending: { check, notice: async () => {} } })).toMatchObject({ status: 'ok' });
     expect(check).toHaveBeenCalledTimes(1);
     expect(check.mock.calls[0]?.[0].members.map(({ sessionId }) => sessionId).sort())
-      .toEqual(['lead', 'other-lead', 'released', 'replaced', 'returned']);
+      .toEqual(['lead', 'other-lead', 'replaced', 'returned']);
     expect(check.mock.calls[0]?.[0]).toMatchObject({ leadSessionId: 'other-lead' });
+    expect(check.mock.calls[0]?.[0].workerSessionDigests?.slice().sort())
+      .toEqual(['lead', 'released', 'replaced', 'returned'].map(digestTodoWorkerSessionIdV1).sort());
   });
 
   it.each([false, true])('admits both nested limits once, even when the phase is marked (%s)', async (marked) => {

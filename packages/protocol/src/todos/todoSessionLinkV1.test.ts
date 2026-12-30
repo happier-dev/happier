@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   applyTodoSessionLinkV1, buildTodoSessionLinkKeyV1, TodoItemV1Schema, TodoItemV1StoredSchema,
   TodoSessionLinkInputV1Schema, type TodoItemV1,
-  bindTodoClaimV1, createTodoItemV1, updateTodoItemV1, changeTodoAskV1, transitionTodoItemV1, transitionTodoClaimV1, resolveTodoStateV1,
+  bindTodoClaimV1, createTodoItemV1, digestTodoWorkerSessionIdV1, matchTodoFormerWorkerSessionsV1, updateTodoItemV1, changeTodoAskV1, transitionTodoItemV1, transitionTodoClaimV1, resolveTodoStateV1,
   projectTodoSessionLinkFailureV1,
   readTodoLeadSessionIdV1, resolveTodoSessionLinkInputV1,
 } from './todoSessionLinkV1.js';
@@ -107,8 +107,22 @@ describe('stored Todo session linking', () => {
       return [canceled, transitionTodoItemV1(canceled, 'unstarted', 5)].map(item => item.assignee?.kind === 'session' ? item.assignee.sessionId : undefined);
     });
     // Its spending still counts: the job remembers who worked on it.
-    for (const todo of [taken, returned.todo]) expect(transitionTodoItemV1(todo, 'canceled', 4).previousWorkerSessionIds).toEqual(['worker']);
+    for (const todo of [taken, returned.todo]) expect(transitionTodoItemV1(todo, 'canceled', 4).formerWorkers).toEqual([digestTodoWorkerSessionIdV1('worker')]);
     expect(assignees).toEqual([[undefined, undefined], [undefined, undefined], ['worker', 'worker'], ['next', 'next'], ['worker', 'worker']]);
+  });
+
+  it('remembers the last Session again when it returns to work on the Task', () => {
+    let todo = createTodoItemV1({ id: 'one', title: 'One' }, 1);
+    for (const [index, sessionId] of ['first', 'unavailable', 'second', 'first'].entries()) {
+      const now = 2 + index * 2;
+      const attempt = { sessionId };
+      const released = transitionTodoClaimV1(bindTodoClaimV1(todo, attempt, now), 'unstarted',
+        { kind: 'release' }, attempt, undefined, now + 1, 'server');
+      if (!released.ok) throw new Error(released.reason);
+      todo = released.todo;
+    }
+    expect(todo.formerWorkers).toEqual(['unavailable', 'second', 'first'].map(digestTodoWorkerSessionIdV1));
+    expect(matchTodoFormerWorkerSessionsV1(todo, ['first', 'second', 'unrelated'])).toEqual(['second', 'first']);
   });
 
   it('creates a Task with Responsible and no ask', () => {

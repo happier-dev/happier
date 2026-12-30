@@ -12,7 +12,10 @@ import { ScmCommitOidSchema } from '../scm/commitPublication.js';
 import { WorkerKeptArtifactAddressV1ProtocolSchema } from '../sessions/relations/workerUpdateV1.js';
 import { DiscussionAddressV1Schema } from '../discussions/references.js';
 import { WorkSpendingLimitV1Schema } from '../usage/workSpendingLimitV1.js';
+import { digestTodoWorkerSessionIdV1 } from './todoWorkerSessionDigestV1.js';
+
 export * from './todoLabelColoursV1.js';
+export { digestTodoWorkerSessionIdV1 };
 export { WorkerKeptArtifactAddressV1ProtocolSchema } from '../sessions/relations/workerUpdateV1.js';
 const scopeIdentity = z.strictObject({ serverId: z.string().check(z.minLength(1)), accountId: z.string().check(z.minLength(1)) });
 const sessionIdentity = (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(scopeIdentity, { sessionId: z.string().check(z.minLength(1)) }));
@@ -163,7 +166,7 @@ const TodoItemBodyV1Schema = lazyZodSchema(() => z.strictObject({
   completedAt: z.optional(z.number()), linkedSessions: z.optional(z.record(z.string(), linkedSession)),
   attemptBinding: z.optional(todoClaimAttempt), claimedAt: z.optional(z.number()),
   // Outgoing workers still count toward Usage after the active claim or last return is replaced.
-  previousWorkerSessionIds: z.optional(z.array(z.string().check(z.minLength(1)))),
+  formerWorkers: z.optional(z.array(z.string().check(z.minLength(1)))),
   takeReceipt: z.optional(z.strictObject({ key: z.string().check(z.minLength(1)), requester: z.string().check(z.minLength(1)) })),
   runLink: z.optional(z.strictObject({ sessionId: z.string().check(z.minLength(1)), runId: z.string().check(z.minLength(1)) })),
   report: z.optional(z.string()), branch: z.optional(z.string().check(z.minLength(1))), results: z.optional(asProtocolZod(taskResults)),
@@ -422,11 +425,11 @@ export function readTodoClaimedSessionIdV1(claim: Readonly<{
 export function hasTodoEarlierWorkV1(todo: Readonly<{
   settledClaim?: unknown;
   lastReturned?: unknown;
-  previousWorkerSessionIds?: readonly string[];
+  formerWorkers?: readonly string[];
   hadEarlierWorker?: true;
 }>): boolean {
   return todo.settledClaim !== undefined || todo.lastReturned !== undefined || todo.hadEarlierWorker === true
-    || (todo.previousWorkerSessionIds?.length ?? 0) > 0;
+    || (todo.formerWorkers?.length ?? 0) > 0;
 }
 
 /** Status comes from the current worker, or from the Task itself once a worker had it and left it.
@@ -450,9 +453,25 @@ export function bindTodoClaimV1(todo: TodoItemV1, attemptBinding: TodoClaimAttem
     assignee: { kind: 'session', sessionId: attemptBinding.sessionId } };
 }
 
+/** Match only the caller's known Sessions, oldest remembered first. */
+export function matchTodoFormerWorkerSessionsV1(
+  { formerWorkers }: Readonly<Pick<TodoItemV1, 'formerWorkers'>>,
+  ownSessionIds: Iterable<string>,
+): string[] {
+  if (!formerWorkers?.length) return [];
+  const ownIdsByDigest = new Map(Array.from(ownSessionIds, id => [digestTodoWorkerSessionIdV1(id), id] as const));
+  return formerWorkers.flatMap(digest => {
+    const id = ownIdsByDigest.get(digest);
+    return id === undefined ? [] : [id];
+  });
+}
+
 function rememberTodoWorker(todo: TodoItemV1, attempt: TodoClaimAttemptBindingV1 | undefined): void {
-  if (!attempt || todo.previousWorkerSessionIds?.includes(attempt.sessionId)) return;
-  todo.previousWorkerSessionIds = [...(todo.previousWorkerSessionIds ?? []), attempt.sessionId];
+  if (!attempt) return;
+  const digest = digestTodoWorkerSessionIdV1(attempt.sessionId);
+  const remembered = todo.formerWorkers ?? [];
+  if (remembered.at(-1) === digest) return;
+  todo.formerWorkers = [...remembered.filter(worker => worker !== digest), digest];
 }
 
 /** Takes the Task from the Session that had it. A job keeps its lead, and whoever was only assigned stays. */

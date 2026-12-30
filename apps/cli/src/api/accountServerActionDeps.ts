@@ -982,7 +982,7 @@ export function createAccountServerActionDeps(input: Readonly<{
       return await openPrivateLabel(request, context);
     },
     usageActions: {
-      checkWorkSpendingLimitV1: async ({ limit, members, leadSessionId, requester, omitsOtherAccounts }, context) => {
+      checkWorkSpendingLimitV1: async ({ limit, members, workerSessionDigests, leadSessionId, requester, omitsOtherAccounts }, context) => {
         context.signal?.throwIfAborted();
         // Usage opens Account Settings with this host's sign-in. An invocation-scoped
         // credential has its own effect authorization and cannot borrow that custody.
@@ -1000,7 +1000,7 @@ export function createAccountServerActionDeps(input: Readonly<{
         }
         const reports = leadSessionId ? await readWorkSpendingReports(leadSessionId, context) : [];
         return checkWorkSpendingLimitV1({
-          limit, requester, members: [...members, ...reports.flatMap(page => page.members)],
+          limit, requester, workerSessionDigests, members: [...members, ...reports.flatMap(page => page.members)],
           omitsOtherAccounts: omitsOtherAccounts || reports.some(page => page.incomplete),
         }, request => deps.usageActions.query(request, context), context.signal);
       },

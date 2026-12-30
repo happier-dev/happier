@@ -52,7 +52,7 @@ import { ScmPullRequestWorkEvidenceSchema, ScmWorkEvidenceReadResponseSchema } f
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { TaskResourceMutateRequestV1Schema, TaskResourceV1Schema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { TaskResourceSelectionV1Schema } from '@happier-dev/protocol/todos/taskResourceV1';
-import { TODO_LABEL_CATALOG_KEY_V1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+import { digestTodoWorkerSessionIdV1, TODO_LABEL_CATALOG_KEY_V1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { SessionListQueryV1Schema } from '@happier-dev/protocol/sessions/listing/query';
 import { encodeV2SessionListCursorV1 } from '@happier-dev/protocol/sessions/listing/cursor';
@@ -143,6 +143,7 @@ describe('Work spending admission Usage read', () => {
     const leadSessionId = 'c111111111111111111111111';
     const report = { ...createSessionNotificationContextFixture('c222222222222222222222222'), manager: { sessionId: leadSessionId } };
     const workerSessionId = 'c333333333333333333333333';
+    const formerSessionId = 'c444444444444444444444444';
     const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: scope.accountId })).toString('base64url')}.signature`, encryption: null };
     const features = registerAccountHomeHttp(app, scope);
     const limit = { amount: '12', unit: 'total_tokens', basis: 'tokens', period: { kind: 'job' }, response: 'pause' };
@@ -154,7 +155,8 @@ describe('Work spending admission Usage read', () => {
     const piece = TaskResourceV1Schema.parse({
       ...job, taskId: 'piece',
       content: { t: 'plain', v: { id: 'piece', title: 'Piece', done: false, parentId: 'job', createdAt: 1, updatedAt: 1,
-        linkedSessions: { [workerSessionId]: { linkedAt: 1, title: 'Worker' } } } },
+        linkedSessions: { [workerSessionId]: { linkedAt: 1, title: 'Worker' } },
+        formerWorkers: [digestTodoWorkerSessionIdV1(formerSessionId)] } },
     });
     const queries: string[][] = [];
     const reportReads: string[] = [];
@@ -190,8 +192,19 @@ describe('Work spending admission Usage read', () => {
     });
     registerAccountingRoutes(app, async request => {
       expect(request.headers.authorization).toBe(`Bearer ${credentials.token}`);
-      queries.push(UsageAnalyticsQueryRequestSchema.parse(request.body).filters?.sessionIds ?? []);
-      return response;
+      const query = UsageAnalyticsQueryRequestSchema.parse(request.body);
+      const ids = query.filters?.sessionIds ?? [];
+      queries.push(ids);
+      if (query.breakdowns?.includes('session')) {
+        const keys = [leadSessionId, report.id, workerSessionId, formerSessionId];
+        return { ...response, breakdowns: { session: keys.map(key => ({ key, ...response.totals })) },
+          coverage: { status: 'complete', reasons: [], missingDimensions: [], sources: [],
+            range: { ...query.dateRange, complete: true },
+            ranked: [{ dimension: 'session', totalEntries: keys.length, returnedEntries: keys.length, complete: true }] } };
+      }
+      return ids.includes(formerSessionId) ? response : {
+        ...response, totals: { ...response.totals, tokens: { ...response.totals.tokens, input: 1, output: 1, total: 2 } },
+      };
     });
     cleanup = installAxiosFastifyAdapter({ app, origin });
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json(features));
@@ -242,7 +255,7 @@ describe('Work spending admission Usage read', () => {
         ]) } });
       }
       expect(reportReads.sort()).toEqual(['active', 'archived']);
-      expect(queries).toEqual([[leadSessionId, report.id, workerSessionId]]);
+      expect(queries).toEqual([[], [leadSessionId, report.id, workerSessionId, formerSessionId]]);
       expect(installedJob).toMatchObject({ version: 2, content: { v: { hold: { by: { accountId: scope.accountId } } } } });
     } finally { cleanup?.(); cleanup = undefined; await app.close(); }
   });

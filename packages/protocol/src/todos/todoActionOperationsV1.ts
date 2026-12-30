@@ -1,4 +1,4 @@
-import { changeTodoAskV1, createTodoItemV1, readTodoLeadSessionIdV1, updateTodoItemV1, transitionTodoItemV1, resolveTodoStateV1, sameTodoAttempt,
+import { changeTodoAskV1, hasTodoEarlierWorkV1, createTodoItemV1, readTodoLeadSessionIdV1, updateTodoItemV1, transitionTodoItemV1, resolveTodoStateV1, sameTodoAttempt,
   isTodoBlockerFinishedV1, transitionTodoClaimV1, selectTodoOutsideTakeV1, isSupersededTodoClaimV1, readTodoResponsibleAccountIdV1, readTodoClaimResultReplayV1, matchesTodoActiveTakeV1, matchesTodoTakeIdentityV1, matchesTodoTakeReplayV1, TodoItemV1StoredSchema, TodoIndexV1StoredSchema, type TodoAcceptanceActorV1, type TodoClaimAttemptBindingV1, type TodoClaimMutationV1,
   TodoSessionLinkErrorV1, type TodoItemV1, type TodoIndexV1 } from './todoSessionLinkV1.js';
 import { retainStoredFields } from '../json/retainStoredFields.js';
@@ -46,7 +46,7 @@ function readOwnedTodoSavedLeadSessionId(todo: TodoItemV1, requesterAccountId: s
 }
 const project = (item: TodoItemV1, version: number, requesterAccountId: string, ownerAccountId = requesterAccountId) => {
   const savedLeadSessionId = readOwnedTodoSavedLeadSessionId(item, requesterAccountId, ownerAccountId);
-  const { settledClaim, takeReceipt: _takeReceipt, planOrigin: _planOrigin, previousWorkerSessionIds: previousWorkers,
+  const { settledClaim, takeReceipt: _takeReceipt, planOrigin: _planOrigin, formerWorkers,
     runLink, owner, assignee, ...todo } = item;
   const lastReturned = projectTodoLastReturnV1(settledClaim);
   const returnedBy = lastReturned?.by;
@@ -59,7 +59,7 @@ const project = (item: TodoItemV1, version: number, requesterAccountId: string, 
     ...(assignee === undefined || assignee.kind === 'person' ? {} : { assignee }),
     ...(savedLeadSessionId === undefined ? {} : { savedLeadSessionId }),
     ...(returnedRun === undefined ? {} : { runLink: returnedRun }),
-    ...(previousWorkers === undefined || previousWorkers.length === 0 ? {} : { hadEarlierWorker: true as const }),
+    ...(!hasTodoEarlierWorkV1({ formerWorkers }) ? {} : { hadEarlierWorker: true as const }),
     ...(lastReturned === undefined ? {} : { lastReturned }) };
 };
 const includeVisibleParent = <T extends TodoItemV1>(todo: T, visible: boolean) => {

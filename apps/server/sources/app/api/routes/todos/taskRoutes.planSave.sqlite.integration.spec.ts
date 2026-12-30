@@ -3,6 +3,12 @@ import * as privacyKit from 'privacy-kit';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol';
 import { InternalTaskCreateOutputSchema, InternalTaskReadOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { getUsageQueryKey, usageQueryToAnalyticsRequest } from '@happier-dev/protocol/inputs/usageQuery';
+import { UsageAnalyticsQueryBatchResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { checkWorkSpendingLimitV1 } from '@happier-dev/protocol/usage/workSpendingLimitV1';
+import { createAccountKvCipher, type AccountKvCipher } from '@happier-dev/protocol/crypto/accountKvCipher';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { openSessionDataKeyBundleV0, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
 import { buildDiscussionMutationRequestBodyV1 } from '@happier-dev/protocol/discussions/api';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { PlanOutputV1Schema } from '@happier-dev/protocol/messages/structured/planOutputV1';
@@ -15,9 +21,12 @@ import { createDiscussion } from '@/app/discussions/mutations';
 import { getDiscussion } from '@/app/discussions/queries';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { db } from '@/storage/db';
-import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { createEnrolledE2eeFixtureAccount, createSignedAccountContentBinding, sealResourceRecipientEnvelopeFixture } from '@/testkit/accountEncryption';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { seedCountedUsageFacts } from '@/testkit/countedUsageFacts';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
+import { deleteOwnedSession } from '@/app/session/delete/deleteOwnedSession';
+import { registerAccountUsageRoutes } from '../account/registerAccountUsageRoutes';
 import { kvRoutes } from '../kv/kvRoutes';
 import { taskRoutes } from './taskRoutes';
 
@@ -27,22 +36,33 @@ type StoredRow = { key: string; value: string | null; version: number };
 async function signedInAccount(mode: Mode) {
     const { id } = await db.account.create({ data: mode === 'e2ee'
         ? { ...createSignedAccountContentBinding(), encryptionMode: 'e2ee' } : { encryptionMode: 'plain' }, select: { id: true } });
+    return signIn(id, mode);
+}
+
+async function signIn(id: string, mode: Mode) {
     const token = await auth.createToken(id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
     return { id, mode, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json',
         'x-happier-account-stored-content-protocol': String(CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION) } };
 }
 
 /** One signed-in device: its Account's KV and Task routes over HTTP. Only the client's cipher is a stand-in; the Home never opens it. */
-function device(baseUrl: string, account: Awaited<ReturnType<typeof signedInAccount>>, batchBaseUrl = baseUrl) {
+function device(baseUrl: string, account: Awaited<ReturnType<typeof signedInAccount>>, batchBaseUrl = baseUrl, options?: {
+    accountCipher?: AccountKvCipher;
+    taskCrypto?: Pick<TaskResourceClientOptionsV1['crypto'], 'open' | 'openKey'>;
+    spending?: Parameters<typeof executeInternalTaskAction>[0]['spending'];
+}) {
     const scope = { serverId: 'home', accountId: account.id };
     const state = { dropReply: false, longestUrl: 0, conflicts: [] as StoredRow[][], beforeBatch: undefined as (() => Promise<void>) | undefined };
     const flip = (bytes: Uint8Array) => bytes.map(byte => byte ^ 0xff);
     const seal = (value: unknown) => privacyKit.encodeBase64(flip(new TextEncoder().encode(JSON.stringify(value))));
     const openSealed = (value: string) => JSON.parse(new TextDecoder().decode(flip(privacyKit.decodeBase64(value)))) as unknown;
-    const encode = (value: unknown) => privacyKit.encodeBase64(new TextEncoder().encode(JSON.stringify(
+    const encode = async (value: unknown) => options?.accountCipher?.seal(value) ?? privacyKit.encodeBase64(new TextEncoder().encode(JSON.stringify(
         account.mode === 'plain' ? { t: 'plain', v: value } : { t: 'encrypted', c: seal(value) })));
-    const decode = (row: StoredRow) => {
+    const decode = async (row: StoredRow) => {
         if (row.value === null) return { key: row.key, value: null, version: row.version };
+        if (options?.accountCipher) {
+            return { key: row.key, value: (await options.accountCipher.open(row.value)).value, version: row.version };
+        }
         const stored = JSON.parse(new TextDecoder().decode(privacyKit.decodeBase64(row.value))) as { v?: unknown; c?: string };
         return { key: row.key, value: stored.c === undefined ? stored.v : openSealed(stored.c), version: row.version };
     };
@@ -63,15 +83,15 @@ function device(baseUrl: string, account: Awaited<ReturnType<typeof signedInAcco
         list: async prefix => {
             const { status, body } = await send('GET', `/v1/kv?limit=1000&prefix=${encodeURIComponent(prefix)}`);
             expect(status, JSON.stringify(body)).toBe(200);
-            return (body as { items: StoredRow[] }).items.map(decode);
+            return Promise.all((body as { items: StoredRow[] }).items.map(decode));
         },
         mutate: async mutations => {
-            const { status, body } = await send('POST', '/v1/kv', { mutations: mutations.map(row => ({ ...row, value: encode(row.value) })) });
+            const { status, body } = await send('POST', '/v1/kv', { mutations: await Promise.all(mutations.map(async row => ({ ...row, value: await encode(row.value) }))) });
             if (state.dropReply) { state.dropReply = false; throw new Error('connection lost'); }
             if (status === 409) {
                 const { errors } = body as { errors: StoredRow[] };
                 state.conflicts.push(errors);
-                return { success: false, errors: errors.map(decode) };
+                return { success: false, errors: await Promise.all(errors.map(decode)) };
             }
             expect(status, JSON.stringify(body)).toBe(200);
             return body as { success: true; results: { key: string; version: number }[] };
@@ -84,11 +104,11 @@ function device(baseUrl: string, account: Awaited<ReturnType<typeof signedInAcco
             if (path === '/v1/tasks/batch' && state.dropReply) { state.dropReply = false; throw new Error('connection lost'); }
             return result;
         },
-        crypto: { randomBytes: length => new Uint8Array(randomBytes(length)), openAccount: async value => ({ value: openSealed(value) }),
-            sealAccount: async value => seal(value), openKey: async () => null,
-            open: async value => openSealed(value), seal: async value => seal(value) } };
-    const run = (actionId: 'tasks.internal.create' | 'tasks.internal.read' | 'tasks.internal.delete' | 'tasks.internal.edit' | 'tasks.internal.transition', input: unknown, claimant?: { sessionId: string }) =>
-        executeInternalTaskAction({ actionId, input, scope, port, resources, requireCurrent() {}, createId: () => 'unused', claimant });
+        crypto: { randomBytes: length => new Uint8Array(randomBytes(length)), openAccount: async value => options?.accountCipher?.open(value) ?? { value: openSealed(value) },
+            sealAccount: async value => options?.accountCipher?.sealEncrypted(value) ?? seal(value), openKey: async () => null,
+            open: async value => openSealed(value), seal: async value => seal(value), ...options?.taskCrypto } };
+    const run = (actionId: 'tasks.internal.create' | 'tasks.internal.read' | 'tasks.internal.delete' | 'tasks.internal.edit' | 'tasks.internal.transition' | 'tasks.internal.list', input: unknown, claimant?: { sessionId: string }) =>
+        executeInternalTaskAction({ actionId, input, scope, port, resources, requireCurrent() {}, createId: () => 'unused', claimant, spending: options?.spending });
     return { state, port, run,
         save: async (plan: object) => InternalTaskCreateOutputSchema.parse(await run('tasks.internal.create', { plan })),
         lookUp: async (plan: object) => InternalTaskReadOutputSchema.parse(await run('tasks.internal.read', { plan })),
@@ -164,6 +184,124 @@ describe('Saved plan through the Home', () => {
             const exact = await viewer.run('tasks.internal.read', { ownerAccountId: owner.id, taskId });
             expect(exact).toMatchObject({ status: 'applied', todo: { id: taskId } });
             expect(JSON.stringify(exact)).not.toContain(helperSessionId);
+        }, { authentication: 'real' });
+    });
+
+    it('does not expose a released helper Session in the content opened by an E2EE viewer', async () => {
+        const ownerKeys = await createEnrolledE2eeFixtureAccount();
+        const readerKeys = await createEnrolledE2eeFixtureAccount();
+        const owner = await signIn(ownerKeys.id, 'e2ee');
+        const reader = await signIn(readerKeys.id, 'e2ee');
+        await makeShareEligibleForTest(owner.id, reader.id);
+        await withAuthenticatedTestApp(app => { kvRoutes(app); taskRoutes(app); }, async app => {
+            const baseUrl = await app.listen({ port: 0, host: '127.0.0.1' });
+            const { accountScopedWriteV2At } = await db.account.findUniqueOrThrow({ where: { id: owner.id } });
+            const author = device(baseUrl, owner, baseUrl, { accountCipher: createAccountKvCipher({
+                mode: 'e2ee', material: ownerKeys.cliEncryption,
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: accountScopedWriteV2At?.getTime() ?? null }),
+                dataKeyCipher: key => ({
+                    seal: async value => privacyKit.encodeBase64(await sealSessionDataKeyBundleV0(value, key)),
+                    open: value => openSessionDataKeyBundleV0(privacyKit.decodeBase64(value), key),
+                }),
+            }) });
+            const openKey = (envelope: string) => readerKeys.openDataKey(privacyKit.decodeBase64(envelope), 'task');
+            const open = async (sealed: string, key: Uint8Array) => {
+                const result = await openSessionDataKeyBundleV0(privacyKit.decodeBase64(sealed), key);
+                if (result.status !== 'authenticated') throw new Error(result.status);
+                return result.value;
+            };
+            const viewer = device(baseUrl, reader, baseUrl, { taskCrypto: { openKey, open } });
+            const helperSessionId = 'builder-session-e2ee';
+            const saved = await author.save({ source: { kind: 'session_work', id: `session:${helperSessionId}` }, sessionId: 'lead', tasks: [
+                { id: `session:${helperSessionId}`, title: 'Build', work: { state: 'working', attempt: { sessionId: helperSessionId } } },
+            ] });
+            if (saved.status !== 'plan_applied') throw new Error(JSON.stringify(saved));
+            const { taskId } = saved.tasks[0]!;
+            expect(await author.run('tasks.internal.transition', { taskId, expectedVersion: 0, state: 'unstarted',
+                claim: { kind: 'release' } }, { sessionId: helperSessionId })).toMatchObject({ status: 'applied' });
+
+            const { value, version } = await author.port.read(`todo.${taskId}`);
+            const dataKey = randomBytes(32);
+            const [ownerKeyEnvelope, readerKeyEnvelope] = await Promise.all([
+                sealResourceRecipientEnvelopeFixture(owner.id, 'task', dataKey),
+                sealResourceRecipientEnvelopeFixture(reader.id, 'task', dataKey),
+            ]);
+            const url = `/v1/tasks/${owner.id}/${taskId}`;
+            const share = await app.inject({ method: 'PUT', url: `${url}/grants`, headers: owner.headers, payload: {
+                principal: { kind: 'account', accountId: reader.id }, accessLevel: 'view',
+                promotion: { expectedVersion: version, content: { t: 'encrypted', k: 'task', c: privacyKit.encodeBase64(await sealSessionDataKeyBundleV0(value, dataKey)) },
+                    ownerKeyEnvelope, recipientKeyEnvelopes: [readerKeyEnvelope] },
+            } });
+            expect(share.statusCode, share.body).toBe(200);
+            const resource = await app.inject({ method: 'GET', url, headers: reader.headers });
+            expect(resource.statusCode, resource.body).toBe(200);
+            const { content, encryptedDataKey } = resource.json();
+            expect(content).toMatchObject({ t: 'encrypted', k: 'task' });
+            const readerKey = await openKey(encryptedDataKey);
+            expect(readerKey).toEqual(new Uint8Array(dataKey));
+            const opened = await open(content.c, readerKey!);
+            expect(opened).toMatchObject({ id: taskId });
+            expect.soft(JSON.stringify(opened)).not.toContain(helperSessionId);
+            const exact = await viewer.run('tasks.internal.read', { ownerAccountId: owner.id, taskId });
+            expect(exact).toMatchObject({ status: 'applied', todo: { id: taskId, hadEarlierWorker: true } });
+            expect(JSON.stringify(exact)).not.toContain(helperSessionId);
+        }, { authentication: 'real' });
+    });
+
+    it.each(['deleted', 'deleted with retained Usage', 'other Account', 'released', 'canceled'] as const)('pauses using Account Usage with a %s helper', async scenario => {
+        const owner = await signedInAccount('plain');
+        const helperAccount = scenario === 'other Account' ? await signedInAccount('plain') : owner;
+        const lead = await db.session.create({ data: { accountId: owner.id, tag: 'lead', metadata: '{}', encryptionMode: 'plain' } });
+        const helper = await db.session.create({ data: { accountId: helperAccount.id, tag: 'helper', metadata: '{}', encryptionMode: 'plain' } });
+        await withAuthenticatedTestApp(app => { kvRoutes(app); taskRoutes(app); registerAccountUsageRoutes(app); }, async app => {
+            const baseUrl = await app.listen({ port: 0, host: '127.0.0.1' });
+            const decisions: Awaited<ReturnType<typeof checkWorkSpendingLimitV1>>[] = [];
+            const author = device(baseUrl, owner, baseUrl, { spending: {
+                check: async request => {
+                    const decision = await checkWorkSpendingLimitV1(request, readUsage);
+                    decisions.push(decision);
+                    return decision;
+                },
+                notice: async () => {},
+            } });
+            const readUsage: Parameters<typeof checkWorkSpendingLimitV1>[1] = async ({ queries }) => {
+                const response = await app.inject({ method: 'POST', url: '/v2/usage/query-batch', headers: owner.headers,
+                    payload: { queries: queries.map(query => usageQueryToAnalyticsRequest(query)) } });
+                expect(response.statusCode, response.body).toBe(200);
+                const batch = UsageAnalyticsQueryBatchResponseSchema.parse(response.json());
+                return { v: 1, results: queries.map((query, index) => {
+                    const slice = batch.results[index];
+                    return { key: getUsageQueryKey(query), requestedQuery: query, shownQuery: query,
+                        sources: slice && 'error' in slice ? [{ source: 'accounting', status: 'error' as const, errorCode: slice.error === 'not_found' ? 'denied' : slice.error }] : [],
+                        pending: false, ...(slice && 'value' in slice ? { accounting: slice.value } : {}) };
+                }) };
+            };
+            const saved = await author.save({ ...proposal(scenario), sessionId: lead.id, tasks: [
+                { id: 'worked', title: 'Worked', work: { state: 'working', attempt: { sessionId: helper.id } } },
+                { id: 'next', title: 'Next' },
+            ] });
+            if (saved.status !== 'plan_applied' || !saved.jobTaskId) throw new Error(JSON.stringify(saved));
+            const { taskId } = saved.tasks.find(task => task.planTaskId === 'worked')!;
+            const outgoing = scenario === 'canceled' ? { state: 'canceled' } : { state: 'unstarted', claim: { kind: 'release' } };
+            expect(await author.run('tasks.internal.transition', { taskId, expectedVersion: 0, ...outgoing }, { sessionId: helper.id }))
+                .toMatchObject({ status: 'applied' });
+            const leadTokens = scenario === 'deleted' || scenario === 'other Account' ? 12 : 1;
+            const observedAtMs = Date.now() - 1_000;
+            const leadFact = { id: lead.id, sessionId: lead.id, observedAtMs, tokens: leadTokens, measured: true };
+            const helperFact = { id: helper.id, sessionId: helper.id, observedAtMs, tokens: 11, measured: true };
+            if (scenario.startsWith('deleted')) expect(await deleteOwnedSession({ reason: 'user_request', ownerAccountId: owner.id,
+                sessionId: helper.id })).toEqual({ ok: true });
+            await seedCountedUsageFacts(owner.id, 'happier',
+                helperAccount.id === owner.id && scenario !== 'deleted' ? [leadFact, helperFact] : [leadFact]);
+            if (helperAccount.id !== owner.id) await seedCountedUsageFacts(helperAccount.id, 'happier', [helperFact]);
+            expect(await author.run('tasks.internal.edit', { taskId: saved.jobTaskId, fields: {
+                workSpendingLimit: { amount: '12', unit: 'total_tokens', basis: 'tokens', period: { kind: 'job' }, response: 'pause' },
+            } })).toMatchObject({ status: 'applied' });
+            const ready = await author.run('tasks.internal.list', { ready: true });
+            expect(decisions).toMatchObject([{ status: 'reached', amount: 12 }]);
+            expect(ready).toMatchObject({ status: 'ok', todos: [] });
+            expect(await author.run('tasks.internal.read', { taskId: saved.jobTaskId })).toMatchObject({ status: 'applied',
+                todo: { hold: { at: expect.any(Number) }, workSpendingLimitReachedAt: expect.any(Number) } });
         }, { authentication: 'real' });
     });
 

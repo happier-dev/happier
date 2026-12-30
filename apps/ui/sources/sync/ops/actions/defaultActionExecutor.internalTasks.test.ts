@@ -20,6 +20,7 @@ import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/s
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { TaskResourceMutateRequestV1Schema, TaskResourceSelectionV1Schema, TaskResourceV1Schema, TaskResourcesListResponseV1Schema } from '@happier-dev/protocol/actions/internalTaskActions';
 
+import { digestTodoWorkerSessionIdV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { UsageAnalyticsQueryBatchRequestSchema, UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { projectLegacySessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { encodeV2SessionListCursorV1 } from '@happier-dev/protocol/sessions/listing/cursor';
@@ -174,7 +175,7 @@ describe('selected Task return acceptance', () => {
     });
 });
 
-async function spendingHome(withLead = false, response: 'pause' | 'tell' | 'ask' = 'pause') {
+async function spendingHome(withLead = false, response: 'pause' | 'tell' | 'ask' = 'pause', formerWorker?: string) {
     const serverUrl = 'https://task-spending.test';
     const serverId = await homes.addHome({ name: 'Task Spending Home', serverUrl, accountId: 'owner', serverIdentityId: 'srv_task_spending', currentAccount: true });
     const credentials = await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId });
@@ -194,7 +195,9 @@ async function spendingHome(withLead = false, response: 'pause' | 'tell' | 'ask'
     } : {}), workSpendingLimit: {
         amount: '10', unit: 'total_tokens', basis: 'tokens', period: { kind: 'job' }, response,
     } });
-    const piece = task('piece', { parentId: 'job', linkedSessions: { report: { title: 'Report', linkedAt: 1,
+    const piece = task('piece', { parentId: 'job',
+        ...(formerWorker ? { formerWorkers: [digestTodoWorkerSessionIdV1(formerWorker)] } : {}),
+        linkedSessions: { report: { title: 'Report', linkedAt: 1,
         session: { ...scope, sessionId: 'report' } } } });
     homes.answer(serverId, 'GET /v1/tasks', { select: (_input, { url }) => {
         const rawSelection = new URL(url).searchParams.get('selection');
@@ -214,13 +217,18 @@ async function spendingHome(withLead = false, response: 'pause' | 'tell' | 'ask'
     } });
     homes.answer(serverId, 'POST /v1/kv/bulk', { body: { values: [] } });
     let tokensFor = (_ids: readonly string[]) => 5;
+    const totals = (tokens: number) => ({ eventCount: 1,
+        tokens: { input: tokens, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: tokens },
+        cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' } });
     homes.answer(serverId, 'POST /v2/usage/query', { select: input => {
         const query = UsageAnalyticsQueryRequestSchema.parse(input);
         const tokens = tokensFor(query.filters?.sessionIds ?? []);
-        return { body: UsageAnalyticsQueryResponseSchema.parse({ v: 1, totals: { eventCount: 1,
-            tokens: { input: tokens, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: tokens },
-            cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' } },
-            coverage: { status: 'complete', reasons: [], missingDimensions: [], ranked: [],
+        const ranked = formerWorker && query.breakdowns?.includes('session')
+            ? [formerWorker, 'report'].map(key => ({ key, ...totals(tokensFor([key])) })) : undefined;
+        return { body: UsageAnalyticsQueryResponseSchema.parse({ v: 1, totals: totals(tokens),
+            ...(ranked ? { breakdowns: { session: ranked } } : {}),
+            coverage: { status: 'complete', reasons: [], missingDimensions: [],
+                ranked: ranked ? [{ dimension: 'session', complete: true, totalEntries: ranked.length, returnedEntries: ranked.length }] : [],
                 range: { ...query.dateRange, complete: true }, sources: [] },
         }) };
     } });
@@ -344,6 +352,23 @@ it('refreshes Usage for a second Ready admission without a Usage invalidation', 
     expect(second, JSON.stringify(second)).toMatchObject({ ok: true,
         result: { status: 'ok', todos: expect.arrayContaining([expect.objectContaining({ ...heldPiece, readiness: expect.objectContaining(heldPiece.readiness) })]) } });
     expect(usageBatches()).toHaveLength(before + 2);
+});
+
+it('pauses using Account Usage for a former worker outside the linked Sessions', async () => {
+    const { serverId, setSessionTokens } = await spendingHome(false, 'pause', 'former');
+    setSessionTokens({ report: 1, former: 9 });
+    const executor = createDefaultActionExecutor();
+    const context = { serverId, surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const } };
+    const before = usageBatches().length;
+    const result = await executor.execute('tasks.internal.list', readySelection, context);
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'ok', todos: [
+        expect.objectContaining({ ...heldPiece, readiness: expect.objectContaining(heldPiece.readiness) }),
+    ] } });
+    const batches = usageBatches().slice(before).map(batch => UsageAnalyticsQueryBatchRequestSchema.parse(batch.input).queries[0]);
+    expect(batches).toHaveLength(2);
+    expect(batches[0]).toMatchObject({ breakdowns: ['session'] });
+    expect(batches[0]?.filters?.sessionIds).toBeUndefined();
+    expect(batches[1]?.filters?.sessionIds).toEqual(['former', 'report']);
 });
 
 function reportRow(id: string, level: 'owner' | 'view', archived = false) {

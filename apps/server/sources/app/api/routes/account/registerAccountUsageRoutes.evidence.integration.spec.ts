@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { UsageAnalyticsQueryBatchResponseSchema, type UsageAnalyticsQueryBatchResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { db } from '@/storage/db';
+import { seedCountedUsageFacts as seedCountedFacts } from '@/testkit/countedUsageFacts';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { observeSqliteRequests, pauseSqliteRequest } from '@/testkit/observeSqliteRequests';
 import { withAuthenticatedTestApp } from '../../testkit/sqliteFastify';
@@ -10,25 +11,6 @@ import { registerAccountUsageRoutes } from './registerAccountUsageRoutes';
 const query = { granularity: 'day', includeSeries: true };
 const payload = { queries: [query], contributionQueries: [query], sessionQueries: [query] };
 const acceptEvidence = 'application/x-ndjson; contribution-projection=evidence';
-
-async function seedCountedFacts(accountId: string, execution: 'outside' | 'happier',
-    rows: ReadonlyArray<{ id: string; observedAtMs: number; sessionId?: string; turnId?: string }>) {
-    const { usageCountedAmountMask, usageCountedSourceIdentity } = await import('@/app/usage/counted/usageCountedRow');
-    const conversation = await db.usageCountedConversation.create({ data: {
-        accountId, id: randomUUID(), generation: randomUUID(), subject: '[]', written: 1, counted: 1, firstCount: false,
-    } });
-    const path = execution === 'outside' ? 'native' : 'runtime';
-    const facts = rows.map(row => ({ accountId, conversationId: conversation.id, contributionId: row.id,
-        observedAt: new Date(row.observedAtMs), createdAt: new Date(row.observedAtMs), lastAt: new Date(row.observedAtMs),
-        inputTokens: 3, totalTokens: 3, events: 1, contributions: 1, estimatedPicoUsd: 100_000_000_000n,
-        sessionId: row.sessionId, turnId: row.turnId }));
-    const dimensions = { path, execution, publicEligible: false, currency: 'USD', modelId: 'claude-haiku-4-5', agentId: 'codex' };
-    const first = { ...facts[0]!, ...dimensions };
-    const amountMask = usageCountedAmountMask(first);
-    const source = await db.usageCountedSource.create({ data: { accountId, ...dimensions,
-        identity: usageCountedSourceIdentity(first, amountMask), amountMask } });
-    await db.usageCounted.createMany({ data: facts.map(row => ({ ...row, sourceId: source.id })) });
-}
 
 const isDetailSelect = ({ rawSql }: { rawSql?: string }) => rawSql?.includes('AS "contributionId"') === true
     && rawSql.includes('ORDER BY') && rawSql.includes('"UsageCounted"');
@@ -73,6 +55,48 @@ describe('counted Usage evidence delivery', () => {
                 expect(detailRowsFromDatabase).toBe(0);
             });
         } finally { stop(); }
+    });
+
+    it('returns a complete Session breakdown for 1,000 Sessions with Usage', async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID() } });
+        const sessions = Array.from({ length: 1_000 }, (_, i) => ({
+            id: `usage-scale-${i}`, accountId: account.id, tag: `scale-${i}`, metadata: '{}',
+        }));
+        await db.session.createMany({ data: sessions });
+        await seedCountedFacts(account.id, 'happier', sessions.map(({ id }, index) => ({
+            id, sessionId: id, observedAtMs: (index + 1) * 900_000,
+        })));
+        // Counted history can carry an id even when Session access can no longer admit it.
+        await db.session.delete({ where: { id: sessions.at(-1)!.id } });
+        await withAuthenticatedTestApp(registerAccountUsageRoutes, async app => {
+            const read = async (options: object) => {
+                const started = performance.now();
+                const response = await app.inject({ method: 'POST', url: '/v2/usage/query-batch',
+                    headers: { 'x-test-user-id': account.id }, payload: { queries: [{ granularity: 'day', includeSeries: false, ...options }] } });
+                const elapsedMs = performance.now() - started;
+                expect(response.statusCode, response.body).toBe(200);
+                return { elapsedMs, bytes: Buffer.byteLength(response.body),
+                    result: UsageAnalyticsQueryBatchResponseSchema.parse(response.json()).results[0] };
+            };
+            const scoped = { filters: { sessionIds: sessions.slice(0, 3).map(({ id }) => id) } };
+            const all = { breakdowns: ['session'], topLimit: Number.MAX_SAFE_INTEGER };
+            const warmScoped = await read(scoped);
+            const warmAll = await read(all);
+            expect(warmScoped.result).toMatchObject({ value: { totals: { tokens: { total: 9 } } } });
+            const samples = [];
+            for (let i = 0; i < 5; i++) {
+                const narrow = await read(scoped);
+                const broad = await read(all);
+                samples.push({ scopedMs: narrow.elapsedMs, breakdownMs: broad.elapsedMs, scopedBytes: narrow.bytes, breakdownBytes: broad.bytes });
+            }
+            console.info('Former worker Usage route (SQLite, 3 / 1000 Sessions)', JSON.stringify(samples));
+            expect(warmAll.result).toMatchObject({ value: { coverage: { ranked: expect.arrayContaining([
+                { dimension: 'session', complete: true, totalEntries: 1_000, returnedEntries: 1_000 },
+            ]) } } });
+            const rows = warmAll.result && 'value' in warmAll.result ? warmAll.result.value.breakdowns?.session : undefined;
+            expect(rows).toHaveLength(1_000);
+            expect(new Set(rows?.map(row => row.key))).toEqual(new Set(sessions.map(session => session.id)));
+        });
     });
 
     it('keeps the accounting buckets for Coach evidence when ordinary series are disabled', async () => {
