@@ -39,6 +39,7 @@ import { answerTogether } from './features/answerTogether.zh-Hans';
 import { workflowSuites } from './features/workflowSuites.zh-Hans';
 import { workflowLocatorRepair } from './features/workflowLocatorRepair.zh-Hans';
 import { reviewTests } from './features/reviewTests.zh-Hans';
+import { viewChecks } from './features/viewChecks.zh-Hans';
 import { bundledContentZhHans } from './bundledContent/zh-Hans';
 import { sessionHooks } from './features/sessionHooks.zh-Hans';
 import { mcpOAuthConsent } from './features/mcpOAuthConsent.zh-Hans';
@@ -23129,6 +23130,7 @@ settingsSession: {
    ...workflowSuites,
    ...workflowLocatorRepair,
    ...reviewTests,
+  ...viewChecks,
    ...bundledContentZhHans,
    sessionHooks,
    ...mcpOAuthConsent,

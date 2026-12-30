@@ -186,6 +186,8 @@ export type StackedSeriesPlot = Readonly<{
   format: (value: number) => string;
   /** The chart's selected bucket (keyboard focus or a press), where a lens reads without a pointer. */
   selectedBucketId: string | null;
+  /** The values the plot shows and where each stands on it, so an overlay never repeats the scale. */
+  scale: Readonly<{ min: number; max: number; yAt: (value: number) => number }>;
   rightScale?: Readonly<{ min: number; max: number; yAt: (value: number) => number }>;
 }>;
 
@@ -1165,6 +1167,7 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
       {props.renderPlotOverlay({ width: plotWidth, height, buckets: plotBuckets, centers: geometry.plotOrder.map(({ index, x }) => props.variant === 'bar'
         ? (props.barLeadingInset ?? 0) + index * (barSlotWidth + barGap) + barSlotWidth / 2 : x),
         seriesColors: props.series.map((_, index) => color(index)), format, selectedBucketId: selectedId,
+        scale: { min: geometry.min, max: geometry.max, yAt: value => plotTop + geometry.yAt(value) },
         ...(geometry.rightScale ? { rightScale: { ...geometry.rightScale, yAt: value => plotTop + geometry.yAt(value, 'right') } } : {}) })}
     </View> : null}
   </View>;

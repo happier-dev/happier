@@ -36,6 +36,8 @@ import {
 import { ProviderBatchResultV1Schema, type ProviderBatchResultV1 } from '@happier-dev/protocol/providers/contributions';
 import {
     DaemonContributionRegistryProjectionDescribeResponseSchema,
+    DaemonPluginActionSchemasReadResponseSchema,
+    type DaemonPluginActionSchemasReadResponse,
     DaemonProjectionDeferredSectionsResponseSchema,
     DaemonProjectionSectionBodyResponseSchema,
 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -101,6 +103,7 @@ export function installProviderConnectionsCatalogHttpBoundary(input: Readonly<{
 }
 
 type ProviderRpcResponse =
+    | DaemonPluginActionSchemasReadResponse
     | CapabilitiesDetectResponse
     | CapabilitiesInvokeResponse
     | ReturnType<typeof DaemonContributionRegistryProjectionDescribeResponseSchema.parse>
@@ -127,6 +130,7 @@ export type ProviderRpcRequest = Readonly<{
     serverId: string | null;
     method: string;
     payload: unknown;
+    notifyContinuation(value: unknown): Promise<void>;
 }>;
 
 type ProviderRpcNext = () => Promise<ProviderRpcResponse>;
@@ -380,6 +384,8 @@ function parseResponse(method: string, response: unknown): ProviderRpcResponse {
             return DaemonProviderProfileMigrationConfirmResponseV1Schema.parse(response);
         case RPC_METHODS.DAEMON_PROVIDERS_PROFILE_MIGRATION_CONFLICT_CONFIRM:
             return DaemonProviderProfileMigrationConflictConfirmResponseV1Schema.parse(response);
+        case RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ:
+            return DaemonPluginActionSchemasReadResponseSchema.parse(response);
         default:
             throw new Error(`Unexpected Provider RPC method: ${method}`);
     }
@@ -571,9 +577,20 @@ function configureProviderSettingsSocket(socket: Socket, serverUrl: string | und
         if (!profile || !auth || typeof auth !== 'object' || typeof auth.token !== 'string') throw new Error('Provider Socket has no credentialed Home');
         const separator = payload.method.indexOf(':');
         if (separator < 1) throw new Error('Provider Socket has no Machine target');
+        const requestId = 'continuation' in payload && payload.continuation === true && 'requestId' in payload
+            ? payload.requestId : undefined;
+        const senderSocketId = 'provider-daemon';
+        const deliver = (frame: object) => {
+            for (const listener of socket.listeners(SOCKET_RPC_EVENTS.CONTINUATION)) listener(frame);
+        };
+        if (typeof requestId === 'string') deliver({ requestId, selectedSocketId: senderSocketId });
         const request = {
             machineId: payload.method.slice(0, separator), serverId: resolveServerProfileScopeId(profile),
             accountId: parseToken(auth.token), method: payload.method.slice(separator + 1), payload: payload.params,
+            async notifyContinuation(params: unknown) {
+                if (typeof requestId !== 'string') return;
+                deliver({ requestId, senderSocketId, params, callId: '0123456789abcdef0123456789abcdef', notification: true });
+            },
         };
         const acknowledgement = { ok: true as const, result: await current.machineRpc(request) };
         const transform = current.state.acknowledgementTransformers.get(request.method);

@@ -39,6 +39,7 @@ import { answerTogether } from './features/answerTogether.ru';
 import { workflowSuites } from './features/workflowSuites.ru';
 import { workflowLocatorRepair } from './features/workflowLocatorRepair.ru';
 import { reviewTests } from './features/reviewTests.ru';
+import { viewChecks } from './features/viewChecks.ru';
 import { bundledContentRu } from './bundledContent/ru';
 import { sessionHooks } from './features/sessionHooks.ru';
 import { mcpOAuthConsent } from './features/mcpOAuthConsent.ru';
@@ -23448,6 +23449,7 @@ settingsSession: {
    ...workflowSuites,
    ...workflowLocatorRepair,
    ...reviewTests,
+  ...viewChecks,
    ...bundledContentRu,
    sessionHooks,
    ...mcpOAuthConsent,

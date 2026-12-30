@@ -39,6 +39,7 @@ import { answerTogether } from './features/answerTogether.ja';
 import { workflowSuites } from './features/workflowSuites.ja';
 import { workflowLocatorRepair } from './features/workflowLocatorRepair.ja';
 import { reviewTests } from './features/reviewTests.ja';
+import { viewChecks } from './features/viewChecks.ja';
 import { bundledContentJa } from './bundledContent/ja';
 import { sessionHooks } from './features/sessionHooks.ja';
 import { mcpOAuthConsent } from './features/mcpOAuthConsent.ja';
@@ -23418,6 +23419,7 @@ settingsSession: {
    ...workflowSuites,
    ...workflowLocatorRepair,
    ...reviewTests,
+  ...viewChecks,
    ...bundledContentJa,
    sessionHooks,
    ...mcpOAuthConsent,

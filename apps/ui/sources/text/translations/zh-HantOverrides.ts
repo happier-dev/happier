@@ -34,6 +34,7 @@ import { answerTogether } from './features/answerTogether.zh-Hant';
 import { workflowSuites } from './features/workflowSuites.zh-Hant';
 import { workflowLocatorRepair } from './features/workflowLocatorRepair.zh-Hant';
 import { reviewTests } from './features/reviewTests.zh-Hant';
+import { viewChecks } from './features/viewChecks.zh-Hant';
 import { bundledContentZhHant } from './bundledContent/zh-Hant';
 import { sessionHooks } from './features/sessionHooks.zh-Hant';
 import { mcpOAuthConsent } from './features/mcpOAuthConsent.zh-Hant';
@@ -17907,6 +17908,7 @@ settingsSession: {
   ...workflowSuites,
   ...workflowLocatorRepair,
   ...reviewTests,
+  ...viewChecks,
   ...bundledContentZhHant,
   sessionHooks,
   ...mcpOAuthConsent,
