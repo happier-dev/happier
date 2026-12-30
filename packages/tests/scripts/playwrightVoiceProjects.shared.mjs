@@ -1,5 +1,6 @@
 import { statSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
+import { browserSandbox } from './playwrightRunnerTestApi.mjs';
 
 function fakeMediaArgs(fixturePath, { autoGrant }) {
   const args = ['--use-fake-device-for-media-stream'];
@@ -56,7 +57,7 @@ export function buildVoicePlaywrightProjects({ fixturePath, browserChannel }) {
       use: {
         ...(channel ? { channel } : {}),
         permissions: ['microphone'],
-        launchOptions: { args: fakeMediaArgs(fixturePath, { autoGrant: true }) },
+        launchOptions: { ...browserSandbox, args: fakeMediaArgs(fixturePath, { autoGrant: true }) },
       },
     },
     {
@@ -70,7 +71,7 @@ export function buildVoicePlaywrightProjects({ fixturePath, browserChannel }) {
       use: {
         ...(channel ? { channel } : {}),
         permissions: [],
-        launchOptions: { args: fakeMediaArgs(null, { autoGrant: false }) },
+        launchOptions: { ...browserSandbox, args: fakeMediaArgs(null, { autoGrant: false }) },
       },
     },
     {
@@ -84,7 +85,7 @@ export function buildVoicePlaywrightProjects({ fixturePath, browserChannel }) {
       use: {
         ...(channel ? { channel } : {}),
         permissions: [],
-        launchOptions: { args: fakeMediaArgs(null, { autoGrant: true }) },
+        launchOptions: { ...browserSandbox, args: fakeMediaArgs(null, { autoGrant: true }) },
       },
     },
     {
@@ -98,7 +99,7 @@ export function buildVoicePlaywrightProjects({ fixturePath, browserChannel }) {
       use: {
         ...(channel ? { channel } : {}),
         permissions: ['microphone'],
-        launchOptions: { args: fakeMediaArgs(fixturePath, { autoGrant: true }) },
+        launchOptions: { ...browserSandbox, args: fakeMediaArgs(fixturePath, { autoGrant: true }) },
       },
     },
   ];

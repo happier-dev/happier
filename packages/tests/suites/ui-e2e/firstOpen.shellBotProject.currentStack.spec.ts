@@ -4,6 +4,7 @@ import { expect, test } from '@playwright/test';
 import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { SessionListResultSchema } from '@happier-dev/protocol/sessions/control/listResult';
 
+import { browserSandbox } from '../../scripts/playwrightRunnerTestApi.mjs';
 import { withQaUiBase } from '../../../../scripts/qa/resolveQaUiUrl.mjs';
 import { prepareFirstOpenExternalFixture, resolveFirstOpenExternalFixture } from '../../src/testkit/uiE2e/firstOpenFixtureTarget';
 import { createTestAuth } from '../../src/testkit/auth';
@@ -22,7 +23,7 @@ test.use({
     ...secretBearingBrowserCapturePolicy,
     storageState: { cookies: [], origins: [] },
     viewport: { width: 1440, height: 900 },
-    launchOptions: { args: ['--enable-unsafe-swiftshader'] },
+    launchOptions: { ...browserSandbox, args: ['--enable-unsafe-swiftshader'] },
 });
 test.afterEach(async ({ request }) => {
     if (!account) return;

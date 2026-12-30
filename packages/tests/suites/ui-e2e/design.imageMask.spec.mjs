@@ -3,6 +3,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { chromium, expect, test } from '@playwright/test';
 
+import { browserSandbox } from '../../scripts/playwrightRunnerTestApi.mjs';
 import { createDesignPackageAssetV1 } from '../../../plugins/design/src/artifacts/designPackageV1.ts';
 import { DesignWorkV1Schema, editDesignWorkLayers } from '../../../plugins/design/src/artifacts/designWorkV1.ts';
 import { exportDesignCode } from '../../../plugins/design/src/artifacts/designExport.ts';
@@ -11,7 +12,7 @@ import { useDesignLayerAsMask } from '../../../plugins/design/src/ui/editor/desi
 
 const workerChromium = join(homedir(), '.happier/tools/browser-chromium/current/chrome');
 if (!existsSync(chromium.executablePath()) && existsSync(workerChromium)) {
-    test.use({ launchOptions: { executablePath: workerChromium } });
+    test.use({ launchOptions: { ...browserSandbox, executablePath: workerChromium } });
 }
 
 const viewport = { width: 100, height: 100 };

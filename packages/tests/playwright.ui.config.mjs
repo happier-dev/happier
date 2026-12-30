@@ -1,6 +1,6 @@
 // @ts-check
 import '../cli-common/registerSourceRuntime.mjs';
-import { playwrightRunnerTestApi } from './scripts/playwrightRunnerTestApi.mjs';
+import { browserSandbox, playwrightRunnerTestApi } from './scripts/playwrightRunnerTestApi.mjs';
 import {
   resolvePlaywrightUiHtmlReportDir,
   resolvePlaywrightUiTestResultsDir,
@@ -80,6 +80,7 @@ export default defineConfig({
     // force Chromium to use deterministic fake media devices.
     permissions: ['microphone'],
     launchOptions: {
+      ...browserSandbox,
       args: voiceLaunchArgs,
     },
     // Keep UI e2e deterministic by avoiding responsive split-view layouts.

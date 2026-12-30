@@ -21,6 +21,8 @@ test('voice browser projects prove distinct input, permission, and output layers
     'voice-q4-output',
   ]);
 
+  for (const { use } of projects) assert.ok(!use.launchOptions || use.launchOptions.chromiumSandbox === !process.env.GITHUB_ACTIONS);
+
   const fakeMic = projects[1];
   assert.deepEqual(fakeMic.use.permissions, ['microphone']);
   assert.equal(fakeMic.metadata.voiceQaFixturePath, fixturePath);

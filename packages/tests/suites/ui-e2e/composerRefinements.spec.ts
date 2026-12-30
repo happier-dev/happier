@@ -3,6 +3,7 @@ import { mkdir, readFile, readdir, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
+import { browserSandbox } from '../../scripts/playwrightRunnerTestApi.mjs';
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { resolveUiWebBeforeAllTimeoutMs, startUiWeb, type StartedUiWeb } from '../../src/testkit/process/uiWeb';
@@ -15,7 +16,7 @@ import { spawnSessionFromDaemon } from '../../src/testkit/uiE2e/spawnSessionFrom
 import { readFakeCodexAppServerRequestLog, writeFakeCodexAppServerScript } from '../../src/testkit/codexAppServerRemoteHarness';
 
 // This suite also runs via --browser webkit, which does not use Chromium's media setup.
-test.use({ launchOptions: { args: [] }, permissions: [] });
+test.use({ launchOptions: { ...browserSandbox, args: [] }, permissions: [] });
 
 const run = createRunDirs({ runLabel: 'ui-e2e' });
 const tableText = '| A | B |\n| ---: | --- |\n| 界 | <& |\n| 👩‍💻 | x |';
