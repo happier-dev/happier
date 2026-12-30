@@ -379,13 +379,14 @@ it('opens an added registry Agent once after discarding a command draft', async 
 it('withdraws catalog demand while source administration is open, then reads current results on return', async () => {
     const { fixture, plugins } = await setup('source-demand');
     const calls = observeReads();
-    const modal = await mount({ ...callbacks(), sourceId: ACP });
-    await waitForHomeGovernance(() => expect(modal.config().catalog.items).toHaveLength(100));
-    // Source management legitimately reads its selected user source's details. Count the hidden Add's ACP acquisition only.
+    const query = 'Agent 99';
+    const modal = await mount({ ...callbacks(), sourceId: ACP, query });
+    await waitForHomeGovernance(() => expect(modal.config().catalog.items.map((row: { summary: { itemId: string } }) => row.summary.itemId)).toEqual(['agent-99']));
+    // Sources reads the unfiltered ACP catalog to report its health. Only Browse owns this search.
     const addLists = () => calls.filter(({ action, input }) => action === 'registries.items.list' && input !== null
         && typeof input === 'object' && 'sourceIds' in input && Array.isArray(input.sourceIds)
-        && input.sourceIds.length === 1 && input.sourceIds[0] === ACP);
-    const initialLists = addLists().length;
+        && input.sourceIds.length === 1 && input.sourceIds[0] === ACP && 'query' in input && input.query === query);
+    expect(addLists()).toHaveLength(1);
     const selector = modal.screen.findAll(node => node.props.filter?.testID === 'agents.add.registries.select')[0]!;
     await act(async () => selector.props.filter.renderPopoverContent({ close() {}, maxHeight: 400 }).props.onSelect('action:manage'));
     await waitForHomeGovernance(() => expect(modal.screen.findByTestId('agents.add.registries.view')).not.toBeNull());
@@ -395,10 +396,10 @@ it('withdraws catalog demand while source administration is open, then reads cur
         }, { surface: 'ui', authority: 'present_user', serverId: fixture.home.id });
         expect(result.ok).toBe(true);
     });
-    expect(addLists()).toHaveLength(initialLists);
+    expect(addLists()).toHaveLength(1);
     await act(async () => modal.screen.pressByTestId('agents.add:back'));
     try {
-        await waitForHomeGovernance(() => expect(addLists().length).toBeGreaterThan(initialLists));
+        await waitForHomeGovernance(() => expect(addLists()).toHaveLength(2));
     } catch (error) {
         console.error('Agent source demand:', JSON.stringify({ calls, text: modal.screen.getTextContent() }));
         throw error;
