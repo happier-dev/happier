@@ -885,30 +885,66 @@ describe('SessionItem outer row accessible semantics', () => {
         try {
             projector.observeRetry({ type: 'retry', attempt: 1, next: NOW_MS + 45_000 });
             const screen = await open();
-            expect(screen.getTextContent()).toContain('Trying again');
-            expect(screen.getTextContent()).toContain('Trying again in 45 s');
+            // The row keeps the number and leaves the sentence to its accessible name, so the title keeps its room.
+            const word = (row: typeof screen) => row.getTextContent(row.findByTestId('session-list-status-word-retry-row')!);
+            expect(word(screen)).toBe('45 s');
+            expect(String(readOuterRow(screen, 'retry-row').props.accessibilityLabel)).toContain('Trying again');
             await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
-            expect(screen.getTextContent()).toContain('Trying again in 44 s');
+            expect(word(screen)).toBe('44 s');
             standardCleanup();
             const reopened = await open();
-            expect(reopened.getTextContent()).toContain('Trying again in 44 s');
+            expect(word(reopened)).toBe('44 s');
             await act(async () => { await vi.advanceTimersByTimeAsync(44_000); });
-            expect(reopened.getTextContent()).toContain('Trying again');
-            expect(reopened.getTextContent()).not.toContain('Trying again in');
+            expect(word(reopened)).toBe('Trying again');
             standardCleanup();
             projector.observeRetry({ type: 'retry', attempt: 2, next: NOW_MS + 57_000 });
             const second = await open();
-            expect(second.getTextContent()).toContain('Trying again in 12 s');
+            expect(word(second)).toBe('12 s');
             standardCleanup();
             projector.observeRetry({ type: 'retry', attempt: 3 });
             const untimed = await open();
-            expect(untimed.getTextContent()).toContain('Trying again');
-            expect(untimed.getTextContent()).not.toContain('Trying again in');
+            expect(word(untimed)).toBe('Trying again');
         } finally {
             standardCleanup();
             lifecycle.dispose();
             observeServerTimestamp(Date.now());
             vi.useRealTimers();
+        }
+    });
+
+    it('says Permission in one word on the row and keeps the sentence in the accessible name', async () => {
+        const id = 'permission-word';
+        const { screen } = await renderRow({
+            testCase: { label: 'permission', spoken: null, hasUnreadMessages: false, session: {
+                agentState: { controlledByUser: null, requests: { p1: { tool: 'Bash', kind: 'permission', arguments: {}, createdAt: NOW_MS } } },
+                pendingPermissionRequestCount: 1,
+            } as Partial<Session> },
+            id, density: 'minimal', secondaryLineMode: 'status', statusWords: true,
+        });
+        expect(screen.findByTestId(`session-list-status-word-${id}`)?.props.children).toBe(en.newSession.startAs.permission);
+        expect(String(readOuterRow(screen, id).props.accessibilityLabel)).toContain(en.status.permissionRequired);
+    });
+
+    it('says when a detached Session was last seen with the row age, and Offline where the age is hidden', async () => {
+        const { getSessionStatus } = await import('@/utils/sessions/sessionUtils');
+        const seenAt = NOW_MS - 10 * 3_600_000;
+        for (const hideAge of [false, true]) {
+            const id = `last-seen-${hideAge}`;
+            const session = createRowSession({ active: false, activeAt: seenAt, presence: seenAt, thinking: false }, id);
+            const sessionStatus = getSessionStatus(session, NOW_MS);
+            expect(sessionStatus.state).toBe('disconnected');
+            const screen = await renderScreen(<SessionItem session={session} statusWords compact compactMinimal
+                rowLayout={hideAge ? { ...resolveSessionRowLayout({ preset: 'calm' }), statusForm: 'hideAge' } : undefined}
+                rowViewModel={createSessionItemRowViewModel({ session, overrides: { sessionStatus, activityAt: seenAt } })} />);
+            const text = screen.getTextContent();
+            expect(text).not.toContain('Last seen');
+            if (hideAge) expect(text).toContain('Offline');
+            else {
+                expect(text).toContain('10h');
+                expect(text).not.toContain('Offline');
+            }
+            expect(String(readOuterRow(screen, id).props.accessibilityLabel)).toContain('Last seen');
+            standardCleanup();
         }
     });
 

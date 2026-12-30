@@ -262,13 +262,16 @@ export function PeekState(
 }
 
 const styles = StyleSheet.create((theme) => ({
+  // The control yields with the status it holds, so a long word never runs over the row's title.
   anchor: {
-    flexShrink: 0,
+    flexShrink: 1,
+    minWidth: 0,
     alignItems: 'center',
     justifyContent: 'center',
   },
   trigger: {
-    alignItems: 'center',
+    maxWidth: '100%',
+    alignItems: 'stretch',
     justifyContent: 'center',
     borderRadius: theme.borderRadius.sm,
   },

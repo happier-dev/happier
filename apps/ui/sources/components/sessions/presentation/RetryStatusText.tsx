@@ -8,10 +8,12 @@ import { nowServerMs } from '@/sync/runtime/time';
 import { t } from '@/text';
 import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 
-export function RetryStatusText({ nextRetryAtMs, fallback, suffix = '' }: Readonly<{
+export function RetryStatusText({ nextRetryAtMs, fallback, suffix = '', timeOnly = false }: Readonly<{
     nextRetryAtMs: number;
     fallback: string;
     suffix?: string;
+    /** Only the remaining time ("42 s"), for a list row whose title needs the room. */
+    timeOnly?: boolean;
 }>) {
     const viewed = useHostActivelyViewed();
     const presented = useLayoutPresentationActive();
@@ -25,5 +27,5 @@ export function RetryStatusText({ nextRetryAtMs, fallback, suffix = '' }: Readon
     const nowMs = useSessionListRuntimeDeadlineNowMs(readNextWake,
         viewed && presented && readNextWake(Date.now()) !== null) + serverOffsetMs;
     const time = nowMs < nextRetryAtMs ? formatResetCountdown(nowMs, nextRetryAtMs, ACCOUNT_BLOCK_GAUGE_LABEL_FORMATTER) : null;
-    return time === null ? fallback : t('status.tryingAgainIn', { time }) + suffix;
+    return time === null ? fallback : timeOnly ? time : t('status.tryingAgainIn', { time }) + suffix;
 }

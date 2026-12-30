@@ -7939,6 +7939,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     selectWorkingDirectoryTitle: '選擇資料夾',
     wizardSection: { startAs: "啟動身分" },
     startAs: {
+      permission: '權限',
       startsWith: '啟動設定',
       startedWith: '啟動時的設定',
       source: {

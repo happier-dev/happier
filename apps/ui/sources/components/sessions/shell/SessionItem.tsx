@@ -556,13 +556,17 @@ const styles = StyleSheet.create((theme) => ({
         flexDirection: 'row',
         alignItems: 'center',
         gap: theme.space.s4,
+        flexShrink: 1,
+        minWidth: 0,
     },
     // A status word stands clear of the title it follows; a lone mark sits at the trailing gap (owner 2026-11-11).
     trailingStatusGroupWithWord: {
         marginLeft: theme.space.s6,
     },
+    // Too long for the row's status slot, it ends in an ellipsis; it never runs over the title.
     trailingStatusWord: {
-        flexShrink: 0,
+        flexShrink: 1,
+        minWidth: 0,
     },
     // A detail line's text (the draft being written): the lines' meta role, yielding to the line's count.
     detailLineText: {
@@ -1505,9 +1509,15 @@ const SessionItemContent = React.memo(
             setSnoozeOpen(true);
         };
         const actionableStatus = hasRequestControl || isWorkStatusNeedsYou(workStatus);
-        const { visible: statusVisible, showWord: showTrailingStatusWord, showMark: showTrailingMark } =
+        const { visible: statusVisible, showWord: statusHasWord, showMark: showTrailingMark } =
             projectSessionRowStatus(rowLayout, workStatus,
                 showBackgroundUnreadStatus || (statusWords ?? rowContext?.statusWords) === true, actionableStatus);
+        // A detached Session's word is only when it was last seen, which the row's own age says short.
+        const detachedStatus = !workflowOccurrence && workStatus === sessionWorkStatus && workStatus.state === 'disconnected';
+        const ageAvailable = statusVisible && rowLayout?.statusForm !== 'hideAge' && activityAt !== null;
+        const showTrailingStatusWord = statusHasWord && !(detachedStatus && ageAvailable);
+        // "Permission required" never fits the slot; its one word does. The accessible name keeps the sentence.
+        const permissionStatus = !workflowOccurrence?.lifecycle && workStatus === sessionWorkStatus && workFacts.statusLabelKey === 'status.permissionRequired';
         const showTrailingAttentionIndicator = (showTrailingMark && rowStatusMark !== 'none')
             || ((statusVisible || actionableStatus) && showTrailingStatusWord);
         // One status slot (calm ruling 2026-11-01): the row's mark, or its age when the row is calm.
@@ -1518,8 +1528,8 @@ const SessionItemContent = React.memo(
                     testID={`session-list-status-word-${occurrenceTestId}`} variant="meta" numberOfLines={1}
                     style={[styles.trailingStatusWord, workStatusWord ?? styles.statusTextQuiet,
                         themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'session-row', part: 'status', state: rowSurfaceState } : undefined)]}>
-                    {showBackgroundUnreadStatus ? t('status.unread') : workflowOccurrence || endReasonKey || sessionStatus.nextRetryAtMs === undefined ? word : (
-                        <RetryStatusText nextRetryAtMs={sessionStatus.nextRetryAtMs} fallback={word} />
+                    {showBackgroundUnreadStatus ? t('status.unread') : detachedStatus ? t('status.offline') : permissionStatus ? t('newSession.startAs.permission') : workflowOccurrence || endReasonKey || sessionStatus.nextRetryAtMs === undefined ? word : (
+                        <RetryStatusText nextRetryAtMs={sessionStatus.nextRetryAtMs} fallback={word} timeOnly />
                     )}
                 </Text>
             )}</WorkStatusRowWord>
@@ -1553,7 +1563,7 @@ const SessionItemContent = React.memo(
         // A one-line row has no line for its end reason, so the reason takes the age's place (fix 7, 138).
         const showTrailingEndReason = rowLines === 1 && rowPresentation.endReason !== null && !trailingAttentionReplacesTime
             && !showTrailingGuardWord;
-        const showTrailingActivityTime = statusVisible && rowLayout?.statusForm !== 'hideAge' && activityAt !== null && !trailingAttentionReplacesTime && !showTrailingGuardWord
+        const showTrailingActivityTime = ageAvailable && !trailingAttentionReplacesTime && !showTrailingGuardWord
             && !showTrailingEndReason;
         const hasTrailingMeta = showTrailingAttentionIndicator || showTrailingActivityTime || showTrailingGuardWord
             || showTrailingEndReason;
