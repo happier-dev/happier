@@ -792,16 +792,13 @@ describe('runClaude startup metadata ordering', () => {
             record: { type: 'user', message: { role: 'user', content: 'Check the renovate groups' } },
             title: 'Check the renovate groups',
         },
-        { name: 'starts a resumed session without a name when its conversation is missing', record: null, title: null },
     ])('$name', async ({ record, title }) => {
         const configDir = await mkdtemp(join(tmpdir(), 'happier-claude-resume-title-'));
         vi.stubEnv('CLAUDE_CONFIG_DIR', configDir);
         const resumeId = '0f55ba2b-7e07-4fcc-8b1a-1b65c5342ea5';
-        if (record) {
-            const transcriptPath = resolveClaudeSessionTranscriptPath(resumeId, process.cwd(), null, configDir);
-            await mkdir(dirname(transcriptPath), { recursive: true });
-            await writeFile(transcriptPath, `${JSON.stringify({ ...record, sessionId: resumeId })}\n`);
-        }
+        const transcriptPath = resolveClaudeSessionTranscriptPath(resumeId, process.cwd(), null, configDir);
+        await mkdir(dirname(transcriptPath), { recursive: true });
+        await writeFile(transcriptPath, `${JSON.stringify({ ...record, sessionId: resumeId })}\n`);
         const { runClaude } = await import('./runClaude');
 
         try {
@@ -816,16 +813,35 @@ describe('runClaude startup metadata ordering', () => {
 
             const { metadata } = getOrCreateSessionMock.mock.calls[0]![0];
             expect(metadata.summary).toBeUndefined();
-            if (title) {
-                await vi.waitFor(() => {
-                    const published = lastSessionClient?.updateMetadata.mock.calls.reduce(
-                        (previous, [update]) => update(previous), metadata,
-                    );
-                    expect(published?.summary?.text).toBe(title);
-                });
-            } else {
-                expect(lastSessionClient?.updateMetadata).not.toHaveBeenCalled();
-            }
+            await vi.waitFor(() => {
+                const published = lastSessionClient?.updateMetadata.mock.calls.reduce(
+                    (previous, [update]) => update(previous), metadata,
+                );
+                expect(published?.summary?.text).toBe(title);
+            });
+        } finally {
+            vi.unstubAllEnvs();
+            await rm(configDir, { recursive: true, force: true });
+        }
+    });
+
+    it('leaves the session unnamed after a missing Claude transcript lookup finishes', async () => {
+        const configDir = await mkdtemp(join(tmpdir(), 'happier-claude-resume-title-'));
+        vi.stubEnv('CLAUDE_CONFIG_DIR', configDir);
+        try {
+            const { readResumedClaudeSessionTitle } = await import('./directSessions/readResumedClaudeSessionTitle');
+            const { createPendingFirstInputCommitter } = await import('@/daemon/spawn/pendingFirstInput');
+            const updateMetadata = vi.fn(async () => {});
+            const committer = await createPendingFirstInputCommitter({}, {
+                readResumedConversationTitle: () => readResumedClaudeSessionTitle({
+                    claudeArgs: ['--resume', '0f55ba2b-7e07-4fcc-8b1a-1b65c5342ea5'],
+                    workingDirectory: process.cwd(),
+                }),
+            });
+
+            await committer.seedResumedConversationTitle({ updateMetadata });
+
+            expect(updateMetadata).not.toHaveBeenCalled();
         } finally {
             vi.unstubAllEnvs();
             await rm(configDir, { recursive: true, force: true });
