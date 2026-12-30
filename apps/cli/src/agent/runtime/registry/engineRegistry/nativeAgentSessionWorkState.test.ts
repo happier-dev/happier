@@ -12,6 +12,7 @@ import { deterministicStringify } from '@/utils/deterministicJson';
 
 import { createSessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { readSessionWorkStateV1FromMetadata } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
+import { completeSessionGoalByPersonV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge';
 import { createSessionTaskSnapshotPublisher } from '@happier-dev/plugin-sdk/sessions/work-state';
 
 import { bindHappierSessionTasks, createNativeAgentSessionWorkStateService } from './nativeAgentSessionWorkState';
@@ -111,6 +112,7 @@ function createHarness(
         publisher: service.publisher('tasks'),
         publisherFor: (sourceId: string) => service.publisher(sourceId),
         readMetadata: () => metadata,
+        writeMetadata: (next: Metadata) => { metadata = next; },
     };
 }
 
@@ -200,6 +202,43 @@ describe('native Agent work-state measurement boundary', () => {
             decodedBytes: Buffer.byteLength(JSON.stringify(aggregate), 'utf8'),
             itemCount: 2,
         });
+    });
+});
+
+describe('native Agent Goal that ended before the Session opened again', () => {
+    const goal = (sourceSequence: number, status: 'active' | 'cancelled') => ({
+        sourceSequence, observedAtMs: sourceSequence, primaryLocalId: 'goal',
+        items: [{ localId: 'goal', kind: 'goal' as const, origin: 'vendor' as const, status,
+            title: 'Plan the spring sale', updatedAtMs: sourceSequence }],
+    });
+    const openHarness = () => createHarness([], [{ id: 'goals', itemKinds: ['goal'] }]);
+    const readGoals = (harness: ReturnType<typeof openHarness>) =>
+        readSessionWorkStateV1FromMetadata(harness.readMetadata())?.items.map(({ title, status }) => ({ title, status })) ?? [];
+
+    it('does not bring back a cleared Goal', async () => {
+        const harness = openHarness();
+        await harness.publisherFor('goals').publish(goal(1, 'active'));
+        await harness.publisherFor('goals').publish({ sourceSequence: 2, observedAtMs: 2, items: [], goalControl: 'clear' });
+        await harness.publisherFor('goals').publish(goal(3, 'cancelled'));
+        expect(readGoals(harness)).toEqual([]);
+    });
+
+    it('keeps the Goal a person finished', async () => {
+        const harness = openHarness();
+        await harness.publisherFor('goals').publish(goal(1, 'active'));
+        const revision = readSessionWorkStateV1FromMetadata(harness.readMetadata())?.items[0]?.revision ?? null;
+        const finished = completeSessionGoalByPersonV1(harness.readMetadata(), revision, 2);
+        if (!finished.ok) throw new Error(finished.errorCode);
+        harness.writeMetadata(finished.metadata as Metadata);
+        await harness.publisherFor('goals').publish(goal(3, 'cancelled'));
+        expect(readGoals(harness)).toEqual([{ title: 'Plan the spring sale', status: 'complete' }]);
+    });
+
+    it('ends a Goal that was still open', async () => {
+        const harness = openHarness();
+        await harness.publisherFor('goals').publish(goal(1, 'active'));
+        await harness.publisherFor('goals').publish(goal(2, 'cancelled'));
+        expect(readGoals(harness)).toEqual([{ title: 'Plan the spring sale', status: 'cancelled' }]);
     });
 });
 

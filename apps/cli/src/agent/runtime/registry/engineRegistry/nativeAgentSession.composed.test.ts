@@ -1896,8 +1896,9 @@ describe('native Agent session host adapter', () => {
                         await vi.waitFor(async () => {
                             expect(pendingSdkGoalResults).toHaveLength(1);
                             await expect(session.rpcHandlerManager.invokeLocal(SESSION_RPC_METHODS.SESSION_GOAL_GET, {})).resolves.toMatchObject({
-                                workState: { items: [expect.objectContaining({ vendorRef: 'historical-goal-before-this-command',
-                                    status: scenario === 'sdk-history-cancelled' ? 'cancelled' : 'active' })] },
+                                // No Goal is saved here, so an earlier one that ended brings none back.
+                                workState: { items: scenario === 'sdk-history-cancelled' ? []
+                                    : [expect.objectContaining({ vendorRef: 'historical-goal-before-this-command', status: 'active' })] },
                             });
                         });
                         await new Promise<void>(resolve => setImmediate(resolve));
@@ -1940,7 +1941,8 @@ describe('native Agent session host adapter', () => {
                             await appendFile(capturedTranscript, `${JSON.stringify(goalRow('new-cancelled-goal', true))}\n`);
                             await vi.waitFor(async () => {
                                 await expect(session.rpcHandlerManager.invokeLocal(SESSION_RPC_METHODS.SESSION_GOAL_GET, {})).resolves.toMatchObject({
-                                    workState: { items: [expect.objectContaining({ vendorRef: 'new-cancelled-goal', status: 'cancelled' })] },
+                                    workState: { items: scenario === 'sdk-history-cancelled' ? []
+                                        : [expect.objectContaining({ vendorRef: 'new-cancelled-goal', status: 'cancelled' })] },
                                 });
                             });
                             expect(settled, 'a new cancelled status is not Set success').toBe(false);
