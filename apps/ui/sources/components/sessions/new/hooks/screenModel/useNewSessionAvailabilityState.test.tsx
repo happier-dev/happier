@@ -177,6 +177,77 @@ describe('machine launch readiness', () => {
             await hook.unmount();
         }
     });
+    it('keeps the Code Preset quiet until the computer or its Agent reports unavailability', async () => {
+        const { getResolvedBackendCatalogEntries } = await import('@/agents/backendCatalog/getResolvedBackendCatalogEntries');
+        const { createMachineAgentInventoryStore } = await import('@/agents/machineAgents/machineAgentInventoryStore');
+        const { BUILT_IN_SESSION_PRESETS, DEFAULT_SESSION_PRESET_ID } = await import('@happier-dev/protocol/profiles/visibilityV1');
+        const { projectAiLaunchProfileForLegacyUi } = await import('@/sync/domains/profiles/aiLaunchProfileCollection');
+        const { createReadyMachineAgentInventoryFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { useNewSessionProfileSelectionPresentation } = await import('./useNewSessionProfileSelectionPresentation');
+        const { t } = await import('@/text');
+        const entries = getResolvedBackendCatalogEntries({ enabledAgentIds: ['codex'] });
+        const [entry] = entries;
+        if (!entry) throw new Error('Expected bundled Codex catalog entry');
+        const profile = projectAiLaunchProfileForLegacyUi(BUILT_IN_SESSION_PRESETS[DEFAULT_SESSION_PRESET_ID]);
+        const home = await network.addHome('https://preset-availability.example.test', 'preset-availability-owner');
+        const machine = createMachineFixture({ id: 'preset-availability-machine', active: true, activeAt: Date.now() });
+        storage.getState().applyMachines([machine], false, { sourceServerId: home.id });
+        const inventory = createMachineAgentInventoryStore();
+        const ready = createReadyMachineAgentInventoryFixture([{ agentId: entry.agentId, title: entry.title }])
+            .capabilities.results['cli.codex']!.data;
+        inventory.read(machine.id, () => ({ status: 'offline', items: [ready], lastCheckedAt: 1 }));
+
+        const hook = await renderHook(() => {
+            const availability = useNewSessionAvailabilityState({
+                machineAgents: { ...machineAgents, ...inventory.read(machine.id) },
+                selectedMachineId: machine.id, selectedMachine: machine, capabilityServerId: home.id,
+                machineProbesEnabled: false, externalSessionsFeatureEnabled: false, settings: settingsDefaults,
+                resumeSessionId: null, backendNewSessionOptionStateByTargetKey: {}, resolvedBackendEntries: entries,
+                selectedBackendEntry: entry, setBackendTarget: vi.fn(), machines: [machine], allProfiles: [profile],
+            });
+            return {
+                availability,
+                preset: useNewSessionProfileSelectionPresentation({
+                    selectedProfileId: null, setSelectedProfileId: vi.fn(), selectProfile: vi.fn(),
+                    canSelectProfile: () => true, profileAvailabilityById: availability.profileAvailabilityById,
+                    clearProfileRouteParam: vi.fn(),
+                }),
+            };
+        });
+        const note = () => hook.getCurrent().preset.getProfileSubtitleExtra(profile);
+        try {
+            expect(hook.getCurrent().availability.selectedMachineReachability).toBe('unknown');
+            expect(note()).toBeNull();
+            expect(hook.getCurrent().preset.getProfileDisabled(profile)).toBe(false);
+
+            // Presence can answer before the Agent inventory replaces its hydrated snapshot.
+            await act(async () => { publishMachineActivityForTest([machine]); });
+            expect(hook.getCurrent().availability.selectedMachineReachability).toBe('reachable');
+            expect(note()).toBeNull();
+            expect(hook.getCurrent().availability.isBackendEntrySelectable(entry)).toBe(false);
+
+            inventory.publish(machine.id, { status: 'ready', items: [ready], lastCheckedAt: 2 });
+            await hook.rerender();
+            expect(note()).toBeNull();
+            inventory.publish(machine.id, { status: 'loading', items: [], lastCheckedAt: null });
+            await hook.rerender();
+            expect(note()).toBeNull();
+
+            inventory.publish(machine.id, { status: 'ready', items: [{
+                ...ready, platform: { supported: false, reason: 'arch' },
+            }], lastCheckedAt: 3 });
+            await hook.rerender();
+            expect(note()).toBe(t('common.unavailable'));
+
+            inventory.publish(machine.id, { status: 'offline', items: [], lastCheckedAt: null });
+            await act(async () => { publishMachineActivityForTest([machine], { active: false, activeAt: 1 }); });
+            expect(hook.getCurrent().availability.selectedMachineReachability).toBe('unreachable');
+            expect(note()).toBe(t('common.unavailable'));
+        } finally {
+            await hook.unmount();
+        }
+    });
+
     it("offers a sleeping computer's own Agents, and not the ones it doesn't have", async () => {
         const { getResolvedBackendCatalogEntries } = await import('@/agents/backendCatalog/getResolvedBackendCatalogEntries');
         const { createMachineAgentInventoryStore } = await import('@/agents/machineAgents/machineAgentInventoryStore');

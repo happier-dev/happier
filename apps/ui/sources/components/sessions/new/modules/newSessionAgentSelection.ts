@@ -1,6 +1,7 @@
 import type { AgentId } from '@/agents/catalog/catalog';
 import type { ResolvedBackendCatalogEntry } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import type { MachineAgent } from '@/agents/machineAgents/machineAgentTypes';
+import type { SessionMachineReachability } from '@/sync/domains/machines/reachability/resolveSessionMachineReachability';
 import { resolveMachineAgentState } from '@/agents/machineAgents/resolveMachineAgentState';
 import type { MachineAgentsSnapshot } from '@/agents/machineAgents/machineAgentInventoryStore';
 import type { DaemonMergedProjectionPhase } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
@@ -141,14 +142,19 @@ export function getSelectableBackendEntriesForNewSession(
 export function resolveProfileAvailabilityForNewSession(
     params: BaseSelectionParams & Readonly<{
         candidateBackendEntries: ReadonlyArray<NewSessionSelectableBackendEntry>;
+        machineReachability?: SessionMachineReachability;
         usesPresetProgramForEntry?: (entry: NewSessionSelectableBackendEntry) => boolean;
     }>,
 ): { available: boolean; reason?: NewSessionProfileAvailabilityReason } {
     if (params.candidateBackendEntries.length === 0) return { available: false, reason: 'no-supported-cli' };
 
+    // Inventory can report offline while hydrating or waiting for the Machine's first presence answer.
+    const machineAgentsStatus = params.machineAgentsStatus === 'offline'
+        && params.machineReachability !== undefined && params.machineReachability !== 'unreachable'
+        ? undefined : params.machineAgentsStatus;
     const unavailabilityReasons = params.candidateBackendEntries.map((entry) =>
         resolveBackendEntryUnavailabilityReasonForNewSession({
-            ...params, entry, usesPresetProgram: params.usesPresetProgramForEntry?.(entry),
+            ...params, entry, machineAgentsStatus, usesPresetProgram: params.usesPresetProgramForEntry?.(entry),
         }),
     );
     if (unavailabilityReasons.some((reason) => reason === null)) return { available: true };

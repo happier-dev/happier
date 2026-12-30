@@ -341,10 +341,11 @@ export function useNewSessionAvailabilityState(params: Readonly<{
             candidateBackendEntries: getCompatibleProfileBackendEntries(profile),
             machineAgentsById,
             machineAgentsStatus: machineAgents.status,
+            machineReachability: selectedMachineReachability,
             machineStartsOnSend: selectedMachineStartsOnSend,
             usesPresetProgramForEntry: entry => usesPresetProgram(environment, entry.agentId),
         });
-    }, [getCompatibleProfileBackendEntries, machineAgentsById, machineAgents.status, selectedMachineStartsOnSend]);
+    }, [getCompatibleProfileBackendEntries, machineAgentsById, machineAgents.status, selectedMachineReachability, selectedMachineStartsOnSend]);
 
     const profileAvailabilityById = React.useMemo(() => {
         if (params.allProfiles.length === 0) return EMPTY_PROFILE_AVAILABILITY_MAP as Map<string, ProfileAvailability>;
