@@ -20793,6 +20793,9 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `reviewId` (text): Review — Apply accepted persisted findings from this Review.
 - `commentIds` (json): Selected comments — Canonical comment ids within the Review. Omit to apply all accepted findings; an empty selection applies none.
 - `reviews` (json): Reviewed findings — Historical Run identities and findings, instead of a Review id. Current acceptance and revisions are read before sending.
+- `text` (json): Text
+- `executionTarget` (json): Execution target
+- `directory` (json): Directory
 - `checkFix` (json): Check fix
 - `linkImplementation` (json): Link implementation
 
@@ -25247,6 +25250,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `lasting` (boolean): Lasting decision
 - `requestId` (text): Request to withdraw
 - `withdraw` (text): Withdrawal reason
+- `questionKind` (json): Question kind
 
 ## `session.notes.set`
 
@@ -26141,6 +26145,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `readiness` (boolean): Inspect execution readiness
 - `pendingRequest` (json): Pending request
 - `includeAcceptedWorkspace` (boolean): Include accepted workspace
+- `evaluateTriggeringQuestion` (boolean): Evaluate triggering question
 - `operation` (select): Operation
 - `credentialPurpose` (json): Credential purpose
 - `credentialTeamSelection` (json): Credential team selection

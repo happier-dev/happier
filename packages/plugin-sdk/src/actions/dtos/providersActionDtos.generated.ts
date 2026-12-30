@@ -163,7 +163,6 @@ export type ProvidersActionInputById = {
         connectedServices?: ActionDtoShape_545fef31e0a5b41d;
         nativeSource?: ActionDtoShape_1e52173b2f5af9e7;
         connectedAccountTarget?: ActionDtoShape_d6cdae8f0954230c;
-        teamCredentialResources?: ActionDtoShape_327a751be7510dc7;
         includeDirectMaterialization?: true | undefined;
         includeTeamCredentialRequestPolicySupport?: true | undefined;
         providerConnection?: ActionDtoShape_fb2da1a22384e4c3;
@@ -172,6 +171,7 @@ export type ProvidersActionInputById = {
         includeSavedConnections?: true | undefined;
         sourceCatalog?: true | undefined;
         directCatalog?: ActionDtoShape_8df3cec293e8fca5;
+        teamCredentialResources?: ActionDtoShape_327a751be7510dc7;
         sourceConnectionId?: string | undefined;
         favoriteSelections?: ActionDtoShape_da999daee7274bfb;
         favoriteConnectedAccountModels?: ActionDtoShape_030f1639b80cb564;

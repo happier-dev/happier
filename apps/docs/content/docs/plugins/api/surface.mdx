@@ -3,8 +3,8 @@ title: Public API surface
 description: Every symbol the Plugin SDK exports and the entrypoint it comes from — generated from the SDK's own api-surface projection.
 ---
 
-The SDK exports **5,400 symbols** across **70 entrypoints**:
-2,062 values and 3,338 types. This page is the index — it answers
+The SDK exports **5,401 symbols** across **70 entrypoints**:
+2,063 values and 3,338 types. This page is the index — it answers
 "does this exist, and where do I import it from", which is the question a type
 definition file cannot answer until you already know the answer.
 
@@ -72,7 +72,7 @@ catch.
 | `@happier-dev/plugin-sdk/notifications` | author | any | 0 | 12 |
 | `@happier-dev/plugin-sdk/protocol` | author | any | 270 | 105 |
 | `@happier-dev/plugin-sdk/providers` | author | any | 38 | 79 |
-| `@happier-dev/plugin-sdk/resources` | author | any | 62 | 34 |
+| `@happier-dev/plugin-sdk/resources` | author | any | 63 | 34 |
 | `@happier-dev/plugin-sdk/reviews` | author | daemon | 56 | 46 |
 | `@happier-dev/plugin-sdk/scm` | author | daemon | 63 | 180 |
 | `@happier-dev/plugin-sdk/scm/backend` | author | daemon | 15 | 38 |
@@ -493,11 +493,11 @@ Anywhere. Source: `src/providers/index.ts`.
 
 </Accordion>
 
-<Accordion title="@happier-dev/plugin-sdk/resources — 96 exports">
+<Accordion title="@happier-dev/plugin-sdk/resources — 97 exports">
 
 Anywhere. Source: `src/resources/index.ts`.
 
-**Values** — `ANALYTICS_VIEW_ACTION_IDS`, `ANALYTICS_VIEW_ARTIFACT_KIND_V1`, `ANALYTICS_VIEW_DOCUMENT_ID`, `ANALYTICS_VIEW_WIDGET_ID`, `ANALYTICS_VIEWS_PLUGIN_ID`, `ARTIFACT_LIST_PAGE_MAX_ITEMS_V1`, `ArtifactAccessActionOutputSchemasV1`, `ArtifactActionInputSchemasV1`, `ArtifactActionOutputSchemasV1`, `ArtifactBlobReferenceV1Schema`, `ArtifactDocumentV1Schema`, `ArtifactHistoryWritersV1Schema`, `ArtifactRevisionV1Schema`, `ASSET_PACK_ARTIFACT_KIND_V1`, `CanvasArtifactRefV1Schema`, `CanvasDesignIdV1Schema`, `CanvasEditOperationV1Schema`, `CanvasInsertLayersV1Schema`, `CanvasLayerElementV1Schema`, `CanvasLayerTextV1Schema`, `CanvasLayerTreeV1Schema`, `classifyStoreCopyReadFailureV1`, `CloudDesignPreviewDestinationV1ProtocolSchema`, `CloudDesignPreviewDestinationV1Schema`, `createCloudSavedEnvironmentOptionsResource`, `createDeploymentTargetOptionsResource`, `decodeRegistryAssetPackBodyV1`, `DESIGN_MD_REGISTRY_CONTRIBUTIONS_V1`, `DESIGN_PREVIEW_ARTIFACT_KIND_V1`, `DESIGN_PREVIEW_PHOTO_DELIVERY_V1`, `DESIGN_SYSTEM_ARTIFACT_KIND_V1`, `DESIGN_WORK_ARTIFACT_KIND_V1`, `evaluateStoreCopyUpdateV1`, `hasResourceAccessLevelV1`, `isPluginTranscriptActivityContentTypeV1`, `MAX_PLUGIN_TRANSCRIPT_ACTIVITIES_PER_RESOURCE_V1`, `MAX_PLUGIN_TRANSCRIPT_ACTIVITY_RESOURCE_BYTES_V1`, `openZipEntriesV1`, `PLUGIN_TRANSCRIPT_ACTIVITY_CONTENT_TYPE_V1`, `PluginSessionInboxResourceBindingV1Schema`, `PluginSessionInboxRowPageV1Schema`, `PluginSessionInboxRowV1Schema`, `PluginTranscriptActivityContentTypeV1Schema`, `PluginTranscriptActivityResourceSnapshotV1Schema`, `PluginTranscriptActivitySnapshotV1Schema`, `projectArtifactFolderTreeV1`, `PublicShareReviewOwnerOpenedCommentsV1Schema`, `readArtifactHistoryAuthorV1`, `readArtifactRevisionDisplayAuthorV1`, `readDesignMdDocumentV1`, `readDesignPreviewPhotoDeliveryV1`, `readIconifyJsonV1`, `readSkillFrontmatterV1`, `readTarGzipEntriesV1`, `RegistryAssetItemTypeV1Schema`, `RegistryAssetMediaTypeV1Schema`, `RegistryAssetPackPayloadV1Schema`, `RegistryCopyLineageV1Schema`, `RegistryItemPointerV1Schema`, `storeCopyUpdateUpstreamV1`, `StoredContentPublicSharesListResponseV1Schema`, `writeZipEntriesV1`
+**Values** — `ANALYTICS_VIEW_ACTION_IDS`, `ANALYTICS_VIEW_ARTIFACT_KIND_V1`, `ANALYTICS_VIEW_DOCUMENT_ID`, `ANALYTICS_VIEW_WIDGET_ID`, `ANALYTICS_VIEWS_PLUGIN_ID`, `ARTIFACT_LIST_PAGE_MAX_ITEMS_V1`, `ArtifactAccessActionOutputSchemasV1`, `ArtifactActionInputSchemasV1`, `ArtifactActionOutputSchemasV1`, `ArtifactBlobReferenceV1Schema`, `ArtifactDocumentV1Schema`, `ArtifactHistoryWritersV1Schema`, `ArtifactRevisionV1Schema`, `ASSET_PACK_ARTIFACT_KIND_V1`, `CanvasArtifactRefV1Schema`, `CanvasDesignIdV1Schema`, `CanvasEditOperationV1Schema`, `CanvasInsertLayersV1Schema`, `CanvasLayerElementV1Schema`, `CanvasLayerTextV1Schema`, `CanvasLayerTreeV1Schema`, `classifyStoreCopyReadFailureV1`, `CloudDesignPreviewDestinationV1ProtocolSchema`, `CloudDesignPreviewDestinationV1Schema`, `createCloudSavedEnvironmentOptionsResource`, `createDeploymentTargetOptionsResource`, `decodeRegistryAssetPackBodyV1`, `DeploymentEnvironmentRefV1Schema`, `DESIGN_MD_REGISTRY_CONTRIBUTIONS_V1`, `DESIGN_PREVIEW_ARTIFACT_KIND_V1`, `DESIGN_PREVIEW_PHOTO_DELIVERY_V1`, `DESIGN_SYSTEM_ARTIFACT_KIND_V1`, `DESIGN_WORK_ARTIFACT_KIND_V1`, `evaluateStoreCopyUpdateV1`, `hasResourceAccessLevelV1`, `isPluginTranscriptActivityContentTypeV1`, `MAX_PLUGIN_TRANSCRIPT_ACTIVITIES_PER_RESOURCE_V1`, `MAX_PLUGIN_TRANSCRIPT_ACTIVITY_RESOURCE_BYTES_V1`, `openZipEntriesV1`, `PLUGIN_TRANSCRIPT_ACTIVITY_CONTENT_TYPE_V1`, `PluginSessionInboxResourceBindingV1Schema`, `PluginSessionInboxRowPageV1Schema`, `PluginSessionInboxRowV1Schema`, `PluginTranscriptActivityContentTypeV1Schema`, `PluginTranscriptActivityResourceSnapshotV1Schema`, `PluginTranscriptActivitySnapshotV1Schema`, `projectArtifactFolderTreeV1`, `PublicShareReviewOwnerOpenedCommentsV1Schema`, `readArtifactHistoryAuthorV1`, `readArtifactRevisionDisplayAuthorV1`, `readDesignMdDocumentV1`, `readDesignPreviewPhotoDeliveryV1`, `readIconifyJsonV1`, `readSkillFrontmatterV1`, `readTarGzipEntriesV1`, `RegistryAssetItemTypeV1Schema`, `RegistryAssetMediaTypeV1Schema`, `RegistryAssetPackPayloadV1Schema`, `RegistryCopyLineageV1Schema`, `RegistryItemPointerV1Schema`, `storeCopyUpdateUpstreamV1`, `StoredContentPublicSharesListResponseV1Schema`, `writeZipEntriesV1`
 
 **Types** — `ArtifactBodyV1`, `ArtifactHistoryWriterV1`, `ArtifactRevisionV1`, `CanvasEditOperationV1`, `CanvasNodeRefV1`, `CloudDesignPreviewDestinationV1`, `InputTypeOptionsQueryV1`, `PluginDynamicResourceContributionV2`, `PluginDynamicResourceInvocationOptionsV1`, `PluginDynamicResourceProducer`, `PluginDynamicResourceRuntime`, `PluginPackagedResourceContributionV2`, `PluginPromptAssetDefinition`, `PluginResourceContextV1`, `PluginResourceDefinition`, `PluginResourceKind`, `PluginSessionInboxResourceBindingV1`, `PluginSessionInboxRowPageV1`, `PluginSessionInboxRowV1`, `PluginTranscriptActivityContentTypeV1`, `PluginTranscriptActivityResourceSnapshotV1`, `PluginTranscriptActivitySnapshotV1`, `PromptAssetContribution`, `RegistryAssetItemTypeV1`, `RegistryAssetPackPayloadV1`, `RegistryItemSummaryV1`, `RegistryListPageV1`, `RegistrySourceDescriptorV1`, `ResourceContribution`, `ResourceDescriptor`, `ResourcesRegistrationApi`, `ResourcesService`, `StoreCopyUpdateStatusV1`, `TarEntryV1`
 

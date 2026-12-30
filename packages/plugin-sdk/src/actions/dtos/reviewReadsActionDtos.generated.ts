@@ -153,7 +153,7 @@ export type ReviewReadsActionResultById = {
                         backendPreference?: ActionDtoShape_35743730220635d7;
                         turnId?: string | undefined;
                         checkpointReceiptId?: string | undefined;
-                        turnEvidenceMode?: 'agent_reported' | 'checkpoint' | 'reconciled' | undefined;
+                        turnEvidenceMode?: 'agent_reported' | 'checkpoint' | 'committed' | 'reconciled' | undefined;
                         projection?: undefined;
                     };
                 };
