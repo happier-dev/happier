@@ -4417,6 +4417,80 @@ describe('default Action executor mode and catalog contracts', () => {
     expect(reopened?.compare(1)?.source.name).toBe('exact-text');
   });
 
+  it('reads an open investigation’s question again once the App knows that it was settled elsewhere', async () => {
+    const { investigationPrompt } = await import('@/components/inbox/investigation/investigation');
+    const { openInvestigation } = await import('@/components/inbox/investigation/investigationSession');
+    const { resolveServerCredentialAccountScope, captureServerCredentialAccountScopeLifetime } =
+      await import('@/sync/domains/scope/serverCredentialAccountScope');
+    const signedIn = await resolveServerCredentialAccountScope(serverId);
+    if (signedIn.kind !== 'bound') throw new Error('Expected the signed-in Home: ' + signedIn.kind);
+    const lifetime = captureServerCredentialAccountScopeLifetime(signedIn);
+    installActionSettings({});
+    const request = { tool: 'AskUserQuestion', kind: 'user_action' as const, turnId: 'turn', createdAt: 123, arguments: { questions: [
+      { id: 'color', question: 'Which color?', selection: 'single', required: true, options: [{ id: 'teal', label: 'Teal' }, { id: 'red', label: 'Red' }] }] } };
+    const names = ['live-answered', 'live-withdrawn', 'live-open', 'live-away', 'live-taken-out'];
+    const rows = Object.fromEntries(names.map(id => [id, installSession(id, { name: id, machineId: 'machine-a', flavor: 'claude' })()]));
+    const publish = (id: string, version: number, agentState: Record<string, unknown>, active = true) => {
+      const row = { ...rows[id], active, agentStateVersion: version, agentState: JSON.stringify(agentState) };
+      homes.answer(serverId, `/v2/sessions/${id}`, { body: { session: row } });
+      homes.answer(serverId, `/v2/sessions/${id}?accessProjectionVersion=1`, { body: { session: row } });
+    };
+    const show = (id: string, change: Partial<Session>) => storage.setState({ sessions: { ...storage.getState().sessions,
+      [id]: createSessionFixture({ ...storage.getState().sessions[id], id, serverId, active: true, ...change }) } });
+    const waiting = (id: string) => ({ requests: { [id]: request }, completedRequests: {} });
+    const answered = (id: string) => ({ requests: {}, completedRequests: {
+      [id]: { ...request, status: 'approved' as const, completedAt: 5_000, structuredAnswersV1: { color: ['red'] } } } });
+    for (const id of names) {
+      publish(id, 1, waiting(id));
+      show(id, { agentStateVersion: 1, agentState: waiting(id) });
+    }
+    const review = openInvestigation({ lifetime, sessionId: 'live-investigation', availability: 'unavailable',
+      firstUserMessage: { kind: 'user-text', id: 'prompt', localId: 'prompt', seq: 1, createdAt: 1,
+        accountActor: { v: 1, accountId: lifetime.scope.accountId, serverId, profile: null },
+        text: investigationPrompt('What do these have in common?', names.map(id => ({ kind: 'question', id, name: id, evidence: id,
+          route: '/inbox', sessionId: id, requestId: id, facts: { turnId: 'turn', requestCreatedAt: 123 } }))) } });
+    if (!review) throw new Error('Expected an investigation in its ordinary Session');
+    review.updateTranscript([{ kind: 'agent-text', id: 'finding', localId: null, seq: 2, createdAt: 2, text: ['investigation-finding',
+      JSON.stringify({ cause: 'One color', proposals: names.map((_, index) => ({ position: index + 1, text: 'Teal' })) }), 'end-investigation-finding'].join('\n') }]);
+    await vi.waitFor(() => expect(review.read().rows.map(row => row.status)).toEqual(names.map(() => 'ready')));
+    review.edit(1, 'Teal, but lighter');
+    review.takeOut(5);
+    const requestsBefore = homes.requests.length;
+    const reads = (id: string) => homes.requests.slice(requestsBefore).filter(({ path }) => path.startsWith(`/v2/sessions/${id}`)).length;
+    const close = review.subscribe(() => {});
+    try {
+      // Other news of the same Sessions reads nothing.
+      for (const id of names) show(id, { seq: 9 });
+      publish('live-answered', 2, answered('live-answered'));
+      publish('live-taken-out', 2, answered('live-taken-out'));
+      show('live-answered', { agentStateVersion: 2, agentState: answered('live-answered') });
+      show('live-taken-out', { agentStateVersion: 2, agentState: answered('live-taken-out') });
+      // Its details weren't loaded here: only its list row knows that nothing waits there any more.
+      publish('live-withdrawn', 2, { requests: {}, completedRequests: { 'live-withdrawn': { ...request, status: 'canceled', completedAt: 200 } } });
+      const listed = createSessionFixture({ ...storage.getState().sessions['live-withdrawn'], agentStateVersion: 2, agentState: { requests: {}, completedRequests: {} } });
+      storage.setState({ sessionListRowsByServerId: { ...storage.getState().sessionListRowsByServerId, [serverId]: {
+        ...storage.getState().sessionListRowsByServerId[serverId], 'live-withdrawn': buildSessionListRenderableFromSession(listed) } } });
+      // Its computer went away; nobody took the question back.
+      publish('live-away', 1, waiting('live-away'), false);
+      show('live-away', { active: false });
+      await vi.waitFor(() => expect(review.read().rows.map(row => row.status)).toEqual(['alreadyAnswered', 'gone', 'ready', 'ready', 'takenOut']));
+      expect(review.compare(1)).toMatchObject({ answer: 'Red', at: 5_000, draft: 'Teal, but lighter', edited: true });
+      expect(review.compare(2)).toMatchObject({ cause: 'withdrawn', draft: 'Teal' });
+      const settledReads = reads('live-answered');
+      expect(settledReads).toBeGreaterThan(0);
+      show('live-answered', { seq: 10 });
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect([reads('live-answered'), reads('live-open'), reads('live-away'), reads('live-taken-out')]).toEqual([settledReads, 0, 0, 0]);
+    } finally { close(); }
+    // Opened after its computer went away, the question is still one to answer.
+    const reopened = openInvestigation({ lifetime, sessionId: 'live-reopened', availability: 'unavailable',
+      firstUserMessage: { kind: 'user-text', id: 'prompt', localId: 'prompt', seq: 1, createdAt: 1,
+        accountActor: { v: 1, accountId: lifetime.scope.accountId, serverId, profile: null },
+        text: investigationPrompt('What do these have in common?', [{ kind: 'question', id: 'live-away', name: 'live-away', evidence: 'live-away',
+          route: '/inbox', sessionId: 'live-away', requestId: 'live-away', facts: { turnId: 'turn', requestCreatedAt: 123 } }]) } });
+    await vi.waitFor(() => expect(reopened?.compare(1)?.status).toBe('noDraft'));
+  });
+
   it('observes only registered Inbox investigation Sessions and follows their finding', async () => {
     const { useInboxInvestigations } = await import('@/components/inbox/investigation/useInboxInvestigations');
     const { registerInboxInvestigation } = await import('@/components/inbox/investigation/inboxInvestigationMembership');
@@ -4508,6 +4582,19 @@ describe('default Action executor mode and catalog contracts', () => {
       await act(async () => {
         await expect(hook.getCurrent()[0]!.stop()).resolves.toMatchObject({ ok: true, result: { sessionId: looking, stopped: true } });
       });
+      expect(hook.getCurrent()).toEqual([]);
+      // What it was asked couldn't be read: nobody knows whether a reply is left, so its group stays.
+      const unread = 'inbox-group-unread';
+      installSession(unread, { machineId: 'machine-a', flavor: 'claude' });
+      homes.answer(serverId, `/v1/sessions/${unread}/messages?scope=main&role=user&limit=1&afterSeq=0`, { status: 503, body: { error: 'unavailable' } });
+      storage.setState({ sessionMessages: { ...storage.getState().sessionMessages, [unread]: transcript }, sessions: { ...storage.getState().sessions,
+        [unread]: { ...storage.getState().sessions[unread]!, latestTurnStatus: 'completed', seq: 2, latestReadyEventSeq: 2, lastViewedSessionSeq: 2 } } });
+      const unreadRequests = homes.requests.length;
+      await act(async () => registerInboxInvestigation(lifetime.scope, unread, [recipient]));
+      await vi.waitFor(() => expect(homes.requests.slice(unreadRequests).some(({ path }) => path.includes(`${unread}/messages`))).toBe(true));
+      await flushHookEffects();
+      expect(hook.getCurrent()).toMatchObject([{ sessionId: unread, title: '' }]);
+      await act(async () => storage.getState().deleteSession(unread, serverId));
       expect(hook.getCurrent()).toEqual([]);
       // Its Session was deleted: its rows are ordinary ones again.
       const deleted = 'inbox-group-deleted';

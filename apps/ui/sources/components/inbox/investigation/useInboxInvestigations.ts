@@ -150,11 +150,12 @@ export function useInboxInvestigations(_items: readonly Pick<InboxItem, 'key' | 
                 void readInvestigationFirstUserMessage({ lifetime: binding, sessionId, signal: abort.signal,
                     onMissing: () => forgetInboxInvestigation(binding.scope, sessionId) }).then(firstUserMessage => {
                     if (!isCurrent()) return;
-                    checkedHead = true;
+                    // Unread, nobody knows yet whether a reply is left: the group stays.
                     if (!firstUserMessage) {
                         publish();
                         return;
                     }
+                    checkedHead = true;
                     review = openInvestigation({ lifetime: binding, sessionId, firstUserMessage, availability });
                     if (review) {
                         cleanups.push(review.subscribe(publish));

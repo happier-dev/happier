@@ -241,6 +241,15 @@ export function createInvestigation(
         async send(positions = state.rows.map(row => row.position)) {
             await Promise.all(positions.map(position => sendOne(position, 'ready')));
         },
+        /** The App already knows that nobody waits for this one any more: ask its owner how it ended. The words stay. */
+        async readSettled(position: number) {
+            const row = compare(position);
+            const open = (status?: InvestigationRow['status']) => status === 'ready' || status === 'refused';
+            if (!readOpening || !row || !open(row.status) || !isReturn(row.source)) return;
+            const result = await readOpening(row.source).catch(() => null);
+            const current = compare(position);
+            if (result && open(current?.status) && result.outcome.status !== 'ready' && result.outcome.status !== 'unconfirmed') finishOpening(current, result);
+        },
         retry(position: number) {
             return sendOne(position, 'refused');
         },

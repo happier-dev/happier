@@ -21,8 +21,11 @@ import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServe
 import { readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { readSessionPresentationRequestCompletionDetails } from '@/sync/domains/session/presentation/readSessionPresentationCompletedRequests';
-import { readRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
+import { readRegisteredStorageState, subscribeRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
 import type { Session } from '@/sync/domains/state/storageTypes';
+import { isSessionStoppedOrArchived } from '@/sync/domains/session/control/sessionStopHold';
+import { readSessionListRowForServerId, resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import { withRequestsHeldByAwayMachine } from '@/sync/domains/session/pending/listPendingSessionRequests';
 import { readRetainedSessionAnswerOutcome, readWaitingSessionAnswerMessage } from '@/sync/engine/pending/readWaitingSessionAnswer';
 import { serverFetch } from '@/sync/http/client';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
@@ -31,6 +34,7 @@ import {
     type SessionSpawnNewActionObservation,
 } from '@/sync/ops/actions/sessionSpawnNewAction';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
+import { isSessionRetiredForServer } from '@/sync/store/domains/sessions';
 import { readSessionSnapshotForAuthority, SessionSnapshotReadError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
 import { t } from '@/text';
 import { listPendingUserActionRequests, readSessionNameOnceRead } from '@/utils/sessions/sessionUtils';
@@ -93,6 +97,25 @@ function refused(cause: unknown): InvestigationDelivery {
     return { status: 'refused', cause };
 }
 
+type QuestionSource = Extract<InvestigationReturn, { kind: 'question' }>;
+/** The question as its Session still asks it. A computer that is away took nothing back. */
+function findAskedQuestion(session: Session, source: QuestionSource) {
+    const occurrence = { sessionId: source.sessionId, requestId: source.requestId, ...source.facts };
+    return listPendingUserActionRequests(withRequestsHeldByAwayMachine(session, !isSessionStoppedOrArchived(session)))
+        .find(candidate => matchesPendingRequestOccurrence(occurrence, { sessionId: source.sessionId, requestId: candidate.id,
+            ...pendingRequestOccurrenceFacts(candidate) }));
+}
+
+/** Whether this App already shows that nobody waits for the answer. Its list row can know that before the Session's details are here. */
+function isQuestionSettledHere(state: NonNullable<ReturnType<typeof readRegisteredStorageState>>, serverId: string, source: QuestionSource): boolean {
+    if (isSessionRetiredForServer(state.deletedSessionIds, source.sessionId, serverId)) return true;
+    const stored = state.sessions[source.sessionId];
+    const session = stored && areServerProfileIdentifiersEquivalent(stored.serverId ?? serverId, serverId) ? stored : null;
+    const row = readSessionListRowForServerId(state.sessionListRowsByServerId, serverId, source.sessionId);
+    if (session?.agentState && (!row || session.agentStateVersion >= row.agentStateVersion)) return !findAskedQuestion(session, source);
+    return row?.hasPendingUserActionRequests === false;
+}
+
 const goneMessage = { status: 'gone', cause: 'released' } as const;
 const withdrawnQuestion = { status: 'gone', cause: 'withdrawn' } as const;
 const closedQuestion = { status: 'gone', cause: 'replaced' } as const;
@@ -117,16 +140,14 @@ function createReturns(lifetime: ServerAccountScopeLifetime, availability: Sessi
                 isCurrent: lifetime.isCurrent, includeTurns: false, claimUnopenedStepSession: false, includeMetadataTupleMutationSnapshot: false });
             return session;
         });
-    const readQuestion = async (source: Extract<InvestigationReturn, { kind: 'question' }>) => {
+    const readQuestion = async (source: QuestionSource) => {
         const session = await readSession(source.sessionId).catch((error: unknown) => {
             if (error instanceof SessionSnapshotReadError && error.errorCode === 'not_found') return null;
             throw error;
         });
         if (!session) return { session, request: undefined, completion: undefined };
         const occurrence = { sessionId: source.sessionId, requestId: source.requestId, ...source.facts };
-        const request = listPendingUserActionRequests({ ...session, presence: session.presence ?? 0 })
-            .find(candidate => matchesPendingRequestOccurrence(occurrence, { sessionId: source.sessionId, requestId: candidate.id,
-                ...pendingRequestOccurrenceFacts(candidate) }));
+        const request = findAskedQuestion({ ...session, presence: session.presence ?? 0 }, source);
         return { session, request, completion: readSessionPresentationRequestCompletionDetails(session, occurrence) };
     };
     const readAddressed = (source: Extract<InvestigationReturn, { kind: 'addressed' }>) =>
@@ -344,8 +365,40 @@ function bindInvestigation(sources: readonly InvestigationSource[], lifetime: Se
     });
     const review = createInvestigation(namedSources, returns.deliver, returns.check, lifetime.isCurrent, returns.readOpening);
     const observed = new Set<string>();
+    const { serverId } = lifetime.scope;
+    const questions = sources.flatMap((source, index) => source.kind === 'question' ? [{ source, position: index + 1 }] : []);
+    const sessionIds = [...new Set(questions.map(({ source }) => source.sessionId))];
+    const settledHere = new Set<number>();
+    const readSettled = (state: ReturnType<typeof readRegisteredStorageState>) => {
+        if (!state || !lifetime.isCurrent()) return;
+        for (const { source, position } of questions) {
+            if (!isQuestionSettledHere(state, serverId, source)) settledHere.delete(position);
+            else if (!settledHere.has(position) && ['ready', 'refused'].includes(review.compare(position)?.status ?? '')) {
+                settledHere.add(position);
+                void review.readSettled(position);
+            }
+        }
+    };
+    let open = 0;
+    let stopWatching = () => {};
     return {
         ...review,
+        /** While somebody looks, a question settled elsewhere is read again. */
+        subscribe(listener: () => void) {
+            const close = review.subscribe(listener);
+            if (open++ === 0 && questions.length > 0) {
+                stopWatching = subscribeRegisteredStorageState(readSettled, { sessions: sessionIds, deletedSessionIds: sessionIds,
+                    sessionListRowsByServerId: resolveSessionListHomeSubscriptionKeys(serverId) });
+                readSettled(readRegisteredStorageState());
+            }
+            let closed = false;
+            return () => {
+                close();
+                if (closed) return;
+                closed = true;
+                if (--open === 0) stopWatching();
+            };
+        },
         updateTranscript(messages: readonly Message[]) {
             for (const message of messages) {
                 if (message.kind !== 'agent-text' || message.seq === undefined || message.isThinking || message.peer || observed.has(message.id)) continue;
