@@ -23,6 +23,7 @@ import { useItemDensityInputs } from '@/components/ui/lists/useResolvedItemDensi
 import { resolvePageRowDensityInput, resolvePageRowMetrics } from '@/components/ui/lists/pageRowMetrics';
 
 // RNW defaults to break-word; option names and captions wrap at normal word boundaries instead.
+const CENTERED_TEXT = { textAlign: 'center' } as const;
 const WEB_VISUAL_TEXT_WRAPPING: TextStyle & { overflowWrap: 'normal'; wordBreak: 'normal' } = {
     overflowWrap: 'normal',
     wordBreak: 'normal',
@@ -118,7 +119,7 @@ type SelectionTilesBaseProps<T extends string> = {
     surface?: 'tiles' | 'sheet';
     /** Card variant: `below` sets each description, and the footer, under the title row at the card's full width. */
     descriptionPlacement?: 'beside' | 'below';
-    /** Compact cards: `center` draws short values (amounts) centred at one fixed height, marked by the outline alone. */
+    /** `center`: a compact card's short values at one fixed height, or a card's words under the picture it leads with. */
     contentAlign?: 'start' | 'center';
     renderOptionFooter?: SelectionTileFooterRenderer<T>;
     /** Card variant: `trailing` stands the footer at the tile's end, outside the choice (a phone option row's Try). */
@@ -184,12 +185,13 @@ export function SelectionTiles<T extends string>(props: SelectionTilesProps<T>) 
         divider: theme.colors.border.subtle,
     }), [theme]);
 
-    const renderText = React.useCallback<HappierSelectionTilesTextRenderer>(({ role, text, selected, compact, numberOfLines, ellipsizeMode }) => (
+    const renderText = React.useCallback<HappierSelectionTilesTextRenderer>(({ role, text, selected, compact, numberOfLines, ellipsizeMode, centered }) => (
         <Text style={[
             textStyle(styles, role, selected, compact),
             // Tile text wraps at word boundaries and is never auto-hyphenated ("ac-count"); RNW's break-word
             // still splits a single word only when it is wider than the whole text column.
             Platform.OS === 'web' && (role === 'visualLabel' || role === 'visualSublabel') ? WEB_VISUAL_TEXT_WRAPPING : null,
+            centered ? CENTERED_TEXT : null,
         ]} numberOfLines={numberOfLines} {...(ellipsizeMode ? { ellipsizeMode } : null)}>{text}</Text>
     ), [styles]);
 

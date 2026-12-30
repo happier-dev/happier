@@ -11,6 +11,9 @@ import {
 } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { createExperimentRoute } from '@/components/experiments/experimentRoute';
+import { ExperimentRunSummary } from '@/components/experiments/ExperimentRunSummary';
+import { isExperimentStartRequest } from '@/components/experiments/experimentStartInputs';
 import { ManagedRunMiniMap } from '@/components/sessions/work/WorkItemRow';
 import { WORKER_KIND_GLYPHS } from '@/components/sessions/work/workerKindGlyphs';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -23,6 +26,7 @@ import { describeWorkflowRunProgress } from '@/components/workflows/presentation
 import { useToolFindState } from '@/components/tools/renderers/core/ToolFindText';
 import { FindHighlightedText } from '@/components/ui/text/FindHighlightedText';
 import { formatWorkflowRunRowTitle } from '@/components/workflows/presentation/workflowRunDisplayName';
+import { useWorkflowRunControlSubmit } from '@/components/workflows/run/useWorkflowRunControlSubmit';
 import { useSaveRunAsWorkflow } from '@/components/workflows/run/useSaveRunAsWorkflow';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { Typography } from '@/constants/Typography';
@@ -36,6 +40,7 @@ import { createWorkflowInvocationRoute, createWorkflowRunRoute } from '@/sync/do
 import { t } from '@/text';
 import { navigateWithBlurOnWeb } from '@/utils/platform/navigateWithBlurOnWeb';
 
+import { readHappierActionCallInput } from './happierActionToolResult';
 import {
     resolveTranscriptWorkflowRunReference,
     TRANSCRIPT_WORKFLOW_RUN_TITLE_BLOCK_ID,
@@ -103,14 +108,17 @@ export const WorkflowRunActionResultReference = React.memo(function WorkflowRunA
 
     // Only a row that truthfully acknowledged a Run on an exact Home subscribes
     // to anything.
+    const experiment = React.useMemo(() => reference !== null && isExperimentStartRequest(readHappierActionCallInput(props.tool.name, props.tool.input)), [props.tool.name, props.tool.input, reference]);
     if (!reference || !serverId) return null;
-    return <MountedWorkflowRunReference reference={reference} serverId={serverId} messageId={props.messageId} />;
+    return <MountedWorkflowRunReference reference={reference} serverId={serverId} messageId={props.messageId} experiment={experiment} />;
 });
 
 function MountedWorkflowRunReference(props: Readonly<{
     reference: TranscriptWorkflowRunReference;
     serverId: string;
     messageId?: string;
+    /** The start was one of an experiment: its card shows the path, not the steps. */
+    experiment: boolean;
 }>): React.ReactElement | null {
     const styles = stylesheet;
     const { theme } = useUnistyles();
@@ -154,18 +162,24 @@ function MountedWorkflowRunReference(props: Readonly<{
         };
     }, [readable, runId, needsHeldStep]);
 
+    const accountLifetime = useActiveServerAccountScopeLifetime();
+    const ownsControl = props.experiment && transcriptSource.kind === 'app' && !row?.callerAccess?.historyOnly;
+    const { submitControl, pendingControl, controlError } = useWorkflowRunControlSubmit({ runId, revision: summary?.revision, accountLifetime, canEdit: ownsControl });
+
     if (!readable) return null;
 
     const title = formatWorkflowRunRowTitle(row);
     const status = summary ? resolveWorkStatusTone({ kind: 'workflow_run', facts: readWorkflowRunWorkStatusFacts(summary) })
         : notice ? resolveWorkStatusTone({ kind: 'worker_update', facts: { update: notice } }) : null;
     const progress = summary ? describeWorkflowRunProgress(summary.stepProgress) : null;
+    const control = !ownsControl ? null : summary?.availability.pause ? 'pause' as const : summary?.availability.resumeBoundary ? 'resume' as const : null;
     const canNavigate = transcriptSource.navigate !== null && canOpen;
     const open = (): void => {
         navigateWithBlurOnWeb(() => {
             transcriptSource.navigate?.(createWorkflowRunRoute(runId, props.serverId));
         });
     };
+    const openTry = (tryId: string): void => navigateWithBlurOnWeb(() => transcriptSource.navigate?.(createExperimentRoute(runId, props.serverId, tryId)));
     const pointer = notice?.transcriptPointer;
     const held = summary?.heldStep;
     const permission = held?.kind === 'child_session_permission' ? held : null;
@@ -175,6 +189,7 @@ function MountedWorkflowRunReference(props: Readonly<{
     const attentionHref = permission !== null
         ? buildScopedSessionRouteHref({ sessionId: permission.sessionId, serverId: props.serverId })
         : reviewInvocationId ? createWorkflowInvocationRoute(runId, reviewInvocationId, props.serverId) : null;
+    const openLabel = props.experiment ? t('experiments.openOne') : t('workflows.run.open');
     // A workflow written for this task has no source in the library; only it can be saved as one.
     const sourceless = summary?.sourceArtifactId === null;
     const facts: HappierWorkUpdateCardFact[] = summary?.machineId != null ? [{
@@ -182,6 +197,15 @@ function MountedWorkflowRunReference(props: Readonly<{
         icon: <Icon name="laptop" size={FACT_ICON_SIZE} color={theme.colors.text.tertiary} />,
         label: <RunMachineLabel serverId={props.serverId} machineId={summary.machineId} />,
     }] : [];
+
+    const steps = summary === null ? null : (
+        <>
+            {sourceless ? <Text style={styles.fact}>{t('workflows.transcriptCard.writtenForTask')}</Text> : null}
+            <ManagedRunMiniMap runId={runId} serverId={props.serverId}
+                testIDPrefix={`transcript-workflow-run-${runId}-map`} onOpen={open} />
+            {progress ? <Text testID={`transcript-workflow-run-${runId}-progress`} style={styles.progress}>{progress}</Text> : null}
+        </>
+    );
 
     return (
         <View style={styles.root}>
@@ -196,7 +220,7 @@ function MountedWorkflowRunReference(props: Readonly<{
                 title={(
                     // A long Workflow name wraps to a second line rather than clipping on a phone (R12 taste).
                     <Text numberOfLines={2} style={styles.title}>
-                        <Text style={styles.verb}>{`${t('workflows.transcriptCard.startedWorkflow')} \u00b7 `}</Text>
+                        <Text style={styles.verb}>{`${t(props.experiment ? 'experiments.startedOne' : 'workflows.transcriptCard.startedWorkflow')} \u00b7 `}</Text>
                         {titleMatches?.length ? <FindHighlightedText text={title} ranges={titleMatches} /> : title}
                     </Text>
                 )}
@@ -205,22 +229,22 @@ function MountedWorkflowRunReference(props: Readonly<{
                 facts={facts}
                 actions={canNavigate ? (
                     <>
-                        {sourceless && summary && !row?.callerAccess?.historyOnly ? <SaveRunAsWorkflowAction runId={runId} serverId={props.serverId} /> : null}
+                        {control === null ? null : <RoundButton testID={`transcript-workflow-run-${runId}-${control}`} size="small" display="inverted"
+                            title={t(`experiments.${control}`)} loading={pendingControl !== null} onPress={() => { void submitControl(control); }} />}
+                        {sourceless && !props.experiment && summary && !row?.callerAccess?.historyOnly ? <SaveRunAsWorkflowAction runId={runId} serverId={props.serverId} /> : null}
                         {status?.bucket === 'needs_you' && attentionHref !== null
                             ? <RoundButton testID={`transcript-workflow-run-${runId}-review`} size="small" display="default"
                                 title={permission === null ? t('inbox.work.rows.review') : t('runs.openSession')}
                                 onPress={() => navigateWithBlurOnWeb(() => transcriptSource.navigate?.(attentionHref))} />
                             : <RoundButton testID={`transcript-workflow-run-${runId}-open`} size="small" display="secondary"
-                                title={t('workflows.run.open')} accessibilityLabel={[t('workflows.run.open'), title].join(', ')} onPress={open} />}
+                                title={openLabel} accessibilityLabel={[openLabel, title].join(', ')} onPress={open} />}
                     </>
                 ) : undefined}
             >
                 {summary ? (
                     <View style={styles.body}>
-                        {sourceless ? <Text style={styles.fact}>{t('workflows.transcriptCard.writtenForTask')}</Text> : null}
-                        <ManagedRunMiniMap runId={runId} serverId={props.serverId}
-                            testIDPrefix={`transcript-workflow-run-${runId}-map`} onOpen={open} />
-                        {progress ? <Text testID={`transcript-workflow-run-${runId}-progress`} style={styles.progress}>{progress}</Text> : null}
+                        {props.experiment && accountLifetime !== null ? <ExperimentRunSummary run={summary} accountLifetime={accountLifetime} title={title} fallback={steps} onOpen={openTry} /> : steps}
+                        {controlError ? <Text style={styles.fact}>{controlError.message}</Text> : null}
                     </View>
                 ) : null}
             </HappierWorkUpdateCard>

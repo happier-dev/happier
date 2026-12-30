@@ -20,7 +20,7 @@ export type ExperimentStartSubject = Readonly<{
 
 export type ExperimentWay = 'keep_trying' | 'compare' | 'try_one_change';
 export type ExperimentBoldness = 'careful' | 'big_steps' | 'from_scratch';
-export type ExperimentAim = 'enough' | '5' | '10' | '100' | 'own';
+export type ExperimentAim = 'enough' | '2' | '5' | '10' | '100' | 'own';
 
 export type ExperimentStartDraft = Readonly<{
     /** What should get better, in the person's words. */
@@ -43,7 +43,7 @@ export type ExperimentStartDraft = Readonly<{
     note: string;
 }>;
 
-const AIM_TIMES = { '5': 5, '10': 10, '100': 100 } as const;
+const AIM_TIMES = { '2': 2, '5': 5, '10': 10, '100': 100 } as const;
 export const EXPERIMENT_HOURS = [1, 3, 8, 24] as const;
 
 /** A window opened where nothing has been said or measured yet. */
@@ -80,16 +80,16 @@ export function readExperimentAimTimes(aim: ExperimentAim): number | null {
     return aim === 'enough' || aim === 'own' ? null : AIM_TIMES[aim];
 }
 
-/** Two aims further away than what is already good enough, the boldest that are possible at all. */
+/** The aims further away than what is already good enough. A time can be halved; a count has to grow more to be worth a name. */
 export function listExperimentAims(subject: ExperimentStartSubject, draft: ExperimentStartDraft): readonly ExperimentAim[] {
     const enough = readExperimentNumber(draft.goodEnough);
-    const further = (['5', '10', '100'] as const).filter((aim) => {
+    const further = ([isLowerBetter(draft.comparator) ? '2' : '5', '10', '100'] as const).filter((aim) => {
         const value = readExperimentAim(subject, draft, aim);
         // Not measured yet: how far a chip reaches isn't known, so all of them stay possible.
         if (value === null) return subject.most === undefined;
         return enough !== null && isBetter(draft, value, enough) && (subject.most === undefined || value <= subject.most);
     });
-    return ['enough', ...further.slice(-2), 'own'];
+    return ['enough', ...further, 'own'];
 }
 
 export type ExperimentStartProblem =

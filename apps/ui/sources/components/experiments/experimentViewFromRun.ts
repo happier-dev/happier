@@ -2,10 +2,10 @@ import { z } from 'zod/mini';
 
 import type { WorkflowReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import type { ExperimentAttempt, ExperimentReading, ExperimentRun, ExperimentStep } from '@/sync/domains/workflows/experimentRun';
-import { formatWithCachedNumberFormatter, getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
 import type {
     ExperimentCurrentTry, ExperimentEnd, ExperimentMeasure, ExperimentMustStay, ExperimentReadings, ExperimentStage, ExperimentTry, ExperimentTryOutcome, ExperimentView,
 } from './experimentView';
+import { createExperimentNumberFormat } from './experimentUnits';
 import { isLowerBetter, type ExperimentComparator } from './experimentStartDraft';
 
 /** What the page reads from the accepted results of the starter's own steps. */
@@ -118,10 +118,9 @@ const COMPARATORS: readonly ExperimentComparator[] = ['lt', 'lte', 'gte', 'gt'];
 function createMeasure(rule: Rule | undefined, primary: Condition | undefined, unit: string | undefined, labels: ExperimentViewLabels): ExperimentMeasure {
     const comparator = COMPARATORS.find((known) => known === primary?.comparator) ?? 'lt';
     const lowerIsBetter = isLowerBetter(comparator);
-    const formatBare = (value: number) => formatWithCachedNumberFormatter(value, getAppFormattingLocale(), { maximumFractionDigits: Math.abs(value) >= 100 ? 0 : 2 });
-    const format = (value: number) => (!unit ? formatBare(value) : unit === '%' ? `${formatBare(value)}%` : `${formatBare(value)} ${unit}`);
+    const { format, formatBare, formatSpelled } = createExperimentNumberFormat(unit);
     return {
-        lowerIsBetter, format, formatBare,
+        lowerIsBetter, format, formatBare, formatSpelled,
         target: rule?.goodEnough ? toNumber(rule.goodEnough.target) : null,
         targetIncluded: comparator === 'lte' || comparator === 'gte',
         aim: toNumber(rule?.aimFor),
@@ -157,9 +156,12 @@ function readOutcome(candidate: Candidate | undefined, kept: boolean, value: num
     return compared && value !== null && candidate?.comparison === 'better' ? 'worse' : 'unmeasured';
 }
 
-function readEnd(run: ExperimentRun, reached: boolean, better: boolean): ExperimentEnd | null {
+function readEnd(run: ExperimentRun, reached: boolean, better: boolean, paused: boolean): ExperimentEnd | null {
     if (run.state === 'cancelled') return 'stopped';
-    if (run.state === 'failed') return 'failed';
+    // Nobody knows whether its last step finished, and it doesn't go on: over all the same.
+    if (run.state === 'failed' || run.state === 'outcome_uncertain') return 'failed';
+    // It broke off. Where it can go on, it is paused; where it can't, this is the end.
+    if (run.state === 'interrupted' && !paused) return 'failed';
     if (run.state !== 'succeeded') return null;
     if (reached) return 'reached';
     const outcome = run.endReason && 'outcome' in run.endReason ? run.endReason.outcome : undefined;
@@ -277,10 +279,13 @@ export function readExperimentView(run: ExperimentRun, labels: ExperimentViewLab
         }
     }
 
+    const end = readEnd(run, reached, bestId !== null || fell, labels.paused);
+    const endReason = end === 'failed' && run.endReason && 'code' in run.endReason ? labels.describeUnmeasured({ reason: run.endReason }) : undefined;
     const objective = [run.rule, ...run.attempts.map((attempt) => attempt.rule)].map((step) => objectiveSchema.safeParse(step?.input).data?.objective).find((item) => item !== undefined);
     return {
         title: objective ?? labels.title, measure, before: { value: evaluatedBefore ?? beforeEstimate, readings: beforeValues, ...(beforeProblem ? { problem: beforeProblem } : {}) }, tries, current, bestId,
-        ...(compared ? { compared } : {}), ...(chosen && !fell ? { chosen } : {}), maxTries: labels.maxTries, reached, paused: labels.paused, end: readEnd(run, reached, bestId !== null || fell), confirmed,
+        ...(compared ? { compared } : {}), ...(chosen && !fell ? { chosen } : {}), maxTries: labels.maxTries, reached, paused: labels.paused, end, ...(endReason ? { endReason } : {}), confirmed,
+        ...(end === null && run.endReason !== undefined ? { triesOver: true } : {}),
         ...(run.confirmation?.measurementSource === 'independent' ? { confirmedByOwnCheck: true } : {}),
         ...(labels.spending ? { spending: labels.spending } : {}),
     };

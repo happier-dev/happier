@@ -5,6 +5,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { t } from '@/text';
 import { Text } from '@/components/ui/text/Text';
 
+import { capitalizeExperimentWords } from './experimentCopy';
 import type { ExperimentMeasure, ExperimentReadings } from './experimentView';
 
 const DOT = 8;
@@ -25,7 +26,7 @@ export const ExperimentReadingsPlot = React.memo(function ExperimentReadingsPlot
                 <View style={styles.axis}>
                     <View style={styles.labelColumn} />
                     <View style={styles.track}>
-                        <Text variant="meta" style={[styles.quiet, styles.target, { left: left(measure.target) }]} numberOfLines={1}>{measure.formatTarget(measure.target)}</Text>
+                        <Text variant="meta" style={[styles.quiet, styles.target, { left: left(measure.target) }]} numberOfLines={1}>{capitalizeExperimentWords(measure.formatTarget(measure.target))}</Text>
                     </View>
                     <View style={styles.valueColumn} />
                 </View>
@@ -45,6 +46,8 @@ export const ExperimentReadingsPlot = React.memo(function ExperimentReadingsPlot
                                 seen.set(value, level + 1);
                                 return <View key={index} style={[styles.dot, row.label === 'before' ? styles.dotBefore : null, { left: left(value), bottom: 5 + level * (DOT + 1) }]} />;
                             })}
+                            {/* The middle one counts. */}
+                            <View style={[styles.middle, row.label === 'before' ? styles.dotBefore : null, { left: left(row.value) }]} />
                         </View>
                         <View style={styles.valueColumn}>
                             <Text variant="body" emphasis={quiet ? 'medium' : 'semiBold'} style={[styles.value, quiet ? styles.quiet : null]}>{measure.format(row.value)}</Text>
@@ -68,6 +71,7 @@ const styles = StyleSheet.create((theme) => ({
     target: { position: 'absolute', transform: [{ translateX: '-50%' }] },
     targetLine: { position: 'absolute', top: 0, bottom: 0, width: 1, backgroundColor: theme.colors.text.secondary },
     dot: { position: 'absolute', width: DOT, height: DOT, marginLeft: -DOT / 2, borderRadius: DOT / 2, backgroundColor: theme.colors.text.primary },
+    middle: { position: 'absolute', bottom: -1, width: 14, height: 2, marginLeft: -7, backgroundColor: theme.colors.text.primary },
     dotBefore: { backgroundColor: theme.colors.text.tertiary },
     quiet: { color: theme.colors.text.secondary, fontVariant: ['tabular-nums'] },
 }));

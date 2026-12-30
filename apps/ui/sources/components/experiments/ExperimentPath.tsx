@@ -8,13 +8,16 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
 import { Text } from '@/components/ui/text/Text';
 
-import { describeExperimentOutcome, describeExperimentReason, describeExperimentStage } from './experimentCopy';
+import { capitalizeExperimentWords, describeExperimentOutcome, describeExperimentReason, describeExperimentStage } from './experimentCopy';
 import { EXPERIMENT_PATH_METRICS as M, layoutExperimentPath } from './experimentPathLayout';
 import { EXPERIMENT_BEFORE_ID, isExperimentTryRefused, readExperimentBaseValue, readExperimentBestValue, type ExperimentView } from './experimentView';
 
 const MARK_RADIUS = 7;
-/** Beside its mark a value needs this much of its own column; in a narrower one it stands on the side of the step it came from. */
-const VALUE_BESIDE_MIN_PX = 96;
+/** In a list a narrower step carries only its number; its name would be two letters. */
+const SMALL_NAME_MIN_PX = 96;
+/** Right of its mark a value needs this much of its column; the last one of a step has no neighbour to reach into. In a narrower column it stands left. */
+const VALUE_BESIDE_MIN_PX = 60;
+const LAST_VALUE_BESIDE_MIN_PX = 88;
 
 /**
  * The path of an experiment on a wide page: every try that helped is a step one can stand on, as high as what
@@ -27,6 +30,8 @@ export const ExperimentPath = React.memo(function ExperimentPath(props: Readonly
     onOpen: (id: string) => void;
     /** Inside a list: fewer words, and nothing below the ground. */
     small?: boolean;
+    /** Stands over the path; what lies beyond it (the aim) is noted at its right. */
+    header?: React.ReactNode;
     testID?: string;
 }>) {
     const { view, openId, onOpen, small = false } = props;
@@ -37,6 +42,9 @@ export const ExperimentPath = React.memo(function ExperimentPath(props: Readonly
         setSize((previous) => previous.width === width && previous.height === height ? previous : { width, height });
     }, []);
     const layout = React.useMemo(() => layoutExperimentPath(view, { ...size, topRoom: M.minimumTopRoom, small }), [size, small, view]);
+    // The words stand where the line is free of steps; beside a step they would run into it.
+    const [targetWidth, setTargetWidth] = React.useState(0);
+    const targetLeft = layout?.targetLines.find(([from, to]) => to - from >= targetWidth)?.[0] ?? 0;
     const patternId = React.useId().replace(/[^a-zA-Z0-9]/g, '');
     const { measure } = view;
     const ink = theme.colors.text.primary;
@@ -50,11 +58,12 @@ export const ExperimentPath = React.memo(function ExperimentPath(props: Readonly
 
     return (
         <View testID={props.testID} style={[styles.root, small ? styles.small : null]}>
-            <View style={styles.edge}>
+            {small ? null : <View style={styles.edge}>
+                <View style={styles.header}>{props.header}</View>
                 {measure.target !== null && layout !== null && layout.targetY === null
                     ? <EdgeNote text={t('experiments.goodEnough', { target: measure.formatTarget(measure.target) })} /> : null}
                 {aimOpen ? <EdgeNote text={t('experiments.aim', { value: measure.format(measure.aim!) })} /> : null}
-            </View>
+            </View>}
             <View style={styles.canvas} onLayout={onLayout}>
                 {view.before.value === null && size.height > 0 ? (
                     <View style={[styles.pending, { bottom: small ? 2 : M.captionsHeight }]}>
@@ -81,9 +90,12 @@ export const ExperimentPath = React.memo(function ExperimentPath(props: Readonly
                         </Defs>
                         {layout.steps.map((step) => (
                             <React.Fragment key={step.id}>
+                                {/* A step stands in front of the one before it: its own ground hides that one's side. */}
+                                <Rect x={step.x} y={step.y} width={step.width} height={layout.groundY - step.y} fill={theme.colors.surface.base} />
                                 <Rect x={step.x} y={step.y} width={step.width} height={layout.groundY - step.y}
                                     fill={`url(#${patternId}${step.best ? 'best' : 'step'})`} />
                                 <Line x1={step.x + 0.5} x2={step.x + 0.5} y1={step.y} y2={layout.groundY} stroke={ink} strokeOpacity={0.1} />
+                                <Path d={`M${step.x} ${step.y}l${M.depthX} ${-M.depthY}h${step.width}l${-M.depthX} ${M.depthY}z`} fill={theme.colors.surface.base} />
                                 <Path d={`M${step.x} ${step.y}l${M.depthX} ${-M.depthY}h${step.width}l${-M.depthX} ${M.depthY}z`}
                                     fill={ink} fillOpacity={step.best ? 1 : theme.dark ? 0.26 : 0.15} />
                                 <Path d={`M${step.x + step.width} ${step.y}l${M.depthX} ${-M.depthY}V${layout.groundY - M.depthY}l${-M.depthX} ${M.depthY}z`}
@@ -98,10 +110,10 @@ export const ExperimentPath = React.memo(function ExperimentPath(props: Readonly
                             <Rect x={layout.current.x} y={layout.current.y} width={layout.current.width} height={layout.groundY - layout.current.y}
                                 fill={`url(#${patternId}hatch)`} />
                             <Path d={`M${layout.current.x + 0.75} ${layout.groundY}V${layout.current.y}h${layout.current.width - 1.5}V${layout.groundY}`}
-                                fill="none" stroke={openId === view.current?.id ? ink : quiet} strokeWidth={1.5} strokeDasharray="4 3" />
+                                fill="none" stroke={openId === view.current?.id ? ink : quiet} strokeWidth={openId === view.current?.id ? 1.5 : 1} strokeDasharray="4 3" />
                         </> : null}
                         {layout.targetY === null ? null : layout.targetLines.map(([from, to]) => <Line key={from} x1={from} x2={to} y1={layout.targetY!} y2={layout.targetY!}
-                            stroke={layout.targetReached ? reached : theme.colors.text.secondary} strokeWidth={1.5} strokeDasharray="4 3" />)}
+                            stroke={layout.targetReached ? reached : theme.colors.text.secondary} strokeWidth={1} strokeDasharray="3 2" />)}
                         {layout.posts.map((post) => {
                             const x = post.x + post.width / 2;
                             const color = isExperimentTryRefused(post.item) ? danger : quiet;
@@ -120,10 +132,11 @@ export const ExperimentPath = React.memo(function ExperimentPath(props: Readonly
                         <Line x1={0} x2={size.width} y1={layout.groundY} y2={layout.groundY} stroke={ink} strokeOpacity={0.16} />
                     </Svg>
                     {layout.targetY === null || measure.target === null ? null : (
-                        <View style={[styles.target, { top: layout.targetY - 26 }]} pointerEvents="none">
+                        <View style={[styles.target, { top: layout.targetY - 26, left: targetLeft === 0 ? 0 : targetLeft + theme.space.s8 }]} pointerEvents="none"
+                            onLayout={(event) => setTargetWidth(Math.ceil(event.nativeEvent.layout.width) + theme.space.s8)}>
                             {layout.targetReached ? <Icon name="check" size={ICON_SIZE.xs} color={reached} /> : null}
                             <Text variant="body" emphasis="medium" numberOfLines={1} style={layout.targetReached ? { color: reached } : undefined}>
-                                {t('experiments.goodEnough', { target: measure.formatTarget(measure.target) })}
+                                {small ? capitalizeExperimentWords(measure.formatTarget(measure.target)) : t('experiments.goodEnough', { target: measure.formatTarget(measure.target) })}
                             </Text>
                         </View>
                     )}
@@ -138,8 +151,8 @@ export const ExperimentPath = React.memo(function ExperimentPath(props: Readonly
                                 accessibilityLabel={[name, change, value].filter(Boolean).join(', ')} selected={openId === step.id}
                                 onPress={() => onOpen(item?.id ?? EXPERIMENT_BEFORE_ID)}
                                 style={[styles.words, { left: step.x, top: step.y, width: step.ownWidth, height: layout.groundY - step.y }]}>
-                                <Text variant={small ? 'label' : 'title'} emphasis={small ? 'semiBold' : undefined} numberOfLines={1} style={[styles.figure, change && item?.outcome === 'kept' && (!view.chosen || item.improved) ? { color: reached } : null]}>{change ?? value}</Text>
-                                <Text variant="body" emphasis={small ? undefined : 'medium'} numberOfLines={2}>{name}</Text>
+                                <Text variant={small ? 'label' : 'title'} emphasis={small ? 'semiBold' : undefined} numberOfLines={1} style={[styles.figure, change && !small && item?.outcome === 'kept' && (!view.chosen || item.improved) ? { color: reached } : null]}>{small ? measure.formatBare(item?.value ?? view.before.value!) : change ?? value}</Text>
+                                {small && step.ownWidth < SMALL_NAME_MIN_PX ? null : <Text variant="body" emphasis={small ? undefined : 'medium'} numberOfLines={small ? 1 : 2} style={small ? styles.quiet : undefined}>{name}</Text>}
                                 {change && !small ? <Text variant="meta" style={styles.quiet}>{value}</Text> : null}
                             </HappierPressable>
                         );
@@ -148,11 +161,11 @@ export const ExperimentPath = React.memo(function ExperimentPath(props: Readonly
                         <HappierPressable testID={`experiment-step-${view.current.id}`} accessibilityRole="button" selected={openId === view.current.id}
                             accessibilityLabel={`${view.current.name}, ${describeExperimentStage(view.current)}`} onPress={() => onOpen(view.current!.id)}
                             style={[styles.words, { left: layout.current.x, top: layout.current.y, width: layout.current.width, height: layout.groundY - layout.current.y }]}>
-                            <Text variant="body" emphasis="medium" numberOfLines={2}>{view.current.name}</Text>
-                            <Text variant="meta" style={styles.quiet}>{t(view.compared ? 'experiments.versionNumber' : 'experiments.tryNumber', { count: view.current.order })}</Text>
+                            {small && layout.current.width < SMALL_NAME_MIN_PX ? null : <Text variant="body" emphasis={small ? undefined : 'medium'} numberOfLines={small ? 1 : 2} style={small ? styles.quiet : undefined}>{view.current.name}</Text>}
+                            {small ? null : <Text variant="meta" style={styles.quiet}>{t(view.compared ? 'experiments.versionNumber' : 'experiments.tryNumber', { count: view.current.order })}</Text>}
                         </HappierPressable>
                     ) : null}
-                    {layout.posts.map((post) => {
+                    {layout.posts.map((post, index) => {
                         const broke = post.item.outcome === 'broke';
                         const refused = isExperimentTryRefused(post.item);
                         const top = post.y === null ? layout.groundY : Math.min(post.y, post.fromY) - MARK_RADIUS;
@@ -163,14 +176,14 @@ export const ExperimentPath = React.memo(function ExperimentPath(props: Readonly
                                 accessibilityLabel={[post.item.name, post.item.value === null ? null : measure.format(post.item.value), reason].filter(Boolean).join(', ')}
                                 onPress={() => onOpen(post.id)} style={[styles.post, { left: post.x, width: post.width, top, height: size.height - top }]}>
                                 {showValue ? (
-                                    <Text variant="meta" emphasis="semiBold" numberOfLines={1} style={[styles.postValue, post.width < VALUE_BESIDE_MIN_PX ? { right: post.width / 2 + MARK_RADIUS + 4 } : { left: post.width / 2 + MARK_RADIUS + 4 }, {
+                                    <Text variant="meta" emphasis="semiBold" numberOfLines={1} style={[styles.postValue, post.width < (layout.posts[index + 1]?.fromY === post.fromY ? VALUE_BESIDE_MIN_PX : LAST_VALUE_BESIDE_MIN_PX) ? { right: post.width / 2 + MARK_RADIUS + 4 } : { left: post.width / 2 + MARK_RADIUS + 4 }, {
                                         top: post.y! - top - 8, backgroundColor: post.y! < post.fromY ? theme.colors.surface.base : 'transparent', color: refused ? danger : theme.colors.text.secondary }]}>
                                         {measure.format(post.item.value!)}
                                     </Text>
                                 ) : null}
                                 {layout.dense ? null : (
-                                    <View style={[styles.caption, { top: layout.groundY - top + 8 }]}>
-                                        <Text variant="meta" emphasis="medium" numberOfLines={2} style={[styles.centered, openId === post.id ? styles.underlined : null]}>{post.item.name}</Text>
+                                    <View style={[styles.caption, { top: layout.groundY - top + 4 }, openId === post.id ? styles.captionOpen : null]}>
+                                        <Text variant="meta" emphasis="medium" numberOfLines={3} style={[styles.centered, openId === post.id ? styles.underlined : null]}>{post.item.name}</Text>
                                         <Text variant="meta" numberOfLines={2} style={[styles.centered, refused ? { color: danger } : styles.quiet]}>{describeExperimentOutcome(post.item, view)}</Text>
                                     </View>
                                 )}
@@ -196,19 +209,20 @@ function EdgeNote(props: Readonly<{ text: string }>) {
 const styles = StyleSheet.create((theme) => ({
     root: { flex: 1, minHeight: 300 },
     small: { minHeight: 0 },
-    edge: { flexDirection: 'row', justifyContent: 'flex-end', gap: theme.space.s16, minHeight: 18 },
-    edgeNote: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
+    edge: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s16 },
+    header: { flex: 1, minWidth: 0 },
+    edgeNote: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4, marginTop: theme.space.s8 },
     canvas: { flex: 1, minHeight: 0 },
     pending: { position: 'absolute', left: 0, right: 0, borderBottomWidth: 1, borderBottomColor: theme.colors.border.default },
-    pendingStep: { width: 196, height: M.wordsHeight, paddingTop: theme.space.s8, paddingLeft: M.depthX + 4, borderWidth: 1.5, borderBottomWidth: 0, borderStyle: 'dashed', borderColor: theme.colors.text.tertiary },
-    target: { position: 'absolute', left: 0, height: 24, flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
-    words: { position: 'absolute', paddingTop: theme.space.s8, paddingLeft: M.depthX + 4, paddingRight: theme.space.s4, alignItems: 'flex-start' },
+    pendingStep: { width: 196, height: M.wordsHeight, paddingTop: theme.space.s8, paddingLeft: M.wordsInset, borderWidth: 1, borderBottomWidth: 0, borderStyle: 'dashed', borderColor: theme.colors.text.tertiary },
+    target: { position: 'absolute', height: 24, flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
+    words: { position: 'absolute', paddingTop: theme.space.s8, paddingLeft: M.wordsInset, paddingRight: theme.space.s2, alignItems: 'flex-start' },
     figure: { fontVariant: ['tabular-nums'] },
     quiet: { color: theme.colors.text.secondary, fontVariant: ['tabular-nums'] },
     post: { position: 'absolute' },
     postValue: { position: 'absolute', paddingHorizontal: 3, fontVariant: ['tabular-nums'] },
-    caption: { position: 'absolute', left: 1, right: 1, gap: 2 },
-    // The web draws the ellipsis of a centred line past the line's own edge; the padding keeps it whole.
-    centered: { textAlign: 'center', paddingHorizontal: 6 },
+    caption: { position: 'absolute', left: 0, right: 0, paddingVertical: theme.space.s4, borderRadius: theme.borderRadius.md },
+    captionOpen: { backgroundColor: theme.colors.surface.inset },
+    centered: { textAlign: 'center' },
     underlined: { textDecorationLine: 'underline' },
 }));

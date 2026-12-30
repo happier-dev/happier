@@ -372,11 +372,21 @@ describe('experiment Run page evidence', () => {
         { end: 'stuck', state: 'succeeded', closing: { kind: 'stop_condition', arm: 2 }, values: [3.4, 3.8, 3.6] },
         { end: 'stopped', state: 'cancelled', closing: undefined, values: [2.4] },
         { end: 'failed', state: 'failed', closing: undefined, values: [1.8] },
+        { end: 'failed', state: 'interrupted', closing: undefined, values: [1.8] },
+        { end: 'failed', state: 'outcome_uncertain', closing: { kind: 'stop_condition', arm: 0 }, values: [1.8] },
     ] as const)('shows the $end ending from the Run and loop', async ({ end, state, closing, values }) => {
         const run = improve();
         for (const value of values) await run.trial(samples(speed, value));
         if (closing) run.loop(closing);
         expect(run.view(state).end).toBe(end);
+    });
+
+    it('says that the tries are over while the best one is measured again', async () => {
+        const run = improve();
+        await run.trial(samples(speed, 1.8));
+        expect(run.view('running').triesOver).toBeUndefined();
+        run.loop({ kind: 'stop_condition', arm: 0 });
+        expect(run.view('running')).toMatchObject({ end: null, confirmed: null, triesOver: true, bestId: 'trials:0' });
     });
 
     it('keeps measuring the second of five readings until the evaluator opens', async () => {

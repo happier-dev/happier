@@ -1,24 +1,30 @@
 import * as React from 'react';
-import { View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { Platform, View } from 'react-native';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-import { AgentInput } from '@/components/sessions/agentInput';
+import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
+
+import { resolveAgentInputPanelStyle } from '@/components/sessions/agentInput/components/agentInputChromeStyles';
+import { AgentMarkGlyph } from '@/components/sessions/runs/ExecutionRunAgentMark';
+import { PrimaryCircleIconButton } from '@/components/ui/buttons/PrimaryCircleIconButton';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { useRepositoryComposerDocumentOwner } from '@/components/sessions/composer/useRepositoryComposerDocumentOwner';
 import { sendNoteToLead } from '@/components/sessions/work/sendNoteToLead';
 import { FieldErrorText } from '@/components/ui/forms/FieldTextInput';
-import type { MultiTextInputHandle } from '@/components/ui/forms/MultiTextInput';
+import { MultiTextInput, type MultiTextInputHandle, type OnKeyPressCallback } from '@/components/ui/forms/MultiTextInput';
 import { randomUUID } from '@/platform/randomUUID';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { useSessionSelector, useSetting } from '@/sync/store/hooks';
+import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-
 
 export type ExperimentMessageFieldHandle = Readonly<{
     /** Puts the beginning of a message into the field, for the person to finish. */
     begin: (text: string) => void;
 }>;
 
-const NO_SUGGESTIONS = async () => [];
+const MAX_HEIGHT_PX = 120;
 
 /** Says something to the Session an experiment came from. The words stay a draft of this experiment until they were accepted. */
 export const ExperimentMessageField = React.forwardRef<ExperimentMessageFieldHandle, Readonly<{
@@ -37,6 +43,7 @@ export const ExperimentMessageField = React.forwardRef<ExperimentMessageFieldHan
         capabilities: { text: true, references: false, attachments: false, submit: true },
         isCurrent: () => accountLifetime.isCurrent(),
     });
+    const agentId = useSessionSelector(sessionId, serverId, (session) => resolveAgentIdFromSessionMetadata(session?.metadata ?? null));
     const input = React.useRef<MultiTextInputHandle>(null);
     const [sending, setSending] = React.useState(false);
     const [problem, setProblem] = React.useState<string | null>(null);
@@ -59,13 +66,48 @@ export const ExperimentMessageField = React.forwardRef<ExperimentMessageFieldHan
     return (
         <View style={styles.root}>
             {problem ? <FieldErrorText testID="experiment-message-problem">{problem}</FieldErrorText> : null}
-            <AgentInput ref={input} value={owner.read().document.text} onChangeText={write} placeholder={props.placeholder} inputAccessibilityLabel={props.placeholder}
-                onSend={send} isSending={sending} controlPreset="compact" autocompleteKinds={[]} autocompleteSuggestions={NO_SUGGESTIONS}
-                contentPaddingHorizontal={0} maxWidthCap={null} engineControls="none" voiceAffordance="none" messageHistory="none" />
+            <ExperimentMessageBox ref={input} value={owner.read().document.text} onChangeText={write} placeholder={props.placeholder} agentId={agentId} onSend={send} sending={sending} />
+        </View>
+    );
+});
+
+/** One line that grows with its words, as a pill: the agent it goes to, what to say, and the way to send it. */
+export const ExperimentMessageBox = React.forwardRef<MultiTextInputHandle, Readonly<{
+    value: string;
+    onChangeText: (text: string) => void;
+    placeholder: string;
+    agentId: string | null;
+    onSend: () => void;
+    sending?: boolean;
+}>>(function ExperimentMessageBox(props, ref) {
+    const { theme } = useUnistyles();
+    const panel = React.useMemo(() => resolveAgentInputPanelStyle(theme), [theme]);
+    const enterToSendWeb = useSetting('agentInputEnterToSend');
+    const enterToSendNative = useSetting('agentInputEnterToSendNative');
+    const ready = props.value.trim() !== '' && props.sending !== true;
+    const onKeyPress: OnKeyPressCallback = (event) => {
+        if (event.key !== 'Enter' || event.shiftKey || (Platform.OS === 'web' ? enterToSendWeb : enterToSendNative) !== true) return false;
+        if (ready) props.onSend();
+        return true;
+    };
+    return (
+        <View testID="experiment-message" style={[panel, styles.box]}>
+            <View style={styles.mark}><AgentMarkGlyph agentId={props.agentId} size={ICON_SIZE.sm} /></View>
+            <View style={styles.words}>
+                <MultiTextInput ref={ref} testID="experiment-message.input" value={props.value} onChangeText={props.onChangeText} onKeyPress={onKeyPress} editable={props.sending !== true} maxHeight={MAX_HEIGHT_PX}
+                    paddingTop={theme.space.s6} paddingBottom={theme.space.s6} paddingLeft={0} paddingRight={0} textStyle={styles.input as never} placeholder={props.placeholder} accessibilityLabel={props.placeholder} />
+            </View>
+            <PrimaryCircleIconButton testID="experiment-message.send" active={ready} disabled={!ready} loading={props.sending} accessibilityLabel={t('common.send')} onPress={props.onSend}>
+                <Icon name="arrow-up" size={ICON_SIZE.sm} color={ready ? theme.colors.button.primary.tint : theme.colors.text.secondary} />
+            </PrimaryCircleIconButton>
         </View>
     );
 });
 
 const styles = StyleSheet.create((theme) => ({
     root: { gap: theme.space.s8 },
+    box: { flexDirection: 'row', alignItems: 'flex-end', gap: theme.space.s8, minHeight: 44, paddingVertical: theme.space.s6 - 1, paddingLeft: theme.space.s12, paddingRight: theme.space.s6, borderRadius: 22, borderWidth: 1, borderColor: theme.colors.border.subtle },
+    mark: { height: 32, justifyContent: 'center' },
+    words: { flex: 1, minWidth: 0, minHeight: 32, justifyContent: 'center' },
+    input: { ...Typography.variant('reading'), color: theme.colors.text.primary },
 }));

@@ -159,7 +159,7 @@ function runStorage(body: RunListBody & Readonly<{ heldProgressByRunId?: unknown
         const operation = (input as { operation?: unknown }).operation;
         if (operation === 'get') return { body: { run: body.runs[0], acceptedEnvelope: body.acceptedEnvelopesByRunId[RUN_ID] ?? null,
             keyCensus: body.keyCensusByRunId[RUN_ID], checkpointEnvelope: null, resultEnvelope: null } };
-        if (operation === 'invocations.list') return { body: { invocations: [], progressEnvelopesByInvocationId: {} } };
+        if (operation === 'invocations.list') return { body: { invocations: [], parentRevision: body.runs[0]!.revision, progressEnvelopesByInvocationId: {} } };
         return { body };
     } };
 }
@@ -585,6 +585,25 @@ describe('inline transcript workflow Run result', () => {
         await settle();
         expect(saved.findAllHostsByTestId(`transcript-workflow-run-${RUN_ID}-save`)).toHaveLength(0);
         expect(collectHostText(saved.tree)).not.toContain('workflows.transcriptCard.writtenForTask');
+    });
+
+    it('draws a started experiment as its path and what happens now, and leaves every other Run its steps', async () => {
+        await answerRun('running');
+        const card = `transcript-workflow-run-${RUN_ID}`;
+        const experiment = await renderCardRow(startToolCall({ input: { runId: RUN_ID, source: { kind: 'catalog', workflow: 'builtin:improve-through-experiments' }, inputs: {} } }));
+        await settle();
+        expect(experiment.findAllHostsByTestId('experiment-summary')).toHaveLength(1);
+        expect(collectHostText(experiment.tree).join(' ')).toContain('experiments.headlineMeasuring');
+        expect(collectHostText(experiment.tree).join(' ')).toContain('experiments.startedOne');
+        expect(experiment.findAllHostsByTestId(`${card}-save`)).toHaveLength(0);
+        await experiment.pressByTestIdAsync(`${card}-open`);
+        expect(pushSpy.mock.calls[0]?.[0]).toContain(RUN_ID);
+        await experiment.unmount();
+
+        const ordinary = await renderCardRow();
+        await settle();
+        expect(ordinary.findAllHostsByTestId('experiment-summary')).toHaveLength(0);
+        expect(collectHostText(ordinary.tree).join(' ')).toContain('workflows.transcriptCard.startedWorkflow');
     });
 
     it('opens a kept Run on the transcript without offering to save it as a Workflow', async () => {

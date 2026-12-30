@@ -4,6 +4,7 @@ import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/worksp
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { describeExperimentHeadline, describeExperimentStage } from '@/components/experiments/experimentCopy';
+import { createExperimentRoute } from '@/components/experiments/experimentRoute';
 import { ExperimentsPage, type ExperimentsEntry } from '@/components/experiments/ExperimentsPage';
 import { useExperimentRunView } from '@/components/experiments/useExperimentRunView';
 import { WorkflowRunsReadFailure } from '@/components/workflows/library/WorkflowRunsReadFailure';
@@ -13,7 +14,6 @@ import { formatWorkflowRunRowTitle } from '@/components/workflows/presentation/w
 import { ExperimentStart, findExperimentStarter } from '@/components/workflows/run/ExperimentStart';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useWorkspaceRefs } from '@/sync/domains/state/storage';
-import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
 import { resolveWorkspaceRefById, resolveWorkspaceRefByScope, sameWorkspaceProject } from '@/sync/domains/workspaces/workspaceRefs';
 import { t } from '@/text';
@@ -40,10 +40,7 @@ export const ProjectExperimentsBody = React.memo(function ProjectExperimentsBody
         state: isTerminalWorkflowRunState(run.state) ? 'ended' : run.attentionRequired ? 'waiting' : 'running',
         ...(isTerminalWorkflowRunState(run.state) ? { when: formatCalendarDate(Date.parse(run.updatedAt)) } : {}),
     })), [experiments]);
-    const open = (id: string, tryId?: string) => {
-        const route = createWorkflowRunRoute(id, serverId);
-        router.push((tryId === undefined ? route : `${route}${route.includes('?') ? '&' : '?'}try=${encodeURIComponent(tryId)}`) as never);
-    };
+    const open = (id: string, tryId?: string) => router.push(createExperimentRoute(id, serverId, tryId) as never);
     const [starting, setStarting] = React.useState(false);
     const canStart = React.useMemo(() => findExperimentStarter() !== undefined, []);
     return (<>

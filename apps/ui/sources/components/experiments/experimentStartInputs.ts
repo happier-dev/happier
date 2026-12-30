@@ -1,4 +1,5 @@
 import { WorkflowGoalConditionV1Schema, type WorkflowGoalConditionV1 } from '@happier-dev/protocol/workflows/workflowGoalConditionsV1';
+import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } from '@happier-dev/protocol/workflows/workflowStarterOriginV1';
 import { z } from 'zod/mini';
 
 import {
@@ -48,8 +49,8 @@ function describeAim(subject: ExperimentStartSubject, draft: ExperimentStartDraf
 function readAim(aimFor: string, unit: string): Readonly<{ aim: ExperimentAim; ownAim: string }> {
     const words = aimFor.trim();
     if (words === '') return { aim: 'enough', ownAim: '' };
-    const times = /^(5|10|100) times as good as today$/.exec(words)?.[1];
-    if (times === '5' || times === '10' || times === '100') return { aim: times, ownAim: '' };
+    const times = /^(2|5|10|100) times as good as today$/.exec(words)?.[1];
+    if (times === '2' || times === '5' || times === '10' || times === '100') return { aim: times, ownAim: '' };
     return { aim: 'own', ownAim: words.endsWith(` ${unit}`) ? words.slice(0, -unit.length - 1) : words };
 }
 
@@ -57,6 +58,16 @@ function readAim(aimFor: string, unit: string): Readonly<{ aim: ExperimentAim; o
 function findTarget(objective: string, target: string): number {
     const at = objective.search(new RegExp(`(?<![\\d.,])${target.replace(/[.\\-]/g, '\\$&')}(?![.,]?\\d)`));
     return target === '' ? -1 : at;
+}
+
+const StartsExperiment = z.object({ source: z.union([
+    z.object({ kind: z.literal('catalog'), workflow: z.literal(IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN) }),
+    z.object({ kind: z.literal('inline'), definition: z.object({ starterOrigin: z.literal(IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN) }) }),
+]) });
+
+/** A start of the experiments starter, by its catalog name or as its own definition. */
+export function isExperimentStartRequest(request: unknown): boolean {
+    return StartsExperiment.safeParse(request).success;
 }
 
 /** What a proposed, earlier or partly known start says, as the window shows it. Null when the window cannot show it whole. */

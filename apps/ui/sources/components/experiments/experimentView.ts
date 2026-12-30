@@ -62,6 +62,8 @@ export type ExperimentMeasure = Readonly<{
     /** What the person wants it to think about; far away it is written at the edge. */
     aim: number | null;
     format: (value: number) => string;
+    /** With its unit in full, for a sentence. */
+    formatSpelled: (value: number) => string;
     /** The value without its unit, for a sentence that names the unit once. */
     formatBare: (value: number) => string;
     formatChange: (from: number, to: number) => string;
@@ -85,6 +87,10 @@ export type ExperimentView = Readonly<{
     reached: boolean;
     paused: boolean;
     end: ExperimentEnd | null;
+    /** Why it had to end early, where the Run says so. */
+    endReason?: string;
+    /** No further try starts; what is left is measuring the best version again. */
+    triesOver?: boolean;
     /** What measuring the best version again said; null when that didn't happen. When it didn't hold, `bestId` is the one before it. */
     confirmed: 'held' | 'did_not_hold' | 'not_known' | null;
     /** The person's own check answered, not the measurement of the tries once more. */

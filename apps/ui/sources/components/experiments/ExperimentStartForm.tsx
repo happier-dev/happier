@@ -8,6 +8,7 @@ import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { SelectionTiles } from '@/components/ui/forms/SelectionTiles';
 import { StringListField } from '@/components/ui/forms/StringListField';
 import { ValueFieldSelect } from '@/components/ui/forms/ValueFieldSelect';
+import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { useCoreDisclosureToggleBinding } from '@/components/ui/lists/DisclosureCaret';
 import { usePopoverScrollSourceRef } from '@/components/ui/popover/PopoverScrollSource';
 import { revealInScrollSource } from '@/components/ui/popover/revealInScrollSource';
@@ -19,7 +20,7 @@ import { useDeviceType } from '@/utils/platform/responsive';
 
 import { ExperimentBoldnessPicture } from './ExperimentBoldnessPicture';
 import { CopyValueField } from '@/components/ui/copy/CopyValueField';
-import { describeExperimentTime, writeExperimentReadingLine } from './experimentCopy';
+import { describeExperimentAimTimes, describeExperimentTime, writeExperimentReadingLine } from './experimentCopy';
 import {
     EXPERIMENT_HOURS, isLowerBetter, listExperimentAims, readExperimentAim, readExperimentAimTimes, readExperimentNumber, readExperimentStartProblem,
     type ExperimentAim, type ExperimentBoldness, type ExperimentComparator, type ExperimentStartDraft, type ExperimentStartSubject, type ExperimentWay,
@@ -30,9 +31,7 @@ const WAYS: readonly ExperimentWay[] = ['keep_trying', 'compare', 'try_one_chang
 const DIRECTIONS: readonly ExperimentComparator[] = ['lt', 'gte'];
 type MeasuredBy = 'agent' | 'script';
 const MEASURED_BY: readonly MeasuredBy[] = ['agent', 'script'];
-const NUMBER_FIELD_WIDTH_PX = 112;
-const AIM_TILE_MIN_WIDTH_PX = 88;
-const PHONE_PICTURE_WIDTH_PX = 76;
+const NUMBER_FIELD_WIDTH_PX = 80;
 
 /** How to try: when it is good enough, what to think about, how bold. The rest is folded and already has an answer. */
 export function ExperimentStartForm(props: Readonly<{
@@ -68,7 +67,7 @@ export function ExperimentStartForm(props: Readonly<{
     const aimValue = readExperimentAim(subject, draft, aim);
     const aimTimes = readExperimentAimTimes(aim);
     const aimLabels: Readonly<Record<ExperimentAim, string>> = {
-        enough: t('experiments.startEnoughLabel'), '5': t('experiments.aimTimes', { count: 5 }), '10': t('experiments.aimTimes', { count: 10 }), '100': t('experiments.aimTimes', { count: 100 }), own: t('experiments.aimOwn'),
+        enough: t('experiments.aimEnough'), '2': describeExperimentAimTimes(2), '5': describeExperimentAimTimes(5), '10': describeExperimentAimTimes(10), '100': describeExperimentAimTimes(100), own: t('experiments.aimOwn'),
     };
     // A time that was agreed on elsewhere stays on offer beside the usual ones.
     const hourChoices = EXPERIMENT_HOURS.some((hours) => hours === draft.hours) ? EXPERIMENT_HOURS : [...EXPERIMENT_HOURS, draft.hours].sort((left, right) => left - right);
@@ -116,7 +115,7 @@ export function ExperimentStartForm(props: Readonly<{
                     </FieldItem>
                 </>
             ) : (
-                <View style={styles.enough}>
+                <View style={[styles.enough, phone ? styles.enoughNear : null]}>
                     <View style={styles.sentence}>
                         <Text variant="display">{t(`experiments.comparators.${draft.comparator}`)}</Text>
                         <View style={styles.number}>
@@ -133,12 +132,13 @@ export function ExperimentStartForm(props: Readonly<{
 
             {draft.way === 'keep_trying' ? (
                 <>
-                    <FieldItem label={t('experiments.aimTitle')} supportingText={aim === 'enough' ? t('experiments.aimEnoughLine') : aim === 'own' ? t('experiments.aimOwnLine')
+                    <FieldItem label={t('experiments.aimTitle')} labelStyle={styles.centered} supportingTextStyle={styles.aimLine} supportingText={aim === 'enough' ? t('experiments.aimEnoughLine') : aim === 'own' ? t('experiments.aimOwnLine')
                         : draft.boldness === 'careful' ? t('experiments.aimCarefulLine') : aimValue === null ? t('experiments.aimTimesLine', { count: aimTimes ?? 1 }) : t('experiments.aimLine', { value: `${aimValue} ${unit}` })}>
                         <View style={styles.group}>
-                            <SelectionTiles density="compact" contentAlign="center" minimumColumns={phone ? 2 : aims.length} maximumColumns={phone ? 2 : aims.length} minimumTileWidth={AIM_TILE_MIN_WIDTH_PX}
-                                accessibilityLabel={t('experiments.aimTitle')} testIdPrefix="experiment-start-aim" value={aim}
-                                options={aims.map((id) => ({ id, title: aimLabels[id] }))} onChange={(next) => { if (next) onChange({ aim: next }); }} />
+                            <View style={styles.pills}>
+                                <SegmentedTabBar role="radiogroup" presentation="pills" trackAlign="center" accessibilityLabel={t('experiments.aimTitle')} testIDPrefix="experiment-start-aim" activeTabId={aim}
+                                    onSelectTab={(next) => onChange({ aim: next })} tabs={aims.map((id) => ({ id, label: aimLabels[id], testID: `experiment-start-aim:${id}` }))} />
+                            </View>
                             {aim === 'own' ? (
                                 <View style={styles.own}>
                                     <View style={styles.ownAim}>
@@ -150,10 +150,9 @@ export function ExperimentStartForm(props: Readonly<{
                             ) : null}
                         </View>
                     </FieldItem>
-                    <FieldItem label={t('experiments.boldTitle')}>
+                    <FieldItem label={t('experiments.boldTitle')} labelStyle={styles.centered}>
                         <SelectionTiles variant="card" selectionMark="outline" previewAspectRatio={1.66}
-                            {...(phone ? { density: 'compact' as const, previewWidth: PHONE_PICTURE_WIDTH_PX, maximumColumns: 1, tileGap: 'tight' as const }
-                                : { descriptionPlacement: 'below' as const, minimumColumns: 3, maximumColumns: 3 })}
+                            descriptionPlacement="below" contentAlign="center" minimumColumns={3} minimumTileWidth={96} maximumColumns={3} subtitleLines={6} tileGap={phone ? 'tight' : 'regular'}
                             accessibilityLabel={t('experiments.boldTitle')} testIdPrefix="experiment-start-bold" value={draft.boldness}
                             options={BOLDNESS.map((id) => ({ id, title: t(`experiments.bold.${id}.title`), subtitle: t(`experiments.bold.${id}.line`), preview: <ExperimentBoldnessPicture boldness={id} /> }))}
                             onChange={(next) => { if (next) onChange({ boldness: next }); }} />
@@ -221,13 +220,17 @@ export function ExperimentStartForm(props: Readonly<{
 const styles = StyleSheet.create((theme) => ({
     root: { gap: theme.space.s24 },
     enough: { alignItems: 'center', gap: theme.space.s8 },
-    sentence: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: theme.space.s12 },
+    // The number belongs to the sentence of the head, which scrolls with it on a phone. A window keeps its head, and would cut it.
+    enoughNear: { marginTop: -theme.space.s12 },
+    pills: { alignItems: 'center' },
+    aimLine: { ...Typography.variant('body'), color: theme.colors.text.secondary, textAlign: 'center', alignSelf: 'center', maxWidth: 320, marginTop: theme.space.s12 },
+    sentence: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: theme.space.s8 },
     number: { width: NUMBER_FIELD_WIDTH_PX },
     enoughFields: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8 },
     direction: { flexGrow: 1, flexBasis: 112 },
     enoughNumber: { flexGrow: 1, flexBasis: 72 },
     unit: { flexGrow: 2, flexBasis: 112 },
-    own: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s12 },
+    own: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: theme.space.s12 },
     ownAim: { width: 224, maxWidth: '100%' },
     group: { gap: theme.space.s12 },
     script: { ...Typography.mono(), color: theme.colors.text.secondary },

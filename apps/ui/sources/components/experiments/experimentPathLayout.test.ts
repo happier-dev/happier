@@ -4,7 +4,7 @@ import { EXPERIMENT_PATH_METRICS, layoutExperimentPath } from './experimentPathL
 import type { ExperimentMeasure, ExperimentTry, ExperimentView } from './experimentView';
 
 const measure = (overrides: Partial<ExperimentMeasure> = {}): ExperimentMeasure => ({
-    lowerIsBetter: true, target: null, targetIncluded: false, aim: null, format: String, formatBare: String,
+    lowerIsBetter: true, target: null, targetIncluded: false, aim: null, format: String, formatBare: String, formatSpelled: String,
     formatChange: (from, to) => String(to - from), formatTarget: String, ...overrides,
 });
 const attempt = (id: string, value: number | null, outcome: ExperimentTry['outcome'], baseId: string | null = null): ExperimentTry =>
@@ -50,6 +50,28 @@ describe('layoutExperimentPath', () => {
         expect(open.steps.at(-1)!.y - EXPERIMENT_PATH_METRICS.depthY).toBeGreaterThan(open.targetY!);
         expect(open.posts[0]!.y).toBeGreaterThan(open.targetY!);
         expect(draw(true).steps.at(-1)!.y).toBe(open.targetY);
+    });
+
+    it('lets the words of a step reach to the first try that hangs below it, and keeps the figure of every step whole', () => {
+        const tries = [attempt('one', 9, 'kept'), attempt('broke', 8, 'broke', 'one'), attempt('worse', 9.8, 'worse', 'one')];
+        const [start, step] = layoutExperimentPath(view(tries, 'one'), size)!.steps;
+        const worse = layoutExperimentPath(view(tries, 'one'), size)!.posts[1]!;
+        expect(start!.ownWidth).toBe(start!.width);
+        expect(step!.x + step!.ownWidth).toBeLessThan(worse.x + worse.width / 2);
+        expect(step!.x + step!.ownWidth).toBeGreaterThan(worse.x - worse.width);
+        const many = [attempt('one', 9, 'kept'), ...Array.from({ length: 10 }, (_, index) => attempt(`worse-${index}`, 9.8, 'worse', 'one'))];
+        const narrow = layoutExperimentPath(view(many, 'one', { measure: measure({ formatChange: () => '-0.12 s' }) }), { ...size, width: 480 })!;
+        expect(Math.min(...narrow.steps.map(({ ownWidth }) => ownWidth))).toBeGreaterThanOrEqual(77);
+        expect(narrow.posts.at(-1)!.x + narrow.posts.at(-1)!.width).toBeLessThanOrEqual(480);
+    });
+
+    it('keeps room below the ground only for words that are drawn there', () => {
+        const some = layoutExperimentPath(view([attempt('worse', 11, 'worse')], null), size)!;
+        const none = layoutExperimentPath(view([attempt('one', 9, 'kept')], 'one'), size)!;
+        const many = layoutExperimentPath(view(Array.from({ length: 20 }, (_, index) => attempt(`worse-${index}`, 11, 'worse')), null), size)!;
+        expect([some.dense, many.dense]).toEqual([false, true]);
+        expect(none.groundY).toBeGreaterThan(some.groundY);
+        expect(many.groundY).toBe(none.groundY);
     });
 
     it('has no path before the first measurement', () => {

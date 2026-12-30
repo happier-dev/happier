@@ -36,7 +36,7 @@ export function useExperimentRunView(input: Readonly<{
         const progress = selectWorkflowInvocationCurrentOpened(known, index.id)?.progress;
         return { index, ...(progress ? { progress } : {}) };
     })), [known, run]);
-    const paused = run.state === 'paused' || run.state === 'pause_requested';
+    const paused = run.state === 'paused' || run.state === 'pause_requested' || (run.state === 'interrupted' && run.availability.resumeBoundary);
     const view = React.useMemo(() => experiment === null ? null : readExperimentView(experiment, {
         title, maxTries, paused, ...(spending ? { spending } : {}),
         tryName: (count) => t('experiments.tryNumber', { count }), versionName: (count, revision) => [t('experiments.versionNumber', { count }), revision?.slice(0, 7)].filter(Boolean).join(' · '),

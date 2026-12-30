@@ -7,7 +7,7 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
 import { Text } from '@/components/ui/text/Text';
 
-import { describeExperimentOutcome, describeExperimentReason, describeExperimentStage } from './experimentCopy';
+import { describeExperimentOutcome, describeExperimentReason } from './experimentCopy';
 import { ExperimentReadingsPlot } from './ExperimentReadingsPlot';
 import { EXPERIMENT_BEFORE_ID, isExperimentTryRefused, readExperimentBaseValue, type ExperimentMustStay, type ExperimentTry, type ExperimentView } from './experimentView';
 
@@ -37,7 +37,7 @@ export const ExperimentTryDetails = React.memo(function ExperimentTryDetails(pro
     const current = view.current?.id === openId ? view.current : null;
     const item = view.tries.find((candidate) => candidate.id === openId) ?? null;
     const subject = current ?? item;
-    const offers = item !== null && item.outcome !== 'kept' && view.end === null && !view.compared && (props.onTryDifferently ?? props.onDontTryAgain) !== undefined;
+    const offers = item !== null && view.end === null && !view.compared && (props.onTryDifferently ?? props.onDontTryAgain) !== undefined;
     const refused = item !== null && isExperimentTryRefused(item);
     const anyway = item !== null && refused && view.end !== null && item.revision !== undefined && props.onKeepAnyway !== undefined;
     // The best one is kept from the page itself, except after the chosen one didn't hold.
@@ -49,18 +49,12 @@ export const ExperimentTryDetails = React.memo(function ExperimentTryDetails(pro
     return (
         <View style={styles.root}><ScrollView testID="experiment-try-details" style={styles.fill} contentContainerStyle={styles.body}>
             {subject?.change ? <Text variant="reading">{subject.change}</Text> : null}
-            {item?.revision && props.onSeeChange ? (
-                <View style={styles.see}><RoundButton testID="experiment-see-change" size="small" display="secondary" title={t('experiments.seeChange')} onPress={() => props.onSeeChange!(item.revision!)} /></View>
-            ) : null}
             {subject === null && view.before.value !== null ? <Text variant="reading">{t('experiments.beforeBody', { value: view.measure.format(view.before.value) })}</Text> : null}
             {subject?.begunDifferently ? (
                 <View style={styles.line}>
                     <Icon name="arrows-clockwise" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
                     <Text variant="body" style={styles.quietFill}>{t('experiments.begunDifferently')}</Text>
                 </View>
-            ) : null}
-            {current ? (
-                <Text variant="label" accessibilityLiveRegion="polite">{view.paused ? t('experiments.paused') : describeExperimentStage(current)}</Text>
             ) : null}
             {item ? <Verdict item={item} view={view} /> : null}
             {subject?.mustStay?.length ? <MustStay items={subject.mustStay} /> : null}
@@ -75,8 +69,14 @@ export const ExperimentTryDetails = React.memo(function ExperimentTryDetails(pro
             ) : null}
             {readings.length > 0 ? (
                 <View style={styles.section}>
-                    <Text variant="heading">{t('experiments.readings')}</Text>
+                    <SectionLabel>{t('experiments.readings')}</SectionLabel>
                     <ExperimentReadingsPlot measure={view.measure} rows={readings} compared={view.compared} running={current !== null} />
+                </View>
+            ) : null}
+            {item?.revision && props.onSeeChange ? (
+                <View style={styles.section}>
+                    <SectionLabel>{t('experiments.codeTitle')}</SectionLabel>
+                    <View style={styles.see}><RoundButton testID="experiment-see-change" size="small" display="secondary" title={t('experiments.seeChange')} onPress={() => props.onSeeChange!(item.revision!)} /></View>
                 </View>
             ) : null}
             {item?.cost || item?.duration ? (
@@ -96,13 +96,17 @@ export const ExperimentTryDetails = React.memo(function ExperimentTryDetails(pro
             ) : null}
             {offers ? (
                 <View style={styles.foot}>
-                    {props.onDontTryAgain ? <RoundButton testID="experiment-dont-try-again" size="normal" display="ghost" style={styles.leading} title={t('experiments.dontTryAgain')} onPress={() => props.onDontTryAgain!(item!.id)} /> : <View />}
+                    {props.onDontTryAgain && item.outcome !== 'kept' ? <RoundButton testID="experiment-dont-try-again" size="normal" display="ghost" style={styles.leading} title={t('experiments.dontTryAgain')} onPress={() => props.onDontTryAgain!(item!.id)} /> : <View />}
                     {props.onTryDifferently ? <RoundButton testID="experiment-try-differently" size="normal" display="secondary" title={t('experiments.tryDifferently')} onPress={() => props.onTryDifferently!(item!.id)} /> : null}
                 </View>
             ) : null}
         </View>
     );
 });
+
+function SectionLabel(props: Readonly<{ children: string }>) {
+    return <Text variant="body" emphasis="medium" accessibilityRole="header" style={styles.quiet}>{props.children}</Text>;
+}
 
 /** What broke stands first and says how; what held follows in one quiet line each. */
 function MustStay(props: Readonly<{ items: readonly ExperimentMustStay[] }>) {
@@ -111,15 +115,15 @@ function MustStay(props: Readonly<{ items: readonly ExperimentMustStay[] }>) {
     const rest = props.items.filter((entry) => entry.state !== 'broke');
     return (
         <View style={styles.section} testID="experiment-must-stay">
-            <Text variant="heading">{t('experiments.mustStay')}</Text>
+            <SectionLabel>{t('experiments.mustStay')}</SectionLabel>
             {broke.length > 0 ? (
                 <View style={styles.broken}>
                     {broke.map((entry) => (
-                        <View key={entry.id} style={styles.line}>
-                            <Icon name="x" size={ICON_SIZE.sm} color={theme.colors.state.danger.textForeground} />
-                            <View style={styles.fill}>
-                                <Text variant="body" emphasis="medium">{entry.name}</Text>
-                                {entry.detail ? <Text variant="body">{entry.detail}</Text> : null}
+                        <View key={entry.id} style={styles.brokenEntry}>
+                            {entry.detail ? <Text variant="body">{entry.detail}</Text> : null}
+                            <View style={styles.line}>
+                                <Icon name="x" size={ICON_SIZE.sm} color={theme.colors.state.danger.textForeground} />
+                                <Text variant="body" style={styles.fill}>{entry.name}</Text>
                             </View>
                         </View>
                     ))}
@@ -150,7 +154,7 @@ function Verdict(props: Readonly<{ item: ExperimentTry; view: ExperimentView }>)
     const broke = item.outcome === 'broke';
     const refused = isExperimentTryRefused(item);
     const outcome = broke || kept ? describeExperimentReason(item, view) : describeExperimentOutcome(item, view);
-    const body = kept ? from !== null && item.value !== null ? t(view.compared ? 'experiments.compareBestBody' : 'experiments.keptBody', { change: view.measure.formatChange(from, item.value) }) : null
+    const body = kept ? from !== null && item.value !== null ? t(view.compared ? 'experiments.compareBestBody' : sure && item.readings.some((entry) => entry.label === 'again') ? 'experiments.keptTwice' : 'experiments.keptBody', { change: view.measure.formatChange(from, item.value) }) : null
         : broke ? from !== null && item.value !== null ? t('experiments.brokeBody', { change: view.measure.formatChange(from, item.value) }) : t('experiments.brokeBodyPlain') : describeExperimentReason(item, view) === outcome ? null : describeExperimentReason(item, view);
     return (
         <View style={styles.line}>
@@ -177,6 +181,7 @@ const styles = StyleSheet.create((theme) => ({
     quietFill: { flex: 1, minWidth: 0, color: theme.colors.text.secondary },
     quiet: { color: theme.colors.text.secondary, fontVariant: ['tabular-nums'] },
     broken: { gap: theme.space.s8, padding: theme.space.s12, borderRadius: 12, backgroundColor: theme.colors.state.danger.background },
+    brokenEntry: { gap: theme.space.s8 },
     held: { paddingHorizontal: theme.space.s12 },
     lesson: { flexDirection: 'row', gap: theme.space.s8, padding: theme.space.s12, borderRadius: 12, backgroundColor: theme.colors.surface.inset },
 }));

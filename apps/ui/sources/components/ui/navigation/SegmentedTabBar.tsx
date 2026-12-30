@@ -232,9 +232,10 @@ export type SegmentedTabBarProps<T extends string = string> = Readonly<{
     /** Optional active-label style override for specific consumers */
     /**
      * Where a content-sized track stands in the row it fits to: its start (default), or its end, for a bar that
-     * takes a toolbar's free room and sits against the actions after it (lab workflow-canvas-v2 `wc-eh`).
+     * takes a toolbar's free room and sits against the actions after it (lab workflow-canvas-v2 `wc-eh`). `center`: pills
+     * under a centred label, whose further lines stay centred too.
      */
-    trackAlign?: 'start' | 'end';
+    trackAlign?: 'start' | 'center' | 'end';
     activeLabelStyle?: StyleProp<TextStyle>;
     /**
      * `only` (default): when every tab has a glyph, the glyphs replace the labels. `leading`: each
@@ -350,6 +351,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     // drawn in a narrower face; at 8 the live row overruns the column by 5 px).
     tabRowPlainCompact: { gap: 1 },
     tabRowPills: { gap: HAPPIER_SEGMENTED_METRICS.pills.gapPx, flexWrap: 'wrap' },
+    tabRowPillsCentered: { justifyContent: 'center' },
     glassTrack: {
         borderRadius: HAPPIER_SEGMENTED_METRICS.trackRadiusPx.default,
         width: '100%',
@@ -1010,6 +1012,7 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
                         plain ? styles.tabRowPlain : null,
                         plainCompact ? styles.tabRowPlainCompact : null,
                         pills ? styles.tabRowPills : null,
+                        pills && props.trackAlign === 'center' ? styles.tabRowPillsCentered : null,
                         scrolls ? styles.tabRowScrolled : null,
                     ]}
                 >

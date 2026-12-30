@@ -1,10 +1,9 @@
 import * as React from 'react';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
-import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } from '@happier-dev/protocol/workflows/workflowStarterOriginV1';
 
 import { ExperimentStartWindow, type ExperimentStartWindowInput } from '@/components/experiments/ExperimentStartWindow';
 import type { ExperimentStartDraft } from '@/components/experiments/experimentStartDraft';
-import { readExperimentStart, writeExperimentStartInputs } from '@/components/experiments/experimentStartInputs';
+import { isExperimentStartRequest, readExperimentStart, writeExperimentStartInputs } from '@/components/experiments/experimentStartInputs';
 import { useWorkflowCardModal } from '@/components/workflows/run/useWorkflowCardModal';
 import { t } from '@/text';
 
@@ -22,14 +21,11 @@ function record(value: unknown): Readonly<Record<string, unknown>> | null {
     return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Readonly<Record<string, unknown>> : null;
 }
 
-/** A request to run the experiments starter, by its catalog name or as its own definition. */
 export function readExperimentStartApproval(request: Readonly<{ actionId: string; actionArgs: unknown }> | null | undefined): Proposal | null {
     if (request?.actionId !== 'workflow.run.start') return null;
     const actionArgs = record(request.actionArgs);
-    const source = record(actionArgs?.source);
-    const origin = source?.kind === 'catalog' ? source.workflow : source?.kind === 'inline' ? record(source.definition)?.starterOrigin : null;
     const inputs = record(actionArgs?.inputs);
-    if (!actionArgs || !inputs || origin !== IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN) return null;
+    if (!actionArgs || !inputs || !isExperimentStartRequest(actionArgs)) return null;
     const start = readExperimentStart(inputs);
     return start && { ...start, actionArgs, inputs };
 }

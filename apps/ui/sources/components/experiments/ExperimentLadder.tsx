@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
+import { Icon } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
 import { Text } from '@/components/ui/text/Text';
 
@@ -80,11 +81,11 @@ function Miss(props: Readonly<{ item: ExperimentTry; view: ExperimentView; first
     const refused = isExperimentTryRefused(item);
     const color = refused ? theme.colors.state.danger.textForeground : theme.colors.text.secondary;
     const reason = describeExperimentReason(item, view);
-    const line = item.value === null ? reason : `${view.measure.format(item.value)} · ${reason}`;
+    const line = item.value === null || item.outcome === 'tie' ? reason : `${view.measure.format(item.value)}. ${reason}`;
     return (
         <HappierPressable testID={`experiment-rung-${item.id}`} accessibilityRole="button" accessibilityLabel={`${item.name}, ${line}`} onPress={props.onPress} style={[styles.row, styles.miss]}>
             <Rail first={props.first} last={false} />
-            <View style={[styles.missMark, { borderColor: refused ? color : theme.colors.text.tertiary }]} />
+            <View style={[styles.missMark, { borderColor: refused ? color : theme.colors.text.tertiary }]}>{item.outcome === 'broke' ? <Icon name="x" size={8} color={color} /> : null}</View>
             <View style={styles.words}>
                 <Text variant="body" emphasis="medium">{item.name}</Text>
                 <Text variant="body" style={{ color }}>{line}</Text>
@@ -101,8 +102,8 @@ const styles = StyleSheet.create((theme) => ({
     railLast: { bottom: undefined, height: 18 },
     mark: { position: 'absolute', left: 0, top: 11, width: 15, height: 15, borderRadius: 8, borderWidth: 3, borderColor: theme.colors.text.tertiary, backgroundColor: theme.colors.surface.base },
     markBest: { backgroundColor: theme.colors.text.primary, borderColor: theme.colors.text.primary },
-    markOpen: { borderWidth: 2, borderStyle: 'dashed', borderColor: theme.colors.text.primary },
-    missMark: { width: 12, height: 12, marginTop: 3, borderRadius: 6, borderWidth: 1.75 },
+    markOpen: { borderWidth: 2 },
+    missMark: { width: 16, height: 16, marginTop: 1, borderRadius: 8, borderWidth: 1.75, alignItems: 'center', justifyContent: 'center' },
     words: { flex: 1, minWidth: 0 },
     quiet: { color: theme.colors.text.secondary, fontVariant: ['tabular-nums'] },
     figure: { fontVariant: ['tabular-nums'] },

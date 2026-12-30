@@ -84,7 +84,7 @@ export function ExperimentRunPage(props: Readonly<{
     // Until every try is read there is nothing true to draw. When that fails, the Run's own page says why.
     if (view === null) return failure === null ? <PageLoadingRows testID="experiment-loading" /> : <>{props.steps}</>;
     return (
-        <ExperimentPage {...page} view={view}
+        <ExperimentPage {...page} view={view} onOpenSession={sessionId === undefined ? undefined : () => onOpenSession(sessionId)}
             {...(onMeasure === undefined ? {} : { onKeep: () => keep(view.bestId), onKeepVersion: keep, onMeasureAgain: () => keep(fellId), onMeasureToday: () => onMeasure(inputs) })}
             {...(problem === undefined || measurement === null ? {} : { onRepair: () => repair(problem, measurement) })}
             {...(sessionId === undefined ? { messageField: startStatus } : {

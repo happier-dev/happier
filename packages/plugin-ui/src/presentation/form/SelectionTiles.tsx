@@ -182,6 +182,8 @@ export type HappierSelectionTilesTextRenderer = (input: Readonly<{
   numberOfLines: number;
   /** One line that gives up its middle where the platform draws a middle ellipsis (native); the web draws two runs. */
   ellipsizeMode?: 'middle';
+  /** Centred under the tile's picture (`contentAlign="center"` with a leading preview). */
+  centered?: boolean;
 }>) => ReactNode;
 
 /**
@@ -291,6 +293,8 @@ type HappierChoiceTilesBaseProps<T extends string, I extends string> = HappierSe
    * Compact card variant. `center`: the options are short values (an amount, a size), centred in tiles of one fixed
    * height with a description tucked under its value, so describing one tile never changes the group. The outline
    * alone marks the choice. Pair it with `minimumTileWidth` and `minimumColumns` for how many share a row.
+   * A regular card that leads with its preview (`descriptionPlacement="below"`) stands its words centred under the
+   * picture, and the picture on the card itself without a ground of its own.
    */
   contentAlign?: 'start' | 'center';
   renderOptionFooter?: HappierSelectionTileFooterRenderer<T, I>;
@@ -1239,6 +1243,7 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
         const hasPreview = compact && option.preview != null;
         // A regular card whose body sits below leads with its preview at the card's width (an option you try on).
         const leadingPreview = !compact && below && option.preview != null;
+        const centered = leadingPreview && props.contentAlign === 'center' ? { centered: true } : {};
         const footer = props.renderOptionFooter?.({ option, selected, disabled });
         // Full rows follow the container even while the most recent layout measurement is stale.
         const fillsRow = fittedColumns <= 1 || (option.span === 'row' && !sheet);
@@ -1260,7 +1265,7 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
           : selected ? props.renderGlyph({ glyph: { kind: 'check' }, size: 16, color: props.colors.selection }) : null;
         const subtitleText = (role: 'cardSubtitle') => option.subtitleTruncation === 'middle'
           ? renderMiddleTruncatedTileText(props.renderText, { role, text: option.subtitle!, selected, compact })
-          : props.renderText({ role, text: option.subtitle!, selected, compact, numberOfLines: props.subtitleLines ?? 4 });
+          : props.renderText({ role, text: option.subtitle!, selected, compact, numberOfLines: props.subtitleLines ?? 4, ...centered });
         const previewSize = hasPreview && props.previewWidth !== undefined
           ? { width: props.previewWidth, height: props.previewWidth / (props.previewAspectRatio ?? props.previewWidth / VISUAL_PREVIEW_HEIGHT_PX) }
           : null;
@@ -1283,9 +1288,9 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
         const accessoryOnTitleLine = selectionAccessory !== null && !markBeside && !centeredHeader;
 
         const titleLine = (
-          <View style={[styles.titleLine, accessoryOnTitleLine ? styles.titleLineBesideAccessory : null]}>
+          <View style={[styles.titleLine, accessoryOnTitleLine ? styles.titleLineBesideAccessory : null, centered.centered ? styles.titleLineCentered : null]}>
             <View style={styles.titleText}>
-              {props.renderText({ role: 'cardTitle', text: option.title, selected, compact, numberOfLines: 0 })}
+              {props.renderText({ role: 'cardTitle', text: option.title, selected, compact, numberOfLines: 0, ...centered })}
             </View>
             {option.badge ? (
               <View style={styles.badgeInline}>
@@ -1369,7 +1374,7 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
                 {hasSubtitle ? props.renderText({ role: 'cardSubtitle', text: option.subtitle!, selected, compact, numberOfLines: 1 }) : null}
               </> : <>
               {leadingPreview ? (
-                <View style={[styles.cardLeadingPreview, { aspectRatio: props.previewAspectRatio ?? CARD_LEADING_PREVIEW_ASPECT_RATIO }]}
+                <View style={[styles.cardLeadingPreview, centered.centered ? styles.cardLeadingPreviewBare : null, { aspectRatio: props.previewAspectRatio ?? CARD_LEADING_PREVIEW_ASPECT_RATIO }]}
                   {...PREVIEW_IS_A_PICTURE} aria-hidden>{option.preview}</View>
               ) : null}
               <View style={[styles.headerRow, sheet || compact && (!subtitleLine || hasPreview) ? styles.headerRowCentered : null]}>
@@ -1679,6 +1684,9 @@ function createTileStyles(colors: HappierSelectionTilesColors) {
       overflow: 'hidden',
       backgroundColor: colors.previewBackground,
     },
+    cardLeadingPreviewBare: {
+      backgroundColor: 'transparent',
+    },
     cardPreview: {
       width: VISUAL_TILE_WIDTH_PX,
       height: VISUAL_PREVIEW_HEIGHT_PX,
@@ -1923,6 +1931,9 @@ function createTileStyles(colors: HappierSelectionTilesColors) {
       alignItems: 'center',
       columnGap: 8,
       rowGap: 2,
+    },
+    titleLineCentered: {
+      justifyContent: 'center',
     },
     titleText: {
       flexShrink: 1,

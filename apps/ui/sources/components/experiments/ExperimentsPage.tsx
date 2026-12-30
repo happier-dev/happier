@@ -10,11 +10,11 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { PageLoadingRows } from '@/components/ui/layout/PageLoadingRows';
+import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 
-import { ExperimentLadder } from './ExperimentLadder';
 import { ExperimentMiniPath } from './ExperimentMiniPath';
 import { ExperimentPath } from './ExperimentPath';
 import type { ExperimentView } from './experimentView';
@@ -52,11 +52,14 @@ export function ExperimentsPage(props: Readonly<{
     onNew: (() => void) | null;
 }>) {
     const { entries, onOpen, onNew } = props;
+    const { theme } = useUnistyles();
     const phone = useDeviceType() === 'phone';
     const empty = entries?.length === 0;
     return (
-        <ItemList testID="experiments-page">
-            <MainScreenHeader title={t('experiments.crumb')} description={t('experiments.pageLine')} create={onNew && !empty ? { label: t('experiments.pageNew'), onPress: onNew, testID: 'experiments-new' } : null} />
+        <ItemList testID="experiments-page" pageColumn="wide">
+            <MainScreenHeader title={t('experiments.crumb')} description={t('experiments.pageLine')} create={onNew && !empty ? { label: t('experiments.pageNew'), onPress: onNew, testID: 'experiments-new' } : null}
+                {...(onNew && !empty && !phone ? { createTrigger: <RoundButton testID="experiments-new" size="normal" title={t('experiments.pageNewShort')} accessibilityLabel={t('experiments.pageNew')} onPress={onNew}
+                    leading={<Icon name="plus" size={ICON_SIZE.sm} color={theme.colors.button.primary.tint} />} /> } : {})} />
             {props.problem ?? null}
             {entries === null ? props.problem ? null : <PageLoadingRows testID="experiments-loading" /> : empty ? (
                 <EmptyState layout="page" iconName="flask" title={t('experiments.pageEmptyTitle')} subtitle={t('experiments.pageEmptyLine')}
@@ -65,11 +68,11 @@ export function ExperimentsPage(props: Readonly<{
                 const items = entries.filter((entry) => entry.state === state);
                 if (items.length === 0) return null;
                 return (
-                    <ItemGroup key={state} title={t(`experiments.pageSections.${state}`)}>
+                    <ItemGroup key={state} {...(state === 'ended' ? { title: t('experiments.pageSections.ended') } : { header: 'none' as const })}>
                         {items.map((entry, index) => {
                             const draw = (full: ExperimentsEntry) => state === 'ended'
                                 ? <EndedRow entry={full} divided={index > 0} onOpen={onOpen} />
-                                : <LiveCard entry={full} divided={index > 0} phone={phone} onOpen={onOpen} />;
+                                : <LiveCard entry={full} phone={phone} onOpen={onOpen} />;
                             return <React.Fragment key={entry.id}>{props.readEntry ? props.readEntry(entry, draw) : draw(entry)}</React.Fragment>;
                         })}
                     </ItemGroup>
@@ -80,7 +83,12 @@ export function ExperimentsPage(props: Readonly<{
     );
 }
 
-function Mark(props: Readonly<{ icon: 'users' | 'clock' | 'bell'; text: string }>) {
+/** Who says what is better: a measurement, or the visitors. */
+function KindMark(props: Readonly<{ entry: ExperimentsEntry }>) {
+    return props.entry.withVisitors ? <Mark icon="users" text={t('experiments.withVisitors')} /> : <Mark icon="speedometer" text={t('experiments.byMeasurement')} />;
+}
+
+function Mark(props: Readonly<{ icon: 'users' | 'speedometer'; text: string }>) {
     const { theme } = useUnistyles();
     return (
         <View style={styles.mark}>
@@ -90,42 +98,45 @@ function Mark(props: Readonly<{ icon: 'users' | 'clock' | 'bell'; text: string }
     );
 }
 
-function LiveCard(props: Readonly<{ entry: ExperimentsEntry; divided: boolean; phone: boolean; onOpen: (id: string, tryId?: string) => void }>) {
+function LiveCard(props: Readonly<{ entry: ExperimentsEntry; phone: boolean; onOpen: (id: string, tryId?: string) => void }>) {
     const { entry, onOpen, phone } = props;
     const { theme } = useUnistyles();
     const openTry = React.useCallback((tryId: string) => onOpen(entry.id, tryId), [entry.id, onOpen]);
     return (
-        <View style={[styles.live, props.divided ? styles.divided : null]} testID={`experiments-entry-${entry.id}`}>
+        <View style={styles.live} testID={`experiments-entry-${entry.id}`}>
             <HappierPressable accessibilityRole="button" accessibilityLabel={[entry.title, entry.line].filter(Boolean).join(', ')} onPress={() => onOpen(entry.id)} style={styles.liveHead}>
-                <View style={styles.fill}>
-                    <Text variant="title" numberOfLines={2}>{entry.title}</Text>
+                <View style={[styles.fill, phone ? null : styles.headWords]}>
+                    <Text variant="heading" numberOfLines={2}>{entry.title}</Text>
                     {entry.line ? <Text variant="body" style={styles.quiet}>{entry.line}</Text> : null}
                 </View>
                 <Icon name="caret-right" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
             </HappierPressable>
-            {entry.picture ?? (entry.view ? phone
-                ? <ExperimentLadder view={entry.view} onOpen={openTry} />
-                : <View style={styles.path}><ExperimentPath small view={entry.view} openId={null} onOpen={openTry} /></View> : null)}
-            {entry.withVisitors || entry.now ? (
-                <View style={styles.marks}>
-                    {entry.withVisitors ? <Mark icon="users" text={t('experiments.withVisitors')} /> : null}
-                    {entry.now ? <Mark icon={entry.state === 'waiting' ? 'bell' : 'clock'} text={entry.now} /> : null}
-                </View>
-            ) : null}
+            {entry.picture ?? (entry.view ? <View style={styles.path}><ExperimentPath small view={entry.view} openId={null} onOpen={openTry} /></View> : null)}
+            <View style={styles.marks}>
+                <KindMark entry={entry} />
+                {entry.state === 'waiting' ? (
+                    <View style={styles.mark}>
+                        <View style={[styles.dot, { backgroundColor: theme.colors.state.warning.foreground }]} />
+                        <Text variant="body" emphasis="medium">{entry.now ?? t('experiments.pageSections.waiting')}</Text>
+                    </View>
+                ) : entry.now ? <Text variant="body" style={styles.quiet}>{entry.now}</Text> : null}
+            </View>
         </View>
     );
 }
 
 function EndedRow(props: Readonly<{ entry: ExperimentsEntry; divided: boolean; onOpen: (id: string) => void }>) {
     const { entry, onOpen } = props;
+    const { theme } = useUnistyles();
     return (
         <HappierPressable testID={`experiments-entry-${entry.id}`} accessibilityRole="button" accessibilityLabel={[entry.title, entry.line].filter(Boolean).join(', ')}
             onPress={() => onOpen(entry.id)} style={[styles.ended, props.divided ? styles.divided : null]}>
-            <View style={styles.thumbnail}>{entry.picture ?? (entry.view ? <ExperimentMiniPath view={entry.view} /> : null)}</View>
+            <View style={styles.thumbnail}>{entry.picture ?? (entry.view && entry.view.before.value !== null ? <ExperimentMiniPath view={entry.view} />
+                : <View style={styles.noPath}><Icon name="flask" size={ICON_SIZE.md} color={theme.colors.text.tertiary} /></View>)}</View>
             <View style={styles.fill}>
                 <Text variant="label" emphasis="semiBold" numberOfLines={2}>{entry.title}</Text>
                 {entry.line ? <Text variant="body" style={styles.quiet}>{entry.line}</Text> : null}
-                {entry.withVisitors ? <Mark icon="users" text={t('experiments.withVisitors')} /> : null}
+                <KindMark entry={entry} />
             </View>
             {entry.when ? <Text variant="body" style={styles.quiet}>{entry.when}</Text> : null}
         </HappierPressable>
@@ -133,14 +144,18 @@ function EndedRow(props: Readonly<{ entry: ExperimentsEntry; divided: boolean; o
 }
 
 const styles = StyleSheet.create((theme) => ({
-    live: { padding: theme.space.s20, gap: theme.space.s16 },
+    // Bare rows reach past the page's text by their padding; a card and a divided row stand on it.
+    live: { padding: theme.space.s20, gap: theme.space.s12, marginTop: theme.space.s12, marginHorizontal: PAGE_LIST_METRICS.rowPaddingHorizontalPx, borderRadius: theme.borderRadius.xl, borderWidth: 1, borderColor: theme.colors.border.default },
+    headWords: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'baseline', columnGap: theme.space.s12 },
     liveHead: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s12 },
     path: { height: PATH_HEIGHT_PX },
-    marks: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s16 },
+    marks: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s16, paddingTop: theme.space.s12, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.default },
+    dot: { width: 7, height: 7, borderRadius: 4, marginRight: theme.space.s2 },
+    noPath: { flex: 1, alignItems: 'center', justifyContent: 'center', borderRadius: theme.borderRadius.md, backgroundColor: theme.colors.surface.inset },
     mark: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
     fill: { flex: 1, minWidth: 0, gap: 2 },
     quiet: { color: theme.colors.text.secondary, fontVariant: ['tabular-nums'] },
-    ended: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s16, paddingVertical: theme.space.s12, paddingHorizontal: theme.space.s20 },
+    ended: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s16, paddingVertical: theme.space.s16, marginHorizontal: PAGE_LIST_METRICS.rowPaddingHorizontalPx },
     divided: { borderTopWidth: 1, borderTopColor: theme.colors.border.default },
     thumbnail: { width: THUMBNAIL_WIDTH_PX, height: THUMBNAIL_HEIGHT_PX, overflow: 'hidden' },
 }));

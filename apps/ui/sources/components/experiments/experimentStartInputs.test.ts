@@ -13,6 +13,7 @@ describe('the window and the inputs of the experiment', () => {
     it('gives a proposal back unchanged when nothing was changed', () => {
         const start = readExperimentStart(proposed)!;
         expect(writeExperimentStartInputs(start.subject, start.draft, proposed)).toEqual(proposed);
+        expect(readExperimentStart({ ...proposed, aimFor: '2 times as good as today' })!.draft.aim).toBe('2');
     });
 
     it('changes what the person chose and keeps every check and setting the window does not show', () => {

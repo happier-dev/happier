@@ -1,15 +1,14 @@
 import * as React from 'react';
 import { View } from 'react-native';
 
-import { AgentInput } from '@/components/sessions/agentInput';
-
+import { ExperimentMessageBox } from '@/components/experiments/ExperimentMessageField';
 import { ExperimentPage, type ExperimentPageView } from '@/components/experiments/ExperimentPage';
 import { t } from '@/text';
 import type { ExperimentMeasure, ExperimentTry, ExperimentView } from '@/components/experiments/experimentView';
 
 const seconds = (value: number) => `${value.toFixed(1)} s`;
 const measure: ExperimentMeasure = {
-    lowerIsBetter: true, target: 2, targetIncluded: false, aim: 0.3, format: seconds, formatBare: (value) => value.toFixed(1),
+    lowerIsBetter: true, target: 2, targetIncluded: false, aim: 0.3, format: seconds, formatBare: (value) => value.toFixed(1), formatSpelled: (value) => `${value.toFixed(1)} seconds`,
     formatChange: (from, to) => `${to < from ? '−' : '+'}${Math.abs(from - to).toFixed(1)} s`, formatTarget: (value) => `under ${value} s`,
 };
 const around = (value: number, label: 'before' | 'with' | 'again') => ({ label, value, values: [-0.1, 0, 0.1, 0, 0.1].map((offset) => Number((value + offset).toFixed(1))) });
@@ -63,7 +62,6 @@ const SCENES: Readonly<Record<string, ExperimentView>> = {
     measuring: { ...base, before: { value: null, readings: [] }, tries: [], bestId: null, current: null },
 };
 
-const NO_SUGGESTIONS = async () => [];
 export const EXPERIMENT_SCENES = SCENES;
 
 /** Dev-only: the page of one experiment. `?scene=running|ended|fell|first|nothing|measuring|compared`, `?view=path|list`, `?open=try-3`, `?paused=1`. */
@@ -77,8 +75,7 @@ export function ExperimentPageSpecimen(props: Readonly<{ scene?: string; view?: 
     const [words, setWords] = React.useState('');
     return (
         <ExperimentPage view={view} steps={<View />} onOpenExperiments={() => {}} onBack={() => {}} initialOpenId={props.open}
-            messageField={<AgentInput value={words} onChangeText={setWords} placeholder={ended ? t('experiments.sayAfter') : t('experiments.sayNext')} onSend={() => setWords('')} controlPreset="compact"
-                autocompleteKinds={[]} autocompleteSuggestions={NO_SUGGESTIONS} contentPaddingHorizontal={0} maxWidthCap={null} engineControls="none" voiceAffordance="none" messageHistory="none" />}
+            messageField={<ExperimentMessageBox value={words} onChangeText={setWords} placeholder={ended ? t('experiments.sayAfter') : t('experiments.sayNext')} agentId="claude" onSend={() => setWords('')} />} onOpenSession={() => {}}
             onKeep={() => {}} onReview={() => {}} onMeasureAgain={() => {}} onKeepVersion={() => {}} onKeepAnyway={() => {}} onSeeChange={() => {}} onTryDifferently={() => {}} onDontTryAgain={() => {}}
             initialView={props.view === 'list' ? 'list' : 'path' satisfies ExperimentPageView}
             {...(ended ? {} : { onPause: () => {}, onResume: () => {}, onStop: () => {} })} />

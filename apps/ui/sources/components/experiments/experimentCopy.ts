@@ -78,8 +78,8 @@ export function describeExperimentHeadline(view: ExperimentView): Readonly<{ sen
     const helped = view.tries.filter((item) => item.outcome === 'kept').length;
     return {
         sentence: before === null || best === null ? t('experiments.headlineMeasuring')
-            : best !== before ? t(view.end ? 'experiments.headlineBetter' : 'experiments.headlineBetterSoFar', { now: measure.formatBare(best), before: measure.format(before) })
-            : view.end ? t('experiments.headlineStays', { value: measure.format(before) }) : t('experiments.headlineSame', { value: measure.format(before) }),
+            : best !== before ? t(view.end ? 'experiments.headlineBetter' : 'experiments.headlineBetterSoFar', { now: measure.formatBare(best), before: measure.formatSpelled(before) })
+            : view.end ? t('experiments.headlineStays', { value: measure.formatSpelled(before) }) : t('experiments.headlineSame', { value: measure.formatSpelled(before) }),
         tally: view.chosen && bestName !== null ? t('experiments.chosenTally', { name: bestName }) : view.compared ? t('experiments.compareTally', { count: view.tries.length, best: bestName })
             : t('experiments.tally', { count: view.tries.length, helped }),
     };
@@ -87,6 +87,11 @@ export function describeExperimentHeadline(view: ExperimentView): Readonly<{ sen
 
 export function describeExperimentTime(hours: number): string {
     return hours < 1 ? t('experiments.timeMinutes', { count: Math.max(1, Math.round(hours * 60)) }) : t('experiments.timeHours', { count: Number(hours.toFixed(1)) });
+}
+
+/** "10 times", and the word for two. */
+export function describeExperimentAimTimes(times: number): string {
+    return times === 2 ? t('experiments.aimTwice') : t('experiments.aimTimes', { count: times });
 }
 
 /** The one line a measuring command prints, with the names it is asked for and a number in its place. */
@@ -105,10 +110,15 @@ export function describeExperimentRequest(subject: ExperimentStartSubject, draft
         objective: draft.objective.trim(),
         enough: `${t(`experiments.comparators.${draft.comparator}`)} ${draft.goodEnough.trim()} ${unit}`,
         aim: draft.aim === 'enough' || draft.way !== 'keep_trying' ? null
-            : value !== null ? `${value} ${unit}` : times !== null ? t('experiments.aimTimes', { count: times }) : draft.ownAim.trim(),
+            : value !== null ? `${value} ${unit}` : times !== null ? describeExperimentAimTimes(times) : draft.ownAim.trim(),
         bold: t(`experiments.bold.${draft.boldness}.title`),
         limits: draft.way === 'keep_trying' ? t('experiments.optionsSummary', { tries: draft.maxTries, time }) : `${t(`experiments.ways.${draft.way}.title`)} · ${t('experiments.optionsSummaryTime', { time })}`,
         mustStay: draft.mustStay.map((item) => item.trim()).filter((item) => item !== ''),
         note: draft.note.trim(),
     });
+}
+
+/** "under 2 s" standing alone, where nothing comes before it. */
+export function capitalizeExperimentWords(words: string): string {
+    return words.charAt(0).toLocaleUpperCase() + words.slice(1);
 }

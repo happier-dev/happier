@@ -1,6 +1,7 @@
 import * as React from 'react';
 import type { RoleOverrideV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
 
+import { FieldItem } from '@/components/ui/forms/FieldItem';
 import { ExperimentStartWindow } from '@/components/experiments/ExperimentStartWindow';
 import { describeExperimentRequest } from '@/components/experiments/experimentCopy';
 import { EMPTY_EXPERIMENT_START_DRAFT, type ExperimentStartDraft, type ExperimentStartSubject } from '@/components/experiments/experimentStartDraft';
@@ -62,9 +63,11 @@ export function WorkflowExperimentStart(props: WorkflowRunComposerModalProps & C
                 agents={roleIds.length > 0 ? <WorkflowRunRoles roles={roles} overrides={agentChoices} onChange={setChosenAgents} pending={props.pending === true || retainedRequest != null}
                     prefix="experiment-start" engineOnly serverId={props.serverId} machineId={target?.machineId ?? null} directory={target?.directory ?? null} /> : undefined}
                 place={startPlacement ? (
-                    <WorkflowProjectTargetControl purpose="workflow" presentation="field" title={t('experiments.placeTitle')} accountLifetime={accountLifetime}
-                        target={target} machines={startPlacement.machines} machineName={startPlacement.machineName ?? machineName}
-                        onChange={retainedRequest ? undefined : startPlacement.onChange} testIDPrefix="experiment-start-place" />
+                    <FieldItem label={t('experiments.placeTitle')}>
+                        <WorkflowProjectTargetControl purpose="workflow" presentation={retainedRequest || !startPlacement.onChange ? 'value' : 'inline'} title={t('experiments.placeTitle')} accountLifetime={accountLifetime}
+                            target={target} machines={startPlacement.machines} machineName={startPlacement.machineName ?? machineName}
+                            onChange={retainedRequest ? undefined : startPlacement.onChange} testIDPrefix="experiment-start-place" />
+                    </FieldItem>
                 ) : null} />
         </WorkflowAccountLifetimeProvider>
     );

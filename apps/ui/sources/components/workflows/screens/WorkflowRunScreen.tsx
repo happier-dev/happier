@@ -3146,8 +3146,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                     selection: { kind: 'builtin', page: 'experiments' }, activeRootPath: summary.where!.directory, defaultRootPath: summary.where!.directory }) as never) : undefined}
                 onOpenCommit={(sessionId, revision) => router.push(buildScopedSessionRouteHref({ sessionId, serverId: experiment.scope.serverId, suffix: '/commit', query: { sha: revision } }) as never)}
                 onBack={() => safeRouterBack({ router, fallbackHref: '/workflows' })}
-                onPause={canEdit && !isTerminalWorkflowRunState(summary.state) ? () => { void submitControl('pause'); } : undefined}
-                onResume={canEdit && !isTerminalWorkflowRunState(summary.state) ? () => { void submitControl('resume'); } : undefined}
+                onPause={canEdit && summary.availability.pause ? () => { void submitControl('pause'); } : undefined}
+                onResume={canEdit && summary.availability.resumeBoundary ? () => { void submitControl('resume'); } : undefined}
                 onStop={canStop && !isTerminalWorkflowRunState(summary.state) ? () => { void submitControl('cancel'); } : undefined}
             />}</WorkflowAccountLifetimeProvider>
             {runAgainComposer}
