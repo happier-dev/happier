@@ -15,6 +15,7 @@ vi.mock('@/text', async () => {
 
 import { installHostedHtmlSandbox } from '@/dev/testkit/harness/hostedHtmlSandbox';
 import { lightTheme } from '@/theme';
+import { ArtifactBodyActionsProvider } from './artifactBodyActions';
 import { ArtifactHtmlBody } from './ArtifactHtmlBody';
 
 const platform = Platform.OS;
@@ -98,6 +99,18 @@ describe('ArtifactHtmlBody', () => {
         expect(screen.findByTestId('artifact:htmlPreviewFailed')).toBeNull();
         expect(screen.getTextContent()).toContain('2 bags left');
         expect(screen.getTextContent()).toContain('https://shop.example.test/clay');
+    });
+
+    it('tells its page what the snapshot said about itself that day', async () => {
+        setPlatform('web');
+        const said: (string | undefined)[] = [];
+        const body = (html: string) => <ArtifactBodyActionsProvider value={actions => { if (actions) said.push(actions.sentence); }}>
+            <ArtifactHtmlBody {...props} readPreview={async () => ({ bundle: prepareArtifactVisualSnapshotV1(html) })} />
+        </ArtifactBodyActionsProvider>;
+        await openGuest(await renderBody(body('<meta name="description" content="Stock and orders"><h1>Stock</h1>')));
+        expect(said.at(-1)).toBe('Stock and orders');
+        await openGuest(await renderBody(body('<h1>Stock</h1>')));
+        expect(said.at(-1)).toBeUndefined();
     });
 
     it('shows a failed private read without mounting a guest', async () => {

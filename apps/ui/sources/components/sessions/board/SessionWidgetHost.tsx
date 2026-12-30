@@ -45,6 +45,7 @@ import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions
 import { runWidgetDefinitionCommand } from '@/components/widgets/definitions/widgetDefinitionCommands';
 import { HostedHtmlVisualSnapshotCaptureContext, type HostedHtmlVisualSnapshotReader } from '@/components/plugins/hostedWeb/hostedHtmlVisualSnapshotCapture';
 import { isLivePage, useKeepPageMenu } from './kept/useKeepPageMenu';
+import { LivePageFacts } from './LivePageFacts';
 import { usePageParts } from './kept/usePageParts';
 import { ArrangePagePanel } from './ArrangePagePanel';
 import { useSessionPageSnapshotWindow } from './SessionPageSnapshotWindow';
@@ -994,7 +995,10 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
     // Shown at every density, including an inert preview: the source IS most of what a preview
     // says, and it is the only thing that tells two plugin widgets apart. The visible name may
     // clip (or leave first when the frame narrows); the announced one keeps the exact identity.
-    const source = provenance ? (
+    const pageFacts = props.expanded === true && state.kind === 'ready' && !state.item.snapshot && props.item.changedAt !== undefined && isLivePage(state.item) ? (
+        <LivePageFacts testID={`${testID}-provenance`} source={state.item.source} changedAt={props.item.changedAt} />
+    ) : null;
+    const source = pageFacts ?? (provenance ? (
         <View
             testID={`${testID}-provenance`}
             style={styles.provenanceStack}
@@ -1012,7 +1016,7 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
                 </Text>
             )}
         </View>
-    ) : undefined;
+    ) : undefined);
 
     // A Companion section identifies its shared Board record. Board cards keep their header
     // clear; Companion membership still controls drag admission and the menu's inverse action.
@@ -1095,8 +1099,9 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
                 title={heading}
                 {...(source ? { source } : {})}
                 // A narrow card (the Board in a pane) reads its source whole, on its own line beneath the title; "Snapshot
-                // by you · as of 10:42" and a plugin's name are never squeezed out beside a long title.
-                {...(source && narrow ? { sourcePlacement: 'below' as const } : {})}
+                // by you · as of 10:42" and a plugin's name are never squeezed out beside a long title. A page's own
+                // sentence stands under its name at every width.
+                {...(source && (narrow || pageFacts) ? { sourcePlacement: 'below' as const } : {})}
                 meta={bodyMeta ? <>{meta}{bodyMeta}</> : meta}
                 menu={controls}
                 livePicture={readyItem?.source.kind === 'hostedHtml'}

@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
-import { projectArtifactVisualSnapshotWordsV1 } from '@happier-dev/protocol/artifacts/artifactHtmlDocumentV1';
+import { projectArtifactVisualSnapshotWordsV1, readArtifactHtmlDescriptionV1 } from '@happier-dev/protocol/artifacts/artifactHtmlDocumentV1';
 import type { ArtifactHtmlBundleV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import type { ArtifactBodyV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import type { ArtifactHtmlPreview } from '@/sync/domains/artifacts/artifactTypes';
@@ -67,7 +67,9 @@ export function ArtifactHtmlBody(props: Readonly<{
     const ready = current?.phase === 'ready';
     const { height, probe } = usePageHeight(ready ? current.bundle : null, most);
     const [opened, setOpened] = React.useState(false);
-    const actions = React.useMemo<ArtifactBodyActions>(() => ({ openFullScreen: ready ? () => setOpened(true) : null, download: null, downloading: false }), [ready]);
+    const snapshot = current?.phase === 'ready' && current.bundle.inert ? current.bundle : null;
+    const sentence = React.useMemo(() => snapshot ? readArtifactHtmlDescriptionV1(snapshot) ?? undefined : undefined, [snapshot]);
+    const actions = React.useMemo<ArtifactBodyActions>(() => ({ sentence, openFullScreen: ready ? () => setOpened(true) : null, download: null, downloading: false }), [ready, sentence]);
     usePublishArtifactBodyActions(actions);
     return <View style={ready ? styles.page : null}>
         {height === null ? <View style={styles.settling}><SurfaceStateCard testID="artifact:htmlPreviewSettling" kind="loading" title={t('common.loading')} /></View> : null}

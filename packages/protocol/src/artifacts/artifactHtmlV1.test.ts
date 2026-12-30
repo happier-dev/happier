@@ -4,7 +4,7 @@ import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { ARTIFACT_HTML_BUNDLE_MIME_V1, ArtifactHtmlBundleV1Schema, GeneratedArtifactHtmlBundleV1Schema, artifactHtmlBundleFromBodyV1,
   isArtifactHtmlHeaderV1 } from './artifactHtmlV1.js';
 import { buildArtifactHtmlContentCspV1, buildArtifactHtmlDocumentV1, prepareArtifactVisualSnapshotV1,
-  projectArtifactVisualSnapshotWordsV1 } from './artifactHtmlDocumentV1.js';
+  projectArtifactVisualSnapshotWordsV1, readArtifactHtmlDescriptionV1 } from './artifactHtmlDocumentV1.js';
 import { readArtifactPublicNetworkPolicyV1 } from './artifactPublicNetworkPolicyV1.js';
 import { readArtifactReturnedV1 } from './artifactReturnedV1.js';
 import { isPortableRelativePath } from '../filesystem/portablePathSegment.js';
@@ -419,6 +419,18 @@ describe('Artifact HTML bundle V1', () => {
         { label: 'calendar', href: 'http://example.test/calendar' },
       ],
     });
+  });
+
+  it.each([
+    ['its own sentence', '<meta name="description" content="Stock and orders &amp; what to buy"><h1>Stock</h1>', 'Stock and orders & what to buy'],
+    ['none without one', '<title>Stock</title><h1>Stock</h1>', null],
+    ['none for an empty one', '<meta name="description" content=" \n ">', null],
+    ['entities decoded once, markup as the letters it is', '<meta name="Description" content="&lt;b&gt;Now&lt;/b&gt; &amp;lt;i&amp;gt;">', '<b>Now</b> &lt;i&gt;'],
+    ['one line without characters that turn the text around it', '<meta name="description" content="Stock\n\tby &#x202e;shelf">', 'Stock by shelf'],
+    ['none from words that only look like a head', '<h1>Stock</h1><pre>&lt;meta name="description" content="No"&gt;</pre>', null],
+  ])('reads what a page says about itself: %s', (_name, html, expected) => {
+    expect(readArtifactHtmlDescriptionV1(artifactHtmlBundleFromBodyV1(html))).toBe(expected);
+    expect(readArtifactHtmlDescriptionV1(prepareArtifactVisualSnapshotV1(html))).toBe(expected);
   });
 
   it('freezes captured form values for the same read-only display before and after saving', () => {

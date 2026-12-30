@@ -684,6 +684,21 @@ function collapseWords(value: string): string {
   return value.replace(/\s+/gu, ' ').trim();
 }
 
+/** Characters that turn the direction of the text around them. */
+const DIRECTION_CONTROLS = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/gu;
+
+/** What a page says about itself (`<meta name="description">`), as one plain line; null when it says nothing. */
+export function readArtifactHtmlDescriptionV1(bundle: ArtifactHtmlBundleV1): string | null {
+  const head = findElement(findElement(parseHtml(readSnapshotHtml(bundle)), 'html'), 'head');
+  for (const node of head.childNodes) {
+    if (!defaultTreeAdapter.isElementNode(node) || node.tagName !== 'meta'
+      || readAttribute(node, 'name')?.toLowerCase() !== 'description') continue;
+    const line = collapseWords((readAttribute(node, 'content') ?? '').replace(DIRECTION_CONTROLS, '').replace(/\p{Cc}/gu, ' '));
+    if (line) return line;
+  }
+  return null;
+}
+
 /** Derive words and explicit link destinations from the same document the person previews. */
 export function projectArtifactVisualSnapshotWordsV1(bundle: ArtifactHtmlBundleV1): {
   text: string;

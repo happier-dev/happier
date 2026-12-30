@@ -41,7 +41,7 @@ export type SessionBoardItemProjection = Readonly<{
     /** Opaque System Record revision to echo as expected CAS, when the row was read. */
     revision: string | null;
     contentWrittenByViewer?: true;
-    /** When its record was last written, for a reader of one exact item. */
+    /** When its record was last written. */
     changedAt?: number;
     state: SessionBoardItemState;
 }>;
@@ -239,6 +239,7 @@ export function projectSessionBoard(
         const projection: SessionBoardItemProjection = Object.freeze({
             itemId,
             revision: record?.revision ?? null,
+            ...(record?.changedAt === undefined ? {} : { changedAt: record.changedAt }),
             ...(record?.contentWrittenByViewer ? { contentWrittenByViewer: record.contentWrittenByViewer } : {}),
             state: deriveSessionBoardItemState(record, inventory),
         });

@@ -181,6 +181,23 @@ describe('SessionWidgetHost caller-authored hosted HTML', () => {
     });
 
     it.each([
+        ['<meta name="description" content="Changes with &lt;b&gt;every&lt;/b&gt; count"><main>Stock</main>', 'Changes with <b>every</b> count'],
+        ['<main>Stock</main>', 'Always the newest'],
+    ])('says on the page by itself what it is and when it changed, and keeps its kind in the list', async (html, sentence) => {
+        const page = { ...item, changedAt: Date.now() - 3_600_000, state: { kind: 'ready', item: { ...item.state.item,
+            source: { ...item.state.item.source, source: artifactHtmlBundleFromBodyV1(html) } } } } satisfies SessionBoardItemProjection;
+        const host = (expanded: boolean) => <SessionWidgetHost sessionId="session-1" item={page} host="details" density="full" canEdit
+            expanded={expanded} callerHostedHtmlRuntime={runtime()} resolveSourceAvailability={() => ({ kind: 'available' })} testID="page" />;
+        const screen = await renderScreen(host(true));
+        const line = () => screen.findHostByTestId('page-provenance')?.props.accessibilityLabel;
+        expect(line()).toBe(`${sentence} · 1h ago`);
+        expect(screen.getTextContent()).toContain(sentence);
+        expect(screen.getTextContent()).not.toContain('Interactive view');
+        await screen.update(host(false));
+        expect(line()).toBe('Interactive view');
+    });
+
+    it.each([
         ['view', true, true],
         ['view', undefined, false],
         ['owner', true, false],

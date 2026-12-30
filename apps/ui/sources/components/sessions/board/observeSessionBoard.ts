@@ -139,7 +139,7 @@ export function observeSessionBoard(options: SessionBoardObservationOptions): ()
                     layout = { revision: record.revision, outcome: await openSessionSystemRecord({ record, address: record.address,
                         context: authority.contentContext, decode: value => decode(SessionBoardLayoutV1StoredSchema, value) }) };
                 } else if (record.address.kind === 'item.v1') {
-                    items.set(record.address.localId, { revision: record.revision,
+                    items.set(record.address.localId, { revision: record.revision, changedAt: Date.parse(record.updatedAt),
                         ...(record.contentWrittenByViewer ? { contentWrittenByViewer: record.contentWrittenByViewer } : {}),
                         outcome: await options.repository.openSurfaceItem(record, authority.contentContext) });
                 }

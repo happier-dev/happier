@@ -386,7 +386,7 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
         {computerAway}
     </>;
     const actions = { artifact, earlier, operations, collaboration, threadMenuOpen, onThreadMenuOpenChange, addressedScope, bodyActions, askForChange };
-    const facts = { artifact, collaboration, provenanceAddress, fileFacts: bodyActions?.facts };
+    const facts = { artifact, collaboration, provenanceAddress, fileFacts: bodyActions?.facts, sentence: bodyActions?.sentence };
     // An opened result reads as one, wherever it stands: the work, what can be done with it, what it is, and who made it.
     const result = openedVersion === undefined ? null : <>
         {unreachable}
@@ -475,6 +475,8 @@ type ArtifactFactsProps = Readonly<{
     provenanceAddress: ArtifactFileProvenanceAddress;
     /** What the open file says about itself, for its kind alone. */
     fileFacts?: string;
+    /** What a page snapshot said about itself on its day. */
+    sentence?: string;
     /** Opened as a result, at one version: its head carries the version, and who made it closes it. */
     result?: boolean;
 }>;
@@ -515,14 +517,17 @@ function ArtifactFacts(props: ArtifactFactsProps) {
 }
 
 /** Under an opened result and its actions: what it is, or that a newer one exists (lab agents-at-work, story 2 "Look at one"). */
-function ArtifactResultFacts(props: Omit<React.ComponentProps<typeof ArtifactResultFactsLine>, 'audience'> & Pick<ArtifactFactsProps, 'provenanceAddress'>) {
+function ArtifactResultFacts(props: Omit<React.ComponentProps<typeof ArtifactResultFactsLine>, 'audience'> & Pick<ArtifactFactsProps, 'provenanceAddress' | 'sentence'>) {
     const { artifact } = props;
     // A Doc's own page already reads who has it; any other result asks once, here, where it is said.
     const audience = useArtifactAudience(props.earlier || props.collaboration ? null : {
         artifactId: artifact.id, header: artifact.rawHeader ?? {}, ...projectArtifactOwnerFacts(artifact),
         access: artifact.access, publicAudience: artifact.publicAudience,
     }, props.provenanceAddress.serverId ?? undefined);
-    return <ArtifactResultFactsLine {...props} audience={props.collaboration?.audience ?? audience} />;
+    return <>
+        {props.sentence ? <Text style={[stylesheet.factLine, stylesheet.resultFacts]} numberOfLines={1} testID="artifact:sentence">{props.sentence}</Text> : null}
+        <ArtifactResultFactsLine {...props} audience={props.collaboration?.audience ?? audience} />
+    </>;
 }
 
 export function ArtifactResultFactsLine(props: Pick<ArtifactFactsProps, 'artifact' | 'collaboration' | 'fileFacts'>

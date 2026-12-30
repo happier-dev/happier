@@ -10,6 +10,7 @@ export type SessionBoardRecordLoading = SessionSystemRecordRepositoryEntry<unkno
 /** A real row retains its opaque CAS revision even when its content cannot open. */
 export type SessionBoardOpenedRecord<TValue> = Readonly<{
     revision: string;
+    changedAt?: number;
     contentWrittenByViewer?: true;
     outcome: SessionBoardRecordOpenOutcome<TValue>;
 }>;
