@@ -5,7 +5,6 @@ import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
 import { useAppPaneContext } from '@/components/appShell/panes/AppPaneContext';
 import { createSessionScmReviewDetailsTab } from '@/components/sessions/panes/details/sessionDetailsTabBuilders';
-import { buildDetailsWorkspaceStateView } from '@/components/appShell/panes/details/workspace/detailsWorkspaceSelectors';
 import type { PaneScopeState } from '@/components/appShell/panes/model/appPaneReducer';
 import { SessionInvalidLinkFallback } from '@/components/sessions/shell/SessionInvalidLinkFallback';
 import { TranscriptSameSessionHandoffProvider } from '@/components/sessions/transcript/viewport/lifecycle/transcriptSameSessionHandoff';
@@ -85,7 +84,8 @@ function useInitialMobileSurfaceHint(
             // The storage hook is the only session-selection reader/migrator.
             // Keep this route cache's incumbent snapshot behavior so a live
             // setting write cannot remount the currently focused cockpit tab.
-            persistedSurface: explicitMobileSurfaceHint ?? persistedMobileSurface,
+            // A Details page owns its address. Its remembered selection cannot open Details on the Session route.
+            persistedSurface: explicitMobileSurfaceHint ?? (persistedMobileSurface === 'tabs' ? null : persistedMobileSurface),
         };
     }
     return cacheRef.current?.persistedSurface ?? null;
@@ -95,11 +95,7 @@ function useInitialMobileSurfaceHint(
 const EMPTY_SESSION_CACHE_SCOPE = Object.freeze({});
 const selectSessionCacheFalse = () => false;
 
-/** The two pane facts that choose the phone surface; the rest of the pane (a side tab's state, sizes) is not read here. */
-const selectSessionSurfaceFacts = (scope: PaneScopeState | null) => ({
-    activeRightTabId: scope?.right?.activeTabId,
-    detailsTargetPresent: scope ? buildDetailsWorkspaceStateView(scope.details).tabs.length > 0 : false,
-});
+const selectSessionRightTabId = (scope: PaneScopeState | null) => scope?.right?.activeTabId;
 
 /** Focus and visibility are read here, in the leaf that draws them: a tab switch does not render the body. */
 function SessionLoadingAtmosphere(props: Readonly<{ address: SessionAddress }>) {
@@ -204,7 +200,7 @@ export function SessionDestinationBody(props: SessionDestinationBodyProps = {}) 
     // The exact read can admit a bare Session before the hosted URL publishes its Home.
     // Reveal Details in the same Home-qualified scope the Session pane driver mounts.
     const scopeId = createSessionPaneScopeId(sessionId, expectedSessionServerId, instanceKey);
-    const { scopeState: surfaceFacts } = useAppPaneScope(scopeId, selectSessionSurfaceFacts);
+    const { scopeState: activeRightTabId } = useAppPaneScope(scopeId, selectSessionRightTabId);
     const dispatchPane = useAppPaneContext(value => value.dispatch);
     const revealDetails = isSessionDetailsWorkspacePath(params.workspacePathname);
     React.useLayoutEffect(() => {
@@ -314,8 +310,7 @@ export function SessionDestinationBody(props: SessionDestinationBodyProps = {}) 
                         scopeId={scopeId}
                         surface={resolveSessionMobileSurfaceIntent({
                             routeKind: revealDetails ? 'details' : 'index',
-                            activeRightTabId: surfaceFacts.activeRightTabId,
-                            detailsTargetPresent: surfaceFacts.detailsTargetPresent,
+                            activeRightTabId,
                             persistedSurface: props.messageTarget || questionHandoverRoute ? 'chat' : initialMobileSurfaceHint,
                             terminalTabAvailable,
                         })}

@@ -417,6 +417,26 @@ it.each(['clean', 'file', 'retained', 'retained-pane-pressure', 'stash', 'chat-f
 
         expect(window.location.href).toBe(fileHref);
         await vi.waitFor(() => expect(isPresented(screen.findAllHostsByTestId('file-details-scroll'))).toBe(true));
+
+        // Browser Back after reload must use the earlier Session address even though device state still has the file.
+        await act(async () => browser.window.history.back());
+        await settle();
+        const sessionUrl = new URL(window.location.href);
+        expect(sessionUrl.pathname).toBe('/session/s1');
+        expect(sessionUrl.searchParams.get('details')).toBeNull();
+        expect(sessionUrl.searchParams.get('mobileSurface')).toBeNull();
+        const expectChat = () => {
+            expect(isPresented(screen.findAllHostsByTestId('session-cockpit-scene:chat'))).toBe(true);
+            expect(isPresented(screen.findAllHostsByTestId('pane-details-empty-state'))).toBe(false);
+        };
+        await vi.waitFor(expectChat);
+
+        await screen.update(<></>);
+        route.href = sessionUrl.pathname + sessionUrl.search;
+        route.params = { id: 's1', ...Object.fromEntries(sessionUrl.searchParams) };
+        await screen.update(fixture.wrap(page));
+        await settle();
+        await vi.waitFor(expectChat);
         return;
     }
 
