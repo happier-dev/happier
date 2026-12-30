@@ -81,12 +81,14 @@ function AutomationHistoryGapRecoveryNotice(props: AutomationHistoryGapRecoveryA
         sections: projectionSections,
     });
     const addressedFacts = React.useMemo(() => {
-        if (!addressed || projection.phase !== 'ready') return EMPTY_PLUGIN_UI_EXECUTION_ORIGIN_CANDIDATES;
+        if (!addressed || projection.phase !== 'ready' || !projection.inputs) {
+            return EMPTY_PLUGIN_UI_EXECUTION_ORIGIN_CANDIDATES;
+        }
         const model = projection.inputs.pluginUiProjection;
         return readPluginUiExecutionOriginCandidates({
             pluginId: watcherPluginId, projection: model,
             members: [{
-                machineId, serverId, serverIdentityId: getServerProfileById(serverId)?.serverIdentityId,
+                machineId, serverId, serverIdentityId: getServerProfileById(serverId)?.serverIdentityId ?? undefined,
                 projection: model, phase: 'current', interactionEnabled: true,
             }],
         });
