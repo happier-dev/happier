@@ -566,6 +566,43 @@ it('keeps a copy when the computer can no longer read a piece of the conversatio
     }
 });
 
+it('keeps the Home copy when shell output is the only text after an unanswered prompt', async () => {
+    const question = ASKED[0]!;
+    listed = [direct02('there')];
+    archived = [];
+    onHome = { there: [asked(question), answered()] };
+    const configDir = await mkdtemp(join(tmpdir(), 'happier-shell-home-copy-'));
+    try {
+        const directory = join(configDir, 'projects', 'project');
+        await mkdir(directory, { recursive: true });
+        await writeFile(join(directory, 'remote-there.jsonl'), [
+            question, '<bash-input>pwd</bash-input>', '<bash-stdout>/home/mira</bash-stdout>',
+        ].map((text, index) => JSON.stringify({
+            type: 'user', uuid: `shell-history-${index}`, sessionId: 'remote-there',
+            timestamp: new Date(BEGAN + MINUTE + index).toISOString(),
+            message: { role: 'user', content: text },
+        })).join('\n') + '\n');
+        onComputer = async ({ remoteSessionId, direction, cursor }) => ({
+            ok: true,
+            ...await pageClaudeExternalSessionTranscript({
+                source: { kind: 'claudeConfig', configDir, projectId: null }, env: process.env,
+                providerSessionId: remoteSessionId, direction: direction === 'older' ? 'older' : 'newer', cursor,
+                maxBytes: 1_000_000, maxItems: 3,
+            }),
+        });
+        const onResult = vi.fn();
+        await findDirectOriginals({
+            account: captureActiveServerAccountScopeLifetime()!,
+            sessionIds: ['there'],
+            signal: new AbortController().signal,
+            onResult,
+        });
+        expect(onResult.mock.calls).toEqual([['there', 'missing']]);
+    } finally {
+        await rm(configDir, { recursive: true, force: true });
+    }
+});
+
 it('asks the computer once more right before it deletes', async () => {
     const screen = await renderFoot();
     await act(async () => { showHomeCopiesSheet(); });

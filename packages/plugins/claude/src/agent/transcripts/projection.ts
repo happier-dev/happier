@@ -1,3 +1,5 @@
+import { formatClaudeShellOutputMarkdown } from '@happier-dev/protocol/agents/claude';
+
 import { isClaudeProgressUpdate } from './thinkingDisplay.js';
 import { projectClaudeTaskLifecycleToolResult } from './taskNotification.js';
 
@@ -86,9 +88,11 @@ function createClaudeAgentMessageRaw(
     text: string,
     peer?: ClaudeNativePeerSender,
     streamMessageId?: string | null,
+    phase?: 'commentary',
 ): AgentExternalSessionTranscriptItem['raw'] | null {
     return createClaudeAgentSemanticRaw({
         type: 'message', message: text,
+        ...(phase ? { phase } : {}),
         ...(peer ? { peer } : {}),
         ...(streamMessageId ? { streamMessageId } : {}),
     });
@@ -193,7 +197,7 @@ export function claudeContentSearchLinePatterns(query: string, matchText: (text:
     // conservative rows only for queries they can synthesize. Decoded matching
     // and the full branch/title/ordinal scan remain authoritative.
     return [coalesced,
-        ...(/[\s&<>"']/u.test(query) ? ['<(?:command-name|local-command-stdout)\\b', '"isCompactSummary"\\s*:'] : []),
+        ...(/[\s&<>"']/u.test(query) ? ['<(?:command-name|local-command-stdout|bash-stdout|bash-stderr)\\b', '"isCompactSummary"\\s*:'] : []),
         ...(/\s/u.test(query) || matchText('From Peer:\n\n') !== null
             ? ['<cross-session-message\\b', '"origin"\\s*:'] : []),
         ...(query.includes('!') ? ['<bash-input>'] : []),
@@ -280,6 +284,7 @@ type ClaudeJsonlLineProjection = Readonly<{
 }>;
 
 function projectClaudeJsonlLine(params: ClaudeJsonlLineRecordParams & Readonly<{
+    projection?: 'content_search';
     /** Search needs their ordinal slots, not immutable transport snapshots. */
     countEventsOnly?: boolean;
 }>): ClaudeJsonlLineProjection {
@@ -384,6 +389,10 @@ function projectClaudeJsonlLine(params: ClaudeJsonlLineRecordParams & Readonly<{
         return { items: [], withheldEveryPart: true };
     }
 
+    if (classification.lifecycle.kind === 'shell_output' && classification.semanticParts.length === 0) {
+        return { items: [], withheldEveryPart: true };
+    }
+
     const items: AgentExternalSessionTranscriptItem[] = [];
     const row = classification.row;
     const streamMessageId = readClaudeMainAssistantStreamMessageId(row);
@@ -423,7 +432,13 @@ function projectClaudeJsonlLine(params: ClaudeJsonlLineRecordParams & Readonly<{
                 withheldPart = true;
                 continue;
             }
-            const raw = createClaudeAgentMessageRaw(part.text, undefined, preserveBaseIdentity ? streamMessageId : null);
+            const shellOutput = classification.lifecycle.kind === 'shell_output';
+            const text = shellOutput && params.projection !== 'content_search'
+                ? formatClaudeShellOutputMarkdown(part.text)
+                : part.text;
+            const raw = createClaudeAgentMessageRaw(
+                text, undefined, preserveBaseIdentity ? streamMessageId : null, shellOutput ? 'commentary' : undefined,
+            );
             if (!raw) continue;
             items.push({
                 ...identity,

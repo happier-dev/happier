@@ -1,3 +1,4 @@
+import { decodeClaudeShellOutput, readClaudeShellOutputText, readClaudeShellRow } from '@happier-dev/protocol/agents/claude';
 import { normalizeNativeAskUserQuestionAnswers } from '../permissions/askUserQuestion.js';
 import { readTranscriptPeerSenderV1 } from '@happier-dev/plugin-sdk/sessions';
 import { isAsyncSubagentLaunchToolResult } from '@happier-dev/plugin-sdk/sessions/subagents';
@@ -603,29 +604,26 @@ export function classifyClaudeNativeTranscriptRow(
   }
   // Claude Code 2.1.302: bash input retains the bytes after the leading `!`.
   // Display and lifecycle correlation share the same logical shell command.
-  const shellInput = /^<bash-input>([\s\S]*)<\/bash-input>$/u.exec(text.trim());
-  if (shellInput) {
-    const commandText = `!${shellInput[1]}`;
+  const shellRow = readClaudeShellRow(text, { allowRepeatedInputTags: true });
+  if (shellRow?.kind === 'input') {
     return {
       ...base,
-      content: { kind: 'message', text: commandText },
-      semanticParts: [{ kind: 'text', text: commandText }],
-      lifecycle: { kind: 'shell_input', text: commandText },
+      content: { kind: 'message', text: shellRow.command },
+      semanticParts: [{ kind: 'text', text: shellRow.command }],
+      lifecycle: { kind: 'shell_input', text: shellRow.command },
     };
   }
-  if (/^<bash-(?:stdout|stderr)>/u.test(text.trim())) {
-    // Bash output carries literal stream bytes, unlike slash-command output's
-    // XML-escaped presentation text. Preserve whitespace and entities verbatim.
-    const combinedOutput = /^<bash-stdout>([\s\S]*)<\/bash-stdout><bash-stderr>([\s\S]*)<\/bash-stderr>$/u.exec(text.trim());
-    const singleOutput = /^<bash-(stdout|stderr)>([\s\S]*)<\/bash-\1>$/u.exec(text.trim());
-    const outputText = combinedOutput
-      ? `${combinedOutput[1] ?? ''}${combinedOutput[2] ?? ''}`
-      : singleOutput?.[2] ?? text;
+  if (shellRow?.kind === 'output') {
+    // A tool card would be lost here: a runtime that owns live tool events drops transcript tool rows,
+    // and `!` commands never reach that runtime. The output stays an agent message.
+    // 2.1.302 transcripts carry literal output even when it resembles an XML entity.
+    const literalOutput = isRecord(rawObject) && rawObject.version === '2.1.302';
+    const outputText = readClaudeShellOutputText(literalOutput ? shellRow : decodeClaudeShellOutput(shellRow));
     return {
       ...base,
       messageRole: 'agent',
-      content: { kind: 'message', text: outputText },
-      semanticParts: outputText.length > 0 ? [{ kind: 'text', text: outputText }] : [],
+      content: { kind: 'message', text: outputText ?? '' },
+      semanticParts: outputText === null ? [] : [{ kind: 'text', text: outputText }],
       lifecycle: { kind: 'shell_output' },
     };
   }

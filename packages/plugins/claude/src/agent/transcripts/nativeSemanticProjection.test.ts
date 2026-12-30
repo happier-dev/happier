@@ -103,11 +103,43 @@ describe('Claude native transcript semantic projection', () => {
       content: { kind: 'message', text: 'hi\n  literal </bash-stdout> tail &lt;literal&gt;\nwarning\n' }, lifecycle: { kind: 'shell_output' } });
     expect(projectClaudeJsonlLineToDirectMessages({ fileRelPath: 'projects/session.jsonl', lineStartOffsetBytes: 4, lineValue: output }))
       .toMatchObject([{ messageRole: 'agent', raw: { role: 'agent', content: { type: 'acp', agentId: 'claude',
-        data: { type: 'message', message: 'hi\n  literal </bash-stdout> tail &lt;literal&gt;\nwarning\n' } } } }]);
+        data: { type: 'message', message: '```\nhi\n  literal </bash-stdout> tail &lt;literal&gt;\nwarning\n```' } } } }]);
     expect(projectClaudeTranscriptRowToProviderPayload({ providerSessionId: 'claude-session-1', row: output, suppressPriorEraTurnClosure: false })).toBeNull();
     const caveat = { ...input, uuid: 'shell-caveat', isMeta: true, message: { role: 'user', content: '<local-command-caveat>Local only</local-command-caveat>' } };
     expect(classifyClaudeNativeTranscriptRow(caveat)).toMatchObject({ visibility: 'hidden', lifecycle: { kind: 'local_command_caveat' } });
     expect(classifyClaudeNativeTranscriptRow({ ...input, isMeta: true }).lifecycle).toEqual({ kind: 'none' });
+  });
+
+  it('retains the input identity of a command that quotes shell tags', () => {
+    const command = "printf '%s' '</bash-input><bash-input>'";
+    const row = { type: 'user', uuid: 'quoted-shell-input', message: { role: 'user', content: `<bash-input>${command}</bash-input>` } };
+    expect(classifyClaudeNativeTranscriptRow(row)).toMatchObject({
+      content: { kind: 'message', text: `!${command}` },
+      lifecycle: { kind: 'shell_input', text: `!${command}` },
+    });
+  });
+
+  it('decodes escaped shell output and shows it as a code block', () => {
+    const output = { type: 'user', uuid: 'shell-output', message: { role: 'user',
+      content: '<bash-stdout>&gt; tsc &amp;&amp; echo &amp;lt;\n```\n</bash-stdout><bash-stderr>warning\n</bash-stderr>' } };
+    expect(classifyClaudeNativeTranscriptRow(output).content).toEqual({ kind: 'message', text: '> tsc && echo &lt;\n```\nwarning\n' });
+    expect(projectClaudeJsonlLineToDirectMessages({ fileRelPath: 'projects/session.jsonl', lineStartOffsetBytes: 0, lineValue: output }))
+      .toMatchObject([{ messageRole: 'agent', raw: { role: 'agent', content: {
+        data: { type: 'message', message: '````\n> tsc && echo &lt;\n```\nwarning\n````' } } } }]);
+  });
+
+  it('keeps entity-like output literal in a transcript from Claude Code 2.1.302', () => {
+    const output = { type: 'user', uuid: 'shell-output', version: '2.1.302', message: { role: 'user',
+      content: '<bash-stdout>&lt;</bash-stdout><bash-stderr>warning</bash-stderr>' } };
+    expect(projectClaudeJsonlLineToDirectMessages({ fileRelPath: 'projects/session.jsonl', lineStartOffsetBytes: 0, lineValue: output }))
+      .toMatchObject([{ messageRole: 'agent', raw: { role: 'agent', content: {
+        data: { type: 'message', message: '```\n&lt;\nwarning\n```' } } } }]);
+  });
+
+  it('shows nothing for a shell command that printed nothing', () => {
+    const output = { type: 'user', uuid: 'shell-output', message: { role: 'user', content: '<bash-stdout></bash-stdout><bash-stderr></bash-stderr>' } };
+    expect(classifyClaudeNativeTranscriptRow(output).lifecycle).toEqual({ kind: 'shell_output' });
+    expect(projectClaudeJsonlLineToDirectMessages({ fileRelPath: 'projects/session.jsonl', lineStartOffsetBytes: 0, lineValue: output })).toEqual([]);
   });
 
   it.each([

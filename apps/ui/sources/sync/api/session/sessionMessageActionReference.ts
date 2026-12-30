@@ -39,6 +39,7 @@ function readMessageContentContext(authority: ServerAccountRequestAuthority, ses
 /** One exact transcript read, opened with this App's Session context and kept out of the store. */
 export async function readMessageActionTranscriptRow(input: ScopedMessageActionRead & Readonly<{
     mode: SessionEncryptionMode;
+    agentId: string | null;
 }>): Promise<readonly Message[]> {
     return runWithServerAccountScopeRequestGuard({ ...input, staleError: () => new Error('Message Action scope retired') },
         guard => runWithServerRequestAuthorityForServerAccountScope({ scope: input.scope, activeRequest: serverFetch }, async authority => {
@@ -49,7 +50,7 @@ export async function readMessageActionTranscriptRow(input: ScopedMessageActionR
             guard.check();
             if (opened?.status !== 'ready') return [];
             const normalized = normalizeRawMessage(row.id, row.localId ?? null, row.createdAt, opened.value, {
-                seq: row.seq, messageRole: row.messageRole ?? undefined, sidechainId: row.sidechainId ?? undefined,
+                seq: row.seq, agentId: input.agentId, messageRole: row.messageRole ?? undefined, sidechainId: row.sidechainId ?? undefined,
             });
             return normalized ? reducer(createReducer(), [normalized]).messages : [];
         }));

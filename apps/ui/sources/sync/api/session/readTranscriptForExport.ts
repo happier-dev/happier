@@ -17,6 +17,7 @@ import { readTranscriptExecutionRunToolFields } from '@/sync/domains/session/sub
 
 export type HostedTranscriptExport = Readonly<{
     sessionId: string;
+    agentId?: string | null;
     seqs?: readonly number[];
     format: TranscriptExportFormat;
     encryptionMode: 'plain' | 'e2ee';
@@ -79,6 +80,7 @@ export async function readTranscriptForExport(params: HostedTranscriptExport): P
         const openedParts = new Map<string, { shell: unknown; output: SessionToolOutputOpenResult }>();
         const result = await runSessionMessagesPagePipeline({
             sessionId: params.sessionId,
+            agentId: params.agentId,
             sessionEncryptionMode: params.encryptionMode,
             page: { direction: 'older', scope: 'all', beforeSeq, requestPath },
             prefetchedPage,

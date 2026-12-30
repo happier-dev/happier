@@ -6,6 +6,10 @@ import type { OnOpenedToolOutput } from '@/sync/encryption/sessionEncryption';
 import { createSessionEncryptionUnavailableError } from '@/sync/encryption/sessionEncryptionUnavailableError';
 import { applyTranscriptAccountActorMetadata, qualifyTranscriptAccountActor } from "@happier-dev/session-core/messages";
 import { registerSessionMessageReactionPage, publishSessionMessagePageReactions, type SessionMessageReactionPage, type SessionReactionEncryption } from '@/sync/api/session/sessionMessageReactions';
+import { readRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
+import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import { readSessionRowPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { isLegacyMemoryArtifactTranscriptRow } from './legacyMemoryArtifactTranscriptRows';
 import {
@@ -16,6 +20,7 @@ import { writeSyncDebugLog } from '@/sync/runtime/syncDebugLogging';
 import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
 import {
     createRawMessageNormalizationSequenceState,
+    isPossibleClaudeRelayedShellRow,
     normalizeAdmittedRawMessageInSequence,
     normalizeRawMessageInSequence,
     type AdmittedRawRecord,
@@ -59,6 +64,7 @@ export type MessageDecryptBatchOptions = {
 };
 
 export type SessionMessagesPageOptions = MessageDecryptBatchOptions & {
+    hydrateSessionAgent?: () => Promise<string | null>;
     reactionLifetime?: ServerAccountScopeLifetime | null;
     isHistoricalSessionDemandCurrent?: () => boolean;
     signal?: AbortSignal;
@@ -429,6 +435,7 @@ function skippedSupersededResult(direction: MessagePageDirection): SessionMessag
 
 type SessionMessagesPagePipelineParams = {
     sessionId: string;
+    agentId?: string | null;
     purpose: MessagePagePurpose;
     page: SessionMessagesPageRequest;
     prefetchedPage?: SessionMessagesPageV1;
@@ -568,6 +575,22 @@ async function applySessionMessagesPage(
         return skippedSupersededResult(params.page.direction);
     }
 
+    const state = readRegisteredStorageState();
+    const session = state?.sessions[params.sessionId];
+    const sourceSession = session && (!params.serverId
+        || (session.serverId && areServerProfileIdentifiersEquivalent(session.serverId, params.serverId)))
+        ? session
+        : readSessionListRowForServerId(state?.sessionListRowsByServerId, params.serverId, params.sessionId);
+    let agentId = params.agentId !== undefined
+        ? params.agentId
+        : sourceSession ? readSessionRowPresentationAgentId(sourceSession) : null;
+    if (params.agentId === undefined && !agentId && params.hydrateSessionAgent
+        && decryptedMessages.some((message) => isPossibleClaudeRelayedShellRow(message?.content))) {
+        agentId = await params.hydrateSessionAgent();
+        if (!isCurrent()) return skippedMissingSessionResult(params.page.direction);
+        if (params.shouldContinue?.() === false) return skippedSupersededResult(params.page.direction);
+    }
+
     const normalizedMessages: NormalizedMessage[] = [];
     let unopenedMessageIds: Set<string> | undefined;
     const lifecycleEvents: TaskLifecycleEvent[] = [];
@@ -629,6 +652,7 @@ async function applySessionMessagesPage(
             const normalized = admittedRawRecord
                 ? normalizeAdmittedRawMessageInSequence({
                     id: decrypted.id,
+                    agentId,
                     localId: decrypted.localId,
                     createdAt: decrypted.createdAt,
                     admitted: admittedRawRecord,
@@ -637,6 +661,7 @@ async function applySessionMessagesPage(
                 }, normalizationState)
                 : normalizeRawMessageInSequence({
                     id: decrypted.id,
+                    agentId,
                     localId: decrypted.localId,
                     createdAt: decrypted.createdAt,
                     raw: rawRecord,

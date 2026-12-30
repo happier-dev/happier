@@ -16,6 +16,21 @@ function row(seq: number, text: string, sidechainId: string | null = null) {
 }
 
 describe('readTranscriptForExport', () => {
+    it('uses the supplied provider to export a shell command for an unopened Claude session', async () => {
+        const exported = await readTranscriptForExport({
+            sessionId: 'unopened-claude-session',
+            agentId: 'claude',
+            format: 'json',
+            encryptionMode: 'plain',
+            getSessionEncryption: () => null,
+            request: async () => Response.json({
+                messages: [row(1, '<bash-input>pwd</bash-input>')],
+                hasMore: false,
+            }),
+        });
+        expect(JSON.parse(exported.text)).toEqual([expect.objectContaining({ text: '!pwd' })]);
+    });
+
     it('requests only selected sequences and omits a selection the Home reports missing', async () => {
         const requested: string[] = [];
         const json = await readTranscriptForExport({

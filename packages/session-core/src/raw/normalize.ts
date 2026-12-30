@@ -1,6 +1,6 @@
 import { isStructuredAgentQuestion } from '@happier-dev/protocol/activity/agentRequestSummary';
 import { readWorkspaceWriteRefusalReasonV1 } from '@happier-dev/protocol/sessions/permissions/v1';
-import { readClaudeAssistantModelId } from '@happier-dev/protocol/agents/claude';
+import { formatClaudeShellOutputMarkdown, readClaudeAssistantModelId, readClaudeRelayedShellRow, readClaudeShellOutputText } from '@happier-dev/protocol/agents/claude';
 import { readReleasedOutputNonTranscriptRecordTypes } from '@happier-dev/agents/definitions/released-output-transcript-record-reader';
 import { createEmptyCanonicalTurnDiffSuppressionState, rememberSuppressedEmptyCanonicalTurnDiffCallId, shouldSuppressEmptyCanonicalTurnDiffToolResult } from '@happier-dev/protocol/sessions/messages/emptyCanonicalTurnDiffSuppression';
 import { resolveTranscriptBodySessionMessageRole } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
@@ -132,11 +132,13 @@ export type RawMessageNormalizationInput = Readonly<{
     raw: unknown;
     seq?: number | null;
     messageRole?: SessionMessageRole | null;
+    agentId?: string | null;
 }>;
 
 type RawMessageNormalizationOptions = Readonly<{
     seq?: number;
     messageRole?: SessionMessageRole | null;
+    agentId?: string | null;
     sidechainId?: string | null;
 }>;
 
@@ -519,6 +521,7 @@ export function normalizeAdmittedRawMessageInSequence(
         {
             seq: typeof input.seq === 'number' ? input.seq : undefined,
             messageRole: input.messageRole ?? undefined,
+            agentId: input.agentId,
             sidechainId: input.sidechainId ?? undefined,
         },
     );
@@ -548,6 +551,7 @@ export function normalizeRawMessageInSequence(
         {
             seq: typeof input.seq === 'number' ? input.seq : undefined,
             messageRole: input.messageRole ?? undefined,
+            agentId: input.agentId,
             sidechainId: input.sidechainId ?? undefined,
         },
     );
@@ -638,6 +642,17 @@ function normalizeRawMessageFromRaw(
     return normalizeParsedRawRecord(id, localId, createdAt, parsed.data as RawRecord, seq, sidechainId, opts);
 }
 
+/** Recognizes rows whose legacy Claude rendering depends on Session identity. */
+export function isPossibleClaudeRelayedShellRow(raw: unknown): boolean {
+    if (!isPlainRecord(raw) || raw.role !== 'user' || !isPlainRecord(raw.content)) return false;
+    if (raw.content.type !== 'text' || typeof raw.content.text !== 'string') return false;
+    return readClaudeRelayedShellRow({
+        text: raw.content.text,
+        agentId: 'claude',
+        sentFrom: isPlainRecord(raw.meta) ? raw.meta.sentFrom : undefined,
+    }) !== null;
+}
+
 function normalizeParsedRawRecord(
     id: string,
     localId: string | null,
@@ -684,16 +699,36 @@ function normalizeParsedRawRecord(
 
     if (raw.role === 'user' && isSessionToolAnswerDeliveryMeta(raw.meta)) return null;
 
-
-
     if (raw.role === 'user') {
+        // 0.2 CLIs relayed Claude shell rows verbatim. Current native transcripts are projected at the source.
+        const shellRow = readClaudeRelayedShellRow({
+            text: raw.content.text,
+            agentId: opts?.agentId,
+            sentFrom: raw.meta?.sentFrom,
+        });
+        if (shellRow?.kind === 'output') {
+            const output = readClaudeShellOutputText(shellRow);
+            if (output === null) return null;
+            const text = formatClaudeShellOutputMarkdown(output);
+            return {
+                id,
+                ...(seq !== undefined ? { seq } : {}),
+                localId,
+                createdAt,
+                role: 'agent',
+                content: [{ type: 'text', text, uuid: id, parentUUID: null }],
+                ...(sidechainId ? { sidechainId } : {}),
+                isSidechain: Boolean(sidechainId),
+                meta: { ...raw.meta, phase: 'commentary' },
+            };
+        }
         return {
             id,
             ...(seq !== undefined ? { seq } : {}),
             localId,
             createdAt,
             role: 'user',
-            content: raw.content,
+            content: shellRow ? { ...raw.content, text: shellRow.command } : raw.content,
             ...(sidechainId ? { sidechainId } : {}),
             isSidechain: Boolean(sidechainId),
             meta: readImportedUserMeta(raw, localId),
@@ -1184,7 +1219,7 @@ function normalizeParsedRawRecord(
                         parentUUID: null,
                         ...(peer ? { peer } : {}),
                     }],
-                    meta: raw.meta
+                    meta: raw.content.data.phase === 'commentary' ? { ...raw.meta, phase: 'commentary' } : raw.meta,
                 } satisfies NormalizedMessage;
             }
               if (raw.content.data.type === 'tool-call') {

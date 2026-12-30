@@ -16,6 +16,7 @@ import {
     type NormalizedMessage,
     type RawMessageNormalizationInput,
 } from "@happier-dev/session-core/raw";
+import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import { useAuth } from '@/auth/context/AuthContext';
 import type { ReducerState } from "@happier-dev/session-core/reducer";
 import { TranscriptList } from '@/components/sessions/transcript/TranscriptList';
@@ -277,7 +278,7 @@ function normalizePublicShareRawInputs(inputs: RawMessageNormalizationInput[]): 
 }
 
 
-async function normalizePlainPublicShareMessages(messages: ReadonlyArray<SessionMessageV1>): Promise<NormalizedMessage[]> {
+async function normalizePlainPublicShareMessages(messages: ReadonlyArray<SessionMessageV1>, agentId: string | null): Promise<NormalizedMessage[]> {
     const inputs: RawMessageNormalizationInput[] = [];
     for (const message of messages) {
         if (!message) continue;
@@ -290,6 +291,7 @@ async function normalizePlainPublicShareMessages(messages: ReadonlyArray<Session
             localId: message.localId ?? null,
             createdAt: message.createdAt,
             raw: content,
+            agentId,
             seq: normalizeMessageSeq(message),
             messageRole: message.messageRole ?? undefined,
         });
@@ -305,6 +307,7 @@ async function normalizePlainPublicShareMessages(messages: ReadonlyArray<Session
 async function normalizeEncryptedPublicShareMessages(
     sessionEncryption: SessionEncryption,
     messages: ReadonlyArray<SessionMessageV1>,
+    agentId: string | null,
 ): Promise<NormalizedMessage[] | null> {
     const decryptedMessages = await sessionEncryption.decryptMessages([...messages]);
     const inputs: RawMessageNormalizationInput[] = [];
@@ -315,6 +318,7 @@ async function normalizeEncryptedPublicShareMessages(
             localId: m.localId ?? null,
             createdAt: m.createdAt,
             raw: m.content,
+            agentId,
             seq: normalizeMessageSeq(m),
             messageRole: m.messageRole ?? undefined,
         });
@@ -556,7 +560,10 @@ export default memo(function PublicShareViewerScreen() {
                 : null;
 
             if (sessionEncryptionMode === 'plain') {
-                const normalized = await normalizePlainPublicShareMessages(shareMessages);
+                const normalized = await normalizePlainPublicShareMessages(shareMessages, readSessionPresentationAgentId({
+                    metadata: plainMetadata,
+                    metadataLayoutVersion: data.session.metadataLayoutVersion,
+                }));
                 if (!isCurrentLoad()) return;
 
                 setDataset({
@@ -616,6 +623,10 @@ export default memo(function PublicShareViewerScreen() {
                 const normalized = await normalizeEncryptedPublicShareMessages(
                     sessionEncryption,
                     shareMessages,
+                    readSessionPresentationAgentId({
+                        metadata: e2eeMetadata,
+                        metadataLayoutVersion: data.session.metadataLayoutVersion,
+                    }),
                 );
                 if (!isCurrentLoad()) return;
                 if (!normalized) {
@@ -709,12 +720,17 @@ export default memo(function PublicShareViewerScreen() {
             if (!pageMessages) {
                 return { loaded: 0, hasMore: true, status: 'retryable_error' };
             }
+            const agentId = readSessionPresentationAgentId({
+                metadata: current.decryptedMetadata,
+                metadataLayoutVersion: current.share.session.metadataLayoutVersion,
+            });
             const normalizedPage = current.sessionEncryption
                 ? await normalizeEncryptedPublicShareMessages(
                     current.sessionEncryption,
                     pageMessages,
+                    agentId,
                 )
-                : await normalizePlainPublicShareMessages(pageMessages);
+                : await normalizePlainPublicShareMessages(pageMessages, agentId);
             if (!isCurrentDataset()) {
                 return { loaded: 0, hasMore: true, status: 'not_ready' };
             }

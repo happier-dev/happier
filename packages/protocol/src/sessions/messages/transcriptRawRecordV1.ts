@@ -903,7 +903,12 @@ const RawAgentRecordSchema = lazyZodSchema(() => z
 
           const known = z.discriminatedUnion('type', [
             z.looseObject({ type: z.literal('reasoning'), message: z.string(), sidechainId: z.optional(z.string()) }),
-            z.looseObject({ type: z.literal('message'), message: z.string(), sidechainId: z.optional(z.string()) }),
+            z.looseObject({
+                type: z.literal('message'),
+                message: z.string(),
+                sidechainId: z.optional(z.string()),
+                phase: z.catch(z.optional(z.literal('commentary')), undefined),
+            }),
             z.looseObject({ type: z.literal('thinking'), text: z.string(), sidechainId: z.optional(z.string()) }),
             z.looseObject({
                 type: z.literal('tool-call'),

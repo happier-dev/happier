@@ -58,13 +58,15 @@ type ComputerMessage = Readonly<{ role: 'user' | 'agent'; text: string }>;
 
 /** Words of the Agent's own; its thinking and tool work aren't an answer. */
 const isAnswer = (message: NormalizedMessage) => message.role === 'agent'
+    && message.meta?.phase !== 'commentary'
     && message.content.some(part => part.type === 'text' && part.text.trim() !== '');
 
 /** `null` when the Home's prompts or answers can't be determined. */
-async function readHomeConversation(authority: ServerAccountRequestAuthority, session: ReadableSession, isCurrent: () => boolean): Promise<HomeConversation | null> {
+async function readHomeConversation(authority: ServerAccountRequestAuthority, session: ReadableSession, agentId: string, isCurrent: () => boolean): Promise<HomeConversation | null> {
     const readRows = async (role: 'user' | 'agent', beforeSeq?: number) => {
         const result = await runSessionMessagesPagePipeline({
             sessionId: session.id,
+            agentId,
             sessionEncryptionMode: session.encryptionMode === 'plain' ? 'plain' : 'e2ee',
             page: { direction: 'older', scope: 'main', beforeSeq,
                 requestPath: buildSessionMessagesPath({ sessionId: session.id, scope: 'main', roles: [role], beforeSeq }) },
@@ -103,7 +105,7 @@ async function readHomeConversation(authority: ServerAccountRequestAuthority, se
                 const isToolResultOrPeer = message.role === 'agent' && message.content.length > 0
                     && message.content.every(part => part.type === 'tool-result' || (part.type === 'text' && part.peer));
                 // 0.2 also stored some prompts, such as ones with pictures, in the Agent's output shape.
-                if (row.messageRole === 'user' && !isToolResultOrPeer) return null;
+                if (row.messageRole === 'user' && !isToolResultOrPeer && message.meta?.phase !== 'commentary') return null;
                 if (isAnswer(message)) answers.push(row.seq);
                 continue;
             }
@@ -233,7 +235,7 @@ async function readOriginal(account: ServerAccountScopeLifetime, authority: Serv
     link: ExternalSessionLink, signal: AbortSignal): Promise<DirectOriginal> {
     const machine = resolveServerScopedMachine(storage.getState(), account.scope.serverId, link.machineId);
     if (machine && resolveMachineReachability(account.scope, machine) === 'unreachable') return 'unreachable';
-    const home = await readHomeConversation(authority, session, () => !signal.aborted && account.isCurrent()).catch((error: unknown) => {
+    const home = await readHomeConversation(authority, session, link.agentId, () => !signal.aborted && account.isCurrent()).catch((error: unknown) => {
         if (isTemporaryHomeFailure(error)) throw error;
         // An unopened copy (including one whose key no longer works) stays protected.
         return null;

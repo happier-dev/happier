@@ -2,8 +2,9 @@ import { classifySessionEventDelivery, type SessionMessageObservationFactsV1 } f
 import { type SessionMessageV1} from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import type { NormalizedMessage, RawMessageNormalizationSequenceState } from "@happier-dev/session-core/raw";
 import { applyTranscriptAccountActorMetadata, qualifyTranscriptAccountActor } from "@happier-dev/session-core/messages";
-import { normalizeAdmittedRawMessage, normalizeAdmittedRawMessageInSequence, normalizeRawMessage, normalizeRawMessageInSequence } from "@happier-dev/session-core/raw";
+import { isPossibleClaudeRelayedShellRow, normalizeAdmittedRawMessage, normalizeAdmittedRawMessageInSequence, normalizeRawMessage, normalizeRawMessageInSequence } from "@happier-dev/session-core/raw";
 import { buildMessageSessionProjectionPatch, type MessageSessionProjectionPatch } from './messageSessionProjection';
+import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { readSessionFullPublicationUpdatedAt } from '@/sync/domains/session/sessionRuntimeObservation';
 
@@ -117,6 +118,7 @@ type HandleSessionMessageSocketUpdateParams = {
     shouldContinue?: () => boolean;
     getSessionEncryption: (sessionId: string) => SessionMessageEncryption | null;
     getSession: (sessionId: string) => Session | undefined;
+    hydrateSessionAgent?: (sessionId: string) => Promise<string | null>;
     getSessionProjection?: (sessionId: string) => Pick<Session, 'latestTurnStatus' | 'latestTurnStatusObservedAt'> | undefined;
     applySessions: (sessions: Array<Omit<Session, 'presence'> & { presence?: 'online' | number }>) => void;
     fetchSessions: () => void;
@@ -516,15 +518,15 @@ async function handleSessionMessageSocketUpdate(params: HandleSessionMessageSock
         if (params.shouldContinue?.() === false) {
             return;
         }
-        const sessionAfterRead = getSession(sessionId);
-        if (!sessionAfterRead) {
-            return;
+        let sessionForApply = getSession(sessionId);
+        if (!sessionForApply || !isCurrentDirectMessageUpdate()) return;
+        let agentId = readSessionPresentationAgentId(sessionForApply);
+        if (!agentId && params.hydrateSessionAgent && isPossibleClaudeRelayedShellRow(decrypted?.content)) {
+            agentId = await params.hydrateSessionAgent(sessionId);
+            if (params.shouldContinue?.() === false) return;
+            sessionForApply = getSession(sessionId);
+            if (!sessionForApply || !isCurrentDirectMessageUpdate()) return;
         }
-        // The decrypt boundary can let a newer page/socket row advance the
-        // shared watermark after the early route check. Recheck immediately
-        // before normalization and projection so the stale row has no effects.
-        if (!isCurrentDirectMessageUpdate()) return;
-        const sessionForApply = sessionAfterRead;
         const assembler = params.transcriptStreamSegmentAssembler;
         const revisionUpdatedAt = finiteNumber(rawMessage.updatedAt) ?? finiteNumber(rawMessage.createdAt);
         if (appendBase) {
@@ -570,11 +572,13 @@ async function handleSessionMessageSocketUpdate(params: HandleSessionMessageSock
                         createdAt: decrypted.createdAt,
                         admitted: admittedRawRecord,
                         seq: normalizedSeq,
+                        agentId,
                         sidechainId: rawMessage.sidechainId,
                         messageRole: decrypted.messageRole ?? undefined,
                     }, params.rawMessageNormalizationState)
                     : normalizeAdmittedRawMessage(decrypted.id, decrypted.localId, decrypted.createdAt, admittedRawRecord, {
                         seq: normalizedSeq,
+                        agentId,
                         sidechainId: rawMessage.sidechainId,
                         messageRole: decrypted.messageRole ?? undefined,
                     }))
@@ -585,11 +589,13 @@ async function handleSessionMessageSocketUpdate(params: HandleSessionMessageSock
                         createdAt: decrypted.createdAt,
                         raw: decrypted.content,
                         seq: normalizedSeq,
+                        agentId,
                         sidechainId: rawMessage.sidechainId,
                         messageRole: decrypted.messageRole ?? undefined,
                     }, params.rawMessageNormalizationState)
                     : normalizeRawMessage(decrypted.id, decrypted.localId, decrypted.createdAt, decrypted.content, {
                         seq: normalizedSeq,
+                        agentId,
                         sidechainId: rawMessage.sidechainId,
                         messageRole: decrypted.messageRole ?? undefined,
                     }));

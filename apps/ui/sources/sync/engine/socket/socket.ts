@@ -1225,6 +1225,7 @@ export async function handleSocketUpdate(params: {
     hydrateSessionById?: (sessionId: string, reason: SocketSessionHydrationReason) => void;
     invalidateSessionHydration?: (sessionId: string) => void;
     resetSessionTranscriptState?: (sessionId: string) => void;
+    hydrateSessionAgent?: (sessionId: string) => Promise<string | null>;
     applyMessages: (sessionId: string, messages: NormalizedMessage[]) => void;
     sessionReceivedMessages?: SessionReceivedMessages;
     onSessionVisible: (sessionId: string) => void;
@@ -1316,6 +1317,7 @@ export async function handleSocketUpdate(params: {
         hydrateSessionById,
         invalidateSessionHydration,
         resetSessionTranscriptState,
+        hydrateSessionAgent: params.hydrateSessionAgent,
         applyMessages,
         sessionReceivedMessages,
         onSessionVisible,
@@ -1365,6 +1367,7 @@ export async function handleUpdateContainer(params: {
     hydrateSessionById?: (sessionId: string, reason: SocketSessionHydrationReason) => void;
     invalidateSessionHydration?: (sessionId: string) => void;
     resetSessionTranscriptState?: (sessionId: string) => void;
+    hydrateSessionAgent?: (sessionId: string) => Promise<string | null>;
     applyMessages: (sessionId: string, messages: NormalizedMessage[]) => void;
     sessionReceivedMessages?: SessionReceivedMessages;
     onSessionVisible: (sessionId: string) => void;
@@ -1509,6 +1512,7 @@ export async function handleUpdateContainer(params: {
             shouldContinue: shouldContinueMessage,
             getSessionEncryption: (sessionId) => sessionContentReader?.getSessionEncryption(sessionId) ?? null,
             getSession: getSessionApplyBaseForSource,
+            hydrateSessionAgent: params.hydrateSessionAgent,
             getSessionProjection,
             applySessions: (sessions) => {
                 if (!shouldContinueMessage()) return;
@@ -1589,6 +1593,7 @@ export async function handleUpdateContainer(params: {
             shouldContinue: shouldContinueMessage,
             getSessionEncryption: (sessionId) => sessionContentReader?.getSessionEncryption(sessionId) ?? null,
             getSession: getSessionApplyBaseForSource,
+            hydrateSessionAgent: params.hydrateSessionAgent,
             getSessionProjection,
             applySessions: (sessions) => {
                 if (!shouldContinueMessage()) return;
