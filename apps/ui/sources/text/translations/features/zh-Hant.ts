@@ -17141,6 +17141,7 @@ const zhHant: ReviewWalkthroughTranslations = {
         reviewersReadRepository: '每位都閱讀了整個儲存庫。',
         reviewersReadComparison: '每位都閱讀了相同的變更。',
         reviewersReadPullRequest: '每位都閱讀了該拉取請求。',
+        reviewersReadDocument: '每位都閱讀了該文件。',
         fixedCount: ({ count }) => `已修正 ${count} 個`,
         reviewersDidntFinish: ({ names }) => `${names} 未完成`,
         reviewersFinishedOf: ({ count, total }) => `${total} 位審查者中有 ${count} 位已完成`,

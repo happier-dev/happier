@@ -17227,6 +17227,7 @@ const ca: ReviewWalkthroughTranslations = {
         reviewersReadRepository: 'Cadascun ha llegit tot el repositori.',
         reviewersReadComparison: 'Cadascun ha llegit els mateixos canvis.',
         reviewersReadPullRequest: 'Cadascun ha llegit la pull request.',
+        reviewersReadDocument: 'Cadascun ha llegit el document.',
         fixedCount: ({ count }) => `${count} corregides`,
         reviewersDidntFinish: ({ names, count }) => count === 1 ? `${names} no ha acabat` : `${names} no han acabat`,
         reviewersFinishedOf: ({ count, total }) => `${count} de ${total} revisors han acabat`,

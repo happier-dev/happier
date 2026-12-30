@@ -17270,6 +17270,7 @@ const ru: ReviewWalkthroughTranslations = {
         reviewersReadRepository: 'Каждый прочитал весь репозиторий.',
         reviewersReadComparison: 'Каждый прочитал одни и те же изменения.',
         reviewersReadPullRequest: 'Каждый прочитал pull request.',
+        reviewersReadDocument: 'Каждый прочитал документ.',
         fixedCount: ({ count }) => `Исправлено: ${count}`,
         reviewersDidntFinish: ({ names }) => `${names}: не завершено`,
         reviewersFinishedOf: ({ count, total }) => `${count} из ${total} рецензентов завершили`,

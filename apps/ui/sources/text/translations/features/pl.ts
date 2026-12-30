@@ -17260,6 +17260,7 @@ const pl: ReviewWalkthroughTranslations = {
         reviewersReadRepository: 'Każdy przeczytał całe repozytorium.',
         reviewersReadComparison: 'Każdy przeczytał te same zmiany.',
         reviewersReadPullRequest: 'Każdy przeczytał pull request.',
+        reviewersReadDocument: 'Każdy przeczytał dokument.',
         fixedCount: ({ count }) => `Naprawione: ${count}`,
         reviewersDidntFinish: ({ names, count }) => count === 1 ? `${names} nie ukończył(a)` : `${names} nie ukończyli`,
         reviewersFinishedOf: ({ count, total }) => `${count} z ${total} recenzentów ukończyło`,

@@ -78,6 +78,7 @@ const REVIEWERS_READ_KEYS = {
   repository: 'reviewWalkthrough.detail.reviewersReadRepository',
   comparison: 'reviewWalkthrough.detail.reviewersReadComparison',
   pull_request: 'reviewWalkthrough.detail.reviewersReadPullRequest',
+  document: 'reviewWalkthrough.detail.reviewersReadDocument',
 } as const satisfies Record<ReviewSubjectKindV1, string>;
 
 /** What the round's agents did, in one line ("Each read the same changes."). */

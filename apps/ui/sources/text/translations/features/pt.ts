@@ -17221,6 +17221,7 @@ const pt: ReviewWalkthroughTranslations = {
         reviewersReadRepository: 'Cada um leu o repositório inteiro.',
         reviewersReadComparison: 'Cada um leu as mesmas alterações.',
         reviewersReadPullRequest: 'Cada um leu o pull request.',
+        reviewersReadDocument: 'Cada um leu o documento.',
         fixedCount: ({ count }) => `${count} corrigido${count === 1 ? '' : 's'}`,
         reviewersDidntFinish: ({ names, count }) => count === 1 ? `${names} não terminou` : `${names} não terminaram`,
         reviewersFinishedOf: ({ count, total }) => `${count} de ${total} revisores terminaram`,

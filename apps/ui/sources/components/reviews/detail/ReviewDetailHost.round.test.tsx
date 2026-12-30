@@ -270,6 +270,20 @@ it('uses the same persisted reviewer results on the round, Runs, notice and Acti
   } finally { await screen.unmount(); }
 });
 
+it('says what the reviewers of a Document read', async () => {
+  fixture = await createSessionFilesViewFixture({ serverUrl: 'https://document-review.test' });
+  const { ReviewRoundRuns } = await import('./ReviewDetailHost');
+  const { t } = await import('@/text');
+  const screen = await fixture.render(<ReviewRoundRuns subjectKind="document"
+    scope={{ serverId: fixture.scope.serverId, accountId: 'alice' }}
+    round={{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: ['first'], reviewerDisplayNames: { first: 'Claude reviewer' },
+      runs: [], reviewerOutcomes: [{ reviewerId: 'first', outcome: 'completed' }] }}
+  />);
+  try {
+    expect(screen.getTextContent()).toContain(t('reviewWalkthrough.detail.reviewersReadDocument'));
+  } finally { await screen.unmount(); }
+});
+
 it('says a reviewer whose Agent is not signed in needs that, and leads to that Agent on its own Machine', async () => {
   fixture = await createSessionFilesViewFixture({ serverUrl: 'https://signed-out-reviewer.test' });
   const { ReviewRoundRuns } = await import('./ReviewDetailHost');

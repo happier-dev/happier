@@ -17120,6 +17120,7 @@ const zhHans: ReviewWalkthroughTranslations = {
         reviewersReadRepository: '每位都阅读了整个仓库。',
         reviewersReadComparison: '每位都阅读了相同的更改。',
         reviewersReadPullRequest: '每位都阅读了该拉取请求。',
+        reviewersReadDocument: '每位都阅读了该文档。',
         fixedCount: ({ count }) => `已修复 ${count} 个`,
         reviewersDidntFinish: ({ names }) => `${names} 未完成`,
         reviewersFinishedOf: ({ count, total }) => `${total} 位评审者中有 ${count} 位已完成`,

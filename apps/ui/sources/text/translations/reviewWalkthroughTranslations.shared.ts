@@ -417,6 +417,7 @@ export type ReviewWalkthroughTranslations = {
         reviewersReadRepository: string;
         reviewersReadComparison: string;
         reviewersReadPullRequest: string;
+        reviewersReadDocument: string;
         fixedCount: (params: Count) => string;
         reviewersDidntFinish: (params: Readonly<{ names: string; count: number }>) => string;
         reviewersFinishedOf: (params: Readonly<{ count: number; total: number }>) => string;
@@ -911,6 +912,7 @@ export const en: ReviewWalkthroughTranslations = {
         reviewersReadRepository: 'Each read the whole repository.',
         reviewersReadComparison: 'Each read the same changes.',
         reviewersReadPullRequest: 'Each read the pull request.',
+        reviewersReadDocument: 'Each read the document.',
         fixedCount: ({ count }) => `${count} fixed`,
         reviewersDidntFinish: ({ names }) => `${names} didn’t finish`,
         reviewersFinishedOf: ({ count, total }) => `${count} of ${total} reviewers finished`,

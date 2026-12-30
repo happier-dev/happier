@@ -17180,6 +17180,7 @@ const ja: ReviewWalkthroughTranslations = {
         reviewersReadRepository: 'それぞれがリポジトリ全体を読みました。',
         reviewersReadComparison: 'それぞれが同じ変更を読みました。',
         reviewersReadPullRequest: 'それぞれがプルリクエストを読みました。',
+        reviewersReadDocument: 'それぞれがドキュメントを読みました。',
         fixedCount: ({ count }) => `${count}件修正済み`,
         reviewersDidntFinish: ({ names }) => `${names}は完了しませんでした`,
         reviewersFinishedOf: ({ count, total }) => `${total} 人中 ${count} 人のレビュアーが完了`,
