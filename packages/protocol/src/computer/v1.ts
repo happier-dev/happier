@@ -243,6 +243,7 @@ export const ComputerCaptureResponseV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({
     ...IdentityShape, status: z.literal('captured'), captureId: IdSchema,
     geometry: ComputerCaptureGeometryV1Schema,
+    targetLabel: z.optional(IdSchema),
     media: z.required(SessionImageMediaReferenceV1Schema, { file: true }),
   }),
   z.strictObject({

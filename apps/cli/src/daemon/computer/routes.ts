@@ -365,7 +365,9 @@ export function createComputerRoutes(input: Readonly<{machineId: string; machine
           if (source.sourceIdentity.kind === 'machine-person') return { ...identity, status: 'captured',
             captureId: observed.captureId, geometry: observed.geometry,
             frame: { mimeType: 'image/png', base64: observed.png.toString('base64') } };
-          return media?.ok ? { ...identity, status: 'captured', captureId: observed.captureId, geometry: observed.geometry, media: media.media }
+          const targetLabel = source.title.trim() || source.appName?.trim();
+          return media?.ok ? { ...identity, status: 'captured', captureId: observed.captureId, geometry: observed.geometry,
+            ...(targetLabel ? { targetLabel } : {}), media: media.media }
             : { ...identity, status: 'failed', code: media?.disabledReason ?? 'capture_failed' };
         }
         if (actionId === 'computer.input') {
