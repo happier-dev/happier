@@ -10,22 +10,25 @@ export function normalizeEnvVarKeyForPlatform(
   return platform === 'win32' ? trimmed.toLowerCase() : trimmed;
 }
 
-/** Strip all spellings of a withheld variable, including on POSIX. */
+/** Strip all spellings of a withheld variable, including on POSIX, and return the spellings removed. */
 export function deleteEnvVarKeys(
   env: NodeJS.ProcessEnv,
   keys: readonly string[] | undefined,
-): void {
+): string[] {
   const normalizedKeys = new Set(
     (keys ?? [])
       .map((key) => key.trim().toLowerCase())
       .filter((key) => key.length > 0),
   );
-  if (normalizedKeys.size === 0) return;
+  const removed: string[] = [];
+  if (normalizedKeys.size === 0) return removed;
   for (const key of Object.keys(env)) {
     if (normalizedKeys.has(key.trim().toLowerCase())) {
       delete env[key];
+      removed.push(key);
     }
   }
+  return removed;
 }
 
 /**
