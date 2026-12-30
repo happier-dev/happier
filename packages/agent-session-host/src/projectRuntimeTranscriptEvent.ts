@@ -499,7 +499,7 @@ export type RuntimeTurnChangeSetPublication = Readonly<{
   /** Host-private evidence: opaque tools count even when they report no file paths. */
   hasToolActivity?: boolean;
   onTurnRowCommitted?: TurnRowReceipt;
-  onTurnChangeFacts?: (facts: Readonly<{ turnId: string; changedFiles: boolean | null }>) => void;
+  onTurnChangeFacts?: (facts: Readonly<{ turnId: string; changedFiles: boolean | null; committed?: true }>) => void;
   admission?: CommittedTranscriptAdmission;
 }>;
 
@@ -525,6 +525,7 @@ export async function publishRuntimeTurnChangeSet(params: RuntimeTurnChangeSetPu
   // tool with unavailable SCM is unknown, never evidence of a clean turn.
   params.onTurnChangeFacts?.({
     turnId: params.turnChangeSet.turnId,
+    ...(params.turnChangeSet.repositoryCheckpoint?.turnCommitSha ? { committed: true } : {}),
     changedFiles: params.turnChangeSet.files.length > 0 ? true
       : params.turnChangeSet.repositoryCheckpoint?.contentConfidence === 'exact' || params.hasToolActivity === false
         ? false : null,

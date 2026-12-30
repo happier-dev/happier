@@ -495,6 +495,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
     assistantTextRows: Map<string | null, string | undefined>;
     assistantMessageSeqs: Set<number>;
     changedFiles?: boolean | null;
+    committed?: boolean;
     failureMessageSeq?: number;
     /** The number of the event that ended this turn; its end waits for no later write. */
     endEventNumber?: number;
@@ -733,6 +734,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         if (mutation.action === 'complete' || mutation.action === 'fail') {
           mutation = { ...mutation, automationLifecycleFacts: {
             ...mutation.automationLifecycleFacts, changedFiles: turnState?.changedFiles ?? null,
+            ...(turnState?.committed ? { committed: true } : {}),
           } };
         }
         const settledMutation: RuntimeSessionTurnMutationV1 =
@@ -1308,6 +1310,9 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
     }
     const readyCapture = hostReadyCapture?.turnId === projectionTurnId ? hostReadyCapture
       : projectionTurnId ? runtimeTranscriptStateByTurnId.get(projectionTurnId)?.adoptedReadyCapture : undefined;
+    if (message.kind === 'turn-complete' || message.kind === 'turn-failed' || message.kind === 'turn-cancelled') {
+      repositoryCheckpointLifecycle?.observeTurnEnd(message.turnId);
+    }
     const projectedTranscript = projectRuntimeTranscript({
       session: params.session,
       provider: runtimeTranscriptProvider,
@@ -1315,7 +1320,11 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       normalizedToolTurnChangeTracker,
       toolNormalizationSource,
       publishTurnChangeSet: repositoryCheckpointLifecycle?.publishTurnChangeSet,
-      onTurnChangeFacts: ({ turnId, changedFiles }) => { readTurnTranscriptState(turnId).changedFiles = changedFiles; },
+      onTurnChangeFacts: ({ turnId, changedFiles, committed }) => {
+        const state = readTurnTranscriptState(turnId);
+        state.changedFiles = changedFiles;
+        state.committed = committed;
+      },
       onTurnRowCommitted: (turnId, sequence, isAssistantAnswer) => {
         const state = readTurnTranscriptState(turnId);
         if (isAssistantAnswer) state.assistantMessageSeqs.add(sequence);

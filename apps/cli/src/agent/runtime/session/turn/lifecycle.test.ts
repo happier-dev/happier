@@ -292,7 +292,7 @@ describe('createSessionTurnLifecycle', () => {
                 await lifecycle.drainAcceptedLifecycle();
                 const outcomes = mutations.filter(mutation => mutation.action === 'complete');
                 expect.soft(outcomes.map(mutation => mutation.automationLifecycleFacts)).toEqual([
-                    undefined, { testsFailed: true }, { prAction: 'opened', committed: true },
+                    undefined, { testsFailed: true }, { prAction: 'opened' },
                 ]);
                 expect(outcomes.filter(mutation => matchesAutomationSessionLifecycleFilter(
                     { v: 1, all: [{ field: '/testsFailed', op: 'eq', value: true }] }, mutation.automationLifecycleFacts,
@@ -305,75 +305,6 @@ describe('createSessionTurnLifecycle', () => {
             } finally { lifecycle.dispose(); }
         },
     );
-
-    it('publishes one content-free commit fact at turn end from successful Agent calls', async () => {
-        const sessionId = 'turn-commit-facts';
-        const mutations: SessionTurnMutationV1[] = [];
-        const lifecycle = createSessionTurnLifecycle({ session: {
-            sessionId,
-            enqueueSessionTurnMutation: mutation => { mutations.push(SessionTurnMutationV1Schema.parse(mutation)); },
-        } });
-        const observe = (event: Readonly<Record<string, unknown>>) => {
-            lifecycle.observeRuntimeEvent(canonicalRuntimeEvent({ sessionId, emittedAtMs: 1, ...event }));
-        };
-        const shell = (command: string, exitCode = 0, stdout?: string) => ({
-            toolName: 'Bash', input: { command }, output: stdout === undefined ? { exitCode } : { exitCode, stdout },
-        });
-        const action = (success: boolean) => ({
-            toolName: 'mcp__happier__action_execute', input: { actionId: 'scm.commit.create', input: { message: 'private' } },
-            output: { structuredContent: { ok: true, result: { success, commitSha: 'private' } } },
-        });
-        const turns = [
-            { turnId: 'alone', calls: [shell('git commit -m private')], committed: true },
-            { turnId: 'chained', calls: [shell('git add . && git -C "project folder" -c user.name=agent commit -m private'), shell('git commit --amend')], committed: true },
-            { turnId: 'failed', calls: [shell('git commit -m private', 1)], committed: false },
-            { turnId: 'dry-and-help', calls: [shell('git commit --dry-run'), shell('git commit -h')], committed: false },
-            { turnId: 'abbreviated-dry-run', calls: [shell('git commit --dry')], committed: false },
-            { turnId: 'piped', calls: [shell('git commit -m private | tail -3', 0,
-                '[topic/private 123abcd] private\n 1 file changed, 1 insertion(+)')], committed: true },
-            { turnId: 'semicolon', calls: [shell('git commit -m private; git log -1 missing-ref', 128,
-                '[main (root-commit) 234abcd] private')], committed: true },
-            { turnId: 'newline', calls: [{ ...shell('git commit -m private\ngit status'),
-                output: '[detached HEAD 345abcd] private\r\nHEAD detached at 345abcd' }], committed: true },
-            { turnId: 'piped-without-summary', calls: [shell('git commit -m private | tail -1', 0,
-                ' 1 file changed, 1 insertion(+)')], committed: false },
-            { turnId: 'echoed-command', calls: [shell('echo "git commit"; echo "[main 456abcd] private"', 0,
-                'git commit\n[main 456abcd] private')], committed: false },
-            { turnId: 'echoed-summary', calls: [shell('git commit -m private; echo "[main 456abcd] private"', 0,
-                '[main 456abcd] private')], committed: false },
-            { turnId: 'successful commit before a failed push', calls: [shell(
-                'git commit -m private && git push', 128, '[main 456abcd] work',
-            )], committed: true },
-            { turnId: 'skipped commit before replayed summary', calls: [shell(
-                'false && git commit; cat saved-summary.txt', 0, '[main 456abcd] old commit',
-            )], committed: false },
-            { turnId: 'commit followed by unrelated output without own status', calls: [shell(
-                'git commit; cat saved-summary.txt', 0, '[main 456abcd] old commit',
-            )], committed: false },
-            { turnId: 'action', calls: [action(true)], committed: true },
-            { turnId: 'action-refused', calls: [action(false)], committed: false },
-            { turnId: 'no-commit', calls: [shell('git add .'), shell('./commit.sh')], committed: false },
-        ];
-        try {
-            for (const { turnId, calls } of turns) {
-                observe({ kind: 'turn-start', turnId });
-                for (const [index, { toolName, input, output }] of calls.entries()) {
-                    const toolCallId = `${turnId}-${index}`;
-                    observe({ kind: 'tool-call', turnId, toolCallId, toolName, input });
-                    observe({ kind: 'tool-result', turnId, toolCallId, output });
-                }
-                observe({ kind: 'turn-complete', turnId });
-            }
-            await lifecycle.drainAcceptedLifecycle();
-            expect(mutations.filter(mutation => mutation.action === 'begin').every(mutation =>
-                !('automationLifecycleFacts' in mutation))).toBe(true);
-            expect(mutations.flatMap(mutation => mutation.action === 'complete'
-                ? [[mutation.turnId, mutation.automationLifecycleFacts]] : [])).toEqual(
-                turns.map(({ turnId, committed }) => [turnId, committed ? { committed: true } : undefined]));
-        } finally {
-            lifecycle.dispose();
-        }
-    });
 
     it('reports how full the context is and what the Agent did to a pull request when the turn ends', async () => {
         const mutations: SessionTurnMutationV1[] = [];

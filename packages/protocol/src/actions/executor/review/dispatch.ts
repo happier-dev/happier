@@ -595,6 +595,9 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
           && cause.evidence.sourceSessionId === resolvedSource.sessionId
           && cause.evidence.sourceTurnId === resolvedSource.turnId
           ? cause.evidence.event : undefined;
+        if (automaticTurn === 'turnCommitted' && resolvedSource?.kind === 'turnCheckpoint') {
+          selectedSource = { ...resolvedSource, evidenceMode: 'committed' };
+        }
         const needsComparison = !reviewInput.reviewRound && Boolean(selectedSource || reviewInput.comparisonId);
         const comparisonTarget = needsComparison || needsWorkflowProject
           ? await resolveReviewComparisonTargetV1(deps, ctx, placeSessionId, actionId, executeHostChild,
@@ -647,11 +650,9 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
           workflowComposition ? readReviewReviewerIdentitiesV1(reviewInput, ctx, executeHostChild) : undefined,
         ]);
         initialComparison = capturedComparison;
-        // The trigger retains the turn identity. Only capture knows whether the turn has reviewable changes.
-        if (automaticTurn && comparisonCwd && capturedComparison && !capturedComparison.inventory.files.length
-          && (automaticTurn === 'turnCommitted' || capturedComparison.inventory.state !== 'complete')) {
-          const fallbackSource = automaticTurn === 'turnCommitted' ? { kind: 'commit', commit: 'HEAD' } as const
-            : await resolveReviewComparisonSourceV1({ changeType: 'uncommitted', base: reviewInput.base });
+        if (automaticTurn === 'parentTurnCompleted' && comparisonCwd && capturedComparison
+          && !capturedComparison.inventory.files.length && capturedComparison.inventory.state !== 'complete') {
+          const fallbackSource = await resolveReviewComparisonSourceV1({ changeType: 'uncommitted', base: reviewInput.base });
           initialComparison = await captureReviewComparisonV1({ ctx, executeHostChild }, {
             cwd: comparisonCwd,
             source: fallbackSource,

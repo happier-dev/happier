@@ -116,18 +116,17 @@ up a habit for your Account. To set it for one Session, open the Session’s
 choose **Each turn**, **Each commit**, or **Off**. To edit a saved Account habit,
 open **Workflows** → **Review and converge** → **When** and select its trigger.
 
-Both cadences use the triggering turn’s comparison if it contains files.
-**Each turn** uses pending changes if that comparison is empty and incomplete.
-A complete comparison with no changes starts no review. **Each commit** runs
-at the end of a turn when the Agent made a successful commit through a visible
-`git commit` command or Happier’s commit Action. If the turn comparison contains
-no files, it uses the latest commit in the Session’s checkout, even if the Agent
-made several commits in that turn. If that comparison also has no changes, no
-reviewers start.
+**Each turn** uses the triggering turn’s comparison if it contains files. It
+uses pending changes if that comparison is empty and incomplete. A complete
+comparison with no changes starts no review.
 
-Commits inside scripts and quiet commits followed by another command may go
-undetected. For those commits or ones you make with your own **Commit** button,
-you can start a Review manually.
+**Each commit** reviews the last commit added to the Session checkout’s Git
+reflog during a turn that used tools, compared with its first parent. This
+includes commits, amends, and merge commits made through the terminal or the
+Commit Action. During a tool-using turn, a commit another writer makes in the
+same Session checkout may trigger an extra Review. Checking out another branch
+afterwards keeps the recorded commit. A checkout, reset, pull, or commit in
+another linked checkout does not trigger a review on its own.
 
 ## Set pull request review rules
 

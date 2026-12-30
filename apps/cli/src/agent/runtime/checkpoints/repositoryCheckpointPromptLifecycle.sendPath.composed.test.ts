@@ -116,6 +116,8 @@ describe('repository checkpoint on the send path', () => {
                 const { command } = operation;
                 return await gitProcesses({ bin: command.bin, cwd: command.cwd, args: command.args,
                     ...(command.stdin !== undefined ? { stdin: command.stdin } : {}),
+                    // The exec service writes binary output to the path owned by the runner.
+                    ...(command.output ? { stdoutFilePath: command.output.path } : {}),
                     ...(command.env ? { env: Object.fromEntries(Object.entries(command.env).map(([key, value]) => [key, value ?? undefined])) } : {}) });
             };
             return decodeRunnerDaemonPluginServiceWireValueV1(encodeRunnerDaemonPluginServiceWireValueV1(await reply()));
@@ -126,6 +128,7 @@ describe('repository checkpoint on the send path', () => {
             scmCheckpointPhaseRunner: createRunnerDaemonScmCheckpointPhaseRunner({ dispatch, requestBase }),
         };
         const messages: ACPMessageData[] = [];
+        const commits: Array<true | undefined> = [];
         const session = createMutableApiSessionClientFixture({ overrides: { sessionId: 'checkpoint-op',
             async enqueueAgentMessageCommitted(_provider, body) { messages.push(body); return { persisted: true, delivered: false }; } } });
         const lifecycle = createRepositoryCheckpointPromptLifecycle({ session, runtimeDirectory: dir, provider: 'codex', sessionIsNew: true,
@@ -143,6 +146,7 @@ describe('repository checkpoint on the send path', () => {
                 await lifecycle.onTurnStarted?.({ messageId: `message-${turn}`, turnId: `turn-${turn}`, sequence: turn * 10 });
                 await settle(`work-${turn}`);
                 if (turn === 2) {
+                    await git(dir, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-qm', 'Session commit');
                     await writeFile(join(dir, 'tracked.txt'), 'after\n');
                     await writeFile(join(dir, 'untracked.txt'), 'new\n');
                     await rename(join(dir, 'rename-me.txt'), join(dir, 'renamed.txt'));
@@ -153,7 +157,10 @@ describe('repository checkpoint on the send path', () => {
                     await commit(sub, 'inner 2');
                 }
                 await settle(`end-${turn}`);
-                await lifecycle.publishTurnChangeSet({ eventKind: 'turn-final', turnChangeSet: {
+                lifecycle.observeTurnEnd(`turn-${turn}`);
+                await lifecycle.publishTurnChangeSet({ eventKind: 'turn-final', hasToolActivity: true,
+                    onTurnChangeFacts: ({ committed }) => { commits.push(committed); },
+                    turnChangeSet: {
                     sessionId: session.sessionId, turnId: `turn-${turn}`, seqRange: { startSeqInclusive: turn * 10, endSeqInclusive: turn * 10 + 1 },
                     status: 'completed', provider: 'codex', derivedAt: 1, files: [] } });
             }
@@ -165,7 +172,7 @@ describe('repository checkpoint on the send path', () => {
                 .map(file => ({ filePath: file.filePath, previousFilePath: file.previousFilePath ?? null, changeKind: file.changeKind,
                     source: file.source, binary: file.binary === true, diff: typeof file.unifiedDiff === 'string' && file.unifiedDiff.length > 0 }))
                 .sort((a, b) => a.filePath.localeCompare(b.filePath));
-            return { files, commands, roundTrips };
+            return { files, commits, commands, roundTrips };
         } finally {
             await lifecycle.onSessionEnd?.();
             await rm(dir, { recursive: true, force: true });
@@ -183,16 +190,24 @@ describe('repository checkpoint on the send path', () => {
 
     /** `write-tree` runs only when `add` touched the index; an untouched one keeps its known tree. */
     const expectSteadyTurnCommands = (commands: Awaited<ReturnType<typeof runCheckpointFixture>>['commands']) => {
-        expect({ send: commands['send-2']?.filter(name => name !== 'write-tree'), start: commands['start-2'], end: commands['end-2'] }).toEqual({
-            send: ['add'],
+        const end = commands['end-2'] ?? [];
+        // Git may preserve the source index on an empty commit. The cached tree then needs one rule check.
+        expect(end.filter(name => name === 'diff-tree').length).toBeLessThanOrEqual(1);
+        expect({
+            send: commands['send-2']?.filter(name => name !== 'write-tree').sort(),
+            start: commands['start-2'],
+            end: end.filter(name => name !== 'diff-tree'),
+        }).toEqual({
+            send: ['add', 'log', 'reflog'],
             start: ['update-ref'],
-            end: ['add', 'write-tree', 'diff-tree', 'diff'],
+            end: ['reflog', 'log', 'add', 'write-tree', 'diff'],
         });
     };
 
     it('[p03.CHECKPOINT-OP] runs each checkpoint as a few Git processes and keeps the card', async () => {
-        const { files, commands } = await runCheckpointFixture('per-command');
+        const { files, commits, commands } = await runCheckpointFixture('per-command');
         expect(files).toEqual(EXPECTED_CARD);
+        expect(commits).toEqual([undefined, true]);
         // A steady-state turn: one discovery while idle, then three short Git sequences.
         expectSteadyTurnCommands(commands);
         expect(commands['work-2'] ?? []).toEqual([]);
@@ -202,10 +217,13 @@ describe('repository checkpoint on the send path', () => {
     });
 
     it('[p03.CHECKPOINT-OP-2] runs each checkpoint phase as one daemon operation and keeps the card', async () => {
-        const { files, commands, roundTrips } = await runCheckpointFixture('daemon-phase');
+        const { files, commits, commands, roundTrips } = await runCheckpointFixture('daemon-phase');
         expect(files).toEqual(EXPECTED_CARD);
-        expect({ send: roundTrips['send-2'], start: roundTrips['start-2'], end: roundTrips['end-2'] }).toEqual({
-            send: ['host_scm.checkpoint_v1'], start: ['host_scm.run_v1'], end: ['host_scm.checkpoint_v1'],
+        expect(commits).toEqual([undefined, true]);
+        expect({ send: roundTrips['send-2']?.sort(), start: roundTrips['start-2'], end: roundTrips['end-2'] }).toEqual({
+            send: ['host_scm.checkpoint_v1', 'host_scm.run_v1', 'host_scm.run_v1'],
+            start: ['host_scm.run_v1'],
+            end: ['host_scm.run_v1', 'host_scm.run_v1', 'host_scm.checkpoint_v1'],
         });
         // The same Git processes, now local to the daemon.
         expectSteadyTurnCommands(commands);

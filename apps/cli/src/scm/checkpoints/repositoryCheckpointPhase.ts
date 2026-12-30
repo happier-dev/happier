@@ -20,7 +20,9 @@ export async function runRepositoryCheckpointPhaseHere(request: RepositoryCheckp
         ...(options.scmCommandRunner ? { scmCommandRunner: options.scmCommandRunner } : {}),
         ...(request.repository.checkpointGitPaths ? { checkpointGitPaths: request.repository.checkpointGitPaths } : {}),
     };
-    const captured = await gitCheckpointAdapter.capture({ context, checkpointRef: request.checkpointRef });
+    const captured = await gitCheckpointAdapter.capture({
+        context, checkpointRef: request.checkpointRef,
+    });
     const capturedAtMs = performance.timeOrigin + performance.now();
     options.onCaptured?.();
     if (!captured.success || !request.diff) return { captured, capturedAtMs };

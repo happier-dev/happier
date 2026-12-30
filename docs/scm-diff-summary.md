@@ -89,6 +89,15 @@ In unreleased 0.3, **All changes** opens the current comparison for the same
 admitted pull request. Replaying a Workflow request for that round opens its
 retained comparison by identity.
 
+In unreleased 0.3, a Review triggered by a completed turn's commit reads the
+Git commit recorded by that turn's final checkpoint. SCM compares that commit
+with its parent and retains the resolved comparison under the Review's existing
+identity. A missing checkpoint commit returns `CHECKPOINT_UNAVAILABLE` before
+creating a Review. Earlier Reviews remain available from their own retained
+comparisons. Prior checkpoints without an observed Git commit remain readable
+for other comparisons. Matching 0.3 hosts understand this checkpoint receipt
+field and the dedicated committed evidence selector.
+
 In unreleased 0.3, **Review new commits** resolves its stored path scope across
 all retained index pages before admitting the round. Missing page coverage or
 an incomplete Git path enumeration makes the baseline unavailable. Missing

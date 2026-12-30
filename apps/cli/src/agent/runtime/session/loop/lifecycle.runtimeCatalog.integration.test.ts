@@ -76,6 +76,10 @@ import { writeSessionExplicitStopV1ToMetadata } from '@happier-dev/protocol/sess
 import { createSessionDaemonAuthorityFixture } from '@/mcp/runtime/sessionDaemonAuthority.testkit';
 import { createAccountEncryptionCurrentnessRequestFixture, createMutableApiSessionClientFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createDeferred } from '@/testkit/async/deferred';
+import { createLocalScmRepositoryFixture, runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
+import { runWithScmAccountScope } from '@/scm/accountScope';
+import { createHostScmCommandRunner } from '@/scm/runtime';
+import { runRepositoryCheckpointPhaseHere } from '@/scm/checkpoints/repositoryCheckpointPhase';
 import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY, serializeConnectedServiceChildSelectionValues } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
 
 import { createLifecycleParams, createMetadata, machineMetadata } from './lifecycle.testkit';
@@ -134,9 +138,10 @@ import { sessionMcpAuthorizationHeaders, sessionMcpTestTransport } from '@/mcp/r
 const RETIRED_AGENT_RUNTIME_DAEMON_BRIDGE_TOKEN_FILE_ENV_KEY =
   'HAPPIER_AGENT_RUNTIME_DAEMON_BRIDGE_TOKEN_FILE';
 
-const checkpointLifecycle = Object.freeze({});
+type CheckpointFactory = typeof import('@/agent/runtime/checkpoints/repositoryCheckpointPromptLifecycle')['createRepositoryCheckpointPromptLifecycle'];
+const checkpointLifecycle = Object.freeze({ observeTurnEnd: () => undefined });
 
-const checkpointFactory = vi.hoisted(() => vi.fn(() => checkpointLifecycle));
+const checkpointFactory = vi.hoisted(() => vi.fn<(...input: Parameters<CheckpointFactory>) => typeof checkpointLifecycle | ReturnType<CheckpointFactory>>(() => checkpointLifecycle));
 
 let nextRuntimeEventSequence = 0;
 
@@ -1875,6 +1880,69 @@ describe('runSessionLoopLifecycle daemon exact-turn custody', () => {
     } else {
       expect(transcriptMarkers).toEqual([cancelled ? 'turn_cancelled' : 'task_complete']);
     }
+  });
+
+  it.each([true, false])('publishes only with tool activity in a linked Session checkout (tools: %s)', async (hasToolActivity) => {
+    const { createRepositoryCheckpointPromptLifecycle } = await vi.importActual<{
+      createRepositoryCheckpointPromptLifecycle: CheckpointFactory;
+    }>('@/agent/runtime/checkpoints/repositoryCheckpointPromptLifecycle');
+    const { rootPath, trackedPath } = createLocalScmRepositoryFixture({
+      executable: 'git', repoMode: '.git', prefix: 'native-turn-commit-',
+    });
+    const cwd = `${rootPath}-linked`;
+    onTestFinished(async () => {
+      await rm(cwd, { force: true, recursive: true });
+      await rm(rootPath, { force: true, recursive: true });
+    });
+    runScmExecutable(rootPath, 'git', ['worktree', 'add', '-b', 'session-checkout', cwd]);
+    const base = createLifecycleParams();
+    const turnId = 'turn-native-checkout-commit';
+    const runtimeEventListeners = new Set<RuntimeTurnMessageHandler>();
+    const emit = (event: AgentSessionRuntimeEventV1): void => {
+      for (const listener of runtimeEventListeners) listener(event);
+    };
+    const scmCommandRunner = createHostScmCommandRunner({ isCurrent: () => true });
+    const runtime: SessionLoopLifecycleParams['runtime'] = {
+      ...base.runtime,
+      subscribeRuntimeEvents(listener) {
+        runtimeEventListeners.add(listener);
+        return () => { runtimeEventListeners.delete(listener); };
+      },
+      runScmCommand: scmCommandRunner,
+      runScmCheckpointPhase: (request, onCaptured) => runRepositoryCheckpointPhaseHere(request, { scmCommandRunner, onCaptured }),
+    };
+    await checkpointFactory.withImplementation(createRepositoryCheckpointPromptLifecycle, () =>
+      runWithScmAccountScope('native-turn-commit', () => runSessionLoopLifecycle({
+        ...base,
+        runtime,
+        hookRuntime: runtime,
+        runtimeDirectory: cwd,
+        deps: {
+          ...base.deps,
+          runPermissionModePromptLoopFn: async ({ checkpointLifecycle }) => {
+            await checkpointLifecycle?.onBeforePromptDispatch?.({ messageId: turnId });
+            await checkpointLifecycle?.onTurnStarted?.({ messageId: turnId, turnId, sequence: 1 });
+            emit(canonicalRuntimeEvent({ kind: 'turn-start', sessionId: base.session.sessionId, turnId, emittedAtMs: 1 }));
+            if (hasToolActivity) emit(canonicalRuntimeEvent({
+              kind: 'tool-call', sessionId: base.session.sessionId, turnId, emittedAtMs: 2,
+              toolCallId: 'native-turn-commit-tool', toolName: 'Bash', input: { command: 'git commit' },
+            }));
+            await writeFile(join(cwd, trackedPath), 'committed during the native turn\n');
+            runScmExecutable(cwd, 'git', ['add', '--', trackedPath]);
+            runScmExecutable(cwd, 'git', ['commit', '-m', 'Native turn checkout commit']);
+            if (hasToolActivity) emit(canonicalRuntimeEvent({
+              kind: 'tool-result', sessionId: base.session.sessionId, turnId, emittedAtMs: 3,
+              toolCallId: 'native-turn-commit-tool', isError: false, output: 'Native turn checkout commit',
+            }));
+            emit(canonicalRuntimeEvent({ kind: 'turn-complete', sessionId: base.session.sessionId, turnId, emittedAtMs: 4 }));
+          },
+        },
+      })));
+    const completed = vi.mocked(base.session.enqueueSessionTurnMutation!).mock.calls
+      .map(([mutation]) => mutation).find(mutation => mutation.action === 'complete' && mutation.turnId === turnId);
+    expect(completed).toBeDefined();
+    expect(completed?.action === 'complete' ? completed.automationLifecycleFacts?.committed : undefined)
+      .toBe(hasToolActivity ? true : undefined);
   });
 
   it('publishes the accepted begin and completion when the daemon has no matching marker', async () => {

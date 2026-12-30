@@ -1,4 +1,5 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
@@ -48,6 +49,10 @@ import { runWithRealGitScmRuntime } from '../../../../../packages/plugins/scm-gi
 import { activate as activateCodeRabbit } from '../../../../../packages/plugins/review-coderabbit/src/activate';
 import { PLUGIN_MANIFEST as CODERABBIT_MANIFEST } from '../../../../../packages/plugins/review-coderabbit/src/manifest';
 import { gitCheckpointAdapter, resolveGitCheckpointBackendContext } from '@/scm/checkpoints/gitCheckpointAdapter';
+import { SCM_COMMIT_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ScmCommitCreateResponseSchema } from '@happier-dev/protocol/scm';
+import { createRepositoryCheckpointPromptLifecycle } from '@/agent/runtime/checkpoints/repositoryCheckpointPromptLifecycle';
+import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { buildRepositoryCheckpointRefs } from '@/scm/checkpoints/refs';
 import { retainRepositoryCheckpointTurnEvidence } from '@/scm/checkpoints/sessionEvidence';
 import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testing/v1';
@@ -918,7 +923,7 @@ describe('Review captured comparison transport', () => {
       }
     }));
 
-  it('admits the selected real turn checkpoints without later worktree changes', async () => runWithScmAccountScope('review-capture-turn-test', async () => {
+  it('admits selected checkpoints with a legacy HEAD receipt without treating it as a turn commit', async () => runWithScmAccountScope('review-capture-turn-test', async () => {
     const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'review-selected-turn-' });
     const sessionId = globalThis.crypto.randomUUID();
     const turnId = 'selected-turn';
@@ -938,7 +943,7 @@ describe('Review captured comparison transport', () => {
         provider: 'agent', derivedAt: 1, files: [], repositoryCheckpoint: {
           version: 1, scopeId, startRef: refs.turnStart.ref, finalRef: refs.turnFinal.ref,
           baseRefSource: 'turn_start', contentConfidence: 'exact', attributionScope: 'shared_worktree',
-          receipts: [...before.receipts, ...after.receipts],
+          receipts: [...before.receipts, ...after.receipts.map(receipt => ({ ...receipt, headCommitSha: fixture.headCommit }))],
         },
       } });
       await writeFile(join(fixture.rootPath, 'unrelated.txt'), 'later worktree change\n');
@@ -964,6 +969,9 @@ describe('Review captured comparison transport', () => {
       });
       const source = { kind: 'turnCheckpoint' as const, sessionId, turnId, evidenceMode: 'reconciled' as const };
       const reviewInput = { sessionId, cwd: fixture.rootPath, source, instructions: 'Review only the selected turn.', reviewers: [reviewer] };
+      expect(await executor.execute('review.start', { ...reviewInput, source: { ...source, evidenceMode: 'committed' } },
+        { surface: 'ui' })).toMatchObject({ ok: false, errorCode: 'CHECKPOINT_UNAVAILABLE' });
+      expect(bindings).toHaveLength(0);
       expect(await executor.execute('review.start', reviewInput, { surface: 'ui' })).toMatchObject({ ok: true });
       const binding = bindings[0]!;
       const capture = (await records.read(binding.reviewId))?.rounds[0]?.comparisonCapture?.input;
@@ -983,15 +991,36 @@ describe('Review captured comparison transport', () => {
     }
   }));
 
-  it.each([
-    { name: 'commit-only turn', event: 'turnCommitted', snapshot: 'commitOnly', expectedKind: 'commit', expectedPath: 'committed.txt' },
-    { name: 'commit turn with captured edits', event: 'turnCommitted', snapshot: 'edit', expectedKind: 'turnCheckpoint', expectedPath: 'committed.txt' },
-    { name: 'missing Each commit snapshot', event: 'turnCommitted', expectedKind: 'commit', expectedPath: 'committed.txt' },
+  it.for([
+    { name: 'last of two terminal commits to the same file', event: 'turnCommitted', snapshot: 'twoTerminal', expectedKind: 'turnCheckpoint', expectedPath: 'committed.txt' },
+    { name: 'reftable terminal commit followed by a checkout', event: 'turnCommitted', snapshot: 'reftable', expectedKind: 'turnCheckpoint', expectedPath: 'committed.txt' },
+    { name: 'Commit Action followed by checkout to an unrelated branch', event: 'turnCommitted', snapshot: 'actionCheckout', expectedKind: 'turnCheckpoint', expectedPath: 'committed.txt' },
+    { name: 'terminal commit followed by checkout to an unrelated branch', event: 'turnCommitted', snapshot: 'terminalCheckout', expectedKind: 'turnCheckpoint', expectedPath: 'committed.txt' },
+    { name: 'commit followed by additional edits', event: 'turnCommitted', snapshot: 'edit', expectedKind: 'turnCheckpoint', expectedPath: 'committed.txt' },
+    { name: 'missing commit checkpoint', event: 'turnCommitted', expectedFailure: 'CHECKPOINT_UNAVAILABLE' },
+    { name: 'pruned checkpoint commit', event: 'turnCommitted', snapshot: 'pruned', expectedFailure: 'CHECKPOINT_UNAVAILABLE' },
+    { name: 'checkpoint commit at a shallow boundary with an unavailable parent', event: 'turnCommitted', snapshot: 'shallowBoundary', expectedFailure: 'CHECKPOINT_UNAVAILABLE' },
     { name: 'missing Each turn snapshot', event: 'parentTurnCompleted', expectedKind: 'workingTree', expectedPath: 'pending.txt' },
-    { name: 'empty Each commit fallback', event: 'turnCommitted' },
+    { name: 'terminal commit after a Commit Action', event: 'turnCommitted', snapshot: 'actionThenTerminal', expectedKind: 'turnCheckpoint', expectedPath: 'committed.txt' },
+    { name: 'person commits in the same folder during a tool-free turn', event: 'turnCommitted', snapshot: 'person', expectedFailure: 'CHECKPOINT_UNAVAILABLE' },
+    { name: 'ambiguous starting reflog record', event: 'turnCommitted', snapshot: 'ambiguousReflogBoundary', expectedFailure: 'CHECKPOINT_UNAVAILABLE' },
+    { name: 'absent opening reflog record', event: 'turnCommitted', snapshot: 'absentReflogBoundary', expectedFailure: 'CHECKPOINT_UNAVAILABLE' },
+    { name: 'shared-branch fallback with an absent files HEAD log at turn start', event: 'turnCommitted', snapshot: 'sharedBranchMissingStart', expectedFailure: 'CHECKPOINT_UNAVAILABLE' },
+    { name: 'shared-branch fallback with an absent reftable HEAD log at turn end', event: 'turnCommitted', snapshot: 'sharedBranchMissingEndReftable', expectedFailure: 'CHECKPOINT_UNAVAILABLE' },
+    { name: 'expired starting reflog record', event: 'turnCommitted', snapshot: 'expiredReflogBoundary', expectedFailure: 'CHECKPOINT_UNAVAILABLE' },
+    { name: 'commit against a longer reflog history', event: 'turnCommitted', snapshot: 'longHistory', expectedKind: 'turnCheckpoint', expectedPath: 'committed.txt' },
+    { name: 'terminal commit in a linked checkout', event: 'turnCommitted', snapshot: 'linkedTerminal', expectedFailure: 'CHECKPOINT_UNAVAILABLE' },
+    { name: 'Commit Action in a linked checkout', event: 'turnCommitted', snapshot: 'linkedAction', expectedFailure: 'CHECKPOINT_UNAVAILABLE' },
+    { name: 'checkout and reset without a commit in the turn', event: 'turnCommitted', snapshot: 'moved', expectedFailure: 'CHECKPOINT_UNAVAILABLE' },
+    { name: 'fast-forward pull without a commit in the turn', event: 'turnCommitted', snapshot: 'pull', expectedFailure: 'CHECKPOINT_UNAVAILABLE' },
+    { name: 'a fast-forward merge without a commit in the turn', event: 'turnCommitted', snapshot: 'fastForwardMerge', expectedFailure: 'CHECKPOINT_UNAVAILABLE' },
+    { name: 'a commit after native turn completion', event: 'turnCommitted', snapshot: 'afterTurn', expectedFailure: 'CHECKPOINT_UNAVAILABLE' },
+    { name: 'merge commit created by pull', event: 'turnCommitted', snapshot: 'pullMerge', expectedFailure: 'CHECKPOINT_UNAVAILABLE' },
+    { name: 'merge commit from the terminal', event: 'turnCommitted', snapshot: 'merge', expectedKind: 'turnCheckpoint', expectedPath: 'committed.txt' },
+    { name: 'amend commit from the terminal', event: 'turnCommitted', snapshot: 'amend', expectedKind: 'turnCheckpoint', expectedPath: 'committed.txt' },
     { name: 'empty Each turn fallback', event: 'parentTurnCompleted' },
     { name: 'manually selected missing snapshot', event: null, expectedKind: 'turnCheckpoint' },
-  ] as const)('starts Review with the right comparison for a $name', async scenario =>
+  ] as const)('starts Review with the right comparison for a $name', async (scenario, context) =>
     runWithScmAccountScope('review-automatic-turn-scope', () => runWithRealGitScmRuntime(async () => {
       const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'review-automatic-turn-' });
       const { rootPath: cwd } = fixture;
@@ -1001,36 +1030,211 @@ describe('Review captured comparison transport', () => {
       const captures = new Map<string, ScmComparison>();
       const bindings: { reviewId: string; roundOrdinal: number }[] = [];
       const records = createInMemoryReviewRecordPortV1();
-      try {
-        const scopeId = `${sessionId}:${cwd}`;
-        const { turnStart, turnFinal } = buildRepositoryCheckpointRefs({ scopeId, turnId });
-        const context = await resolveGitCheckpointBackendContext({ cwd });
-        if (!context || !turnStart || !turnFinal) throw new Error('Real checkpoint fixture unavailable');
-        const shouldCommit = scenario.event === 'turnCommitted' && 'expectedPath' in scenario;
-        const snapshot = 'snapshot' in scenario ? scenario.snapshot : undefined;
-        async function editCommittedFile() {
-          await writeFile(join(cwd, 'committed.txt'), 'edited by the agent\n');
-          runScmExecutable(cwd, 'git', ['add', '--', 'committed.txt']);
-        }
-        // In the commit-only case, the edit is already present before the turn starts.
-        if (shouldCommit && snapshot !== 'edit') await editCommittedFile();
-        const before = snapshot && await gitCheckpointAdapter.capture({ context, checkpointRef: turnStart });
-        if (snapshot === 'edit') await editCommittedFile();
-        if (shouldCommit) runScmExecutable(cwd, 'git', ['commit', '-m', 'commit the previous edit']);
-        if (scenario.event === 'turnCommitted' && !shouldCommit) {
-          runScmExecutable(cwd, 'git', ['commit', '--allow-empty', '-m', 'empty commit']);
-        }
-        if (before) {
-          const after = await gitCheckpointAdapter.capture({ context, checkpointRef: turnFinal });
-          if (!before.success || !after.success) throw new Error('Real checkpoint capture failed');
-          await retainRepositoryCheckpointTurnEvidence({ cwd, scopeId, turnChangeSet: {
-            sessionId, turnId, seqRange: { startSeqInclusive: 1, endSeqInclusive: 2 }, status: 'completed',
-            provider: 'agent', derivedAt: 1, files: [], repositoryCheckpoint: {
-              version: 1, scopeId, startRef: turnStart.ref, finalRef: turnFinal.ref, baseRefSource: 'turn_start',
-              contentConfidence: 'exact', attributionScope: 'shared_worktree',
-              receipts: [...before.receipts, ...after.receipts],
+      const session = createMutableApiSessionClientFixture({ overrides: { sessionId } });
+      const host = createHostScmCommandRunner({ isCurrent: () => true });
+      const reflogReads: number[] = [];
+      const checkpoint = createRepositoryCheckpointPromptLifecycle({
+        scmCommandRunner: async command => {
+          if (!command.args.includes('-g')) return host(command);
+          let fields = 0;
+          const consume = command.stdoutConsumer;
+          const result = await host(!consume ? command : {
+            ...command,
+            stdoutConsumer(chunk) {
+              for (const byte of chunk) if (byte === 0) fields += 1;
+              return consume(chunk);
             },
-          } });
+          });
+          reflogReads.push(fields + result.stdout.split('\0').length - 1);
+          return result;
+        },
+        session, runtimeDirectory: cwd, provider: 'agent', source: { protocol: 'native', agent: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+      });
+      const linkedCwd = `${cwd}-linked`;
+      const gitAt = (directory: string, ...args: string[]) => runScmExecutable(directory, 'git', args).trim();
+      const git = (...args: string[]) => gitAt(cwd, ...args);
+      const repeatReset = () => execFileSync('git', ['reset', '--soft', 'HEAD'], {
+        cwd, env: { ...process.env, GIT_COMMITTER_DATE: '2000-01-01T00:00:00Z' },
+      });
+      const stage = async (directory: string, path: string, content = `${path}\n`) => {
+        await writeFile(join(directory, path), content);
+        gitAt(directory, 'add', '--', path);
+      };
+      const commitByAction = async (directory: string, message: string) => {
+        const result = ScmCommitCreateResponseSchema.parse(await executeScmActionOperation({
+          actionId: SCM_COMMIT_CREATE_ACTION_ID_V1, workingDirectory: cwd, input: { cwd: directory, message },
+          registry: createScmBackendRegistry([createGitBackend()]),
+          authorizeSession: async id => id === sessionId,
+        }));
+        expect(result).toMatchObject({ success: true, publication: { state: 'published', candidateOid: expect.any(String) } });
+        return result.publication!.candidateOid!;
+      };
+      try {
+        const snapshot = 'snapshot' in scenario ? scenario.snapshot : undefined;
+        if (snapshot === 'linkedTerminal' || snapshot === 'linkedAction' || snapshot === 'pull'
+          || snapshot === 'pullMerge' || snapshot === 'merge' || snapshot === 'fastForwardMerge') git('worktree', 'add', '-b', 'linked-review', linkedCwd);
+        if (snapshot === 'pull' || snapshot === 'pullMerge' || snapshot === 'merge' || snapshot === 'fastForwardMerge') {
+          await stage(linkedCwd, 'committed.txt', 'change from linked branch\n');
+          gitAt(linkedCwd, 'commit', '-m', 'Upstream change');
+        }
+        if (snapshot === 'pullMerge') {
+          await stage(cwd, 'local.txt');
+          git('commit', '-m', 'Local divergent change before the turn');
+        }
+        if (snapshot === 'actionCheckout' || snapshot === 'terminalCheckout' || snapshot === 'moved') {
+          git('checkout', '-b', 'unrelated-review-branch');
+          await stage(cwd, 'unrelated-branch.txt');
+          git('commit', '-m', 'Unrelated branch content');
+          git('checkout', '--detach', fixture.headCommit);
+        }
+        if (snapshot === 'reftable' || snapshot === 'sharedBranchMissingEndReftable') {
+          try {
+            git('refs', 'migrate', '--ref-format=reftable');
+          } catch (error) {
+            if (error instanceof Error && /not a git command|unknown subcommand: .*migrate|reflogs are not yet supported/i.test(error.message)) {
+              return context.skip('Git does not support migrating the fixture with its reflog to reftable');
+            }
+            throw error;
+          }
+          expect(git('rev-parse', '--show-ref-format')).toBe('reftable');
+        }
+        if (snapshot === 'sharedBranchMissingStart' || snapshot === 'sharedBranchMissingEndReftable') {
+          git('worktree', 'add', '--force', linkedCwd, git('symbolic-ref', '--short', 'HEAD'));
+          if (snapshot === 'sharedBranchMissingStart') {
+            await rm(join(cwd, '.git', 'logs', 'HEAD'));
+            expect(() => git('reflog', 'exists', 'HEAD')).toThrow();
+          } else {
+            git('reflog', 'exists', 'HEAD');
+          }
+        }
+        if (snapshot === 'amend') {
+          await stage(cwd, 'committed.txt', 'before amend\n');
+          git('commit', '-m', 'Before the turn');
+        }
+        if (snapshot === 'longHistory' || snapshot === 'person') {
+          for (let index = 0; index < 40; index++) git('reset', '--soft', 'HEAD');
+          git('checkout', '-b', 'reflog-opening-marker');
+        }
+        if (snapshot === 'absentReflogBoundary') {
+          // Detach so Git cannot fall back to a branch reflog after the checkout log disappears.
+          git('checkout', '--detach', fixture.headCommit);
+          await rm(join(cwd, '.git', 'logs', 'HEAD'));
+          expect(git('rev-parse', 'HEAD')).toBe(fixture.headCommit);
+          expect(git('reflog', 'show', 'HEAD')).toBe('');
+        }
+        if (snapshot === 'ambiguousReflogBoundary') repeatReset();
+        if (snapshot) {
+          await checkpoint.onBeforePromptDispatch?.({ messageId: turnId });
+          await checkpoint.onTurnStarted?.({ messageId: turnId, turnId, sequence: 1 });
+        }
+        if (snapshot === 'ambiguousReflogBoundary') repeatReset();
+        let triggeringCommit: string | undefined;
+        let triggeringParent: string | undefined;
+        if (snapshot === 'actionCheckout' || snapshot === 'actionThenTerminal') {
+          await stage(cwd, 'committed.txt', 'first content from Action\n');
+          triggeringCommit = await commitByAction(cwd, 'Action commit');
+          triggeringParent = git('rev-parse', 'HEAD^');
+        }
+        if (snapshot === 'twoTerminal') {
+          await stage(cwd, 'committed.txt', 'first content from terminal\n');
+          git('commit', '-m', 'First terminal commit');
+        }
+        if (snapshot === 'twoTerminal' || snapshot === 'terminalCheckout' || snapshot === 'actionThenTerminal'
+          || snapshot === 'edit' || snapshot === 'pruned' || snapshot === 'shallowBoundary' || snapshot === 'person'
+          || snapshot === 'amend' || snapshot === 'reftable' || snapshot === 'longHistory'
+          || snapshot === 'ambiguousReflogBoundary' || snapshot === 'expiredReflogBoundary'
+          || snapshot === 'absentReflogBoundary') {
+          await stage(cwd, 'committed.txt', 'last content from this turn\n');
+          git('commit', ...(snapshot === 'amend' ? ['--amend'] : []), '-m', 'Last commit');
+          triggeringCommit = git('rev-parse', 'HEAD');
+          triggeringParent = git('rev-parse', 'HEAD^1');
+        }
+        if (snapshot === 'longHistory' || snapshot === 'person') {
+          for (let index = 0; index < 34; index++) git('reset', '--soft', 'HEAD');
+          expect(git('reflog', '-1', '--format=%gs', 'HEAD')).toMatch(/^reset: /);
+        }
+        if (snapshot === 'expiredReflogBoundary') git('reflog', 'delete', 'HEAD@{1}');
+        if (snapshot === 'merge') {
+          git('merge', '--no-ff', '--no-edit', 'linked-review');
+          triggeringCommit = git('rev-parse', 'HEAD');
+          triggeringParent = git('rev-parse', 'HEAD^1');
+        }
+        if (snapshot === 'actionCheckout' || snapshot === 'terminalCheckout' || snapshot === 'moved') {
+          git('checkout', 'unrelated-review-branch');
+          expect(git('rev-parse', 'HEAD')).toBe(git('rev-parse', 'unrelated-review-branch'));
+          if (snapshot === 'moved') git('reset', '--hard', fixture.headCommit);
+          else expect(git('rev-parse', 'HEAD')).not.toBe(triggeringCommit);
+        }
+        if (snapshot === 'reftable') {
+          expect(git('reflog', '-1', '--format=%H', 'HEAD')).toBe(triggeringCommit);
+          git('checkout', '--detach', fixture.headCommit);
+          expect(git('rev-parse', 'HEAD')).not.toBe(triggeringCommit);
+        }
+        if (snapshot === 'sharedBranchMissingStart' || snapshot === 'sharedBranchMissingEndReftable') {
+          await stage(linkedCwd, 'committed.txt');
+          gitAt(linkedCwd, 'commit', '-m', 'Commit in the other checkout on the same branch');
+          if (snapshot === 'sharedBranchMissingEndReftable') {
+            try {
+              git('reflog', 'drop', 'HEAD');
+            } catch (error) {
+              if (error instanceof Error && /unknown subcommand: .*drop|usage: git reflog/i.test(error.message)) {
+                return context.skip('Git does not support dropping the fixture HEAD reflog');
+              }
+              throw error;
+            }
+          }
+          expect(() => git('reflog', 'exists', 'HEAD')).toThrow();
+          expect(git('log', '-g', '-1', '--format=%H', 'HEAD')).toBe(gitAt(linkedCwd, 'rev-parse', 'HEAD'));
+        }
+        if (snapshot === 'linkedAction' || snapshot === 'linkedTerminal') {
+          await stage(linkedCwd, 'linked.txt');
+          if (snapshot === 'linkedAction') await commitByAction(linkedCwd, 'Commit Action in other checkout');
+          else gitAt(linkedCwd, 'commit', '-m', 'Terminal commit in other checkout');
+          expect(git('rev-parse', 'HEAD')).not.toBe(gitAt(linkedCwd, 'rev-parse', 'HEAD'));
+        }
+        if (snapshot === 'fastForwardMerge') git('merge', '--ff-only', 'linked-review');
+        if (snapshot === 'pull' || snapshot === 'pullMerge') {
+          git('pull', ...(snapshot === 'pull' ? ['--ff-only'] : ['--no-rebase', '--no-edit']), '.', 'linked-review');
+          expect(git('reflog', '-1', '--format=%gs', 'HEAD')).toMatch(/^pull /);
+        }
+        if (snapshot === 'edit') await writeFile(join(cwd, 'uncommitted.txt'), 'outside the commit\n');
+        if (snapshot) {
+          await checkpoint.observeTurnEnd(turnId);
+          if (snapshot === 'afterTurn') {
+            await stage(cwd, 'committed.txt');
+            git('commit', '-m', 'Committed after native completion but before transcript settlement');
+          }
+          const projectedFacts: { committed?: true }[] = [];
+          await checkpoint.publishTurnChangeSet({ eventKind: 'turn-final', hasToolActivity: snapshot !== 'person',
+            onTurnChangeFacts: facts => projectedFacts.push(facts), turnChangeSet: {
+              sessionId, turnId, seqRange: { startSeqInclusive: 1, endSeqInclusive: 2 },
+              status: 'completed', provider: 'agent', derivedAt: 1, files: [],
+            } });
+          // The pruned and shallow cases lose objects after the turn has published its fact.
+          const capturedCommit = triggeringCommit && (!('expectedFailure' in scenario) || snapshot === 'pruned' || snapshot === 'shallowBoundary');
+          expect(projectedFacts.map(facts => facts.committed)).toEqual([capturedCommit ? true : undefined]);
+          if (snapshot === 'person') {
+            expect(reflogReads).toHaveLength(2);
+            expect(reflogReads[0]).toBe(3);
+            expect(reflogReads[1]).toBeLessThan(35 * 3);
+          }
+          if (snapshot === 'longHistory') {
+            expect.soft(reflogReads[0]).toBe(3);
+            // Finding the boundary after 35 newer records crosses pages without replaying the old history.
+            expect(reflogReads.slice(1).length).toBeGreaterThan(1);
+            expect(reflogReads.slice(1).reduce((total, fields) => total + fields, 0)).toBeLessThan(70 * 3);
+          }
+        }
+        if (snapshot === 'shallowBoundary') {
+          if (!triggeringCommit) throw new Error('Review fixture did not publish its commit');
+          const parentCommit = git('rev-parse', 'HEAD^');
+          await writeFile(join(cwd, '.git', 'shallow'), triggeringCommit + '\n');
+          await rename(join(cwd, '.git', 'objects', parentCommit.slice(0, 2), parentCommit.slice(2)),
+            join(cwd, 'removed-parent-object'));
+        }
+        if (snapshot === 'pruned') {
+          runScmExecutable(cwd, 'git', ['commit', '--amend', '-m', 'replacement commit']);
+          await rename(join(cwd, '.git', 'objects', triggeringCommit!.slice(0, 2), triggeringCommit!.slice(2)), join(cwd, 'removed-commit-object'));
         }
         if ('expectedKind' in scenario) {
           await writeFile(join(cwd, 'pending.txt'), 'pending work\n');
@@ -1056,15 +1260,17 @@ describe('Review captured comparison transport', () => {
           },
         });
         const triggerId = AutomationTriggerIdSchema.parse('review-habit-trigger');
-        const evidence = { event: scenario.event, sourceSessionId: sessionId, sourceTurnId: turnId };
-        const cause = scenario.event && AutomationRunCauseSchema.parse({
-          kind: 'trigger', triggerKind: 'sessionLifecycle', triggerId, triggerRevision: 1, occurredAt: 1,
-          occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId,
-            evidence: { v: 1, kind: 'sessionLifecycle', occurredAt: 1, ...evidence, event: scenario.event } }),
-          evidence: { ...evidence, policy: { kind: 'everyMatch' } },
-        });
+        const createCause = (event: 'turnCommitted' | 'parentTurnCompleted', sourceTurnId: string) => {
+          const evidence = { event, sourceSessionId: sessionId, sourceTurnId };
+          return AutomationRunCauseSchema.parse({
+            kind: 'trigger', triggerKind: 'sessionLifecycle', triggerId, triggerRevision: 1, occurredAt: 1,
+            occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId,
+              evidence: { v: 1, kind: 'sessionLifecycle', occurredAt: 1, ...evidence } }),
+            evidence: { ...evidence, policy: { kind: 'everyMatch' } },
+          });
+        };
         const reviewInput = { sessionId, cwd, source, instructions: 'Review the triggering changes.', reviewers: [reviewer] };
-        const started = await executor.execute('review.start', reviewInput, cause ? {
+        const workflowContext = {
           surface: 'ui', defaultSessionId: sessionId, executionRunTargetMachineId: 'capture-machine',
           actionCaller: { kind: 'workflowRun', runId: 'review-workflow', authorization: reviewWorkflowAuthorization },
           agentStartContext: {
@@ -1072,8 +1278,15 @@ describe('Review captured comparison transport', () => {
             baseline: { machineId: 'capture-machine', directory: cwd },
             ledSubtreeSessionIds: [], workDepthLimit: 4, roles: {}, callerPermissionCeiling: 'read-only',
           },
-          workflowAutomationCause: cause,
-        } : { surface: 'ui' });
+        } as const;
+        const started = await executor.execute('review.start', reviewInput, scenario.event
+          ? { ...workflowContext, workflowAutomationCause: createCause(scenario.event, turnId) }
+          : { surface: 'ui' });
+        if ('expectedFailure' in scenario) {
+          expect(started).toMatchObject({ ok: false, errorCode: scenario.expectedFailure });
+          expect(bindings).toHaveLength(0);
+          return;
+        }
         if (!('expectedKind' in scenario)) {
           expect(started).toMatchObject({ ok: false, errorCode: 'no_changes_in_scope', effectAttempted: false });
           expect(bindings).toHaveLength(0);
@@ -1084,25 +1297,29 @@ describe('Review captured comparison transport', () => {
         const binding = bindings[0]!;
         const capture = (await records.read(binding.reviewId))?.rounds[0]?.comparisonCapture?.input;
         expect(capture?.source).toMatchObject({ kind: scenario.expectedKind });
+        if (snapshot === 'twoTerminal') {
+          const nextTurn = 'later-turn-without-checkpoint';
+          const refused = await executor.execute('review.start', { ...reviewInput, source: { ...source, turnId: nextTurn } }, {
+            ...workflowContext, workflowAutomationCause: createCause('turnCommitted', nextTurn),
+          });
+          expect(refused).toMatchObject({ ok: false, errorCode: 'CHECKPOINT_UNAVAILABLE' });
+          expect(bindings).toHaveLength(1);
+        }
         const prepared = await executor.execute('review.prepare_round', {
           reviewRound: binding, reviewInput: { ...reviewInput, source: capture?.source, comparisonId: capture?.comparisonId },
           comparisonCapture: capture, previousRoundContext: null,
         }, { surface: 'ui' });
         expect(prepared, JSON.stringify(prepared)).toMatchObject({ ok: true, result: { comparison: {
-          source: { kind: scenario.expectedKind },
+          source: scenario.event === 'turnCommitted'
+            ? { kind: 'turnCheckpoint', evidenceMode: 'committed', sessionId, turnId }
+            : { kind: scenario.expectedKind },
           inventory: 'expectedPath' in scenario
             ? { state: 'complete', files: [{ path: scenario.expectedPath }] }
             : { state: 'unavailable', files: [], reasons: ['Canonical turn evidence is unavailable'] },
-          ...(scenario.expectedKind === 'commit'
-            ? { endpoints: { after: runScmExecutable(cwd, 'git', ['rev-parse', 'HEAD']).trim() } }
-            : {}),
+          ...(scenario.event === 'turnCommitted' ? { endpoints: { before: triggeringParent, after: triggeringCommit } } : {}),
         } } });
-        if (snapshot === 'commitOnly') {
-          expect([...captures.values()]).toContainEqual(expect.objectContaining({
-            source, inventory: expect.objectContaining({ state: 'complete', files: [] }),
-          }));
-        }
       } finally {
+        await rm(linkedCwd, { recursive: true, force: true });
         for (const comparisonId of captures.keys()) await deleteCapturedScmComparison({ cwd, sessionId, comparisonId });
         await rm(cwd, { recursive: true, force: true });
       }

@@ -561,6 +561,23 @@ async function revision(cwd: string, selector: string, env?: Parameters<typeof r
   if (!result.success || !result.stdout.trim()) throw new Error(result.stderr || 'Comparison endpoint is unavailable');
   return result.stdout.trim();
 }
+async function readCommitComparisonEndpoints(cwd: string, commit: string, parent?: string, exact = false) {
+  const env = exact ? { GIT_NO_LAZY_FETCH: '1' } : undefined;
+  const after = await revision(cwd, commit, env);
+  if (exact && after !== commit) throw new Error('The recorded checkpoint commit is unavailable');
+  // Git's revision walk omits a shallow commit's parents. The commit header retains them.
+  const commitObject = await runGitCheckpointCommand({ cwd, env, args: ['cat-file', 'commit', after] });
+  if (!commitObject.success) throw new Error(commitObject.stderr || 'Commit parent evidence is unavailable');
+  const [headers] = commitObject.stdout.split('\n\n', 1);
+  const parentOids = headers.split('\n').filter(line => line.startsWith('parent ')).map(line => line.slice('parent '.length));
+  if (parent) {
+    const before = /^\d+$/.test(parent) ? parentOids[Number(parent) - 1] : await revision(cwd, parent, env);
+    if (!before || !parentOids.includes(before)) throw new Error('Selected commit parent does not belong to this commit');
+    return { before, after };
+  }
+  if (parentOids.length > 1 && !exact) throw new Error('Merge commits require an explicitly selected parent');
+  return { before: parentOids[0] ?? await emptyTree(cwd), after };
+}
 async function emptyTree(cwd: string): Promise<string> {
   const result = await runGitCheckpointCommand({ cwd, args: ['hash-object', '-w', '-t', 'tree', '--stdin'], stdin: '' });
   if (!result.success) throw new Error(result.stderr || 'Empty-tree comparison is unavailable');
@@ -654,8 +671,9 @@ export async function captureScmComparison(input: CaptureScmComparisonInput): Pr
 async function captureComparison(input: CaptureScmComparisonInput): Promise<CapturedScmComparison> {
   input.signal?.throwIfAborted();
   const source = ScmComparisonSourceSchema.parse(input.source);
-  // Exact ranges attest existing objects; promisor fallback is not fetch authority.
-  const rangeEnvironment = source.kind === 'revisionRange' ? { GIT_NO_LAZY_FETCH: '1' } : undefined;
+  const evidenceMode = source.kind === 'turnCheckpoint' ? source.evidenceMode ?? input.turnEvidenceMode ?? 'checkpoint' : undefined;
+  // Exact comparisons attest existing objects; promisor fallback is not fetch authority.
+  const rangeEnvironment = source.kind === 'revisionRange' || evidenceMode === 'committed' ? { GIT_NO_LAZY_FETCH: '1' } : undefined;
   if ((source.kind === 'session' || source.kind === 'turnCheckpoint') && input.sessionId && source.sessionId && source.sessionId !== input.sessionId) {
     throw Object.assign(new Error('Comparison session does not match the authenticated session'), { code: 'CHECKPOINT_NOT_FOUND' });
   }
@@ -678,7 +696,6 @@ async function captureComparison(input: CaptureScmComparisonInput): Promise<Capt
   const temporaryRefs: Array<{ checkpointRef: RepositoryCheckpointRef; expectedOid: string }> = [];
   let turnId = source.kind === 'turnCheckpoint' ? source.turnId ?? input.turnId : undefined;
   const receiptId = source.kind === 'turnCheckpoint' ? source.checkpointReceiptId ?? input.checkpointReceiptId : undefined;
-  const evidenceMode = source.kind === 'turnCheckpoint' ? source.evidenceMode ?? input.turnEvidenceMode ?? 'checkpoint' : undefined;
   try {
     if (source.kind !== 'pullRequest' && !context?.detection.rootPath) {
       throw createActionExecuteFailureError({
@@ -728,7 +745,11 @@ async function captureComparison(input: CaptureScmComparisonInput): Promise<Capt
       const checkpoint = turn.repositoryCheckpoint;
       if (receiptId && !checkpoint?.receipts.some((receipt) => receipt.id === receiptId || receipt.ref === receiptId)) throw new Error('Canonical turn checkpoint receipt was not found');
       attributionScope = checkpoint?.attributionScope ?? 'unknown';
-      if (evidenceMode === 'agent_reported') {
+      if (evidenceMode === 'committed') {
+        const commit = checkpoint?.scopeId === scopeId ? checkpoint.turnCommitSha : undefined;
+        if (!commit) throw new Error('The triggering turn did not retain a checkpoint commit');
+        ({ before, after } = await readCommitComparisonEndpoints(rootPath, commit, undefined, true));
+      } else if (evidenceMode === 'agent_reported') {
         const reported = turn.files.filter((file) => ['provider_native', 'provider_tool', 'canonical_diff_tool', 'canonical_patch_tool'].includes(file.source));
         evidenceIdentity = JSON.stringify([turn.provider, turn.seqRange, reported]);
         files = reported.map((file) => ({ path: file.filePath,
@@ -763,17 +784,7 @@ async function captureComparison(input: CaptureScmComparisonInput): Promise<Capt
       if (!mergeBase.success || !mergeBase.stdout.trim()) throw new Error(mergeBase.stderr || 'Branch merge base is unavailable');
       before = mergeBase.stdout.trim();
     } else if (source.kind === 'commit') {
-      after = await revision(rootPath, source.commit);
-      const parents = await runGitCheckpointCommand({ cwd: rootPath, args: ['rev-list', '--parents', '-n', '1', after] });
-      if (!parents.success) throw new Error(parents.stderr || 'Commit parent evidence is unavailable');
-      const parentOids = parents.stdout.trim().split(/\s+/).slice(1);
-      if (source.parent) {
-        before = /^\d+$/.test(source.parent) ? parentOids[Number(source.parent) - 1] : await revision(rootPath, source.parent);
-        if (!before || !parentOids.includes(before)) throw new Error('Selected commit parent does not belong to this commit');
-      } else {
-        if (parentOids.length > 1) throw new Error('Merge commits require an explicitly selected parent');
-        before = parentOids[0] ?? await emptyTree(rootPath);
-      }
+      ({ before, after } = await readCommitComparisonEndpoints(rootPath, source.commit, source.parent));
     } else {
       ({ before, commitTarget } = await readWorkingTreeComparisonBase(rootPath, () => input.captureCommitTarget
         ? input.captureCommitTarget(rootPath)
@@ -806,12 +817,18 @@ async function captureComparison(input: CaptureScmComparisonInput): Promise<Capt
       const read = await readGitComparisonFiles({ cwd: rootPath, before, after, env: rangeEnvironment });
       if (source.kind === 'revisionRange') enumerationComplete = read.enumerationComplete;
       files = [...read.files]; reasons.push(...read.reasons);
-      if (!read.enumerationComplete) state = files.length ? 'incomplete' : 'unavailable';
+      if (!read.enumerationComplete) {
+        if (evidenceMode === 'committed') throw new Error('Files for the triggering checkpoint commit are unavailable');
+        state = files.length ? 'incomplete' : 'unavailable';
+      }
     }
     if (reasons.length && state === 'complete') state = 'incomplete';
   } catch (error) {
     input.signal?.throwIfAborted();
     if (isActionExecuteFailure(error)) throw error;
+    if (evidenceMode === 'committed') {
+      throw Object.assign(new Error('The triggering turn’s checkpoint commit is unavailable', { cause: error }), { code: 'CHECKPOINT_UNAVAILABLE' });
+    }
     reasons.push(error instanceof Error ? error.message : 'Comparison evidence is unavailable'); state = files.length ? 'incomplete' : 'unavailable';
   }
   const identity = { source, repositoryRootPath: rootPath, beforeOid: before, afterOid: after, indexOid,

@@ -108,6 +108,8 @@ export const RepositoryCheckpointReceiptSchema = lazyZodSchema(() => z.strictObj
   ref: z.optional(z.string().check(z.minLength(1))),
   commitSha: z.optional(z.string().check(z.minLength(1))),
   treeSha: z.optional(z.string().check(z.minLength(1))),
+  // Older receipts carry ambient HEAD. Only turnCommitSha can identify a turn commit.
+  headCommitSha: z.optional(ScmCommitOidSchema),
   phase: z.optional(z.enum(['message-start', 'turn-start', 'turn-final'])),
   prunedCount: z.optional(z.number().check(z.int(), z.nonnegative())),
   refs: z.optional(z.array(z.string().check(z.minLength(1)))),
@@ -118,6 +120,7 @@ export const RepositoryCheckpointTurnMetadataSchema = lazyZodSchema(() => z.stri
   scopeId: z.string().check(z.minLength(1)),
   startRef: z.optional(z.string().check(z.minLength(1))),
   finalRef: z.optional(z.string().check(z.minLength(1))),
+  turnCommitSha: z.optional(ScmCommitOidSchema),
   baseRefSource: z.enum(['turn_start', 'message_start', 'previous_final', 'unavailable']),
   contentConfidence: z.enum(['exact', 'unavailable']),
   attributionScope: z.enum(['no_happier_checkpoint_overlap_observed', 'shared_worktree', 'unknown']),

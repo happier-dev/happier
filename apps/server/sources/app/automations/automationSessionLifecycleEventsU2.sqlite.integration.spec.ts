@@ -446,36 +446,18 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
         expect(await readFiredTurnIds(updated.id)).toEqual([turnId]);
     });
 
-    it("admits a single Run for two Agent commits in a turn, including on completion retry", async () => {
+    it("admits a single Run when a committed-turn completion is retried", async () => {
         const current = await createSourceSession();
         const trigger = await createLifecycleTrigger({ ...current, events: ["turnCommitted"] });
-        await finishTurn(current, current.turnId, {});
-        const turnId = "turn-with-two-commits";
-        const lifecycle = createSessionTurnLifecycle({ classifyTurnFailure: () => { throw new Error("Unexpected turn failure"); }, session: {
-            sessionId: current.sessionId,
-            enqueueSessionTurnMutation: async (mutation) => {
-                const apply = () => applySessionTurnMutation({ actorUserId: current.accountId, authentication, mutation });
-                expect((await apply()).ok).toBe(true);
-                if (mutation.action === "complete") {
-                    expect((await apply()).ok).toBe(true);
-                }
-            },
-        } });
-        let sequence = 0;
-        const observe = (event: Record<string, unknown>) => lifecycle.observeRuntimeEvent(AgentSessionRuntimeEventV1Schema.parse({
-            sessionId: current.sessionId, turnId, sequence: ++sequence, emittedAtMs: Date.now(), ...event,
-        }));
-        try {
-            observe({ kind: "turn-start", startedBy: "host" });
-            for (const toolCallId of ["first-commit", "second-commit"]) {
-                observe({ kind: "tool-call", toolName: "Bash", toolCallId, input: { command: "git commit -m private" } });
-                observe({ kind: "tool-result", toolCallId, output: { stdout: "[private] commit subject", exitCode: 0 } });
-            }
-            observe({ kind: "turn-complete" });
-            await lifecycle.drainAcceptedLifecycle();
-        } finally {
-            lifecycle.dispose();
-        }
+        const turnId = current.turnId;
+        const mutation = {
+            v: 1, sessionId: current.sessionId, mutationId: `complete-${turnId}`, action: "complete", turnId,
+            observedAt: Date.now(), automationLifecycleFacts: { committed: true },
+        } as const;
+        const complete = () => applySessionTurnMutation({ actorUserId: current.accountId, authentication, mutation });
+        expect((await complete()).ok).toBe(true);
+        expect((await complete()).ok).toBe(true);
+        await finishTurn(current, "turn-without-commit", {});
         const runs = await db.automationRun.findMany({
             where: { triggerId: trigger.id },
             select: { ...automationRunCauseSelect, triggerEvidenceEnvelope: true },
@@ -629,7 +611,7 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
         }
     });
 
-    it("admits Runs for foreground tool facts while ignoring native child results", async () => {
+    it("admits Runs for foreground test and PR facts, and ignores Git tool text", async () => {
         const current = await createSourceSession();
         const test = await createLifecycleTrigger({ ...current, events: ["turnTestsFailed"] });
         const pr = await createLifecycleTrigger({ ...current, events: ["sessionPrUpdated"] });
@@ -676,7 +658,7 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
 
             expect.soft(await readFiredTurnIds(test.id)).toEqual([foreground.turnId]);
             expect.soft(await readFiredTurnIds(pr.id)).toEqual([foreground.turnId]);
-            expect.soft(await readFiredTurnIds(commit.id)).toEqual([foreground.turnId]);
+            expect.soft(await readFiredTurnIds(commit.id)).toEqual([]);
         } finally {
             lifecycle.dispose();
         }

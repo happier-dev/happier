@@ -14,6 +14,7 @@ import {
     type RepositoryCheckpointPhaseResult,
     type RepositoryCheckpointPhaseRunner,
 } from '@/scm/checkpoints/repositoryCheckpointPhase';
+import { readGitTurnCommit, snapshotGitHeadReflog, snapshotGitHeadReflogEnd, type GitHeadReflogStart } from '@/scm/checkpoints/gitTurnCommit';
 import { executeCheckpointCodeRollback } from '@/scm/checkpoints/rollback';
 import { retainRepositoryCheckpointInitialEvidence, retainRepositoryCheckpointTurnEvidence } from '@/scm/checkpoints/sessionEvidence';
 import type {
@@ -45,10 +46,14 @@ type ActiveCheckpointBinding = Readonly<{
     startSequence?: number;
     finalSequence?: number;
     turnId?: string;
+    headReflogStart?: Promise<GitHeadReflogStart | undefined>;
+    headReflogEnd?: ReturnType<typeof snapshotGitHeadReflogEnd>;
+    turnCommitSha?: string;
     publication?: RuntimeTurnChangeSetPublication;
 }>;
 
 type RepositoryCheckpointPromptLifecycle = PromptLoopCheckpointLifecycle & Readonly<{
+    observeTurnEnd: (turnId: string) => ReturnType<typeof snapshotGitHeadReflogEnd> | undefined;
     publishTurnChangeSet: (publication: RuntimeTurnChangeSetPublication) => Promise<void>;
 }>;
 
@@ -269,6 +274,7 @@ export function createRepositoryCheckpointPromptLifecycle(params: Readonly<{
             checkpointDiff: input.checkpointDiff,
             repoRootPath: input.binding.repoRoot ?? params.runtimeDirectory,
             scopeId: input.binding.scopeId,
+            turnCommitSha: input.binding.turnCommitSha,
             startRef: input.startRef,
             finalRef: input.finalRef,
         });
@@ -292,7 +298,22 @@ export function createRepositoryCheckpointPromptLifecycle(params: Readonly<{
         });
     }
 
+    function observeHeadReflogEnd(binding: ActiveCheckpointBinding): ReturnType<typeof snapshotGitHeadReflogEnd> | undefined {
+        return binding.headReflogStart?.then(start =>
+            runWithScmCommandRunner(params.scmCommandRunner, () => snapshotGitHeadReflogEnd(start)));
+    }
+
     const lifecycle: RepositoryCheckpointPromptLifecycle = {
+        observeTurnEnd(turnId) {
+            for (const [messageId, binding] of bindingsByMessageId) {
+                if (binding.turnId !== turnId) continue;
+                if (binding.headReflogEnd) return binding.headReflogEnd;
+                // Take the first page before transcript settlement. Only a turn with tools will continue reading.
+                const headReflogEnd = observeHeadReflogEnd(binding) ?? Promise.resolve(undefined);
+                bindingsByMessageId.set(messageId, { ...binding, headReflogEnd });
+                return headReflogEnd;
+            }
+        },
         async publishTurnChangeSet(publication) {
             if (publication.hasToolActivity === false) {
                 // A tool-free turn needs no final worktree capture. Keep its opening
@@ -329,7 +350,11 @@ export function createRepositoryCheckpointPromptLifecycle(params: Readonly<{
                     scopeId: context.scopeId,
                     messageId,
                 });
-                let binding: ActiveCheckpointBinding = { ...context, refs };
+                let binding: ActiveCheckpointBinding = {
+                    ...context,
+                    refs,
+                    headReflogStart: runWithScmCommandRunner(params.scmCommandRunner, () => snapshotGitHeadReflog(context.repoRoot)),
+                };
                 if (context.repoRoot) {
                     binding = {
                         ...binding,
@@ -343,6 +368,8 @@ export function createRepositoryCheckpointPromptLifecycle(params: Readonly<{
                 const messageStart = refs.messageStart;
                 if (!messageStart || !binding.context) return;
                 const { captured } = await runCheckpointPhase(binding.context, { checkpointRef: messageStart });
+                await binding.headReflogStart;
+                binding = { ...binding, ...bindingsByMessageId.get(messageId) };
                 if (!captured.success) {
                     bindingsByMessageId.set(messageId, {
                         ...binding,
@@ -379,6 +406,8 @@ export function createRepositoryCheckpointPromptLifecycle(params: Readonly<{
             return capture.then(() => undefined);
         },
         onTurnStarted({ messageId, turnId, sequence }) {
+            const activeBinding = bindingsByMessageId.get(messageId);
+            if (activeBinding) bindingsByMessageId.set(messageId, { ...activeBinding, turnId });
             const started = checkpointPreparation.then(async () => {
                 const binding = bindingsByMessageId.get(messageId);
                 if (!binding) return;
@@ -423,7 +452,11 @@ export function createRepositoryCheckpointPromptLifecycle(params: Readonly<{
             const activeBinding = bindingsByMessageId.get(messageId);
             bindingsByMessageId.delete(messageId);
             if (!activeBinding) return;
-            const binding: ActiveCheckpointBinding = { ...activeBinding, finalSequence: sequence };
+            const reflogEnd = activeBinding.publication?.hasToolActivity === true
+                ? await (activeBinding.headReflogEnd ?? observeHeadReflogEnd(activeBinding)) : undefined;
+            const turnCommitSha = reflogEnd
+                ? await runWithScmCommandRunner(params.scmCommandRunner, () => readGitTurnCommit(reflogEnd)) : undefined;
+            const binding: ActiveCheckpointBinding = { ...activeBinding, finalSequence: sequence, turnCommitSha };
             let capturedAttributionScope: RepositoryCheckpointAttributionScope | null = null;
             /**
              * Close the capture interval exactly once, at the boundary where no further checkpoint

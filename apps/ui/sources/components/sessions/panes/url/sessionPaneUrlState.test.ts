@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { scmComparisonSourceOf, scmReviewComparisonOfSource, ScmReviewComparisonSelectorSchema } from '@/sync/domains/scm/diffSummary/selection';
 
 import type { SessionScmReviewComparison } from '../details/sessionDetailsTabBuilders';
 
@@ -22,6 +23,15 @@ describe('sessionPaneUrlState', () => {
         expect(parseSessionPaneUrlState(serializeSessionPaneUrlState({ details: target }))?.details).toEqual(target);
         const tab = createSessionPaneDetailsTab(target)!;
         expect(parseSessionPaneUrlState(buildActiveDetailsRouteParams([tab], tab.key))?.details).toEqual(target);
+    });
+    it('reopens the exact saved commit evidence through the review pane and its URL', () => {
+        const source = { kind: 'turnCheckpoint' as const, turnId: 'turn-4', evidenceMode: 'committed' as const };
+        const comparison = ScmReviewComparisonSelectorSchema.parse(scmReviewComparisonOfSource(source, 'captured'));
+        expect(scmComparisonSourceOf(comparison, 'session')).toEqual(source);
+
+        const tab = createSessionPaneDetailsTab({ kind: 'scmReview', comparison, view: 'files' })!;
+        const restored = parseSessionPaneUrlState(buildActiveDetailsRouteParams([tab], tab.key))?.details;
+        expect(restored).toMatchObject({ kind: 'scmReview', comparison: { comparisonId: 'captured', evidence: 'committed' } });
     });
     it.each(['/repo', 'C:\\Users\\Zoë\\repo', '\\\\server\\share\\repo'])('retains captured base %s through View/Edit, scope changes and URL reload without merging cwd-relative tabs', (rootPath) => {
         const target = { kind: 'file' as const, path: 'nested/a.ts', rootPath, view: 'changes' as const,

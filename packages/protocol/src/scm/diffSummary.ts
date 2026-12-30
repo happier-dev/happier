@@ -4,7 +4,7 @@ import { ActionFailureCauseV1Schema } from '../actions/actionExecutionResult.js'
 import { lazyZodSchema } from '../lazyZodSchema.js';
 
 import { ScmBackendPreferenceSchema } from './backendIdentity.js';
-import { ScmComparisonSchema, ScmComparisonSourceSchema, ScmPullRequestHeadEvidenceV1Schema, scmComparisonSourceSupportsCommitPlan, type ScmComparison } from './comparison.js';
+import { ScmComparisonSchema, ScmComparisonSourceSchema, ScmPullRequestHeadEvidenceV1Schema, ScmTurnCheckpointEvidenceModeSchema, scmComparisonSourceSupportsCommitPlan, type ScmComparison } from './comparison.js';
 import { ReviewRoundBindingV1Schema } from '../reviews/reviewRoundBindingV1.js';
 import { ReviewLaunchFailureSchema } from '../reviews/reviewLaunchFailure.js';
 import { ReviewPublicationEvidenceSchema } from '../reviews/reviewPublicationEvidence.js';
@@ -33,11 +33,7 @@ export const ScmDiffSummarySourceSchema = ScmComparisonSourceSchema;
 export type ScmDiffSummarySource =
   z.infer<typeof ScmDiffSummarySourceSchema>;
 
-export const ScmDiffSummaryTurnEvidenceModeSchema = lazyZodSchema(() => z.enum([
-  'reconciled',
-  'agent_reported',
-  'checkpoint',
-]));
+export const ScmDiffSummaryTurnEvidenceModeSchema = ScmTurnCheckpointEvidenceModeSchema;
 export type ScmDiffSummaryTurnEvidenceMode =
   z.infer<typeof ScmDiffSummaryTurnEvidenceModeSchema>;
 

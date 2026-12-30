@@ -72,12 +72,18 @@ export const ScmPullRequestLocatorV1ProtocolSchema = defineProtocolObject({
 }, { policy: 'closed' });
 export const ScmPullRequestLocatorV1Schema = asProtocolZod(ScmPullRequestLocatorV1ProtocolSchema);
 
+const checkpointEvidenceModes = ['reconciled', 'agent_reported', 'checkpoint', 'committed'] as const;
+const [reconciled, agentReported, checkpoint, committed] = checkpointEvidenceModes;
+export const ScmTurnCheckpointEvidenceModeSchema = lazyZodSchema(() => z.enum(checkpointEvidenceModes));
+const turnCheckpointEvidenceMode = defineProtocolUnion([
+  defineProtocolLiteral(checkpoint), defineProtocolLiteral(agentReported), defineProtocolLiteral(reconciled),
+  defineProtocolLiteral(committed),
+]);
+
 export const ScmComparisonSourceProtocolSchema = defineProtocolUnion([
   defineProtocolObject({
     kind: defineProtocolLiteral('turnCheckpoint'), sessionId: sourceIdentity.optional(), turnId: sourceIdentity.optional(),
-    checkpointReceiptId: sourceIdentity.optional(), evidenceMode: defineProtocolUnion([
-      defineProtocolLiteral('checkpoint'), defineProtocolLiteral('agent_reported'), defineProtocolLiteral('reconciled'),
-    ]).optional(),
+    checkpointReceiptId: sourceIdentity.optional(), evidenceMode: turnCheckpointEvidenceMode.optional(),
   }, { policy: 'closed' }),
   defineProtocolObject({ kind: defineProtocolLiteral('session'), sessionId: sourceIdentity }, { policy: 'closed' }),
   defineProtocolObject({ kind: defineProtocolLiteral('workingTree'),

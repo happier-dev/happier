@@ -5,7 +5,7 @@ import { SessionModelRefSchema } from '../providers/selection/v2.js';
 import { ConnectedServiceBindingsV2Schema } from '../connect/connectedServiceBindings.js';
 import { SESSION_INPUT_ADMISSION_REJECTION_CODES_V1 } from '../sessions/messages/sessionInputAdmissionRejectionV1.js';
 import { ScmCommitPlanApplicationSchema } from './diffSummaryCommitPlan.js';
-import { scmComparisonSourceMatches, ScmPullRequestLocatorV1Schema, type ScmComparisonSource } from './comparison.js';
+import { scmComparisonSourceMatches, ScmPullRequestLocatorV1Schema, ScmTurnCheckpointEvidenceModeSchema, type ScmComparisonSource } from './comparison.js';
 import { ScmCommitOidSchema } from './commitPublication.js';
 import { ScmDiffAreaSchema } from './diffArea.js';
 import { ScmReviewedMarksResetInputSchema } from './reviewedMarks.js';
@@ -90,7 +90,7 @@ export const ScmReviewComparisonSelectorSchema = lazyZodSchema(() => {
     z.strictObject({ ...address, kind: z.literal('workingTree'), area: z.optional(ScmDiffAreaSchema) }),
     z.strictObject({ ...address, kind: z.literal('session') }),
     z.strictObject({ ...address, kind: z.literal('turnCheckpoint'), turnId: z.optional(identity),
-      checkpointReceiptId: z.optional(identity), evidence: z.optional(z.enum(['agent_reported', 'checkpoint'])) }),
+      checkpointReceiptId: z.optional(identity), evidence: z.optional(ScmTurnCheckpointEvidenceModeSchema) }),
     z.strictObject({ ...address, kind: z.literal('branch'), head: identity, base: identity }),
     z.strictObject({ ...address, kind: z.literal('commit'), commit: identity, parent: z.optional(identity) }),
     z.strictObject({ ...address, kind: z.literal('revisionRange'), baseOid: ScmCommitOidSchema, headOid: ScmCommitOidSchema }),

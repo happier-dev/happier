@@ -97,7 +97,7 @@ export function createSessionCommitDetailsTab(sha: string) {
  */
 export type SessionScmReviewComparison = import('@/sync/domains/scm/diffSummary/selection').ScmReviewComparisonSelector;
 
-export type SessionScmReviewTurnEvidence = 'agent_reported' | 'checkpoint';
+export type SessionScmReviewTurnEvidence = NonNullable<Extract<SessionScmReviewComparison, { kind: 'turnCheckpoint' }>['evidence']>;
 
 /** The views of one comparison: Files, Walkthrough, and Commits (pending changes only). */
 export type SessionScmReviewView = ScmComparisonView;

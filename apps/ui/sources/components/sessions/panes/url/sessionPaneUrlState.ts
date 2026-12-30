@@ -1,5 +1,6 @@
 import { RIGHT_SIDEBAR_BUILTIN_TABS, type RightSidebarBuiltInTabId } from '@/components/appShell/rightSidebar/rightSidebarBuiltinTabs';
 import { ScmComparisonSourceSchema, ScmDiffSummaryResultReadInputSchema } from '@happier-dev/protocol/scm';
+import { ScmTurnCheckpointEvidenceModeSchema } from '@happier-dev/protocol/scm/comparison';
 import { isSafeWorkspaceRelativePath } from '@/utils/path/isSafeWorkspaceRelativePath';
 import {
     createPrimarySessionDetailsTerminalTab,
@@ -108,10 +109,9 @@ function parseScmReviewTarget(params: Readonly<Record<string, unknown>>): Sessio
         case 'turnCheckpoint': {
             const turnId = read('turnId');
             const checkpointReceiptId = read('checkpointReceiptId');
-            const evidenceRaw = read('evidence');
-            const evidence = evidenceRaw === 'agent_reported' || evidenceRaw === 'checkpoint' ? evidenceRaw : null;
+            const evidence = ScmTurnCheckpointEvidenceModeSchema.safeParse(read('evidence'));
             if (turnId || checkpointReceiptId) comparison = { kind: 'turnCheckpoint', ...(turnId ? { turnId } : {}),
-                ...(checkpointReceiptId ? { checkpointReceiptId } : {}), ...(evidence ? { evidence } : {}) };
+                ...(checkpointReceiptId ? { checkpointReceiptId } : {}), ...(evidence.success ? { evidence: evidence.data } : {}) };
             break;
         }
         case 'branch': {
