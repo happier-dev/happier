@@ -245,8 +245,8 @@ export function CheckForm(props: CheckWindowProps & Readonly<{ read: CheckPrevie
         const trigger = buildTriggerDefinition({ when: record.value.when, enabled: isCheckOn(record.set), sessionId: null });
         if (!target || !project || !trigger) return;
         if (await act('undo', () => addWorkflowTrigger({ target, project, trigger, executionTarget: { kind: 'session' }, inputs: {},
-            display: deriveAutomationDefinitionDisplayV1({ title: record.set.name }) }), t('viewChecks.saveFailed'))) onClose();
-    }, [record, act, onClose]);
+            display: deriveAutomationDefinitionDisplayV1({ title: record.set.name ?? name }) }), t('viewChecks.saveFailed'))) onClose();
+    }, [record, name, act, onClose]);
 
     React.useEffect(() => {
         if (stopped) {
