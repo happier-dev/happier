@@ -1085,7 +1085,8 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
                         || reducerResult.reducerStateChanged === true
                     ),
                 );
-                if (previousRenderable && nextSessionForRenderable && shouldRefreshSessionListRenderable) {
+                // The open chat reads the request states too, also for a Session without a list row.
+                if (nextSessionForRenderable && (shouldRefreshSessionListRenderable || processedMessages.length > 0)) {
                     const renderableCompletedRequests =
                         readSessionPresentationCompletedRequests(nextSessionForRenderable);
                     const requestCoverage = readSessionRequestCoverage(nextSessionForRenderable);
@@ -1105,6 +1106,8 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
                             requestCoverage,
                         });
                     }
+                }
+                if (previousRenderable && nextSessionForRenderable && shouldRefreshSessionListRenderable) {
                     // Quiet transcript arrivals advance the Session's transport cursor,
                     // but that cursor alone must not replace its visible list row.
                     const quietArrivals = processedMessages.length > 0 && processedMessages.every((message) => {

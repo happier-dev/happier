@@ -39,6 +39,7 @@ import { useSessionCompanionController } from '@/components/sessions/companion/s
 import { SESSION_SUMMARY_COMPANION_ITEM } from '@/components/sessions/companion/state/sessionCompanionPreference';
 import { TranscriptNavigationRailPreview } from '../navigation/TranscriptNavigationRailPreview';
 import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
+import { readSessionMessagesSnapshot } from '@/sync/store/sessionMessagesSnapshot';
 import { createRenderCommitCounter, useRenderCommitCounter } from '@/dev/testkit/performance/counts';
 
 // The native viewport boundary mounts the real outline's list footer in this renderer.
@@ -559,6 +560,9 @@ describe('app transcript source', () => {
                 ids, byId: { [message.id]: message }, message, messages: [message] });
             expect(hook.getCurrent().pending.permissionRequests).toHaveLength(1);
             if (retained) {
+                // The composer keeps this snapshot for a reload; this source has no composer.
+                readSessionMessagesSnapshot(session.id, transcript.messageIdsOldestFirst, transcript.messagesById,
+                    transcript.messagesVersion, transcript.isLoaded);
                 await act(async () => { storage.setState({ sessionMessages: { [session.id]: {
                     ...transcript, messageIdsOldestFirst: [], messagesById: {}, messagesVersion: 1, isLoaded: false,
                 } } }); });

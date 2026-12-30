@@ -415,12 +415,7 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
                     previousSession = stored;
                     previousTranscript = transcript;
                     previousReadsTranscript = readTranscript;
-                    const messages = readTranscript ? readSessionMessagesSnapshot(
-                        normalizedSessionId, transcript?.messageIdsOldestFirst ?? EMPTY_IDS,
-                        transcript?.messagesById ?? EMPTY_MESSAGES_BY_ID,
-                        transcript?.messagesVersion ?? 0, transcript?.isLoaded ?? false,
-                    ) : EMPTY_MESSAGES;
-                    const next = session ? listPendingRequestListsFromSession(session, messages) : EMPTY_PENDING;
+                    const next = session ? listPendingRequestListsFromSession(session, undefined, () => transcript ?? null) : EMPTY_PENDING;
                     if (!areSessionValuesDeepEqual(current, next)) current = next;
                     return current;
                 };
@@ -454,13 +449,8 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
                     previousSession = stored;
                     previousTranscript = transcript;
                     previousReadsTranscript = readTranscript;
-                    const messages = readTranscript ? readSessionMessagesSnapshot(
-                        normalizedSessionId, transcript?.messageIdsOldestFirst ?? EMPTY_IDS,
-                        transcript?.messagesById ?? EMPTY_MESSAGES_BY_ID,
-                        transcript?.messagesVersion ?? 0, transcript?.isLoaded ?? false,
-                    ) : EMPTY_MESSAGES;
                     const next = session
-                        ? listPendingRequestListsFromSession(session, messages).permissionRequests.find(request => request.id === requestId) ?? null
+                        ? listPendingRequestListsFromSession(session, undefined, () => transcript ?? null).permissionRequests.find(request => request.id === requestId) ?? null
                         : null;
                     if (!areSessionValuesDeepEqual(current, next)) current = next;
                     return current;
@@ -496,13 +486,8 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
                     previousSession = stored;
                     previousTranscript = transcript;
                     previousReadsTranscript = readTranscript;
-                    const messages = readTranscript ? readSessionMessagesSnapshot(
-                        normalizedSessionId, transcript?.messageIdsOldestFirst ?? EMPTY_IDS,
-                        transcript?.messagesById ?? EMPTY_MESSAGES_BY_ID,
-                        transcript?.messagesVersion ?? 0, transcript?.isLoaded ?? false,
-                    ) : EMPTY_MESSAGES;
                     const next = session
-                        ? listPendingRequestListsFromSession(session, messages).userActionRequests.find(request => request.id === requestId) ?? null
+                        ? listPendingRequestListsFromSession(session, undefined, () => transcript ?? null).userActionRequests.find(request => request.id === requestId) ?? null
                         : null;
                     if (!areSessionValuesDeepEqual(current, next)) current = next;
                     return current;
