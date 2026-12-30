@@ -1415,7 +1415,8 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
             ...(sourceAuthority ? { sourceAuthority } : {}),
             sourceRevision,
             ...(catalog.catalogObserved === undefined ? {} : { catalogObserved: catalog.catalogObserved }),
-            ...(managedSourceModelCatalogs === undefined ? {} : { managedSourceModelCatalogs }),
+            ...(managedSourceModelCatalogs === undefined ? {} : { managedSourceModelCatalogs:
+              managedSourceModelCatalogs.map(source => ({ ...source, models: [...source.models] })) }),
             modelLoadAction: presentation.modelLoadProjection.action,
             modelLoadPreflightPolicy: presentation.modelLoadProjection.preflightPolicy,
             authorization: group.authorization.authorized

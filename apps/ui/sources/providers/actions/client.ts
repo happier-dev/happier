@@ -356,7 +356,7 @@ export const describeProviderModels = async (input: ProviderActionInput<'provide
             const projection = parsed.data;
             const connectionId = projection.groups[0]?.connectionId ?? projection.hiddenSources?.[0]?.connectionId
                 ?? projection.refreshFailures?.[0]?.connectionId;
-            if (!connectionId || projection.agentTargetKey !== request.agentTargetKey
+            if (!connectionId || !('agentTargetKey' in request) || projection.agentTargetKey !== request.agentTargetKey
                 || projection.groups.some(group => group.connectionId !== connectionId)
                 || projection.hiddenSources?.some(source => source.connectionId !== connectionId)
                 || projection.refreshFailures?.some(failure => failure.connectionId !== connectionId)) return;
