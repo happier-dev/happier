@@ -617,6 +617,19 @@ describe('inline transcript workflow Run result', () => {
             runs: [{ ...answer.runs[0]!, starterOrigin: IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN }] }));
     }
 
+    it('leads a waiting experiment to the experiment, not to the step that waits', async () => {
+        storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary(createWorkflowRunSummaryFixture({
+            id: RUN_ID, ownerAccountId: ACCOUNT_ID, origin: { kind: 'direct', originSessionId: 'session-1' }, state: 'waiting_for_review',
+            attentionRequired: true, invocationAttentionRequired: true, heldStep: { invocationId: 'ask-me-0', label: 'Ask me' },
+            starterOrigin: IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN, revision: 2,
+        }))]);
+        const screen = await renderCardRow();
+        await settle();
+        expect(screen.findAllHostsByTestId(`transcript-workflow-run-${RUN_ID}-review`)).toHaveLength(0);
+        await screen.pressByTestIdAsync(`transcript-workflow-run-${RUN_ID}-open`);
+        expect(pushSpy).toHaveBeenCalledWith(`/workflows/runs/${RUN_ID}?serverId=${encodeURIComponent(serverId)}`);
+    });
+
     it('draws the experiment that a person approved later, below the approval', async () => {
         await answerExperiment('running');
         const artifactId = 'proposal';

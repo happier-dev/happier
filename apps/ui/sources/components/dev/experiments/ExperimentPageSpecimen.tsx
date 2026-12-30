@@ -2,6 +2,8 @@ import * as React from 'react';
 import { View } from 'react-native';
 
 import { ExperimentMessageBox } from '@/components/experiments/ExperimentMessageField';
+import { describeExperimentTime } from '@/components/experiments/experimentCopy';
+import type { ExperimentAnswer } from '@/components/experiments/useExperimentAnswer';
 import { ExperimentPage, type ExperimentPageView } from '@/components/experiments/ExperimentPage';
 import { t } from '@/text';
 import type { ExperimentMeasure, ExperimentTry, ExperimentView } from '@/components/experiments/experimentView';
@@ -37,6 +39,9 @@ const SCENES: Readonly<Record<string, ExperimentView>> = {
     running: { ...base, tries: [pictures, reviews, prices, cache, memory], bestId: reviews.id, spending: '€2.04 of €6',
         current: { id: 'try-6', order: 6, name: ready.name, change: ready.change, baseId: null, begunDifferently: true, stage: 'measuring', readingsDone: 2, readingsTotal: 5, readings: [around(2.8, 'before'), { label: 'with', value: 2, values: [2, 2.1] }] } },
     ended: { ...base, tries: [pictures, reviews, prices, cache, memory, ready, script, code], bestId: code.id, current: null, reached: true, end: 'reached', confirmed: 'held', spending: '€3.61 of €6' },
+    asking: { ...base, tries: [pictures, reviews], bestId: reviews.id, asksAfterId: reviews.id, spending: '€0.84 of €6', current: null },
+    unresolved: { ...base, tries: [pictures, reviews, { ...prices, outcome: 'unresolved', reason: t('experiments.rounds.unresolvedName', { name: 'Paying with a card works' }), mustStay: [{ id: 'pay', name: 'Paying with a card works', state: 'unknown' }, ...stays().slice(1)] }], bestId: reviews.id, asksAfterId: prices.id, spending: '€1.26 of €6', current: null },
+    limit: { ...base, tries: [pictures, reviews, prices, cache, memory], bestId: reviews.id, current: null, end: 'tries', confirmed: 'held', maxTries: 5, spending: '€3.16 of €6' },
     fell: { ...base, tries: [pictures, reviews, prices, cache, memory, ready, script, { ...code, value: 2.4, outcome: 'not_confirmed', lesson: 'The copy it was measured on still had the pictures from the try before.',
         readings: [around(2, 'before'), around(1.8, 'with'), { label: 'again', value: 2.4, values: [2.3, 2.4, 2.4, 2.5, 2.7] }] }], bestId: ready.id, current: null, end: 'tries', confirmed: 'did_not_hold', spending: '€3.61 of €6' },
     first: { ...base, tries: [], bestId: null, spending: '€0.10 of €6', current: { id: 'try-1', order: 1, name: pictures.name, change: pictures.change, baseId: null, stage: 'making', readingsDone: 0, readingsTotal: 5, readings: [] } },
@@ -48,6 +53,10 @@ const SCENES: Readonly<Record<string, ExperimentView>> = {
         { ...cache, order: 3, id: 'try-3', baseId: null, value: 3.6, outcome: 'worse' },
     ] },
     kept_fell: { ...base, title: 'Product page under 2 seconds', compared: true, maxTries: null, current: null, end: 'nothing_better', confirmed: 'did_not_hold', spending: '€0.84 of €6', bestId: 'try-1', tries: [
+        { ...ready, order: 1, id: 'try-1', baseId: null, outcome: 'kept', improved: true, begunDifferently: false, readings: [around(3.4, 'before'), around(2, 'with')] },
+        { ...code, order: 2, id: 'try-2', baseId: null, value: 2.4, outcome: 'not_confirmed', readings: [around(3.4, 'before'), around(1.8, 'with'), { label: 'again', value: 2.4, values: [2.3, 2.4, 2.4, 2.5, 2.7] }] },
+    ] },
+    kept_anyway: { ...base, title: 'Product page under 2 seconds', compared: true, chosen: true, maxTries: null, current: null, end: 'nothing_better', confirmed: 'did_not_hold', spending: '€0.84 of €6', bestId: 'try-2', tries: [
         { ...ready, order: 1, id: 'try-1', baseId: null, outcome: 'kept', improved: true, begunDifferently: false, readings: [around(3.4, 'before'), around(2, 'with')] },
         { ...code, order: 2, id: 'try-2', baseId: null, value: 2.4, outcome: 'not_confirmed', readings: [around(3.4, 'before'), around(1.8, 'with'), { label: 'again', value: 2.4, values: [2.3, 2.4, 2.4, 2.5, 2.7] }] },
     ] },
@@ -64,7 +73,7 @@ const SCENES: Readonly<Record<string, ExperimentView>> = {
 
 export const EXPERIMENT_SCENES = SCENES;
 
-/** Dev-only: the page of one experiment. `?scene=running|ended|fell|first|nothing|measuring|compared`, `?view=path|list`, `?open=try-3`, `?paused=1`. */
+/** Dev-only: the page of one experiment. `?scene=running|asking|unresolved|limit|ended|fell|first|nothing|measuring|compared`, `?view=path|list`, `?open=try-3`, `?paused=1`. */
 export function ExperimentPageSpecimen(props: Readonly<{ scene?: string; view?: string; open?: string; paused?: boolean; names?: readonly string[] }>) {
     const scene = SCENES[props.scene ?? 'running'] ?? SCENES.running!;
     const view = React.useMemo((): ExperimentView => {
@@ -72,10 +81,12 @@ export function ExperimentPageSpecimen(props: Readonly<{ scene?: string; view?: 
         return { ...scene, tries: scene.tries.map(name), current: scene.current && name(scene.current), paused: props.paused === true };
     }, [props.names, props.paused, scene]);
     const ended = view.end !== null;
+    const [answer, setAnswer] = React.useState<ExperimentAnswer | null>(null);
     const [words, setWords] = React.useState('');
     return (
         <ExperimentPage view={view} steps={<View />} onOpenExperiments={() => {}} onBack={() => {}} initialOpenId={props.open}
             messageField={<ExperimentMessageBox value={words} onChangeText={setWords} placeholder={ended ? t('experiments.sayAfter') : t('experiments.sayNext')} agentId="claude" onSend={() => setWords('')} />} onOpenSession={() => {}}
+            question={{ onAnswer: setAnswer, answering: answer, problem: null }} more={{ tries: scene.maxTries ?? 12, time: describeExperimentTime(8), onStart: () => {} }}
             onKeep={() => {}} onReview={() => {}} onMeasureAgain={() => {}} onKeepVersion={() => {}} onKeepAnyway={() => {}} onSeeChange={() => {}} onTryDifferently={() => {}} onDontTryAgain={() => {}}
             initialView={props.view === 'list' ? 'list' : 'path' satisfies ExperimentPageView}
             {...(ended ? {} : { onPause: () => {}, onResume: () => {}, onStop: () => {} })} />

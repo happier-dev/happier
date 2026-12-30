@@ -32,7 +32,7 @@ const revisions = ['a', 'b', 'c', 'd', 'e', 'f'].map((char) => char.repeat(40));
 
 const labels: ExperimentViewLabels = {
     title: 'Checkout experiment', maxTries: 6, paused: false, tryName: (order) => `Try ${order}`,
-    versionName: (order) => `Version ${order}`, brokeName: (name) => `Broke: ${name}`, unanswered: 'No answer',
+    versionName: (order) => `Version ${order}`, brokeName: (name) => `Broke: ${name}`, unresolvedName: (name) => `Nobody knows: ${name}`, unanswered: 'No answer',
     target: (comparator, value) => `${comparator} ${value}`,
     describeUsage: () => null, describeUnmeasured: ({ reason }) => reason?.code,
     describeReadingProblem: (problem) => JSON.stringify(problem), nothingToCompare: 'Nothing to compare with',
@@ -155,11 +155,11 @@ function improve({
     let misses = 0;
     let round = 0;
 
-    function frame(index: number, lifecycle: ExperimentInvocation['index']['lifecycle']) {
+    function frame(index: number, lifecycle: ExperimentInvocation['index']['lifecycle'], reason?: WorkflowProgressEnvelopeV1['reason']) {
         const scope = [at('trials', index)];
         run.row('trials', scope, {
             blockKind: 'loop', frame: { ownerBlockId: 'trials', source: { kind: 'iteration', index: String(index) } },
-            container: { kind: 'body', nextBlockOrdinal: '0' },
+            container: { kind: 'body', nextBlockOrdinal: '0' }, ...(reason ? { reason } : {}),
         }, lifecycle);
         return scope;
     }
@@ -172,8 +172,8 @@ function improve({
         return rule;
     }
 
-    async function trial(observations: Observation[] | null) {
-        const scope = frame(round, 'completed');
+    async function trial(observations: Observation[] | null, frameLifecycle: Parameters<typeof frame>[1] = 'completed') {
+        const scope = frame(round, frameLifecycle);
         const rule = await admit(scope);
         const build = { idea: `Change ${round + 1}`, change: 'Updated checkout', lesson: 'Watch payment success' };
         run.row('build', scope, observations ? { result: build } : { reason: { code: 'build_failed' } }, observations ? 'completed' : 'failed');
@@ -196,7 +196,12 @@ function improve({
         return confirmVersion(run, picked.selection, picked.revision, observations);
     }
 
-    return { ...run, trial, frame, admit, confirm };
+    /** The retained question after the last try, as the starter's own wait asks it. */
+    function ask(lifecycle: 'waiting_for_review' | 'completed') {
+        run.row('ask-me', [at('trials', round - 1)], { blockKind: 'wait', ...(lifecycle === 'completed' ? { result: 'finish' } : {}) }, lifecycle);
+    }
+
+    return { ...run, trial, frame, admit, confirm, ask };
 }
 
 async function finish(run: ReturnType<typeof occurrence>, keptVersion?: unknown) {
@@ -283,6 +288,48 @@ describe('experiment Run page evidence', () => {
             ['trials:0', 'kept', 2.2],
         ]);
         expect(tries[3]?.readings.map(({ label }) => label)).toEqual(['before']);
+    });
+
+    it('asks about a try that is settled, and shows its result while it waits', async () => {
+        const run = improve();
+        await run.trial(samples(speed, 2.4), 'running');
+        run.ask('waiting_for_review');
+        expect(run.view('waiting_for_review')).toMatchObject({ asksAfterId: 'trials:0', current: null, end: null, bestId: 'trials:0', tries: [{ outcome: 'kept', value: 2.4 }] });
+    });
+
+    it('says that the person ended it, not that the tries were used up', async () => {
+        const run = improve();
+        await run.trial(samples(speed, 2.4));
+        run.ask('completed');
+        run.loop({ kind: 'stop_condition', arm: 3 });
+        const view = run.view();
+        expect(view).toMatchObject({ end: 'stopped', bestId: 'trials:0' });
+        expect(view.asksAfterId).toBeUndefined();
+    });
+
+    it('does not call the best one broken because it is not good enough yet', async () => {
+        const run = improve();
+        await run.trial(samples(speed, 2.4));
+        await run.confirm(samples(speed, 2.4));
+        run.loop({ kind: 'exhausted', rounds: 1 });
+        expect(run.view()).toMatchObject({ end: 'tries', bestId: 'trials:0', confirmed: 'held', tries: [{ outcome: 'kept', value: 2.4 }] });
+        expect(run.view().tries[0]?.reason).toBeUndefined();
+    });
+
+    it('keeps the number of a try where nobody could say what must stay', async () => {
+        const run = improve({ guards: [card], before: [...samples(speed, 3.4), ...samples(card, 100)] });
+        await run.trial(samples(speed, 1.8));
+        expect(run.view().tries).toMatchObject([{ outcome: 'unresolved', value: 1.8, reason: 'Nobody knows: Paying with a card works' }]);
+        expect(run.view().bestId).toBeNull();
+    });
+
+    it('keeps the number of a try whose check broke off, and says why nothing was decided', async () => {
+        const run = improve({ guards: [card] });
+        const scope = run.frame(0, 'outcome_uncertain', { code: 'check_broke_off' });
+        await run.admit(scope);
+        await run.measurements('measure', scope, revisions[1]!, samples(speed, 1.8), 'repeat-measure');
+        expect(run.view('outcome_uncertain').tries).toMatchObject([{ outcome: 'unresolved', value: 1.8, reason: 'check_broke_off' }]);
+        expect(describeExperimentHeadline(run.view('outcome_uncertain'))?.tally).toBe(t('experiments.rounds.tallyUnresolved'));
     });
 
     it('never says a try did not help when it could not be measured', async () => {

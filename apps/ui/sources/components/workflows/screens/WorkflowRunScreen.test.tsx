@@ -198,7 +198,7 @@ const actionTransport = vi.hoisted(() => vi.fn());
 const startResponse = vi.hoisted(() => vi.fn());
 const sourceAccessResponse = vi.hoisted(() => vi.fn());
 const catalogResponse = vi.hoisted(() => vi.fn());
-const routerSpy = vi.hoisted(() => ({ push: vi.fn(), back: vi.fn() }));
+const routerSpy = vi.hoisted(() => ({ push: vi.fn(), back: vi.fn(), setParams: vi.fn<(params: Record<string, unknown>) => void>() }));
 const routeState = vi.hoisted((): { runId: string; invocationId?: string; serverId?: string; editFailedStep?: string; review?: string; runAgain?: string; try?: string } => ({ runId: '11111111-1111-4111-8111-111111111111' }));
 const workspaceRoute = vi.hoisted(() => ({ pathname: '/' }));
 const platformViewport = vi.hoisted(() => ({ width: 800, height: 600, scale: 1, fontScale: 1 }));
@@ -2379,6 +2379,95 @@ describe('WorkflowRunScreen', () => {
             expect(screen.findAllHostsByTestId('workflow-run-cancel')).toHaveLength(0);
             expect(screen.findAllHostsByTestId('workflow-run-header').flatMap((header) => header.findAll((node) => node.props.role === 'heading'
                 || node.props.accessibilityRole === 'header'))).toHaveLength(0);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('answers the question between two tries on the page of the experiment, by the step the Run waits at', async () => {
+        const run = createWorkflowRunSummaryFixture({ state: 'waiting_for_review', origin: { kind: 'direct' }, availability: { cancel: true, pause: false } });
+        const at = (blockId: string, sequence: string, lifecycle: 'running' | 'waiting_for_review', envelope: Record<string, unknown>) => {
+            const index = createWorkflowInvocationIndexFixture({ id: `${blockId}-row`, runId: run.id, sequence, lifecycle });
+            return { index, parentRevision: run.revision, progress: WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', attempt: index.attempt,
+                logicalInvocationRecordId: index.id, invocationPath: { blockId, scope: [{ kind: 'iteration', blockId: 'trials', index: 0 }] }, ...envelope }) };
+        };
+        const details = [
+            at('trials', '1', 'running', { blockKind: 'loop', frame: { ownerBlockId: 'trials', source: { kind: 'iteration', index: '0' } }, container: { kind: 'body', nextBlockOrdinal: '0' } }),
+            at('ask-me', '2', 'waiting_for_review', { blockKind: 'wait' }),
+        ];
+        const { workflowRunDetailActions } = await import('@/sync/domains/workflows/workflowRunDetailActions');
+        // The Action itself needs the whole accepted Run behind this row; its own tests hold that.
+        const answer = vi.spyOn(workflowRunDetailActions, 'completeReview').mockRejectedValueOnce(new WorkflowActionError({ message: 'machine_offline', rawCode: 'machine_offline' }));
+        const screen = await renderRunScreen({ run, definition: { ...DEFINITION, starterOrigin: IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN },
+            invocations: details.map(({ index }) => index), invocationDetails: details });
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('experiment-continue')).not.toBeNull());
+            await screen.pressByTestIdAsync('experiment-continue');
+            expect(answer).toHaveBeenLastCalledWith({ runId: run.id, invocation: { recordId: 'ask-me-row' }, mode: 'use_result',
+                expectedContentRevision: details[1]!.index.contentRevision, value: 'continue' });
+            // A refusal is said beside the question, which can then be answered again.
+            await vi.waitFor(() => expect(screen.findByTestId('experiment-question-problem')).not.toBeNull());
+            answer.mockResolvedValueOnce({ run: { ...run, state: 'queued', revision: run.revision + 1 }, invocation: details[1]!.index, disposition: 'completed' });
+            await screen.pressByTestIdAsync('experiment-finish');
+            expect(answer.mock.lastCall?.[0]).toMatchObject({ value: 'finish' });
+        } finally {
+            answer.mockRestore();
+            await screen.unmount();
+        }
+    });
+
+    it('shows the same try again after its change was opened', async () => {
+        const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
+        await prepareSessionDraftPersistenceStorage();
+        const run = createWorkflowRunSummaryFixture({ state: 'succeeded', origin: { kind: 'direct', originSessionId: 'session-1' } });
+        const row = (round: number, blockId: 'baseline' | 'trials' | 'measure', envelope: Record<string, unknown>) => {
+            const index = createWorkflowInvocationIndexFixture({ id: `${blockId}-${round}`, runId: run.id, sequence: String(round * 3 + ['baseline', 'trials', 'measure'].indexOf(blockId)), lifecycle: 'completed' });
+            return { index, parentRevision: run.revision, progress: WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', attempt: index.attempt,
+                logicalInvocationRecordId: index.id, invocationPath: { blockId, scope: [{ kind: 'iteration', blockId: blockId === 'baseline' ? 'baseline-repeats' : 'trials', index: round }] }, ...envelope }) };
+        };
+        const reading = (blockId: 'baseline' | 'measure', round: number, revision: string, value: number) => row(round, blockId, { blockKind: 'action', reading: {
+            source: { invocation: { runId: run.id, invocationRecordId: `${blockId}-${round}`, invocationAttempt: '0' }, revision: revision.repeat(40), environment: 'bench', runner: 'runner' },
+            reading: { kind: 'value', measure: 'latency', subject: 'search', unit: 'ms', period: { from: 100, to: 200 }, value, coverage: 'complete' },
+        } });
+        const details = [reading('baseline', 0, 'a', 400), ...[0, 1].flatMap((round) => [
+            row(round, 'trials', { blockKind: 'loop', frame: { ownerBlockId: 'trials', source: { kind: 'iteration', index: String(round) } }, container: { kind: 'body', nextBlockOrdinal: '0' } }),
+            reading('measure', round, String(round + 1), 100),
+        ])];
+        const open = () => renderRunScreen({ run, acceptedContext: { ...ACCEPTED_CONTEXT, origin: run.origin }, definition: { ...DEFINITION, starterOrigin: IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN },
+            invocations: details.map(({ index }) => index), invocationDetails: details });
+        routerSpy.setParams.mockImplementation((params) => { routeState.try = String(params.try); });
+        const first = await open();
+        const shown = (screen: typeof first) => screen.findAllByType(ExperimentTryDetails)[0]?.props.openId;
+        try {
+            await vi.waitFor(() => expect(shown(first)).toBe('trials:1'));
+            // The path is drawn once it has been measured; the list needs no size.
+            await act(async () => first.findAllByType(SegmentedTabBar).find((bar) => bar.props.activeTabId === 'path')!.props.onSelectTab('list'));
+            await first.pressByTestIdAsync('experiment-row-trials:0');
+            await vi.waitFor(() => expect(shown(first)).toBe('trials:0'));
+            await first.pressByTestIdAsync('experiment-see-change');
+            expect(routerSpy.push.mock.lastCall?.[0]).toContain('sha=1111111');
+            await first.unmount();
+            const again = await open();
+            await vi.waitFor(() => expect(shown(again)).toBe('trials:0'));
+            await again.unmount();
+        } finally {
+            routerSpy.setParams.mockReset();
+            routeState.try = undefined;
+        }
+    });
+
+    it('goes on with another round from an experiment that ran out of tries', async () => {
+        const definition = { ...DEFINITION, starterOrigin: IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN, inputs: [
+            ...['mode', 'maxTries', 'maxElapsedMs'].map((name) => ({ name, valueType: 'json' as const, required: false })),
+            { name: 'previousRoundContext', valueType: 'json' as const, required: false, default: null }] };
+        const inputs = { mode: 'keep_trying', maxTries: 5, maxElapsedMs: 7_200_000 };
+        const screen = await renderRunScreen({ definition, acceptedContext: { ...ACCEPTED_CONTEXT, inputs } });
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('experiment-more')).not.toBeNull());
+            await screen.pressByTestIdAsync('experiment-more');
+            await vi.waitFor(() => expect(runStartCalls()).toHaveLength(1));
+            const request = WorkflowRunStartRequestV1Schema.parse(runStartCalls()[0]?.[1]);
+            expect(request).toMatchObject({ inputs, source: { kind: 'inline', replay: { intent: 'another_round' } } });
         } finally {
             await screen.unmount();
         }

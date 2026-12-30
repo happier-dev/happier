@@ -42,6 +42,15 @@ describe('the window and the inputs of the experiment', () => {
         expect(start.draft).toMatchObject({ objective: 'How fast the product page opens', unit: 'seconds', goodEnough: '', measurement: null });
     });
 
+    it('asks between two tries where the person wants that, and keeps it when the start is opened again', () => {
+        const start = readExperimentStart(proposed)!;
+        const inputs = writeExperimentStartInputs(start.subject, { ...start.draft, afterRound: 'ask_me' }, proposed);
+        expect(inputs).toMatchObject({ mode: 'keep_trying', afterRound: 'ask_me' });
+        const again = readExperimentStart(inputs)!;
+        expect(again.draft.afterRound).toBe('ask_me');
+        expect(writeExperimentStartInputs(again.subject, { ...again.draft, afterRound: 'continue' }, inputs).afterRound).toBe('continue');
+    });
+
     it('drops a check only when the person took it away', () => {
         const start = readExperimentStart(proposed)!;
         expect(writeExperimentStartInputs(start.subject, { ...start.draft, mustStay: [] }, proposed).conditions).toEqual([goal]);

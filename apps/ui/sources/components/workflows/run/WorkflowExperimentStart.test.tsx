@@ -2,11 +2,15 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 
+import { IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1 } from '@happier-dev/protocol/workflows/builtins/improveThroughExperiments';
+import { createScmCapabilities, ScmWorkingSnapshotSchema } from '@happier-dev/protocol/scm';
 import { renderScreen } from '@/dev/testkit';
 import { createWorkflowDefinitionFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { CustomModal } from '@/modal/components/CustomModal';
 
 import { readNewSessionDraftFromRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
+import { storage } from '@/sync/domains/state/storage';
+import { readWorkflowDefinitionDraftSeed } from '@/sync/domains/workflows/workflowDefinitionDraftSeed';
 import { prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
 
 import { WorkflowExperimentStart } from './WorkflowExperimentStart';
@@ -34,6 +38,31 @@ describe('starting an experiment from a place that measured something', () => {
         expect(onRun).toHaveBeenCalledTimes(1);
         expect(onRun.mock.calls[0]![0]).toMatchObject({ objective: 'Product page: load', measurement: './scripts/measure.sh', now: { value: 3.4, unit: 'seconds' },
             goodEnough: { kind: 'measure', comparator: 'lt', target: '2', unit: 'seconds' }, mode: 'keep_trying', maxTries: 12 });
+    });
+
+    it('says that only what is committed takes part, and saves the experiment with days instead of starting it', async () => {
+        const scope = { serverId: 'home', accountId: 'nora' };
+        const project = { machineId: 'studio', directory: '/shop' };
+        const goodEnough = { kind: 'measure', id: 'goal', name: 'Load', measure: 'Load', subject: 'Product page', unit: 'seconds', comparator: 'lt', target: '2', precision: 1, mustStay: false, proof: 'self' } as const;
+        await act(async () => { storage.getState().updateWorkspaceScmSnapshot({ serverId: 'home', machineId: 'studio', rootPath: '/shop' }, ScmWorkingSnapshotSchema.parse({
+            projectKey: 'studio:/shop', fetchedAt: 1, repo: { isRepo: true, rootPath: '/shop', backendId: 'git', mode: '.git' }, capabilities: createScmCapabilities({ readStatus: true }),
+            branch: { head: 'main', upstream: null, ahead: 0, behind: 0, detached: false }, hasConflicts: false, entries: [], detail: 'summary',
+            totals: { includedFiles: 0, pendingFiles: 2, untrackedFiles: 0, includedAdded: 0, includedRemoved: 0, pendingAdded: 4, pendingRemoved: 1 } })); });
+        const [onRun, onCancel] = [vi.fn(), vi.fn()];
+        const screen = await open({ onRun, onCancel, values: { objective: 'Product page: load', measurement: './scripts/measure.sh', goodEnough, conditions: [goodEnough] },
+            definition: IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1, accountLifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) } as unknown as Props['accountLifetime'],
+            startPlacement: { target: project, machineName: 'Studio', machines: [] } as unknown as Props['startPlacement'] });
+        expect(screen.getTextContent()).toContain('aren’t committed');
+        await screen.pressByTestIdAsync('experiment-start-options');
+        const when = () => screen.root.findAll((node) => node.props.testID === 'experiment-start-when' && typeof node.props.onSelect === 'function')[0]!;
+        await act(async () => { when().props.onSelect('schedule'); });
+        await screen.pressByTestIdAsync('experiment-start');
+        expect(onRun).not.toHaveBeenCalled();
+        expect(onCancel).toHaveBeenCalledTimes(1);
+        const { params } = push.mock.lastCall![0] as { params: { definitionDraftSeedId: string } };
+        expect(readWorkflowDefinitionDraftSeed(params.definitionDraftSeedId, scope)).toMatchObject({ name: 'Product page: load',
+            triggers: { project, inputs: { measurement: './scripts/measure.sh', goodEnough: { target: '2' } }, rows: [{ enabled: false }] } });
+        push.mockClear();
     });
 
     it('opens a saved Workflow’s inputs and submits them with the current draft edits', async () => {

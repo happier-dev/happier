@@ -3258,7 +3258,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                 run={summary} initialOpenId={firstParam(params.try) ?? undefined} accountLifetime={experiment} title={runTitle.title} steps={runPage} stepsUnderTitle={React.cloneElement(runPage, { underTitle: true })}
                 maxTries={visibleAcceptedContext?.inputs?.mode === 'keep_trying' && Number.isInteger(maxTries) && maxTries > 0 ? maxTries : null}
                 spending={visibleUsageLabel ?? undefined}
-                inputs={visibleAcceptedContext?.inputs ?? {}} startStatus={runAgainStatus}
+                inputs={visibleAcceptedContext?.inputs ?? {}} startStatus={runAgainStatus} canAnswer={canStop}
+                onAnotherRound={canStartWorkflowAnotherRound({ run: summary, ...replayAvailability, definition: visibleDefinition }) ? requestAnotherRound : undefined}
                 onMeasure={canEdit && visibleAcceptedContext !== null ? (inputs) => {
                     if (!runNow.hasUnsettledAdmission(runNow.pendingRunId ?? '')) runNow.clearRefusal();
                     void admitRunAgain(inputs, undefined, true);
@@ -3267,7 +3268,10 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                 project={visibleAcceptedContext?.workspaceTarget?.project}
                 onOpenExperiments={({ workspaceRefId, directory }) => router.push(buildProjectRouteHref({ workspaceRefId, serverId: experiment.scope.serverId,
                     selection: { kind: 'builtin', page: 'experiments' }, activeRootPath: directory, defaultRootPath: directory }) as never)}
-                onOpenCommit={(sessionId, revision) => router.push(buildScopedSessionRouteHref({ sessionId, serverId: experiment.scope.serverId, suffix: '/commit', query: { sha: revision } }) as never)}
+                onOpenCommit={(sessionId, revision, tryId) => {
+                    router.setParams({ try: tryId });
+                    router.push(buildScopedSessionRouteHref({ sessionId, serverId: experiment.scope.serverId, suffix: '/commit', query: { sha: revision } }) as never);
+                }}
                 onBack={() => safeRouterBack({ router, fallbackHref: '/workflows' })}
                 onPause={canEdit && summary.availability.pause ? () => { void submitControl('pause'); } : undefined}
                 onResume={canEdit && summary.availability.resumeBoundary ? () => { void submitControl('resume'); } : undefined}

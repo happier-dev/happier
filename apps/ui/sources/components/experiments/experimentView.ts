@@ -2,7 +2,7 @@
  * What the page of one experiment draws. Every value comes from the Run's own invocations
  * (`projectExperimentRun`); this shape only names what a person reads, so no screen scores a try.
  */
-export type ExperimentTryOutcome = 'kept' | 'tie' | 'worse' | 'broke' | 'not_confirmed' | 'left_out' | 'unmeasured';
+export type ExperimentTryOutcome = 'kept' | 'tie' | 'worse' | 'broke' | 'not_confirmed' | 'left_out' | 'unresolved' | 'unmeasured';
 
 export type ExperimentReadings = Readonly<{ label: 'before' | 'with' | 'again'; values: readonly number[]; value: number }>;
 
@@ -89,6 +89,8 @@ export type ExperimentView = Readonly<{
     end: ExperimentEnd | null;
     /** Why it had to end early, where the Run says so. */
     endReason?: string;
+    /** This try is settled, and the next one waits until the person says how it goes on. */
+    asksAfterId?: string;
     /** No further try starts; what is left is measuring the best version again. */
     triesOver?: boolean;
     /** What measuring the best version again said; null when that didn't happen. When it didn't hold, `bestId` is the one before it. */
@@ -119,10 +121,10 @@ export function resolveExperimentStepId(view: ExperimentView, baseId: string | n
     return EXPERIMENT_BEFORE_ID;
 }
 
-/** What stands open beside the path when nobody chose: the one that runs, else the one that didn't hold, else the best one, else the last. */
+/** What stands open beside the path when nobody chose: the one that runs or is asked about, else the one that didn't hold, else the best one, else the last. */
 export function resolveExperimentOpenId(view: ExperimentView): string {
     const fell = view.confirmed === 'did_not_hold' ? view.tries.find((item) => item.outcome === 'not_confirmed')?.id : undefined;
-    return view.current?.id ?? fell ?? view.bestId ?? view.tries.at(-1)?.id ?? EXPERIMENT_BEFORE_ID;
+    return view.current?.id ?? view.asksAfterId ?? fell ?? view.bestId ?? view.tries.at(-1)?.id ?? EXPERIMENT_BEFORE_ID;
 }
 
 export function listExperimentOpenIds(view: ExperimentView): readonly string[] {

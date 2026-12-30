@@ -20,12 +20,15 @@ import { ExperimentNow } from './ExperimentNow';
 import { ExperimentPath } from './ExperimentPath';
 import { ExperimentTryDetails, describeExperimentTryHeader } from './ExperimentTryDetails';
 import { ExperimentTryList } from './ExperimentTryList';
-import { listExperimentOpenIds, readExperimentBestValue, resolveExperimentOpenId, type ExperimentView } from './experimentView';
+import type { ExperimentAnswering } from './useExperimentAnswer';
+import { listExperimentOpenIds, readExperimentBestValue, resolveExperimentOpenId, type ExperimentEnd, type ExperimentView } from './experimentView';
 
 /** A phone's page has its own bar: the route's bar above it would be a second Back. */
 const OWN_BAR = Object.freeze({ headerShown: false });
 
 export type ExperimentPageView = 'path' | 'list' | 'steps';
+/** It ended before it was good enough, and could go on. */
+const MORE_ENDS: ReadonlySet<ExperimentEnd> = new Set(['tries', 'money', 'time', 'stuck', 'nothing_better', 'stopped']);
 const MAIN_MINIMUM_PX = 620;
 const DETAILS_WIDTH_PX = 400;
 /** Beside the title there is room for the whole toolbar, and in the dock for the message beside what happens now. */
@@ -51,13 +54,17 @@ export function ExperimentPage(props: Readonly<{
     onKeep?: () => void;
     onReview?: () => void;
     onMeasureAgain?: () => void;
+    /** Offered where a limit came before it was good enough: another round with the same agreement. */
+    more?: Readonly<{ tries: number; time: string; onStart: () => void }>;
+    /** The answer to the question between two tries. */
+    question?: ExperimentAnswering;
     /** Today has no number: measure it once more, or have an agent repair the measurement. */
     onMeasureToday?: () => void;
     onRepair?: () => void;
     onKeepVersion?: (id: string) => void;
     /** For a version that broke something or didn't hold: kept only when the person says so. */
     onKeepAnyway?: (id: string) => void;
-    onSeeChange?: (revision: string) => void;
+    onSeeChange?: (id: string) => void;
     onTryDifferently?: (id: string) => void;
     onDontTryAgain?: (id: string) => void;
     onBack: () => void;
@@ -106,7 +113,11 @@ export function ExperimentPage(props: Readonly<{
     const spending = view.spending ? <Text variant="body" emphasis="medium" style={styles.quiet} numberOfLines={1}>{view.spending}</Text> : null;
 
     const best = readExperimentBestValue(view);
-    const ending = view.end === null ? null : view.before.problem !== undefined
+    const keptAnyway = view.tries.some((item) => item.id === view.bestId && item.outcome === 'not_confirmed');
+    const more = props.more && view.end !== null && MORE_ENDS.has(view.end) && !view.compared && view.confirmed !== 'did_not_hold' && view.before.problem === undefined ? props.more : null;
+    // Two ways on share the width of a phone.
+    const grow = !beside && more ? styles.grow : undefined;
+    const ended = view.end === null ? null : view.before.problem !== undefined
         ? <View style={styles.controls}>
             {props.onMeasureToday ? <RoundButton testID="experiment-measure-today" size="normal" display="secondary" title={t('experiments.measureAgain')} onPress={props.onMeasureToday} /> : null}
             {props.onRepair ? <RoundButton testID="experiment-repair" size="normal" title={t('experiments.repair')} onPress={props.onRepair} /> : null}
@@ -114,11 +125,25 @@ export function ExperimentPage(props: Readonly<{
         : view.confirmed === 'did_not_hold'
         ? <View style={styles.controls}>
             {props.onMeasureAgain ? <RoundButton testID="experiment-measure-again" size="normal" display="secondary" title={t('experiments.measureAgain')} onPress={props.onMeasureAgain} /> : null}
-            {view.bestId !== null && best !== null && props.onKeepVersion ? <RoundButton testID="experiment-keep-remaining" size="normal" title={t('experiments.keepValue', { value: view.measure.format(best) })} onPress={() => props.onKeepVersion!(view.bestId!)} /> : null}
+            {view.bestId !== null && best !== null && !keptAnyway && props.onKeepVersion ? <RoundButton testID="experiment-keep-remaining" size="normal" title={t('experiments.keepValue', { value: view.measure.format(best) })} onPress={() => props.onKeepVersion!(view.bestId!)} /> : null}
         </View>
         : view.bestId === null ? null
-        : view.confirmed === 'held' ? props.onReview ? <RoundButton testID="experiment-review" size="normal" title={t('experiments.review')} onPress={props.onReview} /> : null
-        : props.onKeep ? <RoundButton testID="experiment-keep" size="normal" title={t('experiments.keep')} onPress={props.onKeep} /> : null;
+        : view.confirmed === 'held' ? props.onReview ? <RoundButton testID="experiment-review" size="normal" style={grow} title={t('experiments.review')} onPress={props.onReview} /> : null
+        : props.onKeep ? <RoundButton testID="experiment-keep" size="normal" style={grow} title={t('experiments.keep')} onPress={props.onKeep} /> : null;
+
+    const ending = ended === null && more === null ? null : (
+        <View style={grow ? [styles.controls, styles.share] : styles.controls}>
+            {ended}
+            {more ? <RoundButton testID="experiment-more" size="normal" style={grow} display="secondary" title={t('experiments.rounds.more', { count: more.tries })} onPress={more.onStart} /> : null}
+        </View>
+    );
+    const limit = more ? (
+        <View style={beside ? styles.limit : [styles.limit, styles.limitNear]}>
+            <Icon name="clock" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
+            <Text variant="body" style={[styles.quiet, styles.limitWords]}>{t('experiments.rounds.moreLimit', { count: more.tries, time: more.time })}</Text>
+        </View>
+    ) : null;
+    const asking = view.asksAfterId !== undefined && view.end === null;
 
     if (!beside) {
         if (openId !== null && header) {
@@ -137,7 +162,7 @@ export function ExperimentPage(props: Readonly<{
                 {pageView === 'steps' ? <><View style={styles.phoneBar}>{tabs}</View><View style={styles.fill}>{props.steps}</View></> : (
                     <ScrollView contentContainerStyle={styles.phoneBody}>
                         <Headline view={view} phone />
-                        <View style={styles.nowCard}><ExperimentNow view={view} />{ending ? <View style={styles.phoneEnding}>{ending}</View> : null}</View>
+                        {asking ? <ExperimentNow view={view} question={props.question} /> : <View style={styles.nowCard}><ExperimentNow view={view} />{ending ? <View style={styles.phoneEnding}>{ending}</View> : null}{limit}</View>}
                         <View style={styles.phoneTools}>{tabs}{controls}</View>
                         {pageView === 'path' ? <ExperimentLadder view={view} onOpen={open} />
                             : <ExperimentTryList view={view} openId={null} compact onOpen={open} />}
@@ -159,10 +184,11 @@ export function ExperimentPage(props: Readonly<{
             </View>
             <View style={styles.dock}>
                 <View style={styles.dockLine}>
-                    <View style={styles.dockNow}><ExperimentNow view={view} beside={roomy} /></View>{ending}
-                    {view.end === null && props.messageField ? <View style={styles.dockField}>{props.messageField}</View> : null}
+                    <View style={styles.dockNow}><ExperimentNow view={view} beside={roomy} question={props.question} /></View>{ending}
+                    {view.end === null && !asking && props.messageField ? <View style={styles.dockField}>{props.messageField}</View> : null}
                 </View>
-                {view.end === null ? null : props.messageField}
+                {limit}
+                {view.end === null && !asking ? null : props.messageField}
             </View>
         </View>
     );
@@ -198,6 +224,11 @@ const styles = StyleSheet.create((theme) => ({
     dock: { gap: theme.space.s12, minHeight: 76, justifyContent: 'center', paddingVertical: theme.space.s12, paddingHorizontal: theme.space.s32, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.default },
     dockNow: { flex: 1, minWidth: 0 },
     dockField: { flexGrow: 0, flexShrink: 1, flexBasis: 342 },
+    limit: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, marginLeft: ICON_SIZE.sm + theme.space.s12 },
+    limitNear: { marginLeft: 0, marginTop: theme.space.s12 },
+    share: { flexGrow: 1, flexWrap: 'wrap' },
+    grow: { flexGrow: 1 },
+    limitWords: { flexShrink: 1 },
     phoneEnding: { flexDirection: 'row', justifyContent: 'flex-end', marginTop: theme.space.s12 },
     phoneBar: { paddingHorizontal: theme.space.s16, paddingVertical: theme.space.s8 },
     phoneBody: { paddingHorizontal: theme.space.s16, paddingTop: theme.space.s12, paddingBottom: theme.space.s32, gap: theme.space.s16 },

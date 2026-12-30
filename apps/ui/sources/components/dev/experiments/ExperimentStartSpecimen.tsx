@@ -36,7 +36,7 @@ export function ExperimentStartSpecimen(props: Readonly<{ window: string; option
     return (
         <CustomModal visible={open} onClose={() => setOpen(false)} config={{
             id: 'experiment-start', type: 'custom', component: ExperimentStartWindow, webPlacement: 'top',
-            props: { ...(WINDOWS[props.window] ?? WINDOWS.keep_trying!), initialOptionsOpen: props.options === true, onStart: () => true } satisfies ExperimentStartWindowInput,
+            props: { ...(WINDOWS[props.window] ?? WINDOWS.keep_trying!), initialOptionsOpen: props.options === true, canSchedule: true, onStart: () => true } satisfies ExperimentStartWindowInput,
             chrome: { kind: 'card', header: 'question', phonePresentation: 'sheet', scrollHost: 'bounded', bodyScroll: 'auto', dimensions: { size: 'md' }, testID: 'experiment-start-window' },
         }} />
     );

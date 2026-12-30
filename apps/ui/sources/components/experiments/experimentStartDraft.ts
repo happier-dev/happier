@@ -20,6 +20,9 @@ export type ExperimentStartSubject = Readonly<{
 
 export type ExperimentWay = 'keep_trying' | 'compare' | 'try_one_change';
 export type ExperimentBoldness = 'careful' | 'big_steps' | 'from_scratch';
+/** Between two tries: it goes on by itself, or asks. */
+export type ExperimentAfterRound = 'continue' | 'ask_me';
+export type ExperimentWhen = 'now' | 'schedule';
 export type ExperimentAim = 'enough' | '2' | '5' | '10' | '100' | 'own';
 
 export type ExperimentStartDraft = Readonly<{
@@ -39,6 +42,9 @@ export type ExperimentStartDraft = Readonly<{
     versions: readonly string[];
     baselineVersion?: string;
     mustStay: readonly string[];
+    afterRound: ExperimentAfterRound;
+    /** A window's own choice: a schedule is saved with the Workflow, not with the inputs. */
+    when: ExperimentWhen;
     maxTries: string;
     hours: number;
     note: string;
@@ -50,7 +56,7 @@ export const EXPERIMENT_HOURS = [1, 3, 8, 24] as const;
 /** A window opened where nothing has been said or measured yet. */
 export const EMPTY_EXPERIMENT_START_DRAFT: ExperimentStartDraft = {
     objective: '', comparator: 'lt', goodEnough: '', unit: '', measurement: null, aim: 'enough', ownAim: '', boldness: 'big_steps', way: 'keep_trying',
-    versions: [], mustStay: [], maxTries: '12', hours: 8, note: '',
+    versions: [], mustStay: [], afterRound: 'continue', when: 'now', maxTries: '12', hours: 8, note: '',
 };
 
 export function readExperimentNumber(text: string): number | null {

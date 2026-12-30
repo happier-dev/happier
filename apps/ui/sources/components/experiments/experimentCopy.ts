@@ -20,6 +20,7 @@ export function describeExperimentOutcome(item: ExperimentTry, view: Kind): stri
         case 'broke': return t('experiments.outcomeBroke');
         case 'not_confirmed': return t('experiments.outcomeNotConfirmed');
         case 'left_out': return t('experiments.outcomeLeftOut');
+        case 'unresolved': return t('experiments.rounds.unresolved');
         case 'unmeasured': return t('experiments.outcomeUnmeasured');
     }
 }
@@ -83,6 +84,7 @@ export function describeExperimentHeadline(view: ExperimentView): Readonly<{ sen
         tally: view.chosen && bestName !== null ? t('experiments.chosenTally', { name: bestName }) : view.compared ? t('experiments.compareTally', { count: view.tries.length, best: bestName })
             // A try without a number of its own neither helped nor failed to.
             : view.tries.length > 0 && view.tries.every((item) => item.outcome === 'unmeasured') ? t('experiments.tallyNotMeasured')
+            : view.tries.length > 0 && view.tries.every((item) => item.outcome === 'unmeasured' || item.outcome === 'unresolved') ? t('experiments.rounds.tallyUnresolved')
             : t('experiments.tally', { count: view.tries.length, helped }),
     };
 }

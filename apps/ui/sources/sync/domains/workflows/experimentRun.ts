@@ -19,7 +19,7 @@ import { compareInvocationOrder } from '@/sync/store/domains/workflowRuns';
 
 type ExperimentBest = ExperimentReading['source']['invocation'];
 type ExperimentLoop = 'trials' | 'compare-trials';
-type ExperimentStepName = 'what-counts-now' | 'build' | 'measure' | 'evaluate';
+type ExperimentStepName = 'what-counts-now' | 'build' | 'measure' | 'evaluate' | 'ask-me';
 type ExperimentState = 'queued' | 'running' | 'waiting' | 'completed' | 'failed' | 'cancelled' | 'skipped' | 'outcome_uncertain';
 
 export type ExperimentInvocation = Readonly<{
@@ -54,6 +54,8 @@ export type ExperimentAttempt = Readonly<{
     build?: ExperimentStep;
     measurement?: ExperimentStep;
     evaluation?: ExperimentStep;
+    /** The settled try waits for the person, or was answered; an answer names the revision it read. */
+    question?: ExperimentStep & Readonly<{ contentRevision: WorkflowRunInvocationIndexV1['contentRevision'] }>;
     readings: readonly ExperimentReading[];
     revision?: string;
     name?: string;
@@ -128,7 +130,7 @@ function isLoop(blockId: string): blockId is ExperimentLoop {
 }
 
 function isStep(blockId: string): blockId is ExperimentStepName {
-    return blockId === 'what-counts-now' || blockId === 'build' || blockId === 'measure' || blockId === 'evaluate';
+    return blockId === 'what-counts-now' || blockId === 'build' || blockId === 'measure' || blockId === 'evaluate' || blockId === 'ask-me';
 }
 
 function invocationAddress({ runId, id, attempt }: WorkflowRunInvocationIndexV1): ExperimentBest {
@@ -354,6 +356,8 @@ export function projectExperimentRun(run: WorkflowRunSummaryV1, invocations: rea
         const compared = scope.blockId === 'compare-trials' ? comparedVersions.get(scope.index) : undefined;
         const readings = compared ? addSettledReadings(openedReadings, compared.readings) : openedReadings;
         const verdict = steps.evaluate ? readVerdict(steps.evaluate, readings) : compared?.verdict;
+        const asked = steps['ask-me'];
+        const question = readStep(asked);
         const usage = createWorkflowRunUsageAccumulatorV1();
         for (const row of rows) usage.add(row.progress);
         const settlement = frame?.index.lifecycle === 'running' && attemptStates[latest.index.lifecycle] === 'waiting'
@@ -365,6 +369,7 @@ export function projectExperimentRun(run: WorkflowRunSummaryV1, invocations: rea
             build: readStep(steps.build),
             measurement: readStep(steps.measure ?? rows.find(({ progress: { invocationPath: { blockId } } }) => blockId === 'measure' || blockId === 'compare-measure')),
             evaluation: readStep(evaluation),
+            ...(asked && question && asked.index.lifecycle !== 'skipped' ? { question: { ...question, contentRevision: asked.index.contentRevision } } : {}),
             readings,
             revision: compared?.revision ?? readings[0]?.source.revision,
             name: compared?.name,

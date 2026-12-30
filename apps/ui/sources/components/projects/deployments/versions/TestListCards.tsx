@@ -23,11 +23,11 @@ type Entry = Readonly<{ change: DeploymentChangeView; version: DeploymentVersion
 type Hover = Readonly<{ pressed: boolean; hovered?: boolean }>;
 
 const originalOf = (version: DeploymentVersionView) => version.choices.find((choice) => choice.original) ?? version.choices[0]!;
+const keptOf = (version: DeploymentVersionView) => version.test?.state === 'kept' ? version.choices.find((choice) => choice.id === version.test?.keptVersionId) : undefined;
 const otherThan = (version: DeploymentVersionView, front: DeploymentVersionChoiceView) => front.original ? version.choices.find((choice) => !choice.original) ?? front : originalOf(version);
 
-/** A test that runs: the versions large, how many get each and what they brought so far. */
-export const RunningTestCard = React.memo(function RunningTestCard({ change, version, reading, words, onOpen }: Entry) {
-    const { theme } = useUnistyles();
+/** The versions large, with how many get each and what they brought so far. */
+export const RunningTestLanes = React.memo(function RunningTestLanes({ version, reading }: Pick<Entry, 'version' | 'reading'>) {
     const running = version.test?.state === 'running' && !testPaused(version.test);
     const shares = React.useMemo(() => version.choices.map((choice) => version.test?.shares.find((share) => share.versionId === choice.id)?.percent ?? 0), [version]);
     // Paused, and after the last day for new visitors, everybody new gets the original.
@@ -36,6 +36,27 @@ export const RunningTestCard = React.memo(function RunningTestCard({ change, ver
     const below = React.useMemo(() => reading ? (choice: DeploymentVersionChoiceView, _: number, widthPx: number) => (
         <VersionFigure reading={reading} versionId={choice.id} widthPx={widthPx} size="normal" winner={false} close={false} over={false} />
     ) : undefined, [reading]);
+    return <VersionLanes choices={version.choices} shares={shares} arriving={arriving} active={running} line={line} below={below} perWeek={reading ? visitorsPerWeek(reading.comparison) : null} />;
+});
+
+/** What a test asks about, small: the version it ended with or suggests in front, the other one behind it. */
+export const TestPicture = React.memo(function TestPicture({ version, answer }: Pick<Entry, 'version' | 'answer'>) {
+    const front = version.test?.state === 'kept' ? keptOf(version) ?? originalOf(version)
+        : version.choices.find((choice) => choice.id === answer?.versionId) ?? originalOf(version);
+    return <VersionStack front={front} back={otherThan(version, front)} small />;
+});
+
+/** What a finished test left behind, in one sentence. */
+export function doneTestLine({ version, reading, answer, words }: Pick<Entry, 'version' | 'reading' | 'answer' | 'words'>): string {
+    const kept = keptOf(version);
+    return kept && !kept.original ? t('visitorVersions.keptName', { name: versionName(kept) || versionValueWords(kept.value) })
+        : version.test?.state === 'stopped' ? t('visitorVersions.stoppedRow')
+        : reading?.comparison.case === 'too-close' ? t('visitorVersions.noDifference') : answer && version.test?.state === 'decide' ? `${answer.title}.` : kept ? `${t('visitorVersions.stayedTitle')}.` : words;
+}
+
+/** A test that runs: the versions large, how many get each and what they brought so far. */
+export const RunningTestCard = React.memo(function RunningTestCard({ change, version, reading, words, onOpen }: Entry) {
+    const { theme } = useUnistyles();
     return (
         <Pressable testID={`visitor-tests.${change.key}`} accessibilityRole="button" accessibilityLabel={`${changeTitle(change)}. ${words}`}
             onPress={() => onOpen(change.key)} style={({ hovered }: Hover) => [styles.card, hovered ? styles.cardHovered : null]}>
@@ -44,7 +65,7 @@ export const RunningTestCard = React.memo(function RunningTestCard({ change, ver
                 <Text variant="body" style={styles.quiet}>{words}</Text>
                 <View style={styles.chevron}><Icon name="caret-right" size={14} color={theme.colors.text.secondary} /></View>
             </View>
-            <VersionLanes choices={version.choices} shares={shares} arriving={arriving} active={running} line={line} below={below} perWeek={reading ? visitorsPerWeek(reading.comparison) : null} />
+            <RunningTestLanes version={version} reading={reading} />
         </Pressable>
     );
 });
@@ -97,24 +118,20 @@ export const DoneTestRow = React.memo(function DoneTestRow({ change, version, re
 }>) {
     const { theme } = useUnistyles();
     const { test, choices } = version;
-    const kept = test?.state === 'kept' ? choices.find((choice) => choice.id === test.keptVersionId) : undefined;
-    const front = kept ?? originalOf(version);
-    const name = kept && !kept.original ? versionName(kept) || versionValueWords(kept.value) : null;
-    const line = name ? t('visitorVersions.keptName', { name })
-        : test?.state === 'stopped' ? t('visitorVersions.stoppedRow')
-        : reading?.comparison.case === 'too-close' ? t('visitorVersions.noDifference') : answer && test?.state === 'decide' ? `${answer.title}.` : kept ? `${t('visitorVersions.stayedTitle')}.` : words;
+    const kept = keptOf(version);
+    const line = doneTestLine({ version, reading, answer, words });
     const endedAtMs = test?.endedAtMs ?? version.changedAtMs;
     return (
         <View style={first ? null : styles.divided}>
             <Pressable testID={`visitor-tests.${change.key}`} accessibilityRole="button" accessibilityLabel={`${changeTitle(change)}. ${line}`} onPress={() => onOpen(change.key)}
                 style={({ hovered }: Hover) => [styles.done, phone ? styles.donePhone : null, hovered ? styles.hovered : null]}>
-                <View style={phone ? styles.smallPhone : styles.small}><VersionStack front={front} back={otherThan(version, front)} small /></View>
+                <View style={phone ? styles.smallPhone : styles.small}><TestPicture version={version} answer={null} /></View>
                 <View style={[styles.grow, phone ? styles.doneWordsPhone : styles.doneWords]}>
                     <View style={styles.grow}>
                         <Text variant="label" emphasis="semiBold" style={styles.title} numberOfLines={2}>{changeTitle(change)}</Text>
                         <Text variant="body" style={styles.quiet}>{line}</Text>
                     </View>
-                    {reading ? <VersionStrip choices={choices} reading={reading} winnerId={kept && !kept.original ? kept.id : null} replaced={Boolean(name)} /> : null}
+                    {reading ? <VersionStrip choices={choices} reading={reading} winnerId={kept && !kept.original ? kept.id : null} replaced={kept !== undefined && !kept.original} /> : null}
                 </View>
                 {phone ? null : <Text variant="meta" style={styles.quiet}>{formatWithCachedDateTimeFormatter(endedAtMs, undefined, { month: 'short' })}</Text>}
             </Pressable>

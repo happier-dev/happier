@@ -53,6 +53,8 @@ export type ExperimentViewLabels = Readonly<{
     versionName: (order: number, revision: string | undefined) => string;
     /** Says that this no longer works, by the name the person gave it. */
     brokeName: (name: string) => string;
+    /** Says that nobody could tell whether this still works, by the name the person gave it. */
+    unresolvedName: (name: string) => string;
     /** Says that the best one was measured again and nobody knows whether it holds. */
     unanswered: string;
     target: (comparator: ExperimentComparator, value: string) => string;
@@ -138,13 +140,22 @@ function readCandidate(evaluation: Evaluation | undefined, attempt: ExperimentAt
     return evaluation?.comparison.candidates.find((candidate) => ids.has(candidate.id));
 }
 
-function readOutcome(candidate: Candidate | undefined, kept: boolean, value: number | null, compared: boolean): ExperimentTryOutcome {
+function readOutcome(candidate: Candidate | undefined, kept: boolean, value: number | null, baseValue: number | null, compared: boolean): ExperimentTryOutcome {
     if (kept) return 'kept';
+    // It has its number, and what should have judged it broke off.
+    if (!candidate && value !== null && baseValue !== null) return 'unresolved';
     if (candidate?.reason === 'guard_failed') return 'broke';
+    if (value !== null && candidate?.reason === 'guard_unresolved') return 'unresolved';
     if (value !== null && candidate?.comparison === 'worse') return 'worse';
     if (value !== null && candidate?.comparison === 'tie') return 'tie';
     // Better than today and still not the one that was chosen.
     return compared && value !== null && candidate?.comparison === 'better' ? 'worse' : 'unmeasured';
+}
+
+/** By Stop, or by the answer to the question between two tries. */
+function isEndedByPerson(run: ExperimentRun): boolean {
+    const outcome = run.state === 'succeeded' && run.endReason && 'outcome' in run.endReason ? run.endReason.outcome : undefined;
+    return run.state === 'cancelled' || (outcome?.kind === 'stop_condition' && outcome.arm === 3);
 }
 
 function readEnd(run: ExperimentRun, reached: boolean, better: boolean, paused: boolean): ExperimentEnd | null {
@@ -160,6 +171,8 @@ function readEnd(run: ExperimentRun, reached: boolean, better: boolean, paused: 
     if (outcome?.kind === 'exhausted') return 'tries';
     // The starter tests Good enough, Try One Change, then the Careful miss limit.
     if (outcome?.kind === 'stop_condition' && outcome.arm === 2) return 'stuck';
+    // Then the answer to its question: the person finished it with the best so far.
+    if (outcome?.kind === 'stop_condition' && outcome.arm === 3) return 'stopped';
     return better ? 'tries' : 'nothing_better';
 }
 
@@ -205,8 +218,8 @@ export function readExperimentView(run: ExperimentRun, labels: ExperimentViewLab
     const chosen = comparison?.keepVersion !== undefined;
     const keptAttempt = keptVersion.status === 'kept' ? findAddressedAttempt(run, keptVersion.revision, run.best) : undefined;
     const checkedAttempt = findAddressedAttempt(run, checkedRevision, confirmation?.chosen?.source.invocation);
-    // The running page has a provisional choice while the evaluator's final result is still pending.
-    const provisional = keptVersion.status === 'pending' && !isTerminalAutomationRunStateV3(run.state)
+    // The best one so far is the choice while the evaluator's final result is still pending, and stays so for a person who ended the tries.
+    const provisional = confirmed !== 'did_not_hold' && ((keptVersion.status === 'pending' && !isTerminalAutomationRunStateV3(run.state)) || (keptVersion.status !== 'kept' && isEndedByPerson(run)))
         ? compared ? run.attempts.find((attempt) => attempt.scope.index === comparison?.selectedIndex)
             : run.attempts.findLast((attempt) => read(evaluationSchema, attempt.evaluation)?.outcome === 'gain')
         : undefined;
@@ -219,6 +232,7 @@ export function readExperimentView(run: ExperimentRun, labels: ExperimentViewLab
     const byRound = new Map(run.attempts.map((attempt) => [attempt.scope.index, readExperimentAttemptId(attempt)]));
     const tries: ExperimentTry[] = [];
     let current: ExperimentCurrentTry | null = null;
+    let asksAfterId: string | undefined;
 
     // Today is a reference unless it also has a kept decision or a new reading of its own.
     const attempts = compared ? run.attempts.filter((attempt) => attempt !== today
@@ -253,7 +267,10 @@ export function readExperimentView(run: ExperimentRun, labels: ExperimentViewLab
         ];
         const name = build?.idea ?? (compared ? attempt.name ?? labels.versionName(order, attempt.revision) : labels.tryName(order));
         const shared = { id, order, name, baseId, readings, begunDifferently: admitted?.differentBeginning === true, ...(build ? { change: build.change } : {}) };
-        if (attempt.state === 'queued' || attempt.state === 'running' || attempt.state === 'waiting') {
+        // Its result is known before the question about it is asked, and stays so while the next try gets ready.
+        const asked = attempt.question?.lifecycle === 'waiting_for_review' || attempt.question?.lifecycle === 'completed';
+        if (attempt.question?.lifecycle === 'waiting_for_review') asksAfterId = id;
+        if (!asked && (attempt.state === 'queued' || attempt.state === 'running' || attempt.state === 'waiting')) {
             current = { ...shared, stage: readStage(attempt), readingsDone: measured.length, readingsTotal: Math.max(admitted?.repeats ?? 1, measured.length) };
             continue;
         }
@@ -263,7 +280,7 @@ export function readExperimentView(run: ExperimentRun, labels: ExperimentViewLab
         const didNotHold = isChecked && confirmed === 'did_not_hold';
         const unanswered = isChecked && confirmed === 'not_known' && keptVersion.status !== 'pending';
         const outcome = didNotHold || (!kept && unanswered) ? 'not_confirmed'
-            : readOutcome(candidate, kept || (!compared && gain), value, compared);
+            : readOutcome(candidate, kept || (!compared && gain), value, baseValue, compared);
         const improved = compared ? candidate?.comparison === 'better' : gain;
         const conditionStatus = (id: string) => {
             const fresh = checkedConditions?.find((entry) => entry.conditionId === id && entry.status !== 'not_known');
@@ -276,12 +293,15 @@ export function readExperimentView(run: ExperimentRun, labels: ExperimentViewLab
             return { id: condition.id, name: condition.name, state: verdict?.status === 'met' ? 'held' : verdict?.status === 'not_met' ? 'broke' : 'unknown', ...(detail ? { detail } : {}) };
         });
         const firstBroke = mustStay.find((entry) => entry.state === 'broke');
+        const firstUnknown = mustStay.find((entry) => entry.state === 'unknown');
         const unmet = (didNotHold || attempt === keptAttempt || compared)
-            ? conditions.find((condition) => conditionStatus(condition.id)?.status === 'not_met') : undefined;
+            // The best one is not broken by being short of the aim: its number says that.
+            ? conditions.find((condition) => (condition.id !== primary?.id || !(kept && !compared) || didNotHold) && conditionStatus(condition.id)?.status === 'not_met') : undefined;
         const cost = labels.describeUsage(attempt);
         const reason = outcome === 'unmeasured' ? problem(measured.length ? undefined : readReadingProblem(attempt.readings, attempt.measurement, primary, conditions), attempt.measurement) ?? labels.describeUnmeasured(attempt)
             ?? (beforeProblem && measured.length ? labels.nothingToCompare : undefined)
             : outcome === 'broke' && firstBroke ? labels.brokeName(firstBroke.name)
+                : outcome === 'unresolved' ? (candidate ? undefined : labels.describeUnmeasured(attempt)) ?? (firstUnknown ? labels.unresolvedName(firstUnknown.name) : undefined)
                 : unanswered ? labels.unanswered : unmet ? labels.brokeName(unmet.name) : undefined;
         values.set(id, { values: measured, value });
         tries.push({
@@ -297,6 +317,7 @@ export function readExperimentView(run: ExperimentRun, labels: ExperimentViewLab
     return {
         title: objective ?? labels.title, measure, before: { value: evaluatedBefore ?? beforeEstimate, readings: beforeValues, ...(beforeProblem ? { problem: beforeProblem } : {}) }, tries, current, bestId,
         ...(compared ? { compared } : {}), ...(chosen ? { chosen } : {}), maxTries: labels.maxTries, reached, paused: labels.paused, end, ...(endReason ? { endReason } : {}), confirmed,
+        ...(end === null && asksAfterId ? { asksAfterId } : {}),
         ...(end === null && run.endReason !== undefined ? { triesOver: true } : {}),
         ...(run.confirmation?.measurementSource === 'independent' ? { confirmedByOwnCheck: true } : {}),
         ...(labels.spending ? { spending: labels.spending } : {}),

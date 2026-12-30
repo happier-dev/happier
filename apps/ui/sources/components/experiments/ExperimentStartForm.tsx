@@ -22,13 +22,15 @@ import { ExperimentBoldnessPicture } from './ExperimentBoldnessPicture';
 import { CopyValueField } from '@/components/ui/copy/CopyValueField';
 import { describeExperimentAimTimes, describeExperimentTime, writeExperimentReadingLine } from './experimentCopy';
 import {
-    EXPERIMENT_HOURS, isLowerBetter, listExperimentAims, readExperimentAim, readExperimentAimTimes, readExperimentNumber, readExperimentStartProblem,
-    type ExperimentAim, type ExperimentBoldness, type ExperimentComparator, type ExperimentStartDraft, type ExperimentStartSubject, type ExperimentWay,
+    EXPERIMENT_HOURS, isLowerBetter, listExperimentAims, listExperimentComparisonVersions, readExperimentAim, readExperimentAimTimes, readExperimentNumber, readExperimentStartProblem,
+    type ExperimentAfterRound, type ExperimentAim, type ExperimentBoldness, type ExperimentComparator, type ExperimentStartDraft, type ExperimentStartSubject, type ExperimentWay, type ExperimentWhen,
 } from './experimentStartDraft';
 
 const BOLDNESS: readonly ExperimentBoldness[] = ['careful', 'big_steps', 'from_scratch'];
 const WAYS: readonly ExperimentWay[] = ['keep_trying', 'compare', 'try_one_change'];
 const DIRECTIONS: readonly ExperimentComparator[] = ['lt', 'gte'];
+const AFTER_ROUND: readonly ExperimentAfterRound[] = ['continue', 'ask_me'];
+const WHEN: readonly ExperimentWhen[] = ['now', 'schedule'];
 type MeasuredBy = 'agent' | 'script';
 const MEASURED_BY: readonly MeasuredBy[] = ['agent', 'script'];
 const NUMBER_FIELD_WIDTH_PX = 80;
@@ -42,6 +44,8 @@ export function ExperimentStartForm(props: Readonly<{
     place?: React.ReactNode;
     /** Which agent does each part, as a field of the start's owner. */
     agents?: React.ReactNode;
+    /** It can also be saved with days on which it starts. */
+    canSchedule?: boolean;
 }>) {
     const { subject, draft, onChange } = props;
     const { theme } = useUnistyles();
@@ -61,6 +65,8 @@ export function ExperimentStartForm(props: Readonly<{
     const open = subject.heading === null;
     const unit = draft.unit.trim();
     const problem = readExperimentStartProblem(subject, draft);
+    // The first of them is what the others are measured against.
+    const compared = listExperimentComparisonVersions(subject, draft);
     const enoughProblem = problem === 'good_enough_already' ? t('experiments.startAlready', { value: `${subject.now} ${unit}` }) : null;
     const aims = React.useMemo(() => listExperimentAims(subject, draft), [draft, subject]);
     const aim = aims.includes(draft.aim) ? draft.aim : 'enough';
@@ -159,11 +165,20 @@ export function ExperimentStartForm(props: Readonly<{
                     </FieldItem>
                 </>
             ) : draft.way === 'compare' ? (
+                <>
                 <FieldItem label={t('experiments.compareTitle')} supportingText={problem === 'versions_missing' ? t('experiments.compareMissing') : t('experiments.compareLine')}>
                     <SelectionTiles selectionMode="multiple" selectionMark="check" tileGap="tight" maximumColumns={1}
                         accessibilityLabel={t('experiments.compareTitle')} testIdPrefix="experiment-start-version" value={draft.versions}
                         options={subject.versions.map((version) => ({ id: version.id, title: version.name }))} onChange={(versions) => onChange({ versions })} />
                 </FieldItem>
+                {compared.length > 1 ? (
+                    <FieldItem label={t('experiments.compareWith')}>
+                        <ValueFieldSelect testID="experiment-start-baseline" label={t('experiments.compareWith')} fill selectedId={compared[0]!}
+                            items={subject.versions.filter(({ id }) => compared.includes(id)).map(({ id, name }) => ({ id, title: name }))}
+                            onSelect={(baselineVersion) => onChange({ baselineVersion })} />
+                    </FieldItem>
+                ) : null}
+                </>
             ) : (
                 <Text variant="reading" style={styles.centered}>{t('experiments.oneLine')}</Text>
             )}
@@ -200,6 +215,20 @@ export function ExperimentStartForm(props: Readonly<{
                                 onSelect={(id) => onChange({ hours: Number(id) })} />
                         </FieldItem>
                     </View>
+                    {draft.way === 'keep_trying' ? (
+                        <FieldItem label={t('experiments.rounds.afterTitle')}>
+                            <ValueFieldSelect testID="experiment-start-after" label={t('experiments.rounds.afterTitle')} fill selectedId={draft.afterRound}
+                                items={AFTER_ROUND.map((id) => ({ id, title: t(`experiments.rounds.after.${id}.title`), subtitle: t(`experiments.rounds.after.${id}.line`) }))}
+                                onSelect={(id) => { const next = AFTER_ROUND.find((item) => item === id); if (next) onChange({ afterRound: next }); }} />
+                        </FieldItem>
+                    ) : null}
+                    {props.canSchedule && draft.measurement !== null ? (
+                        <FieldItem label={t('experiments.rounds.whenTitle')}>
+                            <ValueFieldSelect testID="experiment-start-when" label={t('experiments.rounds.whenTitle')} fill selectedId={draft.when}
+                                items={WHEN.map((id) => ({ id, title: t(`experiments.rounds.when.${id}.title`), subtitle: t(`experiments.rounds.when.${id}.line`) }))}
+                                onSelect={(id) => { const next = WHEN.find((item) => item === id); if (next) onChange({ when: next }); }} />
+                        </FieldItem>
+                    ) : null}
                     {!open && draft.measurement ? (
                         <FieldItem label={t('experiments.scriptLabel')}>
                             <Text variant="body" selectable style={styles.script}>{draft.measurement}</Text>

@@ -236,7 +236,8 @@ export function WorkflowRunReferenceCard(props: Readonly<{
                         {control === null ? null : <RoundButton testID={`transcript-workflow-run-${runId}-${control}`} size="small" display="inverted"
                             title={t(`experiments.${control}`)} loading={pendingControl !== null} onPress={() => { void submitControl(control); }} />}
                         {sourceless && !experiment && summary && !row?.callerAccess?.historyOnly ? <SaveRunAsWorkflowAction runId={runId} serverId={props.serverId} /> : null}
-                        {status?.bucket === 'needs_you' && attentionHref !== null
+                        {/* An experiment asks its question itself; the step behind it says nothing more. */}
+                        {status?.bucket === 'needs_you' && attentionHref !== null && !(experiment && permission === null)
                             ? <RoundButton testID={`transcript-workflow-run-${runId}-review`} size="small" display="default"
                                 title={permission === null ? t('inbox.work.rows.review') : t('runs.openSession')}
                                 onPress={() => navigateWithBlurOnWeb(() => transcriptSource.navigate?.(attentionHref))} />
@@ -247,7 +248,7 @@ export function WorkflowRunReferenceCard(props: Readonly<{
             >
                 {summary ? (
                     <View style={styles.body}>
-                        {experiment && accountLifetime !== null ? <ExperimentRunSummary run={summary} accountLifetime={accountLifetime} title={title} fallback={steps} onOpen={openTry} /> : steps}
+                        {experiment && accountLifetime !== null ? <ExperimentRunSummary run={summary} accountLifetime={accountLifetime} title={title} fallback={steps} onOpen={openTry} canAnswer={ownsControl} /> : steps}
                         {controlError ? <Text style={styles.fact}>{controlError.message}</Text> : null}
                     </View>
                 ) : null}

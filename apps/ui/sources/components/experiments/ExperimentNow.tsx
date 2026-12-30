@@ -8,10 +8,12 @@ import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 
 import { capitalizeExperimentWords, describeExperimentConfirmation, describeExperimentEnd, describeExperimentStage } from './experimentCopy';
+import { ExperimentQuestion } from './ExperimentQuestion';
 import type { ExperimentView } from './experimentView';
+import type { ExperimentAnswering } from './useExperimentAnswer';
 
-/** What happens now: the running try, the pause, or why it ended. */
-export function ExperimentNow(props: Readonly<{ view: ExperimentView; beside?: boolean }>) {
+/** What happens now: the running try, the question after one, the pause, or why it ended. */
+export function ExperimentNow(props: Readonly<{ view: ExperimentView; beside?: boolean; question?: ExperimentAnswering }>) {
     const { view } = props;
     const { theme } = useUnistyles();
     const { end } = view;
@@ -28,7 +30,8 @@ export function ExperimentNow(props: Readonly<{ view: ExperimentView; beside?: b
             return (
                 <NowLine icon={<Icon name="warning-circle" size={ICON_SIZE.sm} color={theme.colors.state.danger.textForeground} />} title={t('experiments.fellTitle')}
                     line={[broke ? `${t('experiments.brokeName', { name: broke.name })}.` : first && again ? t('experiments.fellLine', { name: fell.name, value: view.measure.format(again.value), first: view.measure.format(first.value) }) : null,
-                        best && best.value !== null ? t('experiments.fellBest', { name: best.name, value: view.measure.format(best.value) }) : t('experiments.endStays')].filter(Boolean).join(' ')} />
+                        // The person chose it: it stays, whatever measuring it again said.
+                        best === fell ? t('experiments.chosenTally', { name: fell.name }) : best && best.value !== null ? t('experiments.fellBest', { name: best.name, value: view.measure.format(best.value) }) : t('experiments.endStays')].filter(Boolean).join(' ')} />
             );
         }
         const again = view.confirmed === null ? null : describeExperimentConfirmation(view.confirmed, view.confirmedByOwnCheck === true);
@@ -43,6 +46,8 @@ export function ExperimentNow(props: Readonly<{ view: ExperimentView; beside?: b
                 line={best && best.value !== null ? view.confirmed === 'held' && view.confirmedByOwnCheck !== true ? t('experiments.endHeldTwice', { value: view.measure.format(best.value), name: best.name }) : [t('experiments.endBest', { value: view.measure.format(best.value), name: best.name }), ...(again === null ? [] : [again])].join(' ') : view.endReason ?? t('experiments.endStays')} />
         );
     }
+    const asked = view.tries.find((item) => item.id === view.asksAfterId);
+    if (asked) return <ExperimentQuestion answering={null} problem={null} {...props.question} view={view} item={asked} />;
     const current = view.current ?? readConfirming(view) ?? readNext(view);
     const still = view.paused ? 'pause' : current?.stage === 'queued' ? 'clock' : current?.stage === 'needs_you' ? 'warning-circle' : null;
     const mark = still ? <Icon name={still} size={ICON_SIZE.sm} color={theme.colors.text.secondary} /> : <ActivitySpinner size={ICON_SIZE.xs} color={theme.colors.text.secondary} />;

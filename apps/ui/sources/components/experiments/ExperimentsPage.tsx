@@ -32,14 +32,19 @@ export type ExperimentsEntry = Readonly<{
     /** When it ended. */
     when?: string;
     withVisitors: boolean;
+    /** Where its visitors come, when the Project has more than one such place. */
+    place?: string;
     view?: ExperimentView;
     picture?: React.ReactNode;
+    /** A picture as small as a row's, for a card that has nothing large to show. */
+    smallPicture?: React.ReactNode;
 }>;
 
 const SECTIONS = ['waiting', 'running', 'ended'] as const;
 const PATH_HEIGHT_PX = 220;
-const THUMBNAIL_WIDTH_PX = 112;
-const THUMBNAIL_HEIGHT_PX = 72;
+const THUMBNAIL_WIDTH_PX = 132;
+const PHONE_THUMBNAIL_WIDTH_PX = 104;
+const THUMBNAIL_RATIO = 14 / 9;
 
 /** Everything that was tried in a Project: what waits for you, what runs, and what each one brought. */
 export function ExperimentsPage(props: Readonly<{
@@ -74,7 +79,7 @@ export function ExperimentsPage(props: Readonly<{
                         <ItemGroup key={state} {...(state === 'ended' ? { title: t('experiments.pageSections.ended') } : { header: 'none' as const })}>
                             {items.map((entry, index) => {
                                 const draw = (full: ExperimentsEntry) => state === 'ended'
-                                    ? <EndedRow entry={full} divided={index > 0} onOpen={onOpen} />
+                                    ? <EndedRow entry={full} phone={phone} divided={index > 0} onOpen={onOpen} />
                                     : <LiveCard entry={full} phone={phone} onOpen={onOpen} />;
                                 return <React.Fragment key={entry.id}>{props.readEntry ? props.readEntry(entry, draw) : draw(entry)}</React.Fragment>;
                             })}
@@ -87,9 +92,11 @@ export function ExperimentsPage(props: Readonly<{
     );
 }
 
+const spokenEntry = (entry: ExperimentsEntry) => [entry.title, entry.line, entry.place].filter(Boolean).join(', ');
+
 /** Who says what is better: a measurement, or the visitors. */
 function KindMark(props: Readonly<{ entry: ExperimentsEntry }>) {
-    return props.entry.withVisitors ? <Mark icon="users" text={t('experiments.withVisitors')} /> : <Mark icon="speedometer" text={t('experiments.byMeasurement')} />;
+    return props.entry.withVisitors ? <Mark icon="users" text={[t('experiments.withVisitors'), props.entry.place].filter(Boolean).join(' · ')} /> : <Mark icon="speedometer" text={t('experiments.byMeasurement')} />;
 }
 
 function Mark(props: Readonly<{ icon: 'users' | 'speedometer'; text: string }>) {
@@ -108,8 +115,9 @@ function LiveCard(props: Readonly<{ entry: ExperimentsEntry; phone: boolean; onO
     const openTry = React.useCallback((tryId: string) => onOpen(entry.id, tryId), [entry.id, onOpen]);
     return (
         <View style={styles.live} testID={`experiments-entry-${entry.id}`}>
-            <HappierPressable accessibilityRole="button" accessibilityLabel={[entry.title, entry.line].filter(Boolean).join(', ')} onPress={() => onOpen(entry.id)} style={styles.liveHead}>
-                <View style={[styles.fill, phone ? null : styles.headWords]}>
+            <HappierPressable accessibilityRole="button" accessibilityLabel={spokenEntry(entry)} onPress={() => onOpen(entry.id)} style={styles.liveHead}>
+                {entry.smallPicture ? <View style={phone ? styles.pictureColumnPhone : styles.pictureColumn}>{entry.smallPicture}</View> : null}
+                <View style={[styles.fill, phone || entry.smallPicture ? null : styles.headWords]}>
                     <Text variant="heading" numberOfLines={2}>{entry.title}</Text>
                     {entry.line ? <Text variant="body" style={styles.quiet}>{entry.line}</Text> : null}
                 </View>
@@ -129,14 +137,14 @@ function LiveCard(props: Readonly<{ entry: ExperimentsEntry; phone: boolean; onO
     );
 }
 
-function EndedRow(props: Readonly<{ entry: ExperimentsEntry; divided: boolean; onOpen: (id: string) => void }>) {
-    const { entry, onOpen } = props;
+function EndedRow(props: Readonly<{ entry: ExperimentsEntry; phone: boolean; divided: boolean; onOpen: (id: string) => void }>) {
+    const { entry, onOpen, phone } = props;
     const { theme } = useUnistyles();
     return (
-        <HappierPressable testID={`experiments-entry-${entry.id}`} accessibilityRole="button" accessibilityLabel={[entry.title, entry.line].filter(Boolean).join(', ')}
+        <HappierPressable testID={`experiments-entry-${entry.id}`} accessibilityRole="button" accessibilityLabel={spokenEntry(entry)}
             onPress={() => onOpen(entry.id)} style={[styles.ended, props.divided ? styles.divided : null]}>
-            <View style={styles.thumbnail}>{entry.picture ?? (entry.view && entry.view.before.value !== null ? <ExperimentMiniPath view={entry.view} />
-                : <View style={styles.noPath}><Icon name="flask" size={ICON_SIZE.md} color={theme.colors.text.tertiary} /></View>)}</View>
+            <View style={phone ? styles.pictureColumnPhone : styles.pictureColumn}>{entry.picture ?? <View style={styles.thumbnail}>{(entry.view && entry.view.before.value !== null ? <ExperimentMiniPath view={entry.view} />
+                : <View style={styles.noPath}><Icon name="flask" size={ICON_SIZE.md} color={theme.colors.text.tertiary} /></View>)}</View>}</View>
             <View style={styles.fill}>
                 <Text variant="label" emphasis="semiBold" numberOfLines={2}>{entry.title}</Text>
                 {entry.line ? <Text variant="body" style={styles.quiet}>{entry.line}</Text> : null}
@@ -161,5 +169,7 @@ const styles = StyleSheet.create((theme) => ({
     quiet: { color: theme.colors.text.secondary, fontVariant: ['tabular-nums'] },
     ended: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s16, paddingVertical: theme.space.s16, marginHorizontal: PAGE_LIST_METRICS.rowPaddingHorizontalPx },
     divided: { borderTopWidth: 1, borderTopColor: theme.colors.border.default },
-    thumbnail: { width: THUMBNAIL_WIDTH_PX, height: THUMBNAIL_HEIGHT_PX, overflow: 'hidden' },
+    pictureColumn: { width: THUMBNAIL_WIDTH_PX },
+    pictureColumnPhone: { width: PHONE_THUMBNAIL_WIDTH_PX },
+    thumbnail: { width: '100%', aspectRatio: THUMBNAIL_RATIO, overflow: 'hidden' },
 }));

@@ -30,7 +30,7 @@ export const ExperimentTryDetails = React.memo(function ExperimentTryDetails(pro
     /** One that broke something or didn't hold; what speaks against it stands beside the button. */
     onKeepAnyway?: (id: string) => void;
     /** Opens what this version changed in the code. */
-    onSeeChange?: (revision: string) => void;
+    onSeeChange?: (id: string) => void;
 }>) {
     const { view, openId } = props;
     const { theme } = useUnistyles();
@@ -39,7 +39,7 @@ export const ExperimentTryDetails = React.memo(function ExperimentTryDetails(pro
     const subject = current ?? item;
     const offers = item !== null && view.end === null && !view.compared && (props.onTryDifferently ?? props.onDontTryAgain) !== undefined;
     const refused = item !== null && isExperimentTryRefused(item);
-    const anyway = item !== null && refused && view.end !== null && item.revision !== undefined && props.onKeepAnyway !== undefined;
+    const anyway = item !== null && refused && view.end !== null && item.revision !== undefined && item.id !== view.bestId && props.onKeepAnyway !== undefined;
     // The best one is kept from the page itself, except after the chosen one didn't hold.
     const keepable = item !== null && !refused && view.end !== null && item.value !== null && props.onKeepVersion !== undefined
         && (item.improved === true || view.compared === true) && (item.id !== view.bestId || view.confirmed === 'did_not_hold');
@@ -76,7 +76,7 @@ export const ExperimentTryDetails = React.memo(function ExperimentTryDetails(pro
             {item?.revision && props.onSeeChange ? (
                 <View style={styles.section}>
                     <SectionLabel>{t('experiments.codeTitle')}</SectionLabel>
-                    <View style={styles.see}><RoundButton testID="experiment-see-change" size="small" display="secondary" title={t('experiments.seeChange')} onPress={() => props.onSeeChange!(item.revision!)} /></View>
+                    <View style={styles.see}><RoundButton testID="experiment-see-change" size="small" display="secondary" title={t('experiments.seeChange')} onPress={() => props.onSeeChange!(item.id)} /></View>
                 </View>
             ) : null}
             {item?.cost || item?.duration ? (

@@ -22,6 +22,7 @@ export type ExperimentStartWindowInput = Readonly<{
     place?: React.ReactNode;
     /** Which agent does each part, offered under Options. */
     agents?: React.ReactNode;
+    canSchedule?: boolean;
     /** The start is on its way, held by its owner. */
     busy?: boolean;
     /** The owner cannot start it yet (it has no place). */
@@ -62,9 +63,9 @@ export function ExperimentStartWindow(props: ExperimentStartWindowInput & Custom
                     <Text variant="body" style={styles.noteWords}>{agent ? t('experiments.startNoteAgent') : subject.now === null ? t('experiments.startNoteMeasure') : t('experiments.startNote')}</Text>
                 </View>
             )}>
-            <RoundButton title={agent ? t('experiments.askAgent') : t('experiments.start')} disabled={incomplete || blocked || pending} loading={pending} onPress={() => { void start(); }} testID="experiment-start" />
+            <RoundButton title={agent ? t('experiments.askAgent') : draft.when === 'schedule' ? t('experiments.rounds.chooseWhen') : t('experiments.start')} disabled={incomplete || blocked || pending} loading={pending} onPress={() => { void start(); }} testID="experiment-start" />
         </ModalCardFooterActions>
-    ), [agent, blocked, incomplete, onClose, pending, refusal, start, subject.now, theme]);
+    ), [agent, blocked, draft.when, incomplete, onClose, pending, refusal, start, subject.now, theme]);
     const chrome = React.useMemo(() => ({
         kind: 'card' as const, header: 'question' as const, title: subject.heading ?? t('experiments.startTitle'), screenKey: 'how', phonePresentation: 'sheet' as const,
         scrollHost: 'bounded' as const, bodyScroll: 'auto' as const, dimensions: { size: 'md' as const }, testID: 'experiment-start-window', footer,
@@ -72,7 +73,7 @@ export function ExperimentStartWindow(props: ExperimentStartWindowInput & Custom
     useModalCardChrome(setChrome, chrome);
     return (
         <View style={[styles.root, { paddingHorizontal: gutter }]}>
-            <ExperimentStartForm subject={subject} draft={draft} place={props.place} agents={agent ? undefined : props.agents} initialOptionsOpen={props.initialOptionsOpen} onChange={(patch) => setDraft((current) => ({ ...current, ...patch }))} />
+            <ExperimentStartForm subject={subject} draft={draft} place={props.place} agents={agent ? undefined : props.agents} canSchedule={props.canSchedule} initialOptionsOpen={props.initialOptionsOpen} onChange={(patch) => setDraft((current) => ({ ...current, ...patch }))} />
             {props.notice}
         </View>
     );

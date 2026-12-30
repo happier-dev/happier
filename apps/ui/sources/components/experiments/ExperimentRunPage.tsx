@@ -14,10 +14,11 @@ import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { ExperimentMessageField, type ExperimentMessageFieldHandle } from './ExperimentMessageField';
-import { writeExperimentReadingLine } from './experimentCopy';
+import { describeExperimentTime, writeExperimentReadingLine } from './experimentCopy';
 import { readExperimentMeasurement } from './experimentStartInputs';
 import { writeExperimentKeepInputs } from './experimentKeepInputs';
 import { ExperimentPage } from './ExperimentPage';
+import { useExperimentAnswer } from './useExperimentAnswer';
 import { useExperimentRunView } from './useExperimentRunView';
 
 /**
@@ -37,11 +38,15 @@ export function ExperimentRunPage(props: Readonly<{
     inputs: Readonly<Record<string, JsonValue>>;
     /** Starts this Run's Workflow again with other inputs and opens it. */
     onMeasure?: (inputs: Readonly<Record<string, JsonValue>>) => void;
-    /** What the start of that says: on its way, waiting for an approval, or why it was refused. */
+    /** Starts another round with the same agreement, which knows what this one learned, and opens it. */
+    onAnotherRound?: () => void;
+    canAnswer: boolean;
+    /** What the start of either says: on its way, waiting for an approval, or why it was refused. */
     startStatus?: React.ReactNode;
     initialOpenId?: string;
     onOpenSession: (sessionId: string) => void;
-    onOpenCommit: (sessionId: string, revision: string) => void;
+    /** Opens what a try changed; coming back shows that try again. */
+    onOpenCommit: (sessionId: string, revision: string, tryId: string) => void;
     onBack: () => void;
     /** Where the Run was started to work. */
     project?: Readonly<{ machineId: string; directory: string; workspaceRefId?: string }>;
@@ -50,8 +55,9 @@ export function ExperimentRunPage(props: Readonly<{
     onResume?: () => void;
     onStop?: () => void;
 }>) {
-    const { run, accountLifetime, title, maxTries, spending, inputs, onMeasure, startStatus, project, onOpenSession, onOpenCommit, onOpenExperiments, steps, stepsUnderTitle, ...page } = props;
+    const { run, accountLifetime, title, maxTries, spending, inputs, onMeasure, onAnotherRound, canAnswer, startStatus, project, onOpenSession, onOpenCommit, onOpenExperiments, steps, stepsUnderTitle, ...page } = props;
     const { view, experiment, failure } = useExperimentRunView({ run, accountLifetime, title, maxTries, spending });
+    const question = useExperimentAnswer({ experiment, accountLifetime, canAnswer });
     const workspaceRefs = useWorkspaceRefs();
     // An experiment that an Agent started names only the folder; that folder's Project holds the list it belongs to.
     const workspaceRefId = project && (project.workspaceRefId
@@ -97,6 +103,7 @@ export function ExperimentRunPage(props: Readonly<{
     return (
         <ExperimentPage key={JSON.stringify([run.id, page.initialOpenId])} {...page} steps={<NavigationTitleChromeProvider showsTitle>{stepsUnderTitle}</NavigationTitleChromeProvider>} view={view} onOpenExperiments={project && workspaceRefId ? () => onOpenExperiments({ workspaceRefId, directory: project.directory }) : undefined}
             onOpenSession={sessionId === undefined ? undefined : () => onOpenSession(sessionId)}
+            question={question} more={onAnotherRound && maxTries !== null && typeof inputs.maxElapsedMs === 'number' ? { tries: maxTries, time: describeExperimentTime(inputs.maxElapsedMs / 3_600_000), onStart: onAnotherRound } : undefined}
             {...(onMeasure === undefined ? {} : { onKeep: () => keep(view.bestId), onKeepVersion: keep, onMeasureAgain: () => keep(fellId), onMeasureToday: () => onMeasure(inputs) })}
             {...(problem === undefined || measurement === null ? {} : { onRepair: () => repair(problem, measurement) })}
             {...(sessionId === undefined ? { messageField: startStatus } : {
@@ -104,7 +111,10 @@ export function ExperimentRunPage(props: Readonly<{
                     placeholder={view.end === null ? t('experiments.sayNext') : t('experiments.sayAfter')} /></>,
                 onReview: () => hand('review', view.bestId),
                 onKeepAnyway: keepAnyway,
-                onSeeChange: (revision: string) => onOpenCommit(sessionId, revision),
+                onSeeChange: (id: string) => {
+                    const revision = view.tries.find((item) => item.id === id)?.revision;
+                    if (revision) onOpenCommit(sessionId, revision, id);
+                },
                 onTryDifferently: begin('messageDifferently'),
                 onDontTryAgain: begin('messageDontTry'),
             })} />

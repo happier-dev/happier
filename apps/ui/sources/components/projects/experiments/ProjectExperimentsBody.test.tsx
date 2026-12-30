@@ -25,6 +25,7 @@ installHomeGovernanceBoundaries(homes);
 const { ServerCredentialAccountScopeBindingProvider, useServerCredentialAccountScopeBinding } =
     await import('@/sync/domains/scope/useServerCredentialAccountScopes');
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+const { t } = await import('@/text');
 const { DeploymentInsights } = await import('../deployments/DeploymentInsights');
 const { ProjectExperimentsBody } = await import('./ProjectExperimentsBody');
 
@@ -88,12 +89,23 @@ it('reopens the selected Environment test from Project Experiments in the same d
                 createdAtMs: now, source: { sourceId: projectSourceId, revision: 1 } }} />
         </ServerCredentialAccountScopeBindingProvider>;
     }
-    const screen = await renderScreenWithHappierUi(<InjectedAuthProvider credentials={null}><Project /></InjectedAuthProvider>);
+    const { ModalProvider } = await import('@/modal/ModalProvider');
+    const screen = await renderScreenWithHappierUi(<InjectedAuthProvider credentials={null}><ModalProvider><Project /></ModalProvider></InjectedAuthProvider>);
     try {
+        // The window belongs to the Home of this Project, so it can also be saved there with days.
+        await waitForHomeGovernance(() => expect(screen.findByTestId('experiments-new'), screen.getTextContent()).not.toBeNull());
+        await screen.pressByTestIdAsync('experiments-new');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('experiment-start-options')).not.toBeNull());
+        await screen.pressByTestIdAsync('experiment-start-measured:script');
+        await screen.pressByTestIdAsync('experiment-start-options');
+        await waitForHomeGovernance(() => expect(screen.findAllByTestId('experiment-start-when').length).toBeGreaterThan(0));
         const previewRow = () => screen.findAll((node) => (
-            node.props.accessibilityLabel === `${key}, Preview` && typeof node.props.onPress === 'function'
+            typeof node.props.accessibilityLabel === 'string' && node.props.accessibilityLabel.startsWith(key) && node.props.accessibilityLabel.endsWith(', Preview') && typeof node.props.onPress === 'function'
         )).at(-1);
         await waitForHomeGovernance(() => expect(previewRow(), screen.getTextContent()).toBeDefined());
+        // Two places of one change read apart by what each one ended with.
+        expect(screen.getTextContent()).toContain(t('visitorVersions.keptName', { name: 'Preview offer' }));
+        expect(screen.getTextContent()).toContain(t('visitorVersions.keptName', { name: 'Production offer' }));
         await pressTestInstanceAsync(previewRow(), 'Preview visitor test');
         const href = push.mock.lastCall?.[0];
         expect(typeof href).toBe('string');

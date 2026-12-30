@@ -7,6 +7,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 
 import { ExperimentNow } from './ExperimentNow';
 import { ExperimentPath } from './ExperimentPath';
+import { useExperimentAnswer } from './useExperimentAnswer';
 import { useExperimentRunView } from './useExperimentRunView';
 
 const PATH_HEIGHT_PX = 200;
@@ -22,13 +23,16 @@ export const ExperimentRunSummary = React.memo(function ExperimentRunSummary(pro
     fallback: React.ReactNode;
     /** Opens the experiment at one of its tries. */
     onOpen?: (tryId: string) => void;
+    /** Whether the person may answer the question between two tries here. */
+    canAnswer?: boolean;
 }>) {
-    const { view } = useExperimentRunView({ run: props.run, accountLifetime: props.accountLifetime, title: props.title, maxTries: null });
+    const { view, experiment } = useExperimentRunView({ run: props.run, accountLifetime: props.accountLifetime, title: props.title, maxTries: null });
+    const question = useExperimentAnswer({ experiment, accountLifetime: props.accountLifetime, canAnswer: props.canAnswer === true });
     if (view === null) return <>{props.fallback}</>;
     return (
         <View testID="experiment-summary" style={styles.root}>
             {view.before.value === null || props.onOpen === undefined ? null : <View style={styles.path}><ExperimentPath small view={view} openId={null} onOpen={props.onOpen} /></View>}
-            <ExperimentNow view={view} />
+            <ExperimentNow view={view} question={question} />
         </View>
     );
 });

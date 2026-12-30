@@ -15,7 +15,7 @@ import type { DeploymentChangeView, DeploymentVersionView } from './deploymentVe
 import { VersionsToolbar } from './VersionsToolbar';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { useDeviceType } from '@/utils/platform/responsive';
-import { testAnswer, type DeploymentTestReading } from './testReading';
+import { testAnswer, type DeploymentTestReading, type TestAnswer } from './testReading';
 import { DoneTestRow, ReadyTestCard, RunningTestCard, WaitingTestCard } from './TestListCards';
 import { testPaused, testProgressWords, testWaits } from './testNow';
 import { TestRow } from './TestRow';
@@ -33,19 +33,24 @@ export function deploymentTestEntries(changes: readonly DeploymentChangeView[], 
     )).sort((a, b) => rank(a.version) - rank(b.version) || b.version.changedAtMs - a.version.changedAtMs);
 }
 
-function useStateLine(nowMs: number, row: boolean) {
-    return React.useCallback((version: DeploymentVersionView): string => {
-        const { test, changedAtMs } = version;
-        if (testPaused(test)) return t('visitorVersions.paused');
-        if (test && versionTestRuns(version)) return testProgressWords(test, nowMs, row) ?? t('visitorVersions.startedAt', { when: formatMoment(test.startedAtMs ?? changedAtMs, nowMs) });
-        if (test?.state === 'stopped') return t('visitorVersions.histStopped');
-        if (test?.state === 'kept') {
-            const kept = version.choices.findIndex((choice) => choice.id === test.keptVersionId);
-            return kept < 0 || version.choices[kept]!.original ? t('visitorVersions.stayedTitle') : t('visitorVersions.chosenTitle', { version: versionLetter(kept) });
-        }
-        if (test && testWaits(test)) return t('visitorVersions.untilYouChoose');
-        return test?.state === 'planned' ? t('visitorVersions.planned') : t('visitorVersions.readyRow');
-    }, [nowMs, row]);
+function testStateLine(version: DeploymentVersionView, nowMs: number, row: boolean): string {
+    const { test, changedAtMs } = version;
+    if (testPaused(test)) return t('visitorVersions.paused');
+    if (test && versionTestRuns(version)) return testProgressWords(test, nowMs, row) ?? t('visitorVersions.startedAt', { when: formatMoment(test.startedAtMs ?? changedAtMs, nowMs) });
+    if (test?.state === 'stopped') return t('visitorVersions.histStopped');
+    if (test?.state === 'kept') {
+        const kept = version.choices.findIndex((choice) => choice.id === test.keptVersionId);
+        return kept < 0 || version.choices[kept]!.original ? t('visitorVersions.stayedTitle') : t('visitorVersions.chosenTitle', { version: versionLetter(kept) });
+    }
+    if (test && testWaits(test)) return t('visitorVersions.untilYouChoose');
+    return test?.state === 'planned' ? t('visitorVersions.planned') : t('visitorVersions.readyRow');
+}
+
+/** What a test says of itself: its answer once it may say one, and where it stands. */
+export function describeDeploymentTest(version: DeploymentVersionView, reading: DeploymentTestReading | null, nowMs: number, row: boolean): Readonly<{ answer: TestAnswer | null; words: string }> {
+    const { test } = version;
+    const answers = test?.state === 'decide' || test?.state === 'kept' || (!test?.reading && test?.resultOnMs != null && nowMs >= test.resultOnMs);
+    return { answer: reading && answers ? testAnswer(reading, version.choices, (atMs) => formatCalendarDate(new Date(atMs), undefined, nowMs)) : null, words: testStateLine(version, nowMs, row) };
 }
 
 type TestGroup = 'waits' | 'running' | 'planned' | 'done';
@@ -87,7 +92,6 @@ export const DeploymentTestsView = React.memo(function DeploymentTestsView({ ent
 }>) {
     // Many tests are searched and compared; a few stand large, each in the shape of where it is.
     const many = entries.length > LARGE_TESTS || entries.filter(({ version }) => deploymentTestGroup(version) === 'running').length > LARGE_RUNNING;
-    const stateLine = useStateLine(nowMs, many);
     const phone = useDeviceType() === 'phone';
     const [query, setQuery] = React.useState('');
     const [state, setState] = React.useState<string | null>(null);
@@ -101,12 +105,10 @@ export const DeploymentTestsView = React.memo(function DeploymentTestsView({ ent
     const running = found.filter(({ version }) => deploymentTestGroup(version) === 'running');
     const groups = GROUPS.map((id) => ({ id, title: groupTitle(id), rows: found.filter(({ version }) => deploymentTestGroup(version) === id) }));
     const people = [...new Set(entries.flatMap(({ version }) => version.changedByName ?? []))].sort((a, b) => a.localeCompare(b));
-    const answerOf = ({ change, version }: DeploymentTestEntry) => {
-        const reading = readings[change.key];
-        const { test } = version;
-        return reading && (test?.state === 'decide' || test?.state === 'kept' || (!test?.reading && test?.resultOnMs != null && nowMs >= test.resultOnMs)) ? testAnswer(reading, version.choices, (atMs) => formatCalendarDate(new Date(atMs), undefined, nowMs)) : null;
+    const partsOf = ({ change, version }: DeploymentTestEntry) => {
+        const reading = readings[change.key] ?? null;
+        return { change, version, reading, ...describeDeploymentTest(version, reading, nowMs, many), onOpen };
     };
-    const partsOf = (entry: DeploymentTestEntry) => ({ change: entry.change, version: entry.version, reading: readings[entry.change.key] ?? null, answer: answerOf(entry), words: stateLine(entry.version), onOpen });
     const inState = (...states: readonly (string | undefined)[]) => found.filter(({ version }) => states.includes(version.test?.state));
     const ready = inState('draft', 'planned'), waiting = found.filter(({ version }) => testWaits(version.test)), done = found.filter(({ version }) => deploymentTestGroup(version) === 'done');
     return (

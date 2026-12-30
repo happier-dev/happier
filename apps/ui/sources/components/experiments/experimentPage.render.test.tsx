@@ -22,6 +22,36 @@ describe('the page of one experiment', () => {
         expect(text).toContain('Customers can still write to you');
     });
 
+    it('asks after a try whether it goes on, and hands over the answer once', async () => {
+        const { ExperimentPageSpecimen } = await import('@/components/dev/experiments/ExperimentPageSpecimen');
+        const screen = await renderScreen(<AppPaneProvider><ExperimentPageSpecimen scene="asking" /></AppPaneProvider>);
+        expect(screen.getTextContent()).toContain('Load the reviews later: 2.8 s');
+        await screen.pressByTestIdAsync('experiment-continue');
+        expect(screen.findByTestId('experiment-finish')?.props.disabled).toBe(true);
+    });
+
+    it('says that a version stayed because the person chose it, and does not offer it a second time', async () => {
+        const { ExperimentPageSpecimen } = await import('@/components/dev/experiments/ExperimentPageSpecimen');
+        const screen = await renderScreen(<AppPaneProvider><ExperimentPageSpecimen scene="kept_anyway" open="try-2" /></AppPaneProvider>);
+        expect(screen.getTextContent()).toContain('You chose');
+        expect(screen.findByTestId('experiment-measure-again')).not.toBeNull();
+        for (const id of ['experiment-keep-remaining', 'experiment-keep-anyway']) expect(screen.findAllByTestId(id), id).toHaveLength(0);
+    });
+
+    it('lets the person say which version the others are measured against', async () => {
+        const { ExperimentStartSpecimen } = await import('@/components/dev/experiments/ExperimentStartSpecimen');
+        const screen = await renderScreen(<ExperimentStartSpecimen window="compare" />);
+        expect(screen.getTextContent()).toContain('Compare them with');
+        expect(screen.findByTestId('experiment-start-baseline')).not.toBeNull();
+    });
+
+    it('offers another round where a limit came first, and none where it is good enough', async () => {
+        const { ExperimentPageSpecimen } = await import('@/components/dev/experiments/ExperimentPageSpecimen');
+        const text = async (scene: string) => (await renderScreen(<AppPaneProvider><ExperimentPageSpecimen scene={scene} /></AppPaneProvider>)).getTextContent();
+        expect(await text('limit')).toContain('Go on with 5 more');
+        expect(await text('ended')).not.toContain('Go on with');
+    });
+
     it('names the best version and what measuring it again said', async () => {
         const { ExperimentPageSpecimen } = await import('@/components/dev/experiments/ExperimentPageSpecimen');
         const text = (await renderScreen(<AppPaneProvider><ExperimentPageSpecimen scene="ended" /></AppPaneProvider>)).getTextContent();
