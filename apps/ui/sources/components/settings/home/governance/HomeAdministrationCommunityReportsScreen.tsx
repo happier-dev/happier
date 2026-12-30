@@ -215,31 +215,7 @@ function CommunityReportPane(
   const busy = pending !== null;
   return (
     <ItemList>
-      <ItemGroup testID="home-community-report-pane">
-        <Item
-          title={communityReportKindLabel(report.kind)}
-          subtitle={report.details}
-          subtitleLines={0}
-          showChevron={false}
-          mode="info"
-        />
-      </ItemGroup>
-      {lifetime ? (
-        <>
-          <ItemGroup>
-            <Item
-              testID="home-community-report-listing"
-              title={t('capabilities.store.listingLabel')}
-              subtitle={report.slug}
-              selected={listingOpen}
-              onPress={() => setListingOpen(open => !open)}
-            />
-          </ItemGroup>
-          {listingOpen ? <CommunityReportListing lifetime={lifetime} reportId={report.id}
-            result={reportedListing} retry={retryReportedListing} refreshIfVersionChanged={refreshIfVersionChanged} /> : null}
-        </>
-      ) : null}
-      <ItemGroup>
+      <ItemGroup testID="home-community-report-pane" title={communityReportKindLabel(report.kind)} description={report.details}>
         <Item
           testID="home-community-report-triage"
           icon={<Icon name="sparkle" />}
@@ -250,7 +226,19 @@ function CommunityReportPane(
             void triage();
           }}
         />
+        {lifetime ? (
+          <Item
+            testID="home-community-report-listing"
+            icon={<Icon name="storefront" />}
+            title={t('capabilities.store.listingLabel')}
+            subtitle={report.slug}
+            selected={listingOpen}
+            onPress={() => setListingOpen(open => !open)}
+          />
+        ) : null}
       </ItemGroup>
+      {lifetime && listingOpen ? <CommunityReportListing lifetime={lifetime} reportId={report.id}
+        result={reportedListing} retry={retryReportedListing} refreshIfVersionChanged={refreshIfVersionChanged} /> : null}
       <ItemGroup
         title={t('homeGovernance.communityReports.decision')}
         surface="none"
