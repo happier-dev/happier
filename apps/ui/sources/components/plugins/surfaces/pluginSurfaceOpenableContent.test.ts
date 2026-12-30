@@ -73,6 +73,7 @@ function request(method: string, payload: unknown) {
 describe('plugin surface openable content', () => {
     it('opens an installed viewer from its root ref and keeps foreign checkout details private', async () => {
         const { target } = createPluginProjectContextFixture({ ...TARGET, id: 'my-checkout' });
+        if (!target) throw new Error('Expected the checkout to have a project surface target');
         const account = { serverId: TARGET.serverId, accountId: 'reader-account' };
         const rootPath = TARGET.rootPath + '/prices';
         const binding = createWorkspaceFileOpenableContentBinding({

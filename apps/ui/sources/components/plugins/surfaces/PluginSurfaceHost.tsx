@@ -3198,7 +3198,7 @@ function PluginSurfaceHostMount(props: Readonly<(
         }
         return { contribution: candidate, exactSelectionMissing: Boolean(exactPage) && candidate === null };
     };
-    const readHostedWebRenderer = (localId: string) => {
+    const readHostedWebRenderer = (localId: unknown) => {
         if (selectedEmbeddedRenderer) {
             return { contributionId: selectedEmbeddedRenderer.identity.localId, contribution: mountedRendererArtifact };
         }
@@ -3212,7 +3212,7 @@ function PluginSurfaceHostMount(props: Readonly<(
         readRequiredPluginSurfaceHostMethods(contribution?.requiredHostMethods);
     const readReactNativeRequiredMethods = (declaredMethods: unknown, contribution: Readonly<Record<string, unknown>> | null) =>
         readRequiredPluginSurfaceHostMethods(declaredMethods ?? contribution?.requiredHostMethods);
-    const readReactNativeRenderer = (localId: string) => {
+    const readReactNativeRenderer = (localId: unknown) => {
         const contributionId = selectedEmbeddedRenderer
             ? selectedEmbeddedRenderer.identity.localId
             : resolvePluginUiProjectionContributionId({

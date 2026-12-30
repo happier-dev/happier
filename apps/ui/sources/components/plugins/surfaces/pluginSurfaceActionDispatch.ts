@@ -3972,7 +3972,7 @@ export function createPluginSurfaceActionHostApi(input: Readonly<{
     }>;
     /** Exact selected workspace-file viewer binding; absent means no file custody. */
     openableContent?: PluginSurfaceOpenableContentBinding;
-    viewerMethods?: ReadonlySet<PluginUiHostMethodV1>;
+    viewerMethods?: ReadonlySet<PluginUiHostApiRequestEnvelopeV1['method']>;
     /** Exact mounted provenance for app-scope transient presentation. */
     interactionRequester?: InteractionTransientRequesterV1;
     /**
@@ -4269,8 +4269,9 @@ export function createPluginSurfaceActionHostApi(input: Readonly<{
             const mounted = readMountedHandlers();
             if (openableHandlers) {
                 if (readForeignPage()) return openableReadHandlers;
-                const handlers = { ...openableHandlers };
+                const handlers: PluginSurfaceHostApiHandlers = { ...openableHandlers };
                 for (const method of input.viewerMethods ?? []) {
+                    if (method === 'context') continue;
                     const handler = method === 'executeAction' ? executeAction : mounted[method];
                     if (handler) handlers[method] = handler;
                 }

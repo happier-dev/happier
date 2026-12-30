@@ -1002,7 +1002,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
     });
     const opaqueOpenableContent = openableSqliteTarget ? undefined : binding?.openableContent;
     const isOpenableContentViewer = opaqueOpenableContent !== undefined;
-    const viewerMethods = new Set(isOpenableContentViewer
+    const viewerMethods = new Set<PluginUiHostMethodV1>(isOpenableContentViewer
         ? input.facts.openableContentRequiredHostMethods?.filter(method =>
             method === 'executeAction' || method === 'downloadFile' || method === 'activeComposer'
             || method === 'readComposer' || method === 'applyComposer' || method === 'focusComposer'
