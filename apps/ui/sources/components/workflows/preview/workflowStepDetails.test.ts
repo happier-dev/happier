@@ -5,6 +5,7 @@ import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/work
 // The real English words, so the sections read as a guest reads them.
 vi.mock('@/text', async () => await import('@/components/artifacts/publicViewerText'));
 
+import { BUILT_IN_ROLE_IDS_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { projectWorkflowPreview, summarizeWorkflowPreview, type WorkflowStepDetailSection } from './workflowStepDetails';
 
 const claude = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
@@ -60,6 +61,19 @@ describe('projectWorkflowPreview', () => {
             { label: 'Permissions', value: 'Read-only' },
             { label: 'Runs in', value: 'A session' },
         ]);
+    });
+
+    it('names every built-in role in words the public page carries', () => {
+        const { details: steps } = projectWorkflowPreview(WorkflowDefinitionV1Schema.parse({
+            version: 1, inputs: [], defaults: {},
+            blocks: BUILT_IN_ROLE_IDS_V1.map(roleId => ({
+                kind: 'step', id: roleId, name: roleId, document: { text: 'Go.', references: [], attachments: [] }, input: [],
+                execution: { roleId },
+            })),
+        }));
+        const names = BUILT_IN_ROLE_IDS_V1.map(roleId => steps.get(roleId)?.sections.find(entry => entry.id === 'runs')?.rows?.[0]?.value);
+        expect(names).toHaveLength(BUILT_IN_ROLE_IDS_V1.length);
+        for (const name of names) expect(name).toMatch(/^[A-Z][a-z]+(?: [a-z]+)*$/);
     });
 
     it('shows the prompt with its references as names and copies it whole', () => {
