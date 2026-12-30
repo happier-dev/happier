@@ -34,6 +34,9 @@
     "typecheck:local": "node ../../../scripts/workspaces/runTypeScriptCli.mjs --noEmit -p tsconfig.json"
   },
   "dependencies": {
+    "@betteroffice/fonts": "0.6.1",
+    "@betteroffice/xlsx": "0.8.0",
+    "@betteroffice/xlsx-react": "0.8.0",
     "@happier-dev/plugin-sdk": "0.0.0",
     "@happier-dev/plugin-ui": "0.0.0",
     "fflate": "^0.4.9",
@@ -44,6 +47,7 @@
     "@types/node": "^22.0.0",
     "@types/react": "~19.3.0",
     "react": "19.3.0",
+    "react-dom": "19.3.0",
     "react-native": "0.88.2",
     "typescript": "^5.9.2",
     "vitest": "^5.1.2"

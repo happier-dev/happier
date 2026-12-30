@@ -3759,6 +3759,15 @@ importers:
 
   packages/plugins/document-previews:
     dependencies:
+      '@betteroffice/fonts':
+        specifier: 0.6.1
+        version: 0.6.1
+      '@betteroffice/xlsx':
+        specifier: 0.8.0
+        version: 0.8.0
+      '@betteroffice/xlsx-react':
+        specifier: 0.8.0
+        version: 0.8.0(react-dom@19.3.0(patch_hash=a06fdbcd9f1feaf754a85900638a541821b92d874dfa61de9709267fb19e4ad6)(react@19.3.0))(react@19.3.0)
       '@happier-dev/plugin-sdk':
         specifier: 0.0.0
         version: link:../../plugin-sdk
@@ -3784,6 +3793,9 @@ importers:
       react:
         specifier: 19.3.0
         version: 19.3.0
+      react-dom:
+        specifier: 19.3.0
+        version: 19.3.0(patch_hash=a06fdbcd9f1feaf754a85900638a541821b92d874dfa61de9709267fb19e4ad6)(react@19.3.0)
       react-native:
         specifier: 0.88.2
         version: 0.88.2(patch_hash=ec478f7e7ac012a63d36e3a7aea07429445f622c4350b017d3efb5628e8d97b8)(@types/react@19.3.3)(react@19.3.0)(supports-color@8.1.1)
@@ -6609,6 +6621,32 @@ packages:
   '@babel/types@8.1.6':
     resolution: {integrity: sha512-lEAb30uuZWs3Ws32qKeh6nWBFz5j9z+Ek8U64bNGkK1VDfd262tjPEFd6c11N9nHFvFGEnAEDTgYcM5VV+AQdA==}
     engines: {node: ^22.18.0 || >=24.11.0}
+
+  '@betteroffice/fonts-latin@0.6.1':
+    resolution: {integrity: sha512-/L9qijzwi9l3OOlFbBqLZKCkGiFMY0B6IiRVcELBk6I/qU8fqAAJVrp/+Ppb4RY4GTTouNKBv6Fi3hh+dIDG+g==}
+
+  '@betteroffice/fonts@0.6.1':
+    resolution: {integrity: sha512-daJwJGq5zL27HvKSzTv6BVbSu1SW0u7TzHvwtDw4RMsXyr/F33BBjWMNuJ04JYrBlhQ6XdHvWX7Y6EDcXhpVKQ==}
+    peerDependencies:
+      '@betteroffice/fonts-cjk': ^0
+      '@betteroffice/fonts-intl': ^0
+    peerDependenciesMeta:
+      '@betteroffice/fonts-cjk':
+        optional: true
+      '@betteroffice/fonts-intl':
+        optional: true
+
+  '@betteroffice/xlsx-i18n@0.8.0':
+    resolution: {integrity: sha512-Azjz6cPI4HLRPf/VbpxxAXBg5j5ORBT+ImtTU3CndpTy+rR8W8EvD31Z/kT87OwUZyELcSQCQ0WozND0I91TXQ==}
+
+  '@betteroffice/xlsx-react@0.8.0':
+    resolution: {integrity: sha512-pE2LX3pUS5WxY4l1LOPFqkK+eATfsUAy2NMPMUqXca2bBI6rp35KEeZSZqNvvzEjG66oXiDBWeiuvAtKRfuizA==}
+    peerDependencies:
+      react: 19.3.0
+      react-dom: 19.3.0
+
+  '@betteroffice/xlsx@0.8.0':
+    resolution: {integrity: sha512-zUKvvCgdJnunH3BlDwQOa/GIt31naqHGoqAf6Gh/4/FiTCBIxHyXDM5QW72xl/B52QDDjeOdI4SieTLSgTU+YQ==}
 
   '@braintree/sanitize-url@7.1.1':
     resolution: {integrity: sha512-i1L7noDNxtFyL5DmZafWy1wRVhGehQmzZaz1HiN5e7iylJMSZR7ekOV7NsIqa5qBldlLrsKv4HbgFUVlQrz8Mw==}
@@ -20071,6 +20109,32 @@ snapshots:
     dependencies:
       '@babel/helper-string-parser': 8.1.5
       '@babel/helper-validator-identifier': 8.1.5
+
+  '@betteroffice/fonts-latin@0.6.1': {}
+
+  '@betteroffice/fonts@0.6.1':
+    dependencies:
+      '@betteroffice/fonts-latin': 0.6.1
+
+  '@betteroffice/xlsx-i18n@0.8.0': {}
+
+  '@betteroffice/xlsx-react@0.8.0(react-dom@19.3.0(patch_hash=a06fdbcd9f1feaf754a85900638a541821b92d874dfa61de9709267fb19e4ad6)(react@19.3.0))(react@19.3.0)':
+    dependencies:
+      '@betteroffice/fonts': 0.6.1
+      '@betteroffice/xlsx': 0.8.0
+      '@betteroffice/xlsx-i18n': 0.8.0
+      react: 19.3.0
+      react-dom: 19.3.0(patch_hash=a06fdbcd9f1feaf754a85900638a541821b92d874dfa61de9709267fb19e4ad6)(react@19.3.0)
+    transitivePeerDependencies:
+      - '@betteroffice/fonts-cjk'
+      - '@betteroffice/fonts-intl'
+
+  '@betteroffice/xlsx@0.8.0':
+    dependencies:
+      '@betteroffice/fonts': 0.6.1
+    transitivePeerDependencies:
+      - '@betteroffice/fonts-cjk'
+      - '@betteroffice/fonts-intl'
 
   '@braintree/sanitize-url@7.1.1': {}
 
