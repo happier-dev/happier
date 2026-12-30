@@ -109,7 +109,7 @@ export function StorageVerdictPill(props: Readonly<{ chip: StorageVerdictChip }>
             : theme.colors.text.secondary;
     const split = props.chip.word !== undefined && props.chip.detail !== undefined;
     return (
-        <StatusPill variant={props.chip.variant} chrome={props.chip.chrome}
+        <StatusPill variant={props.chip.variant} chrome={props.chip.chrome} outlined={props.chip.variant === 'neutral'}
             label={split ? props.chip.word! : props.chip.label} detail={split ? props.chip.detail : undefined}
             foregroundColor={attention ? tint : theme.colors.text.primary}
             detailColor={attention ? tint : theme.colors.text.secondary}

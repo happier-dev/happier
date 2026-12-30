@@ -76,6 +76,8 @@ export type StatusPillProps = Readonly<{
     variant: StatusPillVariant;
     label: string;
     chrome?: 'pill' | 'plain';
+    /** A pill drawn as a ring on its row's own surface, for a neutral reason beside tinted verdicts ("Keep · in use"). */
+    outlined?: boolean;
     count?: number;
     hideDot?: boolean;
     /**
@@ -174,7 +176,8 @@ export function StatusPill(props: StatusPillProps): React.ReactElement {
             testID={props.testID}
             accessibilityLabel={props.accessibilityLabel ?? props.label}
             color={foregroundColor}
-            backgroundColor={plain ? 'transparent' : state.background}
+            backgroundColor={plain || props.outlined ? 'transparent' : state.background}
+            {...(props.outlined && !plain ? { borderColor: theme.colors.border.strong } : {})}
             shape={props.shape}
             {...(props.size ? { size: props.size } : {})}
             {...(plain ? { horizontalPadding: 0, verticalPadding: 0 } : {})}
