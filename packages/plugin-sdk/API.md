@@ -4769,6 +4769,7 @@
 | `./testing` | `PluginUiTestkitReleaseComposerContentInput` | type | daemon |
 | `./testing` | `PluginUiTestkitReplacePageLocationInput` | type | daemon |
 | `./testing` | `PluginUiTestkitRespondToSessionPermissionInput` | type | daemon |
+| `./testing` | `PluginUiTestkitSaveOpenableContentInput` | type | daemon |
 | `./testing` | `PluginUiTestkitSelectActionInputInput` | type | daemon |
 | `./testing` | `PluginUiTestkitSessionInput` | type | daemon |
 | `./testing` | `PluginUiTestkitSetComposerDecorationsInput` | type | daemon |
@@ -4909,6 +4910,8 @@
 | `./ui` | `OpenableContentReadResult` | type | any |
 | `./ui` | `OpenableContentRef` | type | any |
 | `./ui` | `OpenableContentRefV1Schema` | value | any |
+| `./ui` | `OpenableContentSaveRequest` | type | any |
+| `./ui` | `OpenableContentSaveResult` | type | any |
 | `./ui` | `OpenableContentStatResult` | type | any |
 | `./ui` | `PLUGIN_DECLARATIVE_COUNTED_GROUP_STATES_V1` | value | any |
 | `./ui` | `PLUGIN_DECLARATIVE_DOCUMENT_CONTENT_TYPE_V1` | value | any |
