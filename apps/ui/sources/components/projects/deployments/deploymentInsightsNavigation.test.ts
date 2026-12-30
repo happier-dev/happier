@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { deploymentInsightsPath, readDeploymentInsightsPath, telemetryTabForInsights } from './deploymentInsightsNavigation';
+import { deploymentFlagEnvironmentId, deploymentInsightsPath, readDeploymentInsightsPath, telemetryTabForInsights } from './deploymentInsightsNavigation';
 
 describe('Insights navigation', () => {
     const environment = { id: 'preview-1', projectSourceId: 'my-project' };
@@ -14,6 +14,14 @@ describe('Insights navigation', () => {
         expect(readDeploymentInsightsPath('enable')).toEqual({ kind: 'enable' });
         expect(readDeploymentInsightsPath('environment/my-project/preview-1/unknown')).toEqual({ kind: 'index' });
         expect(readDeploymentInsightsPath('environment/my-project/preview-1/product/extra')).toEqual({ kind: 'index' });
+    });
+
+    it('opens a flag from the project-wide list in an Environment that has it', () => {
+        const staging = { environmentId: 'staging', production: false }, production = { environmentId: 'production', production: true };
+        expect(deploymentFlagEnvironmentId('staging', [production, staging])).toBe('staging');
+        expect(deploymentFlagEnvironmentId('preview', [production, staging])).toBe('production');
+        expect(deploymentFlagEnvironmentId('preview', [staging])).toBe('staging');
+        expect(deploymentFlagEnvironmentId('preview', [])).toBe('preview');
     });
 
     it('takes each lens to the existing native Telemetry surface and preserves the combined Metrics and LLM destination', () => {

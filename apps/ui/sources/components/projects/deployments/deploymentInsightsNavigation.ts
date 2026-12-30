@@ -21,6 +21,11 @@ export function deploymentInsightsPath(environment: EnvironmentAddress, lens: De
     return key ? `${path}/${encodeURIComponent(key)}` : path;
 }
 
+/** The flag list covers the whole project: a flag opens here when it is here, else in Production, else where it is. */
+export function deploymentFlagEnvironmentId(here: string, places: readonly Readonly<{ environmentId: string; production: boolean }>[]): string {
+    return (places.find((place) => place.environmentId === here) ?? places.find((place) => place.production) ?? places.at(-1))?.environmentId ?? here;
+}
+
 export function readDeploymentInsightsPath(subPath: string): DeploymentInsightsLocation {
     if (subPath === 'enable') return { kind: subPath };
     const [root, projectSourceId, environmentId, lens, encodedKey, trailing] = subPath.split('/');

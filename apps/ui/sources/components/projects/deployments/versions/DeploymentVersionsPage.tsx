@@ -9,7 +9,7 @@ import { Modal } from '@/modal';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 
-import { deploymentInsightsPath } from '../deploymentInsightsNavigation';
+import { deploymentFlagEnvironmentId, deploymentInsightsPath } from '../deploymentInsightsNavigation';
 import { useDeploymentProject } from '../useDeploymentProject';
 import { useDeploymentEnvironmentRecord } from '../useDeploymentReads';
 import { ClosedEnvironment } from './ClosedEnvironment';
@@ -65,7 +65,10 @@ export function DeploymentVersionsPage({ lifetime, demand, projectSourceId, envi
     const actions = useSettledActions(useDeploymentVersionActions(lifetime, projectSourceId), refresh, requestApproval);
     const openApproval = React.useCallback((id: string) => { router.pushRetainingCurrent(buildApprovalHref(id, serverId)); }, [router, serverId]);
     const address = React.useMemo(() => ({ id: environmentId, projectSourceId }), [environmentId, projectSourceId]);
-    const openKey = React.useCallback((key: string) => open(deploymentInsightsPath(address, lens, key)), [address, lens, open]);
+    const openKey = React.useCallback((key: string) => {
+        const places = lens === 'flags' ? changes.find((change) => change.key === key)?.environments ?? [] : [];
+        open(deploymentInsightsPath({ ...address, id: deploymentFlagEnvironmentId(address.id, places) }, lens, key));
+    }, [address, changes, lens, open]);
     const back = React.useCallback(() => open(deploymentInsightsPath(address, lens)), [address, lens, open]);
     const nowMs = React.useMemo(() => Date.now(), [changes]);
     const items = React.useMemo(() => changes.map((change) => ({ ...change, environments: change.environments.map((version) => versionNow(version, nowMs)) })), [changes, nowMs]);
