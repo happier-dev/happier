@@ -125,7 +125,7 @@ it.each([false, true])('addresses a Task before the signed Broker Start and retr
 const firstDeliveryScenarios = [
     'lost_admission_press', 'lost_admission_open', 'offered_options', 'before_start',
     'withdrawn_after_admission', 'replaced_after_admission', 'changed_launch',
-    'picture_refusal', 'lost_receipt', 'lost_original_observations', 'lost_original_acceptance',
+    'picture_refusal', 'lost_receipt', 'lost_original_observations', 'lost_original_acceptance', 'lost_original_turn_start',
     'twice', 'concurrent', 'restart_home', 'restart_broker', 'expired_before_broker',
 ] as const;
 
@@ -219,7 +219,7 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
                 || options?.firstDelivery === 'restart_home' || options?.firstDelivery === 'restart_broker'
                 || credentialChangesAfterAdmission || options?.firstDelivery === 'changed_launch'
                 || lostAdmission || options?.firstDelivery === 'offered_options' ? 1 : 0;
-            const observations: unknown[] = [];
+            const observations: { kind?: string; code?: string }[] = [];
             const releaseThirdReply = Promise.withResolvers<void>();
             const heldRecoveryReplies = new Map<string, Promise<void>>();
             let finishedWithoutStream: string | undefined;
@@ -389,7 +389,8 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
             let corruptNextPicture = options?.firstDelivery === 'picture_refusal';
             let corruptedPictureResponse: unknown;
             const lostOriginalAcceptance = options?.firstDelivery === 'lost_original_acceptance';
-            let cutOriginalStream = lostOriginalAcceptance || options?.firstDelivery === 'lost_original_observations';
+            const lostOriginalTurnStart = options?.firstDelivery === 'lost_original_turn_start';
+            let cutOriginalStream = lostOriginalAcceptance || lostOriginalTurnStart || options?.firstDelivery === 'lost_original_observations';
             const originalAcceptance = Promise.withResolvers<string>();
             const relay = vi.spyOn(globalThis, 'fetch').mockImplementation(async (target, init) => {
                 const url = new URL(String(target));
@@ -448,13 +449,21 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
                     cutOriginalStream = false;
                     expect(response.ok).toBe(true);
                     let acceptedInput: string | undefined;
+                    let prefix = '';
+                    let droppedTurnStart = false;
                     for await (const frame of readBrokerNdjson(response.body!)) {
                         const event = privateBrokerSessionEventSchema.safeParse(frame);
+                        if (lostOriginalTurnStart && !acceptedInput && event.success) prefix += JSON.stringify(frame) + '\n';
                         if (event.success && event.data.event.kind === 'input-accepted') acceptedInput = event.data.event.inputIds[0];
+                        if (acceptedInput && event.success && event.data.event.kind === 'turn-start') droppedTurnStart = true;
                         if (privateBrokerSessionAcceptedSchema.safeParse(frame).success) {
                             if (!acceptedInput) throw new Error('Expected the Broker to accept the original input before its durable receipt');
                             originalAcceptance.resolve(acceptedInput);
                             if (lostOriginalAcceptance) throw new TypeError('Start response lost');
+                            if (lostOriginalTurnStart) {
+                                expect(droppedTurnStart).toBe(true);
+                                return new Response(prefix, { headers: response.headers });
+                            }
                             return new Response(JSON.stringify(frame) + '\n', { headers: response.headers });
                         }
                     }
@@ -979,7 +988,7 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
                     const startReply = await app.inject(startRequest);
                     expect(startReply.json(), startReply.body).toMatchObject({ execution: { ok: true, result: { sessionId } } });
 
-                    if (lostOriginalAcceptance || options.firstDelivery === 'lost_original_observations') {
+                    if (lostOriginalAcceptance || lostOriginalTurnStart || options.firstDelivery === 'lost_original_observations') {
                         try {
                             const localId = await originalAcceptance.promise;
                             const operationId = startJob.press.request.operationId;
@@ -998,6 +1007,10 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
                                     .toContain('reply from Broker for run-1');
                                 expect(await db.sessionTurn.findMany({ where: { sessionId }, select: { agentTurnId: true, status: true } }))
                                     .toEqual([{ agentTurnId: 'run-1', status: 'completed' }]);
+                                if (lostOriginalTurnStart) {
+                                    expect(observations.filter(({ kind }) => kind === 'turn-complete'
+                                        || kind === 'turn-failed' || kind === 'turn-cancelled')).toEqual([{ kind: 'turn-complete' }]);
+                                }
                             }, { timeout: 5000 });
                             await publisher.close();
                             const reopenedPublisher = startHomeCloudPublisherHost(app, createSessionPublisherPresence());

@@ -67,7 +67,7 @@ export async function openHomeBrokerCloudRuntime(params: Readonly<{
         const ready = Promise.withResolvers<AgentSessionSendResult>();
         let admitted = false;
         let hasObservationStream = false;
-        let reportedFirstInput = false;
+        let firstInput: 'accepted' | 'settled' | undefined;
         let cause: 'connectionLost' | 'protocolError' = 'connectionLost';
         let refusalCode: string | undefined;
         let definitelyNotStarted = false;
@@ -75,8 +75,8 @@ export async function openHomeBrokerCloudRuntime(params: Readonly<{
             if (error instanceof BrokerNdjsonProtocolError) cause = 'protocolError';
         };
         void read(request).catch(readFailure).then(async () => {
-            if (request.kind !== 'start' || reportedFirstInput || refusalCode || signal.aborted || cause !== 'connectionLost') return;
-            // A committed Start can outlive the stream that reported its acceptance. Read the
+            if (request.kind !== 'start' || firstInput === 'settled' || refusalCode || signal.aborted || cause !== 'connectionLost') return;
+            // A committed Start can outlive the stream that reported its first turn. Read the
             // exact signed operation and observe its existing turn through an ordinary attach.
             const recovered = await exchange({ kind: 'read', ...target, after: null, startRetry: { previousJob: request.job } },
                 privateBrokerStartRetryReadSchema);
@@ -86,8 +86,10 @@ export async function openHomeBrokerCloudRuntime(params: Readonly<{
             await read({ kind: 'attach', ...target }, () => {
                 const stamp = () => ({ sessionId, sequence: sequence + 1, emittedAtMs: Date.now() });
                 publish({ ...stamp(), kind: 'provider-session-id', providerSessionId });
-                publish({ ...stamp(), kind: 'input-accepted', inputIds: [request.inputId], delivery: { kind: 'newTurn', turnId } });
-                reportedFirstInput = true;
+                if (!firstInput) {
+                    publish({ ...stamp(), kind: 'input-accepted', inputIds: [request.inputId], delivery: { kind: 'newTurn', turnId } });
+                    firstInput = 'accepted';
+                }
                 takeUpCloudTurn({ turnId, agentTurnId });
                 // A fresh Broker connection has its own sequence. Continue the
                 // current Home stream after the recovered custody observations.
@@ -104,15 +106,15 @@ export async function openHomeBrokerCloudRuntime(params: Readonly<{
             const diagnostic = refusalCode ? { code: refusalCode, severity: 'error' } as const
                 : admitted && cause === 'connectionLost' ? { code: HOME_BROKER_REPLY_STREAM_LOST, severity: 'warning' } as const : undefined;
             ready.resolve(unavailable(refusalCode ?? 'broker_operation_outcome_uncertain'));
-            if (request.kind === 'start' && !signal.aborted && !reportedFirstInput) {
-                const firstInput = {
+            if (request.kind === 'start' && !signal.aborted && !firstInput) {
+                const inputObservation = {
                     sessionId, sequence: sequence + 1, emittedAtMs: Date.now(), inputIds: [request.inputId],
                 } satisfies Pick<Extract<AgentSessionRuntimeEvent, { kind: 'input-rejected' }>, 'sessionId' | 'sequence' | 'emittedAtMs' | 'inputIds'>;
                 if (definitelyNotStarted && diagnostic) {
                     // This signed Start is settled. A person's next press creates a new operation.
-                    publish({ ...firstInput, kind: 'input-rejected', diagnostic, retryable: false });
+                    publish({ ...inputObservation, kind: 'input-rejected', diagnostic, retryable: false });
                 } else {
-                    publish({ ...firstInput, kind: 'input-custody-unknown',
+                    publish({ ...inputObservation, kind: 'input-custody-unknown',
                         issue: { code: 'broker_operation_outcome_uncertain', severity: 'error' } });
                 }
             }
@@ -149,7 +151,11 @@ export async function openHomeBrokerCloudRuntime(params: Readonly<{
                     const observation = event.data.event;
                     if (request.kind === 'start' && ('inputIds' in observation) && observation.inputIds.includes(request.inputId)
                         && (observation.kind === 'input-rejected' || observation.kind === 'input-accepted' || observation.kind === 'input-custody-unknown')) {
-                        reportedFirstInput = true;
+                        firstInput = observation.kind === 'input-accepted' ? firstInput ?? 'accepted' : 'settled';
+                    }
+                    if (firstInput === 'accepted' && request.kind === 'start'
+                        && observation.kind === 'turn-start' && observation.turnId === request.turnId) {
+                        firstInput = 'settled';
                     }
                     publish(mapObservation?.(observation) ?? observation);
                     continue;
