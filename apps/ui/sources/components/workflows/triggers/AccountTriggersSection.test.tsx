@@ -892,6 +892,7 @@ describe('Account Workflow Library and settings', () => {
         const { deriveAutomationOccurrenceKeyV1 } = await import('@happier-dev/protocol/automations/automationOccurrenceV1');
         const { AutomationRunCauseSchema } = await import('@happier-dev/protocol/automations/automationRunCause');
         const { materializeWorkflowAcceptedSnapshotV1 } = await import('@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1');
+        const { WorkflowProjectTargetV1Schema } = await import('@happier-dev/protocol/workflows/workflowWorkspaceV1');
         const definitionId = '00000000-0000-4000-8000-000000000176';
         const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
         const inheritedStep = { kind: 'step' as const, id: 'inherited',
@@ -948,10 +949,10 @@ describe('Account Workflow Library and settings', () => {
         await reopened.unmount();
 
         const [saved] = await listWorkflowTriggerSets({ automationId });
-        if (!saved?.project?.machineId || !saved.context?.executionTarget || saved.target?.kind !== 'workflow') {
+        if (!saved?.context?.executionTarget || saved.target?.kind !== 'workflow') {
             throw new Error('Expected the saved trigger set to reference its Workflow and run target');
         }
-        const { machineId, directory, workspaceRefId, sessionPlacement } = saved.project;
+        const { machineId, directory, workspaceRefId, sessionPlacement } = WorkflowProjectTargetV1Schema.parse(saved.project);
         const artifact = await getWorkflowDefinition({ definitionId: saved.target.ref });
         const destinations = [];
         for (const [triggerId, attentionKind] of [[editedId, 'approval'], [siblingId, 'blocked']] as const) {
