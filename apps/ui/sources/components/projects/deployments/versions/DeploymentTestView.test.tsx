@@ -465,6 +465,9 @@ describe('a test with visitors', () => {
         expect(kept.findByTestId('visitor-test.numbers')).not.toBeNull();
         const words = t('visitorVersions.stoppedAfter', testDaysRun(stopped.test!)!);
         expect(kept.getTextContent()).toContain(words);
+        // Nothing was compared, so no version is said to be close, and its steps are done.
+        expect(kept.getTextContent()).not.toContain(t('visitorVersions.resClose'));
+        expect(kept.findByTestId('visitor-test.steps')).not.toBeNull();
         const none = await renderScreen(<DeploymentTestView change={change} version={stopped} actions={createVisitorVersionActions()} counted nowMs={VISITOR_VERSIONS_NOW}
             onBack={() => {}} onStart={() => {}} onTurnOnInsights={() => {}} onOpenApproval={() => {}} />);
         expect(none.getTextContent()).not.toContain(words);

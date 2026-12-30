@@ -25,7 +25,7 @@ afterEach(async () => {
     await homes.reset();
 });
 
-async function openPage(lens: 'tests' | 'flags' | 'newTest' | 'newFlag', deploy: boolean) {
+async function openPage(lens: 'tests' | 'flags' | 'newTest' | 'newFlag', deploy: boolean, items: readonly unknown[] = [], key?: string) {
     const serverIdentityId = `srv_${'d'.repeat(32)}`;
     const serverId = await homes.addHome({
         serverIdentityId, currentAccount: true, name: 'Shop Home',
@@ -41,9 +41,9 @@ async function openPage(lens: 'tests' | 'flags' | 'newTest' | 'newFlag', deploy:
         body: JSON.stringify(createDeploymentEnvironmentDetailV1({ environment }).content),
     });
     homes.answer(serverId, '/v1/deployments/environments/production', { body: { ok: true, environment, targetLinks: [] } });
-    homes.answer(serverId, DEPLOYMENT_VERSION_LIST_HTTP_PATH_V1, { select: () => ({ body: { items: [] } }) });
+    homes.answer(serverId, DEPLOYMENT_VERSION_LIST_HTTP_PATH_V1, { select: () => ({ body: { items } }) });
     function Page() {
-        const [subPath, open] = React.useState(`environment/site/production/${lens}`);
+        const [subPath, open] = React.useState(`environment/site/production/${lens}${key ? `/${key}` : ''}`);
         return (
             <PluginSurfaceFocusEligibilityProvider active>
                 <DeploymentInsights lifetime={account.accountLifetime} placement="page" subPath={subPath} columnVisible open={open} />
@@ -92,6 +92,24 @@ it.each([['newTest', 'tests'], ['newFlag', 'flags']] as const)('says who can whe
         await screen.pressByTestIdAsync('new-change.noRight-action');
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t(lens === 'tests' ? 'visitorVersions.tests' : 'visitorVersions.flags')));
         expect(screen.findByTestId(`visitor-${lens}.empty.new`)).toBeNull();
+    } finally {
+        await close();
+    }
+});
+
+it.each([['stopped', 'visitor-test.again'], ['kept', 'visitor-test.back-to-original']] as const)('still offers the next step of a test that was %s before its date and kept its numbers', async (state, next) => {
+    const now = Date.now(), day = 86_400_000;
+    const test = { id: 't', ruleId: 'rollout', shares: [{ versionId: 'original', percent: 50 }, { versionId: 'b', percent: 50 }], allocationRevision: 2, round: 1,
+        startedAtMs: now - 9 * day, newVisitorsUntilMs: now + 19 * day, resultOnMs: now + 26 * day, state, keptVersionId: state === 'kept' ? 'b' : null, endedAtMs: now - 1000 };
+    const goal = { id: 'goal', unit: 'share', direction: 'higher', purpose: 'main', contrasts: [],
+        versions: ['original', 'b'].map((version) => ({ version, n: 100, value: 0.04, range: { lower: 0.03, upper: 0.05 } })) };
+    const { screen, close } = await openPage('tests', true, [{ mayChange: true, environmentId: 'production', environmentName: 'Production', production: true, key: 'offers', revision: 3, changedAtMs: now, lastAskedOnDay: null, content: null,
+        serving: { originalVersionId: 'original', versions: [{ id: 'original', value: { kind: 'text', text: 'first' } }, { id: 'b', value: { kind: 'text', text: 'second' } }],
+            rules: [{ id: 'rollout', versionId: state === 'kept' ? 'b' : 'original', kind: 'everyone', off: false }], allowedOrigins: [], test },
+        countedResults: [{ choice: { kind: 'record' }, result: { testId: 't', round: 1, allocationRevision: 2, readAt: now, case: 'stopped', keepVersion: null, qualifyingVersions: [], gaps: [],
+            versions: [], arrival: [], display: [], goals: [goal], limits: [], cohorts: [] } }] }], 'offers');
+    try {
+        await waitForHomeGovernance(() => expect(screen.findByTestId(next)).not.toBeNull());
     } finally {
         await close();
     }

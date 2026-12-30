@@ -32,7 +32,7 @@ import { TestMaking } from './TestMaking';
 import { useDeploymentTestReading } from './useDeploymentTestReading';
 import { useDeploymentTestReadings } from './useDeploymentTestReadings';
 import type { DeploymentVersionView } from './deploymentVersionViews';
-import { versionNow } from './testNow';
+import { choiceByResults, versionNow } from './testNow';
 import { useDeploymentChanges, useDeploymentVersionActions } from './useDeploymentVersions';
 import { changeTitle } from './versionWords';
 
@@ -162,7 +162,8 @@ export function DeploymentVersionsPage({ lifetime, demand, projectSourceId, envi
     const historical = frozen !== undefined && frozen !== active;
     const settled = frozen ?? (active?.state === 'settled' ? active : undefined);
     const selected = historical ? historicalVersion(version, frozen) : version;
-    const readOnly = historical || settled?.choice.kind === 'record';
+    // Ended by hand before its date, it is saved as a record too, and its steps stay open.
+    const readOnly = historical || choiceByResults(version.test) === 'nothingKept';
     return <DeploymentTestPage key={`${changeKey}:${round ?? ''}`} lifetime={lifetime} projectSourceId={projectSourceId} demand={demand} round={round} change={change} version={selected} actions={actions} counted={counted} nowMs={nowMs} onBack={back} onOpenApproval={openApproval}
         onTakeOut={() => removeFlags([changeKey])}
         reading={settled ?? latest.reading} readOnly={readOnly}

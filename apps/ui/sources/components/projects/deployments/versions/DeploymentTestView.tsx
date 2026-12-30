@@ -172,11 +172,13 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
     // With more than one other version, those the answer is about get the room.
     const weights = React.useMemo(() => !reading || !over || aboutId === null || choices.length < 3 ? undefined
         : choices.map((choice) => choice.original || choice.id === aboutId ? 1.65 : 1), [aboutId, choices, over, reading]);
+    // Its numbers were never compared, so no version is called close.
+    const endedEarly = reading?.comparison.case === 'stopped';
     const below = React.useMemo(() => reading ? (choice: DeploymentVersionChoiceView, _: number, laneWidthPx: number) => (
         <VersionFigure reading={reading} versionId={choice.id} widthPx={laneWidthPx} winner={choice.id === winnerId}
-            over={over} size={over && (choices.length < 3 || choice.original || choice.id === aboutId) ? 'large' : 'normal'}
-            close={over && !choice.original && choice.id !== aboutId && !reading.comparison.qualifyingVersions.includes(choice.id)} />
-    ) : undefined, [aboutId, choices.length, over, reading, winnerId]);
+            over={over} size={!over ? 'normal' : aboutId === null ? 'even' : choices.length < 3 || choice.original || choice.id === aboutId ? 'large' : 'normal'}
+            close={over && !endedEarly && !choice.original && choice.id !== aboutId && !reading.comparison.qualifyingVersions.includes(choice.id)} />
+    ) : undefined, [aboutId, choices.length, endedEarly, over, reading, winnerId]);
 
     const designLink = React.useMemo(() => links.some((link) => link.kind === 'design')
         ? (choice: DeploymentVersionChoiceView, narrow: boolean) => <VersionDesignLink links={links} versionId={choice.id} short={narrow} /> : undefined, [links]);
@@ -278,8 +280,8 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
                     {...(menu.length > 0 && !(running && phone) ? { menu: <PageHeaderMenu testID="visitor-test.menu" actions={menu} /> } : {})} />
                 <ItemGroup surface="none" header="none"><BareSectionContent><View style={styles.body}>
                     <VersionEffectLine note={note} onOpenApproval={onOpenApproval} />
-                    {stopped ? null : <TestSteps steps={steps} at={over ? 'decided' : running ? 'running' : making} chosen={kept !== null} />}
-                    {!readOnly && (stopped || kept?.original) ? <View style={styles.choices}><RoundButton testID="visitor-test.again" display="secondary" title={t('visitorVersions.tryAgain')} onPress={onStart} /></View> : null}
+                    <TestSteps steps={steps} at={over ? 'decided' : running ? 'running' : making} chosen={kept !== null || stopped} />
+                    {!readOnly && (stopped || kept?.original) ? <View style={styles.choices}><RoundButton testID="visitor-test.again" style={phone ? styles.choicePhone : undefined} display="secondary" title={t('visitorVersions.tryAgain')} onPress={onStart} /></View> : null}
                     {kept && !kept.original ? <>
                         {readOnly ? null : <View style={styles.choices}>
                             <RoundButton testID="visitor-test.back-to-original" style={phone ? styles.choicePhone : undefined} display="secondary" title={t('visitorVersions.goBack')} loading={busy === 'back'} onPress={goBack} />

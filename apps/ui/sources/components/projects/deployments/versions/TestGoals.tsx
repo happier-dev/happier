@@ -129,7 +129,7 @@ export const TestGoals = React.memo(function TestGoals({ reading, grouped, group
                 </View>
                 {shown?.series && source ? (
                     <View style={styles.line}>
-                        <TestLine series={shown.series} cohorts={source.comparison.cohorts} choices={choices} kind={kind} unit={chosen.unit} days={days} focusId={over ? besideId : null}
+                        <TestLine series={shown.series} cohorts={source.comparison.cohorts} choices={choices} kind={kind} unit={chosen.unit} days={days} focusId={over && (winnerId !== null || reading.comparison.case !== 'stopped') ? besideId : null}
                             title={title} day={day} spokenDay={spokenDay} replaced={replaced} />
                     </View>
                 ) : null}

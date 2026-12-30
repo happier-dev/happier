@@ -40,8 +40,8 @@ export const VersionFigure = React.memo(function VersionFigure({ reading, versio
     reading: DeploymentTestReading;
     versionId: string;
     widthPx: number;
-    /** Large for what the answer is about. */
-    size: 'large' | 'normal';
+    /** Large for what the answer is about, even where it is about none of them. */
+    size: 'large' | 'even' | 'normal';
     winner: boolean;
     /** Not to be told apart from today's version. */
     close: boolean;
@@ -56,7 +56,7 @@ export const VersionFigure = React.memo(function VersionFigure({ reading, versio
     const { value, range, n } = measured;
     const runs = !over;
     const tight = widthPx < 132;
-    if (value === null) return <Text variant="body" style={styles.words}>{t('visitorVersions.noNumbersYet')}</Text>;
+    if (value === null) return <Text variant="body" style={styles.words}>{t(over ? 'visitorVersions.nothingCame' : 'visitorVersions.noNumbersYet')}</Text>;
     const figure = measureFigure(kind, goal.unit, value);
     const low = range ? measureFigure(kind, goal.unit, range.lower) : null;
     const high = range ? measureFigure(kind, goal.unit, range.upper) : null;
@@ -70,7 +70,7 @@ export const VersionFigure = React.memo(function VersionFigure({ reading, versio
     return (
         <View testID={`visitor-test.figure.${versionId}`} accessible accessibilityLabel={[figure, suffix, basis].filter(Boolean).join('. ')} style={styles.root}>
             <View style={tight ? styles.stacked : styles.line}>
-                <Text style={[large ? styles.large : tight ? styles.small : styles.normal, winner ? styles.winner : null]} disableUiFontScaling>{figure}</Text>
+                <Text style={[large ? styles.large : tight ? styles.small : size === 'even' ? styles.even : styles.normal, winner ? styles.winner : null]} disableUiFontScaling>{figure}</Text>
                 {suffix ? <Text variant={tight ? 'meta' : 'body'} style={styles.words}>{suffix}</Text> : null}
             </View>
             {!runs && kind === 'rate' ? <Hundred value={value} widthPx={widthPx} winner={winner} /> : null}
@@ -87,6 +87,7 @@ const styles = StyleSheet.create((theme) => ({
     centered: { textAlign: 'center' },
     large: { ...Typography.default('semiBold'), fontSize: 40, lineHeight: 46, letterSpacing: -1, color: theme.colors.text.primary, fontVariant: ['tabular-nums'] },
     normal: { ...Typography.default('semiBold'), fontSize: 27, lineHeight: 33, letterSpacing: -0.5, color: theme.colors.text.primary, fontVariant: ['tabular-nums'] },
+    even: { ...Typography.default('semiBold'), fontSize: 30, lineHeight: 38, letterSpacing: -0.9, color: theme.colors.text.primary, fontVariant: ['tabular-nums'] },
     small: { ...Typography.default('semiBold'), fontSize: 20, lineHeight: 26, color: theme.colors.text.primary, fontVariant: ['tabular-nums'] },
     winner: { color: theme.colors.state.success.foreground },
     words: { color: theme.colors.text.secondary, fontVariant: ['tabular-nums'] },
