@@ -124,7 +124,7 @@ export async function readCompleteTeardownTargetLinkIdsInTx(tx: Tx, environmentI
         [...teardowns.values()].flatMap(teardown => teardown.proof?.machines.map(member => member.machineId) ?? []));
     for (const link of awaitingProof) {
         const teardown = teardowns.get(link.id)!;
-        if (await hasCompleteTeardownProofInTx(tx, link, undefined, runtimeTargetLinkId,
+        if (await readDeploymentTeardownRemovalInTx(tx, link, undefined, runtimeTargetLinkId,
             teardown, knownLinks, undefined, readInstallations, teardown.hasEarlierNonSkipped)) complete.add(link.id);
     }
     return links.filter(link => complete.has(link.id)).map(link => link.id);
@@ -139,16 +139,17 @@ async function readDeploymentTargetRemovalInTx(tx: Tx, link: Link, teardownDeplo
     }>,
 ) {
     if (await hasTransferredDeploymentCustodyInTx(tx, link, runtimeTargetLinkId, knownLinks)) return 'transferred' as const;
-    return await hasCompleteTeardownProofInTx(tx, link, teardownDeploymentIds, runtimeTargetLinkId,
+    return readDeploymentTeardownRemovalInTx(tx, link, teardownDeploymentIds, runtimeTargetLinkId,
         preloaded?.teardown ?? await readLatestDeploymentTeardownInTx(tx, link), knownLinks, undefined,
-        preloaded?.readInstallations, preloaded?.hasEarlierNonSkipped) ? 'removed' as const : null;
+        preloaded?.readInstallations, preloaded?.hasEarlierNonSkipped);
 }
 
 async function readDeploymentTargetRemovalsInTx(tx: Tx, environmentId: string, links: readonly Link[],
     teardownDeploymentIds: readonly string[] | undefined, runtimeTargetLinkId: string | null,
     knownLinks: readonly DeploymentTargetLinkHeaderV1[],
-): Promise<Readonly<{ transferredLinkIds: string[] }> | null> {
+): Promise<Readonly<{ transferredLinkIds: string[]; associationOnly: boolean }> | null> {
     const transferredLinkIds: string[] = [];
+    let retainedProviderResource = false;
     const awaitingProof: Link[] = [];
     for (const link of links) {
         if (await hasTransferredDeploymentCustodyInTx(tx, link, runtimeTargetLinkId, knownLinks)) transferredLinkIds.push(link.id);
@@ -161,11 +162,13 @@ async function readDeploymentTargetRemovalsInTx(tx: Tx, environmentId: string, l
             [...teardowns.values()].flatMap(teardown => teardown.proof?.machines.map(member => member.machineId) ?? []));
         for (const link of awaitingProof) {
             const teardown = teardowns.get(link.id)!;
-            if (!await hasCompleteTeardownProofInTx(tx, link, teardownDeploymentIds, runtimeTargetLinkId,
-                teardown, knownLinks, undefined, readInstallations, teardown.hasEarlierNonSkipped)) return null;
+            const removal = await readDeploymentTeardownRemovalInTx(tx, link, teardownDeploymentIds, runtimeTargetLinkId,
+                teardown, knownLinks, undefined, readInstallations, teardown.hasEarlierNonSkipped);
+            if (!removal) return null;
+            if (removal === 'retained-provider') retainedProviderResource = true;
         }
     }
-    return { transferredLinkIds };
+    return { transferredLinkIds, associationOnly: transferredLinkIds.length === 0 && !retainedProviderResource };
 }
 
 /** Account erasure disclosure checks native absence and released management custody. */
@@ -187,11 +190,11 @@ export async function readDeploymentTargetCleanupBlockerInTx(tx: Tx, link: Link,
     // A relink after detach can tear down retained receipt history, but gives erasure no evidence that it has.
     if (await hasTransferredDeploymentCustodyInTx(tx, link, runtimeTargetLinkId, preloaded?.knownLinks, 'continuousCustody')) return null;
     if (state === 'provisioned' || state === 'deployed') return 'provider_resource' as const;
-    return await hasCompleteTeardownProofInTx(tx, link, undefined, runtimeTargetLinkId, teardown, preloaded?.knownLinks,
+    return await readDeploymentTeardownRemovalInTx(tx, link, undefined, runtimeTargetLinkId, teardown, preloaded?.knownLinks,
         'accountCleanup', preloaded?.readInstallations, preloaded?.hasEarlierNonSkipped) ? null : 'provider_resource' as const;
 }
 
-async function hasCompleteTeardownProofInTx(tx: Tx, link: Link, teardownDeploymentIds: readonly string[] | undefined,
+async function readDeploymentTeardownRemovalInTx(tx: Tx, link: Link, teardownDeploymentIds: readonly string[] | undefined,
     runtimeTargetLinkId: string | null, teardown: Awaited<ReturnType<typeof readLatestDeploymentTeardownInTx>>,
     knownLinks?: readonly DeploymentTargetLinkHeaderV1[], purpose?: 'accountCleanup',
     readInstallations?: () => ReturnType<typeof readDeploymentTeardownInstallationsInTx>,
@@ -199,10 +202,10 @@ async function hasCompleteTeardownProofInTx(tx: Tx, link: Link, teardownDeployme
 ) {
     const state = readDeploymentTargetLinkState(link);
     if (teardownDeploymentIds === undefined && state === 'none' && link.deletedAt && !link.activeDeploymentId
-        && link.sourceKind === 'host' && link.targetKind === 'ownServer' && link.machines.length > 0) return true;
+        && link.sourceKind === 'host' && link.targetKind === 'ownServer' && link.machines.length > 0) return 'unused' as const;
     const { latest, proof } = teardown;
     if (state === 'configured' && !link.activeDeploymentId) {
-        if (!latest) return true;
+        if (!latest) return 'unused' as const;
         // A native rollout must publish running before any build or activation.
         // A settled first-deploy refusal on a fresh link (including after Unlink -> Link,
         // where any predecessor was already unlinked/detached) never held native custody.
@@ -224,11 +227,11 @@ async function hasCompleteTeardownProofInTx(tx: Tx, link: Link, teardownDeployme
             const earlier = hasEarlierNonSkipped !== undefined ? hasEarlierNonSkipped
                 : Boolean(await tx.deployment.findFirst({ where: { environmentId: link.environmentId, targetLinkId: link.id,
                     id: { not: latest.id }, state: { not: DEPLOYMENT_SKIPPED_STATE_V1 } }, select: { id: true } }));
-            if (!earlier) return true;
+            if (!earlier) return 'unused' as const;
         }
     }
     if (!proof || link.activeDeploymentId
-        || state !== 'detached' && state !== (proof.retainedProviderResource ? 'provisioned' : 'configured')) return false;
+        || state !== 'detached' && state !== (proof.retainedProviderResource ? 'provisioned' : 'configured')) return null;
     // Signed settlement advances once; canonical unlink/delete advances once
     // more. Only a retained read consumes that disposition, never new admission.
     const subjects = await readDeploymentTeardownSubjectsInTx(tx, link, teardown.accepted, runtimeTargetLinkId, knownLinks);
@@ -236,9 +239,11 @@ async function hasCompleteTeardownProofInTx(tx: Tx, link: Link, teardownDeployme
     const subject = { teardownDeploymentIds, targetLinkRevision: link.revision - 1 - dispositionRevision, machines: subjects };
     // Erasure consumes completed teardown proof whether tombstoned or not. Later
     // changes to the Machine installation cannot undo confirmed absence of the recorded subjects.
-    return purpose === 'accountCleanup' && !proof.retainedProviderResource
+    const complete = purpose === 'accountCleanup' && !proof.retainedProviderResource
         ? matchesDeploymentTeardownProof(teardown, subject)
-        : hasCurrentDeploymentTeardownProofInTx(tx, teardown, subject, readInstallations);
+        : await hasCurrentDeploymentTeardownProofInTx(tx, teardown, subject, readInstallations);
+    if (!complete) return null;
+    return proof.retainedProviderResource ? 'retained-provider' as const : 'removed' as const;
 }
 
 function installations(links: readonly Link[]) {
@@ -292,13 +297,13 @@ async function admitDispositionInTx(tx: Tx, actorAccountId: string, input: Dispo
 }
 
 async function admitDispositionMachinesInTx(tx: Tx, actorAccountId: string, loaded: AdmittedDeploymentEnvironment,
-    associationOnly: boolean | undefined,
+    associationOnly: boolean,
     activeLinks: readonly Link[],
 ): Promise<Readonly<{ ok: true; installations: ReadonlyMap<string, string | null> }> | DeploymentFailure> {
     const { row, admission: { owner } } = loaded;
     const machineInstallations = new Map<string, string | null>();
     if (associationOnly) {
-        // Detach and confirmed teardown leave only Home's records to release.
+        // A records-only unlink can still retain the builder's existing secret grants.
         if (row.buildMachineId) {
             const builder = await tx.machine.findUnique({ where: { id: row.buildMachineId }, select: { installationId: true } });
             if (builder) machineInstallations.set(row.buildMachineId, builder.installationId);
@@ -355,27 +360,25 @@ export async function unlinkDeploymentTargetInTx(tx: Tx, actorAccountId: string,
     const link = activeLinks.find(row => row.id === input.targetLinkId);
     if (!link) return deploymentFailure('deployment_unavailable', { phase: 'deployment.target.unlink.load', causeKind: 'not_found' });
     if (link.revision !== input.expectedTargetLinkRevision) return deploymentFailure('deployment_conflict');
-    const knownLinks = allLinks.map(projectDeploymentTargetHeader);
-    const teardownDeploymentIds = input.teardownDeploymentId ? [input.teardownDeploymentId] : [];
-    const teardown = !input.detachKeepRunning && input.teardownDeploymentId && isOwnServerDeploymentTarget(link)
-        ? await readLatestDeploymentTeardownInTx(tx, link) : undefined;
-    const confirmedRemoval = teardown?.proof && teardown.latest?.id === input.teardownDeploymentId
-        ? await readDeploymentTargetRemovalInTx(tx, link, teardownDeploymentIds, loaded.row.runtimeTargetLinkId, knownLinks, { teardown })
-        : undefined;
-    const admittedMachines = await admitDispositionMachinesInTx(tx, actorAccountId, loaded,
-        input.detachKeepRunning || confirmedRemoval === 'removed', activeLinks);
+    const removal = input.detachKeepRunning ? null : await readDeploymentTargetRemovalInTx(tx, link,
+        input.teardownDeploymentId ? [input.teardownDeploymentId] : [], loaded.row.runtimeTargetLinkId,
+        allLinks.map(projectDeploymentTargetHeader));
+    const inventory = input.detachKeepRunning ? null
+        : await readDeploymentDomainInventoryInTx(tx, actorAccountId, input, authentication, loaded, { targetLinkId: link.id });
+    const domainFree = inventory?.ok === true && inventory.domains.length === 0;
+    // Own-server unlink already admits its signed cleanup receipt without requiring another Machine grant.
+    const confirmedOwnServerRemoval = isOwnServerDeploymentTarget(link) && (removal === 'removed' || removal === 'retained-provider');
+    const associationOnly = input.detachKeepRunning === true || confirmedOwnServerRemoval
+        || domainFree && (removal === 'unused' || removal === 'removed');
+    const admittedMachines = await admitDispositionMachinesInTx(tx, actorAccountId, loaded, associationOnly, activeLinks);
     if (!admittedMachines.ok) return admittedMachines;
     const dependency = await dispositionDependenciesInTx(tx, input, loaded.row);
     if (dependency) return dependency;
-    let disposition: Awaited<ReturnType<typeof readDeploymentTargetRemovalInTx>> | 'keep-running' = 'keep-running';
-    if (!input.detachKeepRunning) {
-        const inventory = await readDeploymentDomainInventoryInTx(tx, actorAccountId, input, authentication, loaded);
+    if (inventory) {
         if (!inventory.ok) return inventory;
-        if (inventory.domains.some(domain => domain.targetLinkId === link.id)) return teardownRequired();
-        disposition = confirmedRemoval !== undefined ? confirmedRemoval
-            : await readDeploymentTargetRemovalInTx(tx, link, teardownDeploymentIds, loaded.row.runtimeTargetLinkId, knownLinks, { teardown });
-        if (!disposition) return teardownRequired();
+        if (!domainFree || !removal) return teardownRequired();
     }
+    const disposition = input.detachKeepRunning ? 'keep-running' : removal === 'transferred' ? 'transferred' : 'removed';
     const closes = grantCloses ? await readDeploymentBrokerGrantClosesInTx(tx, actorAccountId, {
         homeId: input.serverId, owner: loaded.admission.owner, projectSourceId: loaded.admission.source.id,
         environmentId: loaded.row.id }, [link]) : [];
@@ -450,28 +453,28 @@ export async function deleteDeploymentEnvironmentInTx(tx: Tx, actorAccountId: st
     if (loaded.row.revision !== input.expectedRevision) return deploymentFailure('deployment_conflict');
     const links = await loadDeploymentTargetRowsInTx(tx, input.environmentId);
     const activeLinks = links.filter(link => !link.deletedAt && !link.detachedAt);
-    const admittedMachines = await admitDispositionMachinesInTx(tx, actorAccountId, loaded, input.detachKeepRunning, activeLinks);
-    if (!admittedMachines.ok) return admittedMachines;
+    // Retained intermediates carry lineage even though only active links need teardown.
+    const removed = input.detachKeepRunning ? null : await readDeploymentTargetRemovalsInTx(tx, loaded.row.id,
+        activeLinks, input.teardownDeploymentIds ?? [], loaded.row.runtimeTargetLinkId, links.map(projectDeploymentTargetHeader));
+    const inventory = input.detachKeepRunning ? null
+        : await readDeploymentDomainInventoryInTx(tx, actorAccountId, input, authentication, loaded);
+    const domainFree = inventory?.ok === true && inventory.domains.length === 0;
+    if (inventory && (!removed?.associationOnly || !domainFree)) {
+        const admittedMachines = await admitDispositionMachinesInTx(tx, actorAccountId, loaded, false, activeLinks);
+        if (!admittedMachines.ok) return admittedMachines;
+    }
     const dependency = await dispositionDependenciesInTx(tx, input, loaded.row);
     if (dependency) return dependency;
-    let transferredLinkIds: string[] = [];
-    if (!input.detachKeepRunning) {
-        const inventory = await readDeploymentDomainInventoryInTx(tx, actorAccountId, input, authentication, loaded);
+    if (inventory) {
         if (!inventory.ok) return inventory;
-        if (inventory.domains.length) return teardownRequired();
-        // Retained intermediates carry lineage even though only active links need teardown.
-        const knownLinks = links.map(projectDeploymentTargetHeader);
-        const removed = await readDeploymentTargetRemovalsInTx(tx, loaded.row.id,
-            activeLinks,
-            input.teardownDeploymentIds ?? [], loaded.row.runtimeTargetLinkId, knownLinks);
-        if (!removed) return teardownRequired();
-        transferredLinkIds = removed.transferredLinkIds;
+        if (!domainFree || !removed) return teardownRequired();
     }
     const closes = grantCloses ? await readDeploymentBrokerGrantClosesInTx(tx, actorAccountId, {
         homeId: input.serverId, owner: loaded.admission.owner, projectSourceId: loaded.admission.source.id,
         environmentId: loaded.row.id }, activeLinks) : [];
     const revision = await removeAdmittedDeploymentEnvironmentInTx(tx, { environment: loaded.row,
-        source: loaded.admission.source, now, detachKeepRunning: input.detachKeepRunning, transferredLinkIds, forwardManagedWebhook });
+        source: loaded.admission.source, now, detachKeepRunning: input.detachKeepRunning,
+        transferredLinkIds: removed?.transferredLinkIds, forwardManagedWebhook });
     if (typeof revision !== 'number') return revision;
     grantCloses?.push(...closes);
     if (input.removeEmptyProject) {

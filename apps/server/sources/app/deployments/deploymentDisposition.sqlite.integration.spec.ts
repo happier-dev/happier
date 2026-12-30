@@ -5,7 +5,8 @@ import * as privacyKit from 'privacy-kit';
 import nacl from 'tweetnacl';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent,
     computeDeploymentTransitionRequestDigestV1, signMachineInstallationProof, DeploymentPendingDeployV1Schema,
-    buildDeploymentAccountChangeV1, type DeploymentTransitionInputV1 } from '@happier-dev/protocol';
+    buildDeploymentAccountChangeV1, DeploymentEnvironmentDeleteResultV1Schema, DeploymentTargetUnlinkResultV1Schema,
+    type DeploymentTransitionInputV1 } from '@happier-dev/protocol';
 import { createDeploymentEnvironmentV1 } from '@happier-dev/deployments/testing/v1';
 import { AutomationDefinitionCreateRequestSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { ExternalActionExecutionAuthorizationBindingV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -141,18 +142,34 @@ it('refuses foreign, reader, revoked manager, stale revision, and forged teardow
     expect((await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: own.link.id } })).deletedAt).toBeNull();
 });
 
-it.each(['unlink', 'delete'] as const)('allows record-only %s after the owner revokes the Machine', async action => {
-    const f = await fixture();
+it.each([
+    ['unlink', 'withdrawn Team grant'],
+    ['delete', 'withdrawn Team grant'],
+    ['unlink', 'revoked Machine'],
+    ['delete', 'revoked Machine'],
+] as const)('allows ordinary %s of a never-deployed Environment with a %s', async (action, access) => {
+    const f = await fixture(true);
     await db.deploymentEnvironment.update({ where: { id: f.environment.id }, data: { buildMachineId: f.machine.id } });
-    const dispose = (actorAccountId: string, detachKeepRunning: boolean) => inTx(tx => action === 'unlink'
-        ? unlinkDeploymentTargetInTx(tx, actorAccountId, { ...f.input, detachKeepRunning })
-        : deleteDeploymentEnvironmentInTx(tx, actorAccountId, { ...f.base, detachKeepRunning }));
-    await db.machine.update({ where: { id: f.machine.id }, data: { revokedAt: new Date(), active: false } });
-    expect(await dispose(f.reader.id, true)).toMatchObject({ error: 'deployment_access_denied' });
-    expect(await dispose(f.owner.id, false)).toMatchObject({ error: 'machine_unavailable' });
-    expect(await dispose(f.owner.id, true)).toMatchObject({ ok: true, detached: true });
+    if (access === 'withdrawn Team grant') {
+        await db.machineGrant.deleteMany({ where: { machineId: f.machine.id, teamId: f.team!.id } });
+    } else {
+        await db.machine.update({ where: { id: f.machine.id }, data: { revokedAt: new Date(), active: false } });
+    }
+    await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
+        const path = `/v1/deployments/environments/${f.environment.id}`;
+        const url = action === 'unlink' ? `${path}/targets/${f.link.id}/unlink` : `${path}/delete`;
+        const payload = action === 'unlink' ? f.input : f.base;
+        const request = (accountId: string) => app.inject({ method: 'POST', url, payload, headers: { 'x-test-user-id': accountId } });
+        expect((await request(f.reader.id)).json()).toMatchObject({ ok: false, error: 'deployment_access_denied' });
+        const response = await request(f.owner.id);
+        expect(response.statusCode, response.body).toBe(200);
+        const schema = action === 'unlink' ? DeploymentTargetUnlinkResultV1Schema : DeploymentEnvironmentDeleteResultV1Schema;
+        expect(schema.parse(response.json())).toMatchObject({ ok: true, detached: false });
+    });
     expect(await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: f.link.id } }))
-        .toMatchObject({ state: 'detached', detachedAt: expect.any(Date) });
+        .toMatchObject({ deletedAt: expect.any(Date), detachedAt: null });
+    expect(await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: f.environment.id } }))
+        .toMatchObject({ deletedAt: action === 'delete' ? expect.any(Date) : null, runtimeTargetLinkId: null });
 });
 
 it.each(['unlink', 'delete'] as const)('allows explicit detach (%s) when a shared Machine owned by another Account is revoked', async action => {
@@ -181,6 +198,8 @@ it.each(['unlink', 'delete'] as const)('allows explicit detach (%s) on a Team-ow
     const sharedMachine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: f.foreign.id,
         ...publishedMachine, installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(sharedKeys.publicKey) } });
     await db.deploymentEnvironment.update({ where: { id: f.environment.id }, data: { buildMachineId: sharedMachine.id } });
+    const running = await f.receipt('succeeded');
+    await db.deploymentTargetLink.update({ where: { id: f.link.id }, data: { state: 'deployed', activeDeploymentId: running.id } });
     await db.machine.update({ where: { id: f.machine.id }, data: { revokedAt: new Date(), active: false } });
     const dispose = (actorAccountId: string, detachKeepRunning: boolean) => inTx(tx => action === 'unlink'
         ? unlinkDeploymentTargetInTx(tx, actorAccountId, { ...f.input, detachKeepRunning })
@@ -188,7 +207,7 @@ it.each(['unlink', 'delete'] as const)('allows explicit detach (%s) on a Team-ow
     // Non-manager is still refused.
     expect(await dispose(f.reader.id, true)).toMatchObject({ error: 'deployment_access_denied' });
     // Normal (non-detach) disposition still refuses missing/revoked Machine authority.
-    expect(await dispose(f.owner.id, false)).toMatchObject({ ok: false });
+    expect(await dispose(f.owner.id, false)).toMatchObject({ error: 'machine_unavailable' });
     // Explicit detach succeeds for the Environment manager even with a revoked Machine and a non-revoked Machine whose grant was withdrawn.
     expect(await dispose(f.owner.id, true)).toMatchObject({ ok: true, detached: true });
     expect(await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: f.link.id } }))
@@ -199,6 +218,8 @@ it.each(['unlink', 'delete'] as const)('allows explicit detach (%s) when a non-r
     const f = await fixture();
     await db.machine.update({ where: { id: f.machine.id }, data: { accountId: f.foreign.id } });
     // Machine is NOT revoked (revokedAt === null), but the owner has zero MachineGrant on it (access withdrawn).
+    const running = await f.receipt('succeeded');
+    await db.deploymentTargetLink.update({ where: { id: f.link.id }, data: { state: 'deployed', activeDeploymentId: running.id } });
     const dispose = (actorAccountId: string, detachKeepRunning: boolean) => inTx(tx => action === 'unlink'
         ? unlinkDeploymentTargetInTx(tx, actorAccountId, { ...f.input, detachKeepRunning })
         : deleteDeploymentEnvironmentInTx(tx, actorAccountId, { ...f.base, detachKeepRunning }));
@@ -522,6 +543,8 @@ it.each(['unlink', 'delete'] as const)('checks live Domains for normal %s and sk
         ? unlinkDeploymentTargetInTx(tx, f.owner.id, { ...f.input, detachKeepRunning })
         : deleteDeploymentEnvironmentInTx(tx, f.owner.id, { ...f.base, detachKeepRunning }));
     expect(await dispose(false)).toMatchObject({ error: 'deployment_teardown_required' });
+    await db.machine.update({ where: { id: f.machine.id }, data: { revokedAt: new Date(), active: false } });
+    expect(await dispose(false)).toMatchObject({ error: 'machine_unavailable' });
     const domainReads: string[] = [];
     const stop = observeSqliteRequests({ before: ({ model, action }) => {
         if (model === 'DeploymentDomain' && action.startsWith('find')) domainReads.push(action);
@@ -957,6 +980,27 @@ async function settleSignedTeardown(f: Awaited<ReturnType<typeof fixture>>, {
         if (!transitioned.ok) throw new Error(`Expected ${state} ${JSON.stringify(transitioned)}`);
     }
 }
+
+it.each([false, true])('deletes after confirmed teardown without a Machine grant only if the provider retained no resource (retained=%s)', async retainedProviderResource => {
+    const f = await fixture();
+    const serving = await f.receipt('succeeded');
+    await db.deploymentTargetLink.update({ where: { id: f.link.id }, data: { state: 'deployed', activeDeploymentId: serving.id } });
+    const teardown = await f.receipt('queued', 'teardown');
+    await settleSignedTeardown(f, { deploymentId: teardown.id, targetLinkRevision: f.link.revision,
+        members: [{ machineId: f.machine.id, installationId: f.machine.installationId! }], retainedProviderResource });
+    await db.machine.update({ where: { id: f.machine.id }, data: { revokedAt: new Date(), active: false } });
+    const result = await inTx(tx => deleteDeploymentEnvironmentInTx(tx, f.owner.id, {
+        ...f.base, teardownDeploymentIds: [teardown.id],
+    }));
+    const environment = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: f.environment.id } });
+    if (retainedProviderResource) {
+        expect(result).toMatchObject({ ok: false, error: 'machine_unavailable' });
+        expect(environment.deletedAt).toBeNull();
+    } else {
+        expect(result).toMatchObject({ ok: true, detached: false });
+        expect(environment.deletedAt).toBeInstanceOf(Date);
+    }
+});
 
 it('admits a fresh signed preview close Run on the original receipt and removes the environment', async () => {
     const f = await fixture();
