@@ -68,6 +68,10 @@ export async function createReviewedFormPage(snapshotFields?: Parameters<typeof 
   const control = createBrowserSidecarCdpControlAdapter({ browserSessionId: view.browserSessionId, sidecarId: 'sidecar', transport });
   await control.dispatchCommand({ kind: 'openView', commandId: 'open', ...view, platform: 'web', focus: false,
     target: { kind: 'externalUrl', targetId: 'external', url: 'https://mail.example.test/' } });
+  // Chromium reports the requested page once it is there; only what follows is a change of page.
+  const firstPage = { id: 'main-frame', loaderId: 'https://mail.example.test/', url: 'https://mail.example.test/' };
+  await emit({ sessionId: 'cdp', method: 'Page.frameNavigated', params: { frame: firstPage } });
+  await emit({ sessionId: 'cdp', method: 'Page.frameStoppedLoading', params: { frameId: 'main-frame' } });
   const contextCapture = { transport, resolvePageHandle: control.resolvePageHandle, getNavigationState: control.getNavigationState,
     subscribeCdpEvents: transport.subscribeCdpEvents };
   const adapter = createBrowserAutomationCdpAdapter({ transport: createControlAdapterAutomationTransport({

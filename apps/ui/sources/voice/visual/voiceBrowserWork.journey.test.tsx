@@ -392,8 +392,8 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
             expect(output).toBeDefined();
             const summary = parseSummary(output!);
             expect.soft(summary.elements).toEqual(expect.arrayContaining([
-                expect.objectContaining({ name: 'Reason', selector: '#reason-a', context: 'Anna', disabled: false }),
-                expect.objectContaining({ name: 'Reason', selector: '#reason-b', context: 'Lucia', disabled: false }),
+                expect.objectContaining({ name: 'Reason', selector: 'role=textbox[name="Reason"][context="Anna"]', context: 'Anna', disabled: false }),
+                expect.objectContaining({ name: 'Reason', selector: 'role=textbox[name="Reason"][context="Lucia"]', context: 'Lucia', disabled: false }),
                 expect.objectContaining({ name: 'Send', selector: '#send', disabled: true }),
             ]));
             expect.soft(summary).not.toHaveProperty('interactiveElements');
@@ -1761,7 +1761,7 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
             });
             expect(await deciding).toMatchObject(confirmed
                 ? { status: 'success', output: { status: 'page_answered' }, summary: 'The page answered: Message sent' }
-                : { status: 'error', errorCode: clicked ? 'outcome_unknown' : 'user_canceled',
+                : { status: 'error', errorCode: clicked ? 'outcome_unknown' : 'human_interrupted',
                     summary: clicked ? `${t('browserTool.clickedPage')}. ${t('voicePresence.browserWork.unconfirmed')}` : t('voicePresence.browserWork.notSent') });
             const outcome = t(confirmed ? 'voicePresence.browserWork.pageAnswered'
                 : clicked ? 'voicePresence.browserWork.unconfirmed' : 'voicePresence.browserWork.notSent');
