@@ -302,7 +302,7 @@ export function WorkflowStepIoInputPane(
       {triggerSetupNote === undefined ? null : <WorkflowStepIoPaneNote note={triggerSetupNote} />}
       {mode === 'schema' && props.onEditCodeInput !== undefined && codeInputs?.map((reference, index) => {
         const label = codeInputs.length === 1 ? 'input' : `input[${index}]`;
-        return <View key={index}>
+        return <View key={index} style={styles.codeInput}>
           <Text style={styles.noteText}>{label}</Text>
           <WorkflowValueReferenceEditor reference={reference} index={index} label={label}
             draft={draft} stepId={props.blockId} testIDPrefix={`${testIDPrefix}-code`}
@@ -547,6 +547,7 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.text.primary,
   },
   root: { gap: theme.space.s8, paddingBottom: theme.space.s16 },
+  codeInput: { paddingHorizontal: theme.space.s16, gap: theme.space.s4 },
   tools: {
     gap: theme.space.s8,
     paddingHorizontal: theme.space.s16,
