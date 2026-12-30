@@ -116,6 +116,18 @@ const hasPrint = argv.includes('--print');
 // started + the replayed row, same uuid) and its result names it in user_message_uuids.
 const replayUserMessages = argv.includes('--replay-user-messages');
 const mode = isSdkStreamJson ? 'sdk' : 'local';
+
+// Synthetic Work Loop plans emitted only when the test asks this stand-in for Tasks.
+function workLoopPlanTasks(prompt, planSource) {
+  if (!prompt.includes('AAW_E2E_PLAN_TASKS')) return {};
+  return {
+    tasks: [
+      { id: 'prepare', title: `Prepare the ${planSource} rollout` },
+      { id: 'verify', title: `Verify the ${planSource} rollout`, blockedBy: ['prepare'] },
+      { id: 'document', title: `Document the ${planSource} rollout` },
+    ],
+  };
+}
 const runtimeContinuityReleaseFile =
   process.env.HAPPIER_E2E_FAKE_CLAUDE_RUNTIME_CONTINUITY_RELEASE_FILE || '';
 
@@ -1092,7 +1104,7 @@ async function runSdkStreamUntilEof() {
       emitSdk(createRuntimeDescriptorMessage());
       emitSdk(createRuntimeCapabilitiesMessage());
       const toolUseId = 'tool_plan_review';
-      const input = { plan: 'Use the existing test fixture.' };
+      const input = { plan: 'Use the existing test fixture.', ...workLoopPlanTasks(submittedPrompt, 'native plan') };
       emitSdk(createAssistantMessage([{ type: 'tool_use', id: toolUseId, name: 'ExitPlanMode', input }]));
       const request = createCanUseToolControlRequest('ExitPlanMode', input);
       request.request.tool_use_id = toolUseId;
@@ -1518,6 +1530,7 @@ async function runSdkStreamUntilEof() {
           type: 'text',
           text: JSON.stringify({
             summary: `FAKE_PLAN_SUMMARY_${turn}`,
+            ...workLoopPlanTasks(submittedPrompt, 'planning Run'),
             sections: [{ title: 'Phase 1', items: ['Do the thing', 'Verify'] }],
             risks: ['Fake risk'],
             milestones: [{ title: 'M1', details: 'Fake milestone' }],
