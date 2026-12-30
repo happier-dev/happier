@@ -869,7 +869,11 @@ export async function loadAutomationArmingReadbacks(
     if (rows.length === 0) return undefined;
     const armed = await db.automation.findMany({
         where: { accountId, id: { in: rows.map(row => row.id) }, armedWorkflowGrant: { not: prismaRuntime.DbNull },
-            NOT: { armedWorkflowGrant: jsonPathEquals(['issuerMode'], 'kept_start') } },
+            OR: [
+                // Older device arms omit issuerMode. SQL NOT alone drops missing JSON paths.
+                { armedWorkflowGrant: jsonPathEquals(['issuerMode'], prismaRuntime.AnyNull) },
+                { NOT: { armedWorkflowGrant: jsonPathEquals(['issuerMode'], 'kept_start') } },
+            ] },
         select: { id: true },
     });
     if (armed.length === 0) return undefined;
