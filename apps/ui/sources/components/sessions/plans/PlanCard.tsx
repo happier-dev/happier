@@ -539,7 +539,8 @@ const stylesheet = StyleSheet.create((theme) => ({
     markRow: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s10 },
     // One column for marks and numbers, one for words, from top to bottom of the card.
     mark: { width: MARK_PX, minHeight: 20, alignItems: 'center', justifyContent: 'center' },
-    number: { width: MARK_PX, textAlign: 'center', fontVariant: ['tabular-nums'] },
+    // Centred on the marks' column, with room for three digits.
+    number: { width: MARK_PX + 12, marginHorizontal: -6, textAlign: 'center', fontVariant: ['tabular-nums'] },
     indented: { paddingLeft: MARK_PX + theme.space.s10 },
     steps: { gap: theme.space.s10 },
     stepWords: { gap: theme.space.s2 },

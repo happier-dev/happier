@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { z } from 'zod';
 import { Text } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -59,6 +60,11 @@ const tasks = [
 
 beforeEach(async () => { await homes.reset(); await loadSyncSingletonForTests(); });
 afterEach(async () => { await standardCleanup(); await homes.reset(); clearPendingNavigationState(); });
+
+function readPlainInputText(content: unknown): string {
+    return z.object({ t: z.literal('plain'), v: z.object({ content: z.object({ type: z.literal('text'), text: z.string() }) }) })
+        .parse(content).v.content.text;
+}
 
 async function renderPlan(options: { graph?: unknown; receiveReferences?: boolean; runTasks?: PlanOutputTaskV1[]; incomplete?: boolean; offered?: boolean; colleague?: boolean; refused?: boolean; milestones?: readonly unknown[]; watchOut?: readonly string[] } = {}) {
     const serverUrl = 'https://native-plan-tasks.test';
@@ -710,7 +716,7 @@ it.each([false, true])('hands off the saved references once after approval, incl
     })).toBe(1));
     const [row] = pending.enqueued.values();
     expect(row?.localId).toBe('plan-native-start:native-plan-request');
-    const [command, body] = row?.content.t === 'plain' && row.content.v.content.type === 'text' ? row.content.v.content.text.split('\n') : [];
+    const [command, body] = readPlainInputText(row?.content).split('\n');
     expect(command).toBe('@happier/plan.adopt');
     expect(JSON.parse(body!)).toMatchObject({
         kind: 'plan_output.v1',
@@ -770,8 +776,7 @@ it('uses the delivered addresses to finish three dependent Tasks in order as the
         requests: homes.requests.map(({ method, path }) => [method, path]),
     })).toBe(1));
     const [row] = pending.enqueued.values();
-    if (row?.content.t !== 'plain' || row.content.v.content.type !== 'text') throw new Error('Expected the lead’s plain Session input');
-    const { taskIds, jobTaskId } = JSON.parse(row.content.v.content.text.split('\n')[1]!) as
+    const { taskIds, jobTaskId } = JSON.parse(readPlainInputText(row?.content).split('\n')[1]!) as
         { taskIds: { planTaskId: string; taskId: string }[]; jobTaskId: string };
     const execute = createFrontDoorActionExecute();
     const context = { surface: 'agent', authority: 'account_automation', serverId, defaultSessionId: 'lead-session',
