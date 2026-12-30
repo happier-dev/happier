@@ -21,12 +21,6 @@ vi.mock('@/persistence', async original => ({ ...await original<typeof import('@
   readStoredCredentials: async () => null,
 }));
 
-// The real Details presenter imports the native Expo update adapter.
-vi.mock('expo-updates', async () => {
-  const { createExpoUpdatesMock } = await import('../../../../../../ui/sources/dev/testkit/mocks/expoUpdates');
-  return createExpoUpdatesMock();
-});
-
 describe('bundled Machine prerequisite repair parity', () => {
   it.each(['agent', 'mcp', 'cli'] as const)('admits active prerequisite repairs and retires the Docker docs Action on %s', async surface => {
     const manifests = [DEVCONTAINER_PLUGIN.manifest, DOCKER_SANDBOXES_PLUGIN.manifest, CRABBOX_PLUGIN.manifest];
@@ -84,7 +78,7 @@ describe('bundled Machine prerequisite repair parity', () => {
     } finally { await fixture.dispose(); }
   });
 
-  it('shows the GitHub rate-limit cause in Install Cua Action Details', async () => {
+  it('returns the typed GitHub rate-limit cause when Install Cua fails', async () => {
     const manifest = CUA_PLUGIN.manifest;
     const bundled = loadCurrentBundledPluginLocatorResult();
     const contributes = createResolvedContributionRegistry(projectLoadedPluginContributes({ loadResult: {
@@ -117,14 +111,11 @@ describe('bundled Machine prerequisite repair parity', () => {
       });
       const result = await executor.execute('action.invoke', { action, input: {} }, { surface: 'cli', actionsSettings });
       expect(fetch).toHaveBeenCalledOnce();
-      expect(result).toMatchObject({ ok: false, errorCode: 'plugin_managed_dependency_install_failed' });
-      if (result.ok) throw new Error('Expected the install Action to fail');
-
-      const { presentActionExecutionFailure } = await import(
-        '../../../../../../ui/sources/sync/ops/actions/resolveActionExecutionFailureMessage'
-      );
-      expect(presentActionExecutionFailure(result).technicalDetails)
-        .toContainEqual(expect.objectContaining({ key: 'causeCode', value: 'rate-limited' }));
+      expect(result).toMatchObject({
+        ok: false,
+        errorCode: 'plugin_managed_dependency_install_failed',
+        failureCause: { errorCode: 'rate-limited' },
+      });
     } finally {
       vi.unstubAllEnvs();
       fetch.mockRestore();
