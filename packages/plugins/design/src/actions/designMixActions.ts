@@ -13,7 +13,7 @@ import { designPackageAssetIdFromSha256, encodeDesignPackageV1, fontFaceIdentity
     type DesignPackageAssetV1, type DesignPackageFontFaceV1 } from '../artifacts/designPackageV1.js';
 import { designId } from '../artifacts/designMarkup.js';
 import { buildDesignHandoffBundle } from '../artifacts/designExport.js';
-import { DesignBreakpointProjectionSchema, type DesignBreakpointProjection } from '../artifacts/designSystemV1.js';
+import { DesignBreakpointProjectionSchema, DesignTokenModesV1Schema, type DesignBreakpointProjection } from '../artifacts/designSystemV1.js';
 import { designMixComponentKey, designPartName } from '../artifacts/designLayerNames.js';
 import { collectDesignLayerCopy, collectDesignLayerSubtree, copyDesignLayerParameters, editDesignWorkLayers, remapDesignLayerCopy, DesignFrameV1Schema, type DesignLayerEditV1, type DesignFrameV1, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { DesignExploreAttachmentValueSchema, designExploreDispatchContext, DesignPanelKeepSchema, DesignPinnedFrameSchema as pinnedFrame } from '../artifacts/designExplore.js';
@@ -25,7 +25,13 @@ import { conflict, defineDesignAccountAction, designActionJsonSchema, designArti
     designRepoWorkRef, designRepoSaveBasis, designWorkMutation, openDesignWorkRevision, save, saveDesignPackageContent } from './designActions.js';
 import { proposeCanvasEdit } from './designProposalActions.js';
 import { designVisitorTestAttachment, designVisitorTestSelection, visitorTestImplementMessage } from './designVisitorTest.js';
-import { DESIGN_MIX_ATTACHMENT_ID } from './designAttachmentIds.js';
+import { DESIGN_AUTOMATIC_BUILD_INTENT, DESIGN_MIX_ATTACHMENT_ID } from './designAttachmentIds.js';
+import { DESIGN_BUILD_FOLLOWUP_INSTRUCTION, DESIGN_BUILD_INSTRUCTION, DESIGN_BUILD_MESSAGE } from './designBuildInstruction.js';
+import { MAX_COMPOSER_ATTACHMENT_DESCRIPTION_CODE_POINTS_V1 } from '@happier-dev/plugin-sdk/ui';
+import { sendSavedDesignBuildHandoff } from './sendSavedDesignBuildHandoff.js';
+import { prepareSavedDesignBuildHandoff, savedDesignBuildAttachmentSchema, savedDesignBuildRequestSchema } from './savedDesignBuildHandoff.js';
+import { DEFAULT_DESIGN_RENDER_MODE } from '../render/resolveDesignRenderScene.js';
+import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 export { DESIGN_MIX_ATTACHMENT_ID } from './designAttachmentIds.js';
 
 const instruction = z.string().trim().min(1).optional();
@@ -48,9 +54,26 @@ const intentNote = z.string().trim().min(1).optional();
 const intentNotes = z.strictObject({
     responsive: intentNote, interactions: intentNote, states: intentNote, notes: intentNote,
 }).optional();
+const displayedSelection = z.enum(['drawn', 'refined']);
+const buildViews = z.strictObject({
+    modeIds: z.array(designId),
+    viewports: z.array(z.strictObject({ id: designId, width: z.number().int().positive(), height: z.number().int().positive() })),
+});
+const draftBundle = z.object({
+    destination: z.object({
+        frame: DesignFrameV1Schema,
+        tokens: DesignTokenModesV1Schema,
+        assetIds: z.array(designId),
+        viewports: buildViews.shape.viewports,
+    }),
+});
 const mixAttachmentValue = mixReference.extend({
-    intent: z.literal('mix').optional(),
+    intent: z.enum(['mix', DESIGN_AUTOMATIC_BUILD_INTENT]).optional(),
     intentNotes,
+    displayedSelection: displayedSelection.optional(),
+    authoredInstructions: instruction,
+    unsaved: z.literal(true).optional(),
+    views: buildViews.optional(),
     bundle: z.json().optional(),
     bundleStatus: z.literal('attachment_limit').optional(),
 });
@@ -64,6 +87,7 @@ const selectedLayers = {
 const attachmentValue = z.union([
     mixAttachmentValue,
     designVisitorTestAttachment,
+    savedDesignBuildAttachmentSchema,
     DesignExploreAttachmentValueSchema,
     z.strictObject({ ...selectedLayers, ref: designArtifactRef, expectedRevision: designArtifactRevision }),
     z.strictObject({ ...selectedLayers, ref: designRepoWorkRef, repoSaveBasis: designRepoSaveBasis,
@@ -82,8 +106,6 @@ const displayedSelectionLabels = {
     drawn: { key: 'plugins.design.ui.asDrawn', fallback: 'As drawn' },
     refined: { key: 'plugins.design.ui.yourRefinement', fallback: 'Your refinement' },
 } as const;
-const displayedSelection = z.enum(['drawn', 'refined']);
-
 const handoffTarget = {
     sessionId: designId,
     idempotencyKey: PluginSessionInputIdempotencyKeyV1Schema,
@@ -95,7 +117,8 @@ const handoffInput = z.union([z.strictObject({
     breakpointProjection: DesignBreakpointProjectionSchema.optional(),
     displayedSelection: displayedSelection.optional(),
     ...handoffTarget,
-}), z.strictObject({ visitorTest: designVisitorTestSelection, ...handoffTarget })]);
+}), z.strictObject({ visitorTest: designVisitorTestSelection, ...handoffTarget }),
+    z.strictObject({ savedBuild: savedDesignBuildRequestSchema, repairAt: z.int().nonnegative().optional(), ...handoffTarget })]);
 
 export const DESIGN_MIX_ATTACHMENT = defineComposerAttachment({
     title: { key: 'plugins.design.text.designSelection', fallback: 'Design selection' },
@@ -109,14 +132,44 @@ export const DESIGN_MIX_ATTACHMENT = defineComposerAttachment({
     },
     runtime: {
         async resolveForDispatch({ attachments }) {
-            return { attachments: attachments.map(({ instanceId, value }) => ({
-                instanceId, status: 'ready' as const,
-                context: JSON.stringify('intent' in value && value.intent === 'explore'
-                    ? designExploreDispatchContext(value) : value),
-            })) };
+            return { attachments: attachments.map(({ instanceId, value }) => {
+                const { context, instruction } = designAttachmentForDispatch(value);
+                return {
+                    instanceId, status: 'ready' as const, context: JSON.stringify(context),
+                    ...(instruction ? { instruction } : {}),
+                };
+            }) };
         },
     },
 });
+
+function designAttachmentForDispatch(value: z.infer<typeof attachmentValue>) {
+    if ('intent' in value && value.intent === 'explore') return { context: designExploreDispatchContext(value) };
+    if ('savedBuild' in value) return {
+        context: value,
+        instruction: `${DESIGN_BUILD_FOLLOWUP_INSTRUCTION}\n\n${DESIGN_BUILD_INSTRUCTION}`,
+    };
+    if ('destination' in value && value.intent === DESIGN_AUTOMATIC_BUILD_INTENT) return {
+        context: automaticBuildDispatchContext(value), instruction: DESIGN_BUILD_INSTRUCTION,
+    };
+    return { context: value };
+}
+
+function automaticBuildDispatchContext(value: z.infer<typeof mixAttachmentValue>) {
+    if (!value.unsaved) {
+        return { ...value, selection: { kind: 'revision', revision: value.destination.revision } };
+    }
+    const { destination: { frame, tokens, assetIds, viewports } } = draftBundle.parse(value.bundle);
+    const { frameId, frameRevision } = value.destination;
+    const work: DesignWorkV1 = {
+        v: 1, kind: DESIGN_WORK_ARTIFACT_KIND_V1, roots: [frameId],
+        nodes: { [frameId]: { kind: 'frame', title: frameId, children: [] } },
+        frames: { [frameId]: { ...frame, frameRevision } },
+        viewports: viewports.map(viewport => ({ ...viewport, name: viewport.id })),
+        themeModes: tokens, assets: assetIds,
+    };
+    return { ...value, selection: { kind: 'mix', work } };
+}
 
 type PinnedFrame = z.infer<typeof pinnedFrame>;
 type MixSelection = z.infer<typeof variantReference>['selections'][number];
@@ -380,25 +433,42 @@ const implementFields = [
 export function designImplementMessage(references: MixReferences, composed: Readonly<{
     work: DesignWorkV1; frame: DesignFrameV1; breakpointProjection?: DesignBreakpointProjection;
 }>,
-    words: Readonly<{ version: string; selection?: z.infer<typeof displayedSelection>; instructions?: string }>, draftFrame?: DesignFrameV1) {
+    words: Readonly<{ selection?: z.infer<typeof displayedSelection>; instructions?: string }>, draftFrame?: DesignFrameV1) {
     const frame = draftFrame ?? composed.frame;
     const work = draftFrame ? { ...composed.work, frames: { ...composed.work.frames, [frame.frameId]: frame } } : composed.work;
     const viewports = designFrameViewports(work, frame.frameId, designViewports(work, composed.breakpointProjection))
         .map(({ id, width, height }) => ({ id, width, height }));
+    const bundle = buildDesignHandoffBundle(work, frame);
+    const selectedModes = frame.modeId === undefined ? bundle.tokens.map(mode => mode.id) : [frame.modeId];
+    const modeIds = selectedModes.length === 0 ? [DEFAULT_DESIGN_RENDER_MODE] : selectedModes;
+    const identity = {
+        ...references, intent: DESIGN_AUTOMATIC_BUILD_INTENT,
+        ...(words.selection === undefined ? {} : { displayedSelection: words.selection }),
+        ...(words.instructions ? { authoredInstructions: words.instructions } : {}),
+    };
+    const version = ` · version ${references.destination.revision.bodyVersion}`;
+    const title = Array.from(work.nodes[frame.frameId]?.title.trim() || frame.frameId);
+    const maxTitleLength = MAX_COMPOSER_ATTACHMENT_DESCRIPTION_CODE_POINTS_V1 - version.length;
+    const page = title.length > maxTitleLength ? title.slice(0, maxTitleLength - 1).join('') + '…' : title.join('');
+    const unsaved = draftFrame !== undefined || references.variants.length > 0;
     const attachment = {
-        value: { ...references, bundle: { destination: { ...buildDesignHandoffBundle(composed.work, frame), viewports } } },
+        value: { ...identity, ...(unsaved ? { unsaved: true as const } : {}), bundle: { destination: { ...bundle, viewports, modeIds } } },
         key: computeCanonicalDomainSeparatedDigest('design.mix.attachment.v1', [
-            JSON.stringify(references), ...(draftFrame ? [JSON.stringify(draftFrame)] : []),
-            ...(composed.breakpointProjection ? [JSON.stringify(viewports)] : []),
+            JSON.stringify(identity), ...(draftFrame ? [JSON.stringify(draftFrame)] : []), JSON.stringify({ viewports, modeIds }),
         ]),
-        presentation: { label: 'Design selection', icon: 'preview' as const },
+        presentation: { label: 'Design selection', description: page + version, icon: 'preview' as const },
     };
     const inline = ProtocolComposerAttachmentAuthorValueV1Schema.safeParse(attachment).success;
-    // An already-saved frame can be opened by its exact revision.
-    const value = inline ? attachment : { ...attachment, value: { ...references, bundleStatus: 'attachment_limit' } };
+    if (!inline && draftFrame) {
+        refuse('attachment_too_large', 'This draft is too large to attach.');
+    }
+    if (!inline && unsaved) {
+        refuse('design_mix_apply_first', 'Apply this Mix before sending it to the agent.');
+    }
+    // A saved frame can be opened by its pinned revision. Keep the chosen sizes and states in the fallback.
+    const value = inline ? attachment : { ...attachment, value: { ...identity, views: { viewports, modeIds }, bundleStatus: 'attachment_limit' } };
     return {
-        inline,
-        text: ['Build the attached design in this project’s code. The design is the reference, so leave it as it is.', words.selection && displayedSelectionLabels[words.selection].fallback, words.version, words.instructions].filter(Boolean).join('\n\n'),
+        text: DESIGN_BUILD_MESSAGE,
         attachments: [{ attachmentLocalId: DESIGN_MIX_ATTACHMENT_ID, value }],
     };
 }
@@ -445,11 +515,12 @@ export const designMixActions = {
             const targets = context.sessionTargetsV1?.targets;
             const session = targets?.length === 1 ? targets[0] : undefined;
             const visitorTest = 'visitorTest' in input ? input.visitorTest : undefined;
-            const serverId = 'visitorTest' in input ? input.visitorTest.environment.serverId : input.destination.ref.serverId;
+            const serverId = 'savedBuild' in input ? input.savedBuild.designArtifactRef.serverId
+                : 'visitorTest' in input ? input.visitorTest.environment.serverId : input.destination.ref.serverId;
             if (!session || session.serverId !== serverId || visitorTest?.versions.some(({ selection }) => selection.ref.serverId !== serverId)) {
                 refuse('session_target_unavailable', 'Select a Session on the same Home as the selected Design.');
             }
-            const send = async (message: Pick<ReturnType<typeof designImplementMessage>, 'text' | 'attachments'> | ReturnType<typeof visitorTestImplementMessage>) => {
+            const send = async (message: Pick<ReturnType<typeof designImplementMessage>, 'text' | 'attachments'> | ReturnType<typeof visitorTestImplementMessage> | ReturnType<typeof prepareSavedDesignBuildHandoff>['message']) => {
                 const request = parsePluginHostActionInvocation(SESSION_INPUT_HANDOFF_ACTION_ID_V1, {
                     v: 1, sessionChoice: { kind: 'existing', session: { selector: 'sessions', addresses: [session] } },
                     delivery: 'send', idempotencyKey: input.idempotencyKey, input: message,
@@ -457,6 +528,7 @@ export const designMixActions = {
                 const result = await context.services.actions.execute(request.actionId, request.input, { signal: context.signal });
                 return projectNativeJsonValueForTransport(result);
             };
+            if ('savedBuild' in input) return sendSavedDesignBuildHandoff(input, session.sessionId, context, send);
             if ('visitorTest' in input) {
                 const read = createPinnedDesignFrameReader(context);
                 await Promise.all(input.visitorTest.versions.map(({ selection }) => read(selection)));
@@ -474,20 +546,13 @@ export const designMixActions = {
                 variants: input.variants.map(({ instruction: _instruction, ...variant }) => variant),
                 ...(input.intentNotes === undefined ? {} : { intentNotes: input.intentNotes }),
             };
-            const { bodyVersion } = input.destination.revision;
-            const version = input.draftFrame ? `This is an unsaved round, drawn from revision ${bodyVersion}.`
-                : input.variants.length ? `This is revision ${bodyVersion} with parts from other designs mixed in.` : `This is revision ${bodyVersion}.`;
-            const { inline, text, attachments } = designImplementMessage(references,
-                { ...composed, breakpointProjection: input.breakpointProjection },
-                { version, selection: input.displayedSelection, instructions: authoredInstructions(input) }, input.draftFrame);
-            if (!inline && input.draftFrame) {
-                refuse('attachment_too_large', 'This draft is too large to attach.');
-            }
-            if (!inline && input.variants.length) {
-                refuse('design_mix_apply_first', 'Apply this Mix before sending it to the agent.');
-            }
-            return send({ text, attachments });
-        }, { changesAccount: false }),
+            const message = designImplementMessage(references, { ...composed, breakpointProjection: input.breakpointProjection },
+                { selection: input.displayedSelection, instructions: authoredInstructions(input) }, input.draftFrame);
+            return send(message);
+        }, { changesAccount: { op: 'and', all: [
+            { op: 'truthy', path: 'savedBuild.feedback' },
+            { op: 'not', predicate: { op: 'eq', path: 'savedBuild.intent', value: 'try_again' } },
+        ] } }),
         confirmVerb: { key: 'plugins.design.text.implement', fallback: 'Implement' },
         confirmation: { title: { key: 'plugins.design.text.implementThisDesignQuestion', fallback: 'Implement this design?' }, body: { key: 'plugins.design.text.thisSessionGetsTheDesignAndStarts', fallback: 'This session gets the design and starts building it.' }, confirmLabel: { key: 'plugins.design.text.implement', fallback: 'Implement' }, inputFields: implementFields,
             variant: { when: { op: 'truthy' as const, path: 'draftFrame' }, title: { key: 'plugins.design.text.implementThisUnsavedRoundQuestion', fallback: 'Implement this unsaved round?' },

@@ -1,6 +1,6 @@
 import { DISCUSSION_ACTION_INPUT_SCHEMAS_V1 } from '@happier-dev/protocol/discussions/actions';
 import { expect } from 'vitest';
-import { computeSha256HexDigest, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { computeSha256HexDigest, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { DiscussionCreateResultV1Schema, DiscussionListResultV1Schema, DiscussionPostResultV1Schema, DiscussionReadResultV1Schema, DiscussionReplyInputV1Schema, SESSION_INPUT_HANDOFF_ACTION_ID_V1, type ActionExecutionOptions, type ActionsService, type CanvasEditDecisionInputV1Schema, type PluginAccountActionContext, type PrepareCanvasEditCandidateV1 } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { StorageService } from '@happier-dev/plugin-sdk/storage';
@@ -12,6 +12,7 @@ import {
     DESIGN_WORK_ARTIFACT_KIND_V1,
     type ArtifactBodyV1,
 } from '@happier-dev/plugin-sdk/resources';
+import { createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions';
 import type { ActionSessionAddressV1, SessionInputHandoffInputV1Schema } from '@happier-dev/plugin-sdk/sessions';
 import { ACTION_INVOKE_ACTION_ID_V1, ComposerAttachmentResolveResultV1Schema, createActionExecutor, executeCanvasEditDecisionV1, type ActionExecutorDeps } from '../../../../apps/cli/src/plugins/testkit/pluginHostContracts.testkit.js';
@@ -59,14 +60,16 @@ export function work(text: string, address = pinned('fixture')) {
     });
 }
 
-export async function createDesignMixFixture({ team = false, firstVariant = pinned('first'), targetSession = session, proposalSessionId, pictures = [], fontFaces = [], beforeAction, sessionSendRefusal, sessionSendReceipt }: {
+export async function createDesignMixFixture({ team = false, firstVariant = pinned('first'), targetSession = session, proposalSessionId, pictures = [], fontFaces = [], beforeAction, sessionSendRefusal, sessionSendReceipt, designBuilds, reviewedHandoffInput }: {
     team?: boolean;
+    designBuilds?: PluginAccountActionContext['services']['designBuilds'];
     targetSession?: ActionSessionAddressV1;
     proposalSessionId?: string;
     /** Pictures a Work can use. A Work that lists one is stored as a Design package. */
     pictures?: readonly DesignPackageAssetV1[];
     fontFaces?: readonly DesignPackageFontFaceV1[];
     beforeAction?: (id: string) => Promise<void> | void;
+    reviewedHandoffInput?: JsonValue;
     sessionSendRefusal?: () => ActionExecuteFailure | undefined;
     sessionSendReceipt?: Awaited<ReturnType<NonNullable<ActionExecutorDeps['sessionSendMessage']>>>;
     firstVariant?: ReturnType<typeof pinned>;
@@ -150,10 +153,12 @@ export async function createDesignMixFixture({ team = false, firstVariant = pinn
     const messageWrites: Parameters<NonNullable<ActionExecutorDeps['sessionSendMessage']>>[0][] = [];
     const sessionTargetsV1 = { actionId: ACTION_INVOKE_ACTION_ID_V1, field: 'sessionId', targets: [targetSession], selector: false };
     const signal = new AbortController().signal;
+    const approvalContext = { serverId, expectedAccountId: accountScope.accountId, runtimeAccountId: accountScope.accountId,
+        sessionTargetsV1, defaultSessionId: 'ambient-session', surface: 'ui', authority: 'account_automation' } as const;
     const { resolveCurrentPluginMaterializationRef } = createPluginActionCallerMaterializationFixture(DESIGN_PLUGIN_ID);
     const executor = createActionExecutor({
         ...createUnavailableActionTransportDeps(),
-        readActionsSettings: () => ({ v: 1, actions: {}, approvalWaivedSurfaces: {
+        readActionsSettings: () => ({ v: 1, actions: {}, approvalWaivedSurfaces: reviewedHandoffInput ? {} : {
             [SESSION_INPUT_HANDOFF_ACTION_ID_V1]: ['plugin'],
             [SESSION_MESSAGE_SEND_ACTION_ID_V1]: ['plugin'],
         } }),
@@ -176,8 +181,12 @@ export async function createDesignMixFixture({ team = false, firstVariant = pinn
             contribution: { id: DESIGN_ACTION_IDS.mixHandoff, qualifiedId: `${DESIGN_PLUGIN_ID}/actions/${DESIGN_ACTION_IDS.mixHandoff}` },
             surface: 'ui', occurrenceId: 'design-mix', sourceCustody: { kind: 'development', registeredRootId: 'design-fixture' },
             resolveCurrentPluginMaterializationRef, signal, isOccurrenceCurrent: () => true,
-            approvalContext: { serverId, expectedAccountId: accountScope.accountId, runtimeAccountId: accountScope.accountId, sessionTargetsV1,
-                defaultSessionId: 'ambient-session' },
+            approvalContext,
+            ...(reviewedHandoffInput ? { currentIntentParent: createHostReviewedChildPortV1({
+                actionId: ACTION_INVOKE_ACTION_ID_V1,
+                input: { action: { pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.mixHandoff }, input: reviewedHandoffInput },
+                context: approvalContext, reviewAdmitted: true, personDecision: true,
+            }).parent } : {}),
         },
         actionExecutor: executor,
         invokeContributedAction: async () => { throw new Error('Unexpected contributed dispatch'); },
@@ -322,7 +331,7 @@ export async function createDesignMixFixture({ team = false, firstVariant = pinn
         },
     } as ActionsService;
     const storage = { account: { kv: { async get() { return null; } } } } as StorageService;
-    const kit = await createPluginTestkit({ manifest, module: { activate, activateAccount }, services: { actions, storage } });
+    const kit = await createPluginTestkit({ manifest, module: { activate, activateAccount }, services: { actions, storage, ...(designBuilds ? { designBuilds } : {}) } });
     return {
         invoke: (action: string, input: Parameters<typeof kit.invokeAction>[1]) => kit.invokeAction(action, input, { accountScope, sessionTargetsV1 }),
         executeNative: actions.execute, selection: currentSelection, rows, titles, revisions, advance, storedBodyAt, decideProposal, inaccessible, proposals, messageWrites, artifactReads, dispose: () => kit.dispose(),

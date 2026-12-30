@@ -33,6 +33,8 @@ export async function startLedgerApp(options: Readonly<{ saveButton?: 'renamed' 
 
     return {
       projectDir, baseCommit, headCommit, url: app.url,
+      editSaveButtonOffset: (saveButtonOffset: number) => writeData({ fault: 'filter-lost-on-reload',
+        ...(options.saveButton && { saveButton: options.saveButton }), saveButtonOffset }),
       stop: async () => {
         try { await app.stop(); }
         finally { await rm(projectDir, { recursive: true, force: true }); }

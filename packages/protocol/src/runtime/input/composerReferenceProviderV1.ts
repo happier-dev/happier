@@ -125,8 +125,11 @@ export type ComposerReferenceContextBlockEntryV1 = Readonly<{
 export const ComposerAttachmentContextBlockEntryV1Schema = lazyZodSchema(() => z.strictObject({
   attachment: ResolvedComposerAttachmentDispatchV1Schema,
   context: z.optional(z.string().check(z.minLength(1))),
+  instruction: z.optional(z.string().check(z.minLength(1))),
 }));
 export type ComposerAttachmentContextBlockEntryV1 = Readonly<{
   attachment: ResolvedComposerAttachmentDispatchV1;
   context?: string;
+  /** Supplied only by a host resolver and the host's dispatch preparation. */
+  instruction?: string;
 }>;

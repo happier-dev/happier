@@ -1645,6 +1645,7 @@ export async function runPermissionModePromptLoop(opts: {
         const explicitBaseOverride = resolveAppendSystemPromptBaseOverride(message.mode);
         const referenceServices = {
           sessionId: opts.session.sessionId,
+          readAutomaticFixRounds: () => opts.session.readCurrentAutomaticFixRounds(),
           inertHappierText: (text: string) => makeHappierAuthoredPromptTextInertForSession(text, opts.session.getMetadataSnapshot()),
           uploadWorkspace: opts.uploadWorkspace,
           materializeDiscussionAttachmentsForDispatch: (input: Parameters<ApiSessionClient['materializeDiscussionAttachmentsForDispatch']>[0]) =>

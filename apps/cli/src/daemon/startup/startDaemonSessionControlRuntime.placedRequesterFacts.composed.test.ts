@@ -51,12 +51,12 @@ vi.mock('@/daemon/controlServer', () => ({ startDaemonControlServer: async (inpu
 } }));
 afterEach(() => { vi.restoreAllMocks(); boundary.control = null; boundary.io.mockReset(); });
 
-it('gives a placed runner its requester’s selected MCP and Pending check-in, holds input while its Home Settings lag, and refuses another person’s Session', async () => {
+it('gives a placed runner its requester’s selected MCP, repair limit and Pending check-in, holds while Home Settings lag, and refuses another person’s Session', async () => {
   const homeServerIdentityId = 'srv_placed_requester';
   const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, undefined, undefined, {
     homeServerIdentityId,
     resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: 'machine', serverIdentityId: homeServerIdentityId }),
-    accountSettings: { coordinationAutonomousCheckIn: { afterTurns: 9 } },
+    accountSettings: { coordinationAutonomousCheckIn: { afterTurns: 9 }, automaticFixRounds: { maxRounds: 8 } },
   });
   const credentials = h.requester.bootstrap.credentials;
   expect(h.requester.bootstrap.attribution.accountId).toBe('requester');
@@ -149,7 +149,12 @@ it('gives a placed runner its requester’s selected MCP and Pending check-in, h
     throw new Error('Unexpected protected runner socket event');
   });
   expect(getActiveAccountSettingsSnapshot()).toBeNull();
-  expect(initialProtectedSessionSettings).toMatchObject({ coordinationAutonomousCheckIn: { afterTurns: 9 } });
+  expect(initialProtectedSessionSettings).toMatchObject({
+    coordinationAutonomousCheckIn: { afterTurns: 9 }, automaticFixRounds: { maxRounds: 8 },
+  });
+  await expect(client.readCurrentAutomaticFixRounds()).resolves.toMatchObject({
+    source: 'member', status: 'available', value: { maxRounds: 8 },
+  });
   const reconcile = () => client.reconcileSessionInputForProviderDispatch({ localId, signal: h.signal });
   await vi.waitFor(async () => await expect(reconcile()).resolves.toBe('admitted'));
   expect(sessionSocket.emitWithAck).toHaveBeenCalledWith(settleEvent, expect.objectContaining({

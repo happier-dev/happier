@@ -15,6 +15,7 @@ import { DESIGN_STUDIO_ID, DESIGN_DETAILS_ID } from './designPage.js';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { DESIGN_ACTION_IDS, DESIGN_BLOCK_ACTION_IDS, DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
 import { designActions } from '../actions/designActions.js';
+import { DESIGN_BUILD_INSTRUCTION } from '../actions/designBuildInstruction.js';
 import { blendDesignSystem } from '../sources/blendDesignSystem.js';
 import { extractDesignEvidence } from '../sources/extractDesignEvidence.js';
 import { importDesignHtml } from '../artifacts/designMarkup.js';
@@ -1039,6 +1040,8 @@ it.each(['new', 'existing'] as const)('hands the personal viewport shown in Desi
     const { root, context, work, artifact, discussions } = studioFixture(1440);
     const frame = Object.values(work.frames)[0]!;
     frame.layerTree = importDesignHtml('<h1>Autumn sale</h1>');
+    work.nodes[frame.frameId]!.title = 'Product page';
+    artifact.body = JSON.stringify(work);
     const sessionId = 'receiving-session';
     const home = await createDesignMixFixture({ targetSession: { serverId: 'home', sessionId } });
     onTestFinished(() => home.dispose());
@@ -1076,19 +1079,24 @@ it.each(['new', 'existing'] as const)('hands the personal viewport shown in Desi
     if (target === 'new') {
         expect(openNewSession).toHaveBeenCalledOnce();
         expect(button('Implement')).toBeUndefined();
-        expect(authored?.prompt).toContain('Build the attached design');
     } else {
         expect(sent?.session).toEqual({ serverId: 'home', sessionId });
-        expect(sent?.input.text).toContain('Build the attached design');
     }
+    expect(target === 'new' ? authored?.prompt : sent?.input.text)
+        .toBe('Build the attached design in this project’s code. The design is the reference, so leave it as it is.');
     const attachment = (target === 'new' ? authored?.attachments : sent?.input.attachments)?.[0];
-    expect(attachment).toBeDefined();
+    expect(attachment?.value.presentation)
+        .toMatchObject({ label: 'Design selection', description: 'Product page · version 1' });
     const delivered = await home.resolveAttachment(attachment!);
+    expect(delivered.attachments).toMatchObject([{ status: 'ready', instruction: DESIGN_BUILD_INSTRUCTION }]);
+    expect(delivered.attachments[0]).toMatchObject({ context: expect.not.stringContaining('workingInstruction') });
     expect(delivered.attachments.map(item => item.status === 'ready' && JSON.parse(item.context!))).toMatchObject([
         {
+            intent: 'automatic_design_build',
             destination: { ref: { artifactId: 'work' }, revision: artifact.revision, frameId: frame.frameId, frameRevision: frame.frameRevision },
             bundle: { destination: {
                 frame: { layerTree: frame.layerTree },
+                modeIds: ['light', 'dark'],
                 viewports: [
                     ...work.viewports.map(({ id, width, height }) => ({ id, width, height })),
                     { id: 'bp-640', width: 640, height: 1024 },

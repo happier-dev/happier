@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -16,6 +16,7 @@ import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 
 import { ActionOperationAcceptedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { SessionTranscriptGetSemanticSuccessSchema } from '@happier-dev/protocol/actions/specs/session/transcript';
 import { ACTION_OPERATION_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { ActionOperationGetV1ResponseSchema, readActionOperationTerminalResultV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { BrowserAutomationActionResultV1Schema } from '@happier-dev/protocol/browser/automation/v1';
@@ -25,6 +26,8 @@ import { DaemonBrowserRecordingStartResultV1Schema, DaemonBrowserRecordingStopRe
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { buildSessionMessagesPath, SessionMessagesPageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 
+import { runWithServerHttpBaseUrl } from '../../../../apps/cli/src/api/client/serverHttpBaseUrl';
+import { updateAccountSettingsV2WithRetry } from '../../../../apps/cli/src/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import { deriveSessionBrowserProfileId } from '../../../../apps/cli/src/daemon/browser/profiles/store';
 import { readStoredSessionMediaMessageMeta } from '../../../../apps/ui/sources/sync/domains/session/media/sessionMediaMessageMeta';
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
@@ -32,13 +35,16 @@ import { startLedgerApp } from '../../src/testkit/ledgerApp';
 import type { RecordedHttpProxyRequest } from '../../src/testkit/httpRequestRecordingProxy';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { bindSessionMcpAgent, settleReviewedSessionMcpAction, startSessionMcpAgent } from '../../src/testkit/sessionMcpAgent';
-import { createIsolatedFakeClaudeControlShim } from '../../src/testkit/fakeClaude';
+import { createIsolatedFakeClaudeControlShim, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
+import { fetchMessagesPage } from '../../src/testkit/sessions';
 import { addFriend, fetchAccountId, setUsername } from '../../src/testkit/socialFriends';
 import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
+import { DESIGN_MIX_ATTACHMENT_ID } from '../../../plugins/design/src/actions/designAttachmentIds';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '../../../plugins/design/src/actions/designActionIds';
+import { DESIGN_BUILD_FOLLOWUP_INSTRUCTION, DESIGN_BUILD_INSTRUCTION } from '../../../plugins/design/src/actions/designBuildInstruction';
 import { starterWork } from '../../../plugins/design/src/artifacts/designWorkCreation';
 import { DesignBuildManifestV1Schema } from '../../../plugins/design/src/artifacts/designBuildManifestV1';
-import { DesignWorkV1Schema } from '../../../plugins/design/src/artifacts/designWorkV1';
+import { DesignFrameV1Schema, DesignWorkV1Schema } from '../../../plugins/design/src/artifacts/designWorkV1';
 
 type Home = Awaited<ReturnType<typeof startProjectDaemonFixture>>;
 type Owner = Awaited<ReturnType<Home['createAccount']>>;
@@ -276,7 +282,7 @@ it.for(['plain', 'e2ee'] as const)('freezes a Browser and Design screenshot and 
   const owner = await home.createAccount('aaw-built-save-owner', accountOptions);
   const reader = await home.createAccount('aaw-built-save-reader', accountOptions);
   const vendor = await createIsolatedFakeClaudeControlShim({
-    testDir, scenario: 'session-mcp-tool', captureEnvironmentKeys: [], logFullStdin: false,
+    testDir, scenario: 'session-mcp-tool', captureEnvironmentKeys: [], logFullStdin: mode === 'e2ee',
   });
   const ownerId = await fetchAccountId(home.server.baseUrl, owner.auth.token);
   const entered = await home.enrollDaemon(owner, {
@@ -318,14 +324,24 @@ it.for(['plain', 'e2ee'] as const)('freezes a Browser and Design screenshot and 
     }
   })();
   const reopened = await home.enrollDaemon(reader);
-  async function design(machine: Machine, localId: string, input: unknown, targetMachine?: Machine) {
+  async function design(machine: Machine, localId: string, input: unknown, targetMachine?: Machine, approvals?: Set<string>) {
     const qualified = formatQualifiedPluginActionId({ pluginId: DESIGN_PLUGIN_ID, localId });
     const actionId = targetMachine ? 'action.invoke' : qualified;
     const payload = targetMachine ? { action: { pluginId: DESIGN_PLUGIN_ID, localId }, input } : input;
     const output = await runCliJson({
       testDir, cliHomeDir: machine.homeDir, serverUrl: home.server.baseUrl, webappUrl: home.server.baseUrl,
       label: localId, env: process.env, acceptedExitCodes: [1],
-      echoStderrLine: line => /Error:|ERR_MODULE_NOT_FOUND|Unknown (?:option|command)/.test(line),
+      echoStderrLine(line) {
+        if (approvals && line.startsWith('{')) {
+          try {
+            const event = z.object({ data: z.object({
+              kind: z.enum(['approval_request_created', 'approval_pending']), artifactId: z.string(),
+            }) }).safeParse(JSON.parse(line));
+            if (event.success) approvals.add(event.data.data.artifactId);
+          } catch { /* Other CLI diagnostics are not approval notices. */ }
+        }
+        return /Error:|ERR_MODULE_NOT_FOUND|Unknown (?:option|command)/.test(line);
+      },
       launchOptions: { preferSourceEntrypoint: true, skipSharedDepsBuild: true },
       args: ['actions', 'invoke', actionId, '--server-id', machine.cliServerId,
         ...(targetMachine ? ['--machine-id', targetMachine.target.machineId, '--session-id', sessionId] : []),
@@ -364,7 +380,6 @@ it.for(['plain', 'e2ee'] as const)('freezes a Browser and Design screenshot and 
       const bytes = await stage(`${label}: read written Session media`, () => original(capture.media));
       return { media: capture.media, bytes };
     };
-    const { media: built, bytes: builtBytes } = await captureScreenshot(session.sessionId, 'requester Session');
     const designAction = (localId: string, input: unknown) => design(entered, localId, input);
     const decide = (artifactId: string) => execute('approval.request.decide', { artifactId, decision: 'approve' });
     const invokeSessionDesignAction = async (localId: string, input: unknown) => {
@@ -418,6 +433,266 @@ it.for(['plain', 'e2ee'] as const)('freezes a Browser and Design screenshot and 
       if (!result.ok) throw new Error(`Design Session Action ${localId}: ${result.errorCode} (${result.errorCode === 'design_screenshot_output_unavailable' ? result.error : (result.failureCause ? [result.failureCause.phase, result.failureCause.errorCode].filter(Boolean).join(': ') : 'no phase')})`);
       return result.result;
     };
+    if (mode === 'e2ee') await stage('stand-in builds and repairs from the receiving Agent input', async () => {
+      const sessionId = session.sessionId;
+      const { viewportId: _fixedViewport, frameRevision: _frameRevision, ...page } = starterWork.frames.page;
+      const frameAt = (offset: number) => ({
+        ...page,
+        layerTree: { roots: ['save'], nodes: {
+          save: { kind: 'element', namespace: 'html', tag: 'button', children: ['save-text'],
+            attributes: {}, styles: { display: 'block', 'margin-left': `${offset}px` } },
+          'save-text': { kind: 'text', text: 'Save filter' },
+        } },
+      });
+      const viewports = [
+        { id: 'phone', name: 'Phone', width: 390, height: 480 },
+        { id: 'desktop', name: 'Desktop', width: 960, height: 700 },
+      ];
+      const firstDesign = z.object({ artifactId: z.string(), revision: ArtifactRevisionV1Schema })
+        .parse(await designAction(DESIGN_ACTION_IDS.create, {
+          title: 'Ledger comparison',
+          work: DesignWorkV1Schema.parse({ ...starterWork, viewports, frames: { page: { ...frameAt(0), frameRevision: 1 } } }),
+        }));
+      const designRef = { serverId: home.serverId, artifactId: firstDesign.artifactId };
+      const withBrowser = async <T>(url: string, use: (view: Awaited<ReturnType<typeof openLedgerView>>) => Promise<T>) => {
+        const view = await openLedgerView(execute, captureMachine, sessionId, url);
+        try {
+          return await use(view);
+        } finally {
+          await view.action('browser.view.close', { kind: 'closeView', commandId: randomUUID(), browserSessionId: sessionId, viewId: view.viewId });
+        }
+      };
+      const savedPictures = new Map<number, ReadonlyMap<string, Buffer>>();
+      const withJob = async (revision: z.infer<typeof ArtifactRevisionV1Schema>, expectedLimit: number, repairStep: number) => {
+        const { work } = z.object({ work: DesignWorkV1Schema })
+          .parse(await designAction(DESIGN_ACTION_IDS.read, { ref: designRef, revision }));
+        const frame = DesignFrameV1Schema.parse(work.frames.page);
+        const jobLabel = randomUUID();
+        const receipt = z.object({ kind: z.literal('sendResult'), result: z.object({ localId: z.string() }) })
+          .parse(await design(entered, DESIGN_ACTION_IDS.mixHandoff, {
+            destination: { ref: designRef, revision, frameId: frame.frameId, frameRevision: frame.frameRevision },
+            variants: [], sessionId, idempotencyKey: randomUUID(),
+            intentNotes: { states: 'reconciliation', notes: jobLabel },
+          }, captureMachine)).result;
+        const prompt = await waitForFakeClaudeUserText(vendor.logPath, text => text.includes(jobLabel));
+        const page = await fetchMessagesPage({
+          baseUrl: home.server.baseUrl, token: owner.auth.token, sessionId, afterSeq: 0, role: 'user',
+        });
+        const message = page.messages.find(row => row.localId === receipt.localId);
+        if (!message) throw new Error('Delivered Design handoff is missing its Session transcript row');
+        const transcript = await execute('session.transcript.get', {
+          sessionId, messageId: message.id, scope: 'main', maxCharsPerMessage: null,
+        });
+        if (!transcript.ok) throw new Error(`Design handoff transcript read refused: ${transcript.errorCode}`);
+        const { items } = SessionTranscriptGetSemanticSuccessSchema.parse(transcript.result);
+        expect(items.map(({ role, text }) => ({ role, text })), 'the Session shows the person’s short Build message')
+          .toEqual([{ role: 'user', text: 'Build the attached design in this project’s code. The design is the reference, so leave it as it is.' }]);
+        const firstLine = prompt.indexOf(`attachment_plugin_id=${JSON.stringify(DESIGN_PLUGIN_ID)}\nattachment_local_id=${JSON.stringify(DESIGN_MIX_ATTACHMENT_ID)}\n`);
+        expect(firstLine, 'receiving Agent gets the selected Design attachment').toBeGreaterThanOrEqual(0);
+        const context = prompt.slice(firstLine).split('\n').find(line => line.startsWith('context='));
+        const json = z.string().parse(JSON.parse(context?.slice('context='.length) ?? 'null'));
+        const instructions = prompt.split('</happier_references>')[1];
+        const maxRounds = z.coerce.number().int().positive().parse(instructions?.match(/^automaticFixRounds: (\d+)$/m)?.[1]);
+        expect(maxRounds).toBe(expectedLimit);
+        expect(instructions).toContain(`How to do this work, from Happier:\n${DESIGN_BUILD_INSTRUCTION}`);
+        const selection = z.object({
+          destination: z.object({ ref: z.object({ kind: z.literal('artifact').optional(),
+            serverId: z.string(), artifactId: z.string() }), revision: ArtifactRevisionV1Schema,
+            frameId: z.string(), frameRevision: z.number() }),
+          selection: DesignBuildManifestV1Schema.shape.selection,
+          intentNotes: z.object({ states: z.literal('reconciliation') }),
+          bundle: z.object({ destination: z.object({ frame: DesignFrameV1Schema,
+            viewports: z.array(z.object({ id: z.string(), width: z.number(), height: z.number() })),
+            modeIds: z.array(z.string()) }) }),
+        }).parse(JSON.parse(json ?? 'null'));
+        expect(selection.destination).toMatchObject({ ref: designRef, revision, frameId: frame.frameId, frameRevision: frame.frameRevision });
+        expect(selection.selection).toEqual({ kind: 'revision', revision });
+        const target = selection.bundle.destination;
+        expect(target.viewports.map(({ id, width, height }) => ({ id, width, height })))
+          .toEqual(viewports.map(({ id, width, height }) => ({ id, width, height })));
+        expect(target.modeIds).toHaveLength(1);
+        const modeId = z.string().parse(target.modeIds[0]);
+        const designButton = target.frame.layerTree?.nodes.save;
+        if (designButton?.kind !== 'element') throw new Error('No Save filter button in the selected Design');
+        const wantedOffset = Number.parseInt(designButton.styles?.['margin-left'] ?? '', 10);
+        expect(Number.isFinite(wantedOffset)).toBe(true);
+        const pictures = [];
+        for (const { id, width, height } of target.viewports) {
+          const { imageRef: reference } = z.object({ imageRef: BrowserScreenshotMediaReferenceV1Schema })
+            .parse(await sessionDesignAction(DESIGN_ACTION_IDS.screenshot, {
+              ...selection.destination, viewportId: id, modeId,
+            }));
+          expect(reference).toMatchObject({ width, height });
+          pictures.push({ id, frameId: selection.destination.frameId, viewportId: id, modeId, width, height, reference });
+        }
+        const requestedState = selection.intentNotes.states;
+        const unreachable = await withBrowser(new URL(requestedState, ledger.url).href, async view => {
+          await view.automate('waitFor', { locator: 'h1' });
+          return view.automate('semanticSnapshot');
+        });
+        const { visibleText } = z.object({ visibleText: z.string() }).parse(unreachable);
+        const unreachableView = {
+          id: requestedState, frameId: selection.destination.frameId, viewportId: z.string().parse(target.viewports[0]?.id), modeId,
+          state: requestedState, missing: { reference: 'No reference for this state', built: visibleText.trim() },
+        };
+        expect(unreachableView).toMatchObject({ id: 'reconciliation', missing: { built: 'Reconciliation is unavailable' } });
+
+        let offset = wantedOffset + 180;
+        await ledger.editSaveButtonOffset(offset);
+        const builds: number[] = [];
+        const observedOffsets: number[] = [];
+        for (let repairs = 0; ; repairs++) {
+          const compared = [];
+          for (const { width, height, ...picture } of pictures) {
+            compared.push(await withBrowser(ledger.url, async view => {
+              const viewport = { width, height };
+              await view.action('browser.view.setViewport', {
+                kind: 'setViewport', commandId: randomUUID(), browserSessionId: sessionId, viewId: view.viewId,
+                emulation: { kind: 'custom', ...viewport },
+              });
+              await view.automate('waitFor', { locator: '#save-filter' });
+              const snapshot = await view.automate('semanticSnapshot');
+              const button = z.array(BrowserContextSnapshotInteractiveElementV1Schema).parse(snapshot?.interactiveElements)
+                .find(item => item.name === 'Save filter');
+              if (!button) throw new Error('No visible Save filter button in the built Ledger');
+              const capture = BrowserContextItemV1Schema.parse(await view.action('browser.context.captureScreenshot', {
+                browserSessionId: sessionId, viewId: view.viewId, navigationGeneration: view.navigationGeneration,
+                contextId: randomUUID(), wholePage: false,
+              }));
+              if (capture.kind !== 'browserScreenshot') throw new Error('Browser Action did not return a screenshot');
+              expect(capture).toMatchObject({ viewport, media: viewport, scroll: { x: 0, y: 0 },
+                seen: { x: 0, y: 0, ...viewport } });
+              // The stand-in compares a visible control's geometry. The fixture puts it at x=8 before its margin.
+              const bytes = await original(capture.media);
+              return { offset: button.rect.x - 8, bytes, view: { ...picture, built: capture.media,
+                capture: { kind: 'browser' as const, viewId: view.viewId, url: ledger.url }, wholePage: capture.wholePage,
+                seen: capture.seen, measuredViewport: capture.viewport } };
+            }));
+          }
+          observedOffsets.push(...compared.map(item => item.offset - wantedOffset));
+          const differences = compared.filter(item => item.offset !== wantedOffset);
+          const { number } = z.object({ number: z.number().int().positive() })
+            .parse(await sessionDesignAction(DESIGN_ACTION_IDS.builtSave, {
+              designArtifactRef: selection.destination.ref, requestId: randomUUID(), sessionId, selection: selection.selection,
+              source: { workFolder: ledger.projectDir },
+              views: [...compared.map(item => item.view), unreachableView],
+              observations: differences.map(({ view, offset }, i) => ({
+                id: `save-button-${view.id}`, number: i + 1, viewId: view.id,
+                text: `Save filter is ${offset - wantedOffset}px too far to the right`,
+              })),
+            }));
+          builds.push(number);
+          savedPictures.set(number, new Map(compared.map(({ view, bytes }) => [view.id, bytes])));
+          if (!differences.length || repairs === maxRounds) break;
+          offset = Math.max(wantedOffset, offset - repairStep);
+          await ledger.editSaveButtonOffset(offset);
+        }
+        return { builds, observedOffsets, unreachableView };
+      };
+
+      const agreed = await withJob(firstDesign.revision, 3, 180);
+      expect(agreed).toMatchObject({ builds: [1, 2], observedOffsets: [180, 180, 0, 0] });
+      const secondDesign = z.object({ revision: ArtifactRevisionV1Schema })
+        .parse(await designAction(DESIGN_ACTION_IDS.frame, {
+          ref: designRef, expectedRevision: firstDesign.revision, title: 'Page', frame: frameAt(20),
+        }));
+      expect(secondDesign.revision.bodyVersion).toBeGreaterThan(firstDesign.revision.bodyVersion);
+      await runWithServerHttpBaseUrl(home.server.baseUrl, async () => {
+        expect(await updateAccountSettingsV2WithRetry({
+          credentials: owner.credentials, shouldCommit: () => false,
+          mutation: { operations: [{ op: 'set', key: 'automaticFixRounds', value: { maxRounds: 1 } }] },
+        })).toMatchObject({ status: 'applied' });
+      });
+      const limited = await withJob(secondDesign.revision, 1, 60);
+      expect(limited).toMatchObject({ builds: [3, 4], observedOffsets: [180, 180, 120, 120] });
+
+      const failedLook = { title: 'Reconciliation could not open', reason: 'The site did not show that state', viewIds: [limited.unreachableView.id] };
+      expect(await sessionDesignAction(DESIGN_ACTION_IDS.builtSave, {
+        designArtifactRef: designRef, requestId: randomUUID(), sessionId,
+        selection: { kind: 'revision', revision: secondDesign.revision },
+        source: { workFolder: ledger.projectDir }, views: [limited.unreachableView], failedLook,
+      })).toEqual({ number: 4, failedLook });
+
+      const answerLabel = randomUUID();
+      const answer = `Please align the saved phone button.\nAnswer ${answerLabel}`;
+      const repairAt = Date.now();
+      const mark = [[[0.1, 0.2], [0.2, 0.3]]];
+      const savedBuild = { designArtifactRef: designRef, number: 4, viewId: 'phone', intent: 'tell_agent',
+        feedback: { kind: 'drawing', side: 'built', drawing: mark, text: answer } };
+      const approvals = new Set<string>();
+      const handoff = (await design(entered, DESIGN_ACTION_IDS.mixHandoff, {
+        savedBuild, sessionId, repairAt, idempotencyKey: randomUUID(),
+      }, captureMachine, approvals)).result;
+      const accepted = z.object({ status: z.literal('accepted'), localId: z.string() });
+      expect(z.union([
+        accepted,
+        z.object({ kind: z.literal('sendResult'), session: z.object({ sessionId: z.literal(sessionId) }), result: accepted }),
+      ]).safeParse(handoff).success, 'the CLI confirms that the repair was accepted').toBe(true);
+      expect(approvals.size, 'one CLI approval covers the repair handoff').toBe(1);
+      const followup = await waitForFakeClaudeUserText(vendor.logPath, text => text.includes(answerLabel));
+      const [data, afterReferences] = followup.split('</happier_references>');
+      expect(afterReferences).toContain(DESIGN_BUILD_FOLLOWUP_INSTRUCTION);
+      expect(afterReferences).toContain('A new answer from the person begins a new job.');
+      expect(afterReferences).toContain('automaticFixRounds: 1');
+      expect(afterReferences).toContain(`please align the saved phone button. Answer ${answerLabel}`);
+      const followupContext = data?.split('\n').find(line => line.startsWith('context='));
+      const delivered = JSON.parse(z.string().parse(JSON.parse(followupContext?.slice('context='.length) ?? 'null')));
+      expect(delivered).toMatchObject({ savedBuild });
+      expect(await designAction(DESIGN_ACTION_IDS.builtRead, { designArtifactRef: designRef, number: 4 })).toMatchObject({
+        failedLook, repairs: [{ kind: 'repair', sessionId, at: repairAt, drawing: { viewId: 'phone', words: answer } }],
+      });
+      const list = z.object({ builds: z.array(z.object({ number: z.number() })) })
+        .parse(await designAction(DESIGN_ACTION_IDS.builtList, { designArtifactRef: designRef }));
+      expect(list.builds.map(item => item.number).sort((a, b) => a - b)).toEqual([1, 2, 3, 4]);
+      const manifests = [];
+      for (const { number } of list.builds.sort((a, b) => a.number - b.number)) {
+        const originals = savedPictures.get(number);
+        if (!originals) throw new Error(`Build ${number} was not saved by this Agent`);
+        let manifest;
+        for (const [viewId, bytes] of originals) {
+          const reopened = z.object({
+            manifest: DesignBuildManifestV1Schema,
+            picture: z.object({ data: z.base64(), mime: z.literal('image/png') }),
+          }).parse(await designAction(DESIGN_ACTION_IDS.builtRead, {
+            designArtifactRef: designRef, number, picture: { viewId, kind: 'built' },
+          }));
+          expect(createHash('sha256').update(Buffer.from(reopened.picture.data, 'base64')).digest('hex'),
+            `Build ${number}, ${viewId} reopens the original Browser capture`)
+            .toBe(createHash('sha256').update(bytes).digest('hex'));
+          manifest = reopened.manifest;
+        }
+        if (!manifest) throw new Error(`Build ${number} has no captured views`);
+        manifests.push(manifest);
+      }
+      expect(manifests.map(item => item.selection)).toEqual([
+        { kind: 'revision', revision: firstDesign.revision }, { kind: 'revision', revision: firstDesign.revision },
+        { kind: 'revision', revision: secondDesign.revision }, { kind: 'revision', revision: secondDesign.revision },
+      ]);
+      for (const manifest of manifests) {
+        expect(manifest.author).toMatchObject({ kind: 'agent', accountId: ownerId, sessionId });
+        expect(manifest.views.map(item => item.id)).toEqual(['phone', 'desktop', 'reconciliation']);
+        const unreachableView = manifest.views.find(item => item.id === 'reconciliation');
+        expect(unreachableView?.missing?.built).toBe('Reconciliation is unavailable');
+        expect(unreachableView?.built).toBeUndefined();
+        expect(unreachableView?.reference).toBeUndefined();
+      }
+      expect(manifests.map(item => item.observations?.map(observation => observation.viewId)))
+        .toEqual([['phone', 'desktop'], [], ['phone', 'desktop'], ['phone', 'desktop']]);
+      for (const viewport of viewports) {
+        const views = manifests.map(manifest => manifest.views.find(item => item.id === viewport.id));
+        const [initial, agreed, changed, limited] = z.array(z.object({
+          reference: z.object({ blobId: z.string(), width: z.number(), height: z.number() }),
+          built: z.object({ blobId: z.string(), measuredViewport: z.object({ width: z.number(), height: z.number() }) }),
+        })).length(4).parse(views);
+        for (const view of [initial, agreed, changed, limited]) {
+          expect(view?.reference).toMatchObject({ width: viewport.width, height: viewport.height });
+          expect(view?.built.measuredViewport).toEqual({ width: viewport.width, height: viewport.height });
+        }
+        expect(agreed?.reference.blobId).toBe(initial?.reference.blobId);
+        expect(limited?.reference.blobId).toBe(changed?.reference.blobId);
+        expect(changed?.reference.blobId).not.toBe(initial?.reference.blobId);
+      }
+    });
     const created = z.object({ artifactId: z.string(), revision: ArtifactRevisionV1Schema })
       .parse(await designAction(DESIGN_ACTION_IDS.create, { title: 'Ledger Design', work: starterWork }));
     const designArtifactRef = { kind: 'artifact', serverId: home.serverId, artifactId: created.artifactId };
@@ -425,6 +700,7 @@ it.for(['plain', 'e2ee'] as const)('freezes a Browser and Design screenshot and 
       .parse(await designAction(DESIGN_ACTION_IDS.read, { ref: designArtifactRef }));
     const frame = Object.values(work.frames)[0];
     if (!frame) throw new Error('Ledger Design did not retain the authored frame');
+    const { media: built, bytes: builtBytes } = await captureScreenshot(session.sessionId, 'requester Session');
     const { renderTarget } = z.object({ renderTarget: z.object({
       frameId: z.string(), frameRevision: z.number(), viewportId: z.string(), modeId: z.string(),
     }).passthrough() }).parse(await designAction(DESIGN_ACTION_IDS.read, {

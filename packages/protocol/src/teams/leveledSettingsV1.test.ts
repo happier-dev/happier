@@ -1,3 +1,5 @@
+import { accountSettingsParse } from '../account/settings/accountSettings.js';
+import { projectStoredAccountLeveledSettingsV1 } from './leveledSettingsV1.js';
 import { loadManagedSessionDefaultsContextV1 } from '../projects/loadManagedSessionDefaultsContextV1.js';
 import { describe, expect, it } from 'vitest';
 import { ManagedDefaultsV1Schema, resolveLeveledSettingV1 } from './managedDefaults.js';
@@ -7,6 +9,27 @@ const id = 'coordinationHelperQuietReport' as const;
 const quiet = (afterMinutes: number | null) => ({ settings: { [id]: { afterMinutes } } });
 
 describe('a work setting on several levels', () => {
+  it('resolves automatic fix rounds for the job and keeps an unreadable choice distinct from no choice', () => {
+    const id = 'automaticFixRounds' as const;
+    const project = (maxRounds: number | null) => ({ settings: { [id]: { maxRounds } } });
+    const parsedDefaults = accountSettingsParse({});
+    expect(parsedDefaults.automaticFixRounds).toEqual({ maxRounds: 3 });
+    expect(resolveLeveledSettingV1({ id })).toMatchObject({
+      status: 'available', source: 'default', value: { maxRounds: 3 },
+    });
+
+    const memberDefaults = { settings: projectStoredAccountLeveledSettingsV1({ [id]: { maxRounds: 8 } }) };
+    expect(resolveLeveledSettingV1({ id, memberDefaults, projectDefaults: project(5) })).toMatchObject({
+      status: 'available', source: 'project', value: { maxRounds: 5 },
+    });
+    expect(resolveLeveledSettingV1({ id, memberDefaults, projectDefaults: project(null) })).toMatchObject({
+      status: 'available', source: 'project', value: { maxRounds: null },
+    });
+    expect(resolveLeveledSettingV1({ id, memberDefaults, projectDefaults: project(0) })).toMatchObject({
+      status: 'repair_required', source: 'project', value: undefined,
+    });
+  });
+
   it('takes the nearest choice and falls back place by place as each one is cleared', () => {
     const all = {
       id, personalProjectDefaults: quiet(1), projectDefaults: quiet(2), memberDefaults: quiet(3),

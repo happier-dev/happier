@@ -6,10 +6,15 @@ type Ledger = {
   invoices: { name: string; status: 'open' | 'paid' }[];
   fault?: 'filter-lost-on-reload';
   saveButton?: 'renamed' | 'duplicate';
+  saveButtonOffset?: number;
 };
 
 export async function serveLedger(dataPath: string) {
-  const server = createServer(async (_request, response) => {
+  const server = createServer(async (request, response) => {
+    if (request.url === '/reconciliation') {
+      response.writeHead(404, { 'Content-Type': 'text/html; charset=utf-8' }).end('<h1>Reconciliation is unavailable</h1>');
+      return;
+    }
     try {
       const ledger: Ledger = JSON.parse(await readFile(dataPath, 'utf8'));
       const data = JSON.stringify(ledger).replaceAll('<', '\\u003c');
@@ -21,7 +26,7 @@ export async function serveLedger(dataPath: string) {
 <h1>Invoices</h1>
 <label for="invoice-status">Invoice status</label>
 <input id="invoice-status">
-<button id="save-filter" type="button">${ledger.saveButton === 'renamed' ? 'Keep filter' : 'Save filter'}</button>
+<button id="save-filter" type="button" ${ledger.saveButtonOffset === undefined ? '' : `style="display: block; margin-left: ${ledger.saveButtonOffset}px"`}>${ledger.saveButton === 'renamed' ? 'Keep filter' : 'Save filter'}</button>
 ${ledger.saveButton === 'duplicate' ? '<button id="save-filter-copy" type="button">Save filter</button>' : ''}
 <p id="filter-summary" role="status"></p>
 <ul aria-label="Invoices" id="invoices"></ul>

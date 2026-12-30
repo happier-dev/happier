@@ -1,4 +1,5 @@
 import { z } from 'zod/v4';
+import { DesignBuildFailedLookV1Schema } from '@happier-dev/plugin-sdk/actions';
 import { ArtifactBlobReferenceV1Schema, ArtifactRevisionV1Schema, ArtifactSavedByV1Schema } from '@happier-dev/plugin-sdk/resources';
 import { ComputerProviderIdV1Schema, ComputerTargetV1Schema, SessionImageFileReferenceV1Schema,
     SessionImageMediaReferenceV1Schema } from '@happier-dev/plugin-sdk/sessions';
@@ -39,6 +40,7 @@ export const DesignBuildObservationV1Schema = z.strictObject({
     place: place.optional(), at: picturePoint.optional(),
     look: look.optional(), designLook: look.optional(),
     also: z.array(z.strictObject({ viewId: designId, place })).optional(),
+    next: z.literal('repair').optional(),
     continuity: z.strictObject({ placeId: designId, conditionId: designId }).optional(),
 });
 const buildFacts = {
@@ -60,8 +62,16 @@ export const DesignBuildManifestV1Schema = z.strictObject({
 });
 export type DesignBuildManifestV1 = z.infer<typeof DesignBuildManifestV1Schema>;
 
+const failedLookFacts = z.object(DesignBuildFailedLookV1Schema.shape).omit({ kind: true, sessionId: true, at: true }).strict();
+
+export const DesignBuildSaveResultV1Schema = z.union([
+    z.strictObject({ number: z.int().positive() }),
+    z.strictObject({ number: z.int().positive().optional(), failedLook: failedLookFacts }),
+]);
+
 export const DesignBuildSaveInputV1Schema = z.strictObject({
     designArtifactRef: artifact, requestId: z.uuid(), sessionId: designId, ...buildFacts,
+    failedLook: failedLookFacts.optional(),
     views: z.array(z.strictObject({ ...viewFacts, reference: image.optional(), built: image.optional(), ...builtPictureFacts })),
 });
 

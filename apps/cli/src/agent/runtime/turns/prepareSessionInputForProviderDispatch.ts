@@ -1,3 +1,6 @@
+import { DESIGN_MIX_ATTACHMENT_ID, DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
+import type { AutomaticFixRoundsDecision } from '@/api/session/sessionClient';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import { RunnerDaemonPluginServicesPreparationCauseV1Schema, type RunnerDaemonPluginServicesPreparationCauseV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
@@ -64,6 +67,29 @@ export function projectSessionComposerAttachmentDispatchInput(
   });
 }
 
+const designMixAttachmentKey = buildQualifiedPluginContributionKey({
+  pluginId: DESIGN_PLUGIN_ID,
+  localId: DESIGN_MIX_ATTACHMENT_ID,
+});
+
+async function attachAutomaticFixRounds(
+  input: Parameters<ComposerAttachmentDispatchResolver>[0],
+  result: ComposerAttachmentResolveResultV1,
+  readDecision: SessionInputDispatchServices['readAutomaticFixRounds'],
+): Promise<ComposerAttachmentResolveResultV1> {
+  if (buildQualifiedPluginContributionKey(input.attachment) !== designMixAttachmentKey) return result;
+  if (!result.attachments.some(attachment => attachment.status === 'ready' && attachment.instruction)) return result;
+
+  const decision = await readDecision?.();
+  const limit = decision?.status === 'available' ? decision.value.maxRounds ?? 'no limit' : "couldn't be read";
+  return {
+    attachments: result.attachments.map(attachment =>
+      attachment.status === 'ready' && attachment.instruction
+        ? { ...attachment, instruction: `${attachment.instruction}\n\nautomaticFixRounds: ${limit}` }
+        : attachment),
+  };
+}
+
 export type SessionInputDispatchServices = Readonly<{
   sessionId?: string;
   /** The Session's transform for Happier-authored prompt text (slash commands kept inert); never applied to the user's text. */
@@ -74,6 +100,7 @@ export type SessionInputDispatchServices = Readonly<{
   catalogs?: StructuredInputCatalogReaders;
   resolveComposerReference?: StructuredInputComposerReferenceResolver['resolve'];
   resolveComposerAttachmentForDispatch?: ComposerAttachmentDispatchResolver;
+  readAutomaticFixRounds?: () => Promise<AutomaticFixRoundsDecision>;
   /** Only exact host-plan fragments actually injected into this dispatch. */
   injectedPromptComponents?: readonly UsagePromptCompositionComponent[];
   retainPromptComposition?: (composition: UsagePromptComposition) => Promise<void>;
@@ -155,7 +182,9 @@ export async function resolveSessionInputForProviderDispatch(input: Readonly<{
       signal: input.signal,
       resolve: async (request: Parameters<StructuredInputComposerAttachmentResolver['resolve']>[0]) => {
         try {
-          return await attachmentResolver(projectSessionComposerAttachmentDispatchInput(request, sessionId));
+          const dispatchInput = projectSessionComposerAttachmentDispatchInput(request, sessionId);
+          const resolved = await attachmentResolver(dispatchInput);
+          return await attachAutomaticFixRounds(dispatchInput, resolved, services?.readAutomaticFixRounds);
         } catch (cause) {
           const error = projectNativeAgentSessionHostServiceError(cause);
           if (isAbortLikeError(error) || error instanceof StructuredInputComposerAttachmentResolutionError) throw error;

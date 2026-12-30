@@ -2761,6 +2761,7 @@ async function runHostedSessionRuntime(
       const targetSession = currentLifecycleSession;
       return {
         sessionId: targetSession.sessionId,
+        readAutomaticFixRounds: () => targetSession.readCurrentAutomaticFixRounds(),
         inertHappierText: text => makeHappierAuthoredPromptTextInertForSession(text, targetSession.getMetadataSnapshot()),
         uploadWorkspace,
         materializeDiscussionAttachmentsForDispatch: input => targetSession.materializeDiscussionAttachmentsForDispatch(input),

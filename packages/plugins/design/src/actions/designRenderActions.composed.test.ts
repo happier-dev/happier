@@ -315,3 +315,33 @@ it('declares PNG persistence as an effect and leaves preflight read-only', () =>
     expect(pluginActionDeclarationIsReadOnlyForInput(capture, { ...artifactTarget, format: 'pdf' })).toBe(true);
     expect(designRenderActions[ids.lint]).toMatchObject({ readOnly: true, dangerLevel: 'safe' });
 });
+
+it('renders the sent draft at its frozen viewport after personal defaults change', async () => {
+    const { viewportId: _viewportId, ...responsiveFrame } = frame;
+    const saved = { ...work, frames: { story: responsiveFrame }, viewports: [] };
+    const draftScene = {
+        ...saved,
+        frames: { story: { ...responsiveFrame, layerTree: importDesignHtml('<h1>Frozen mixed frame</h1>') } },
+        viewports: [{ id: 'bp-640', name: 'Tablet', width: 640, height: 900 }],
+    };
+    const effects: DesignRenderEffects = {
+        ...renderFixture(),
+        async reverse() { return { v: 1, status: 'unavailable', reason: 'mount_unavailable' }; },
+        async open() {
+            return { artifact: { artifactId: 'design', header: { kind: DESIGN_WORK_ARTIFACT_KIND_V1 },
+                revision: artifactTarget.revision, body: JSON.stringify(saved) } };
+        },
+        async readBreakpoints() { return { breakpoints: [520], personalBreakpoints: [] }; },
+        async render([input]) {
+            expect(input).toMatchObject({
+                viewport: { width: 640, height: 900 },
+                rasterExpression: expect.stringContaining('Frozen mixed frame'),
+            });
+            return { ok: true, observations: [{ kind: 'screenshot', pngBase64: 'capture' }] };
+        },
+    };
+    const capture = { ...artifactTarget, viewportId: 'bp-640', draftScene };
+    await expect(runDesignRenderAction(ids.screenshot, capture, effects)).resolves.toMatchObject({ width: 640, height: 900 });
+    await expect(runDesignRenderAction(ids.screenshot, { ...capture, frameRevision: capture.frameRevision + 1 }, effects))
+        .rejects.toMatchObject({ code: 'stale_renderer' });
+});

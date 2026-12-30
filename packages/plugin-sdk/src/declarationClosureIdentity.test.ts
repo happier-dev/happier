@@ -1969,6 +1969,7 @@ describe('activation author declaration closure', () => {
                     instanceId: string;
                     status: 'ready';
                     context?: string;
+                    instruction?: string;
                     data?: PluginJsonValueV2;
                 }>
                 | Readonly<{

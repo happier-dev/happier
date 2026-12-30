@@ -378,7 +378,7 @@ export async function mountDesignPage(context: RenderContext) {
         if (!sessionId) {
             // Studio has no Session of its own: the person picks the project in New Session and sends it there.
             const { text, attachments } = designImplementMessage({ destination, variants: [] }, { ...opened, frame },
-                { version: `This is revision ${opened.revision.bodyVersion}.`, selection: displayedSelection });
+                { selection: displayedSelection }, retained ? frame : undefined);
             await hostApi.openNewSession({ prompt: text, attachments }, options);
             return;
         }

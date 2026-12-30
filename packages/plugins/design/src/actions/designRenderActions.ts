@@ -164,15 +164,16 @@ export async function runDesignRenderAction(localId: RenderActionId, input: Json
     }
     const pages = 'pages' in parsed.data ? parsed.data.pages : undefined;
     const { work, header } = content;
-    if (effects.readBreakpoints && (!work.viewports.some(viewport => viewport.id === requested.viewportId)
+    if (parsed.data.source === 'artifact' && operation.kind === 'screenshot' && operation.draftScene) {
+        const { frameId, frameRevision } = requested;
+        const base = resolveDesignRenderScene(work, { frameId, frameRevision });
+        if (!base.ok) failure(base.code, 'The requested Design frame, viewport, or mode is unavailable.');
+        content = { ...content, work: operation.draftScene };
+    } else if (effects.readBreakpoints && (!work.viewports.some(viewport => viewport.id === requested.viewportId)
         || pages?.some(page => !work.viewports.some(viewport => viewport.id === page.viewportId)))) {
         content = { ...content, breakpoints: await effects.readBreakpoints({ artifact: { header: header ?? {} }, work }) };
     }
     effects.signal.throwIfAborted();
-    if (parsed.data.source === 'artifact' && operation.kind === 'screenshot' && operation.draftScene) {
-        resolveRenderFrame(content, requested);
-        content = { ...content, work: operation.draftScene };
-    }
     let sceneTarget = requested;
     if (filledValues !== undefined) {
         // A mounted renderer has the saved scene. Fill renders an unsaved variant of that exact source revision.

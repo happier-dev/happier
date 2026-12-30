@@ -685,6 +685,7 @@ async function resolveComposerAttachments(params: ComposerAttachmentDispatchRequ
       contextByInstanceId.set(attachment.instanceId, Object.freeze({
         attachment: resolved,
         ...(outcome.context === undefined ? {} : { context: outcome.context }),
+        ...(outcome.instruction === undefined ? {} : { instruction: outcome.instruction }),
       }));
     });
   }

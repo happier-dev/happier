@@ -2433,6 +2433,7 @@ const ACCOUNT_SETTING_CANDIDATES = {
     }),
     sessionAgentStartAllowListsV1: accountCatalogDefinition(z._default(SessionAgentStartAllowListsV1Schema, DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1), DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1, { semanticDomain: 'agent start allow-lists', classification: 'policy', maximumSerializedValueBytes: 8 * 1024, recoverMalformed: false, mutationSchema: SessionAgentStartAllowListsV1StrictSchema }),
     approvalReviewerEnabled: accountCatalogDefinition(z.catch(z._default(z.boolean(), false), false), false, { semanticDomain: 'approval reviewer', classification: 'policy', maximumSerializedValueBytes: 64 }),
+    automaticFixRounds: accountPreference(LEVELED_SETTINGS_V1.automaticFixRounds.schema, LEVELED_SETTINGS_V1.automaticFixRounds.defaultValue, 'automatic fix rounds'),
     coordinationAutonomousCheckIn: accountPreference(LEVELED_SETTINGS_V1.coordinationAutonomousCheckIn.schema, LEVELED_SETTINGS_V1.coordinationAutonomousCheckIn.defaultValue, 'autonomous exchange check-in'),
     coordinationHelperQuietReport: accountPreference(LEVELED_SETTINGS_V1.coordinationHelperQuietReport.schema, LEVELED_SETTINGS_V1.coordinationHelperQuietReport.defaultValue, 'report about a quiet helper'),
     coordinationCoordinatorRoleId: accountPreference(LEVELED_SETTINGS_V1.coordinationCoordinatorRoleId.schema, LEVELED_SETTINGS_V1.coordinationCoordinatorRoleId.defaultValue, 'new coordinator role'),

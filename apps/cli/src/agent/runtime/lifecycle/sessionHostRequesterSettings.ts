@@ -20,6 +20,8 @@ export const ProtectedSessionLiveSettingsSchema = lazyZodSchema(() => z.strictOb
   sessionPendingQueueDrainMode: z.optional(z.literal('drain_all')),
   readyIncludeMessageText: z.boolean(),
   coordinationAutonomousCheckIn: z.optional(ACCOUNT_SETTING_ARTIFACTS.shape.coordinationAutonomousCheckIn),
+  /** Null represents an unreadable stored choice. A readable unlimited choice has maxRounds: null. */
+  automaticFixRounds: z.optional(z.nullable(ACCOUNT_SETTING_ARTIFACTS.shape.automaticFixRounds)),
   /** Which Actions this person's Agent is offered. The daemon still decides every call. */
   actionsSettingsV1: z.optional(ACCOUNT_SETTING_ARTIFACTS.shape.actionsSettingsV1),
   /** This computer can't read these Settings: they change when the person's App sends newer choices, not when the Account does. */
@@ -71,6 +73,9 @@ export function projectProtectedSessionLiveSettings(snapshot: Readonly<{
     & Partial<Pick<ActiveAccountSettingsSnapshot['settings'], 'sessionPendingQueueDrainMode'>>;
   settingsWithheld?: true;
 }>): ProtectedSessionLiveSettings {
+  const automaticFixRounds = !snapshot.settingsWithheld && snapshot.rawSettings && Object.hasOwn(snapshot.rawSettings, 'automaticFixRounds')
+    ? ACCOUNT_SETTING_ARTIFACTS.shape.automaticFixRounds.safeParse(snapshot.rawSettings.automaticFixRounds)
+    : undefined;
   return {
     settingsVersion: snapshot.settingsVersion,
     sessionPendingQueueDeliveryTiming: snapshot.settings.sessionPendingQueueDeliveryTiming,
@@ -80,6 +85,7 @@ export function projectProtectedSessionLiveSettings(snapshot: Readonly<{
     ...(!snapshot.settingsWithheld && snapshot.rawSettings && Object.hasOwn(snapshot.rawSettings, 'coordinationAutonomousCheckIn')
       && snapshot.settings.coordinationAutonomousCheckIn
       ? { coordinationAutonomousCheckIn: snapshot.settings.coordinationAutonomousCheckIn } : {}),
+    ...(automaticFixRounds ? { automaticFixRounds: automaticFixRounds.success ? automaticFixRounds.data : null } : {}),
     ...(snapshot.settings.actionsSettingsV1 ? { actionsSettingsV1: snapshot.settings.actionsSettingsV1 } : {}),
     ...(snapshot.settingsWithheld ? { settingsWithheld: snapshot.settingsWithheld } : {}),
   };
@@ -99,7 +105,7 @@ export function subscribeProtectedSessionLiveSettings(
   };
   readProjection();
   const releaseKeys = publication.subscribe(readProjection, {
-    rawSettings: ['coordinationAutonomousCheckIn'],
+    rawSettings: ['coordinationAutonomousCheckIn', 'automaticFixRounds'],
     settings: ['sessionPendingQueueDeliveryTiming', 'sessionPendingQueueDrainMode', 'notificationsSettingsV1', 'actionsSettingsV1'],
   });
   const releaseConvergence = publication.subscribeConvergence(version => {
@@ -129,6 +135,7 @@ export const SessionHostRequesterSettingsSchema = lazyZodSchema(() => {
         sessionPendingQueueDeliveryTiming: z.optional(fields.sessionPendingQueueDeliveryTiming),
         sessionPendingQueueDrainMode: z.optional(z.literal('drain_all')),
         coordinationAutonomousCheckIn: z.optional(fields.coordinationAutonomousCheckIn),
+        automaticFixRounds: z.optional(z.nullable(fields.automaticFixRounds)),
         actionsSettingsV1: z.optional(fields.actionsSettingsV1),
         notificationsSettingsV1: z.optional(z.strictObject({ readyIncludeMessageText: z.boolean() })),
         sessionIdleCompactionEnabledByTargetKey: z.optional(fields.sessionIdleCompactionEnabledByTargetKey),
@@ -156,8 +163,10 @@ export function projectSessionHostRequesterSettings(
   const idleEnabled = readAccountSettingValueForBackendTarget(snapshot.settings, 'sessionIdleCompactionEnabledByTargetKey', target);
   const idleMinimum = readAccountSettingValueForBackendTarget(snapshot.settings, 'sessionIdleCompactionMinContextTokensByTargetKey', target);
   const idleWindow = readAccountSettingValueForBackendTarget(snapshot.settings, 'sessionIdleCompactionCacheWindowOverrideMsByTargetKey', target);
-  const { settingsVersion, sessionPendingQueueDeliveryTiming, sessionPendingQueueDrainMode, readyIncludeMessageText, coordinationAutonomousCheckIn, actionsSettingsV1 } =
-    projectProtectedSessionLiveSettings({ ...snapshot, settingsWithheld });
+  const {
+    settingsVersion, sessionPendingQueueDeliveryTiming, sessionPendingQueueDrainMode, readyIncludeMessageText,
+    coordinationAutonomousCheckIn, automaticFixRounds, actionsSettingsV1,
+  } = projectProtectedSessionLiveSettings({ ...snapshot, settingsWithheld });
   return SessionHostRequesterSettingsSchema.parse({
     ...launch,
     admitted: { version: settingsVersion, loadedAtMs: snapshot.loadedAtMs, values: {
@@ -166,6 +175,7 @@ export function projectSessionHostRequesterSettings(
       sessionPendingQueueDeliveryTiming,
       ...(sessionPendingQueueDrainMode ? { sessionPendingQueueDrainMode } : {}),
       ...(coordinationAutonomousCheckIn ? { coordinationAutonomousCheckIn } : {}),
+      ...(automaticFixRounds === undefined ? {} : { automaticFixRounds }),
       ...(actionsSettingsV1 ? { actionsSettingsV1 } : {}),
       notificationsSettingsV1: { readyIncludeMessageText },
       ...(targetKey && idleEnabled !== undefined ? { sessionIdleCompactionEnabledByTargetKey: { [targetKey]: idleEnabled } } : {}),

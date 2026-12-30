@@ -146,6 +146,8 @@ export type ComposerAttachmentResolveResultV1 = Readonly<{
             instanceId: string;
             status: 'ready';
             context?: string;
+            /** Host resolver guidance authored by the plugin. Put user, reference, and file content in context. */
+            instruction?: string;
             data?: PluginJsonValueV2;
         }>
         | Readonly<{

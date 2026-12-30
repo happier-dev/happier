@@ -143,12 +143,15 @@ export async function designFailureWords(cause: Readonly<{ code: string; message
 
 /** What a Session handoff (`session.input.handoff`) did, in words, and the Session it reached when it reached one. */
 export type DesignHandoff = Readonly<{ outcome: string; delivered: boolean; session?: ActionSessionAddressV1;
-    newDraftOpened?: true; approvalPending?: ActionApprovalRequestCreatedResult;
+    newDraftOpened?: true; retractionFailure?: unknown; approvalPending?: ActionApprovalRequestCreatedResult;
     failure?: Extract<SessionInputHandoffResultV1, { kind: 'failed' }>['failure'];
     sendResult?: Extract<SessionInputHandoffResultV1, { kind: 'sendResult' }>['result'] }>;
 
 /** Reads the handoff's typed result once; a shape the schema refuses is reported as not sent, never guessed. */
 export function readDesignHandoff(result: unknown): DesignHandoff {
+    if (result && typeof result === 'object' && 'handoff' in result && 'retractionFailure' in result) {
+        return { ...readDesignHandoff(result.handoff), retractionFailure: result.retractionFailure };
+    }
     if (isPluginActionApprovalRequestCreated(result)) return { delivered: false, approvalPending: result, outcome: say('plugins.design.ui.waitingForApprovalBeforeIt', 'Waiting for approval before it is sent.') };
     const parsed = SessionInputHandoffResultV1Schema.safeParse(result);
     if (!parsed.success) return { delivered: false, outcome: say('plugins.design.ui.theRequestCouldNotBe', 'The request could not be sent.') };

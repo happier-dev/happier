@@ -10,6 +10,7 @@ import { SessionInputHandoffInputV1Schema } from '@happier-dev/plugin-sdk/sessio
 import { DesignWorkV1Schema, editDesignWorkLayers, locateDesignGrade, type DesignFrameV1 } from '../artifacts/designWorkV1.js';
 import { addDesignGrading, DESIGN_NEUTRAL_LEVELS } from '../ui/editor/designGrading.js';
 import { DESIGN_ACTION_IDS as ids } from './designActionIds.js';
+import { DESIGN_BUILD_MESSAGE } from './designBuildInstruction.js';
 import { designMixActions, prepareMix } from './designMixActions.js';
 import { designPanelResultActions } from './designPanelResultActions.js';
 import { projectDesignDiscussionMessage, projectDesignDiscussionRead } from './designCommentActions.js';
@@ -51,11 +52,15 @@ it('shows everything Implement sends to the Session: the instruction, the parts 
             expect.objectContaining({ title: 'Design notes', entries: [expect.objectContaining({ label: 'States', value: 'Keep focus on the card.' })] }),
         ]);
         await expect(f.invoke(ids.mixHandoff, mixed)).resolves.toMatchObject({ kind: 'sendResult' });
-        const { text } = sentInput(f.sends);
-        expect(text).toContain('Use the destination palette');
-        expect(text).toContain('Keep its typography');
-        // A mix isn't the saved revision, and what is sent says so.
-        expect(text).toContain('parts from other designs');
+        const { text, attachments } = sentInput(f.sends);
+        expect(text).toBe(DESIGN_BUILD_MESSAGE);
+        const { attachments: [resolved] } = await f.resolveAttachment(attachments![0]!);
+        if (resolved?.status !== 'ready') throw new Error('Missing Mix context');
+        expect(JSON.parse(resolved.context!)).toMatchObject({
+            intentNotes: mixed.intentNotes,
+            authoredInstructions: 'Use the destination palette\nVariant 1: Keep its typography',
+            selection: { kind: 'mix' },
+        });
     } finally { await f.dispose(); }
 });
 
@@ -81,11 +86,10 @@ it.each([['drawn', 'As drawn', 'First selected section', 1], ['refined', 'Your r
             );
             await expect(fixture.invoke(ids.mixHandoff, input)).resolves.toMatchObject({ kind: 'sendResult' });
             const sent = sentInput(fixture.sends);
-            expect(sent.text).toContain(label);
-            expect(sent.text).toContain(`revision ${bodyVersion}`);
+            expect(sent.text).toBe(DESIGN_BUILD_MESSAGE);
             const delivered = await fixture.resolveAttachment(sent.attachments![0]!);
             expect(delivered.attachments.map(item => item.status === 'ready' && JSON.parse(item.context!))).toMatchObject([
-                { destination, bundle: { destination: {
+                { destination, displayedSelection, selection: { kind: 'revision', revision: destination.revision }, bundle: { destination: {
                     frame: { layerTree: { nodes: { copy: { text: expectedText } } } },
                     viewports: [mobile, desktop].map(({ id, width, height }) => ({ id, width, height })),
                 } } },
@@ -175,8 +179,10 @@ it('retains authored intent and pinned recovery references when the inline attac
         const delivered = await f.resolveAttachment(sentInput(f.sends).attachments![0]!);
         const outcome = delivered.attachments[0];
         if (outcome?.status !== 'ready') throw new Error('Missing handoff context');
-        expect(JSON.parse(outcome.context!)).toEqual({
+        expect(JSON.parse(outcome.context!)).toMatchObject({
             destination: selection.destination, variants: [], intentNotes, bundleStatus: 'attachment_limit',
+            selection: { kind: 'revision', revision: selection.destination.revision },
+            views: { viewports: expect.arrayContaining([expect.objectContaining({ width: expect.any(Number) })]), modeIds: expect.any(Array) },
         });
     } finally { await f.dispose(); }
 });
@@ -193,9 +199,13 @@ it('delivers the rejected round draft through Session handoff and preserves the 
         const delivered = await f.resolveAttachment(sentInput(f.sends).attachments![0]!);
         const outcome = delivered.attachments[0];
         if (outcome?.status !== 'ready') throw new Error('Missing handoff context');
-        expect(JSON.parse(outcome.context!)).toMatchObject({ bundle: { destination: { frame: draftFrame } } });
-        // What is sent says which saved revision it is, and that these changes aren't saved in it.
-        expect(sentInput(f.sends).text).toContain(`revision ${destination.revision.bodyVersion}`);
+        expect(JSON.parse(outcome.context!)).toMatchObject({
+            bundle: { destination: { frame: draftFrame } },
+            selection: { kind: 'mix', work: { frames: {
+                [draftFrame.frameId]: { layerTree: draftFrame.layerTree, frameRevision: destination.frameRevision },
+            } } },
+        });
+        expect(sentInput(f.sends).text).toBe(DESIGN_BUILD_MESSAGE);
         await expect(f.invoke(ids.mixHandoff, { destination, variants: [], displayedVersion: 'Round 3',
             sessionId: session.sessionId, idempotencyKey: 'implement-claimed-version' })).rejects.toThrow();
         expect(f.revisions.get(destination.ref.artifactId)).toEqual(destination.revision);
@@ -484,7 +494,7 @@ it('admits Implement as the Team requester in the exact receiving Session', asyn
         expect(f.messageWrites).toEqual([expect.objectContaining({ ...session,
             context: expect.objectContaining({ expectedAccountId: 'requester', runtimeAccountId: 'requester' }),
             requestedAction: { v: 1, kind: 'enqueue' },
-            message: expect.stringContaining(selection.instruction),
+            message: DESIGN_BUILD_MESSAGE,
             attachments: [expect.objectContaining({ value: expect.objectContaining({
                 value: expect.objectContaining({ destination: selection.destination }),
             }) })],
@@ -498,7 +508,7 @@ it('sends the composed frame that Apply writes, with its pinned recipe and autho
         await expect(f.invoke(ids.mixHandoff, { ...selection, sessionId: session.sessionId, idempotencyKey: 'implement-mix' }))
             .resolves.toMatchObject({ kind: 'sendResult', session, result: { status: 'accepted' } });
         expect(f.sends).toEqual([{ session, idempotencyKey: 'implement-mix', input: {
-            text: expect.stringContaining(selection.instruction), attachments: [expect.objectContaining({
+            text: DESIGN_BUILD_MESSAGE, attachments: [expect.objectContaining({
                 value: expect.objectContaining({ value: expect.objectContaining({
                     destination: selection.destination, variants: expect.arrayContaining([
                         expect.objectContaining({ ...pinned('first'), selections: selection.variants[0]!.selections }),
@@ -507,7 +517,6 @@ it('sends the composed frame that Apply writes, with its pinned recipe and autho
             })],
         } }]);
         const request = f.sends[0] as { input: ReturnType<typeof SessionInputHandoffInputV1Schema.parse>['input'] };
-        expect(request.input.text).toContain('Keep its typography');
         const delivered = await f.resolveAttachment(request.input.attachments![0]!);
         const secondMix = { ...selection, variants: [selection.variants[1]!] };
         await expect(f.invoke(ids.mixHandoff, { ...secondMix, sessionId: session.sessionId, idempotencyKey: 'implement-second-mix' }))
@@ -532,7 +541,11 @@ it('sends the composed frame that Apply writes, with its pinned recipe and autho
         ]));
         expect(applied.layerTree.nodes.copy).toBeUndefined();
         expect(delivered.attachments.map(item => item.status === 'ready' && JSON.parse(item.context!))).toMatchObject([
-            { destination: selection.destination, bundle: { destination: { frame: { layerTree: applied.layerTree } } } },
+            {
+                destination: selection.destination,
+                authoredInstructions: 'Use the destination palette\nVariant 1: Keep its typography',
+                bundle: { destination: { frame: { layerTree: applied.layerTree } } },
+            },
         ]);
     } finally { await f.dispose(); }
 });

@@ -13,6 +13,7 @@ import { createDesignMixFixture, frameId, pinned, work } from '../../testkit/des
 import { DesignExploreAttachmentValueSchema, designExploreDispatchContext } from '../artifacts/designExplore.js';
 import { ArtifactActionInputSchemasV1 } from '@happier-dev/plugin-sdk/resources';
 import { designActions } from '../actions/designActions.js';
+import { DESIGN_BUILD_MESSAGE } from '../actions/designBuildInstruction.js';
 import { DesignFrameV1Schema, DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
 import { designProposalActions, DESIGN_REFINEMENT_ATTACHMENT } from '../actions/designProposalActions.js';
 import { DESIGN_MIX_ATTACHMENT_ID, DESIGN_REFINEMENT_ATTACHMENT_ID } from '../actions/designAttachmentIds.js';
@@ -5387,7 +5388,8 @@ describe('Design Panel journeys from the mounted card', () => {
         if (applyFirst) {
             expect(envelope.destination.revision).toEqual(native.revisions.get('destination'));
             expect(native.rows.get('destination')?.frames[frameId]?.layerTree).toEqual(tree);
-            expect(delivery.input.text).toContain('Your refinement');
+            expect(delivery.input.text).toBe(DESIGN_BUILD_MESSAGE);
+            expect(envelope.displayedSelection).toBe('refined');
             // The confirmation floats over the card, so it gives way to the person's next press.
             const confirmation = page.element.querySelector('#status');
             expect(confirmation?.textContent).toBe('Sent to your Session.');
@@ -5532,11 +5534,14 @@ describe('Design Panel journeys from the mounted card', () => {
             await page.click('Implement');
             expect(native.sends).toHaveLength(1);
             const sent = native.sends[0] as { input: ReturnType<typeof SessionInputHandoffInputV1Schema.parse>['input'] };
-            expect(sent.input.text).toContain('Your refinement');
+            expect(sent.input.text).toBe(DESIGN_BUILD_MESSAGE);
             const resolved = (await native.resolveAttachment(sent.input.attachments![0]!)).attachments[0];
             expect(resolved?.status).toBe('ready');
             if (resolved?.status !== 'ready' || !resolved.context) return;
-            expect(JSON.parse(resolved.context)).toMatchObject({ destination: { revision: native.revisions.get('destination') } });
+            expect(JSON.parse(resolved.context)).toMatchObject({
+                destination: { revision: native.revisions.get('destination') },
+                displayedSelection: 'refined',
+            });
         }
     });
 

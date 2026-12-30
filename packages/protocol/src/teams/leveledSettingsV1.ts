@@ -24,6 +24,8 @@ export const HELPER_QUIET_REPORT_SETTING_ID = 'coordinationHelperQuietReport';
 /** Work settings that may also stand outside a person's own preferences. The id is the Account setting's key,
  * and Account settings take their schema and default from here. */
 export const LEVELED_SETTINGS_V1 = {
+  automaticFixRounds: leveledSetting(z.strictObject({ maxRounds: z.nullable(z.int().check(z.positive())) }),
+    Object.freeze({ maxRounds: 3 }), 'job'),
   [HELPER_QUIET_REPORT_SETTING_ID]: leveledSetting(z.strictObject({ afterMinutes: z.nullable(z.int().check(z.positive())) }),
     Object.freeze({ afterMinutes: 10 }), 'agent', ['home', 'project', 'team', 'group']),
   coordinationAutonomousCheckIn: leveledSetting(z.strictObject({ afterTurns: z.nullable(z.number().check(z.int(), z.positive())) }),

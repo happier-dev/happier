@@ -270,8 +270,8 @@ import {
 } from '@/session/composer/notifyComposerAttachmentsAfterMessageAccepted';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
-import { resolveLeveledSettingV1, type ManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
-import { projectStoredAccountLeveledSettingsV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
+import { resolveLeveledSettingV1, type LeveledSettingDecisionV1, type LeveledSettingNearerLayerV1, type ManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
+import { projectStoredAccountLeveledSettingsV1, type LeveledSettingChoicesV1, type LeveledSettingIdV1, type LeveledSettingValueV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
 import type { DiscussionAddressV1 } from '@happier-dev/protocol/discussions/references';
 import { SESSION_PUBLISHER_AUTHORITY_CHECK_EVENT, SESSION_RUNTIME_ACTIVITY_CLOSE_EVENT, SessionPublisherAuthorityCheckAckSchema, SessionPublisherAuthorityCheckRequestSchema, SessionRuntimeActivityCloseAckSchema, SessionRuntimeActivityCloseRequestSchema } from '@happier-dev/protocol/sessions/runtime/activity/transport';
 import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -621,6 +621,10 @@ export class SessionOwnerAuthorityUnavailableError extends Error {
         this.name = 'SessionOwnerAuthorityUnavailableError';
     }
 }
+
+export type AutomaticFixRoundsDecision =
+    | LeveledSettingDecisionV1<LeveledSettingValueV1<'automaticFixRounds'>>
+    | Readonly<{ status: 'unavailable'; refusal: SessionInputDispatchAdmissionError }>;
 
 export type ApiSessionClientOptions = Readonly<{
     metadataAuthority: SessionMetadataAuthority;
@@ -3484,34 +3488,64 @@ export class ApiSessionClient extends EventEmitter {
     }
 
     private async readCurrentAutonomousCheckIn(originatingDiscussion?: DiscussionAddressV1) {
-        if (!this.supportsSessionFollowWakeAdmission() || !this.hasOwnerMetadataAuthority()
+        if (!this.supportsSessionFollowWakeAdmission()
             || originatingDiscussion && !this.readDiscussionAutonomousCheckIn) return null;
-        const readOverride = async () => originatingDiscussion
-            ? await this.readDiscussionAutonomousCheckIn?.(originatingDiscussion) : undefined;
-        const defaults = await this.autonomousCheckInManagedDefaults;
-        if (defaults === null || this.closed) return null;
         const id = 'coordinationAutonomousCheckIn';
-        const choose = (rawSettings: Readonly<Record<string, unknown>> | undefined, override: Readonly<{ afterTurns: number | null }> | undefined) => {
-            const decision = resolveLeveledSettingV1({
-                ...defaults, id,
-                memberDefaults: { ...defaults?.memberDefaults, settings: projectStoredAccountLeveledSettingsV1(rawSettings) },
-                nearer: override ? [{ source: 'request', settings: { [id]: { afterTurns: override.afterTurns } } }] : undefined,
+        const decision = await this.readCurrentSessionLeveledSetting(id, {
+            readNearer: async () => {
+                if (!originatingDiscussion) return undefined;
+                const override = await this.readDiscussionAutonomousCheckIn?.(originatingDiscussion);
+                return override === null ? null : override ? [{ source: 'request', settings: { [id]: override } }] : undefined;
+            },
+            readProtectedChoice: settings => settings.coordinationAutonomousCheckIn
+                ? { [id]: settings.coordinationAutonomousCheckIn } : undefined,
+        });
+        return decision?.status === 'available' ? decision.value : null;
+    }
+
+    /** Resolve at repair-job admission; the next input sees the next settled Me settings. */
+    async readCurrentAutomaticFixRounds(): Promise<AutomaticFixRoundsDecision> {
+        try {
+            const id = 'automaticFixRounds';
+            const decision = await this.readCurrentSessionLeveledSetting(id, {
+                readDefaults: this.readManagedDefaults ? () => this.readCurrentManagedDefaults().catch(() => null) : undefined,
+                readProtectedChoice: settings => settings.automaticFixRounds === undefined
+                    ? undefined : { [id]: settings.automaticFixRounds },
             });
-            return decision.status === 'available' ? decision.value : null;
-        };
+            return decision ?? { status: 'unavailable', refusal: SessionInputDispatchAdmissionError.requesterSettingsUnavailable() };
+        } catch (error) {
+            if (!(error instanceof SessionInputDispatchAdmissionError)) throw error;
+            return { status: 'unavailable', refusal: error };
+        }
+    }
+
+    private async readCurrentSessionLeveledSetting<Id extends LeveledSettingIdV1>(
+        id: Id,
+        options: Readonly<{
+            readDefaults?: () => Promise<ManagedSessionDefaultsContext | null | undefined>;
+            readNearer?: () => Promise<readonly LeveledSettingNearerLayerV1[] | null | undefined>;
+            readProtectedChoice?: (settings: ProtectedSessionLiveSettings) => LeveledSettingChoicesV1 | undefined;
+        }> = {},
+    ): Promise<LeveledSettingDecisionV1<LeveledSettingValueV1<Id>> | null> {
+        if (!this.hasOwnerMetadataAuthority()) return null;
+        const defaults = await (options.readDefaults ? options.readDefaults() : this.autonomousCheckInManagedDefaults);
+        if (defaults === null || this.closed) return null;
+        const choose = (settings: LeveledSettingChoicesV1 | undefined, nearer: readonly LeveledSettingNearerLayerV1[] | undefined) =>
+            resolveLeveledSettingV1({ ...defaults, id, memberDefaults: { ...defaults?.memberDefaults, settings }, nearer });
         const protectedSettings = this.getProtectedSessionSettings();
         if (protectedSettings !== undefined) {
-            const preference = protectedSettings?.coordinationAutonomousCheckIn;
             if (this.closed) return null;
-            if (!protectedSettings || protectedSettings.settingsWithheld && !preference) {
+            // A protected runner can use only values the requester released to its Session.
+            const preference = protectedSettings && options.readProtectedChoice?.(protectedSettings);
+            if (!protectedSettings || !options.readProtectedChoice || protectedSettings.settingsWithheld && !preference) {
                 if (this.protectedSettingsRefusal) throw this.protectedSettingsRefusal;
-                if (protectedSettings) throw SessionInputDispatchAdmissionError.requesterSettingsUnavailable();
+                if (protectedSettings && options.readProtectedChoice) throw SessionInputDispatchAdmissionError.requesterSettingsUnavailable();
                 return null;
             }
             try {
-                const override = await readOverride();
-                if (override === null || this.closed || this.getProtectedSessionSettings() !== protectedSettings) return null;
-                return choose(preference ? { [id]: preference } : undefined, override);
+                const nearer = await options.readNearer?.();
+                if (nearer === null || this.closed || this.getProtectedSessionSettings() !== protectedSettings) return null;
+                return choose(preference ?? undefined, nearer);
             } catch {
                 return null;
             }
@@ -3528,14 +3562,14 @@ export class ApiSessionClient extends EventEmitter {
             || snapshot.scopeKey !== resolveAccountSettingsScopeKey(credentials)) return null;
         const lifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
         try {
-            const override = await readOverride();
-            if (override === null || this.closed || this.accountSettingsSyncBarrier !== null
+            const nearer = await options.readNearer?.();
+            if (nearer === null || this.closed || this.accountSettingsSyncBarrier !== null
                 || getActiveAccountSettingsSnapshotLifetimeToken() !== lifetimeToken
                 || accountSettingsKeysChanged(snapshot, getActiveAccountSettingsSnapshot(), {
                     rawSettings: [id],
                 })
                 || !(await this.readCurrentOwnerCredentials())) return null;
-            return choose(snapshot.rawSettings, override);
+            return choose(projectStoredAccountLeveledSettingsV1(snapshot.rawSettings), nearer);
         } catch {
             return null;
         }

@@ -14947,6 +14947,15 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, a host Composer attachment resolver can return an optional
+`instruction` alongside reference data. Only the host resolver and dispatch
+preparation supply the instruction. The prompt renderer keeps it separate from
+client-provided attachment data. Protected Session launch and live settings
+can carry the requester's optional `automaticFixRounds` choice. Use matching
+plugin, daemon and Session runner builds for these fields. Earlier strict
+readers reject payloads that carry the fields. Existing Composer inputs,
+transcript records and stored Account preferences keep their shape.
+
 In unreleased 0.3, the App supplies `window.happier.connect()` to live
 caller-authored HTML with an admitted Action or Resource, including Work. It
 returns the same promise for that Document and negotiates the existing Plugin UI

@@ -1,6 +1,6 @@
 import { z } from 'zod/v4';
-import { DesignBuildDecisionsV1Schema, DesignBuildFailedLookV1Schema, DesignBuildRepairV1Schema,
-    type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
+import { DesignBuildDecisionsV1Schema, DesignBuildFailedLookV1Schema, DesignBuildRepairV1Schema } from '@happier-dev/plugin-sdk/actions';
+import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { encodeBase64, pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import { DESIGN_ACTION_IDS as ids } from './designActionIds.js';
@@ -10,9 +10,10 @@ import { designId } from '../artifacts/designMarkup.js';
 import { readBuildObservationDispositions, readBuildRightSince, setBuildFollowup, setBuildObservationDecision,
     type BuildDecisionBasis, type DesignBuildDisposition, type LaterBuildDecisionBasis } from '../artifacts/designBuildDecisionsV1.js';
 import { DesignBuildAddressV1Schema, DesignBuildManifestV1Schema, DesignBuildNumberAddressV1Schema,
-    DesignBuildSaveInputV1Schema, type DesignBuildManifestV1 } from '../artifacts/designBuildManifestV1.js';
+    DesignBuildSaveInputV1Schema, DesignBuildSaveResultV1Schema, type DesignBuildManifestV1 } from '../artifacts/designBuildManifestV1.js';
 
 const readInput = DesignBuildNumberAddressV1Schema.extend({
+    projection: z.literal('manifest').optional(),
     picture: z.strictObject({ viewId: designId, kind: z.enum(['reference', 'built']) }).optional(),
 });
 
@@ -36,15 +37,28 @@ function readManifest(value: unknown) {
     return manifest.success ? manifest.data : fail('artifact_content_unavailable');
 }
 
-async function saveDesignBuild(input: z.infer<typeof DesignBuildSaveInputV1Schema>, context: PluginAccountActionContext) {
-    const { requestId, designArtifactRef, sessionId, views, ...facts } = input;
+async function saveDesignBuild(input: z.infer<typeof DesignBuildSaveInputV1Schema>, context: PluginAccountActionContext): Promise<z.output<typeof DesignBuildSaveResultV1Schema>> {
+    const { requestId, designArtifactRef, sessionId, views, failedLook, ...facts } = input;
     const viewIds = new Set(views.map(view => view.id));
     const observations = facts.observations ?? [];
-    if (viewIds.size !== views.length || !views.some(view => view.reference && view.built)
+    if (viewIds.size !== views.length
         || views.some(view => (!view.reference && !view.missing?.reference) || (!view.built && !view.missing?.built))
         || observations.some(({ viewId, also }) => !viewIds.has(viewId) || also?.some(other => !viewIds.has(other.viewId)))
         || new Set(observations.map(observation => observation.id)).size !== observations.length
         || new Set(observations.map(observation => observation.number)).size !== observations.length) {
+        fail('artifact_design_build_input_invalid');
+    }
+    if (!views.some(view => view.reference && view.built)) {
+        if (failedLook && failedLook.viewIds.every(id => viewIds.has(id))) {
+            const [newest] = await buildHost(context).list(designArtifactRef);
+            if (newest) {
+                await writeDesignBuildDecision({
+                    designArtifactRef, number: newest.number,
+                    update: { ...failedLook, kind: 'failedLook', sessionId, at: Date.now() },
+                }, context);
+            }
+            return { ...(newest ? { number: newest.number } : {}), failedLook };
+        }
         fail('artifact_design_build_input_invalid');
     }
     const picturesToSave = views.flatMap(view => [
@@ -185,7 +199,7 @@ export async function readDesignBuild({ designArtifactRef, number, picture }: z.
     };
 }
 
-async function writeDesignBuildDecision(input: z.output<typeof acceptInput>, context: PluginAccountActionContext) {
+export async function writeDesignBuildDecision(input: z.output<typeof acceptInput>, context: PluginAccountActionContext) {
     const { designArtifactRef, number } = input;
     const host = buildHost(context);
     const opened = await host.read(designArtifactRef, number, undefined, { includeDecisions: true });
@@ -195,8 +209,16 @@ async function writeDesignBuildDecision(input: z.output<typeof acceptInput>, con
         ? setBuildFollowup(current, input.update, 'remove' in input && input.remove)
         : setBuildObservationDecision(current, input.observationId, input.accepted))
         ?? fail('artifact_design_build_observation_not_found');
-    await host.putDecisions({ design: designArtifactRef, number, expectedVersion: version, decisions });
+    if (!pluginJsonValuesEqual(current.decisions, decisions)) {
+        await host.putDecisions({ design: designArtifactRef, number, expectedVersion: version, decisions });
+    }
     return { number, ...projectBuildDecisions({ ...current, decisions }, opened.decisionHistory) };
+}
+
+export async function isOlderDesignBuild({ designArtifactRef, number }: z.output<typeof DesignBuildNumberAddressV1Schema>,
+    context: PluginAccountActionContext): Promise<boolean> {
+    const [newest] = await buildHost(context).list(designArtifactRef);
+    return newest !== undefined && newest.number > number;
 }
 
 export const designBuildActions = {
@@ -207,7 +229,7 @@ export const designBuildActions = {
     [ids.builtList]: defineDesignAccountAction(ids.builtList, 'List Builds', DesignBuildAddressV1Schema, false, listDesignBuilds,
         { returnsContent: 'files' }),
     [ids.builtRead]: defineDesignAccountAction(ids.builtRead, 'Open Build', readInput, false,
-        (input, context) => readDesignBuild(input, context, true), { returnsContent: 'files' }),
+        (input, context) => readDesignBuild(input, context, input.projection !== 'manifest'), { returnsContent: 'files' }),
     [ids.builtAccept]: defineDesignAccountAction(ids.builtAccept, 'Save this answer about what was built', acceptInput, true, writeDesignBuildDecision,
         { changesAccount: true, editsRefArtifact: 'designArtifactRef' }),
     [ids.builtDelete]: defineDesignAccountAction(ids.builtDelete, 'Delete Build', DesignBuildNumberAddressV1Schema, true,

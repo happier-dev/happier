@@ -3,6 +3,7 @@ import { DESIGN_BUILD_SAVE_ACTION_REF_V1 } from '@happier-dev/plugin-sdk/actions
 export const DESIGN_PLUGIN_ID = DESIGN_BUILD_SAVE_ACTION_REF_V1.pluginId;
 export const DESIGN_PLUGIN_VERSION = '0.0.0';
 export const DESIGN_HOME_ID = 'design-home';
+export { DESIGN_MIX_ATTACHMENT_ID, DESIGN_AUTOMATIC_BUILD_INTENT } from './designAttachmentIds.js';
 export const DESIGN_BLOCK_ACTION_IDS = {
     list: 'system/blocks/list', put: 'system/blocks/put', delete: 'system/blocks/delete',
     insert: 'work/insert-block', refresh: 'work/refresh-block', insertImage: 'work/insert-image',

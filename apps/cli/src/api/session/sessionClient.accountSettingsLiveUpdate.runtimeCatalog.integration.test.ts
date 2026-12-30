@@ -482,6 +482,44 @@ describe('ApiSessionClient live account settings convergence', () => {
         expect(await reader.readCurrentAutonomousCheckIn(origin)).toBeNull();
     });
 
+    it('reads the receiving Session’s next repair limit from its Project and current raw Me', async () => {
+        const credentials = { token: 'fake-token', encryption: null } as const;
+        readStoredCredentialsMock.mockResolvedValue(credentials);
+        const accountScope = resolveAccountSettingsScopeKey(credentials);
+        const installedScope = resolveAccountSettingsScopeKey({ token: 'installed-token', encryption: null });
+        let version = 0;
+        function publish(rawSettings: Record<string, unknown>, scopeKey = accountScope) {
+            setActiveAccountSettingsSnapshot({ source: 'network', rawSettings, settings: accountSettingsParse(rawSettings),
+                settingsVersion: ++version, loadedAtMs: version, settingsSecretsReadKeys: [], scopeKey });
+        }
+
+        const { client: receiving } = createClient({
+            autonomousCheckInManagedDefaults: { teamDefaults: {
+                team: { settings: { automaticFixRounds: { maxRounds: 6 } } }, groups: {},
+            } },
+        }, 'repair-receiver');
+        let projectMaxRounds = 2;
+        const { client: otherProject } = createClient({
+            autonomousCheckInManagedDefaults: { projectDefaults: { settings: { automaticFixRounds: { maxRounds: 2 } } } },
+            readManagedDefaults: async () => ({ projectDefaults: { settings: { automaticFixRounds: { maxRounds: projectMaxRounds } } } }),
+        }, 'repair-project');
+        const { client: noChoices } = createClient({}, 'repair-default');
+
+        publish({});
+        expect(await noChoices.readCurrentAutomaticFixRounds()).toMatchObject({ status: 'available', source: 'default', value: { maxRounds: 3 } });
+        expect(await receiving.readCurrentAutomaticFixRounds()).toMatchObject({ status: 'available', source: 'team', value: { maxRounds: 6 } });
+        publish({ automaticFixRounds: { maxRounds: null } });
+        expect(await receiving.readCurrentAutomaticFixRounds()).toMatchObject({ status: 'available', source: 'member', value: { maxRounds: null } });
+        expect(await otherProject.readCurrentAutomaticFixRounds()).toMatchObject({ status: 'available', source: 'project', value: { maxRounds: 2 } });
+        projectMaxRounds = 4;
+        expect(await otherProject.readCurrentAutomaticFixRounds()).toMatchObject({ status: 'available', source: 'project', value: { maxRounds: 4 } });
+        publish({ automaticFixRounds: { maxRounds: 0 } });
+        expect(await receiving.readCurrentAutomaticFixRounds()).toMatchObject({ status: 'repair_required', source: 'member' });
+
+        publish({ automaticFixRounds: { maxRounds: 42 } }, installedScope);
+        expect(await receiving.readCurrentAutomaticFixRounds()).toMatchObject({ status: 'unavailable' });
+    });
+
     it('uses the admitted Project check-in at a Follow wake, then the Member and Team as nearer choices are cleared', async () => {
         const credentials = { token: 'fake-token', encryption: null } as const;
         readStoredCredentialsMock.mockResolvedValue(credentials);
