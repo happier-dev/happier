@@ -7,7 +7,7 @@ import type { Session } from '@/sync/domains/state/storageTypes';
 import { storage } from '@/sync/domains/state/storage';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
-import type { NormalizedMessage } from "@happier-dev/session-core/raw";
+import { rawRecordSchema, type NormalizedMessage } from "@happier-dev/session-core/raw";
 
 import { runSessionMessagesPagePipeline, type SessionMessagesEncryption } from './sessionMessagesPagePipeline';
 import { handleMessageUpdatedSocketUpdate, handleNewMessageSocketUpdate } from './sessionSocketUpdate';
@@ -1213,5 +1213,113 @@ describe('runSessionMessagesPagePipeline', () => {
             id: 'actionable-message',
             messageActionReference,
         })]);
+    });
+
+    it('parses each stored page and socket message through rawRecordSchema once instead of twice', async () => {
+        const safeParseSpy = vi.spyOn(rawRecordSchema, 'safeParse');
+        try {
+            const plainRows: SessionMessageV1[] = [
+                {
+                    id: 'plain-1',
+                    seq: 1,
+                    localId: null,
+                    sidechainId: null,
+                    content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'hello plain' } } },
+                    createdAt: 1_001,
+                    updatedAt: 2_001,
+                } as SessionMessageV1,
+                {
+                    id: 'plain-2',
+                    seq: 2,
+                    localId: null,
+                    sidechainId: null,
+                    content: {
+                        t: 'plain',
+                        v: {
+                            role: 'agent',
+                            content: { type: 'codex', data: { type: 'message', role: 'user', message: 'codex user line' } },
+                        },
+                    },
+                    createdAt: 1_002,
+                    updatedAt: 2_002,
+                } as SessionMessageV1,
+            ];
+            const appliedPlain: NormalizedMessage[] = [];
+            await runSessionMessagesPagePipeline({
+                sessionId: 's-plain',
+                purpose: 'newer',
+                sessionEncryptionMode: 'plain',
+                page: { direction: 'newer', requestPath: '/v1/sessions/s-plain/messages', scope: 'main' },
+                lifecyclePolicy: 'suppress',
+                getSessionEncryption: () => null,
+                request: async () => Response.json({ messages: plainRows, nextAfterSeq: null }),
+                sessionReceivedMessages: new Map(),
+                applyMessages: (_id, rows) => { appliedPlain.push(...rows); },
+                log: { log: () => {} },
+            });
+            expect(appliedPlain).toHaveLength(2);
+            expect(appliedPlain[1]?.role).toBe('user');
+            expect(safeParseSpy).toHaveBeenCalledTimes(2);
+
+            safeParseSpy.mockClear();
+            const e2eeRow = buildEncryptedApiMessage({ id: 'e2ee-1', seq: 3 });
+            const appliedE2ee: NormalizedMessage[] = [];
+            await runSessionMessagesPagePipeline({
+                sessionId: 's-e2ee',
+                purpose: 'newer',
+                page: { direction: 'newer', requestPath: '/v1/sessions/s-e2ee/messages', scope: 'main' },
+                lifecyclePolicy: 'suppress',
+                getSessionEncryption: sessionEncryptionGetter({
+                    decryptMessages: async (messages) => messages.map((message) => buildTextContent(message)),
+                }),
+                request: async () => Response.json({ messages: [e2eeRow], nextAfterSeq: null }),
+                sessionReceivedMessages: new Map(),
+                applyMessages: (_id, rows) => { appliedE2ee.push(...rows); },
+                log: { log: () => {} },
+            });
+            expect(appliedE2ee).toHaveLength(1);
+            expect(safeParseSpy).toHaveBeenCalledTimes(1);
+
+            safeParseSpy.mockClear();
+            const socketSession = createSessionFixture({ id: 's-socket-plain', seq: 1, encryptionMode: 'plain' });
+            const appliedSocket: NormalizedMessage[] = [];
+            await handleNewMessageSocketUpdate({
+                updateData: {
+                    id: 'u-socket-plain',
+                    seq: 2,
+                    createdAt: 3_000,
+                    body: {
+                        t: 'new-message',
+                        sid: 's-socket-plain',
+                        message: {
+                            id: 'sock-1',
+                            seq: 2,
+                            localId: null,
+                            sidechainId: null,
+                            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'live socket' } } },
+                            createdAt: 3_000,
+                            updatedAt: 3_000,
+                        },
+                    },
+                },
+                getSession: () => socketSession,
+                getSessionEncryption: () => null,
+                applySessions: () => {},
+                applyMessages: (_id, rows) => { appliedSocket.push(...rows); },
+                fetchSessions: () => {},
+                isMutableToolCall: () => false,
+                invalidateScmStatus: () => {},
+                isSessionMessagesLoaded: () => true,
+                isSessionFullContentConsumerActive: () => true,
+                getSessionMaterializedMaxSeq: () => 1,
+                markSessionMaterializedMaxSeq: () => {},
+                onMessageGapDetected: () => {},
+                sessionReceivedMessages: new Map(),
+            });
+            expect(appliedSocket).toHaveLength(1);
+            expect(safeParseSpy).toHaveBeenCalledTimes(1);
+        } finally {
+            safeParseSpy.mockRestore();
+        }
     });
 });

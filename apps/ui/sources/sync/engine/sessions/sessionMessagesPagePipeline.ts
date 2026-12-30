@@ -9,14 +9,16 @@ import { registerSessionMessageReactionPage, publishSessionMessagePageReactions,
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { isLegacyMemoryArtifactTranscriptRow } from './legacyMemoryArtifactTranscriptRows';
 import {
+    readStoredSessionAdmittedRawRecordSync,
     readStoredSessionMessage,
-    readStoredSessionRawRecordSync,
 } from '@/sync/runtime/readStoredSessionContent';
 import { writeSyncDebugLog } from '@/sync/runtime/syncDebugLogging';
 import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
 import {
     createRawMessageNormalizationSequenceState,
+    normalizeAdmittedRawMessageInSequence,
     normalizeRawMessageInSequence,
+    type AdmittedRawRecord,
     type NormalizedMessage,
     type RawRecord,
 } from "@happier-dev/session-core/raw";
@@ -45,6 +47,7 @@ export type DecryptedSessionMessage = Readonly<{
     localId: string | null;
     messageRole?: SessionMessageRole | null;
     content: unknown | null;
+    admittedRawRecord?: AdmittedRawRecord;
     createdAt: number;
 }>;
 
@@ -596,10 +599,15 @@ async function applySessionMessagesPage(
                 if (inputMessage && currentUpdatedAt === inputUpdatedAt) metadataOnlyRows.push(inputMessage);
                 continue;
             }
-            // Plain-mode rows were already validated by `readStoredSessionMessage -> readStoredSessionRawRecordSync`.
-            const rawRecord: RawRecord | null = isPlainAlreadyAdmitted
-                ? (decrypted.content as RawRecord | null)
-                : readStoredSessionRawRecordSync(decrypted.content);
+            // Plain-mode rows were already validated by `readStoredSessionMessage -> readStoredSessionAdmittedRawRecordSync`.
+            const admittedRawRecord = isPlainAlreadyAdmitted
+                ? (decrypted.admittedRawRecord && decrypted.content === decrypted.admittedRawRecord.record
+                    ? decrypted.admittedRawRecord
+                    : null)
+                : readStoredSessionAdmittedRawRecordSync(decrypted.content);
+            const rawRecord: RawRecord | null = admittedRawRecord
+                ? admittedRawRecord.record
+                : (isPlainAlreadyAdmitted ? (decrypted.content as RawRecord | null) : null);
             if (rawRecord === null) {
                 (unopenedMessageIds ??= new Set()).add(decrypted.id);
                 continue;
@@ -618,14 +626,23 @@ async function applySessionMessagesPage(
                     lifecycleEvents.push(lifecycleEvent);
                 }
             }
-            const normalized = normalizeRawMessageInSequence({
-                id: decrypted.id,
-                localId: decrypted.localId,
-                createdAt: decrypted.createdAt,
-                raw: rawRecord,
-                seq: decrypted.seq ?? undefined,
-                messageRole: decrypted.messageRole ?? undefined,
-            }, normalizationState);
+            const normalized = admittedRawRecord
+                ? normalizeAdmittedRawMessageInSequence({
+                    id: decrypted.id,
+                    localId: decrypted.localId,
+                    createdAt: decrypted.createdAt,
+                    admitted: admittedRawRecord,
+                    seq: decrypted.seq ?? undefined,
+                    messageRole: decrypted.messageRole ?? undefined,
+                }, normalizationState)
+                : normalizeRawMessageInSequence({
+                    id: decrypted.id,
+                    localId: decrypted.localId,
+                    createdAt: decrypted.createdAt,
+                    raw: rawRecord,
+                    seq: decrypted.seq ?? undefined,
+                    messageRole: decrypted.messageRole ?? undefined,
+                }, normalizationState);
             if (normalized) {
                 applyTranscriptObservationMetadata(normalized, inputMessage);
                 if (normalized.role === 'agent' && normalized.content[0]?.type === 'tool-result' && inputUpdatedAt !== undefined) {

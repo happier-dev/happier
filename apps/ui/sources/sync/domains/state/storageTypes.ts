@@ -2,6 +2,7 @@ import { MACHINE_OWNER_SHARE_REQUIRED } from '@happier-dev/protocol/machines/mac
 import type { SessionRuntimeScheduledWake } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
 import type { HomeSessionLifecycleReason } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
 import type { TranscriptAccountActorMetadata } from "@happier-dev/session-core/messages";
+import type { AdmittedRawRecord } from "@happier-dev/session-core/raw";
 import type { V2SessionRecord } from '@happier-dev/protocol/sessions/control/contract';
 import { z } from "zod/mini";
 import type { PermissionMode, ModelMode } from "@/sync/domains/permissions/permissionTypes";
@@ -307,6 +308,7 @@ export interface DecryptedMessage {
     messageRole?: SessionMessageRole | null,
     acceptedDelivery?: SessionMessageAcceptedDeliveryFactsV1,
     content: any,
+    admittedRawRecord?: AdmittedRawRecord,
     createdAt: number,
 }
 

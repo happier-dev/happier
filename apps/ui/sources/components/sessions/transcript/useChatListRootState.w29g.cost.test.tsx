@@ -5,6 +5,7 @@ import { renderHook, standardCleanup } from '@/dev/testkit';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { ChatListProps } from '@/components/sessions/transcript/chatListTypes';
 import type { Message } from '@happier-dev/session-core/messages';
+import { rawRecordSchema } from '@happier-dev/session-core/raw';
 import type { SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 
 const spyState = vi.hoisted(() => ({
@@ -12,7 +13,6 @@ const spyState = vi.hoisted(() => ({
     buildV2ProjectionCalls: 0,
     registrationListeners: new Set<() => void>(),
     registrationRevision: 0,
-    rawRecordSafeParseCalls: 0,
 }));
 
 vi.mock('@/sync/sync', () => ({
@@ -62,21 +62,6 @@ vi.mock('@/components/plugins/reactNative/clientExecutableContributions', async 
                 () => (enabled ? spyState.registrationRevision : -1),
             );
         },
-    };
-});
-
-vi.mock('@happier-dev/session-core/raw', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('@happier-dev/session-core/raw')>();
-    const wrappedSchema = {
-        ...actual.RawRecordSchema,
-        safeParse: (...args: Parameters<typeof actual.RawRecordSchema.safeParse>) => {
-            spyState.rawRecordSafeParseCalls += 1;
-            return actual.RawRecordSchema.safeParse(...args);
-        },
-    };
-    return {
-        ...actual,
-        RawRecordSchema: wrappedSchema,
     };
 });
 
@@ -234,7 +219,6 @@ describe('Heavy transcript mount & message page pipeline cost contracts (W29-G)'
         spyState.buildV2ProjectionCalls = 0;
         spyState.registrationListeners.clear();
         spyState.registrationRevision = 0;
-        spyState.rawRecordSafeParseCalls = 0;
     });
 
     afterEach(() => {
@@ -324,34 +308,39 @@ describe('Heavy transcript mount & message page pipeline cost contracts (W29-G)'
 
         const applied: unknown[] = [];
         const received = new Map<string, Map<string, number>>();
-        const result = await runSessionMessagesPagePipeline({
-            sessionId: 'session-plain-1',
-            purpose: 'initial',
-            page: {
-                direction: 'initial',
-                requestPath: '/v1/sessions/session-plain-1/messages',
-                scope: 'main',
-            },
-            prefetchedPage: {
-                messages,
-                hasMore: false,
-                nextBeforeSeq: null,
-            },
-            lifecyclePolicy: 'suppress',
-            sessionEncryptionMode: 'plain',
-            getSessionEncryption: () => null,
-            request: async () => new Response('{}', { status: 200 }),
-            sessionReceivedMessages: received,
-            applyMessages: (_sessionId, normalized) => { applied.push(...normalized); },
-            log: { log: () => {} },
-        });
+        const safeParseSpy = vi.spyOn(rawRecordSchema, 'safeParse');
+        try {
+            const result = await runSessionMessagesPagePipeline({
+                sessionId: 'session-plain-1',
+                purpose: 'initial',
+                page: {
+                    direction: 'initial',
+                    requestPath: '/v1/sessions/session-plain-1/messages',
+                    scope: 'main',
+                },
+                prefetchedPage: {
+                    messages,
+                    hasMore: false,
+                    nextBeforeSeq: null,
+                },
+                lifecyclePolicy: 'suppress',
+                sessionEncryptionMode: 'plain',
+                getSessionEncryption: () => null,
+                request: async () => new Response('{}', { status: 200 }),
+                sessionReceivedMessages: received,
+                applyMessages: (_sessionId, normalized) => { applied.push(...normalized); },
+                log: { log: () => {} },
+            });
 
-        expect(result.applied).toBe(messageCount);
-        expect(applied).toHaveLength(messageCount);
-        expect(result.appliedMessageIds).toHaveLength(messageCount);
-        expect(result.appliedSeqs).toHaveLength(messageCount);
-        // Plain mode already validated each row via readStoredSessionMessage -> RawRecordSchema.safeParse;
-        // the pipeline must NOT re-parse every row a second time!
-        expect(spyState.rawRecordSafeParseCalls).toBe(messageCount);
+            expect(result.applied).toBe(messageCount);
+            expect(applied).toHaveLength(messageCount);
+            expect(result.appliedMessageIds).toHaveLength(messageCount);
+            expect(result.appliedSeqs).toHaveLength(messageCount);
+            // Plain mode already validated each row via readStoredSessionMessage -> parseAdmittedRawRecord;
+            // the pipeline and normalization must NOT re-parse every row a second time!
+            expect(safeParseSpy).toHaveBeenCalledTimes(messageCount);
+        } finally {
+            safeParseSpy.mockRestore();
+        }
     });
 });
