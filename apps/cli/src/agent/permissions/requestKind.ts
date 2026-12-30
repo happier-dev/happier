@@ -41,7 +41,7 @@ export function isDurableAgentStructuredQuestionRequest(request: Parameters<type
   toolInput?: unknown;
 }>): boolean {
   return isAgentStructuredQuestionRequest(request) && request.lifetime !== 'occurrence'
-    && !buildAgentRequestSemanticSummary({ ...request, kind: 'user_action' }).questions.some(question => question.isSecret);
+    && !buildAgentRequestSemanticSummary({ ...request, kind: 'user_action', toolInput: request.toolInput }).questions.some(question => question.isSecret);
 }
 
 /** A host-bound occurrence question requests an answer without granting tool authority. */

@@ -433,7 +433,7 @@ import {
 } from '../connectedServices/resolveConnectedServiceAuthForSpawn';
 import { isValidConnectedServiceRunMaterializeToken } from '../connectedServices/runs/capabilityToken';
 import { ConnectedAccountOwnMachineRequiredError } from '../connectedServices/connectedAccountMachinePlacement';
-import { createExecutionRunConnectedServicesBridge, registerExecutionRunConnectedServicesTarget, type CreateExecutionRunConnectedServicesBridgeDeps } from '../connectedServices/runs/executionRunMaterialization';
+import { createExecutionRunConnectedServicesBridge, registerExecutionRunConnectedServicesTarget, type CreateExecutionRunConnectedServicesBridgeDeps, type MaterializeMemberRunConnectedServices } from '../connectedServices/runs/executionRunMaterialization';
 import { createExecutionRunRequesterAccountAccess } from '../connectedServices/runs/requesterAccountContext';
 import { assertLentProviderKey, withLentProvider, withSelectedProvider } from '../providers/lentProvider';
 import { takePendingRunProvider } from '../connectedServices/runs/pendingRunTeamAccount';
@@ -1633,6 +1633,7 @@ export async function startDaemonSessionControlRuntime(
     withSessionAccountContext: RequesterSessionAccountContextCustody['withSessionAccountContext'];
     materializeSessionProcessEnvironment: SessionConnectedAccountProcessEnvironmentProducer;
     resolveExecutionRunLiveBrokerAuthority: NonNullable<MachineRpcHandlerDeps['resolveExecutionRunLiveBrokerAuthority']>;
+    materializeMemberRunConnectedServices: MaterializeMemberRunConnectedServices;
     guardSources: Required<Pick<import('../guard/readGuardFacts').ReadGuardFactsDependencies, 'readBrowsers' | 'readServices' | 'readServiceTargets'>>
       & Required<Pick<import('../guard/createDaemonGuard').DaemonGuardInput, 'readIdleSessionHost'>>;
     sessionLiveWorkProducer: ReturnType<typeof createSessionLiveWorkProducer>;

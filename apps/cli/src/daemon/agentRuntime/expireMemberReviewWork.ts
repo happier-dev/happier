@@ -14,8 +14,15 @@ export async function expireMemberReviewWork(
     signal: AbortSignal,
 ): Promise<void> {
     const binary = machine?.memberManagedHappierBinaryPath ?? machine?.managedHappierBinaryPath;
-    const bindingResult = await machine?.readMember?.({ requesterIdentity: { requester: retained.requester,
-        homeServerIdentityId: retained.homeServerIdentityId }, signal }).then(binding => ({ binding }), (cause: unknown) => ({ cause }));
+    const bindingResult = await machine?.readMember?.({
+        requesterIdentity: {
+            kind: 'isolated',
+            separationRequired: true,
+            requester: retained.requester,
+            homeServerIdentityId: retained.homeServerIdentityId,
+        },
+        signal,
+    }).then(binding => ({ binding }), (cause: unknown) => ({ cause }));
     signal.throwIfAborted();
     const binding = bindingResult && 'binding' in bindingResult ? bindingResult.binding : undefined;
     if (!binary || !isDeepStrictEqual(binding?.identity, retained)) {

@@ -32,6 +32,7 @@ import type { SessionInputEnqueueResultV1 } from '@happier-dev/protocol';
 import { projectSessionRuntimeFailureCause, readRequesterSessionRuntimeRefusalCode } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionErrorClassV1';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { TeamCredentialErrorCodeV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import {
   HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY,
@@ -872,10 +873,12 @@ export async function dispatchCurrentRunnerDaemonPluginService(
       code: response.error.code,
       message: response.error.message,
       ...(response.error.retryable === undefined ? {} : { retryable: response.error.retryable }),
-      ...(finiteCommandFailure || cause || providerError ? { details: finiteCommandFailure ?? {
-        ...(cause ? { cause } : {}),
-        ...(providerError ? { providerError } : {}),
-      } } : {}),
+      ...(finiteCommandFailure
+        ? { details: projectNativeJsonValueForTransport(finiteCommandFailure) }
+        : cause || providerError ? { details: {
+          ...(cause ? { cause } : {}),
+          ...(providerError ? { providerError } : {}),
+        } } : {}),
       ...(response.error.failureCause ? { failureCause: response.error.failureCause } : {}),
     });
   }
