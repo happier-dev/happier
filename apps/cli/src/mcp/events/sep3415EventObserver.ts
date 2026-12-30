@@ -678,6 +678,8 @@ export type Sep3415EventSettlementDisposition = (
   | Readonly<{ kind: 'unsettled'; reason: 'aborted' | 'mcp_event_payload_too_large' | 'unsettled_admission' | 'temporarily_unavailable' }>
 ) & Readonly<{ admissionStatus?: AdmissionSourceStatus }>;
 
+type UnsettledEventDisposition = Extract<Sep3415EventSettlementDisposition, { kind: 'unsettled' }>;
+
 export type Sep3415EventObserverManagerOptions = Readonly<{
   resolveTransport: (serverId: string) => Sep3415ClientTransport | null;
   checkpointStore: Sep3415CheckpointStore;
@@ -946,13 +948,14 @@ export function createSep3415EventObserverManager(
 
     async function processInboundEvent(
       event: McpEventEnvelopeV1,
-      processOptions?: Readonly<{ deferCursorSave?: boolean; haltCursorAdvance?: boolean }>,
+      processOptions?: Readonly<{ deferCursorSave?: boolean; cursorHalt?: UnsettledEventDisposition }>,
     ): Promise<
       | { kind: 'checkpointSafe'; cursor: string | null | undefined; newlyHandled: boolean }
-      | Extract<Sep3415EventSettlementDisposition, { kind: 'unsettled' }>
+      | UnsettledEventDisposition
     > {
       if (signal.aborted) return { kind: 'unsettled', reason: 'aborted' };
 
+      const cursorHalt = processOptions?.cursorHalt;
       const occurrenceId = buildMcpEventDedupeKey(sourceIdentity, event.eventId);
 
       const subscriptionOccurrence = `${spec.subscriptionId}:${occurrenceId}`;
@@ -975,12 +978,12 @@ export function createSep3415EventObserverManager(
                 subscriptionId: spec.subscriptionId,
                 sourceIdentity,
                 state: 'attention',
-                code: 'mcp_event_payload_too_large',
+                code: error.code,
                 cursor: lastCursor,
                 message: error.message,
               });
             }
-            return { kind: 'unsettled', reason: 'mcp_event_payload_too_large' };
+            return { kind: 'unsettled', reason: error.code };
           }
           throw error;
         }
@@ -998,7 +1001,18 @@ export function createSep3415EventObserverManager(
         });
         if (admissionDisposition?.admissionStatus) {
           const admissionStatus = admissionDisposition.admissionStatus;
-          await reportStatus({ state: admissionStatus.state, code: admissionStatus.code, admissionStatus });
+          if (cursorHalt && admissionStatus.state === 'observing') {
+            // Later admissions still count while replay waits at the first unsettled event.
+            await reportStatus({
+              state: cursorHalt.admissionStatus?.state ?? 'attention',
+              code: cursorHalt.admissionStatus?.code
+                ?? (cursorHalt.reason === 'mcp_event_payload_too_large' ? cursorHalt.reason : 'admissionUnavailable'),
+              cursor: lastCursor,
+              admissionStatus,
+            });
+          } else {
+            await reportStatus({ state: admissionStatus.state, code: admissionStatus.code, admissionStatus });
+          }
         }
         if (admissionDisposition !== undefined && admissionDisposition.kind !== 'checkpointSafe') {
           return admissionDisposition;
@@ -1015,7 +1029,7 @@ export function createSep3415EventObserverManager(
       // never advances past an unsettled occurrence.
       if (
         !signal.aborted
-        && !processOptions?.haltCursorAdvance
+        && !cursorHalt
         && !processOptions?.deferCursorSave
         && event.cursor !== undefined
         && event.cursor !== null
@@ -1068,7 +1082,7 @@ export function createSep3415EventObserverManager(
 
       loopPromise = (async () => {
         let backoffMs = initialBackoffMs;
-        let retryingAdmission = false;
+        let retryingAdmission: UnsettledEventDisposition | undefined;
         // Only an answer from the server ends the backoff: opening merely sends the request.
         // A stream reopened for a refused event keeps backing off until that event is accepted.
         const resetBackoff = () => {
@@ -1106,7 +1120,7 @@ export function createSep3415EventObserverManager(
             }, timeoutMs);
           };
 
-          let streamCursorHalted = false;
+          let streamCursorHalt: UnsettledEventDisposition | undefined;
           let pendingStreamWork: Promise<void> | null = null;
           const enqueueStreamWork = (work: () => Promise<void>): Promise<void> => {
             const run = pendingStreamWork === null
@@ -1122,7 +1136,7 @@ export function createSep3415EventObserverManager(
           };
           const persistWatermarkCursor = async (cursor: string | null | undefined): Promise<void> => {
             if (
-              streamCursorHalted
+              streamCursorHalt
               || signal.aborted
               || typeof cursor !== 'string'
               || cursor === lastCursor
@@ -1135,9 +1149,11 @@ export function createSep3415EventObserverManager(
 
           let receivedStreamActivity = false;
           function observing(truncated?: boolean) {
-            if (ended || streamCursorHalted || receivedStreamActivity) return;
+            if (ended || streamCursorHalt || receivedStreamActivity) return;
             receivedStreamActivity = true;
-            if (!truncated) void reportStatus({ state: 'observing', cursor: lastCursor });
+            if (!truncated && !retryingAdmission?.admissionStatus) {
+              void reportStatus({ state: 'observing', cursor: lastCursor });
+            }
           }
 
           let refusal: AdmissionSourceStatus['code'] | undefined;
@@ -1158,17 +1174,17 @@ export function createSep3415EventObserverManager(
                   return enqueueStreamWork(async () => {
                     observing();
                     const disposition = await processInboundEvent(event, {
-                      haltCursorAdvance: streamCursorHalted,
+                      cursorHalt: streamCursorHalt,
                     });
                     if (disposition.kind === 'checkpointSafe') {
-                      if (!streamCursorHalted) retryingAdmission = false;
+                      if (!streamCursorHalt) retryingAdmission = undefined;
                       resetBackoff();
                       return;
                     }
-                    streamCursorHalted = true;
+                    streamCursorHalt ??= disposition;
                     if (disposition.reason === 'temporarily_unavailable' && lastCursor !== null) {
                       // Reopening from the saved cursor makes the peer send this event again.
-                      retryingAdmission = true;
+                      retryingAdmission = disposition;
                       endStream();
                     }
                   });
@@ -1248,7 +1264,9 @@ export function createSep3415EventObserverManager(
           }
 
           if (signal.aborted) break;
-          void reportObservationFailure(refusal, retryingAdmission || !positionLoaded ? 'admissionUnavailable' : MCP_EVENT_SOURCE_UNAVAILABLE);
+          if (refusal || !retryingAdmission?.admissionStatus) {
+            void reportObservationFailure(refusal, retryingAdmission || !positionLoaded ? 'admissionUnavailable' : MCP_EVENT_SOURCE_UNAVAILABLE);
+          }
           await abortableDelay(backoffMs, signal);
           backoffMs = Math.min(maxBackoffMs, backoffMs * 2);
           // Work accepted before the stream ended still moves the position the next one starts from.
@@ -1326,7 +1344,8 @@ export function createSep3415EventObserverManager(
               }
 
               const nextDelayMs = batchCheckpointSafe && result.hasMore
-                && (batchHandledEvent || lastCursor !== requestedCursor)
+                // A page larger than the remembered occurrences can't tell its own repeats from new events.
+                && ((batchHandledEvent && result.events.length <= MAX_RECENT_OCCURRENCES) || lastCursor !== requestedCursor)
                 ? 0
                 : (typeof result.nextPollMs === 'number' && Number.isFinite(result.nextPollMs) && result.nextPollMs >= 0
                     ? result.nextPollMs

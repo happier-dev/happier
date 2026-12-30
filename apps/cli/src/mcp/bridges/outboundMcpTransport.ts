@@ -268,6 +268,12 @@ export function createOutboundMcpTransport(
       const request = { ...message, params: { ...message.params, _meta: { ...message.params?._meta, ...metadata } } };
       const uri = message.params?.uri;
       if (typeof uri === 'string' && message.method === 'resources/subscribe') {
+        for (const existing of watches.values()) {
+          if (existing.kind === 'legacy' && existing.uri === uri && existing.acknowledged) {
+            acknowledgeRequest(request.id);
+            return;
+          }
+        }
         const watch = { kind: 'legacy' as const, uri, acknowledged: false };
         watches.set(request.id, watch);
         try {

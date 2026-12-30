@@ -5,7 +5,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
-import { Client, SdkErrorCode } from "@modelcontextprotocol/client";
+import { Client, ProtocolError, SdkErrorCode } from "@modelcontextprotocol/client";
+import { Client as LegacyClient } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport as LegacyStdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { ResourceUpdatedNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { MCP_EVENTS_EXTENSION_ID, MCP_SUBSCRIPTION_ID_META_KEY, McpSubscriptionAcknowledgedNotificationSchema, McpSubscriptionUpdatedNotificationSchema } from '@happier-dev/protocol/mcp/protocol2026V1';
@@ -186,14 +189,18 @@ function connect(url: string) {
   );
 }
 
-function publicStdioBridge(url: string) {
-  return new StdioClientTransport({
+function publicStdioBridgeParameters(url: string) {
+  return {
     command: process.execPath,
     args: ['--conditions=happier-source', '--import',
       fileURLToPath(new URL('../../../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url)),
       fileURLToPath(new URL('./happierMcpStdioBridge.ts', import.meta.url)), '--url', url],
     env: { TSX_TSCONFIG_PATH: fileURLToPath(new URL('../../../tsconfig.json', import.meta.url)) },
-  });
+  };
+}
+
+function publicStdioBridge(url: string) {
+  return new StdioClientTransport(publicStdioBridgeParameters(url));
 }
 
 it('keeps a watch open across the public stdio bridge and closes its upstream HTTP stream on cancellation', async () => {
@@ -233,22 +240,23 @@ it('keeps a watch open across the public stdio bridge and closes its upstream HT
   });
 });
 
-it('forwards two modern HTTP resource updates exactly once to a 2025 stdio client', async () => {
+it('keeps a legacy resource subscription idempotent on the public stdio bridge', async () => {
   await withMcpEndpoint('modern', async (url, _wire, peer) => {
-    const client = new Client({ name: 'legacy-watch-client', version: '1' }, { supportedProtocolVersions: ['2025-11-25'] });
+    const client = new LegacyClient({ name: 'legacy-watch-client', version: '1' });
     const first = 'test://first';
     const second = 'test://second';
     const updates: string[] = [];
-    client.setNotificationHandler('notifications/resources/updated', ({ params }) => { updates.push(params.uri); });
+    client.setNotificationHandler(ResourceUpdatedNotificationSchema, ({ params }) => { updates.push(params.uri); });
     try {
-      await client.connect(publicStdioBridge(url));
-      expect(client.getNegotiatedProtocolVersion()).toBe('2025-11-25');
+      await client.connect(new LegacyStdioClientTransport(publicStdioBridgeParameters(url)));
       await client.subscribeResource({ uri: first });
       await client.subscribeResource({ uri: second });
+      await client.subscribeResource({ uri: first });
       peer.emit(`update:${first}`);
       await expect.poll(() => updates).toEqual([first]);
       peer.emit(`update:${second}`);
       await expect.poll(() => updates).toEqual([first, second]);
+      expect(peer.listenerCount(`update:${first}`)).toBe(1);
 
       const closed = once(peer, 'stream-closed');
       await client.unsubscribeResource({ uri: first });
@@ -257,13 +265,17 @@ it('forwards two modern HTTP resource updates exactly once to a 2025 stdio clien
       peer.emit(`update:${first}`);
       peer.emit(`update:${second}`);
       await expect.poll(() => updates).toEqual([first, second, second]);
+
+      await client.subscribeResource({ uri: first });
+      peer.emit(`update:${first}`);
+      await expect.poll(() => updates).toEqual([first, second, second, first]);
     } finally {
       await client.close();
     }
   });
 }, 30_000);
 
-it('reopens a completed provider watch on stdio while its unrelated neighbour stays live', async () => {
+it.each(['success', 'eof'] as const)('reopens a provider watch after %s while its unrelated stdio neighbour stays live', async terminal => {
   await withMcpEndpoint('modern', async (url, _wire, peer) => {
     const client = new Client({ name: 'modern-watch-client', version: '1' }, { versionNegotiation: { mode: 'auto' } });
     const bridge = publicStdioBridge(url);
@@ -295,19 +307,31 @@ it('reopens a completed provider watch on stdio while its unrelated neighbour st
       peer.emit(`update:${first}`);
       await expect.poll(() => updates).toEqual([[first, acknowledged[0]]]);
 
-      oldWatch.end('success');
-      let ended = false;
-      void old.done.then(() => { ended = true; }, () => undefined);
-      await expect.poll(() => ended).toBe(true);
+      peer.emit(`update:${second}`);
+      await expect.poll(() => updates).toEqual([[first, acknowledged[0]], [second, acknowledged[1]]]);
+      expect((await client.listTools()).tools).toEqual([fixtureTool]);
+
+      oldWatch.end(terminal);
+      await old.done.catch(() => undefined);
+      expect((await client.listTools()).tools).toEqual([fixtureTool]);
+      if (terminal === 'success') {
+        await expect(old.done).resolves.toBeDefined();
+      } else {
+        await expect(old.done).rejects.toBeInstanceOf(ProtocolError);
+        await expect(old.done).rejects.toThrow('MCP response stream closed');
+      }
+      peer.emit(`update:${second}`);
+      await expect.poll(() => updates).toEqual([[first, acknowledged[0]], [second, acknowledged[1]], [second, acknowledged[1]]]);
+
       const replacement = listen(first);
       await expect.poll(() => peer.listenerCount(`update:${first}`)).toBe(1);
       const oldId = acknowledged[0];
       if (typeof oldId !== 'number' && typeof oldId !== 'string') throw new Error('Expected the old watch acknowledgement');
       await bridge.send({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: oldId } });
       peer.emit(`update:${first}`);
-      await expect.poll(() => updates).toEqual([[first, acknowledged[0]], [first, acknowledged[2]]]);
-      peer.emit(`update:${second}`);
-      await expect.poll(() => updates).toEqual([[first, acknowledged[0]], [first, acknowledged[2]], [second, acknowledged[1]]]);
+      await expect.poll(() => updates).toEqual([
+        [first, acknowledged[0]], [second, acknowledged[1]], [second, acknowledged[1]], [first, acknowledged[2]],
+      ]);
       replacement.controller.abort();
     } finally {
       for (const controller of controllers) controller.abort();

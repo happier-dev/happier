@@ -670,11 +670,13 @@ The CLI serves both protocol eras through the public MCP SDK 2 entries behind
 Modern HTTP requests also discover and call tools without an MCP session ID.
 The SDK owns negotiation, subscription acknowledgements, filtering and
 cancellation; both eras use the existing `McpWatchSession` domain observations.
-When a resource-only HTTP subscription finishes normally, the request receives
-the completion result and the stream ends. A typed domain refusal on modern
-stdio ends the affected listen requests with the original error while unrelated
-requests stay active. HTTP feed failures end the affected request stream and
-report the cause.
+On modern stdio, a normally completed resource leaves its grouped listen.
+On both transports, the SDK-acknowledged resources and catalog categories
+keep a listen active until its last member ends. A domain refusal
+ends the affected listen with the original JSON-RPC code, message and data.
+An interrupted HTTP response forwarded by the public stdio bridge fails
+its listen and leaves other requests active. Repeating an acknowledged
+legacy resource subscription through the bridge reuses the active watch.
 New serving paths use these adapters rather than rewriting protocol headers or
 SDK instance state. The SDK 1 dependency is retained only for development
 interoperability fixtures.

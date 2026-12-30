@@ -2,6 +2,7 @@ import axios, { AxiosHeaders } from 'axios';
 import { describe, expect, it, vi } from 'vitest';
 import { Server, InMemoryTransport, ProtocolError } from "@modelcontextprotocol/server";
 import { Client } from "@modelcontextprotocol/client";
+import { projectPluginEventAdmissionSourceStatusV1 } from '@happier-dev/plugin-sdk/events';
 import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { createActionExecutor, type ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
@@ -2002,35 +2003,58 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     }
   });
 
-  it('MCP-02: halts push stream cursor persistence after an unsettled oversized event so later events and heartbeats never skip it', async () => {
-    const streamAttempts: Array<{ cursor: string | null | undefined }> = [];
-    let currentHandlers: Parameters<NonNullable<Sep3415ClientTransport['openEventStream']>>[1] | null = null;
-
-    const customTransport: Sep3415ClientTransport = {
-      async listEvents() {
-        return { events: [{ name: 'alert.fired', delivery: ['push'] }] };
+  it('keeps the oversized push warning and saved cursor while admitting later events', async () => {
+    const sourceConfig = { serverId: 'pager-mcp', eventName: 'alert.fired' };
+    const descriptor = { name: sourceConfig.eventName, delivery: ['push'] } satisfies McpEventDefinitionV1;
+    const subscriptionId = 'trig-push-halt';
+    const [entry] = projectMcpEventsToAutomationCatalog({
+      serverId: sourceConfig.serverId, events: [descriptor],
+    });
+    const definition = {
+      automationId: 'automation-alert',
+      triggerId: subscriptionId,
+      triggerRevision: 1,
+      sourceSelectorId: '9d5af559-2c82-4c22-b6a0-ecabce38a631',
+      eventRef: entry!.event.identity,
+      sourceContractVersion: 1,
+      sourceInstanceId: buildSep3415EventSourceInstanceIdV1(sourceConfig),
+      sourceConfig,
+      observationTransport: {
+        kind: 'socket',
+        watcherMaterializationRef: {
+          machineId: 'pager-machine',
+          materializationId: 'pager-materialization',
+          pluginId: SEP3415_MCP_EVENTS_PLUGIN_ID_V1,
+        },
       },
-      async pollEvents() {
-        return { events: [], cursor: null };
+      filter: null,
+      maximumObservationAgeMs: null,
+    } satisfies Parameters<typeof projectPluginEventAdmissionSourceStatusV1>[0]['definition'];
+    const streamAttempts: Array<{ cursor: string | null | undefined; requestId: string | number }> = [];
+    const pair = await createStubSep3415McpPair({
+      listEvents: () => [descriptor],
+      onStreamRequest: ({ cursor }, requestId) => {
+        streamAttempts.push({ cursor, requestId });
       },
-      async openEventStream(params, handlers) {
-        streamAttempts.push({ cursor: params.cursor });
-        currentHandlers = handlers;
-        return { close() {} };
-      },
-    };
-
-    const admitted: Sep3415AdmittedOccurrenceInput[] = [];
+    });
+    const transport = createMcpClientSep3415Transport(pair.client);
+    const admitted: string[] = [];
     const statuses: Sep3415ObserverStatusEvent[] = [];
     const checkpointStore = createInMemoryCheckpointStore();
-
     const manager = createSep3415EventObserverManager({
-      resolveTransport: () => customTransport,
+      resolveTransport: () => transport,
       checkpointStore,
       maxPayloadBytes: 512,
-      admitOccurrence: async (occurrence) => {
-        admitted.push(occurrence);
-        return { kind: 'checkpointSafe' };
+      admitOccurrence: async ({ eventId, observationReceivedAt }) => {
+        admitted.push(eventId);
+        return {
+          kind: 'checkpointSafe',
+          admissionStatus: projectPluginEventAdmissionSourceStatusV1({
+            definition,
+            result: { kind: 'admitted', runId: eventId, checkpointSafe: true },
+            observationReceivedAt,
+          }),
+        };
       },
       onStatus: (status) => {
         statuses.push(status);
@@ -2039,58 +2063,149 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
 
     try {
       await manager.reconcileSubscriptions([
-        {
-          subscriptionId: 'trig-push-halt',
-          serverId: 'pager-mcp',
-          eventName: 'alert.fired',
-          mode: 'stream',
-          enabled: true,
-          heartbeatTimeoutMs: 40,
-          initialBackoffMs: 10,
-          maxBackoffMs: 25,
-        },
+        { subscriptionId, ...sourceConfig, mode: 'stream', enabled: true, initialBackoffMs: 1 },
       ]);
-
-      // 1) Valid event advances cursor to cur-push-1.
-      await currentHandlers!.onEvent({
+      await vi.waitFor(() => expect(streamAttempts).toHaveLength(1));
+      const firstRequestId = streamAttempts[0]!.requestId;
+      const event = {
         eventId: 'push-1',
-        name: 'alert.fired',
+        name: sourceConfig.eventName,
         timestamp: '2026-12-09T07:10:00.000Z',
         data: { ok: true },
         cursor: 'cur-push-1',
-      });
-      expect(checkpointStore.cursors.get('trig-push-halt')).toBe('cur-push-1');
+      };
+      await pair.emitEventNotification(event, { relatedRequestId: firstRequestId });
+      await vi.waitFor(() => expect(checkpointStore.cursors.get(subscriptionId)).toBe(event.cursor));
+      const oversized = { ...event, eventId: 'push-oversized', cursor: 'cur-push-oversized', data: { huge: 'z'.repeat(1024) } };
+      await pair.emitEventNotification(oversized, { relatedRequestId: firstRequestId });
+      await vi.waitFor(() => expect(statuses.at(-1)).toMatchObject({
+        state: 'attention', code: 'mcp_event_payload_too_large', cursor: event.cursor,
+      }));
 
-      // 2) Oversized event returns unsettled -> halts cursor persistence for this stream.
-      await currentHandlers!.onEvent({
-        eventId: 'push-oversized',
-        name: 'alert.fired',
-        timestamp: '2026-12-09T07:10:01.000Z',
-        data: { huge: 'z'.repeat(1024) },
-        cursor: 'cur-push-oversized',
-      });
-      expect(statuses.some(s => s.code === 'mcp_event_payload_too_large')).toBe(true);
+      await pair.emitEventNotification(
+        { ...event, eventId: 'push-2', cursor: 'cur-push-2' },
+        { relatedRequestId: firstRequestId },
+      );
+      const _meta = { 'io.modelcontextprotocol/subscriptionId': String(firstRequestId) };
+      await pair.server.notification({ method: 'notifications/events/heartbeat', params: { cursor: 'cur-watermark', _meta } });
+      await vi.waitFor(() => expect(statuses.filter((status) => status.admissionStatus)).toHaveLength(2));
+      expect(admitted).toEqual(['push-1', 'push-2']);
+      const statusWhileHalted = statuses.at(-1);
 
-      // 3) Heartbeat + later valid push event must NOT advance saved cursor past cur-push-1.
-      currentHandlers!.onHeartbeat?.();
-      await currentHandlers!.onEvent({
-        eventId: 'push-2',
-        name: 'alert.fired',
-        timestamp: '2026-12-09T07:10:02.000Z',
-        data: { ok: true },
-        cursor: 'cur-push-2',
-      });
+      await pair.server.notification({ method: 'notifications/events/terminated', params: { _meta } });
+      await vi.waitFor(() => expect(streamAttempts).toHaveLength(2));
+      expect(streamAttempts[1]!.cursor).toBe(event.cursor);
+      expect(checkpointStore.saveCalls.map(({ cursor }) => cursor)).toEqual([event.cursor]);
 
-      expect(checkpointStore.cursors.get('trig-push-halt')).toBe('cur-push-1');
-      expect(checkpointStore.saveCalls.map(c => c.cursor)).toEqual(['cur-push-1']);
-
-      // 4) Reconnect after heartbeat timeout resumes from cur-push-1, not cur-push-2.
-      await vi.waitFor(() => {
-        expect(streamAttempts.length).toBeGreaterThanOrEqual(2);
+      await pair.emitEventNotification(
+        { ...oversized, data: event.data },
+        { relatedRequestId: streamAttempts[1]!.requestId },
+      );
+      await vi.waitFor(() => expect(checkpointStore.cursors.get(subscriptionId)).toBe(oversized.cursor));
+      expect(admitted).toEqual(['push-1', 'push-2', 'push-oversized']);
+      expect(statuses.at(-1)).toMatchObject({ state: 'observing', code: 'none' });
+      expect(statusWhileHalted).toMatchObject({
+        state: 'attention', code: 'mcp_event_payload_too_large', cursor: event.cursor,
+        admissionStatus: { observedDelta: 1, admittedDelta: 1 },
       });
-      expect(streamAttempts[1]!.cursor).toBe('cur-push-1');
     } finally {
       await manager.dispose();
+      await pair.close();
+    }
+  });
+
+  it('keeps the capacity refusal through the deliberate stream reopen until replay settles', async () => {
+    const sourceConfig = { serverId: 'pager-mcp', eventName: 'alert.fired' };
+    const descriptor = { name: sourceConfig.eventName, delivery: ['push'] } satisfies McpEventDefinitionV1;
+    const subscriptionId = 'trig-capacity-replay';
+    const [entry] = projectMcpEventsToAutomationCatalog({
+      serverId: sourceConfig.serverId, events: [descriptor],
+    });
+    const definition = {
+      automationId: 'automation-alert',
+      triggerId: subscriptionId,
+      triggerRevision: 1,
+      sourceSelectorId: '9d5af559-2c82-4c22-b6a0-ecabce38a631',
+      eventRef: entry!.event.identity,
+      sourceContractVersion: 1,
+      sourceInstanceId: buildSep3415EventSourceInstanceIdV1(sourceConfig),
+      sourceConfig,
+      observationTransport: {
+        kind: 'socket',
+        watcherMaterializationRef: {
+          machineId: 'pager-machine',
+          materializationId: 'pager-materialization',
+          pluginId: SEP3415_MCP_EVENTS_PLUGIN_ID_V1,
+        },
+      },
+      filter: null,
+      maximumObservationAgeMs: null,
+    } satisfies Parameters<typeof projectPluginEventAdmissionSourceStatusV1>[0]['definition'];
+    const attempts: Array<{ cursor: string | null | undefined; requestId: string | number }> = [];
+    const pair = await createStubSep3415McpPair({
+      listEvents: () => [descriptor],
+      onStreamRequest: ({ cursor }, requestId) => { attempts.push({ cursor, requestId }); },
+    });
+    const transport = createMcpClientSep3415Transport(pair.client);
+    const checkpointStore = createInMemoryCheckpointStore();
+    await checkpointStore.saveCursor(subscriptionId, 'cur-before');
+    const statuses: Sep3415ObserverStatusEvent[] = [];
+    let capacityBlocked = true;
+    const manager = createSep3415EventObserverManager({
+      resolveTransport: () => transport,
+      checkpointStore,
+      admitOccurrence: async ({ eventId, observationReceivedAt }) => {
+        if (capacityBlocked) {
+          const refusal = { kind: 'blocked', reason: 'capacity', checkpointSafe: false } as const;
+          return {
+            kind: 'unsettled', reason: 'temporarily_unavailable',
+            admissionStatus: projectPluginEventAdmissionSourceStatusV1({
+              definition, result: refusal, observationReceivedAt,
+            }),
+          };
+        }
+        return {
+          kind: 'checkpointSafe',
+          admissionStatus: projectPluginEventAdmissionSourceStatusV1({
+            definition, result: { kind: 'admitted', runId: eventId, checkpointSafe: true }, observationReceivedAt,
+          }),
+        };
+      },
+      onStatus: status => { statuses.push(status); },
+    });
+    const event = {
+      eventId: 'capacity-replay', name: sourceConfig.eventName, cursor: 'cur-after',
+      timestamp: '2026-12-09T07:10:00.000Z', data: { ok: true },
+    };
+
+    try {
+      await manager.reconcileSubscriptions([
+        { subscriptionId, ...sourceConfig, mode: 'stream', enabled: true, initialBackoffMs: 1 },
+      ]);
+      await vi.waitFor(() => expect(attempts).toHaveLength(1));
+      await pair.emitEventNotification(event, { relatedRequestId: attempts[0]!.requestId });
+      await vi.waitFor(() => expect(attempts).toHaveLength(2));
+      expect(attempts[1]!.cursor).toBe('cur-before');
+      expect(checkpointStore.saveCalls.map(({ cursor }) => cursor)).toEqual(['cur-before']);
+
+      const _meta = { 'io.modelcontextprotocol/subscriptionId': String(attempts[1]!.requestId) };
+      await pair.server.notification({ method: 'notifications/events/active', params: { cursor: 'cur-before', _meta } });
+      await pair.server.notification({ method: 'notifications/events/heartbeat', params: { cursor: 'cur-before', _meta } });
+      capacityBlocked = false;
+      await pair.emitEventNotification(event, { relatedRequestId: attempts[1]!.requestId });
+      await vi.waitFor(() => expect(checkpointStore.cursors.get(subscriptionId)).toBe(event.cursor));
+
+      const refusalIndex = statuses.findIndex(({ code }) => code === 'capacityBlocked');
+      const admittedIndex = statuses.findIndex(({ admissionStatus }) => admissionStatus?.admittedDelta === 1);
+      expect(refusalIndex).toBeGreaterThanOrEqual(0);
+      expect(admittedIndex).toBeGreaterThan(refusalIndex);
+      expect(statuses[refusalIndex]?.state).toBe('backingOff');
+      expect(statuses.slice(refusalIndex, admittedIndex).map(({ code }) => code))
+        .toEqual(Array(admittedIndex - refusalIndex).fill('capacityBlocked'));
+      expect(statuses.at(-1)).toMatchObject({ state: 'observing', code: 'none' });
+    } finally {
+      await manager.dispose();
+      await pair.close();
     }
   });
 
@@ -2315,6 +2430,45 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       await vi.advanceTimersByTimeAsync(2);
       expect(pollCursors).toEqual([cursor, cursor, cursor]);
       expect(admittedEventIds).toEqual([event.eventId]);
+    } finally {
+      await manager.dispose();
+      await pair.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it('honors the peer delay when one page holds more events than it can remember', async () => {
+    const events = Array.from({ length: 10_001 }, (_, index) => ({
+      eventId: `stock-${index}`, name: 'stock.changed', timestamp: '2026-12-09T10:00:00.000Z', data: { count: 3 },
+    }));
+    let polls = 0;
+    const pair = await createStubSep3415McpPair({
+      listEvents: () => [{ name: 'stock.changed', delivery: ['poll'] }],
+      pollEvents() {
+        polls += 1;
+        return { events, hasMore: true, nextPollMs: 10_000 };
+      },
+    });
+    const admitted = new Set<string>();
+    const transport = createMcpClientSep3415Transport(pair.client);
+    const manager = createSep3415EventObserverManager({
+      resolveTransport: () => transport,
+      checkpointStore: createInMemoryCheckpointStore(),
+      admitOccurrence: async ({ eventId }) => {
+        admitted.add(eventId);
+        return { kind: 'checkpointSafe' };
+      },
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await manager.reconcileSubscriptions([
+        { subscriptionId: 'stock', serverId: 'warehouse', eventName: 'stock.changed', mode: 'poll', enabled: true },
+      ]);
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(admitted.size).toBe(events.length);
+      expect(polls).toBe(1);
+      await vi.advanceTimersByTimeAsync(2);
+      expect(polls).toBe(2);
     } finally {
       await manager.dispose();
       await pair.close();
