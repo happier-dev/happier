@@ -1,4 +1,3 @@
-import { admitWorkspaceOfficeDocument } from '@happier-dev/plugins-document-previews/office-write';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 
@@ -9,6 +8,7 @@ import {
     type OfficeEditorOpenInput, type OfficeEditorOutcome,
 } from './openContract.js';
 import { readOfficeEditorFormat } from './openFormat.js';
+import { admitWorkspaceOfficeDocument } from './workspaceDocument.js';
 
 const providerUnavailable = 'office_editor_provider_unavailable';
 

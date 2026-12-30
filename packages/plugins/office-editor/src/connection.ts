@@ -1,4 +1,4 @@
-import type { ConnectedAccountActionFormSelectionV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
+import type { ConnectedAccountActionFormSelectionV1 } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { ConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
 
 export const OFFICE_EDITOR_PLUGIN_ID = 'happier.office-editor';

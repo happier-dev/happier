@@ -2,12 +2,12 @@ import { definePlugin } from '@happier-dev/plugin-sdk';
 import {
     ConnectedOfficeRecoveryReadInputSchema, ConnectedOfficeRecoveryReadResultSchema,
     ConnectedOfficeRecoveryDiscardInputSchema, ConnectedOfficeRecoveryDiscardResultSchema,
-} from '@happier-dev/plugins-document-previews/office-recovery-contract';
-import { readConnectedRecovery, discardConnectedRecovery } from '@happier-dev/plugins-document-previews/office-write';
+} from './recoveryContract.js';
 import { officeConnectedAccounts } from './account.js';
 import { OFFICE_EDITOR_PURPOSE } from './connection.js';
 import { openOfficeDocument } from './openAction.js';
 import { OFFICE_EDITOR_OPEN, OFFICE_EDITOR_RECOVERY_ACTIONS, officeEditorOpenInput, officeEditorOpenResult } from './openContract.js';
+import { readConnectedRecovery, discardConnectedRecovery } from './workspaceDocument.js';
 
 export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
     ...officeConnectedAccounts,

@@ -4,8 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
 import type { PluginInvocationContext, PluginServices } from '@happier-dev/plugin-sdk';
-import { ConnectedOfficeRecoveryDiscardInputSchema, ConnectedOfficeRecoveryReadInputSchema } from '../../src/office/contracts.js';
-import * as office from '../../src/office/engine.js';
+import { ConnectedOfficeRecoveryDiscardInputSchema, ConnectedOfficeRecoveryReadInputSchema } from '../src/recoveryContract.js';
+import * as office from '../src/workspaceDocument.js';
 
 const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 const original = Buffer.from('opened');

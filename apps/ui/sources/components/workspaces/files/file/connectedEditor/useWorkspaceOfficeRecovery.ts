@@ -11,8 +11,9 @@ import {
     ConnectedOfficeRecoveryDiscardResultSchema,
     ConnectedOfficeRecoveryReadResultSchema,
     type ConnectedOfficeRecovery,
-} from '@happier-dev/plugins-document-previews/office-recovery-contract';
-import { OFFICE_EDITOR_RECOVERY_ACTIONS, type OfficeEditorOpenInput } from '@happier-dev/plugins-office-editor';
+    OFFICE_EDITOR_RECOVERY_ACTIONS,
+    type OfficeEditorOpenInput,
+} from '@happier-dev/plugins-office-editor';
 
 import {
     readWorkspaceOpenableContentRevisionSha256,

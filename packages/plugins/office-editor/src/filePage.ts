@@ -32,3 +32,8 @@ export {
     officeEditorLaunch, officeEditorOutcome, officeEditorReviewSchema,
 } from './openContract.js';
 export type { OfficeEditorOpenInput, OfficeEditorLaunch, OfficeEditorOutcome } from './openContract.js';
+export {
+    ConnectedOfficeRecoveryDiscardInputSchema, ConnectedOfficeRecoveryDiscardResultSchema,
+    ConnectedOfficeRecoveryReadInputSchema, ConnectedOfficeRecoveryReadResultSchema,
+} from './recoveryContract.js';
+export type { ConnectedOfficeRecovery } from './recoveryContract.js';

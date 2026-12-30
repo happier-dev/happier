@@ -9,8 +9,8 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import {
     ConnectedOfficeRecoveryDiscardInputSchema,
     ConnectedOfficeRecoveryReadInputSchema,
-} from '@happier-dev/plugins-document-previews/office-recovery-contract';
-import { OFFICE_EDITOR_RECOVERY_ACTIONS } from '@happier-dev/plugins-office-editor';
+    OFFICE_EDITOR_RECOVERY_ACTIONS,
+} from '@happier-dev/plugins-office-editor';
 
 import type { PluginSurfaceOpenableContentBinding } from '@/components/plugins/surfaces/pluginSurfaceOpenableContent';
 import { act, renderHook, standardCleanup } from '@/dev/testkit';

@@ -3795,9 +3795,6 @@ importers:
       '@happier-dev/plugin-ui':
         specifier: 0.0.0
         version: link:../../plugin-ui
-      '@happier-dev/protocol':
-        specifier: 0.0.0
-        version: link:../../protocol
       docxodus:
         specifier: 17.3.0
         version: 17.3.0(react@19.3.0)
@@ -3808,6 +3805,9 @@ importers:
         specifier: ^6.0.0
         version: 6.0.0
     devDependencies:
+      '@happier-dev/protocol':
+        specifier: 0.0.0
+        version: link:../../protocol
       '@types/node':
         specifier: ^22.0.0
         version: 22.20.5
@@ -4601,12 +4601,6 @@ importers:
       '@happier-dev/plugin-sdk':
         specifier: 0.0.0
         version: link:../../plugin-sdk
-      '@happier-dev/plugins-document-previews':
-        specifier: 0.0.0
-        version: link:../document-previews
-      '@happier-dev/protocol':
-        specifier: 0.0.0
-        version: link:../../protocol
       fflate:
         specifier: 0.8.4
         version: 0.8.4

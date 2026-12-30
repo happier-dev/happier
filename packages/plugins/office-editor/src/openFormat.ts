@@ -1,4 +1,4 @@
-import { HARD_OPENABLE_CONTENT_MAX_BYTES_V1 } from '@happier-dev/protocol/plugins/openableContent';
+import { HARD_OPENABLE_CONTENT_MAX_BYTES_V1 } from '@happier-dev/plugin-sdk/ui';
 import { unzipSync } from 'fflate';
 import { SaxesParser } from 'saxes';
 

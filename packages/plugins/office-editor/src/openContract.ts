@@ -1,9 +1,9 @@
-import { ConnectedOfficeReviewSchema } from '@happier-dev/plugins-document-previews/office-recovery-contract';
-import { OfficeHashSchema, OfficeSourceSchema } from '@happier-dev/plugins-document-previews/office-address';
-import { ConnectedAccountActionFormSelectionProtocolV1Schema } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
+import { ConnectedAccountActionFormSelectionV1Schema } from '@happier-dev/plugin-sdk/connected-accounts';
 import { defineProtocolLiteral as literal, defineProtocolObject as object, defineProtocolString as string, defineProtocolUnion as union } from '@happier-dev/plugin-sdk/protocol';
 
 import { OFFICE_EDITOR_PLUGIN_ID } from './connection.js';
+import { OfficeHashSchema, OfficeEditorSourceSchema } from './documentSource.js';
+import { ConnectedOfficeReviewSchema } from './recoveryContract.js';
 
 export const OFFICE_EDITOR_OPEN = { pluginId: OFFICE_EDITOR_PLUGIN_ID, localId: 'open' } as const;
 export const OFFICE_EDITOR_RECOVERY_ACTIONS = {
@@ -19,12 +19,12 @@ const text = string({ minLength: 1 });
 export const officeEditorEditionSchema = object({ revision: text, sha256: OfficeHashSchema }, closed);
 export const officeEditorReviewSchema = ConnectedOfficeReviewSchema;
 export const officeEditorOpenInput = object({
-    source: OfficeSourceSchema,
+    source: OfficeEditorSourceSchema,
     edition: officeEditorEditionSchema,
     title: text,
     destination: text,
     parentOrigin: text,
-    selection: ConnectedAccountActionFormSelectionProtocolV1Schema,
+    selection: ConnectedAccountActionFormSelectionV1Schema,
 }, closed);
 
 export const officeEditorLaunch = object({

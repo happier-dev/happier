@@ -25,24 +25,6 @@ const delta = object({
 }, closed);
 const version = object({ sha256: OfficeHashSchema, revision: nonempty.optional() }, closed);
 
-const connectedHead = object({ revision: nonempty, sha256: OfficeHashSchema }, closed);
-export const ConnectedOfficeReviewSchema = object({ title: nonempty, destination: nonempty }, closed);
-export const ConnectedOfficeRecoverySchema = object({
-    id: changeId, opened: connectedHead, bytesBase64: nonempty, review: ConnectedOfficeReviewSchema.optional(),
-}, closed);
-export const ConnectedOfficeRecoveryStageSchema = object({
-    source: OfficeSourceSchema, opened: connectedHead, review: ConnectedOfficeReviewSchema.optional(),
-}, closed);
-export const ConnectedOfficeRecoveryReadInputSchema = object({ source: OfficeSourceSchema, observedRevision: nonempty, observedSha256: OfficeHashSchema,
-    recovery: object({ id: changeId.optional() }, closed) }, closed);
-export const ConnectedOfficeRecoveryReadResultSchema = union([
-    object({ kind: literal('no_connected_recovery') }, closed),
-    object({ kind: literal('connected_recovery'), recovery: ConnectedOfficeRecoverySchema }, closed),
-]);
-export const ConnectedOfficeRecoveryDiscardInputSchema = object({ source: OfficeSourceSchema, observedRevision: nonempty, observedSha256: OfficeHashSchema,
-    discardRecovery: object({ id: changeId }, closed) }, closed);
-export const ConnectedOfficeRecoveryDiscardResultSchema = object({ kind: literal('connected_recovery_discarded') }, closed);
-
 export const OfficeChangeSchema = object({
     changeId, source: OfficeSourceSchema, before: version, after: version,
     changes: array(delta), consequences: array(delta), notices: array(nonempty),
@@ -99,9 +81,3 @@ export type OfficeEditOperation = ReturnType<typeof editOperation.parse>;
 export type ReplaceTextOperation = ReturnType<typeof replaceText.parse>;
 export type XlsxOperation = ReturnType<typeof setCells.parse>;
 export type XlsxValue = ReturnType<typeof value.parse>;
-
-export type ConnectedOfficeRecovery = ReturnType<typeof ConnectedOfficeRecoverySchema.parse>;
-export type ConnectedOfficeRecoveryReadInput = ReturnType<typeof ConnectedOfficeRecoveryReadInputSchema.parse>;
-export type ConnectedOfficeRecoveryReadResult = ReturnType<typeof ConnectedOfficeRecoveryReadResultSchema.parse>;
-export type ConnectedOfficeRecoveryDiscardInput = ReturnType<typeof ConnectedOfficeRecoveryDiscardInputSchema.parse>;
-export type ConnectedOfficeRecoveryDiscardResult = ReturnType<typeof ConnectedOfficeRecoveryDiscardResultSchema.parse>;
