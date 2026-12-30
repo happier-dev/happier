@@ -415,10 +415,11 @@ function organizationRequestsFor(kind: 'pin' | 'tags' | 'folder') {
         .filter(request => (request.body as { op?: { kind?: string } } | undefined)?.op?.kind === kind);
 }
 
-function expectSessionStoppedAt(serverId: string) {
+function expectSessionStoppedAt(serverId: string, reason: 'explicit_stop' | 'archive' = 'explicit_stop') {
     expect(network.requests.filter(request => request.method === RPC_METHODS.STOP_SESSION)).toEqual([
         expect.objectContaining({ serverUrl: `https://${serverId}.example`, token: credentials.token,
-            targetId: 'machine-1', payload: { sessionId: 'session-1', stopIntent: 'explicit_stop' } }),
+            targetId: 'machine-1', payload: { sessionId: 'session-1',
+                ...(reason === 'explicit_stop' ? { stopIntent: 'explicit_stop' } : {}) } }),
     ]);
 }
 
@@ -2965,7 +2966,7 @@ describe('/session/[id]/info', () => {
         expect(modalAlertSpy).not.toHaveBeenCalled();
         expect(modalConfirmSpy).not.toHaveBeenCalled();
         expect(requestsFor('/v2/sessions/session-1/archive')).toHaveLength(2);
-        expectSessionStoppedAt('server-b');
+        expectSessionStoppedAt('server-b', 'archive');
         expect(safeRouterBackSpy).not.toHaveBeenCalled();
     });
 
