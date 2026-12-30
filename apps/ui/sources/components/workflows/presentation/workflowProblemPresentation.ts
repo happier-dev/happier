@@ -946,6 +946,9 @@ export function describeKnownWorkflowRunFailure(
     if (code === 'session_reply_timeout') return present(null, {
         ...GENERIC_RUN_FAILURE, messageKey: 'workflows.problem.sessionReplyTimedOut',
     });
+    if (code === 'socket_connect_timeout') return present(null, {
+        ...GENERIC_RUN_FAILURE, messageKey: 'workflows.problem.homeConnectionTimedOut',
+    });
     const authorship = describeWorkflowSavedContentAuthorshipProblem(code);
     if (authorship !== null) return authorship;
     if (code === WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1) return {

@@ -1407,6 +1407,7 @@ export const en = {
         ...defaultWorkflowProblemCopy,
         preExecution: preExecutionProblemCopy,
         sessionReplyTimedOut: 'The agent didn’t reply in time.',
+        homeConnectionTimedOut: 'The connection to your Home timed out. Try again.',
         commandFailed: 'The command failed.',
         title: 'That did not work',
         waitingTitle: 'Not possible yet',

@@ -349,6 +349,12 @@ describe('workflowProblemPresentation', () => {
         });
     });
 
+    it('says that the connection to the Home timed out when a Run ends before its Session starts', () => {
+        expect(resolveWorkflowRunProblemPresentation({ state: 'failed', errorCode: 'socket_connect_timeout' })).toMatchObject({
+            message: 'workflows.problem.homeConnectionTimedOut', repair: 'none', accessibilitySemantics: 'alert',
+        });
+    });
+
     it('says that the computer was taken away from the person who started the Run', () => {
         expect(resolveWorkflowRunProblemPresentation({ state: 'failed', errorCode: 'machine_access_withdrawn' })).toMatchObject({
             message: 'session.machineNoLongerAvailable', repair: 'none', accessibilitySemantics: 'alert',
