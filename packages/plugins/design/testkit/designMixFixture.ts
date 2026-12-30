@@ -1,7 +1,7 @@
 import { DISCUSSION_ACTION_INPUT_SCHEMAS_V1 } from '@happier-dev/protocol/discussions/actions';
 import { expect } from 'vitest';
 import { computeSha256HexDigest, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import { DiscussionCreateResultV1Schema, DiscussionListResultV1Schema, DiscussionPostResultV1Schema, DiscussionReadResultV1Schema, DiscussionReplyInputV1Schema, SESSION_INPUT_HANDOFF_ACTION_ID_V1, type ActionExecutionOptions, type ActionsService, type CanvasEditDecisionInputV1Schema, type PluginAccountActionContext, type PrepareCanvasEditCandidateV1 } from '@happier-dev/plugin-sdk/actions';
+import { DiscussionCreateResultV1Schema, DiscussionListResultV1Schema, DiscussionPostResultV1Schema, DiscussionReadResultV1Schema, DiscussionReplyInputV1Schema, SESSION_INPUT_HANDOFF_ACTION_ID_V1, type ActionExecutionOptions, type ActionsService, type CanvasEditDecisionInputV1Schema, type PluginAccountActionContext, type PluginActionInputById, type PrepareCanvasEditCandidateV1 } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { StorageService } from '@happier-dev/plugin-sdk/storage';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -323,14 +323,14 @@ export async function createDesignMixFixture({ team = false, firstVariant = pinn
                         hasMoreOlder: false, messageSeq: messages.length, incomplete: false });
                 }
                 case SESSION_INPUT_HANDOFF_ACTION_ID_V1: {
-                    const input = value as ReturnType<typeof SessionInputHandoffInputV1Schema.parse>;
+                    const input = value as PluginActionInputById[typeof SESSION_INPUT_HANDOFF_ACTION_ID_V1];
                     return handoffActions.execute(id, input, options);
                 }
                 default: throw new Error(`Unexpected native action: ${id}`);
             }
         },
     } as ActionsService;
-    const storage = { account: { kv: { async get() { return null; } } } } as StorageService;
+    const storage = { account: { kv: { async get() { return null; } } } } as unknown as StorageService;
     const kit = await createPluginTestkit({ manifest, module: { activate, activateAccount }, services: { actions, storage, ...(designBuilds ? { designBuilds } : {}) } });
     return {
         invoke: (action: string, input: Parameters<typeof kit.invokeAction>[1],
@@ -348,7 +348,7 @@ export async function createDesignMixFixture({ team = false, firstVariant = pinn
             const runtime = kit.registration('composerAttachments', attachment.attachmentLocalId);
             if (!runtime?.resolveForDispatch) throw new Error('The selected references do not reach agent dispatch');
             const request = { sessionId: targetSession.sessionId, localId: 'pending', attachments: [
-                { instanceId: 'selection', key: attachment.value.key, value: attachment.value.value },
+                { instanceId: 'selection', key: attachment.value.key, value: attachment.value.value as JsonValue },
             ] };
             const context = { signal: new AbortController().signal } as PluginInvocationContext;
             return ComposerAttachmentResolveResultV1Schema.parse(await runtime.resolveForDispatch(request, context));
