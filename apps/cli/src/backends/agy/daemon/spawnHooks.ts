@@ -25,8 +25,9 @@ export const agyDaemonSpawnHooks: DaemonSpawnHooks = {
       timeoutMs: resolveAcpCatalogTransportHandler(config.transportProfile, 'agy').getInitTimeout(),
     });
     if (probe.kind === 'exited' && probe.status === 0) {
-      // Some installations print help to stderr. Generic top-level help is not ACP support.
-      if (/^Usage:\s+agy(?:\.exe)?\s+acp(?:\s|$)/mi.test(probe.stdout + '\n' + probe.stderr)) return { ok: true };
+      // Some installations print help to stderr, and Homebrew's wrapper execs the
+      // `antigravity` binary without overriding argv[0]. Generic top-level help is not ACP support.
+      if (/^Usage:\s+(?:agy|antigravity)(?:\.exe)?\s+acp(?:\s|$)/mi.test(probe.stdout + '\n' + probe.stderr)) return { ok: true };
     }
     return {
       ok: false,
