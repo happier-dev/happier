@@ -451,9 +451,9 @@ describe('parseClaudeScreenState — dialogs and editors', () => {
   it.each([
     ['switch model', 'Switch model?', ['Yes, switch', 'No, go back'], 'switchModelDialogVisible'],
     ['effort change', 'Change effort level?', ['Yes, switch to high', 'No, go back'], 'effortChangeDialogVisible'],
-  ] as const)('lets the cursor decide whether a complete %s dialog is quoted or open', (_name, title, [first, second], key) => {
+  ] as const)('distinguishes a complete %s transcript quote from an open dialog', (_name, title, [first, second], key) => {
     const dialog = [`  ${title}`, `  ❯ 1. ${first}`, `    2. ${second}`];
-    const quoted = parseClaudeScreenState([
+    const quotedScreen = [
       '● The dialog looks like this:',
       ...dialog,
       '',
@@ -461,9 +461,13 @@ describe('parseClaudeScreenState — dialogs and editors', () => {
       '❯ ',
       '────────────────────',
       '  ⏵⏵ auto mode on (shift+tab to cycle)',
-    ].join('\n'), { cursor: { x: 2, y: 6 } });
-    expect(quoted[key]).toBe(false);
-    expect(isClaudeScreenReadyForInput(quoted)).toBe(true);
+    ].join('\n');
+    for (const context of [{ cursor: { x: 2, y: 6 } }, undefined]) {
+      const quoted = parseClaudeScreenState(quotedScreen, context);
+      expect(quoted[key]).toBe(false);
+      expect(quoted.visibleDialogSelection).toBeNull();
+      expect(isClaudeScreenReadyForInput(quoted)).toBe(true);
+    }
 
     const open = parseClaudeScreenState(['────────────────────', ...dialog].join('\n'), { cursor: { x: 2, y: 2 } });
     expect(open[key]).toBe(true);
@@ -518,7 +522,7 @@ describe('parseClaudeScreenState — dialogs and editors', () => {
   it.each([
     ['empty', ['❯ '], { x: 2, y: 8 }, ''],
     ['multi-line', ['❯ first line', '  second line'], { x: 13, y: 9 }, 'first line\nsecond line'],
-  ] as const)('keeps a quoted unindexed chooser from hiding an %s composer that has the cursor', (_name, composer, cursor, content) => {
+  ] as const)('keeps a quoted unindexed chooser from hiding the %s composer that has the cursor', (_name, composer, cursor, content) => {
     const state = parseClaudeScreenState([
       '● The nudge looks like this:',
       '  Use Fable 5.1 at high effort by default?',
@@ -1096,6 +1100,20 @@ describe('parseClaudeScreenState — effort default nudge (Claude Code 2.1.274, 
     expect(resolveClaudeScreenInFlightSteerVeto(state)).toBe('effort_change_dialog');
   });
 
+  it('selects the active effort nudge below a numbered transcript quote', () => {
+    const quote = ['● Claude showed this menu:', '  Switch model?', '  ❯ 1. Yes, switch', '    2. No, go back'];
+    const rows = CLAUDE_2_1_274_EFFORT_DEFAULT_NUDGE.split('\n');
+    rows.splice(12, 0, ...quote);
+    const state = parseClaudeScreenState(rows.join('\n'), { cursor: { x: 3, y: 21 + quote.length } });
+    expect(state.switchModelDialogVisible).toBe(false);
+    expect(state.effortChangeDialogTarget).toBe('high');
+    expect(state.visibleDialogSelection?.options.map(({ label }) => label)).toEqual([
+      'Keep xhigh', 'Switch Fable 5.1 to high effort',
+    ]);
+    expect(state.userDraftPresent).toBe(false);
+    expect(isClaudeScreenReadyForInput(state)).toBe(false);
+  });
+
   it('still recognizes the nudge after focus moves to the last option', () => {
     const lastFocused = CLAUDE_2_1_274_EFFORT_DEFAULT_NUDGE
       .replace('❯', ' ')
@@ -1173,6 +1191,27 @@ describe('parseClaudeScreenState — effort default nudge (Claude Code 2.1.274, 
 });
 
 describe('parseClaudeScreenState — heavy-session resume choice dialog', () => {
+  it.each([
+    [CLAUDE_HEAVY_SESSION_RESUME_DIALOG, 'resumeChoiceDialogVisible'],
+    [[
+      'Session paused',
+      "Fable 5's safeguards flagged this message.",
+      '❯ 1. Switch to Opus 4.8',
+      '  2. Edit prompt and retry with Fable 5',
+    ].join('\n'), 'safeguardPauseDialogVisible'],
+  ] as const)('leaves a quoted native chooser in the transcript when another menu opens', (quote, key) => {
+    const rows = [
+      '● Claude showed this menu:', quote, '', '▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔', 'Reset the cache?',
+      '❯ 1. Yes, reset it', '  2. No, go back',
+    ].join('\n').split('\n');
+    const state = parseClaudeScreenState(rows.join('\n'), { cursor: { x: 2, y: rows.length - 2 } });
+    expect(state[key]).toBe(false);
+    expect(state.unrecognizedConfirmationDialog?.options.map(({ label }) => label)).toEqual([
+      'Yes, reset it', 'No, go back',
+    ]);
+    expect(isClaudeScreenReadyForInput(state)).toBe(false);
+  });
+
   it('recognizes the resume-choice interstitial and maps its selectable options', () => {
     const state = parseClaudeScreenState(CLAUDE_HEAVY_SESSION_RESUME_DIALOG);
     expect(state.resumeChoiceDialogVisible).toBe(true);
@@ -1540,8 +1579,8 @@ describe('parseClaudeScreenState — unrecognized confirmation dialogs (P-B fail
     expect(cursorElsewhere.unrecognizedConfirmationDialogVisible).toBe(true);
 
     const cursorUnavailable = parseClaudeScreenState(screen);
-    expect(cursorUnavailable.unrecognizedConfirmationDialogVisible).toBe(true);
-    expect(resolveClaudeScreenInFlightSteerVeto(cursorUnavailable)).toBe('unrecognized_confirmation_dialog');
+    expect(cursorUnavailable.unrecognizedConfirmationDialogVisible).toBe(false);
+    expect(resolveClaudeScreenInFlightSteerVeto(cursorUnavailable)).toBeNull();
   });
 
   it('vetoes in-flight steering on an unrecognized confirmation dialog (typed text would answer it)', () => {

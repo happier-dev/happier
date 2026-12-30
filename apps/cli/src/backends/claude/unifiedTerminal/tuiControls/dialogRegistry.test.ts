@@ -100,6 +100,20 @@ describe('Claude unified recognized dialog registry', () => {
     expect(new Set(CLAUDE_UNIFIED_RECOGNIZED_DIALOG_REGISTRY.map((entry) => entry.detectorStateKey)).size).toBe(6);
   });
 
+  it('does not send a guessed shortcut when the visible switch confirmation is missing', () => {
+    const screen = parseClaudeScreenState([
+      'Switch model?',
+      '❯ 1. No, go back',
+      '  2. Open model preferences',
+    ].join('\n'));
+    const dialog = resolveClaudeUnifiedVisibleDialog(screen);
+
+    expect(dialog?.options).toEqual(expect.arrayContaining([
+      expect.objectContaining({ choice: 'confirm', answer: { kind: 'unavailable' } }),
+      expect.objectContaining({ choice: 'cancel', answer: { kind: 'literal', text: '1' } }),
+    ]));
+  });
+
   it('derives effort choices and answer recipes from parsed screen state without re-matching text', () => {
     const visible = resolveClaudeUnifiedVisibleDialog(parseClaudeScreenState(EFFORT_DIALOG));
 

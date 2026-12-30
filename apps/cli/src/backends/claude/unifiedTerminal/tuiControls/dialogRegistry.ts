@@ -1,4 +1,10 @@
-import { CLAUDE_WORKSPACE_TRUST_LABELS, type ClaudeScreenState } from './screenState';
+import {
+  CLAUDE_SWITCH_MODEL_LABELS,
+  CLAUDE_WORKSPACE_TRUST_LABELS,
+  RESUME_CHOICE_FROM_SUMMARY_OPTION,
+  RESUME_CHOICE_FULL_SESSION_OPTION,
+  type ClaudeScreenState,
+} from './screenState';
 import type { StructuredQuestionLike } from '@happier-dev/protocol';
 import type { ClaudeNativePermissionPresentation } from './nativePermissionScreen';
 
@@ -138,7 +144,6 @@ function option(
 
 function resolveSelectionAnswer(
   state: ClaudeScreenState,
-  fallbackText: string | null,
   matchers: readonly RegExp[],
 ): ClaudeUnifiedDialogOption['answer'] {
   const presentation = state.visibleDialogSelection;
@@ -146,9 +151,7 @@ function resolveSelectionAnswer(
     matchers.some((matcher) => matcher.test(candidate.label.trim()))
   ));
   if (!presentation || matches?.length !== 1) {
-    return fallbackText !== null && presentation?.kind !== 'focused'
-      ? { kind: 'literal', text: fallbackText }
-      : { kind: 'unavailable' };
+    return { kind: 'unavailable' };
   }
   const match = matches[0]!;
   return presentation.kind === 'indexed' && match.shortcut
@@ -183,8 +186,8 @@ export const CLAUDE_UNIFIED_RECOGNIZED_DIALOG_REGISTRY: readonly ClaudeUnifiedRe
     header: 'Claude model',
     question: 'Claude is asking whether to switch models.',
     options: (state) => [
-      option('confirm', 'Switch model', 'Confirm Claude\'s model switch.', resolveSelectionAnswer(state, '1', [/^yes\b.*\bswitch\b/iu])),
-      option('cancel', 'Keep current model', 'Dismiss the model switch.', resolveSelectionAnswer(state, '2', [/^no\b/iu, /^keep\b/iu, /^cancel\b/iu])),
+      option('confirm', 'Switch model', 'Confirm Claude\'s model switch.', resolveSelectionAnswer(state, [CLAUDE_SWITCH_MODEL_LABELS.confirm])),
+      option('cancel', 'Keep current model', 'Dismiss the model switch.', resolveSelectionAnswer(state, [CLAUDE_SWITCH_MODEL_LABELS.cancel])),
     ],
   },
   {
@@ -218,23 +221,23 @@ export const CLAUDE_UNIFIED_RECOGNIZED_DIALOG_REGISTRY: readonly ClaudeUnifiedRe
     header: 'Claude resume',
     question: 'How should Claude resume this session?',
     options: (state) => [
-      option('resume_from_summary', 'Resume from summary', 'Resume faster from Claude\'s saved summary.', resolveSelectionAnswer(state, '1', [/^resume from summary\b/iu])),
+      option('resume_from_summary', 'Resume from summary', 'Resume faster from Claude\'s saved summary.', resolveSelectionAnswer(state, [RESUME_CHOICE_FROM_SUMMARY_OPTION])),
       option(
         'always_resume_from_summary',
         'Always resume from summary',
         'Resume from Claude\'s saved summary now and remember this choice.',
-        resolveSelectionAnswer(state, '1', [/^resume from summary\b/iu]),
+        resolveSelectionAnswer(state, [RESUME_CHOICE_FROM_SUMMARY_OPTION]),
         {
           settingId: 'claudeUnifiedTerminalResumeChoice',
           value: 'resume_from_summary',
         },
       ),
-      option('resume_full_session', 'Resume full session', 'Load the full session context.', resolveSelectionAnswer(state, '2', [/^resume full session\b/iu])),
+      option('resume_full_session', 'Resume full session', 'Load the full session context.', resolveSelectionAnswer(state, [RESUME_CHOICE_FULL_SESSION_OPTION])),
       option(
         'always_resume_full_session',
         'Always resume full session',
         'Load the full session context now and remember this choice.',
-        resolveSelectionAnswer(state, '2', [/^resume full session\b/iu]),
+        resolveSelectionAnswer(state, [RESUME_CHOICE_FULL_SESSION_OPTION]),
         {
           settingId: 'claudeUnifiedTerminalResumeChoice',
           value: 'resume_full_session',
@@ -250,13 +253,13 @@ export const CLAUDE_UNIFIED_RECOGNIZED_DIALOG_REGISTRY: readonly ClaudeUnifiedRe
     requestReason: 'claude_unified_terminal_safeguard_choice',
     header: 'Claude paused',
     question: 'How should Claude continue?',
-    options: (state) => state.safeguardPauseDialogOptions.map((dialogOption, index) => option(
+    options: (state) => state.safeguardPauseDialogOptions.map((dialogOption) => option(
       dialogOption.choice,
       dialogOption.label,
       dialogOption.choice === 'switch_model'
         ? 'Send Claude the chooser option to switch models and continue.'
         : 'Send Claude the chooser option to edit the prompt and retry.',
-      resolveSelectionAnswer(state, String(index + 1), [exactLabelMatcher(dialogOption.label)]),
+      resolveSelectionAnswer(state, [exactLabelMatcher(dialogOption.label)]),
     )),
   },
   {
@@ -274,9 +277,9 @@ export const CLAUDE_UNIFIED_RECOGNIZED_DIALOG_REGISTRY: readonly ClaudeUnifiedRe
           'confirm',
           target ? `Switch to ${target}` : 'Change effort',
           'Apply the effort-level change in Claude.',
-          resolveSelectionAnswer(state, '1', [/^yes\b.*(?:switch|change)/iu, /^switch\b/iu]),
+          resolveSelectionAnswer(state, [/^yes\b.*(?:switch|change)/iu, /^switch\b/iu]),
         ),
-        option('cancel', 'Keep current effort', 'Dismiss the effort-level change.', resolveSelectionAnswer(state, '2', [/^no\b/iu, /^keep\b/iu, /^cancel\b/iu])),
+        option('cancel', 'Keep current effort', 'Dismiss the effort-level change.', resolveSelectionAnswer(state, [/^no\b/iu, /^keep\b/iu, /^cancel\b/iu])),
       ];
     },
   },
@@ -293,8 +296,8 @@ export const CLAUDE_UNIFIED_RECOGNIZED_DIALOG_REGISTRY: readonly ClaudeUnifiedRe
     header: 'Trust this folder',
     question: 'Claude needs your permission to trust and run code from this folder.',
     options: (state) => {
-      const accept = resolveSelectionAnswer(state, null, [CLAUDE_WORKSPACE_TRUST_LABELS.accept]);
-      const reject = resolveSelectionAnswer(state, null, [CLAUDE_WORKSPACE_TRUST_LABELS.reject]);
+      const accept = resolveSelectionAnswer(state, [CLAUDE_WORKSPACE_TRUST_LABELS.accept]);
+      const reject = resolveSelectionAnswer(state, [CLAUDE_WORKSPACE_TRUST_LABELS.reject]);
       if (accept.kind === 'unavailable' || reject.kind === 'unavailable') return [];
       return [
         option('trust_once', 'Trust and proceed', 'Trust this workspace for this prompt.', accept),
