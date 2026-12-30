@@ -13,6 +13,7 @@ import { resolveAgentRequestKind } from '@/utils/sessions/permissions/permission
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import {
     hasClaudeUnifiedOpenTerminalSecondaryAction,
+    hasClaudeUnifiedTerminalOnlyOptions,
     isClaudeUnifiedOpenTerminalNotice,
     resolveClaudeUnifiedDialogQuestionPresentation,
 } from './resolveClaudeUnifiedDialogQuestionPresentation';
@@ -662,8 +663,8 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, sessionId,
                 ) : hasAttachedTerminalSecondaryAction
                     && isRunning
                     && canApprovePermissions
-                    // The choices below can be answered here, so nobody needs to go to Herdr.
-                    && attachedSessionTerminal.unavailableReason !== 'open_in_herdr'
+                    && (attachedSessionTerminal.unavailableReason !== 'open_in_herdr'
+                        || hasClaudeUnifiedTerminalOnlyOptions(input?.happierDialog))
                     && attachedTerminalUnavailableMessage ? (
                     <Text
                         testID="ask-user-question.attached-terminal-unavailable"

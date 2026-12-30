@@ -20,6 +20,15 @@ const EFFORT_DIALOG = [
   '  2. No, go back',
 ].join('\n');
 
+const PARTIALLY_ANSWERABLE_EFFORT_DIALOG = [
+  'Change effort level?',
+  'Switching to high means the full history gets re-read before Claude can continue.',
+  '  Use high from now on',
+  '❯ Keep current effort',
+  '',
+  'Enter to confirm · Esc to cancel',
+].join('\n');
+
 const SAFEGUARD_DIALOG = [
   'Session paused',
   'Fable 5\'s safeguards flagged this message.',
@@ -425,6 +434,29 @@ describe('createClaudeUnifiedDialogChoiceScreenProbe', () => {
     });
   });
 
+  it('keeps the verified choice usable when another choice requires the terminal', async () => {
+    const dialog = PARTIALLY_ANSWERABLE_EFFORT_DIALOG;
+    const { client, port, probe } = createHarness({ captures: [dialog, dialog, dialog, IDLE] });
+
+    await expect(probe.probe()).resolves.toEqual({ kind: 'request_published', dialogId: 'effort_change' });
+    expect(client.getAgentStateSnapshot().requests.claude_dialog_choice_1).toMatchObject({
+      arguments: {
+        happierDialog: { kind: 'recognized', dialogId: 'effort_change', secondaryAction: 'open_terminal', hasTerminalOnlyOptions: true },
+        questions: [{ options: [{ choice: 'cancel' }] }],
+      },
+    });
+
+    await client.rpcHandlerManager.getHandler('permission')?.({
+      id: 'claude_dialog_choice_1',
+      approved: true,
+      answers: { [CLAUDE_UNIFIED_DIALOG_CHOICE_QUESTION]: 'cancel' },
+    });
+    await vi.waitFor(() => expect(port.sentKeys).toEqual(['Enter']));
+    expect(client.getAgentStateSnapshot().completedRequests.claude_dialog_choice_1).toMatchObject({
+      status: 'approved', dialogId: 'effort_change', dialogChoice: 'cancel',
+    });
+  });
+
   it('replaces an inherited stale dialog request when the restarted runner observes a new dialog', async () => {
     const { client, probe } = createHarness({
       captures: [EFFORT_DIALOG, EFFORT_DIALOG],
@@ -810,12 +842,12 @@ describe('createClaudeUnifiedDialogChoiceScreenProbe', () => {
     expect(Object.keys(client.getAgentStateSnapshot().requests)).toEqual(['claude_dialog_choice_1']);
   });
 
-  it('fails a freeform answer closed with a typed cancellation instead of an opaque throw', async () => {
-    // F4: selection-only dialogs cannot accept a freeform "Other" answer. It must resolve as a
-    // typed cancellation (fail closed), not throw an opaque permission_response_failed error, and must
-    // never type stray bytes into the terminal.
+  it.each([
+    ['freeform answer', EFFORT_DIALOG, 'Something else entirely'],
+    ['terminal-only choice', PARTIALLY_ANSWERABLE_EFFORT_DIALOG, 'confirm'],
+  ])('does not send an unsupported %s to the terminal', async (_, dialog, answer) => {
     const { client, port, probe } = createHarness({
-      captures: [EFFORT_DIALOG, EFFORT_DIALOG, IDLE],
+      captures: [dialog, dialog, IDLE],
     });
 
     await expect(probe.probe()).resolves.toEqual({ kind: 'request_published', dialogId: 'effort_change' });
@@ -823,7 +855,7 @@ describe('createClaudeUnifiedDialogChoiceScreenProbe', () => {
     const result = await client.rpcHandlerManager.getHandler('permission')?.({
       id: 'claude_dialog_choice_1',
       approved: true,
-      answers: { [CLAUDE_UNIFIED_DIALOG_CHOICE_QUESTION]: 'Something else entirely' },
+      answers: { [CLAUDE_UNIFIED_DIALOG_CHOICE_QUESTION]: answer },
     });
 
     expect(result).toMatchObject({ ok: true });

@@ -223,13 +223,13 @@ describe('Claude unified recognized dialog registry', () => {
       'Change effort level?',
       'Switching to high means the full history gets re-read before Claude can continue.',
       '❯ Use high from now on',
-      '  Keep current effort',
+      '  Leave it as it is',
       '',
       'Enter to confirm · Esc to cancel',
     ].join('\n')));
     expect(dialog).toMatchObject({
       dialogId: 'effort_change',
-      options: [{ choice: 'confirm', answer: { kind: 'unavailable' } }, { choice: 'cancel', answer: { kind: 'selection' } }],
+      options: [{ choice: 'confirm', answer: { kind: 'unavailable' } }, { choice: 'cancel', answer: { kind: 'unavailable' } }],
     });
     expect(buildClaudeUnifiedDialogQuestionInput(dialog!)).toMatchObject({
       happierDialog: { kind: 'unrecognized', mode: 'notice', action: 'open_terminal' },

@@ -379,23 +379,31 @@ describe('AskUserQuestionView', () => {
         expect(screen.findByProps({ testID: 'ask-user-question.submit' })).toBeTruthy();
     });
 
-    it('does not send people to Herdr when the choices can be answered here', async () => {
+    it.each([false, true])('shows Herdr guidance only when some choices require the terminal (%s)', async (hasTerminalOnlyOptions) => {
         attachedSessionTerminalAvailable = false;
         attachedSessionTerminalUnavailableReason = 'open_in_herdr';
         const screen = await renderView(makeTool({
             input: {
-                happierDialog: { kind: 'recognized', dialogId: 'ask_user_question', secondaryAction: 'open_terminal' },
+                happierDialog: {
+                    kind: 'recognized', dialogId: 'effort_change', secondaryAction: 'open_terminal',
+                    ...(hasTerminalOnlyOptions ? { hasTerminalOnlyOptions: true } : {}),
+                },
                 questions: [{
-                    header: 'Probe',
-                    question: 'Which probe color?',
+                    header: 'Claude effort',
+                    question: 'Change effort level?',
                     multiSelect: false,
-                    options: [{ label: 'Amber', description: '' }],
+                    options: [{ choice: 'cancel', label: 'Keep current effort', description: '' }],
                 }],
             },
         }));
 
         expect(screen.findByProps({ testID: 'ask-user-question.option:0:0' })).toBeTruthy();
-        expect(screen.findAllByProps({ testID: 'ask-user-question.attached-terminal-unavailable' })).toHaveLength(0);
+        if (hasTerminalOnlyOptions) {
+            expect(screen.findByProps({ testID: 'ask-user-question.attached-terminal-unavailable' }).props.children)
+                .toBe('tools.askUserQuestion.claudeDialogNotice.openInHerdr');
+        } else {
+            expect(screen.findAllByProps({ testID: 'ask-user-question.attached-terminal-unavailable' })).toHaveLength(0);
+        }
     });
 
     it('keeps recognized dialog choices answerable while exposing attached-terminal navigation', async () => {
