@@ -107,7 +107,7 @@ function queryLocatorExpression(selector: string | ParsedLocator): string {
 }
 
 function credentialElementExpression(locator: ParsedLocator): string {
-  return `(${synthesizeLocatorTargetExpression(locator, true, false, true)}.element ?? null)`;
+  return `(${synthesizeLocatorTargetExpression(locator, true)}.element ?? null)`;
 }
 
 function waitForLocatorExpression(selector: string | ParsedLocator, condition: unknown): string {
@@ -519,9 +519,11 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
       const locator = evaluateValue(await dispatchPageCommand(handle, 'Runtime.callFunctionOn', {
         objectId, returnByValue: true, silent: true,
         functionDeclaration: `function() {
-          if (this.id) { const selector = '#' + CSS.escape(this.id); if (document.querySelectorAll(selector).length === 1) return selector; }
+          const names = selector => (${resolveBrowserPointerTarget.toString()})(
+            Array.from(document.querySelectorAll(selector)), el => getComputedStyle(el).visibility, true).element === this;
+          if (this.id) { const selector = '#' + CSS.escape(this.id); if (names(selector)) return selector; }
           const id = Element.prototype.getAttribute.call(this, 'data-testid');
-          if (id) { const selector = '[data-testid="' + CSS.escape(id) + '"]'; if (document.querySelectorAll(selector).length === 1) return selector; }
+          if (id) { const selector = '[data-testid="' + CSS.escape(id) + '"]'; if (names(selector)) return selector; }
           return null;
         }`,
       }));
@@ -802,7 +804,7 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
           }
           // Reuse snapshot's isolated-world identity producer for the exact queried input.
           // Discovery proves the node, frame and document; focus is proved at delivery.
-          const focusedCredentialTarget = r?.count === 1 && Array.isArray(r.elements)
+          const focusedCredentialTarget = r && Array.isArray(r.elements)
             && r.elements.some(element => ['input', 'textarea'].includes(String(record(element)?.tag)))
             ? await readFocusedCredentialTarget(query, selector) : undefined;
           return {

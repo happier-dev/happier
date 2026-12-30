@@ -289,11 +289,10 @@ export function prepareBrowserFieldValue(
 export function resolveBrowserPointerTarget<E extends Readonly<{
   getClientRects(): ArrayLike<Readonly<{ width: number; height: number }>>;
 }>>(elements: readonly E[], readVisibility: (element: E) => string, allowHidden: boolean,
-  locator?: ParsedLocator, legacyFirstMatch = false, requireUniqueMatch = false):
+  locator?: ParsedLocator, legacyFirstMatch = false):
     | Readonly<{ element: E; fragmentIndex: number | null }>
     | Readonly<{ errorCode: 'selector_ambiguous' | 'selector_not_found' }> {
   const snapshotIdentity = locator?.strategy === 'role' && locator.context !== undefined;
-  if (requireUniqueMatch && elements.length > 1) return { errorCode: 'selector_ambiguous' };
   if (!snapshotIdentity && legacyFirstMatch && elements[0]) return { element: elements[0], fragmentIndex: null };
   let target: Readonly<{ element: E; fragmentIndex: number }> | null = null;
   for (const element of elements) {

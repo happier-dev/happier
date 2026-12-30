@@ -15,8 +15,8 @@ export function synthesizeLocatorElementsExpression(locator: ParsedLocator, allo
 }
 
 /** Shared page expression for command targets, including protected snapshot identities. */
-export function synthesizeLocatorTargetExpression(locator: ParsedLocator, allowHidden: boolean, legacyFirstMatch = false, requireUniqueMatch = false): string {
+export function synthesizeLocatorTargetExpression(locator: ParsedLocator, allowHidden: boolean, legacyFirstMatch = false): string {
   return `(${resolveBrowserPointerTarget.toString()})(
     ${synthesizeLocatorElementsExpression(locator)}, el => getComputedStyle(el).visibility, ${allowHidden},
-    ${JSON.stringify(locator)}, ${legacyFirstMatch}, ${requireUniqueMatch})`;
+    ${JSON.stringify(locator)}, ${legacyFirstMatch})`;
 }

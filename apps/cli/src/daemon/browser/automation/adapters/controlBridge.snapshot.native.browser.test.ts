@@ -771,7 +771,18 @@ it.skipIf(!executable)('shows safe row identities in the serialized Agent Action
                         .toEqual({ status: 'refused', code: 'target_changed' });
                     expect(await evaluateProtected('[...document.querySelectorAll("input")].map(e => e.value)')).toEqual(['', '']);
                 } finally { await duplicate.finish(); }
-                await evaluateProtected('document.querySelector("input:last-child").remove()');
+                await evaluateProtected('document.querySelector("input:last-child").style.display = "none"');
+                expect.soft(await readFocusedCredentialTarget(installedView)).toEqual(identity);
+                expect.soft(await transport.dispatchPageQuery({
+                    ...installedView, actionKind: 'queryElements', navigationGeneration: identity.navigationGeneration,
+                    payload: { locator: '#secret' },
+                })).toMatchObject({ ok: true, data: { count: 2, focusedCredentialTarget: identity } });
+                const besideHidden = await prepare();
+                try {
+                    expect.soft(await besideHidden.fill(new TextEncoder().encode('fixture-value'))).toEqual({ status: 'filled', code: 'filled' });
+                    expect.soft(await evaluateProtected('[...document.querySelectorAll("input")].map(e => e.value)')).toEqual(['fixture-value', '']);
+                } finally { await besideHidden.finish(); }
+                await evaluateProtected('document.querySelector("input:last-child").remove(); document.querySelector("#secret").value = ""');
                 const unique = await prepare();
                 try {
                     expect(await unique.fill(new TextEncoder().encode('fixture-value'))).toEqual({ status: 'filled', code: 'filled' });
