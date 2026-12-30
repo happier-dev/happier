@@ -1948,6 +1948,11 @@ it("starts an encrypted guest's Run in their own Session on the account they nam
     });
   } });
   const { home, serverId, features } = fixture;
+  const runtime = await createAdmittedPluginRuntimeFixture({
+    controller: pluginReloadController,
+    runtimeOptions: { pluginIds: ['happier.agent.codex'] },
+  });
+  fixture.cleanups.push(() => runtime.dispose());
   await serveOwnProcess(fixture, guest, sessionId, () => sessionCalls!);
   const device = await openGuestDevice(fixture, guest, createExecutor, bootstrap, rpc => {
     registerCapabilitiesHandlers(rpc);
