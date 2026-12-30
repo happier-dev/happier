@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 import { expect, it } from 'vitest';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import type { MachineAgentIsolationStatusV1 } from '@happier-dev/protocol';
+import type { SessionTurnMutationV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { encodeRunnerDaemonPluginServiceWireValueV1 } from '../process/agentRuntimeDaemonPluginServicesProtocol';
 import { AgentRuntimeDaemonServiceResponseV1Schema } from '../process/agentRuntimeDaemonServiceProtocol';
 import { dispatchCurrentRunnerDaemonPluginService } from '../process/agentRuntimeDaemonServiceAuthorityClient';
@@ -11,6 +12,7 @@ import { assertHostRequesterExecutionAdmissionForHost } from '@/daemon/agentIsol
 import { readAgentIsolationSnapshot } from '@/daemon/agentIsolation/agentIsolationPolicy';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { createAgentSessionRunnerFactoryBinding } from '@/plugins/runtime/runner/agentSessionRunnerFactoryBinding';
+import { createSessionTurnLifecycle } from '../turn/lifecycle';
 import { classifyPrimarySessionRuntimeIssue, readSessionPreparationFailureDiagnostic } from './classifyPrimarySessionRuntimeIssue';
 
 it('preserves the isolation admission refusal through runner transport and retained Session presentation without another admission', async () => {
@@ -66,9 +68,16 @@ it('preserves the isolation admission refusal through runner transport and retai
       expect(diagnostic.originalCode).toBe('agent_isolation_unavailable');
       const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error: refusal, occurredAt: 100 });
       expect(issue).toMatchObject({ code: 'agent_isolation_unavailable', source: 'dependency_failure',
-        sanitizedPreview: expect.any(String) });
-      expect(classifyPrimarySessionRuntimeIssue({ cause: 'session_error', occurredAt: 100,
-        error: { code: issue.code, details: { v: 1, source: issue.source } } })).toEqual(issue);
+        sanitizedPreview: expect.any(String), failureCause: {
+          phase: 'client_start',
+          preparationCause: { code: 'agent_isolation_unavailable' },
+        } });
+      const mutations: SessionTurnMutationV1[] = [];
+      const lifecycle = createSessionTurnLifecycle({
+        session: { sessionId: authority.sessionId, enqueueSessionTurnMutation: async mutation => { mutations.push(mutation); } },
+      });
+      await lifecycle.failTurn({ allocateWhenIdle: true, issue, occurredAt: 100 });
+      expect(mutations.find(mutation => mutation.action === 'fail')).toMatchObject({ issue });
       expect({ admissions, launches }).toEqual({ admissions: 1, launches: 0 });
       for (const ready of [true, false]) {
         enabled = ready;
