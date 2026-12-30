@@ -364,9 +364,16 @@ async function createHarness(startupFailure?: Error,
     setExitObserver: (observer: (pid: number, exit: ChildExit) => Promise<void>) => { observeExit = observer; },
     releaseAll: () => { for (const release of releaseSessions.splice(0)) release(); },
     /** Daemon restart: hand the reattached Sessions of a live host to this daemon's session host. */
-    adoptReattached: (sessions: readonly TrackedSession[], isCurrentHost?: (tracked: TrackedSession) => boolean) =>
+    adoptReattached: (
+      sessions: readonly TrackedSession[],
+      isCurrentHost?: (tracked: TrackedSession) => boolean,
+      onPersistedLifecycleRead?: () => void,
+    ) =>
       sessionHost.adoptReattachedSessions({ trackedSessions: sessions, observeExit: onChildExited,
-        readPersistedLifecycle: async () => ({ metadata: {}, archivedAt: null }),
+        readPersistedLifecycle: async () => {
+          onPersistedLifecycleRead?.();
+          return { metadata: {}, archivedAt: null };
+        },
         stopReattachedSession: async () => { throw new Error('Unexpected Stop for a continuing Session'); },
         ...(isCurrentHost ? { isCurrentHost } : {}) }),
   };
@@ -3090,9 +3097,12 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
       return buildTrackedSessionFromMarker({ marker, startedByFallback: 'daemon', reattachedFromDiskMarker: true,
         spawnOptions: { directory: testHome } });
     };
-    const adopt = (daemon: Awaited<ReturnType<typeof createHarness>>, tracked: TrackedSession) => {
+    const adopt = async (daemon: Awaited<ReturnType<typeof createHarness>>, tracked: TrackedSession) => {
+      const observedByDaemon = Promise.withResolvers<void>();
       daemon.tracked.set(tracked.trackingKey, tracked);
-      expect(daemon.adoptReattached([tracked], isCurrent)).toBe(1);
+      expect(daemon.adoptReattached([tracked], isCurrent, observedByDaemon.resolve)).toBe(1);
+      // Reconciliation reads lifecycle only after the actual host watcher is admitted.
+      await observedByDaemon.promise;
     };
 
     let stored = createTestMetadata({ startedBy: 'daemon', hostPid: process.pid, path: testHome,
@@ -3174,7 +3184,7 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
         expect(resolveTrackedProcessVersionState(reattached, currentIdentity)).toBe(npm ? 'current' : 'unknown');
         for (const socket of hostSockets) socket.destroy();
         const restarted = await createHarness();
-        adopt(restarted, reattached);
+        await adopt(restarted, reattached);
         expect(restarted.sessionHost.isCurrentHostProcess?.(process.pid)).toBe(true);
         expect(runningHost.exit).not.toHaveBeenCalled();
       }
