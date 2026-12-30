@@ -108,6 +108,22 @@ describe('the sheets', () => {
     });
 });
 
+describe('a Preset in front', () => {
+    it('opens the Preset for a person who may change it', async () => {
+        const openPreset = vi.fn();
+        const screen = await renderRow([chose('preset', 30), chose('project', 5), chose('member', 20)], { places: { openPreset } });
+        await openWhy(screen);
+        expect(screen.findByTestId('row.useMine')).toBeTruthy();
+        await screen.pressByTestIdAsync('row.openPreset');
+        expect(openPreset).toHaveBeenCalledOnce();
+        await screen.unmount();
+
+        const shared = await renderRow([chose('preset', 30), chose('member', 20)]);
+        await openWhy(shared);
+        expect(shared.findByTestId('row.openPreset')).toBeNull();
+    });
+});
+
 it('gives a value nobody can change here no button to press', async () => {
     const screen = await renderRow([chose('team', 15)], { shared: true, canEdit: false, own: { state: 'chosen', value: after(15) } });
     expect(screen.findByTestId('row')?.props.onPress).toBeUndefined();

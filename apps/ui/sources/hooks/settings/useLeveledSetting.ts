@@ -7,7 +7,7 @@ import { safeParse } from 'zod/mini';
 import { LEVELED_SETTINGS_V1, readLeveledSettingChoiceV1, type LeveledSettingIdV1, type LeveledSettingValueV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
 import {
     buildManagedSessionDefaultsContext, projectManagedSessionDefaultsLayers, resolveLeveledSettingV1,
-    resolveManagedSessionDefaultsTeamId, type LeveledSettingDecisionV1, type ManagedSessionDefaultsContext,
+    resolveManagedSessionDefaultsTeamId, type LeveledSettingDecisionV1, type LeveledSettingNearerLayerV1, type ManagedSessionDefaultsContext,
     type ManagedSessionDefaultsV1,
 } from '@happier-dev/protocol/teams/managedDefaults';
 
@@ -37,7 +37,9 @@ export type LeveledSettingPlace =
     | Readonly<{ kind: 'group'; serverId: string; teamId: string; groupId: string }>
     | Readonly<{ kind: 'home'; serverId: string }>;
 
-type Names = Readonly<{ projectName?: string; teamName?: string; organization?: string }>;
+type Names = Readonly<{ projectName?: string; teamName?: string; organization?: string;
+    /** What the person calls what a nearer choice was authored on. */
+    presetName?: string; crewName?: string; roleName?: string; botName?: string }>;
 type Own<Value> = Readonly<{ state: 'unset' } | { state: 'unreadable' } | { state: 'chosen'; value: Value }>;
 type Candidate<Value> = Readonly<{ source: LeveledSettingDecisionV1<Value>['source']; names: Names }
     & ({ value: Value } | { unreadable: true })>;
@@ -87,9 +89,12 @@ function domainFailure(failure: HomeDomainFailure<string>): Error & ActionExecut
     return createActionExecuteFailureError({ ok: false, errorCode, error: errorCode, requestId, effectAttempted, failureCause, details });
 }
 
-function candidatesFor<Id extends LeveledSettingIdV1>(context: ManagedSessionDefaultsContext, id: Id, names: Names) {
+/** Everything somebody chose where this counts, nearest first, with what ships last. */
+export function leveledSettingCandidates<Id extends LeveledSettingIdV1>(context: ManagedSessionDefaultsContext, id: Id, names: Names,
+    nearer: readonly LeveledSettingNearerLayerV1[] = []) {
     type Value = LeveledSettingValueV1<Id>;
-    const candidates = projectManagedSessionDefaultsLayers({ ...context, agentTargetKey: '' }).layers.flatMap<Candidate<Value>>(layer => {
+    const candidates = projectManagedSessionDefaultsLayers({ ...context, agentTargetKey: '',
+        nearerChoices: Object.fromEntries(nearer.map(({ source, settings }) => [source, { settings }])) }).layers.flatMap<Candidate<Value>>(layer => {
         if (layer.source === 'explicit') return [];
         const choice = readLeveledSettingChoiceV1(layer.defaults?.settings, id);
         if (layer.readFailure || choice?.ok === false) return [{ source: layer.source, names, unreadable: true }];
@@ -267,7 +272,7 @@ export function useLeveledSetting<Id extends LeveledSettingIdV1>(id: Id, place: 
         }
     };
     return {
-        status, own, counts, next, candidates: candidatesFor(admittedContext, id, names), names, lock: counts.lock,
+        status, own, counts, next, candidates: leveledSettingCandidates(admittedContext, id, names), names, lock: counts.lock,
         canEdit: write !== null, saving: savingKey === intentKey, failure: refusal?.key === intentKey ? refusal.failure : null,
         binding: placeSource === 'team' && own.state === 'chosen' ? { fixed: teamFixed, setFixed: fixed => save({ fixed }) } : null,
         choose: value => save({ value }), reset: () => save({ value: undefined }), retry: async () => { if (refusal?.key === intentKey) await save(refusal.intent); },

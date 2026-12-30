@@ -1,12 +1,11 @@
 import * as React from 'react';
 import { COORDINATOR_KEEP_VALUES } from '@happier-dev/protocol/account/settings/accountSettings';
-import { useShallow } from 'zustand/react/shallow';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SessionCoordinatorEnableResultV1Schema } from '@happier-dev/protocol/sessions/follow/sessionCoordinatorActionsV1';
 import { suggestSessionCoordinatorManagerV1, type SessionCoordinatorRuleCensusV1 } from '@happier-dev/protocol/sessions/follow/sessionCoordinatorSetupV1';
-import { useManagedSessionDefaults } from '@/hooks/teams/useManagedSessionDefaults';
+import { useSessionManagedDefaults } from '@/hooks/session/useSessionManagedDefaults';
 import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import type { QualifiedProjectKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
@@ -42,7 +41,6 @@ import { leaveProjectToFollowRule, undoFollowRuleProjectEdit } from '@/sync/api/
 import { useSessionFollowRules, type SessionFollowRulesController } from '@/components/sessions/follow/useSessionFollowRules';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { useSession, useSessionDisplayNameProjections } from '@/sync/domains/state/storage';
-import { readProjectAccountWorkspaceRefs, useProjectAccountRows, type ProjectAccountRowsSnapshot } from '@/sync/domains/workspaces/projectAccountRows';
 import { sessionCoordinatorActions } from '@/sync/ops/sessions/sessionCoordinatorActions';
 import { t } from '@/text';
 import { inferProjectTitleFromPath } from '@/utils/path/browseSegments';
@@ -58,7 +56,6 @@ import {
     describeMakeCoordinatorOverlap,
     readMakeCoordinatorOutcome,
     reconcileMakeCoordinatorProjectDraft,
-    resolveMakeCoordinatorProject,
     toggleMakeCoordinatorRule,
     type MakeCoordinatorDraft,
     type MakeCoordinatorKeep,
@@ -90,18 +87,7 @@ import { publishMakeCoordinatorNotice } from './MakeCoordinatorDialog';
 export function MakeCoordinatorDialogBody(props: MakeCoordinatorDialogProps) {
     const { sessionId, serverId } = props;
     const session = useSession(sessionId, serverId);
-    const ownerMetadata = session ? readSessionOwnerMetadataView(session) : null;
-    const projectCensus = useProjectAccountRows(useShallow((rows: ProjectAccountRowsSnapshot | null) => ({
-        scope: rows?.scope, refs: readProjectAccountWorkspaceRefs({ projectAccountRows: rows }),
-    })));
-    const projectSelection = React.useMemo(() => resolveMakeCoordinatorProject({
-        serverId, ownerMetadata, projectKey: session?.projectKey,
-        workspaceRefsScope: projectCensus.scope, workspaceRefs: projectCensus.refs,
-        sessionAuthority: { ownerAccountId: session?.ownerAccountId, access: session?.access, accessLevel: session?.accessLevel },
-    }), [serverId, ownerMetadata, session?.projectKey, session?.ownerAccountId, session?.access, session?.accessLevel, projectCensus]);
-    const { read, projectRead } = useManagedSessionDefaults({
-        serverId, teamId: session?.access?.primaryTeamId ?? null, agentTargetKey: '', projectContext: projectSelection.projectContext,
-    });
+    const { ownerMetadata, read, projectRead, projectSelection } = useSessionManagedDefaults({ session, serverId });
     const readyDefaults = read.status === 'ready' ? read.context : null;
     const [previousDefaults, setPreviousDefaults] = React.useState(readyDefaults);
     React.useEffect(() => {

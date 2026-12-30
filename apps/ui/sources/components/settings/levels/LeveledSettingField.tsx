@@ -26,6 +26,8 @@ export function LeveledSettingField(props: Readonly<{
     open: boolean; onOpenChange: (open: boolean) => void;
     onSelect: (id: string) => void;
     popoverBoundaryRef?: React.RefObject<ScrollView | null>;
+    /** What a finger reaches beyond the field, where a line or a button stands close to it. */
+    hitReach?: React.ComponentProps<typeof HappierPressable>['hitReach'];
 }>) {
     const { theme } = useUnistyles();
     const boxRef = React.useRef<View>(null);
@@ -39,7 +41,7 @@ export function LeveledSettingField(props: Readonly<{
         popoverBoundaryRef={props.popoverBoundaryRef} fieldAnchorRef={boxRef} popoverAccessibilityLabel={props.title}
         separateCategories selectedId={props.selectedId}
         items={items.map(item => ({ ...item, testID: `${testID}:${item.id}`, checked: item.id === props.selectedId }))}
-        trigger={({ open, toggle }) => <HappierPressable testID={testID} accessibilityRole="button" expanded={open} disabled={props.disabled} onPress={toggle}
+        trigger={({ open, toggle }) => <HappierPressable testID={testID} accessibilityRole="button" expanded={open} disabled={props.disabled} onPress={toggle} hitReach={props.hitReach}
             accessibilityLabel={buildActionRowAccessibilityLabel([props.title, props.subtitle, props.detail])} style={styles.field}>
             {pressable => renderDropdownItemTriggerRightElement({
                 detail: props.detail, open, detailColor: theme.colors.text.primary, chevronColor: theme.colors.text.secondary, boxRef, fieldSpan: 'row',

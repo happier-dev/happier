@@ -13,5 +13,6 @@ export const helperQuietReportWords: LeveledSettingWords<HelperQuietReportChoice
     field: ({ afterMinutes }) => afterMinutes === null ? t('leveledSettings.quiet.never') : t('leveledSettings.quiet.after', { count: afterMinutes }),
     short: ({ afterMinutes }) => afterMinutes === null ? t('leveledSettings.quiet.never') : t('leveledSettings.quiet.minutes', { count: afterMinutes }),
     figure: ({ afterMinutes }) => afterMinutes === null ? null : { amount: String(afterMinutes), unit: t('leveledSettings.quiet.minutesUnit') },
+    say: ({ afterMinutes }) => afterMinutes === null ? t('leveledSettings.quiet.neverTell') : t('leveledSettings.quiet.tell', { count: afterMinutes }),
     waits: ({ afterMinutes }) => afterMinutes === null ? null : t('leveledSettings.quiet.minutes', { count: afterMinutes }),
 };

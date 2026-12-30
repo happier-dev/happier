@@ -29,7 +29,11 @@ export type LeveledSettingSheet = Readonly<{
     figure: Readonly<{ amount: string; unit: string }> | null;
 }>;
 
-const PLACE_ICONS = { project: 'folder', group: 'users', team: 'users', home: 'house', policy: 'house' } as const;
+const PLACE_ICONS = {
+    project: 'folder', group: 'users', team: 'users', home: 'house', policy: 'house',
+    request: 'clock', preset: 'sliders-horizontal', 'crew-row': 'users', role: 'person', bot: 'robot',
+    step: 'tree-structure', workflow: 'tree-structure', automation: 'calendar', parent: 'users',
+} as const;
 const MARK = { person: 17, icon: 15 };
 /** Nothing stands in front while the value can't be read. */
 const NO_SHADOW = Platform.OS === 'web' ? { boxShadow: 'none' } : { shadowOpacity: 0, elevation: 0 };
@@ -42,8 +46,9 @@ const OwnMark = React.memo(function OwnMark() {
     return <Avatar id={profile.id} size={MARK.person} imageUrl={getAvatarUrl(profile)} thumbhash={profile.avatar?.thumbhash} />;
 });
 
-function PlaceMark(props: Readonly<{ source: Source; color: string }>) {
+function PlaceMark(props: Readonly<{ source: Source; color: string; botMark?: React.ReactNode }>) {
     const { theme } = useUnistyles();
+    if (props.source === 'bot' && props.botMark) return <>{props.botMark}</>;
     if (isOwnLeveledSettingSource(props.source)) return <OwnMark />;
     if (props.source === 'default') return <Image
         source={theme.dark ? require('@/assets/images/logo-white.png') : require('@/assets/images/logo-black.png')}
@@ -60,14 +65,14 @@ function useArrived(): boolean {
 }
 
 /** What opens under the row: the sheets, the sentence and the buttons come in together. */
-export function LeveledSettingFan(props: Readonly<{ testID: string; children: React.ReactNode }>) {
+export function LeveledSettingFan(props: Readonly<{ testID: string; compact?: boolean; children: React.ReactNode }>) {
     const reducedMotion = useReducedMotionPreference();
     const shown = useArrived() || reducedMotion;
     const arriving = useAnimatedStyle(() => {
         const timing = { duration: reducedMotion ? 0 : reanimatedMotionTokens.durationMs.base, easing: reanimatedMotionTokens.easing.standard };
         return { opacity: withTiming(shown ? 1 : 0, timing), transform: [{ translateY: withTiming(shown ? 0 : -6, timing) }] };
     }, [reducedMotion, shown]);
-    return <Animated.View testID={props.testID} style={[styles.fan, arriving]}>{props.children}</Animated.View>;
+    return <Animated.View testID={props.testID} style={[styles.fan, props.compact ? styles.fanCompact : null, arriving]}>{props.children}</Animated.View>;
 }
 
 /**
@@ -77,6 +82,8 @@ export function LeveledSettingFan(props: Readonly<{ testID: string; children: Re
  */
 export const LeveledSettingSheets = React.memo(function LeveledSettingSheets(props: Readonly<{
     testID: string; front: LeveledSettingSheet; behind: readonly LeveledSettingSheet[]; apart: readonly LeveledSettingSheet[]; locked: boolean;
+    /** The Bot's own face, for the sheet of what was chosen for it. */
+    botMark?: React.ReactNode;
 }>) {
     const [width, setWidth] = React.useState(0);
     const onLayout = React.useCallback((event: LayoutChangeEvent) => setWidth(Math.round(event.nativeEvent.layout.width)), []);
@@ -99,7 +106,7 @@ export const LeveledSettingSheets = React.memo(function LeveledSettingSheets(pro
                 const placement = plan.sheets[index];
                 return placement ? <Sheet
                     key={sheet.key} testID={`${props.testID}.${sheet.key}`} sheet={sheet} placement={placement} size={plan.size}
-                    locked={index === 0 && props.locked} layer={order.length - index} opened={opened} reducedMotion={reducedMotion}
+                    botMark={props.botMark} locked={index === 0 && props.locked} layer={order.length - index} opened={opened} reducedMotion={reducedMotion}
                 /> : null;
             }) : null}
         </Animated.View>
@@ -108,7 +115,7 @@ export const LeveledSettingSheets = React.memo(function LeveledSettingSheets(pro
 
 function Sheet(props: Readonly<{
     testID: string; sheet: LeveledSettingSheet; placement: LeveledSettingSheetPlacement; size: 'wide' | 'compact' | 'narrow';
-    locked: boolean; layer: number; opened: boolean; reducedMotion: boolean;
+    botMark?: React.ReactNode; locked: boolean; layer: number; opened: boolean; reducedMotion: boolean;
 }>) {
     const { theme } = useUnistyles();
     const { placement, reducedMotion, sheet, size } = props;
@@ -145,7 +152,7 @@ function Sheet(props: Readonly<{
                 row ? styles.row : null, row && kind === 'apart' ? styles.rowApart : null, crowded ? styles.crowded : null, front && sheet.value === null ? [styles.frontUnreadable, NO_SHADOW] : null,
                 { zIndex: props.layer }, moved]}>
             <View style={[styles.place, row ? styles.placeInRow : crowded ? styles.placeCrowded : null]}>
-                <PlaceMark source={sheet.source} color={color} />
+                <PlaceMark source={sheet.source} color={color} botMark={props.botMark} />
                 {crowded ? null : <Text variant={front ? 'label' : 'body'} emphasis={front ? 'medium' : undefined} numberOfLines={1} style={[styles.placeName, { color }]}>{sheet.place}</Text>}
                 {props.locked ? <View style={styles.lock}><Icon name="lock" size={14} color={color} /></View> : null}
             </View>
@@ -181,6 +188,7 @@ function sheetShadow(color: string, dark: boolean): string {
 
 const styles = StyleSheet.create((theme) => ({
     fan: { gap: theme.space.s16, paddingTop: theme.space.s10, paddingBottom: theme.space.s10 },
+    fanCompact: { gap: 13, paddingTop: theme.space.s2, paddingBottom: theme.space.s16 },
     // Every padding counts the one pixel of the edge in.
     sheet: { position: 'absolute', left: 0, top: 0, borderRadius: theme.borderRadius.xl, borderWidth: 1, borderColor: theme.colors.edge.default },
     front: {

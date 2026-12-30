@@ -7,7 +7,7 @@ import { describeWhyLeveledSettingCounts } from './leveledSettingWords';
 type Input = Parameters<typeof describeWhyLeveledSettingCounts>[0];
 type Source = Input['sources'][number];
 
-const names = { projectName: 'shop', teamName: 'Little Kiln' };
+const names = { projectName: 'shop', teamName: 'Little Kiln', presetName: 'Review' };
 const why = (source: Source, input: Partial<Omit<Input, 'counts' | 'names'>> & { lock?: string; groupConflict?: boolean } = {}) => {
     const { lock, groupConflict = false, ...rest } = input;
     return describeWhyLeveledSettingCounts({
@@ -29,6 +29,12 @@ it.each([
     ['that the company goes before the Team', why('policy', { lock: 'Clay House', sources: ['team', 'member'] }), t('leveledSettings.why.fixedByCompanyTeam', { name: 'Clay House', team: 'Little Kiln' })],
     ['that neither Group counts until you choose', why('default', { groupConflict: true, apart: 2 }), t('leveledSettings.why.groupsUntilYouHappier', { count: 2 })],
     ['that your choice settles what the Groups want', why('member', { groupConflict: true, apart: 3 }), t('leveledSettings.why.groupsYours', { count: 3 })],
+    ['that this one start was chosen', why('request', { sources: ['preset', 'member'] }), t('leveledSettings.why.request')],
+    ['that the Bot has it wherever it works', why('bot', { sources: ['project'] }), t('leveledSettings.why.bot')],
+    ['that the Preset brings it', why('preset', { value: '30 minutes' }), t('leveledSettings.why.startWithValue', { name: 'Review', value: '30 minutes' })],
+    ['what the project does without the Preset', why('preset', { value: '30 minutes', sources: ['project'], projectWaits: '5 minutes' }),
+        `${t('leveledSettings.why.startWithValue', { name: 'Review', value: '30 minutes' })} ${t('leveledSettings.why.projectWithout', { project: 'shop', value: '5 minutes' })}`],
+    ['that the Preset brought it when it started', why('preset', { value: 'Never', started: true }), t('leveledSettings.why.startedWith', { name: 'Review' })],
     ['that your Group suggests it', why('group'), t('leveledSettings.why.group')],
 ])('says %s', (_case, said, expected) => {
     expect(said).toBe(expected);

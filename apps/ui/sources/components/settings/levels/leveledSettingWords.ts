@@ -5,7 +5,9 @@ import { t } from '@/text';
 type Source = LeveledSettingDecisionV1<unknown>['source'];
 
 /** Names of the admitted read that decided the value. A missing one falls back to the kind of place. */
-export type LeveledSettingNames = Readonly<{ projectName?: string; teamName?: string; organization?: string; presetName?: string }>;
+export type LeveledSettingNames = Readonly<{
+    projectName?: string; teamName?: string; organization?: string; presetName?: string; crewName?: string; roleName?: string; botName?: string;
+}>;
 
 /** A setting's own words. `figure` is the number a sheet sets large; without one the words stand alone. */
 export type LeveledSettingWords<Value> = Readonly<{
@@ -14,13 +16,22 @@ export type LeveledSettingWords<Value> = Readonly<{
     figure?: (value: Value) => Readonly<{ amount: string; unit: string }> | null;
     /** Only a setting that waits: how long Happier waits with this value. Null while it never does. */
     waits?: (value: Value) => string | null;
+    /** The end of the sentence a start begins with the setting's lead ("tell the lead after 30 minutes"). */
+    say?: (value: Value) => string;
 }>;
 
 /** Your own choice, wherever you made it. */
 export const isOwnLeveledSettingSource = (source: Source): boolean => source === 'member' || source === 'personal-project';
 
+/** A setup a start begins with: a Preset, or a Crew with its lead's Role. */
+const isStartSetup = (source: Source): source is 'preset' | 'crew-row' | 'role' => source === 'preset' || source === 'crew-row' || source === 'role';
+
 function ownerName(source: Source, names: LeveledSettingNames): string {
-    if (source === 'preset' && names.presetName) return names.presetName;
+    if (source === 'preset') return names.presetName ?? t('leveledSettings.place.preset');
+    if (source === 'crew-row') return names.crewName ?? t('leveledSettings.place.crew');
+    if (source === 'role') return names.roleName ?? t('leveledSettings.place.role');
+    if (source === 'bot') return names.botName ?? t('leveledSettings.place.bot');
+    if (source === 'step' || source === 'workflow' || source === 'automation' || source === 'parent') return t(`leveledSettings.place.${source}`);
     if (source === 'team') return names.teamName ?? t('leveledSettings.place.team');
     if (source === 'group') return t('leveledSettings.place.group');
     if (source === 'home') return t('leveledSettings.place.home');
@@ -35,6 +46,7 @@ export function describeLeveledSettingPlace(source: Source, names: LeveledSettin
             ? t('leveledSettings.place.youIn', { project: names.projectName }) : t('leveledSettings.place.you');
         case 'project': return names.projectName ?? t('leveledSettings.place.project');
         case 'default': return 'Happier';
+        case 'request': return t('leveledSettings.place.request');
         default: return ownerName(source, names);
     }
 }
@@ -48,6 +60,12 @@ export function describeLeveledSettingSource(counts: LeveledSettingDecisionV1<un
         case 'personal-project': return names.projectName
             ? t('leveledSettings.source.yoursOnlyIn', { project: names.projectName }) : t('leveledSettings.source.yours');
         case 'project': return t('leveledSettings.source.project');
+        case 'request': return t('leveledSettings.place.request');
+        case 'bot':
+        case 'step':
+        case 'workflow':
+        case 'automation':
+        case 'parent': return t(`leveledSettings.source.${counts.source}`);
         default: return t('leveledSettings.source.from', { name: ownerName(counts.source, names) });
     }
 }
@@ -75,6 +93,10 @@ export function describeWhyLeveledSettingCounts(input: Readonly<{
     waitsWithout?: string | null;
     /** How many Groups want different things. */
     apart?: number;
+    /** How long the project's own value waits, when a start setup goes before it. */
+    projectWaits?: string | null;
+    /** The start is behind us: this says what counted then. */
+    started?: boolean;
 }>): string {
     const { counts, names, sources, value } = input;
     const mineWaits = sources.some(isOwnLeveledSettingSource);
@@ -85,6 +107,15 @@ export function describeWhyLeveledSettingCounts(input: Readonly<{
         return t(mineWaits ? 'leveledSettings.why.fixedByCompanyMineWaits' : 'leveledSettings.why.fixedByCompany', { name });
     }
     if (counts.status !== 'available') return t('leveledSettings.why.unreadable');
+    if (isStartSetup(counts.source)) {
+        const said = value && /^\d/.test(value) ? value : null;
+        const why = said ? t(input.started ? 'leveledSettings.why.startedWithValue' : 'leveledSettings.why.startWithValue', { name, value: said })
+            : t(input.started ? 'leveledSettings.why.startedWith' : 'leveledSettings.why.startWith', { name });
+        return input.projectWaits && names.projectName
+            ? `${why} ${t('leveledSettings.why.projectWithout', { project: names.projectName, value: input.projectWaits })}` : why;
+    }
+    if (counts.source === 'request' || counts.source === 'bot' || counts.source === 'step' || counts.source === 'workflow'
+        || counts.source === 'automation' || counts.source === 'parent') return t(`leveledSettings.why.${counts.source}`);
     if (counts.groupConflict && counts.source !== 'project') {
         const count = input.apart ?? 2;
         if (isOwnLeveledSettingSource(counts.source)) return t('leveledSettings.why.groupsYours', { count });

@@ -49,6 +49,7 @@ import { SessionContextLayersScope } from './context/SessionContextLayersScope';
 import { SessionInstructionsSection } from './instructions/SessionInstructionsSection';
 import { SessionMemorySection } from './memory/SessionMemorySection';
 import { SessionNotesSection } from './roles/SessionNotesSection';
+import { SessionBotSettingsSection } from './SessionBotSettingsSection';
 import { SessionCrewSetupRow } from './SessionCrewSetupRow';
 import { SessionVoiceSection } from './voice/SessionVoiceSection';
 import {
@@ -138,6 +139,7 @@ export const SessionSetupSections = React.memo(function SessionSetupSections(
     </WorkSectionSetupDisclosureProvider>
     </WorkSectionPlacementProvider>
     </SessionContextLayersScope>
+    {isBot ? <SessionBotSettingsSection session={session} serverId={serverId} /> : null}
     {/* Template follows Setup as its own section (r2 Info Template row). */}
     <SessionTemplateSection session={session} serverId={serverId} />
     </>
