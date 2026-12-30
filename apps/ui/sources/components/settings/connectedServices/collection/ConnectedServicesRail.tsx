@@ -70,7 +70,7 @@ import { NewPoolMenu, selectNewPoolServices } from './NewPoolMenu';
 import { ConnectedServicesAddMenu } from './ConnectedServicesAddMenu';
 import { connectedAccountColumnFacts, connectedServicesColumnAdapter } from './connectedServicesColumnAdapter';
 import { useSettingsColumnFilter } from '@/components/settings/shell/useSettingsColumnFilter';
-import { isConnectedAccountSignedOut, presentConnectedAccountSignedOut, resolveConnectedAccountCredentialStatusLabel } from '../account/connectedAccountCredentialStatusLabel';
+import { isConnectedAccountSignedOut, isConnectedAccountSignInRetired, presentConnectedAccountSignedOut, resolveConnectedAccountCredentialStatusLabel, type SignedOutAccount } from '../account/connectedAccountCredentialStatusLabel';
 import type { ConnectedServiceCredentialHealthStatusV1, ConnectedServiceCredentialRefreshFailureKindV1 } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { presentNewConnectedAccountDraftTitle } from '../setup/connectMoreBlocks';
 import type { SavedSecretCatalogEntryV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
@@ -93,7 +93,7 @@ const RAIL_LIST_CONTENT_STYLE = { paddingBottom: 16 } as const;
 /** What an account row shows at its end: the tightest limit, a stale clock, or that it needs you. */
 export type ConnectedServicesRailAccountMeta =
     | Readonly<{ kind: 'usage'; tightestPct: number; stale: boolean }>
-    | Readonly<{ kind: 'signedOut'; statusReason?: ConnectedServiceCredentialRefreshFailureKindV1 }>
+    | Readonly<{ kind: 'signedOut'; statusReason?: ConnectedServiceCredentialRefreshFailureKindV1; account?: SignedOutAccount }>
     | Readonly<{ kind: 'key' }>
     | Readonly<{ kind: 'none' }>;
 
@@ -286,13 +286,18 @@ export const ConnectedServicesRailView = React.memo(function ConnectedServicesRa
             const drafting = sheet.serviceKey === draftAccountServiceKey;
             const open = (expandable || drafting) && isExpanded(sheet);
             // A folded service speaks for its accounts once: the strongest state they hold (P8 rollup).
-            const signedOut = sheet.accounts.filter(isSignedOut).length;
+            const signedOutAccounts = sheet.accounts.filter(isSignedOut);
+            const signedOut = signedOutAccounts.length;
+            // Several accounts say what most of them can still do: sign in again, unless none of them can.
+            const spokenFor = signedOutAccounts.find(account => account.kind !== 'qualified' || !isConnectedAccountSignInRetired(account.profile))
+                ?? signedOutAccounts[0];
+            const signOutPhrase = presentConnectedAccountSignedOut(spokenFor?.kind === 'qualified' ? spokenFor.profile : undefined).phrase;
             const rollup = !open && signedOut > 0 ? (
                 <CollectionStatusGlyph
                     status="signIn"
                     label={signedOut === 1
-                        ? presentConnectedAccountSignedOut().phrase
-                        : `${presentConnectedAccountSignedOut().phrase} (${signedOut})`}
+                        ? signOutPhrase
+                        : `${signOutPhrase} (${signedOut})`}
                     testID={`connected-services-rail:service-rollup:${sheet.serviceKey}`}
                 />
             ) : null;
@@ -743,7 +748,10 @@ const LiveAccountMeta = React.memo(function LiveAccountMeta(props: Readonly<{
     sheet: ConnectedServicesIndexSheet;
     account: ConnectedServicesIndexAccount;
 }>) {
-    if (isSignedOut(props.account)) return <RailAccountMeta meta={{ kind: 'signedOut', statusReason: props.account.kind === 'qualified' ? props.account.profile.statusReason : undefined }} />;
+    if (isSignedOut(props.account)) {
+        const profile = props.account.kind === 'qualified' ? props.account.profile : undefined;
+        return <RailAccountMeta meta={{ kind: 'signedOut', statusReason: profile?.statusReason, account: profile }} />;
+    }
     if (props.account.kind !== 'qualified') return null;
     // A key's mode is its second line; its end stays quiet unless it reports a limit.
     return <QualifiedAccountMeta account={props.account} />;
@@ -768,7 +776,7 @@ export const RailAccountMeta = React.memo(function RailAccountMeta(props: Readon
     const { meta } = props;
     if (meta.kind === 'none') return null;
     if (meta.kind === 'signedOut') {
-        return <CollectionStatusGlyph status="signIn" label={resolveConnectedAccountCredentialStatusLabel('needs_reauth', meta.statusReason)} />;
+        return <CollectionStatusGlyph status="signIn" label={resolveConnectedAccountCredentialStatusLabel('needs_reauth', meta.statusReason, meta.account)} />;
     }
     if (meta.kind === 'key') return <Text style={styles.count}>{t('connectedServicesCollection.railKey')}</Text>;
     const tone = resolveQuotaTone(meta.tightestPct);

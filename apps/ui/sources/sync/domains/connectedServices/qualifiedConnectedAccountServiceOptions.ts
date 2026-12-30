@@ -91,6 +91,7 @@ export function buildQualifiedConnectedAccountProfileOptionsByServiceId(params: 
             profileId: account.ref.accountId,
             status: account.status,
             kind: account.kind ?? null,
+            authenticationModeId: account.authenticationModeId,
             providerEmail: params.presentIdentity ? params.presentIdentity({ email }).email : email,
             // Without a device presentation policy this remains a transport projection:
             // derived identities must not be promoted into a generic name field.

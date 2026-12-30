@@ -118,7 +118,7 @@ vi.mock('socket.io-client', async importOriginal =>
 type CountedLoginSheet = Readonly<{
     screen: Awaited<ReturnType<typeof Testkit.renderScreen>>;
     nativeCommands: readonly Readonly<{ machineId: string; method: string; operation: string }>[];
-    chrome: readonly Readonly<{ title?: unknown; subtitle?: unknown }>[];
+    chrome: readonly Readonly<{ title?: unknown; subtitle?: unknown; footer?: React.ReactNode }>[];
     modal: Parameters<typeof Modal.show>[0];
     result: ReturnType<typeof presentConnectSheet>;
     target: Readonly<{ serverIdentityId: string; machineId: string }>;
@@ -217,12 +217,12 @@ async function withCountedLoginSheet(
         const result = presentConnectSheet(request({ scope, service: scopedService, target }));
         const { ConnectSheetContent } = await import('./ConnectSheetContent');
         const modal = vi.mocked(Modal.show<typeof ConnectSheetContent>).mock.calls.at(-1)![0];
-        const chrome: Readonly<{ title?: unknown; subtitle?: unknown }>[] = [];
+        const chrome: Readonly<{ title?: unknown; subtitle?: unknown; footer?: React.ReactNode }>[] = [];
         const props = modal.props;
         if (!props) throw new Error('Expected Connect sheet props');
         screen = await renderScreen(<InjectedAuthProvider credentials={null}>{React.createElement(ConnectSheetContent,
             { ...props, onClose: () => modal.onRequestClose?.(),
-                setChrome: (next: Readonly<{ title?: unknown; subtitle?: unknown }> | null) => { if (next) chrome.push(next); } })}</InjectedAuthProvider>);
+                setChrome: (next: Readonly<{ title?: unknown; subtitle?: unknown; footer?: React.ReactNode }> | null) => { if (next) chrome.push(next); } })}</InjectedAuthProvider>);
         await flushHookEffects({ cycles: 10 });
         await run({ screen, nativeCommands, chrome, modal, result, target, service: scopedService });
     } finally {
@@ -283,6 +283,39 @@ it('offers a use that takes only a token the token form, not a sign-in or a save
         await vi.waitFor(() => expect(screen.findByTestId('connected-account-manual:token'), screen.getTextContent()).not.toBeNull());
         expect(screen.findByTestId('connected-service-setup:method:device')).toBeNull();
         expect(screen.getTextContent()).not.toContain('Saved login');
+        modal.onRequestClose?.();
+        await expect(result).resolves.toEqual({ kind: 'dismissed' });
+    });
+}, 180_000);
+
+it.each(['reconnect', 'link'] as const)('opens the ways that still work instead of repeating a sign-in that no longer exists (%s)', async intent => {
+    const { storage } = await import('@/sync/domains/state/storageStore');
+    const { QualifiedConnectedAccountProfileV4Schema } = await import('@happier-dev/protocol/connect/qualified-connected-account-projections');
+    await withCountedLoginSheet(({ scope, service, target }) => {
+        const kept = QualifiedConnectedAccountProfileV4Schema.parse({
+            ref: { service, accountId: 'kept-login' }, status: 'needs_reauth', kind: 'oauth', authenticationModeId: null,
+            revisionSemantics: 'revisioned', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
+            configurationReady: false, configurationRevision: null, displayName: 'Kept login',
+        });
+        storage.getState().applyProfile({ ...storage.getState().profile, connectedAccountsV4: [kept] });
+        return { scope, service, initialMachineTarget: target, intent, methodOrder: 'declaredDefault',
+            ...(intent === 'reconnect' ? { account: kept.ref } : {}) };
+    }, async ({ screen, chrome, modal, result }) => {
+        if (intent === 'link') {
+            await screen.pressByTestIdAsync('connect-sheet:mode:saved');
+            await screen.pressByTestIdAsync('connect-sheet:saved:kept-login');
+            expect(screen.getTextContent()).toContain('connectedServicesSettings.signInRetired');
+            const { renderScreen } = await import('@/dev/testkit');
+            const footer = await renderScreen(<>{chrome.at(-1)?.footer}</>);
+            await footer.pressByTestIdAsync('connect-sheet:reconnect');
+            await footer.unmount();
+        }
+        await vi.waitFor(() => expect(screen.findByTestId('connected-account-manual:token'), screen.getTextContent()).not.toBeNull());
+        expect(chrome.at(-1)?.title).toBe('connectedServicesSettings.setupServiceTitle(service=Counted login)');
+        if (intent === 'reconnect') {
+            expect(chrome.at(-1)?.subtitle).toBe('connectedServicesSettings.signInRetiredNext');
+            expect(screen.getTextContent()).not.toContain('Kept login');
+        }
         modal.onRequestClose?.();
         await expect(result).resolves.toEqual({ kind: 'dismissed' });
     });

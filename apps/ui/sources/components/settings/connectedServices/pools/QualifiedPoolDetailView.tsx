@@ -112,7 +112,7 @@ const identityPresenter: ConnectedAccountIdentityPresenter = (input) => ({
 /** An account of this service, eligible for pool membership. */
 export type QualifiedPoolDetailAccount = QualifiedConnectedAccountPresentationAccount & Readonly<{
     status?: unknown;
-}> & Pick<QualifiedConnectedAccountProfileV4, 'accessMode'>;
+}> & Pick<QualifiedConnectedAccountProfileV4, 'accessMode'> & Partial<Pick<QualifiedConnectedAccountProfileV4, 'authenticationModeId'>>;
 
 /** One member's usage as the batched quota owner holds it. */
 export type PoolMemberQuota = Readonly<{
@@ -902,7 +902,7 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
                             const memberUsage: PoolMemberUsage = !member.enabled
                                 ? { kind: 'off' }
                                 : isConnectedAccountSignedOut(memberState?.credentialStatus)
-                                    ? { kind: 'signedOut' }
+                                    ? { kind: 'signedOut', account: 'ref' in member ? accounts.find(account => account.ref.accountId === member.ref.accountId) : undefined }
                                 : snapshot
                                     ? { kind: 'meters', meters: projectIndexMeters(memberState?.reportedMeters ?? [], now).slice(0, 2) }
                                     : quota?.loading ? { kind: 'loading' } : { kind: 'none' };

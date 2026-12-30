@@ -98,6 +98,10 @@ it('signs one account in once and gives it back to each Session it stopped, keep
         await screen.pressByTestIdAsync(button);
         await act(async () => { vi.mocked(Modal.show).mock.calls.at(-1)![0].onRequestClose?.(); });
         expect(switched).toEqual([]);
+        // Another account connected in its place is not the one these Sessions run on.
+        await screen.pressByTestIdAsync(button);
+        await act(async () => { vi.mocked(Modal.show).mock.calls.at(-1)![0].props?.onResult({ kind: 'connected', account: { service, accountId: 'another' } }); });
+        expect(switched).toEqual([]);
 
         await screen.pressByTestIdAsync(button);
         expect(vi.mocked(Modal.show).mock.calls.at(-1)![0].props).toMatchObject({ request: { intent: 'reconnect', account: { service, accountId: 'work' } } });

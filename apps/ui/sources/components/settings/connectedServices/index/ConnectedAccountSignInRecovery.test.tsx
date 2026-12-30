@@ -84,7 +84,7 @@ describe('Connected account sign-in recovery', () => {
             const open = vi.fn();
             const entry: ConnectedAccountIndexEntry = {
                 testID: 'account', title: 'Work', identityLabel: null, roles: [],
-                signedOut: { reason: 'Signed out', onSignInAgain: recover },
+                signedOut: { reason: 'Signed out', action: 'Sign in again', onSignInAgain: recover },
                 legacyServiceId: null, accountId: 'work', star: null, onOpen: open,
             };
             const screen = await renderScreen(view === 'row'
@@ -105,7 +105,7 @@ describe('Connected account sign-in recovery', () => {
         const open = vi.fn();
         const screen = await renderScreen(<ConnectedAccountIndexRowView
             testID="account" title="Work" identityLabel={null} roles={[]}
-            signedOut={{ reason: 'Signed out', onSignInAgain: null }}
+            signedOut={{ reason: 'Signed out', action: 'Sign in again', onSignInAgain: null }}
             legacyServiceId={null} accountId="work" star={null} onOpen={open}
             facts={facts} now={0} compact
         />);

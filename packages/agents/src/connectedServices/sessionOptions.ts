@@ -11,6 +11,8 @@ export type ConnectedServicesProfileOption = Readonly<{
   profileId: string;
   status: ConnectedServiceCredentialHealthStatusV1 | 'unsupported_kind';
   kind?: 'oauth' | 'token' | null;
+  /** The method the Home still knows for the account: null when its sign-in no longer exists. */
+  authenticationModeId?: string | null;
   requiredCredentialKinds?: readonly ConnectedServiceCredentialKind[];
   providerEmail?: string | null;
   label?: string | null;

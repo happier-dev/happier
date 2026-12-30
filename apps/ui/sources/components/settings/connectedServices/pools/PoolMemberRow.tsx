@@ -14,7 +14,7 @@ import { resolveQuotaMeterTone } from '@/sync/domains/connectedServices/resolveQ
 import { formatConnectedServiceQuotaReportedAmount } from '@/sync/domains/connectedServices/accountUsage/formatProviderUsageAmount';
 import type { ConnectedAccountIndexMeter } from '../index/projectIndexMeters';
 import { t } from '@/text';
-import { presentConnectedAccountSignedOut } from '../account/connectedAccountCredentialStatusLabel';
+import { presentConnectedAccountSignedOut, type SignedOutAccount } from '../account/connectedAccountCredentialStatusLabel';
 
 import { UsageMeterRow, UsageMeterStack } from '../usage/UsageMeterRow';
 
@@ -26,7 +26,7 @@ export type PoolMemberUsage =
     | Readonly<{ kind: 'meters'; meters: readonly PoolMemberMeter[] }>
     | Readonly<{ kind: 'loading' }>
     | Readonly<{ kind: 'off' }>
-    | Readonly<{ kind: 'signedOut' }>
+    | Readonly<{ kind: 'signedOut'; account?: SignedOutAccount }>
     | Readonly<{ kind: 'none' }>;
 
 /** A quiet line under the identity: why a member is off, or how old its usage is. */
@@ -105,7 +105,7 @@ export const PoolMemberRow = React.memo(function PoolMemberRow(props: Readonly<{
     ) : props.usage.kind === 'signedOut' ? (
         // Its last-known limits can't be refreshed, so the row says why instead of showing them as current.
         <Text testID={`${props.testID}:signed-out`} style={styles.quiet} numberOfLines={2}>
-            {presentConnectedAccountSignedOut().phrase}
+            {presentConnectedAccountSignedOut(props.usage.account).phrase}
         </Text>
     ) : props.usage.kind === 'off' ? (
         <Text testID={`${props.testID}:off`} style={styles.quiet} numberOfLines={2}>

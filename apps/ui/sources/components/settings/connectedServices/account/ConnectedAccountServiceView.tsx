@@ -134,6 +134,7 @@ import { randomUUID } from '@/platform/randomUUID';
 import { filterConnectedAccountSetupModesByKind, rankConnectedAccountSetupModes, resolveConnectedAccountLeadModeId, resolveConnectedAccountSetupMode } from '../setup/rankConnectedAccountSetupModes';
 import { ConnectedServiceBrowserHandoff, ConnectedServiceSetupFlowActions, ConnectedServiceSetupFlowBody } from '../setup/ConnectedServiceSetupFlowBody';
 import { ConnectedAccountMachineInstallation } from '../setup/ConnectedAccountMachineInstallation';
+import { isConnectedAccountSignInRetired } from '@/sync/domains/connectedServices/parseDisplayableCredentialHealthStatus';
 import { presentConnectSheet } from '../setup/ConnectedServiceSetupModal';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
@@ -2512,10 +2513,12 @@ const ConnectedAccountServiceController = React.memo(
                             modeId,
                         });
                     } : undefined}
-                    onBeginReconnect={credentialWriteAllowed ? (account, intent) => {
+                    // A retired sign-in is not written again: its button only opens the ways that still work, whatever the machine can do.
+                    onBeginReconnect={credentialWriteAllowed || (focusedSavedAccount && isConnectedAccountSignInRetired(focusedSavedAccount)) ? (account, intent) => {
                         if (busy) return;
                         if (intent === 'reconnect' && 'scope' in accountLifetime
-                            && resolveManualReconnectMethods(declaredAuthentication, account.authenticationModeId)) {
+                            && (isConnectedAccountSignInRetired(account)
+                                || resolveManualReconnectMethods(declaredAuthentication, account.authenticationModeId))) {
                             fireAndForget(presentConnectSheet({
                                 scope: accountLifetime.scope,
                                 service: account.ref.service,

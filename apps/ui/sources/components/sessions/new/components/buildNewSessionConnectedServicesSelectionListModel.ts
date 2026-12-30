@@ -5,7 +5,7 @@ import type { TeamCredentialResourceStatusByKey } from '@/sync/domains/teams/tea
 import type * as React from 'react';
 import type { PopoverAnchor } from '@/components/ui/popover';
 import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
-import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { ConnectedServiceBindingSelectionV2, TeamResourceConnectedServiceSelectionV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { TeamCredentialResourceCatalogEntryV1, TeamCredentialRouteV1 } from '@happier-dev/protocol/teams';
 import type { ProviderAccountUsagePaceReading } from '@happier-dev/protocol/connect/deriveProviderAccountUsagePace';
@@ -607,7 +607,10 @@ export function buildNewSessionConnectedServicesSelectionListModel(
         for (const option of needsReauthProfiles) {
             const profileId = option.profileId.trim();
             if (!profileId) continue;
-            const unsupportedKind = option.status === 'unsupported_kind';
+            const service = parseQualifiedPluginContributionKey(serviceId);
+            const signedOut = presentConnectedAccountSignedOut({ authenticationModeId: option.authenticationModeId, ...(service ? { ref: { service } } : {}) });
+            // A kept sign-in that no longer exists says so whatever kinds the Agent takes, and opens its account.
+            const unsupportedKind = option.status === 'unsupported_kind' && !signedOut.retired;
             const name = presentProfile(option, serviceTitle);
             const label = name.primaryLabel;
             const optionId = createReauthServiceOptionId(serviceId, profileId);
@@ -615,13 +618,13 @@ export function buildNewSessionConnectedServicesSelectionListModel(
             if (selected && firstSelectedOptionId === null) firstSelectedOptionId = optionId;
             markUnavailable(optionId, unsupportedKind
                 ? params.translate(option.unsupportedSubtitleKey ?? 'connectedServices.defaultAuth.warning.connected_service_unsupported')
-                : presentConnectedAccountSignedOut().state);
+                : signedOut.state);
             options.push({
                 id: optionId,
                 label,
                 subtitle: unsupportedKind
                     ? params.translate(option.unsupportedSubtitleKey ?? 'connectedServices.defaultAuth.warning.connected_service_unsupported')
-                    : joinHappierFacts(name.identityLabel, presentConnectedAccountSignedOut().phrase),
+                    : joinHappierFacts(name.identityLabel, signedOut.phrase),
                 accessibilityLabel: resolveServiceOptionAccessibilityLabel({ serviceTitle, optionLabel: joinHappierFacts(label, name.identityLabel) }),
                 icon: params.renderRowIcon({ kind: 'account', variant: 'warning' }),
                 selected,

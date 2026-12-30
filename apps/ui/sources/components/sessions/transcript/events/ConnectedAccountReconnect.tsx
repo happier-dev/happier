@@ -5,6 +5,7 @@ import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 
 import { formatUsageLimitAccountLabel } from '@/components/sessions/usageLimitRecovery/useUsageLimitAccountLabel';
+import { presentConnectedAccountSignedOut } from '@/components/settings/connectedServices/account/connectedAccountCredentialStatusLabel';
 import { presentConnectSheet } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Text } from '@/components/ui/text/Text';
@@ -45,21 +46,24 @@ function OwnedConnectedAccountReconnect({ serverId, serviceId, accountId }: Prop
     const presentation = presentationsByKey.account;
     const label = formatUsageLimitAccountLabel(presentation);
     if (!account || !label) return null;
-    const needsSignIn = connectedAccountNeedsSignIn(accounts.find(candidate => candidate.ref.accountId === accountId
-        && candidate.ref.service.pluginId === account.service.pluginId && candidate.ref.service.localId === account.service.localId)?.status);
+    const known = accounts.find(candidate => candidate.ref.accountId === accountId
+        && candidate.ref.service.pluginId === account.service.pluginId && candidate.ref.service.localId === account.service.localId);
+    const needsSignIn = connectedAccountNeedsSignIn(known?.status);
+    const signedOut = needsSignIn ? presentConnectedAccountSignedOut(known) : undefined;
     return <ConnectedAccountReconnectContent
-        name={joinHappierFacts(presentation?.serviceFallback ? null : serviceTitleByKey.account, label)}
+        name={joinHappierFacts(presentation?.serviceFallback ? null : serviceTitleByKey.account, label, signedOut?.retired?.title)}
+        actionLabel={signedOut?.retired ? signedOut.action : undefined}
         onReconnect={needsSignIn && binding ? () => {
             if (binding.isCurrent()) void presentConnectSheet({ intent: 'reconnect', account, scope: binding.scope });
         } : undefined} />;
 }
 
-export function ConnectedAccountReconnectContent(props: Readonly<{ name: string | undefined; onReconnect?: () => void }>) {
+export function ConnectedAccountReconnectContent(props: Readonly<{ name: string | undefined; actionLabel?: string; onReconnect?: () => void }>) {
     return <>
         <Text selectable variant="meta" style={styles.name} testID="transcript-event-reconnect-account-name">{props.name}</Text>
         {props.onReconnect ? <View style={styles.footer}>
             <RoundButton testID="transcript-event-reconnect-account" size="small" display="secondary"
-                title={t('connectedServices.detail.actions.reconnect')} onPress={props.onReconnect} />
+                title={props.actionLabel ?? t('connectedServices.detail.actions.reconnect')} onPress={props.onReconnect} />
         </View> : null}
     </>;
 }

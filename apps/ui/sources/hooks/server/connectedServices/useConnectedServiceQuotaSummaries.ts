@@ -122,6 +122,8 @@ export type ConnectedServiceQuotaAccountPresentation = ConnectedServiceQuotaAcco
 export type ConnectedServiceAccountNeedingSignIn = Readonly<{
     key: string;
     ref: Readonly<{ service: PluginContributionIdentityV1; accountId: string }>;
+    /** The method the Home still knows for the account: null when its sign-in no longer exists. */
+    authenticationModeId?: string | null;
     serviceLabel: string;
     legacyServiceId: ConnectedServiceId | null;
 } & ConnectedServiceQuotaAccountIdentity>;
@@ -533,6 +535,7 @@ export function useConnectedServiceQuotaSummaries(options?: Readonly<{
                     profileId: account.ref.accountId,
                 }),
                 ref: account.ref,
+                authenticationModeId: account.authenticationModeId,
                 serviceLabel: summaryService.serviceLabel,
                 legacyServiceId: summaryService.legacyServiceId,
                 ...resolveAccountIdentity({

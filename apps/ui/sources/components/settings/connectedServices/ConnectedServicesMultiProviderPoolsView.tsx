@@ -118,6 +118,7 @@ function useMultiProviderPoolLegUsage(
                         identityLabel: shown?.identityLabel ?? null,
                         enabled: member.enabled,
                         credentialStatus: account?.status,
+                        ...(account?.kind === 'qualified' ? { signedOutAccount: { ref: account.profile.ref, authenticationModeId: account.profile.authenticationModeId } } : {}),
                         quota: quotaByAccount.get(JSON.stringify([buildQualifiedPluginContributionKey(pool.ref.service), member.connectedAccountId])),
                     }];
                 }),

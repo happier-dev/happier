@@ -823,6 +823,13 @@ describe('QualifiedPoolDetailView', () => {
         expect(signedOut.screen.findByTestId('connected-services-pool-detail:now:switch')).toBeNull();
     });
 
+    it('says that a member kept with a sign-in that no longer exists needs another way to connect', async () => {
+        const { screen } = await renderPoolDetail({}, { accounts: ACCOUNTS.map(account => account.ref.accountId === 'backup'
+            ? { ...account, status: 'needs_reauth' as const, authenticationModeId: null } : account) });
+        expect(screen.getTextContent()).toContain('connectedServicesSettings.signInRetired');
+        expect(screen.getTextContent()).not.toContain('connectedServicesSettings.signInAgain');
+    });
+
     it('does not claim a since time the pool has not tied to the active member', async () => {
         const { screen } = await renderPoolDetail({ activeSince: null });
         expect(screen.getTextContent()).toContain('connectedServicesPool.using(name=Work workspace)');

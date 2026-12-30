@@ -1400,7 +1400,10 @@ tokens on your private Broker when you connect through it. On a Home without a
 private Broker, the Home handles the exchange and refresh.
 
 Happier 0.2 used a different Home OAuth flow. Update your Home and clients
-together when moving to 0.3. Previously stored credentials remain readable.
+together when moving to 0.3. Previously stored credentials remain readable, with
+one exception: sign-ins made with the 0.2 OAuth flow for Gemini, OpenAI,
+Anthropic, GitHub or Bitbucket no longer work. The account stays listed so you
+can connect that service another way and then remove it.
 
 Token-based services, including GitHub token profiles when enabled, are stored as connected-service credentials and opened where the client/daemon needs to use them.
 

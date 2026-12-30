@@ -33,7 +33,7 @@ import { readServiceSignupUrl } from '@/sync/domains/providerOffers/signupLink';
 import { getConnectedAccountAuthentication } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { ConnectedAccountActionApprovalNotice } from '../ConnectedAccountActionApprovalNotice';
 import { ConnectedAccountPurposeTargetChooser } from '../account/ConnectedAccountPurposeTargetChooser';
-import { isConnectedAccountSignedOut } from '../account/connectedAccountCredentialStatusLabel';
+import { isConnectedAccountSignedOut, isConnectedAccountSignInRetired, presentConnectedAccountSignedOut } from '../account/connectedAccountCredentialStatusLabel';
 import { ConnectKeySheetBody } from './ConnectKeySheetBody';
 import { describeConnectSheetSavedAccount } from './connectSheetSavedAccount';
 import { useConnectedServicesIndex } from '../model/useConnectedServicesIndex';
@@ -350,6 +350,7 @@ function ConnectAccountSheetLeaf(
   // One footer element per change of what it shows: a host that re-renders its content on chrome must not loop.
   const chosenId = chosen?.ref.accountId ?? null;
   const chosenSignedOut = chosen ? isConnectedAccountSignedOut(chosen.status) : false;
+  const chosenRetired = chosen !== null && isConnectedAccountSignInRetired(chosen);
   const chosenLabel = chosen ? names.get(chosen.ref.accountId)?.primaryLabel ?? serviceTitle : null;
   const onSelectChosen = model.onSelected;
   const setTarget = model.setTarget;
@@ -362,6 +363,7 @@ function ConnectAccountSheetLeaf(
     if (!picked) return;
     if (isConnectedAccountSignedOut(picked.status)) {
       setTarget({ kind: 'reconnect', serviceKey: buildQualifiedPluginContributionKey(picked.ref.service), accountId: picked.ref.accountId });
+      if (isConnectedAccountSignInRetired(picked)) setChosenMode('new');
     } else onSelectChosen(picked.ref);
   }, [chosenId, nativeChosen, clearChoice, model.savedAccounts, onSelectChosen, setTarget]);
   const renderSavedPrimary = () => (
@@ -369,6 +371,7 @@ function ConnectAccountSheetLeaf(
       testID={chosenSignedOut ? 'connect-sheet:reconnect' : 'connect-sheet:use'}
       title={nativeChosen ? t('connectedServicesSetup.keyUse', { name: nativeTool })
         : !chosenLabel ? t('connectedServicesSetup.accountSaved')
+        : chosenRetired ? presentConnectedAccountSignedOut(chosen).action
         : chosenSignedOut ? t('connectedServicesSetup.savedReconnect', { name: chosenLabel })
         : t('connectedServicesSetup.keyUse', { name: chosenLabel })}
       // A purpose's choice waits for its catalog, as the purpose chooser does.
@@ -387,11 +390,11 @@ function ConnectAccountSheetLeaf(
       lead={<ConnectSheetTrustLine />} />
     // Between steps (a catalog, a sign-in still preparing) the sheet can still be left.
   ) : <ModalCardFooterActions lead={<ConnectSheetTrustLine />} cancel={back ? undefined : sheetCancel} />;
-  }, [back, savedMode, mode, flowFooter, model.close, usePrimary, chosenId, chosenSignedOut, chosenLabel, nativeChosen, nativeTool, purposeRequest, purposeSetup.selectionDisabled, theme]);
+  }, [back, savedMode, mode, flowFooter, model.close, usePrimary, chosenId, chosenSignedOut, chosenRetired, chosenLabel, nativeChosen, nativeTool, purposeRequest, purposeSetup.selectionDisabled, theme]);
   const showingLoading = !model.unavailableReason && model.loading;
   useConnectSheetHeading(props, {
     title,
-    subtitle: target.kind === 'reconnect' ? repairLine : props.request.reason ?? purpose,
+    subtitle: target.kind === 'reconnect' ? repairLine : model.retiredAccount ? presentConnectedAccountSignedOut(model.retiredAccount).retired?.next : props.request.reason ?? purpose,
     leading: selectedEntry ? (
       <ConnectedServiceMark
         legacyServiceId={selectedEntry.legacyServiceId}
@@ -561,7 +564,7 @@ function ConnectSheetSavedChoices(props: Readonly<{
         const usedBy = indexModel.sheets.find((sheet) => sheet.serviceKey === serviceKey)?.usedByByAccountId?.[profile.ref.accountId]?.usedBy;
         const mark = <ConnectedServiceMark legacyServiceId={entry?.legacyServiceId ?? null} service={entry?.service ?? profile.ref.service} size="inline" />;
         const description = describeConnectSheetSavedAccount({
-          signedOut, identityLabel: name?.identityLabel, usedByCount: props.agentSignIn ? usedBy?.length ?? 0 : 0,
+          signedOut, retired: isConnectedAccountSignInRetired(profile) ? presentConnectedAccountSignedOut(profile).state : undefined, identityLabel: name?.identityLabel, usedByCount: props.agentSignIn ? usedBy?.length ?? 0 : 0,
         });
         return {
           id: profile.ref.accountId,

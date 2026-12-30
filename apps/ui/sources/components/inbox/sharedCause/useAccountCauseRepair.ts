@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { create } from 'zustand';
+import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 
 import type { InboxAccountCause, InboxSharedCause } from '@/activity/presentation/inboxSharedCauses';
@@ -59,7 +60,11 @@ export function useAccountCauseRepair(cause: InboxAccountCause) {
         if (busy || !account || !binding?.isCurrent()) return;
         setBusy(cause.key, true);
         try {
-            if (!signedIn && (await presentConnectSheet({ intent: 'reconnect', account, scope: binding.scope })).kind === 'dismissed') return;
+            if (!signedIn) {
+                const result = await presentConnectSheet({ intent: 'reconnect', account, scope: binding.scope });
+                // Another account connected in its place is not the one these Sessions run on.
+                if (result.kind === 'dismissed' || !sameQualifiedConnectedAccountRef(result.account, account)) return;
+            }
             await Promise.all(left.map(async session => {
                 const outcome = await continueOnSameAccount({ scope: binding.scope, serviceId, profileId, groupId: session.groupId,
                     sessionId: session.address.id, executeConfirmed: frontDoor.confirmed });
@@ -73,7 +78,7 @@ export function useAccountCauseRepair(cause: InboxAccountCause) {
     };
 
     return {
-        account, signedIn, busy,
+        account, signedIn, signedOut: known && !signedIn ? known : undefined, busy,
         sessions: cause.affected.map((session): RepairedSession => {
             const answer = answerOf(session);
             if (!answer) return session;

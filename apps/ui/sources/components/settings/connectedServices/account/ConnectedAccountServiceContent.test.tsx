@@ -218,6 +218,40 @@ describe('ConnectedAccountServiceContent focused ownership', () => {
         expect(onConfigureAccount).toHaveBeenCalledWith(retained.ref);
     });
 
+    it.each([
+        ['any service', service, 'connectedServicesSettings.signInRetired', 'connectedServicesSettings.signInRetiredNext', false],
+        ['Gemini', { pluginId: 'happier.agent.gemini', localId: 'gemini-account' },
+            'connectedServicesSettings.signInRetiredGemini', 'connectedServicesSettings.signInRetiredGeminiNext', true],
+    ] as const)('says that a sign-in kept from an older version no longer works and what does instead (%s)', async (_name, retiredService, title, next, agent) => {
+        // What a Home publishes for a kept sign-in whose method is gone: signed out, no method to run again.
+        const retired = QualifiedConnectedAccountProfileV4Schema.parse({ ...account, ref: { service: retiredService, accountId: 'work' },
+            status: 'needs_reauth', authenticationModeId: null });
+        const onBeginReconnect = vi.fn();
+        const onDisconnectAccount = vi.fn(async () => true);
+        const screen = await renderContent(<ConnectedAccountServiceContent isControllerCurrent={captureActiveServerAccountScopeCurrentness().isCurrent}
+            title="Acme" service={retiredService} focus={{ kind: 'account', accountId: 'work' }}
+            modes={modes} accounts={[retired]} busy={false} onBeginReconnect={onBeginReconnect} onDisconnectAccount={onDisconnectAccount} />);
+        const text = screen.getTextContent();
+        expect(text).toContain(title);
+        expect(text).toContain(next);
+        expect(text).not.toContain('connectedServicesSettings.signedOut');
+        expect(text).not.toContain('connectedServicesSettings.signInAgain');
+        expect(text).not.toContain('connectedServicesSettings.detailSignInNeeded');
+        expect(text).not.toContain('connectedServicesSettings.detailSignInTitle');
+        const action = 'qualified-account-detail:signed-out-banner:sign-in-again';
+        expect(screen.findHostByTestId(action)?.props.accessibilityLabel ?? text).toContain('connectedServicesSettings.signInRetiredAction');
+        await screen.pressByTestIdAsync(action);
+        expect(onBeginReconnect).toHaveBeenCalledWith(retired, 'reconnect');
+        const agentLink = 'qualified-account-detail:signed-out-banner:agent';
+        expect(screen.findHostByTestId(agentLink) !== null).toBe(agent);
+        if (agent) {
+            await screen.pressByTestIdAsync(agentLink);
+            expect(boundary.push).toHaveBeenLastCalledWith('/(app)/settings/agents/antigravity?pluginId=happier.agent.antigravity');
+        }
+        await screen.pressByTestIdAsync('qualified-account-detail:action:disconnect');
+        expect(onDisconnectAccount).toHaveBeenCalledWith(retired);
+    });
+
     it('omits account configuration for an unfenced account', async () => {
         const onConfigureAccount = vi.fn();
         const screen = await renderContent(<ConnectedAccountServiceContent isControllerCurrent={captureActiveServerAccountScopeCurrentness().isCurrent}

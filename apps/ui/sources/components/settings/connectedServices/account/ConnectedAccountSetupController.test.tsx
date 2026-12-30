@@ -4820,6 +4820,23 @@ describe('ConnectedAccountSetupController real ownership', () => {
         } }));
     });
 
+    it('offers the ways that still work for a kept sign-in even when no computer is there to describe the service', async () => {
+        const saved = QualifiedConnectedAccountProfileV4Schema.parse({ ref: { service, accountId: 'account-1' },
+            status: 'needs_reauth', authenticationModeId: null, revisionSemantics: 'legacy_unfenced', credentialRevision: null,
+            configurationReady: false, configurationRevision: null });
+        installDescription({ ...described, accounts: [saved] });
+        storage.getState().applyProfile({ ...profileDefaults, id: 'account-a', connectedAccountsV4: [saved] });
+        storage.getState().applyMachines([], true, { sourceServerId: getActiveServerSnapshot().serverId });
+        const show = vi.spyOn(Modal, 'show');
+        show.mockClear();
+        const screen = await focusedScreen(true);
+        const action = 'qualified-account-detail:signed-out-banner:sign-in-again';
+        await vi.waitFor(() => expect(screen.findHostByTestId(action), screen.getTextContent()).not.toBeNull());
+        await screen.pressByTestIdAsync(action);
+        await vi.waitFor(() => expect(show).toHaveBeenCalledOnce());
+        expect(authenticationCommands).toEqual([]);
+    });
+
     it('silently retains a signed-out account and its Sign in again action when removal approval is canceled', async () => {
         const saved = QualifiedConnectedAccountProfileV4Schema.parse({ ref: { service, accountId: 'account-1' },
             status: 'needs_reauth', authenticationModeId: 'oauth', revisionSemantics: 'revisioned', credentialRevision,

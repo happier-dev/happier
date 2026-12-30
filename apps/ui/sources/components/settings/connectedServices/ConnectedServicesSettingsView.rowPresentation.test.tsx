@@ -142,6 +142,18 @@ describe('ConnectedServicesSettingsView row presentation', () => {
         expect(summary).not.toHaveLength(0);
     });
 
+    it('never offers to sign in again where that sign-in no longer exists', async () => {
+        profileState.connectedAccountsV4 = PROFILES.map(profile => profile.status === 'needs_reauth'
+            ? { ...profile, authenticationModeId: null } : { ...profile });
+        const tree = await renderView();
+        expect(tree.findHostByTestId('connected-services-account:happier.agent.codex/openai-codex:work:sign-in-again')).not.toBeNull();
+        const page = collectHostText(tree).join(' ');
+        expect(page).toContain('connectedServicesSettings.signInRetiredAction');
+        expect(page).toMatch(/connectedServicesSettings\.signInRetired(?!\w)/);
+        expect(page).not.toContain('connectedServicesSettings.signedOut');
+        expect(page).not.toContain('connectedServicesSettings.signInAgain');
+    });
+
     it('repairs the Needs-you account in place without opening Connect more', async () => {
         const { Modal } = await import('@/modal');
         const show = vi.spyOn(Modal, 'show').mockReturnValue('connect-sheet');

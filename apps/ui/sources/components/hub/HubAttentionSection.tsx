@@ -150,14 +150,15 @@ function useConnectedAccountsNeedingSignIn(): AttentionItem[] {
         presentIdentity,
         serviceTitle: (entry) => resolveConnectedServiceRegistryEntryDisplayName(entry, t, localizePluginText),
     }).map(({ need: account, service, account: accountName }) => {
+        const signedOut = presentConnectedAccountSignedOut({ ref: account, authenticationModeId: account.authenticationModeId });
         const brandXml = resolveConnectedServiceBrandIconXml(account.entry.legacyServiceId, theme);
         return {
             key: `service:${account.key}`,
             mark: brandXml
                 ? <SvgXml xml={brandXml} width={MARK_SIZE} height={MARK_SIZE} />
                 : <Icon name="key" size={MARK_SIZE} color={theme.colors.text.secondary} />,
-            title: joinHappierFacts(service, accountName, presentConnectedAccountSignedOut().state),
-            actionLabel: presentConnectedAccountSignedOut().action,
+            title: joinHappierFacts(service, accountName, signedOut.state),
+            actionLabel: signedOut.action,
             onAction: () => {
                 fireAndForget(presentConnectSheet({
                     service: account.service,

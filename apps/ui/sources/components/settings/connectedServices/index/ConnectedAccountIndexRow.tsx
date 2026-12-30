@@ -85,7 +85,7 @@ export type ConnectedAccountIndexEntry = Readonly<{
     identityLabel: string | null;
     roles: readonly ConnectedAccountIndexRole[];
     /** The account needs a new sign-in: the fix sits on the row, the cause under its name. */
-    signedOut: Readonly<{ reason: string; onSignInAgain: ((anchor?: PopoverAnchor) => void) | null }> | null;
+    signedOut: Readonly<{ reason: string; action: string; onSignInAgain: ((anchor?: PopoverAnchor) => void) | null }> | null;
     /** While a set-up panel is open elsewhere on the page, a row's fix steps down to secondary. */
     fixProminence?: 'primary' | 'secondary';
     service?: PluginContributionIdentityV1;
@@ -314,7 +314,7 @@ export const ConnectedAccountSignInAction = React.memo(function ConnectedAccount
                 testID={`${props.testID}:${signIn ? 'sign-in-again' : 'recovery-details'}`}
                 size="small"
                 display={signIn && props.prominence !== 'secondary' ? 'default' : 'secondary'}
-                title={t(signIn ? 'connectedServicesSettings.signInAgain' : 'common.details')}
+                title={signIn ? props.signedOut.action : t('common.details')}
                 onPress={signIn ? () => signIn({ kind: 'view', ref: triggerRef }) : props.onOpen}
             />
         </View>

@@ -11,6 +11,7 @@ import { groupUsageByProvider, type UsageAccountRow } from '@/components/hub/usa
 import type { UsageSummary } from '@/components/hub/usage/useUsageSummary';
 import { ConnectedAccountIdentityText } from '@/components/settings/connectedServices/ConnectedAccountIdentityText';
 import { ConnectedServiceMark } from '@/components/settings/connectedServices/ConnectedServiceMark';
+import { presentConnectedAccountSignedOut } from '@/components/settings/connectedServices/account/connectedAccountCredentialStatusLabel';
 import { presentConnectSheet } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
 import {
     AccountSubscriptionLine,
@@ -620,6 +621,7 @@ const SignedOutAccount = React.memo(function SignedOutAccount(props: Readonly<{
     const { theme } = useUnistyles();
     const { account } = props;
     const identity = accountHeaderLine(account.serviceLabel, props.name);
+    const signedOut = presentConnectedAccountSignedOut(account);
     return (
         <View testID={`sidebar-usage-signed-out-${account.key}`} style={styles.group}>
             <AccountHeader
@@ -634,14 +636,14 @@ const SignedOutAccount = React.memo(function SignedOutAccount(props: Readonly<{
             <View style={styles.signedOutRow}>
                 <View style={styles.signedOut}>
                     <Icon name="warning" size={13} color={theme.colors.state.warning.foreground} />
-                    <Text style={styles.signedOutText} numberOfLines={1}>{t('sidebarFooter.usageSignedOut')}</Text>
+                    <Text style={styles.signedOutText} numberOfLines={1}>{signedOut.retired ? signedOut.state : t('sidebarFooter.usageSignedOut')}</Text>
                 </View>
                 {props.onSignInAgain ? (
                     <RoundButton
                         testID={`sidebar-usage-sign-in-again-${account.key}`}
                         size="small"
                         display="secondary"
-                        title={t('connectedServicesSettings.signInAgain')}
+                        title={signedOut.action}
                         onPress={() => props.onSignInAgain?.(account)}
                     />
                 ) : null}

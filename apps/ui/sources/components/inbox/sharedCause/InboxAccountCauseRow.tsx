@@ -50,7 +50,7 @@ export function InboxAccountCauseRow(props: Readonly<{
 /** Signs the account in and lets everybody it stopped go on; once it is signed in, it only does the second part again. */
 export function AccountCauseRepairButton({ state, testID }: Readonly<{ state: RepairState; testID: string }>) {
     return state.repair ? <RoundButton testID={testID} size="small" display="secondary" loading={state.busy} onPress={state.repair}
-        title={state.signedIn ? t('common.continue') : presentConnectedAccountSignedOut().action} /> : null;
+        title={state.signedIn ? t('common.continue') : presentConnectedAccountSignedOut(state.signedOut).action} /> : null;
 }
 
 export function accountCauseTitle({ signedIn, name }: RepairState): string {

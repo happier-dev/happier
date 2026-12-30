@@ -19,6 +19,7 @@ type ProfileAccounts = Readonly<{
     connectedAccountsV4?: ReadonlyArray<Readonly<{
         ref: Readonly<{ service: ServiceIdentity; accountId: string }>;
         status?: unknown;
+        authenticationModeId?: string | null;
         displayName?: string | null;
         providerIdentity?: Readonly<{ email?: string | null; accountId?: string | null }> | null;
     }>>;
@@ -30,6 +31,8 @@ export type ConnectedAccountNeedingSignIn = Readonly<{
     service: ServiceIdentity;
     /** The qualified account to focus; released per-service profiles open their service. */
     accountId: string | null;
+    /** The method the Home still knows for the account: null when its sign-in no longer exists. */
+    authenticationModeId?: string | null;
 }>;
 
 export function connectedAccountNeedsSignIn(status: unknown): boolean {
@@ -53,7 +56,7 @@ export function listConnectedAccountsNeedingSignIn(params: Readonly<{
             const entry = params.entries.find((candidate) => (
                 candidate.service?.pluginId === service.pluginId && candidate.service.localId === service.localId
             ));
-            return entry ? [{ key: `${service.pluginId}/${service.localId}/${accountId}`, entry, service, accountId }] : [];
+            return entry ? [{ key: `${service.pluginId}/${service.localId}/${accountId}`, entry, service, accountId, authenticationModeId: account.authenticationModeId }] : [];
         });
     }
     if (params.accountTransport === 'legacy') {
@@ -140,6 +143,7 @@ export function projectSignInFacts(profile: Readonly<{
         })),
         ...(profile.connectedAccountsV4 ? { connectedAccountsV4: profile.connectedAccountsV4.map((account) => ({
             ref: account.ref, status: connectedAccountNeedsSignIn(account.status) ? account.status : 'connected',
+            authenticationModeId: account.authenticationModeId,
             displayName: account.displayName ?? null,
             providerIdentity: account.providerIdentity ?? null,
         })) } : null),

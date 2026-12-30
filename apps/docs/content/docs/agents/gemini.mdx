@@ -3,7 +3,7 @@ title: Gemini
 description: Configure Gemini in Happier, including model selection and ACP-backed behavior.
 ---
 
-Run **Google Gemini CLI** through Happier, connect a Gemini API key or Google account, and configure Gemini model selection across your machines.
+Run **Google Gemini CLI** through Happier, connect a Gemini API key or Google service account, and configure Gemini model selection across your machines.
 
 ## Requirements
 
@@ -44,6 +44,8 @@ Manage Gemini credentials across machines through Happier connected services (`g
 The released 0.2 Google OAuth flow exchanges the code on the server and returns an encrypted bundle. Paste the redirect URL on web or native, or use the in-app browser on native.
 
 For Gemini coding Sessions in 0.3 development, use a Gemini API key or service-account credential. See [Gemini connected services](/accounts/connected-services#gemini) for the supported credentials and the self-hosted OAuth configuration.
+
+If you signed in to Gemini with a Google account in 0.2, that sign-in no longer works with Gemini in 0.3: connect a Gemini API key or a Google service account, or use the [Antigravity Agent](/agents/antigravity), then remove the old account.
 
 ## Start Gemini with Happier
 

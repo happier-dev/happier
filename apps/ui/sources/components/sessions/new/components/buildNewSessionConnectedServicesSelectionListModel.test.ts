@@ -1002,6 +1002,22 @@ describe('buildNewSessionConnectedServicesSelectionListModel', () => {
         expect(onReconnectProfile).toHaveBeenCalledWith('anthropic', 'work', undefined);
     });
 
+    it.each(['needs_reauth', 'unsupported_kind'] as const)('explains a kept sign-in that no longer exists and opens its account (%s)', status => {
+        const onReconnectProfile = vi.fn();
+        const serviceId = 'happier.agent.gemini/gemini-account';
+        const model = buildModel({
+            supportedServiceIds: [serviceId],
+            profileOptionsByServiceId: { [serviceId]: [{ profileId: 'kept', status, kind: 'oauth', authenticationModeId: null, providerEmail: 'kept@example.com' }] },
+            onReconnectProfile,
+        });
+        const option = firstStaticSection(model).options.find(candidate => candidate.id === createReauthServiceOptionId(serviceId, 'kept'));
+        option?.onSelect?.();
+        const words = presentConnectedAccountSignedOut({ authenticationModeId: null });
+        expect(words.phrase).not.toBe(presentConnectedAccountSignedOut().phrase);
+        expect(option?.subtitle).toContain(words.phrase);
+        expect(onReconnectProfile).toHaveBeenCalledWith(serviceId, 'kept', undefined);
+    });
+
     it('shows unsupported connected account kinds as action-required setup guidance rows', () => {
         const setBindingForService = vi.fn();
         const onOpenSettings = vi.fn();

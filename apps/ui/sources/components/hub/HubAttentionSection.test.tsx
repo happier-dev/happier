@@ -401,6 +401,16 @@ describe('HubAttentionSection', () => {
         expect(push).not.toHaveBeenCalled();
     });
 
+    it('says that a kept sign-in no longer works instead of asking to sign in again', async () => {
+        state.loginState = 'logged_in';
+        state.profile = { connectedServicesV2: [], connectedAccountsV4: [{ ...account('acct-1', 'needs_reauth'), authenticationModeId: null }] };
+        const { screen } = await renderSection();
+        const page = screen.getTextContent();
+        expect(page).toContain('connectedServicesSettings.signInRetired');
+        expect(page).toContain('connectedServicesSettings.signInRetiredAction');
+        expect(page).not.toContain('connectedServicesSettings.signInAgain');
+    });
+
     it('names the expired account a row is about', async () => {
         state.loginState = 'logged_in';
         state.profile = { connectedServicesV2: [], connectedAccountsV4: [

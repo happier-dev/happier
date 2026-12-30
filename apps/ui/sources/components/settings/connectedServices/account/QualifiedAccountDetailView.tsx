@@ -28,7 +28,7 @@ import {
     presentQualifiedConnectedAccountTarget,
     type QualifiedConnectedAccountTargetPresentation,
 } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
-import { resolveConnectedAccountCredentialStatusLabel } from './connectedAccountCredentialStatusLabel';
+import { presentConnectedAccountSignedOut, resolveConnectedAccountCredentialStatusLabel } from './connectedAccountCredentialStatusLabel';
 import { ConnectedAccountIdentityText } from '../ConnectedAccountIdentityText';
 import { ConnectedAccountRenamePopover } from './ConnectedAccountRenamePopover';
 import { ConnectedServiceMark } from '../ConnectedServiceMark';
@@ -68,6 +68,10 @@ export type QualifiedAccountDetailViewProps = Readonly<{
      */
     status?: unknown;
     statusReason?: QualifiedConnectedAccountProfileV4['statusReason'];
+    /** The method the Home still knows for this account: null when its sign-in no longer exists. */
+    authenticationModeId?: string | null;
+    /** Opens the Agent offered instead of a sign-in that no longer exists. */
+    onOpenAgentRoute?: (route: string) => void;
     /**
      * Pools of this account's service. Membership is derived here from the
      * qualified account id so one rule owns it. Omit this prop to hide the pools
@@ -236,6 +240,9 @@ export const QualifiedAccountDetailView = React.memo(function QualifiedAccountDe
 
     const status = parseDisplayableCredentialHealthStatus(props.status);
     const signedOut = isConnectedAccountSignedOut(status);
+    const signOut = signedOut ? presentConnectedAccountSignedOut({ authenticationModeId: props.authenticationModeId, ref: account }) : null;
+    const retired = signOut?.retired;
+    const agentInstead = retired?.agent;
     // An account titled by its email (no name of its own, or a name that is that address) doesn't repeat it.
     const providerEmailText = providerEmail?.trim() ?? '';
     const email = presentation.primaryLabelKind === 'email' || presentation.primaryLabel.trim() === providerEmailText
@@ -430,18 +437,24 @@ export const QualifiedAccountDetailView = React.memo(function QualifiedAccountDe
                     />
                 </View>}
             />
-            {signedOut ? (
+            {signOut ? (
                 // Signed out blocks this account, so the banner lives here (and only here), with the fix.
                 <AttentionBanner
                     compactActionPlacement="full-width"
                     testID={`${testID}:signed-out-banner`}
-                    title={resolveConnectedAccountCredentialStatusLabel(status, props.statusReason)}
+                    title={retired?.title ?? resolveConnectedAccountCredentialStatusLabel('needs_reauth', props.statusReason)}
+                    description={retired?.next}
                     // A running sign-in (in the Sign-in section below) is the fix in progress, not one to start again.
                     action={onReconnect && !props.signInFlow ? {
-                        label: t('connectedServicesSettings.signInAgain'),
+                        label: signOut.action,
                         display: 'default',
                         testID: `${testID}:signed-out-banner:sign-in-again`,
                         onPress: onReconnect,
+                    } : null}
+                    secondaryAction={agentInstead && props.onOpenAgentRoute ? {
+                        label: agentInstead.label,
+                        testID: `${testID}:signed-out-banner:agent`,
+                        onPress: () => props.onOpenAgentRoute?.(agentInstead.route),
                     } : null}
                 />
             ) : null}
@@ -450,8 +463,9 @@ export const QualifiedAccountDetailView = React.memo(function QualifiedAccountDe
             {usedBy}
 
             {/* Lab `s2svc:account`: identity, Usage, Used by and pools, then Sign-in with where it works and the
-                machine its operations run on, configuration, sharing, and removal last. */}
-            {isKey ? (
+                machine its operations run on, configuration, sharing, and removal last. A sign-in that no longer
+                exists works nowhere, so it has no such section. */}
+            {retired ? null : isKey ? (
                 signInFlow || props.machineScopeLine ? <ItemGroup>{signInFlow}{props.machineScopeLine}</ItemGroup> : null
             ) : <ItemGroup title={t('connectedServicesSettings.detailSignInTitle')}>
                     {hasSignInRow ? <Item
