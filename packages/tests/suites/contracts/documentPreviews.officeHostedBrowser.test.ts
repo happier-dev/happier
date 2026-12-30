@@ -53,7 +53,7 @@ it('opens, selects, reviews and reopens an undone workbook in the built hosted p
     const view = ui?.views?.find(candidate => viewer && 'destination' in viewer && candidate.id === viewer.destination);
     const renderer = ui?.renderers?.find(candidate => candidate.id === view?.renderer);
     const source: unknown = renderer?.kind === 'hostedWeb' ? renderer.source : undefined;
-    if (!view || typeof source !== 'object' || !source || !('kind' in source) || source.kind !== 'artifact'
+    if (!view || !renderer || typeof source !== 'object' || !source || !('kind' in source) || source.kind !== 'artifact'
         || !('artifact' in source) || typeof source.artifact !== 'string') {
         throw new Error('Files does not use a built hosted artifact for .xlsx');
     }
