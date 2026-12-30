@@ -71,8 +71,8 @@ describe('shared system-prompt prefix stability & visual_actions lazy-loading', 
     expect({ firstTurn: bytes(plan.text), toolList: bytes(JSON.stringify(tools)) }).toMatchInlineSnapshot(`
       {
         "firstTurn": {
-          "length": 4465,
-          "sha256": "e8db4c72ed825744c8e3a8666e9226098421b3c5b1a01bb5a3b0b204784718e3",
+          "length": 4523,
+          "sha256": "730071921b6ad0774544f0a82ef354b6c9a11b18bc54b579d9e2f4085ffa07ad",
         },
         "toolList": {
           "length": 4091,
@@ -94,6 +94,8 @@ describe('shared system-prompt prefix stability & visual_actions lazy-loading', 
     expect(visualSection).toContain('session.board.item.upsert');
     expect(visualSection).toContain('action_spec_get');
     expect(visualSection).toContain(HAPPIER_VISUAL_SUGGESTION_GUIDANCE);
+    // An Agent that sorted 40 questions only looks the form up when the first turn names it.
+    expect(visualSection).toContain('counted groups');
     expect(visualSection).not.toContain('happier-toggle');
     expect(visualSection).not.toContain('agent_html_network_off');
     expect(visualSection).not.toContain('--happier-series-1');

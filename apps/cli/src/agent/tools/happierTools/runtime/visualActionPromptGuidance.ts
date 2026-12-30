@@ -1,5 +1,5 @@
 /** When to offer a visual unprompted; the Account `visualSuggestions` switch removes only this paragraph. */
-export const HAPPIER_VISUAL_SUGGESTION_GUIDANCE = 'Show a chart for a trend, a table for comparable records, a Mermaid diagram for structure or flow, and HTML for interaction. Use prose when it communicates better.';
+export const HAPPIER_VISUAL_SUGGESTION_GUIDANCE = 'Show a chart for a trend, a table for comparable records, counted groups for many items you sorted, a Mermaid diagram for structure or flow, and HTML for interaction. Use prose when it communicates better.';
 
 /** How to show a visual; always delivered so an explicit request still works. */
 export const HAPPIER_VISUAL_AUTHORING_GUIDANCE = `A \`mermaid\` code block in your Markdown reply renders as a diagram in the transcript; it needs no visual item.
@@ -16,7 +16,7 @@ HTML declares no network by default, exact \`networkOrigins\` for bounded access
 
 /** Compact Turn-1 pointer; full authoring rules load on demand through `action_spec_get`. */
 export const HAPPIER_VISUAL_COMPACT_AUTHORING_GUIDANCE =
-  'A `mermaid` code block in your Markdown reply renders directly in the transcript. For charts, tables, live widgets, or interactive HTML visuals, call `action_spec_get` with `{ "id": "session.board.item.upsert" }` first for full authoring rules, themed HTML controls, network policy, and examples, then call `action_execute`.';
+  'A `mermaid` code block in your Markdown reply renders directly in the transcript. For charts, tables, counted groups, live widgets, or interactive HTML visuals, call `action_spec_get` with `{ "id": "session.board.item.upsert" }` first for full authoring rules, themed HTML controls, network policy, and examples, then call `action_execute`.';
 
 const SESSION_VISUAL_AUTHORING_ACTION_IDS: ReadonlySet<string> = new Set([
   'session.board.item.upsert',
