@@ -2,6 +2,8 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { logger } from '@/ui/logger';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
+import { createNativeAgentSessionEffectBoundaryError } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionBoundaryError';
+import { TURN_ADMISSION_CONNECTED_SERVICE_POOL_PENDING } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { SESSION_TEAM_ACCOUNT_NOT_RESTORED_PREVIEW } from '@/agent/runtime/session/errors/sessionRuntimeIssuePreview';
@@ -2614,7 +2616,7 @@ describe('runPermissionModePromptLoop', () => {
     });
   });
 
-  it.each(['unanswered runner check', 'unknown model'] as const)('sends a message again by itself or says why it was refused (%s)', async cause => {
+  it.each(['unanswered runner check', 'account choice pending', 'unknown model'] as const)('sends a message again by itself or says why it was refused (%s)', async cause => {
     const session = createPromptLoopSession();
     const observeProviderInputSettlement = vi.spyOn(session, 'observeProviderInputSettlement');
     session.__setMetadata(createPromptLoopMetadata({ permissionMode: 'default', permissionModeUpdatedAt: 0 }));
@@ -2640,7 +2642,17 @@ describe('runPermissionModePromptLoop', () => {
           return { ok: false, status: 'reconciliation_required', activeSelection: null, requestedSelection: selection,
             reason: 'runtime_model_drift_observed' };
         }
-        if (attempts === 1) throw Object.assign(new Error('no answer'), { status: 'preparation_pending', retryable: true });
+        if (attempts === 1) {
+          if (cause === 'account choice pending') {
+            throw Object.assign(createNativeAgentSessionEffectBoundaryError('authority_unavailable_before_effect'), {
+              failureCause: {
+                code: TURN_ADMISSION_CONNECTED_SERVICE_POOL_PENDING,
+                phase: 'turn_start', failureReason: 'unknown', retryable: true,
+              },
+            });
+          }
+          throw Object.assign(new Error('no answer'), { status: 'preparation_pending', retryable: true });
+        }
         await runWithActiveSelection!(async ({ dispatch }) => { await dispatch(); return { status: 'dispatched', value: undefined }; });
         return { ok: true, status: 'already_active', activeSelection: selection };
       },

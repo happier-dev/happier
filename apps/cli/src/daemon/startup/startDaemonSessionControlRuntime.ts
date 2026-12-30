@@ -938,6 +938,7 @@ import { projectQualifiedConnectedAccountGroupSelectorMembersV4 } from '@happier
 import { parseConnectedServiceBindingSelections } from '../connectedServices/parseConnectedServicesBindings';
 import {
   applyConnectedServiceAuthGenerationToTrackedSession,
+  hasSavedSessionConnectedServiceChoiceChange,
   switchSessionConnectedServiceAuth,
   type SessionConnectedServiceAuthSwitchDiagnostics,
 } from '../connectedServices/sessionAuthSwitch/switchSessionConnectedServiceAuth';
@@ -4807,6 +4808,7 @@ export async function startDaemonSessionControlRuntime(
   });
   const readPersistedConnectedServiceSwitchSessionMetadata = async (
     sessionIdRaw: string,
+    signal?: AbortSignal,
   ): Promise<Record<string, unknown> | null> => {
     const sessionId = normalizeOptionalString(sessionIdRaw);
     if (!sessionId) return null;
@@ -4818,6 +4820,7 @@ export async function startDaemonSessionControlRuntime(
               token: accountContext.bootstrap.credentials.token,
               credentials: accountContext.bootstrap.credentials,
               sessionId,
+              signal,
             }).then(state => state.metadata);
           await assertSessionAccountCurrent(sessionId, accountContext);
           return metadata;
@@ -4826,8 +4829,70 @@ export async function startDaemonSessionControlRuntime(
         token: params.credentials.token,
         credentials: params.credentials,
         sessionId,
+        signal,
       }).then(state => state.metadata);
     });
+  };
+
+  const readReattachedRunnerAccountChoice = async (tracked: TrackedSession, sessionId: string, signal?: AbortSignal) => {
+    const metadata = await readPersistedConnectedServiceSwitchSessionMetadata(sessionId, signal).catch(error => {
+      signal?.throwIfAborted();
+      if (!classifyServerEndpointError(error, { allowMessageHeuristics: false }).retryable) throw error;
+      return 'home_unavailable' as const;
+    });
+    if (metadata === 'home_unavailable') return metadata;
+    const updatedAt = metadata?.connectedServicesUpdatedAt;
+    if (typeof updatedAt !== 'number' || !Number.isFinite(updatedAt)
+      || updatedAt <= (tracked.spawnOptions?.connectedServicesUpdatedAt ?? 0)) return null;
+    const bindings = ConnectedServiceBindingsV2IngressSchema.safeParse(metadata?.connectedServices);
+    if (!bindings.success || !hasSavedSessionConnectedServiceChoiceChange(tracked, bindings.data)) return null;
+    return { bindings: bindings.data, updatedAt };
+  };
+
+  const reattachedChoiceSettlements = new WeakMap<TrackedSession, 'unchanged' | number>();
+  const reattachedChoiceReplays = new Map<string, Promise<'current' | 'pending' | 'home_unavailable'>>();
+  const reconcileReattachedRunnerAccountChoice = (
+    tracked: TrackedSession, sessionId: string,
+  ): Promise<'current' | 'pending' | 'home_unavailable'> => {
+    const replay = reattachedChoiceReplays.get(sessionId);
+    if (replay) return replay;
+    const reconcile = async (): Promise<'current' | 'pending' | 'home_unavailable'> => {
+      const signal = shutdownCancellationDomains.daemonWorkSignal;
+      if (connectedServiceTurnDeferralQueue.hasRunnerHeldSwitch(sessionId)) return 'pending';
+      const settled = reattachedChoiceSettlements.get(tracked);
+      if (settled === 'unchanged') return 'current';
+      const agentId = resolveTrackedSessionCatalogAgentId(tracked);
+      if (!agentId) return 'current';
+
+      const choice = await readReattachedRunnerAccountChoice(tracked, sessionId, signal);
+      if (!isCurrentTrackedSession(params.trackedSessionsByKey, tracked) || signal.aborted
+        || connectedServiceTurnDeferralQueue.hasRunnerHeldSwitch(sessionId)) return 'pending';
+      if (choice === 'home_unavailable') return 'home_unavailable';
+      if (!choice) {
+        reattachedChoiceSettlements.set(tracked, 'unchanged');
+        if (!parseConnectedServiceBindingSelections(resolveTrackedConnectedServiceBindingsRaw(tracked))
+          .some(binding => binding.kind === 'group')) {
+          reattachedRunnersWithSettledPools.add(tracked);
+        }
+        return 'current';
+      }
+      if (choice.updatedAt === settled) return 'current';
+
+      await controlServerOptions.handleSessionConnectedServiceAuthSwitch(
+        { sessionId, agentId, bindings: choice.bindings }, signal, {
+          tracked, updatedAt: choice.updatedAt,
+          onRefused: () => { reattachedChoiceSettlements.set(tracked, choice.updatedAt); },
+        },
+      ).catch(error => {
+        signal.throwIfAborted();
+        if (!classifyServerEndpointError(error, { allowMessageHeuristics: false }).retryable) throw error;
+      });
+      // A receipt can acknowledge a hold before the switch settles at the turn boundary.
+      return reattachedChoiceSettlements.get(tracked) === choice.updatedAt ? 'current' : 'pending';
+    };
+    const pending = reconcile().finally(() => { reattachedChoiceReplays.delete(sessionId); });
+    reattachedChoiceReplays.set(sessionId, pending);
+    return pending;
   };
 
   const resumeIntentChanged = { kind: 'launch_error', code: 'intent_changed', message: 'Session resume admission unavailable' } as const;
@@ -15724,8 +15789,7 @@ export async function startDaemonSessionControlRuntime(
     });
     if (adopted > 0) logger.debug('[DAEMON RUN] Reattached Sessions of a live session host', { count: adopted });
   }
-  const { port: controlPort, stop: stopControlServer } =
-    await startDaemonControlServer({
+  const controlServerOptions = {
       ...(params.startupControl ? { startupControl: params.startupControl } : {}),
       // Role-owned control routes (new Sessions) refuse typed while their role is off.
       isMachineRoleActive: roleId => params.machineRoles?.activeRoles().has(roleId) ?? true,
@@ -16755,13 +16819,24 @@ export async function startDaemonSessionControlRuntime(
               credentialScope: trackedSession ? await readWithdrawnDirectAccess(trackedSession, request.operation.model) : null } };
           }
           if (request.operation.kind === 'turn.admission.authorize') {
+            const operation = request.operation;
             if (!executionRunSnapshotId && trackedSession?.reattachedFromDiskMarker
               && !keepsAccountContentClosed(trackedSession, params.externalActionAccountId)
-              && !await isReattachedRunnerPoolCurrent(trackedSession, sessionId, context.signal)) {
-              return { ok: true as const, result: { kind: 'turn.admission' as const, status: 'denied' as const,
-                reason: TURN_ADMISSION_CONNECTED_SERVICE_POOL_PENDING } };
+              && (reattachedChoiceSettlements.get(trackedSession) !== 'unchanged'
+                || !reattachedRunnersWithSettledPools.has(trackedSession))) {
+              const choice = await reconcileReattachedRunnerAccountChoice(trackedSession, sessionId);
+              context.signal?.throwIfAborted();
+              const offlineLocalTurn = choice === 'home_unavailable' && operation.keepsGitName
+                && !operation.fromPendingInput
+                && readSessionRunnerDaemonLaunchRefusalV1(trackedSession.startedBy) === 'not_daemon_started'
+                && !parseConnectedServiceBindingSelections(resolveTrackedConnectedServiceBindingsRaw(trackedSession))
+                  .some(binding => binding.kind === 'group');
+              if ((choice !== 'current' && !offlineLocalTurn)
+                || !await isReattachedRunnerPoolCurrent(trackedSession, sessionId, context.signal)) {
+                return { ok: true as const, result: { kind: 'turn.admission' as const, status: 'denied' as const,
+                  reason: TURN_ADMISSION_CONNECTED_SERVICE_POOL_PENDING } };
+              }
             }
-            const operation = request.operation;
             return await authorizeRunnerAgentTurnAdmission({ retainedAgent, witness: operation.witness,
               ...(!executionRunSnapshotId && trackedSession && !isActivatedExecutionRunFactoryBinding(retainedAgent) ? {
                 resolveDirectCredentialAdmission: async (): Promise<AgentRuntimeDaemonServiceResponseV1 | null> => {
@@ -18453,8 +18528,12 @@ export async function startDaemonSessionControlRuntime(
           );
         },
       },
-      handleSessionConnectedServiceAuthSwitch: async (input, signal) => {
-        const scoped = await switchScopedSessionConnectedAccount(input);
+      handleSessionConnectedServiceAuthSwitch: async (input, signal, savedChoice?: Readonly<{
+        tracked: TrackedSession;
+        updatedAt: number;
+        onRefused: () => void;
+      }>) => {
+        const scoped = savedChoice ? undefined : await switchScopedSessionConnectedAccount(input);
         if (scoped) return scoped;
         return await withSessionAccountContext(input.sessionId, async (accountContext) => {
           const sessionCredentials =
@@ -18518,6 +18597,13 @@ export async function startDaemonSessionControlRuntime(
             // gate at respawn, binding persistence, hot-apply-in-place when eligible).
             const result = await switchSessionConnectedServiceAuth({
               core: connectedServiceSessionAuthSwitchCore,
+              confirmSavedChoice: savedChoice && (async () => {
+                if (!isCurrentTrackedSession(params.trackedSessionsByKey, savedChoice.tracked)) return false;
+                const current = await readReattachedRunnerAccountChoice(savedChoice.tracked, input.sessionId, signal);
+                // If Home went away during the hold, release it and let admission try again.
+                return current !== 'home_unavailable' && current?.updatedAt === savedChoice.updatedAt;
+              }),
+              onSavedChoiceRefused: savedChoice?.onRefused,
               turnDeferral: {
                 queue: connectedServiceTurnDeferralQueue,
                 signal,
@@ -18699,6 +18785,7 @@ export async function startDaemonSessionControlRuntime(
                   params.trackedSessionsByKey.values(),
                   sessionId,
                 );
+                if (savedChoice && rollback) return;
                 const teamCredentialBindings = rollback
                   ? input.previousTeamCredentialBindings
                   : input.teamCredentialBindings;
@@ -18708,6 +18795,7 @@ export async function startDaemonSessionControlRuntime(
                   sessionId,
                   normalizedBindings,
                   retainReplacedUsageLimitWait: true,
+                  savedChoiceUpdatedAt: savedChoice?.updatedAt,
                   ...(teamCredentialBindings ? { teamCredentialBindings } : {}),
                   ...(!rollback && input.teamVisibilityGrantConsent
                     ? {
@@ -19741,7 +19829,8 @@ export async function startDaemonSessionControlRuntime(
       },
       releaseConnectedServicesForExecutionRun:
         executionRunConnectedServicesBridge.release,
-    });
+  } satisfies Parameters<typeof startDaemonControlServer>[0];
+  const { port: controlPort, stop: stopControlServer } = await startDaemonControlServer(controlServerOptions);
   foregroundAgentRuntimeHttpPort = controlPort;
   connectedAccountRequestAuthHttpPort = controlPort;
   params.onConnectedAccountRequestAuthHttpPortReady?.(controlPort);
@@ -19797,30 +19886,36 @@ export async function startDaemonSessionControlRuntime(
     if (signal.aborted) return;
     await recoverReattachedAgentRequestAuth(signal);
     if (signal.aborted) return;
-    const reattachedTurnChecks = new Map<TrackedSession, Promise<void>>();
+    const reattachedTurnChecks = new Map<TrackedSession, Promise<boolean>>();
     for (const tracked of params.trackedSessionsByKey.values()) {
       const sessionId = tracked.happySessionId;
-      if (!sessionId || !tracked.reattachedInterruptedTurnId || tracked.activeTurnId) continue;
+      if (!sessionId || !tracked.reattachedFromDiskMarker) continue;
       const check = (async () => {
-        await reconcileReattachedTurn({ sessionId, tracked });
-        if (!signal.aborted && isCurrentTrackedSession(params.trackedSessionsByKey, tracked)
-          && tracked.reattachedInterruptedTurnId && !tracked.activeTurnId) {
-          connectedServiceTurnDeferralQueue.recordTurnLifecycleEvent({ sessionId, event: 'task_started' });
+        if (tracked.reattachedInterruptedTurnId && !tracked.activeTurnId) {
+          await reconcileReattachedTurn({ sessionId, tracked });
+          if (!signal.aborted && isCurrentTrackedSession(params.trackedSessionsByKey, tracked)
+            && tracked.reattachedInterruptedTurnId && !tracked.activeTurnId) {
+            connectedServiceTurnDeferralQueue.recordTurnLifecycleEvent({ sessionId, event: 'task_started' });
+          }
         }
+        if (keepsAccountContentClosed(tracked, params.externalActionAccountId)) return true;
+        return await reconcileReattachedRunnerAccountChoice(tracked, sessionId) === 'current';
       })();
-      void check.catch(error => logger.debug('[DAEMON RUN] Failed to reconcile a reattached turn', {
+      void check.catch(error => logger.debug('[DAEMON RUN] Failed to reconcile a reattached Session', {
         sessionId, error: serializeAxiosErrorForLog(error),
       }));
       reattachedTurnChecks.set(tracked, check);
     }
     reattachedRuntimeTargets.push(...connectedServiceRuntimeRegistry.listTargets()
       .filter(target => !connectedServiceRuntimeRegistry.isRunTarget(target)));
-    initialRuntimeTargetGenerationReconciliation = Promise.allSettled(reattachedRuntimeTargets.map(async target => {
-      const tracked = trackedSessionOnProcess(params.trackedSessionsByKey, target.pid, target.sessionId);
-      const check = tracked && reattachedTurnChecks.get(tracked);
-      if (check) await check;
-      await reconcileObservedSessionGenerations(target, signal, { catchUp: true, reconcileDirectCredentialProjection: false });
-    }));
+    initialRuntimeTargetGenerationReconciliation = Promise.allSettled([
+      ...reattachedRuntimeTargets.map(async target => {
+        const tracked = trackedSessionOnProcess(params.trackedSessionsByKey, target.pid, target.sessionId);
+        if (tracked && await reattachedTurnChecks.get(tracked) === false) return;
+        await reconcileObservedSessionGenerations(target, signal, { catchUp: true, reconcileDirectCredentialProjection: false });
+      }),
+      ...Array.from(reattachedTurnChecks.values(), async check => { await check; }),
+    ]);
     void initialRuntimeTargetGenerationReconciliation.then((outcomes) => {
       for (const outcome of outcomes) {
         if (outcome.status === 'rejected') {

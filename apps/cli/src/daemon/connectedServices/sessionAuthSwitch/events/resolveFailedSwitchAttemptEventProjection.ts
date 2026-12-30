@@ -9,8 +9,9 @@ export function resolveFailedSwitchAttemptEventProjection(input: Readonly<{
   errorCode: string;
   attemptedAction?: 'restart_requested' | 'hot_applied' | 'metadata_updated';
   applicationPhase?: 'hot_apply' | 'restart' | string;
+  unappliedSavedChoice?: boolean;
 }>): FailedSwitchAttemptEventProjection | null {
-  if (input.attemptedAction === 'metadata_updated' || input.errorCode === 'metadata_update_failed') {
+  if (!input.unappliedSavedChoice && (input.attemptedAction === 'metadata_updated' || input.errorCode === 'metadata_update_failed')) {
     return null;
   }
   if (
@@ -26,7 +27,8 @@ export function resolveFailedSwitchAttemptEventProjection(input: Readonly<{
       outcomeAction: 'none',
     };
   }
-  if (input.attemptedAction === 'restart_requested' || input.errorCode === 'restart_failed' || input.applicationPhase === 'restart') {
+  if (input.attemptedAction === 'restart_requested' || input.errorCode === 'restart_failed'
+    || input.applicationPhase === 'restart' || input.unappliedSavedChoice) {
     return {
       action: 'restart_requested',
       attemptedContinuityMode: 'restart',

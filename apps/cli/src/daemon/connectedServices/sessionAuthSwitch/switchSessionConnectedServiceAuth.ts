@@ -642,6 +642,8 @@ export type SwitchSessionConnectedServiceAuthInput = Readonly<{
   terminalPoolAccountChanged?: true;
   ownMachine?: boolean;
   transitionLockMode?: ConnectedServiceTransitionLockMode;
+  confirmSavedChoice?: () => Promise<boolean>;
+  onSavedChoiceRefused?: () => void;
   turnDeferral?: Readonly<{
     queue: ConnectedServiceSwitchDeferralQueue;
     signal?: AbortSignal;
@@ -1666,6 +1668,20 @@ function previousEffectiveBindings(
   return out;
 }
 
+export function hasSavedSessionConnectedServiceChoiceChange(
+  tracked: TrackedSession,
+  bindings: ConnectedServiceBindingsV2,
+): boolean {
+  const environment = tracked.spawnOptions?.environmentVariables;
+  const previousByServiceId = previousEffectiveBindings(resolveTrackedConnectedServiceBindingsRaw(tracked), environment);
+  const nextByServiceId = resolveNextEffectiveBindings({
+    previousByServiceId,
+    requestedByServiceId: previousEffectiveBindings(bindings, environment),
+  });
+  return [...nextByServiceId].some(([serviceId, next]) =>
+    effectiveBindingChanged(previousByServiceId.get(serviceId) ?? null, next));
+}
+
 function resolveNextEffectiveBindings(input: Readonly<{
   previousByServiceId: ReadonlyMap<ConnectedServiceId, EffectiveBinding>;
   requestedByServiceId: ReadonlyMap<ConnectedServiceId, EffectiveBinding>;
@@ -1752,6 +1768,7 @@ async function emitFailedSwitchAttemptEvent(input: Readonly<{
   result: SessionConnectedServiceAuthSwitchResult;
   reason?: ConnectedServiceRuntimeAuthApplyReason;
   groupTarget?: Readonly<{ serviceId: ConnectedServiceId; groupId: string; groupGeneration: number }>;
+  unappliedSavedChoice?: boolean;
 }>): Promise<void> {
   if (input.result.ok) return;
   // A predictive soft-threshold switch is a background optimization with a fail-safe design: it
@@ -1768,6 +1785,7 @@ async function emitFailedSwitchAttemptEvent(input: Readonly<{
     errorCode: input.result.errorCode,
     attemptedAction: input.result.diagnostics?.attemptedAction,
     applicationPhase: input.result.diagnostics?.application?.phase,
+    unappliedSavedChoice: input.unappliedSavedChoice,
   });
   if (!projection) return;
   await input.emitSessionEvent(input.sessionId, {
@@ -2459,7 +2477,8 @@ export async function switchSessionConnectedServiceAuth(
   input: SwitchSessionConnectedServiceAuthInput,
 ): Promise<SessionConnectedServiceAuthSwitchResult> {
   const switchReason = input.reason ?? 'manual';
-  const { core, transitionLockMode, turnDeferral, releaseReplacedUsageLimitWait, ...applyInput } = input;
+  const { core, transitionLockMode, turnDeferral, confirmSavedChoice, onSavedChoiceRefused,
+    releaseReplacedUsageLimitWait, ...applyInput } = input;
   const { sessionId } = input.request;
   const apply = (signal?: AbortSignal, acknowledgeBoundary?: () => void,
     heldAdmission?: SessionRunnerRestartAdmissionRelease,
@@ -2475,6 +2494,7 @@ export async function switchSessionConnectedServiceAuth(
           message: 'Connected-service deferred switch was cancelled before application',
         });
       }
+      if (confirmSavedChoice && !await confirmSavedChoice()) return failureResult('switch_cancelled');
       const { persistSessionBindings } = applyInput;
       let replacedWait = null as SessionUsageLimitRecoveryV1 | null;
       try {
@@ -2523,15 +2543,21 @@ export async function switchSessionConnectedServiceAuth(
           ownMachine: input.ownMachine ?? true,
           request: input.request,
         }) : undefined;
+        // A live choice may have taken the queue while the saved choice was being validated.
+        if (confirmSavedChoice && turnDeferral.queue.hasRunnerHeldSwitch(sessionId)) return failureResult('switch_cancelled');
         if (admittedSelection && !admittedSelection.ok) return await settleEvidence(admittedSelection);
-        const runnerHold = prepareRunnerHold && admittedSelection ? {
-          receipt: { ok: true, action: 'restart_requested', normalizedBindings: admittedSelection.normalized,
-            continuityByServiceId: {}, warnings: [] } satisfies SessionConnectedServiceAuthSwitchResult,
+        const receipt = admittedSelection && {
+          ok: true, action: 'restart_requested', normalizedBindings: admittedSelection.normalized,
+          continuityByServiceId: {}, warnings: [],
+        } satisfies SessionConnectedServiceAuthSwitchResult;
+        const runnerHold = prepareRunnerHold && admittedSelection && receipt ? {
+          receipt,
           credentialRevision: JSON.stringify(admittedSelection.normalized),
           run: (hold: Parameters<typeof withConnectedServiceRunnerHold>[0]) => withConnectedServiceRunnerHold(
             hold, (signal, acknowledge) => prepareRunnerHold(signal, acknowledge, tracked), turnDeferral.onRunnerHoldReleaseFailure,
           ),
           keepOnShutdown: async (): Promise<SessionConnectedServiceAuthSwitchResult> => {
+            if (confirmSavedChoice) return receipt;
             const { persistSessionBindings } = input;
             if (!persistSessionBindings) return failureResult('metadata_update_failed');
             try {
@@ -2597,12 +2623,18 @@ export async function switchSessionConnectedServiceAuth(
   return await settleEvidence(await apply());
 
   async function settleEvidence(result: SessionConnectedServiceAuthSwitchResult): Promise<SessionConnectedServiceAuthSwitchResult> {
-    if (!input.dryRun && (result.ok || result.errorCode !== 'restart_disallowed_by_execution_policy')) {
+    const unappliedSavedChoice = !result.ok && onSavedChoiceRefused !== undefined;
+    if (unappliedSavedChoice) {
+      if (result.errorCode === 'switch_cancelled') return result;
+      onSavedChoiceRefused?.();
+    }
+    if (!input.dryRun && (unappliedSavedChoice || result.ok || result.errorCode !== 'restart_disallowed_by_execution_policy')) {
       await admitSettledSwitchEvidence(async () => await emitFailedSwitchAttemptEvent({
         emitSessionEvent: input.emitSessionEvent,
         sessionId,
         result,
         reason: input.runtimeAuthApplyReason,
+        unappliedSavedChoice,
       }));
     }
     return result;

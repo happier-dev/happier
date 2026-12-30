@@ -21273,6 +21273,11 @@ describe('startDaemonSessionControlRuntime', () => {
             scenario, agent: 'claude' as const, pluginId: 'happier.agent.claude',
             localId: 'anthropic', legacyService: 'anthropic',
         })),
+        ...(['saved B', 'no saved choice', 'saved B then A', 'Home returns for the waiting input',
+            'B is signed out at replacement', 'runner hold is unavailable', 'offline local turn with no change'] as const).map(scenario => ({
+            scenario: `pinned choice after daemon replacement: ${scenario}` as const,
+            agent: 'claude' as const, pluginId: 'happier.agent.claude', localId: 'anthropic', legacyService: 'anthropic' as const,
+        })),
         { scenario: 'active turn', ...poolMoveAgents[3] },
         { scenario: 'active turn', ...poolMoveAgents[5] },
     ])('handles pending input when the pool account changes ($agent, $localId, $scenario)', async ({ scenario, agent, pluginId, localId, legacyService }) => {
@@ -21287,8 +21292,15 @@ describe('startDaemonSessionControlRuntime', () => {
         const readsAcrossPages = changesDuringAnswer || readsDuringRun;
         const observesDifferentAccount = createsPool || movesOwnPool;
         const terminal = accountChangeWake || scenario === 'terminal automatic' || scenario === 'terminal manual';
-        const startedBy = terminal ? 'happy directly - likely by user from terminal' : 'daemon';
-        const processCommand = `node /fixture/index.mjs ${agent} --happy-starting-mode ${terminal ? 'local' : 'remote'} --started-by ${terminal ? 'terminal' : 'daemon'}`;
+        const offlineLocal = scenario === 'pinned choice after daemon replacement: offline local turn with no change';
+        const homeReturns = scenario === 'pinned choice after daemon replacement: Home returns for the waiting input';
+        const signedOut = scenario === 'pinned choice after daemon replacement: B is signed out at replacement';
+        const holdUnavailable = scenario === 'pinned choice after daemon replacement: runner hold is unavailable';
+        let homeAway = false;
+        let bNeedsSignIn = false;
+        const fromTerminal = terminal || offlineLocal;
+        const startedBy = fromTerminal ? 'happy directly - likely by user from terminal' : 'daemon';
+        const processCommand = `node /fixture/index.mjs ${agent} --happy-starting-mode ${fromTerminal ? 'local' : 'remote'} --started-by ${fromTerminal ? 'terminal' : 'daemon'}`;
         const manualAtBoundary = scenario === 'manual choice at a busy terminal receipt';
         const queuedAtTurnEnd = manualAtBoundary || scenario.startsWith('queued at turn end');
         const hotApply = agent === 'codex';
@@ -21296,7 +21308,10 @@ describe('startDaemonSessionControlRuntime', () => {
         const homeConfirmsAnswer = scenario === 'Home confirms the answer after daemon restart';
         const answerEndsWhileAway = scenario === 'answer ends while daemon is away';
         const recoversPastCursor = scenario === 'pool recovery past the Account cursor';
-        const restartsDuringAnswer = recoversPastCursor || scenario === 'daemon restarts during an answer'
+        const pinnedReattach = scenario.startsWith('pinned choice after daemon replacement:');
+        const keepsPinnedAccount = scenario === 'pinned choice after daemon replacement: no saved choice'
+            || scenario === 'pinned choice after daemon replacement: saved B then A';
+        const restartsDuringAnswer = pinnedReattach || recoversPastCursor || scenario === 'daemon restarts during an answer'
             || homeConfirmsAnswer || answerEndsWhileAway;
         const returnsToOriginalAccount = scenario === 'pool returns during a background Run';
         const overlappingRun = scenario === 'pool moves during an answer and a background Run';
@@ -21342,6 +21357,13 @@ describe('startDaemonSessionControlRuntime', () => {
             Object.assign(configuration, { happyHomeDir: home, activeServerDir: join(home, 'server') });
         }
         if (backgroundRun || queuedAtTurnEnd) Object.assign(configuration, { happyHomeDir: home, activeServerDir: join(home, 'server') });
+        const claudeConfigDir = join(home, 'claude-native');
+        const claudeResumeId = 'c545e07f-cc17-4ca7-bcce-d637ae03adec';
+        if (pinnedReattach) {
+            const projectsDir = join(claudeConfigDir, 'projects');
+            await mkdir(projectsDir, { recursive: true });
+            await writeFile(join(projectsDir, claudeResumeId + '.jsonl'), JSON.stringify({ sessionId: claudeResumeId }) + '\n');
+        }
         const serviceId = buildQualifiedPluginContributionKey(service);
         const groupId = 'n1-an1';
         const sessionId = 'claude-manual-pool-move';
@@ -21431,7 +21453,10 @@ describe('startDaemonSessionControlRuntime', () => {
         const fixtureKey = (id: string) => id === accountA && revisionA === rotatedRevisionA
             ? 'fixture-renewed-key-for-' + id
             : 'fixture-key-for-' + id;
-        const bindings = { v: 2 as const, bindingsByServiceId: {
+        const pinnedBindings = (profileId: string) => ({ v: 2 as const, bindingsByServiceId: {
+            [serviceId]: { source: 'connected' as const, selection: 'profile' as const, profileId },
+        } });
+        const bindings = pinnedReattach ? pinnedBindings(accountA) : { v: 2 as const, bindingsByServiceId: {
             [serviceId]: { source: 'connected' as const, selection: 'group' as const, groupId, profileId: accountA },
         } };
         const claimedBeforeStartup = scenario === 'claimed before daemon startup';
@@ -21446,13 +21471,20 @@ describe('startDaemonSessionControlRuntime', () => {
                 processCommand },
             spawnOptions: {
                 directory: home, existingSessionId: sessionId,
+                ...(pinnedReattach ? { resume: claudeResumeId } : {}),
                 backendTarget: { kind: 'backend', backendId: agent, sourceKind: 'built_in' },
                 connectedServices: bindings,
                 connectedServiceMaterializationIdentityV1: connectedServiceMaterializationIdentity,
-                environmentVariables: { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
-                    kind: 'group', serviceId, groupId, activeProfileId: observesDifferentAccount ? accountB : accountA, fallbackProfileId: accountA,
-                    ...(!accountChangeWake || renewsKey ? { generation: accountChangeWake ? 2 : 1, credentialRevision: revisionA } : {}),
-                }]) },
+                environmentVariables: {
+                    ...(pinnedReattach ? { CLAUDE_CONFIG_DIR: claudeConfigDir } : {}),
+                    [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([pinnedReattach
+                        ? { kind: 'profile', serviceId, profileId: accountA, credentialRevision: revisionA }
+                        : {
+                            kind: 'group', serviceId, groupId, activeProfileId: observesDifferentAccount ? accountB : accountA,
+                            fallbackProfileId: accountA,
+                            ...(!accountChangeWake || renewsKey ? { generation: accountChangeWake ? 2 : 1, credentialRevision: revisionA } : {}),
+                        }]),
+                },
             },
         };
         const peerSessionId = readsAcrossPages ? 'resting-pool-peer' : 'claude-blocked-pool-peer';
@@ -21525,7 +21557,8 @@ describe('startDaemonSessionControlRuntime', () => {
             }
             if (request.pathname === '/v4/connect/qualified/accounts') {
                 return { status: 200, data: QualifiedConnectedAccountListResponseV4Schema.parse({ service,
-                    accounts: [accountA, accountB].map((accountId, index) => ({ ref: { service, accountId }, status: 'connected',
+                    accounts: [accountA, accountB].map((accountId, index) => ({ ref: { service, accountId },
+                        status: accountId === accountB && bNeedsSignIn ? 'needs_reauth' : 'connected',
                         authenticationModeId, revisionSemantics: 'revisioned', credentialRevision: index ? revisionB : revisionA,
                         configurationReady: true, configurationRevision: null, scopes: [],
                         ...(oauthCredential ? { kind: 'oauth', expiresAt: null } : { kind: 'token' }) })),
@@ -21684,6 +21717,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 { sessionRuntimeControls: adaptAgentSessionRuntimeAuthControl(codex.runtimeAuth) });
         }
         const terminalReceipt = Promise.withResolvers<void>();
+        let replayHoldAttempts = 0;
         const runnerWaitingForReceipt = Promise.withResolvers<'waiting for terminal receipt'>();
         const manualHoldReleased = Promise.withResolvers<'runner hold released'>();
         vi.mocked(callSessionRpc).mockImplementation(async ({ method, request, signal }) => {
@@ -21692,13 +21726,14 @@ describe('startDaemonSessionControlRuntime', () => {
                 // Native process activity and restart custody terminate at the runner boundary.
                 if (action === 'activity_read') return { session: 'settled', input: 'settled', agents: 'settled', attention: 'settled', nativeRuntimeActivity: 'settled' };
                 // The running process can lose the hold before it is ready to leave.
-                if (action === 'restart_prepare' && staleRestart) return { status: 'unavailable' };
-                if (action === 'restart_prepare' && backgroundRun) {
+                if (action === 'restart_prepare' && (staleRestart || holdUnavailable)) return { status: 'unavailable' };
+                if (action === 'restart_prepare' && (backgroundRun || pinnedReattach)) {
+                    if (homeReturns) replayHoldAttempts += 1;
                     foregroundBoundary = predecessor.consumer.observeForegroundInputBoundary(signal!);
                     if (foregroundBoundary) replacing = predecessor.consumer;
                     return { status: foregroundBoundary ? 'busy' : 'ready' };
                 }
-                if (action === 'restart_prepare_at_boundary' && backgroundRun) {
+                if (action === 'restart_prepare_at_boundary' && (backgroundRun || pinnedReattach)) {
                     deferred.resolve('turn boundary');
                     return { status: await foregroundBoundary ? 'ready' : 'released' };
                 }
@@ -21710,6 +21745,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     return { status: 'ready' };
                 }
                 if (action === 'restart_hold' || action === 'restart_hold_at_boundary') {
+                    if (pinnedReattach && !holdUnavailable) replacing = predecessor.consumer;
                     if (!signal?.aborted) await new Promise<void>(resolve => signal?.addEventListener('abort', () => resolve(), { once: true }));
                     if (manualAtBoundary) manualHoldReleased.resolve('runner hold released');
                     return { status: 'released' };
@@ -21819,11 +21855,12 @@ describe('startDaemonSessionControlRuntime', () => {
             launchedSelection.resolve(selection);
             runner = startRunner();
             const next = await runner.consumer.waitForNextInput({ abortSignal: stopInput.signal });
-            if (next) vendor(selection?.activeProfileId, next.message);
-            const additionalMessages = queuedAtTurnEnd ? 2 : restartsDuringAnswer ? 1 : 0;
+            const selectedAccount = selection?.activeProfileId ?? selection?.profileId;
+            if (next) vendor(selectedAccount, next.message);
+            const additionalMessages = queuedAtTurnEnd ? 2 : restartsDuringAnswer && !homeReturns ? 1 : 0;
             for (let index = 0; next && index < additionalMessages; index += 1) {
                 const following = await runner.consumer.waitForNextInput({ abortSignal: stopInput.signal });
-                if (following) vendor(selection?.activeProfileId, following.message);
+                if (following) vendor(selectedAccount, following.message);
             }
             replacementInput.resolve(next !== null);
             return { type: 'success', sessionId };
@@ -21883,14 +21920,14 @@ describe('startDaemonSessionControlRuntime', () => {
         });
         const plugins = await serveBundledAgentsWithAccounts(
             [`happier.agent.${agent}`, ...(legacyService === 'github' || piRequestTime ? [pluginId] : [])],
-            piRecovery || hotApply || homeSignInMove ? accounts : undefined,
+            pinnedReattach || piRecovery || hotApply || homeSignInMove ? accounts : undefined,
         );
         if (piRecovery) {
             // Startup materializes Pi's replacement against this machine's Run inventory.
             Object.assign(configuration, { happyHomeDir: home, activeServerDir: join(home, 'server') });
         }
         let unregisterPredecessorSecrets: (() => Promise<void>) | undefined;
-        if (scenario === 'second move after reattachment' || piRecovery || hotApply || automaticSignInMove) {
+        if (pinnedReattach || scenario === 'second move after reattachment' || piRecovery || hotApply || automaticSignInMove) {
             const registryLease = acquireAuthoritativePluginRuntimeRegistryLeaseMock.getMockImplementation()!;
             acquireAuthoritativePluginRuntimeRegistryLeaseMock.mockImplementation(async (...args) => {
                 const lease = await registryLease(...args);
@@ -21936,7 +21973,7 @@ describe('startDaemonSessionControlRuntime', () => {
             daemonSessionMutationCustody: {
                 async stageTranscriptEvent({ data }) {
                     if (data?.type === 'connected-service-account-switch-deferral') deferred.resolve('turn boundary');
-                    if (terminal && data?.type === 'connected-service-account-switch-attempt') terminalSwitchAttempts.push(data);
+                    if ((terminal || signedOut || holdUnavailable) && data?.type === 'connected-service-account-switch-attempt') terminalSwitchAttempts.push(data);
                     return { persisted: true, delivered: true };
                 },
             },
@@ -21946,7 +21983,8 @@ describe('startDaemonSessionControlRuntime', () => {
             spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(), spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null, spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
             connectedServicesRestartRequestedSessions: new Set(), beforeShutdown: vi.fn(),
-            onHappySessionWebhook: vi.fn(), requestShutdown: vi.fn(), processEnv: {},
+            onHappySessionWebhook: vi.fn(), requestShutdown: vi.fn(),
+            processEnv: pinnedReattach ? { CLAUDE_CONFIG_DIR: claudeConfigDir } : {},
         });
         let launchedClaudeCredentialPath: string | undefined;
         if (homeSignInMove) {
@@ -21980,21 +22018,22 @@ describe('startDaemonSessionControlRuntime', () => {
         const trackedSessions = new Map([[tracked.trackingKey, tracked]]);
         if (blockedPeer || readsAcrossPages) trackedSessions.set(peer.trackingKey, peer);
         const runtime = await startRuntime(trackedSessions, registry,
-            scenario === 'second move after reattachment' || piRecovery || hotApply || automaticSignInMove
+            pinnedReattach || scenario === 'second move after reattachment' || piRecovery || hotApply || automaticSignInMove
                 ? accounts.activatePurposeBindings : undefined);
         onTestFinished(() => runtime.stopControlServer());
         try {
-            const authorizeRetainedTurn = async (inputId: string, seq: number) => {
+            const authorizeRetainedTurn = async (inputId: string, seq: number, session = tracked, fromPendingInput = false) => {
                 const dispatch = vi.mocked(startDaemonControlServer).mock.calls.at(-1)![0].agentRuntimeDaemonServices!.dispatch;
                 return await dispatch(AgentRuntimeDaemonServiceRequestV1Schema.parse({
                     v: 1, context: { token: 'e'.repeat(43), sessionId },
                     operation: {
                         kind: 'turn.admission.authorize', requestId: `input-${seq}`, keepsGitName: true,
+                        ...(fromPendingInput ? { fromPendingInput } : {}),
                         witness: { turnId: `turn-${seq}`, inputId, userMessageSeq: seq, userMessageSeqs: [seq] },
                     },
                 }), {
-                    sessionId, trackedSession: tracked,
-                    runner: { ...tracked.runnerProcessIdentity!, snapshotIdentity: 'snapshot:offline-pool' },
+                    sessionId, trackedSession: session,
+                    runner: { ...session.runnerProcessIdentity!, snapshotIdentity: 'snapshot:offline-pool' },
                     retainedAgent: createAgentSessionRunnerFactoryBinding({
                         v: 1, pluginId: `happier.agent.${agent}`, pluginVersion: '1.0.0', agentId: agent, localAgentId: agent,
                         sourceCustody: { kind: 'managed', immutableGenerationId: 'offline-pool', installSource: 'localPath' },
@@ -22215,8 +22254,15 @@ describe('startDaemonSessionControlRuntime', () => {
                 const markers = await vi.importActual<typeof import('../sessionRegistry')>('../sessionRegistry');
                 const deviceLocalSecretStorage = await readOrCreateDeviceLocalSecretStorage({ path: join(home, 'device-key.json') });
                 const observed = { pid: tracked.pid, processStartTimeMs: tracked.processStartTimeMs!, command: processCommand };
-                await persistAcceptedSpawnMarker({ trackedSession: tracked, deviceLocalSecretStorage,
-                    readProcessIdentityByPidFn: async () => observed });
+                if (offlineLocal) {
+                    await markers.writeSessionMarker({
+                        trackingKey: tracked.trackingKey, pid: tracked.pid, happySessionId: sessionId,
+                        startedBy: 'terminal', processStartTimeMs: observed.processStartTimeMs, processCommand,
+                    });
+                } else {
+                    await persistAcceptedSpawnMarker({ trackedSession: tracked, deviceLocalSecretStorage,
+                        readProcessIdentityByPidFn: async () => observed });
+                }
                 const restoreMarkerRead = readSessionMarkerMock.getMockImplementation()!;
                 const restoreMarkerUpdate = updateSessionMarkerActiveTurnMock.getMockImplementation()!;
                 readSessionMarkerMock.mockImplementation(markers.readSessionMarker);
@@ -22245,6 +22291,24 @@ describe('startDaemonSessionControlRuntime', () => {
                     pool = { accountId: accountB, generation: 2 };
                     await writeAccountChangesCursor('pool-owner', 5);
                 }
+                const homeChoice = (profileId: string, connectedServicesUpdatedAt: number) => ({
+                    ...sessionRecord(sessionId),
+                    metadata: JSON.stringify({ connectedServices: pinnedBindings(profileId), connectedServicesUpdatedAt }),
+                });
+                if (pinnedReattach && !offlineLocal && scenario !== 'pinned choice after daemon replacement: no saved choice') {
+                    // This is the Home state after shutdown has kept the admitted choice.
+                    const saved = keepsPinnedAccount ? homeChoice(accountA, 3) : homeChoice(accountB, 2);
+                    fetchSessionByIdCompatMock.mockImplementation(async () => {
+                        if (homeAway) throw new axios.AxiosError('Home unreachable', 'ECONNREFUSED');
+                        return saved;
+                    });
+                    const writeMetadata = updateSessionMetadataWithRetryMock.getMockImplementation()!;
+                    updateSessionMetadataWithRetryMock.mockImplementation(async ({ updater }) => ({
+                        version: saved.metadataVersion + 1,
+                        metadata: await updater(JSON.parse(saved.metadata)),
+                    }));
+                    onTestFinished(() => updateSessionMetadataWithRetryMock.mockImplementation(writeMetadata));
+                }
                 await runtime.stopControlServer();
 
                 const marker = await markers.readSessionMarker(tracked.trackingKey);
@@ -22256,7 +22320,17 @@ describe('startDaemonSessionControlRuntime', () => {
                     processIdentityByPid: new Map([[tracked.pid, observed]]),
                 });
                 pool = { accountId: accountB, generation: 2 };
-                pending.push('birch', 'cedar');
+                if (offlineLocal) {
+                    const readSession = fetchSessionByIdCompatMock.getMockImplementation()!;
+                    fetchSessionByIdCompatMock.mockImplementation(async input => {
+                        if (homeAway) throw new axios.AxiosError('Home unreachable', 'ECONNREFUSED');
+                        return await readSession(input);
+                    });
+                }
+                homeAway = homeReturns || offlineLocal;
+                bNeedsSignIn = signedOut;
+                pending.push('birch');
+                if (!homeReturns && !signedOut && !holdUnavailable && !offlineLocal) pending.push('cedar');
                 const completedSession = () => ({
                     ...createSessionRecordFixture({ id: sessionId, metadata: JSON.stringify({}) }),
                     encryptionMode: 'plain', latestTurnId: inFlight.turnId, latestTurnStatus: 'completed',
@@ -22266,16 +22340,92 @@ describe('startDaemonSessionControlRuntime', () => {
                     expect(await readAccountChangesCursor('pool-owner')).toBe(5);
                     homeRead.mockClear();
                 }
-                const recovered = recoveredDuringAnswer = await startRuntime(reattached, new ConnectedServiceRuntimeRegistry());
+                const recovered = recoveredDuringAnswer = await startRuntime(reattached, new ConnectedServiceRuntimeRegistry(),
+                    pinnedReattach ? accounts.activatePurposeBindings : undefined);
                 await recovered.initializeReattachedSessions();
                 const reconciliation = recovered.reconcileReattachedConnectedServiceCredentialProjection();
                 const settled = reconciliation.then(() => 'reconciled', (error: Error) => error.message);
                 const retired = exit.promise.then(() => 'runner exit');
+                if (homeReturns || signedOut || holdUnavailable || offlineLocal) {
+                    expect(await settled).toBe('reconciled');
+                    const live = reattached.get(tracked.trackingKey)!;
+                    const authorizeWaitingInput = () => authorizeRetainedTurn('birch', 2, live, !offlineLocal);
+                    const handlers = vi.mocked(startDaemonControlServer).mock.calls.at(-1)![0];
+                    if (homeReturns) {
+                        await expect(authorizeWaitingInput()).resolves.toMatchObject({
+                            ok: true, result: { status: 'denied', reason: 'connected_service_pool_reconciliation_pending' },
+                        });
+                        expect(pending).toEqual(['birch']);
+                        homeAway = false;
+                        // The caller retries preparation for the same waiting message.
+                        const authorizations = await Promise.all([authorizeWaitingInput(), authorizeWaitingInput()]);
+                        expect(authorizations).toEqual(Array.from({ length: 2 }, () => expect.objectContaining({
+                            ok: true, result: expect.objectContaining({
+                                status: 'denied', reason: 'connected_service_pool_reconciliation_pending',
+                            }),
+                        })));
+                        expect(replayHoldAttempts).toBe(1);
+                        expect(await Promise.race([deferred.promise, retired, Promise.resolve('no hold')])).toBe('turn boundary');
+                    }
+                    expect(await handlers.handleConnectedServiceTurnLifecycle!({
+                        ...inFlight, event: 'assistant_message_end', terminalStatus: 'completed',
+                    })).toMatchObject({ status: 'continue' });
+                    predecessor.consumer.releaseInputBatch();
+                    if (homeReturns) {
+                        expect(await retired).toBe('runner exit');
+                        await recovered.onChildExited(tracked.pid, { reason: 'process-exited', code: null, signal: 'SIGTERM' });
+                        expect(await replacementInput.promise).toBe(true);
+                        expect(vendor.mock.calls).toEqual([[accountA, 'alder'], [accountB, 'birch']]);
+                    } else {
+                        await expect(authorizeWaitingInput()).resolves.toMatchObject({ ok: true, result: { status: 'admitted' } });
+                        await predecessor.consumer.drainPending({ reason: 'pending-wake' });
+                        const next = await predecessor.consumer.waitForNextInput({ abortSignal: stopPredecessor.signal });
+                        expect(next?.message).toBe('birch');
+                        vendor(accountA, next!.message);
+                        expect(vendor.mock.calls).toEqual([[accountA, 'alder'], [accountA, 'birch']]);
+                        expect(spawn).not.toHaveBeenCalled();
+                        if (signedOut || holdUnavailable) {
+                            expect(terminalSwitchAttempts).toEqual([expect.objectContaining({
+                                errorCode: signedOut ? 'profile_action_required' : 'restart_failed',
+                            })]);
+                            await expect(authorizeWaitingInput()).resolves.toMatchObject({
+                                ok: true, result: { status: 'admitted' },
+                            });
+                            expect(terminalSwitchAttempts).toHaveLength(1);
+                        }
+                    }
+                    expect(pending).toEqual([]);
+                    return;
+                }
+                if (keepsPinnedAccount) {
+                    expect(await Promise.race([retired, settled])).toBe('reconciled');
+                    const handlers = vi.mocked(startDaemonControlServer).mock.calls.at(-1)![0];
+                    expect(await handlers.handleConnectedServiceTurnLifecycle!({
+                        ...inFlight, event: 'assistant_message_end', terminalStatus: 'completed',
+                    })).toMatchObject({ status: 'continue' });
+                    predecessor.consumer.releaseInputBatch();
+                    await predecessor.consumer.drainPending({ reason: 'pending-wake' });
+                    for (const message of ['birch', 'cedar']) {
+                        const next = await predecessor.consumer.waitForNextInput({ abortSignal: stopPredecessor.signal });
+                        expect(next?.message).toBe(message);
+                        vendor(accountA, next!.message);
+                    }
+                    expect(spawn).not.toHaveBeenCalled();
+                    expect(runnerLive).toBe(true);
+                    expect(vendor.mock.calls).toEqual([[accountA, 'alder'], [accountA, 'birch'], [accountA, 'cedar']]);
+                    return;
+                }
                 if (answerEndsWhileAway) {
                     expect(await Promise.race([deferred.promise, retired, settled])).toBe('runner exit');
                 } else {
                     const boundary = await Promise.race([deferred.promise, retired, settled]);
-                    expect.soft(boundary).toBe('turn boundary');
+                    expect(boundary, JSON.stringify({
+                        diagnostics: vi.mocked(logger.debug).mock.calls.filter(([message]) =>
+                            /reattach|restart|switch/iu.test(message)).slice(-10),
+                        warnings: vi.mocked(logger.warn).mock.calls.slice(-6),
+                        admissions: vi.mocked(callSessionRpc).mock.calls.map(([call]) => call.request)
+                            .filter(request => request && typeof request === 'object' && 'action' in request),
+                    })).toBe('turn boundary');
                     expect(runnerLive).toBe(true);
                     expect(pending).toEqual(['birch', 'cedar']);
 
@@ -22289,9 +22439,15 @@ describe('startDaemonSessionControlRuntime', () => {
                         })).toMatchObject({ status: 'continue', turnCustody: { status: 'recorded', activeTurnId: null } });
                     }
                 }
-                expect(await Promise.race([retired, settled])).toBe('runner exit');
+                if (pinnedReattach) {
+                    predecessor.consumer.releaseInputBatch();
+                    expect(await retired).toBe('runner exit');
+                } else {
+                    expect(await Promise.race([retired, settled])).toBe('runner exit');
+                }
                 await recovered.onChildExited(tracked.pid, { reason: 'process-exited', code: null, signal: 'SIGTERM' });
                 expect(await settled).toBe('reconciled');
+                if (pinnedReattach) expect(await replacementInput.promise).toBe(true);
                 expect(spawn).toHaveBeenCalledOnce();
                 expect(pending).toEqual([]);
                 expect(vendor.mock.calls).toEqual([[accountA, 'alder'], [accountB, 'birch'], [accountB, 'cedar']]);
@@ -23827,6 +23983,10 @@ describe('startDaemonSessionControlRuntime', () => {
         let refreshCoordinator: ConnectedServiceRefreshCoordinator | null = null;
         const accountProfileGet = vi.spyOn(axios, 'get').mockImplementation(async url => {
             const requested = new URL(String(url));
+            if (requested.pathname === '/v1/account/encryption/currentness') {
+                return { status: 200, data: { mode: 'plain', version: 1, signingKeyFingerprint: null,
+                    contentKeyFingerprint: null, updatedAt: 1 } };
+            }
             if (requested.pathname === '/v4/connect/qualified/credential') {
                 return { status: 200, data: readQualifiedCredential(JSON.parse(requested.searchParams.get('ref') ?? 'null')) };
             }
@@ -23848,7 +24008,10 @@ describe('startDaemonSessionControlRuntime', () => {
                 }],
             } };
         });
-        fetchSessionByIdCompatMock.mockResolvedValue(null);
+        fetchSessionByIdCompatMock.mockImplementation(async ({ sessionId: id }) => ({
+            ...createSessionRecordFixture({ id, metadata: JSON.stringify({ connectedServices }) }),
+            encryptionMode: 'plain',
+        }));
         installSavedCodexSignIn();
 
         let runtime: Awaited<ReturnType<typeof startDaemonSessionControlRuntime>> | null = null;
@@ -23882,7 +24045,7 @@ describe('startDaemonSessionControlRuntime', () => {
             });
             await runtime.initializeReattachedSessions();
 
-            // A direct profile has no pool generation to adopt, so starting up reads the Account and not its Sessions.
+            // Reattachment checks the saved choice without opening provider credentials.
             await waitForStartupCondition(() => accountProfileGet.mock.calls.length > 0);
             await new Promise((resolve) => setImmediate(resolve));
 

@@ -26,6 +26,7 @@ export async function persistSessionConnectedServiceBindings(
     restoredUsageLimitWait?: SessionUsageLimitRecoveryV1;
     /** A manual switch admits the interrupted turn before it releases the old wait. */
     retainReplacedUsageLimitWait?: true;
+    savedChoiceUpdatedAt?: number;
   }> & (Readonly<{ normalizedBindings: ConnectedServiceBindingsV2; providerObservedAccount?: never; isCurrent?: never }>
     | Readonly<{ normalizedBindings?: never; providerObservedAccount: Readonly<{ serviceId: import('@happier-dev/protocol').ConnectedAccountServiceKey; groupId: string; profileId: string }>; isCurrent: () => boolean | Promise<boolean> }>),
 ): Promise<Readonly<{ endedUsageLimitWait: SessionUsageLimitRecoveryV1 | null }>> {
@@ -55,6 +56,9 @@ export async function persistSessionConnectedServiceBindings(
       : {}),
     updater: async (metadata) => {
       if (input.providerObservedAccount && !await input.isCurrent()) return metadata;
+      if (input.savedChoiceUpdatedAt !== undefined && metadata.connectedServicesUpdatedAt !== input.savedChoiceUpdatedAt) {
+        throw new Error('connected_service_saved_choice_changed');
+      }
       const projected = input.providerObservedAccount
         ? projectProviderObservedAccountMetadata(metadata, input.providerObservedAccount)
         : { ...metadata, connectedServices: input.normalizedBindings };
@@ -77,7 +81,7 @@ export async function persistSessionConnectedServiceBindings(
         ...projected,
         ...(endedWait && !input.retainReplacedUsageLimitWait ? { [SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]: { ...endedWait, status: 'cancelled', nextCheckAtMs: null } } : {}),
         ...(restoredWait ? { [SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]: restoredWait } : {}),
-        connectedServicesUpdatedAt: Math.max(Date.now(), existingUpdatedAt + 1),
+        connectedServicesUpdatedAt: input.savedChoiceUpdatedAt ?? Math.max(Date.now(), existingUpdatedAt + 1),
       };
       return materializationIdentity
         ? writeConnectedServiceMaterializationIdentityV1ToMetadata(
