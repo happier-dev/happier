@@ -624,6 +624,9 @@ describe('plugin surface execution requirement', () => {
                 expect(fileHook.getCurrent().selection.resolveExecutionOrigin({ recordUse: false })).not.toBeNull();
                 const isCurrent = fileHook.getCurrent().isExecutionOriginCurrent;
                 expect(isCurrent({ recordUse: false })).toBe(true);
+                // Asking the same computer again (a settings change, Retry) keeps its last answer in force until the new one.
+                publishMachineContributionRegistryProjectionInvalidation(projectionScope, 'refresh');
+                expect(isCurrent({ recordUse: false })).toBe(true);
                 fileMachineId = 'different-checkout-machine';
                 await fileHook.rerender();
                 expect(fileHook.getCurrent().isExecutionOriginCurrent({ recordUse: false })).toBe(false);

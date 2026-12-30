@@ -394,6 +394,7 @@ export function usePluginSurfaceExecutionOrigin(params: Readonly<{
             const mounted = readObservedDaemonMergedProjectionCacheEntry({
                 machineId: selectedSupply.machineId, serverId: selectedSupply.serverId, accountLifetime,
                 sections: slicePluginSections(['familiesById.pluginUi'], params.pluginId),
+                lastGood: true,
             });
             const machine = mounted?.kind === 'ready' ? mounted.inputs.pluginUiProjection : null;
             const placement = machine?.surfacePlacementsById[params.entry.pagePlacementId ?? params.entry.id];
