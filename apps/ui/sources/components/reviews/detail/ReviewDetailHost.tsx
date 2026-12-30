@@ -150,6 +150,7 @@ import { formatMoment } from '@/utils/datetime/formatMoment';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { ReviewTryItFindingLink } from '../tryIt/ReviewTryItFindingLink';
 import { readTryItStepRouteParam } from '../tryIt/tryItStepRoute';
+import { readReviewNextCode } from './useReviewCheckout';
 import { ReviewTryItShortcuts } from '../tryIt/ReviewTryItShortcuts';
 import { readFindingTryItSteps, useReviewTryIt } from '../tryIt/useReviewTryIt';
 import { ReviewPagePluginContent } from '../plugins/ReviewPluginContent';
@@ -1132,6 +1133,8 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const keepAllTests = React.useCallback(() => openKeepTests(), [openKeepTests]);
   const tryItCode = React.useMemo(() => review && round ? { label: reviewSubjectFact(review.subjectKind, capture?.input.source)?.text ?? (artifact?.title || t('detailsSurface.review.title')),
     commit: round.reviewedHead ? formatCodeCommitShortOid(round.reviewedHead) : null } : null, [artifact?.title, capture, review, round]);
+  const tryItRounds = React.useMemo(() => record && round ? { current: round.ordinal, earlier: record.rounds.filter(item => item.ordinal < round.ordinal).map(item => ({
+    ordinal: item.ordinal, finishedAt: item.finishedAt ?? null, commit: item.reviewedHead ? formatCodeCommitShortOid(item.reviewedHead) : null, outcomes: item.reviewerOutcomes ?? [] })) } : undefined, [record, round]);
   const submitVerdict = humanActions.submitVerdict;
   const submit = React.useCallback(async (input: Readonly<{ verdict: ReviewVerdictKindV1; body: string | undefined }>) => {
     if (!submitDraft || !canSendDraft || !submitVerdict) return { ok: false as const, message: t('common.unavailable') };
@@ -1222,6 +1225,11 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   }, [besidePreExisting, canEdit, checkerVerdicts, commentById, expansion, findingById, historyFactsByIdentity, names, onAsk, onCreateTask, onDecide, onReopen,
     openDuplicateFinding, pendingQuestionByRowId, reviewId, selectedRound, serverIdForRow, suggestionReviewers, titleForComment, toggleFinding, viewerAccountId]);
 
+  const offersNewRound = newRound.available && !improveRunRead.running && !improveRunRead.unknown && improve !== 'limit';
+  const startTryItAgain = offersNewRound && latestRound ? newRound.tryAgain : null;
+  const tryItAgain = React.useMemo(() => startTryItAgain && latestRound && scope ? { round: latestRound.ordinal + 1, starting: newRound.starting,
+    code: readReviewNextCode(latestRound, scope.serverId, props.observedHead), start: startTryItAgain } : null,
+  [latestRound, newRound.starting, props.observedHead, scope, startTryItAgain]);
   if (!record) {
     // The row is known, its body is not (yet): the chrome keeps the Artifact's own title through these states, never the
     // route's "Artifacts" (G3b); the page header takes over once the record opens.
@@ -1261,7 +1269,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const implementAction = canEdit && !improveRunRead.running && improve !== 'limit' && !comments.cursor && findings.implement.count > 0 ? {
     title: t('runPage.review.implementFixes', { count: findings.implement.count }), testID: 'review-detail:implement-primary',
     disabled: findings.implement.destinationDisabled, loading: findings.implement.busy, onPress: implementFindings } : null;
-  const newRoundAction = newRound.available && !improveRunRead.running && !improveRunRead.unknown && improve !== 'limit'
+  const newRoundAction = offersNewRound
     ? { title: t('reviewWalkthrough.detail.newRound'), loading: newRound.starting,
     onPress: () => { void newRound.open(); } } : null;
   const { continuationSourceRunId } = improveRunRead;
@@ -1720,7 +1728,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       {activeTab === 'findings' ? findingsBody : null}
       {activeTab === 'qa' && round ? <React.Suspense fallback={<ReviewFindingsLoading />}>
         <ReviewTryItReport key={round.ordinal} title={record.title || t('detailsSurface.review.title')} testers={tryIt.testers} findings={tryIt.findings}
-          focus={focusedStep?.roundOrdinal === round.ordinal ? focusedStep : null} isActive={presented} lifetime={binding} code={tryItCode}
+          focus={focusedStep?.roundOrdinal === round.ordinal ? focusedStep : null} isActive={presented} lifetime={binding} code={tryItCode} rounds={tryItRounds} again={tryItAgain}
           onDecide={findings.onDecide} onOpenFinding={openTryItFinding} onClose={closeTryIt}
           onKeepTest={binding ? keepTest : undefined} onKeepAll={binding ? keepAllTests : undefined} />
       </React.Suspense> : null}

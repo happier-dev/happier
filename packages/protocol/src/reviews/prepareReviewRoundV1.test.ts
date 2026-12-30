@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { prepareReviewHumanRoundV1, prepareReviewRoundV1, preparedReviewTitleV1 } from './prepareReviewRoundV1.js';
 import { createReviewRecordPortV1 } from './reviewArtifactV1.js';
 import { createInMemoryReviewRecordPortV1 } from './reviewArtifactV1.testkit.js';
-import { reviewReviewerIdsForStartV1, ReviewStartInputSchema, type ReviewStartInput } from './reviewStart.js';
+import { reviewReviewerIdsForStartV1, reviewTryItReviewerIdsForStartV1, ReviewStartInputSchema, type ReviewStartInput } from './reviewStart.js';
 import type { ScmComparison, ScmComparisonSource } from '../scm/comparison.js';
 
 const oid = (digit: string) => digit.repeat(40);
@@ -80,6 +80,32 @@ it.each<[ScmComparisonSource, string | undefined]>([
     reviewStart: { reviewId: 'round', subjectKind: 'comparison', sourceKind: 'direct', reviewerIds: [] } },
   { reviewRecords: records, startedAt: 1, captureComparison: async () => comparison });
   expect((await records.read('round'))?.rounds[0]?.reviewedHead).toBe(reviewedHead);
+});
+
+it.each([['failed_only', 1], ['everything', 0]] as const)('a habit’s testers try %s again on a change without UI files', async (tryItScope, tried) => {
+  const records = createInMemoryReviewRecordPortV1();
+  const comparison: ScmComparison = { id: 'a'.repeat(64), source: { kind: 'commit', commit: oid('2') }, repository: { rootPath: '/repo' },
+    endpoints: { before: oid('1'), after: oid('2') }, inventory: { state: 'complete', files: [changedFile], reasons: [] } };
+  const reviewInput = start({ source: comparison.source, habitTryIt: { testers: [{ kind: 'model', targetIds: ['desktop'], launch: {
+    executionTarget: { serverId: 'home', machineId: 'machine' }, directory: { kind: 'path', path: '/repo' },
+    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } }, permissionMode: 'read-only' } }],
+  tryIt: { targets: [{ targetId: 'desktop', kind: 'browser' }], app: { url: 'http://localhost:5173' } } } });
+  const roster = reviewReviewerIdsForStartV1(reviewInput);
+  const testers = reviewTryItReviewerIdsForStartV1(reviewInput);
+  const { reviewRound } = await prepareReviewRoundV1({ reviewInput, comparison,
+    reviewStart: { reviewId: 'habit', subjectKind: 'comparison', sourceKind: 'workflow', reviewerIds: roster } },
+  { reviewRecords: records, startedAt: 1, captureComparison: async () => comparison });
+  const prepared = await prepareReviewRoundV1({ reviewInput, reviewRound, comparison, previousRoundContext: { tryItScope } }, {
+    startedAt: 2, cwd: '/repo', captureComparison: async () => comparison, reviewRecords: { ...records, async start(input) {
+      const { retryFailedTryIt, ...round } = input;
+      const started = await records.start(round);
+      return retryFailedTryIt ? { ...started, tryItRetry: Object.fromEntries(input.reviewerIds.filter(id => testers.includes(id))
+        .map(id => [id, [{ scenarioId: 'rename', targetId: 'desktop', title: 'Renaming', steps: [] }]])) } : started;
+    } },
+  });
+  expect(testers.filter(id => !prepared.skippedReviewers?.[id])).toHaveLength(tried);
+  // Only what failed is tried: the reviewers of the code stay out of that round.
+  expect(roster.filter(id => !testers.includes(id) && prepared.skippedReviewers?.[id])).toHaveLength(tried);
 });
 
 it.each(['Agents', 'a person'])('starts no later round by %s when all changes are gone', async by => {

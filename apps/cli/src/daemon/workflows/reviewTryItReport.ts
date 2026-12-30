@@ -1,6 +1,7 @@
 import {
   normalizeReviewTryItStepAddressV1, reviewTryItStepAddressKeyV1, ReviewTryItModelReportV1Schema, ReviewTryItModelStepRefV1Schema,
   type ReviewTryItActionV1, type ReviewTryItInputV1, type ReviewTryItRecordingV1,
+  reviewTryItExpectationKeyV1, type ReviewTryItRetryExpectationV1,
   type ReviewTryItReportV1, type ReviewTryItStepRefV1, type ReviewTryItStepResultV1, type ReviewTryItTargetV1,
 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 import { reviewTryItViewIdV1 } from '@happier-dev/protocol/reviews/reviewTryItViewIdV1';
@@ -11,12 +12,14 @@ import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
 
 export type ReviewTryItViewFacts = Readonly<{
+  machineName?: string;
   viewport?: ReviewTryItTargetV1['viewport'];
   actions: readonly (ReviewTryItActionV1 & Readonly<{
     check?: BrowserAutomationReviewCheck;
     timelineEntryId?: string;
     ambiguousRequestId?: true;
     onCurrentNavigation?: true;
+    pageUrl?: string;
   }>)[];
   recordings: readonly Omit<ReviewTryItRecordingV1, 'targetId'>[];
 }>;
@@ -48,23 +51,27 @@ function indexUnique<Item>(items: readonly Item[], key: (item: Item) => string):
 
 /** Join the tester's claims to facts owned by the exact admitted Browser view. */
 export function joinReviewTryItReport(input: Readonly<{
-  round: ReviewRoundBindingV1; reviewerId: string; machineId: string;
+  round: ReviewRoundBindingV1; reviewerId: string; machineId?: string;
   tryIt: ReviewTryItInputV1; answer: Readonly<Record<string, unknown>> | null;
   views: ReadonlyMap<string, ReviewTryItViewFacts>;
+  retry?: readonly ReviewTryItRetryExpectationV1[];
 }>): Readonly<{ tryIt: ReviewTryItReportV1; evidence: ReadonlyMap<string, ReviewTryItStepRefV1> }> {
   const { round, reviewerId, machineId, tryIt, answer, views } = input;
   const model = ReviewTryItModelReportV1Schema.safeParse(answer?.tryIt);
   const targets = tryIt.targets.map(({ viewport: _requested, ...target }) => {
     const observed = views.get(target.targetId)?.viewport;
-    return { ...target, machineId, ...(observed ? { viewport: observed } : {}) };
+    return { ...target, ...(machineId ? { machineId } : {}), ...(observed ? { viewport: observed } : {}) };
   });
   const viewRecordings = targets.flatMap(({ targetId }) => views.get(targetId)?.recordings
     .map(recording => ({ ...recording, targetId })) ?? []);
   const notCovered = model.success ? redactTranscriptSecrets(model.data.notCovered) : ['The tester did not return a readable Try it report.'];
   const scenarios = model.success ? model.data.scenarios : [];
   const targetIds = new Set(targets.map(target => target.targetId));
+  const retryKeys = input.retry && new Set(input.retry.flatMap(({ scenarioId, targetId, row, steps }) => steps.map(step =>
+    reviewTryItStepAddressKeyV1(normalizeReviewTryItStepAddressV1({ ...step, scenarioId, targetId, row })))));
   const claims = scenarios.flatMap(({ scenarioId, steps }) => steps.filter(step => targetIds.has(step.targetId))
-    .map(step => ({ step, address: normalizeReviewTryItStepAddressV1({ ...step, scenarioId }), requestIds: [...new Set(step.requestIds)] })));
+    .map(step => ({ step, address: normalizeReviewTryItStepAddressV1({ ...step, scenarioId }), requestIds: [...new Set(step.requestIds)] })))
+    .filter(({ address }) => !retryKeys || retryKeys.has(reviewTryItStepAddressKeyV1({ ...address, attempt: 1 })));
   const claimsByAddress = indexUnique(claims, claim => reviewTryItStepAddressKeyV1(claim.address));
   const claimsByRequest = indexUnique(claims.flatMap(claim => claim.requestIds), id => id);
   const actionsByTarget = new Map(targets.map(({ targetId }) => [
@@ -84,6 +91,7 @@ export function joinReviewTryItReport(input: Readonly<{
     const missing: string[] = [];
     let ambiguous = false;
     let check: BrowserAutomationReviewCheck | undefined;
+    let pageUrl: string | undefined;
     for (const id of requestIds) {
       const fact = visibleActions?.get(id);
       if (claimsByRequest.get(id) === null || fact?.ambiguousRequestId) {
@@ -94,9 +102,13 @@ export function joinReviewTryItReport(input: Readonly<{
         missing.push(id);
         continue;
       }
-      const { check: observedCheck, timelineEntryId, ambiguousRequestId: _ambiguousRequestId, onCurrentNavigation: _onCurrentNavigation, ...action } = fact;
+      const { check: observedCheck, timelineEntryId, ambiguousRequestId: _ambiguousRequestId, onCurrentNavigation: _onCurrentNavigation, pageUrl: checkedPageUrl, ...action } = fact;
       actions.push(action);
       if (timelineEntryId) timelineEntryIds.push(timelineEntryId);
+      if (checkedPageUrl) {
+        if (pageUrl && pageUrl !== checkedPageUrl) ambiguous = true;
+        pageUrl = checkedPageUrl;
+      }
       if (observedCheck) {
         if (check) ambiguous = true;
         check = observedCheck;
@@ -126,15 +138,36 @@ export function joinReviewTryItReport(input: Readonly<{
       ...(expected === undefined ? {} : { expected }), ...(observed === undefined ? {} : { observed }),
       ...(reason ? { reason } : {}) }),
       verdict: check ? (check.met ? 'passed' : 'failed') : step.verdict,
-      verification: check ? 'checked' : 'self_reported', actions, moments });
+      verification: check ? 'checked' : 'self_reported', ...(pageUrl ? { pageUrl } : {}), actions, moments });
   }
   const recordings = viewRecordings.map(recording => ({
     ...recording, chapters: recording.chapters.filter(chapter => linkedChapters.get(recording.recordingId)?.has(chapter.chapterId)),
   }));
+  if (input.retry) {
+    const latestAttempt = new Map<string, number>();
+    for (const step of steps) {
+      const key = reviewTryItExpectationKeyV1(step);
+      latestAttempt.set(key, Math.max(latestAttempt.get(key) ?? 1, step.attempt));
+    }
+    const checked = new Set(steps.map(reviewTryItStepAddressKeyV1));
+    for (const { scenarioId, targetId, row, steps: expectedSteps } of input.retry) {
+      const attempt = latestAttempt.get(reviewTryItExpectationKeyV1({ scenarioId, targetId, row })) ?? 1;
+      for (const step of expectedSteps) {
+        const address = normalizeReviewTryItStepAddressV1({ ...step, scenarioId, targetId, row, attempt });
+        if (!checked.has(reviewTryItStepAddressKeyV1(address))) steps.push({ ...step, ...address,
+          verdict: 'could_not_do', verification: 'unavailable', reason: 'The tester did not report this step.', actions: [], moments: [] });
+      }
+    }
+  }
   const coveredScenarios = new Set(steps.map(step => step.scenarioId));
+  const scenarioTitles = new Map((input.retry ?? scenarios).filter(scenario => coveredScenarios.has(scenario.scenarioId))
+    .map(({ scenarioId, title }) => [scenarioId, redactTranscriptSecrets(title)]));
+  const machineName = [...views.values()].find(view => view.machineName)?.machineName;
   const report: ReviewTryItReportV1 = { v: 1, targets, recordings, notCovered, steps,
-    scenarios: scenarios.filter(scenario => coveredScenarios.has(scenario.scenarioId))
-      .map(({ scenarioId, title }) => ({ scenarioId, title: redactTranscriptSecrets(title) })) };
+    ...(tryIt.app.name ? { appName: tryIt.app.name } : {}),
+    ...(tryIt.signIn?.name ? { signInName: tryIt.signIn.name } : {}),
+    ...(machineName ? { machineName } : {}),
+    scenarios: [...scenarioTitles].map(([scenarioId, title]) => ({ scenarioId, title })) };
   const evidence = new Map<string, ReviewTryItStepRefV1>();
   const findings = (Array.isArray(answer?.findings) ? answer.findings : []).map(readRecord)
     .flatMap(finding => typeof finding.id === 'string' ? [{ id: finding.id, step: finding.tryItStep }] : []);

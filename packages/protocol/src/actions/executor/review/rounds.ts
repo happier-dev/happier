@@ -415,11 +415,12 @@ export async function dispatchReviewRoundAction(inv: RoundActionInvocation): Pro
       return readActionFailureEnvelope(result) ?? { ok: true, result };
     }
     const workflowInput = {
-      runId: input.reviewerIds ? globalThis.crypto.randomUUID() : deriveReviewContinuationRunIdV1(input.runId, input.subject?.bodyVersion),
+      runId: input.reviewerIds || input.tryItScope === 'failed_only' ? globalThis.crypto.randomUUID() : deriveReviewContinuationRunIdV1(input.runId, input.subject?.bodyVersion),
       // Replay admission opens the accepted program and inputs once at their owner.
       source: { kind: 'inline', definition: { blocks: ['replay'] }, replay: { runId: input.runId, intent: 'another_round',
         ...(input.subject ? { subject: input.subject } : {}),
         ...(input.scope === undefined ? {} : { scope: input.scope }),
+        ...(input.tryItScope === 'failed_only' ? { tryItScope: input.tryItScope } : {}),
         ...(input.reviewerIds ? { reviewerIds: input.reviewerIds } : {}),
         ...(input.reviewers ? { reviewers: input.reviewers } : {}) } },
     };

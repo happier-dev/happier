@@ -200,6 +200,43 @@ it.each(['native', 'Workflow'] as const)('retains the Team resource when confirm
   } finally { await screen.unmount(); }
 });
 
+it.each([
+  ['starts it', null, null],
+  ['refused for a reader', 'run_access_denied', null],
+  ['refused for this round', 'review_reviewer_retry_unavailable', 'reviewWalkthrough.detail.tryIt.failedOnlyUnavailable'],
+] as const)('tries again only what failed: %s', async (_case, errorCode, words) => {
+  const scope = await restoreRoundAccount();
+  const record = await serveAcceptedReview(scope, [{ kind: 'engine', engineId: 'opencode' }]);
+  const launches: unknown[] = [];
+  await answerExternalActionAccountForHome(account.home, scope.serverId, {
+    machineId: 'selected-machine', actionId: 'workflow.run.start', tokenEpoch: 0,
+    execute(input) {
+      launches.push(input);
+      return errorCode ? null : { run: createWorkflowRunSummaryFixture({ id: (input as { runId: string }).runId, ownerAccountId: scope.accountId,
+        origin: { kind: 'direct' }, machineId: 'selected-machine' }), admission: 'created' };
+    },
+    ...(errorCode ? { failure: () => ({ errorCode, error: errorCode, effectAttempted: false }) } : {}),
+  });
+  const hook = await renderHook(() => useReviewNewRound({ scope, record, canEdit: true, people }));
+  try {
+    await vi.waitFor(() => expect(hook.getCurrent().tryAgain).not.toBeNull());
+    let result: Awaited<ReturnType<NonNullable<ReturnType<typeof useReviewNewRound>['tryAgain']>>> | undefined;
+    await act(async () => { result = await hook.getCurrent().tryAgain!('failed_only'); });
+    expect(launches).toHaveLength(1);
+    expect(launches[0]).toMatchObject({ source: { replay: { runId: record.rounds[0]!.runs[0]!.runId, tryItScope: 'failed_only' } } });
+    if (errorCode === null) {
+      expect(result).toEqual({ ok: true });
+      expect(hook.getCurrent().starting).toBe(true);
+    } else {
+      if (!result || result.ok) throw new Error('Expected the refusal');
+      expect(result.message).not.toContain('_');
+      expect(result.message).not.toBe(t('common.error'));
+      if (words) expect(result.message).toBe(t(words));
+      expect(hook.getCurrent().starting).toBe(false);
+    }
+  } finally { await hook.unmount(); }
+});
+
 it('does not inspect retained rounds or demand run details for a read-only recipient', async () => {
   let roundReads = 0;
   const record: ReviewArtifactV1 = { ...review, get rounds() { roundReads++; return review.rounds; } };

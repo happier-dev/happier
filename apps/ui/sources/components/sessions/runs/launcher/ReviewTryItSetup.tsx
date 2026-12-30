@@ -79,7 +79,14 @@ export function ReviewTryItSetup(props: Readonly<{
         appUrl={props.step.tryIt.app?.url ?? props.services[0]?.url ?? null}
         signInId={signInId} signIns={current?.signIns ?? null} signInError={current?.error ?? null}
         onOpen={() => { if (ready) void load(); }}
-        onAppChange={url => onTryItChange(tryIt => ({ ...tryIt, app: { url } }))}
-        onSignInChange={profileId => onTryItChange(({ signIn: _previous, ...tryIt }) => profileId === null ? tryIt : { ...tryIt, signIn: { profileId } })}
+        onAppChange={url => {
+            const name = props.services.find(service => service.url === url)?.name;
+            onTryItChange(tryIt => ({ ...tryIt, app: { url, ...(name ? { name } : {}) } }));
+        }}
+        onSignInChange={profileId => {
+            const name = current?.signIns.find(signIn => signIn.profileId === profileId)?.name;
+            onTryItChange(({ signIn: _previous, ...tryIt }) => profileId === null ? tryIt
+                : { ...tryIt, signIn: { profileId, ...(name ? { name } : {}) } });
+        }}
         disabled={props.disabled} />;
 }

@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { ReviewCommentEvidenceV1Schema } from './comments/v1.js';
+import { createInMemoryReviewRecordPortV1 } from './reviewArtifactV1.testkit.js';
 import { ReviewReviewerOutcomeV1Schema } from './reviewPublicationEvidence.js';
-import { findReviewTryItStepV1, type ReviewTryItReportV1 } from './reviewTryItV1.js';
+import { findReviewTryItStepV1, retriedReviewTryItExpectationsV1, type ReviewTryItReportV1 } from './reviewTryItV1.js';
 
 const address = { scenarioId: 'saved-filter', stepId: 'reload', targetId: 'desktop', occurrence: 1, attempt: 1 };
 
@@ -42,5 +43,25 @@ describe('Try it evidence', () => {
     const duplicate = { ...tried, steps: [...tried.steps, tried.steps[0]!] };
     expect(findReviewTryItStepV1(duplicate, address)).toBeNull();
     expect(findReviewTryItStepV1(duplicate, { ...address, attempt: 2 })).toBe(tried.steps[1]);
+  });
+
+  it('prepares the round with the expectations "Failed only" counts, by the latest try of each', async () => {
+    const records = createInMemoryReviewRecordPortV1();
+    const base = report('failed');
+    const { scenarioId: _scenario, stepId: _step, ...at } = address;
+    const step = (scenarioId: string, verdict: ReviewTryItReportV1['steps'][number]['verdict'], attempt = 1) =>
+      ({ ...at, scenarioId, stepId: scenarioId, attempt, title: scenarioId, verdict, actions: [], moments: [] });
+    const tried: ReviewTryItReportV1 = { ...base,
+      scenarios: ['recovered', 'relapsed', 'blocked', 'unreached'].map(scenarioId => ({ scenarioId, title: scenarioId })),
+      steps: [step('recovered', 'failed'), step('recovered', 'passed', 2), step('relapsed', 'passed'), step('relapsed', 'failed', 2),
+        step('blocked', 'could_not_do'), step('unreached', 'not_run')] };
+    const input = { reviewId: 'review', title: 'Review', subjectKind: 'repository', sourceKind: 'workflow', reviewerIds: ['qa'], tryItReviewerIds: ['qa'] } as const;
+    const first = await records.start({ ...input, startedAt: 1, workflowRunId: 'first' });
+    await records.settle({ ...first.reviewRound, outcome: 'completed', finishedAt: 2, runs: [{ kind: 'workflow', runId: 'first' }],
+      reviewerOutcomes: [ReviewReviewerOutcomeV1Schema.parse({ key: 'qa', outcome: 'completed', tryIt: tried })] });
+    const next = await records.start({ ...input, startedAt: 3, newRound: true, workflowRunId: 'second', replayWorkflowRunId: 'first', retryFailedTryIt: true });
+    const counted = retriedReviewTryItExpectationsV1(tried).map(({ scenarioId }) => scenarioId);
+    expect(counted).toEqual(['relapsed', 'blocked']);
+    expect(next.tryItRetry?.qa?.map(({ scenarioId }) => scenarioId)).toEqual(counted);
   });
 });

@@ -113,6 +113,7 @@ type BrowserAutomationReviewAction = Readonly<{
   errorCode?: BrowserAutomationErrorCodeV1;
   check?: BrowserAutomationReviewCheck;
   onCurrentNavigation?: true;
+  pageUrl?: string;
 }> & ReturnType<typeof readBrowserAutomationReviewEvidence>;
 
 type BrowserAutomationReviewEvidence = BrowserAutomationReviewAction & Readonly<{
@@ -136,7 +137,19 @@ type ViewRuntime = {
   humanViewerId: string | null;
   humanViewers: Set<string>;
   watchers: Set<string>;
+  /** What the Agent entered here. Compared with page addresses in memory, never stored or returned. */
+  enteredText: Set<string>;
 };
+
+/** The page's address for everybody who reads the Review: no query, and no path that repeats what was entered. */
+function reviewPageAddress(observed: string | undefined, enteredText: ReadonlySet<string>): string | undefined {
+  const url = observed === undefined ? null : URL.parse(observed);
+  if (!url) return undefined;
+  let path: string;
+  try { path = decodeURIComponent(url.pathname).toLowerCase(); }
+  catch { return url.origin; }
+  return [...enteredText].some(text => path.includes(text)) ? url.origin : `${url.origin}${url.pathname}`;
+}
 
 export function createBrowserAutomationDaemonService(input: Readonly<{
   adapter: BrowserAutomationAdapter;
@@ -187,6 +200,7 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
       humanViewerId: null,
       humanViewers: new Set(),
       watchers: new Set(),
+      enteredText: new Set(),
     };
     runtimes.set(key, created);
     return created;
@@ -324,6 +338,16 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
           || redactTranscriptSecrets(check.observed) !== check.observed);
         evidence = readBrowserAutomationReviewEvidence(request, protectedOperand || (registeredSecret ? true : undefined));
       }
+      if (evidence?.withheldOperand && request.actionKind !== 'check') {
+        const { url, text, value } = request.payload;
+        const destination = typeof url === 'string' ? URL.parse(url)?.pathname : undefined;
+        for (const entered of [text, value, destination]) {
+          if (typeof entered !== 'string' || !entered || entered === '/') continue;
+          let plain = entered;
+          try { plain = decodeURIComponent(entered); } catch { /* Not an encoded value. */ }
+          runtime.enteredText.add(plain.toLowerCase());
+        }
+      }
       if (evidence && status === 'succeeded' && check) {
         reviewCheck = check;
         if (evidence.withheldOperand) {
@@ -334,6 +358,9 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
               : !check.met ? { reason: check.reason ?? 'the value was different' } : {}) };
         }
       }
+      const pageUrl = evidence && entry.actionKind === 'check' && (status === 'succeeded' || status === 'failed')
+        && entry.navigationGenerationBefore === entry.navigationGenerationAfter
+        ? reviewPageAddress(input.adapter.readReviewPageUrl?.(request, entry.navigationGenerationBefore), runtime.enteredText) : undefined;
       appendTimeline(runtime, entry, actionId, actionId && evidence ? {
         requestId: entry.automationRequestId, actionId,
         status: status === 'succeeded' ? 'succeeded'
@@ -341,6 +368,7 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
         ...(errorCode ? { errorCode } : {}),
         ...evidence,
         ...(reviewCheck ? { check: reviewCheck } : {}),
+        ...(pageUrl ? { pageUrl } : {}),
       } : undefined);
     };
     const engineGeneration = input.adapter.getNavigationGeneration?.(request) ?? 0;

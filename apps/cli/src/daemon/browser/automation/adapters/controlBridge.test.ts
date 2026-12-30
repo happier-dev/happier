@@ -1522,6 +1522,37 @@ describe('control adapter automation transport bridge', () => {
     } finally { service.dispose(); }
   });
 
+  it('retains the Browser address at each Review check, including a failed page', async () => {
+    let navigationGeneration = 3;
+    let currentUrl = 'https://tester:secret@example.test/filters?sort=private#fragment';
+    let loadingState: 'ready' | 'failed' = 'ready';
+    const { surface } = fakeContextCapture((_method, params) => cdpEvaluateValue(
+      Function('location', `return ${String(params?.expression)};`)({ href: currentUrl }),
+    ));
+    const service = createBrowserAutomationDaemonService({ adapter: createBrowserAutomationCdpAdapter({
+      transport: createControlAdapterAutomationTransport({ adapter: controlAdapter(), contextCapture: {
+        ...surface, getNavigationState: () => ({ currentUrl, navigationGeneration, loadingState, canGoBack: true, canGoForward: false }),
+      } }),
+    }) });
+    try {
+      const routes = createBrowserAutomationRoutes({ service });
+      const check = (automationRequestId: string) => routes.dispatch('browser.automation.check', {
+        ...view, v: 1, automationRequestId, actionKind: 'check', navigationGeneration,
+        requestedBy: 'agent', requesterRef: { kind: 'session', id: view.browserSessionId },
+        payload: { expect: { kind: 'url', match: 'contains', value: '/filters' } },
+      }, { authority: 'account_automation', defaultSessionId: view.browserSessionId });
+      await check('on-filters');
+      navigationGeneration++;
+      currentUrl = 'https://offline.example.test/missing?token=private#fragment';
+      loadingState = 'failed';
+      await check('on-missing');
+      expect(service.readReviewActions(view)).toMatchObject([
+        { requestId: 'on-filters', pageUrl: 'https://example.test/filters' },
+        { requestId: 'on-missing', pageUrl: 'https://offline.example.test/missing' },
+      ]);
+    } finally { service.dispose(); }
+  });
+
   it.each([true, false])('stores the page check verdict %s and branches on it in a Workflow', async met => {
     const { surface } = fakeContextCapture((_method, params) => cdpEvaluateValue(
       Function('location', `return ${String(params?.expression)};`)({ href: 'https://example.test/ready?session=private' }),

@@ -5,7 +5,7 @@ import type { BulkTransferFileDestination } from '@/sync/domains/transfers/runti
 import type { ReviewTryItReportV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
-import { buildReviewTryItReportFixture } from '@/dev/testkit/fixtures/reviewTryIt';
+import { buildReviewTryItReportFixture, buildReviewTryItRetriedFixture } from '@/dev/testkit/fixtures/reviewTryIt';
 import { setReducedMotionPreferenceOverride } from '@/hooks/ui/useReducedMotionPreference';
 import { Modal } from '@/modal';
 import { KeyboardShortcutProvider } from '@/keyboard/KeyboardShortcutProvider';
@@ -440,4 +440,130 @@ it('offers to keep everything once nothing is left to decide, and not before', a
   const broke = await renderScreen(<ReviewTryItReport {...props([tester('qa', 'QA', buildReviewTryItReportFixture())], { onKeepAll })} />);
   expect(broke.findHostByTestId('review-try-it:keep-all')).toBeNull();
   await broke.unmount();
+});
+
+const again = (overrides: Partial<NonNullable<Props['again']>> = {}): NonNullable<Props['again']> =>
+  ({ round: 2, code: { commit: 'a5c09e2'.padEnd(40, '0') }, starting: false, start: vi.fn(async () => ({ ok: true as const })), ...overrides });
+
+it('tries again only what failed, or everything, and says how much that is', async () => {
+  const offer = again();
+  const screen = await renderScreen(<ReviewTryItReport {...props([tester('qa', 'QA', buildReviewTryItReportFixture({ phone: true }))], { again: offer })} />);
+  expect(screen.findHostByTestId('review-try-it:again-panel')).toBeNull();
+  await screen.pressByTestIdAsync('review-try-it:again');
+  const failed = screen.findHostByTestId('review-try-it:again:failed_only')!;
+  expect(failed.props['aria-checked'] ?? failed.props.accessibilityState?.checked).toBe(true);
+  expect(screen.getTextContent()).toContain('Renaming keeps the filter’s results');
+  expect(screen.getTextContent()).toContain('All 4 expectations');
+  expect(screen.getTextContent()).toContain('Runs as round 2 on a5c09e2');
+  expect(screen.getTextContent()).toContain('Try 1 again');
+  await screen.pressByTestIdAsync('review-try-it:again:everything');
+  expect(screen.getTextContent()).toContain('Try 4 again');
+  await screen.pressByTestIdAsync('review-try-it:again-start');
+  expect(offer.start).toHaveBeenCalledExactlyOnceWith('everything');
+  expect(screen.findHostByTestId('review-try-it:again-panel')).toBeNull();
+});
+
+it('keeps the choice open with the reason when another round is refused', async () => {
+  const start = vi.fn(async () => ({ ok: false as const, message: 'You can’t start this.' }));
+  const screen = await renderScreen(<ReviewTryItReport {...props([tester('qa', 'QA', buildReviewTryItReportFixture())], { again: again({ start, code: null }) })} />);
+  await screen.pressByTestIdAsync('review-try-it:again');
+  expect(screen.getTextContent()).toContain('Runs as round 2');
+  expect(screen.getTextContent()).not.toContain('Runs as round 2 on');
+  await screen.pressByTestIdAsync('review-try-it:again-start');
+  expect(start).toHaveBeenCalledExactlyOnceWith('failed_only');
+  expect(screen.findHostByTestId('review-try-it:again-failure')).not.toBeNull();
+  expect(screen.getTextContent()).toContain('You can’t start this.');
+});
+
+it('offers only everything when nothing failed, and nothing to a reader', async () => {
+  const testers = [tester('qa', 'QA', buildReviewTryItReportFixture({ story: 'passed' }))];
+  const screen = await renderScreen(<ReviewTryItReport {...props(testers, { again: again() })} />);
+  await screen.pressByTestIdAsync('review-try-it:again');
+  expect(screen.findHostByTestId('review-try-it:again:failed_only')).toBeNull();
+  expect(screen.findHostByTestId('review-try-it:again:everything')).not.toBeNull();
+  await screen.update(<ReviewTryItReport {...props(testers, { again: null })} />);
+  expect(screen.findHostByTestId('review-try-it:again')).toBeNull();
+  expect(screen.findHostByTestId('review-try-it:again-panel')).toBeNull();
+});
+
+const ROUND_1 = { ordinal: 1, finishedAt: new Date(2026, 0, 5, 14, 20).getTime(), commit: '9c1e4b2',
+  outcomes: [{ reviewerId: 'qa', tryIt: buildReviewTryItReportFixture() }] };
+
+it('puts what this round tried first, and plays a kept result from its own round’s recording', async () => {
+  const screen = await renderScreen(<ReviewTryItReport {...props([tester('qa', 'QA', buildReviewTryItRetriedFixture())],
+    { rounds: { current: 2, earlier: [ROUND_1] }, code: { label: 'This session’s changes', commit: 'a5c09e2' } })} />);
+  await layout(screen);
+  const text = screen.getTextContent();
+  expect(text.startsWith('Fixed. Renaming keeps the filter’s results.')).toBe(true);
+  expect(text.indexOf('1 passed this round')).toBeGreaterThan(-1);
+  expect(text.indexOf('3 passed in round 1')).toBeGreaterThan(text.indexOf('1 passed this round'));
+  const kept = screen.findAll(node => node.props?.testID === 'review-try-it:carried');
+  expect(kept).not.toHaveLength(0);
+  expect(text).toMatch(/from [^·]*2:20 PM · 9c1e4b2/);
+  expect(screen.findHostByTestId('review-try-it:history')).not.toBeNull();
+  // It opens at what was tried now.
+  await vi.waitFor(() => expect(video.files.some(path => path.includes('recording-2'))).toBe(true));
+  expect(text).toContain('commit a5c09e2');
+  await screen.pressByTestIdAsync('review-try-it:expectation:delete');
+  const chapter = buildReviewTryItReportFixture().recordings[0]!.chapters.find(item => item.chapterId === 'desktop:delete:1')!;
+  await vi.waitFor(() => expect(video.files.some(path => path.includes('recording-1'))).toBe(true));
+  await vi.waitFor(() => expect(video.time).toBe(chapter.endOffsetMs / 1000));
+  expect(screen.getTextContent()).toContain('commit 9c1e4b2');
+});
+
+it('leads with what was fixed, and with what still fails before that', async () => {
+  const first = buildReviewTryItReportFixture();
+  const earlier = [{ ...ROUND_1, outcomes: [{ reviewerId: 'qa', tryIt: { ...first,
+    steps: first.steps.map(step => step.scenarioId === 'save' ? { ...step, verdict: 'failed' as const } : step) } }] }];
+  const rounds = { current: 2, earlier };
+  const screen = await renderScreen(<ReviewTryItReport {...props([tester('qa', 'QA', buildReviewTryItRetriedFixture())], { rounds })} />);
+  expect(screen.getTextContent()).toMatch(/^2 problems fixed\./);
+  // Saving works now, but renaming still fails.
+  await screen.update(<ReviewTryItReport {...props([tester('qa', 'QA', first)], { rounds })} />);
+  expect(screen.getTextContent()).not.toMatch(/fixed/i);
+});
+
+it('names what the run kept of the app, the sign-in, the computer and the page, and leaves out what it didn’t', async () => {
+  const screen = await renderScreen(<ReviewTryItReport {...props([tester('qa', 'QA', buildReviewTryItReportFixture({ named: true }))])} />);
+  await layout(screen);
+  const text = screen.getTextContent();
+  for (const word of ['ledger-web', 'localhost:5173/transactions', 'Signed in as', 'ledger-dev', 'saved sign-in', 'MacBook Pro']) expect(text).toContain(word);
+  expect(text).not.toContain('http://');
+  await screen.update(<ReviewTryItReport {...props([tester('qa', 'QA', buildReviewTryItReportFixture())])} />);
+  expect(screen.getTextContent()).not.toContain('Signed in as');
+});
+
+it.each([[undefined, null], ['https://example.test', 'example.test'], ['https://example.test/invoices', 'example.test/invoices']])('shows a step’s own page and no other step’s: %s', async (pageUrl, shown) => {
+  const report = buildReviewTryItReportFixture({ named: true });
+  const { pageUrl: _page, ...step } = report.steps.find(item => item.stepId === 'rename-4')!;
+  const steps = report.steps.map(item => item.stepId === 'rename-4' ? { ...step, ...(pageUrl ? { pageUrl } : {}) } : item);
+  const screen = await renderScreen(<ReviewTryItReport {...props([tester('qa', 'QA', { ...report, steps })])} />);
+  await layout(screen);
+  const text = screen.getTextContent();
+  expect(text).not.toContain('/transactions');
+  if (shown) expect(text).toContain(`${shown} Browser`);
+  else expect(text.split('localhost:5173')).toHaveLength(2);
+});
+
+it('keeps Try again on a phone: behind the decision’s menu, and as the bar itself where nothing is decided', async () => {
+  const phone = await import('@/utils/platform/responsive');
+  const device = vi.spyOn(phone, 'useDeviceType').mockReturnValue('phone');
+  try {
+    const slot = createPagePinnedBarSlot();
+    const step = { reviewId: 'review', roundOrdinal: 1, reviewerId: 'qa', scenarioId: 'rename', stepId: 'rename-4', targetId: 'desktop', occurrence: 1, attempt: 1 };
+    const screen = await renderScreen(<PagePinnedBarSlotContext.Provider value={slot}>
+      <ReviewTryItReport {...props([tester('qa', 'QA', buildReviewTryItReportFixture())], { again: again(),
+        findings: [{ rowId: 'finding', title: 'Renaming shows everything', decision: 'undecided', decidable: true, steps: [step] }] })} />
+      <PagePinnedBarHost slot={slot} testID="bar" />
+    </PagePinnedBarSlotContext.Provider>);
+    expect(screen.findHostByTestId('review-try-it:again')).toBeNull();
+    await screen.pressByTestIdAsync('review-try-it:more');
+    await screen.pressByTestIdAsync('review-try-it:again');
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-try-it:again-panel')).not.toBeNull());
+    await screen.pressByTestIdAsync('review-try-it:again-cancel');
+    expect(screen.findHostByTestId('review-try-it:again-panel')).toBeNull();
+    await screen.pressByTestIdAsync('review-try-it:expectation:save');
+    await screen.pressByTestIdAsync('review-try-it:again');
+    expect(screen.findHostByTestId('review-try-it:again-panel')).not.toBeNull();
+  } finally { device.mockRestore(); }
 });

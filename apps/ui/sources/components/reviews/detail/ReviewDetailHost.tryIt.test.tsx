@@ -25,7 +25,7 @@ afterEach(async () => { await standardCleanup(); await fixture?.dispose(); fixtu
 const stepOf = (reviewId: string): ReviewTryItStepRefV1 => ({ reviewId, roundOrdinal: 1, reviewerId: 'qa', scenarioId: 'rename', stepId: 'rename-5',
   targetId: 'desktop', occurrence: 1, attempt: 1 });
 
-async function open(reviewId: string, options: Readonly<{ tester?: boolean; failed?: boolean; story?: 'passed'; step?: string; focusThreadId?: string }>) {
+async function open(reviewId: string, options: Readonly<{ tester?: boolean; failed?: boolean; story?: 'passed'; step?: string; focusThreadId?: string; access?: 'view'; workflow?: boolean }>) {
   const root = buildReviewCommentFixture({ id: 'qa-finding', threadId: 'qa-finding', reviewId, accountId: 'alice', state: 'open', roundOrdinal: 1,
     findingIdentity: 'a'.repeat(64), evidence: [{ kind: 'tryIt', ...stepOf(reviewId) }],
     finding: { id: 'qa-finding', title: 'Renaming shows every transaction', summary: 'The filter is lost', severity: 'high', category: 'correctness' } });
@@ -34,10 +34,10 @@ async function open(reviewId: string, options: Readonly<{ tester?: boolean; fail
       : Response.json({}, { status: 404 }) });
   const artifact: DecryptedArtifact = { id: reviewId, sourceServerId: fixture.scope.serverId, title: 'Add saved filters', isDecrypted: true,
     header: { kind: 'review.v1', v: 1, reviewId, title: 'Add saved filters' },
-    body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: options.failed ? 'failed' : 'completed', startedAt: 1, finishedAt: 2, reviewerIds: ['qa'], reviewerDisplayNames: { qa: 'QA' }, runs: [],
+    body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: options.failed ? 'failed' : 'completed', startedAt: 1, finishedAt: 2, reviewerIds: ['qa'], reviewerDisplayNames: { qa: 'QA' }, runs: options.workflow ? [{ kind: 'workflow', runId: '11111111-1111-4111-8111-111111111111' }] : [],
       ...(options.failed ? { tryItReviewerIds: ['qa'] } : {}),
       reviewerOutcomes: [{ reviewerId: 'qa', outcome: options.failed ? 'failed' : 'completed', ...(options.failed || options.tester === false ? {} : { tryIt: buildReviewTryItReportFixture({ recording: 'unavailable', story: options.story }) }) }] }] }),
-    ownerAccountId: 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+    ownerAccountId: 'alice', access: options.access ?? 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
   fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
   return await fixture.render(<ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}} step={options.step} focusThreadId={options.focusThreadId} />);
 }
@@ -105,5 +105,16 @@ it.each([1440, 390])('leads from a finding to its step in one press at width %s'
     const url = new URL(String(vi.mocked(router.push).mock.calls.at(-1)?.[0]), 'https://app.test');
     expect(url.pathname).toBe(`/reviews/${reviewId}`);
     expect(JSON.parse(url.searchParams.get('step')!)).toEqual(stepOf(reviewId));
+  } finally { await screen.unmount(); }
+});
+
+it.each([['the owner', undefined, true], ['a reader', 'view', false]] as const)('offers Try again to %s only if they may start it', async (_who, access, offered) => {
+  const screen = await open(`qa-again-${offered}`, { workflow: true, access });
+  try {
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:tab:qa')).not.toBeNull());
+    await screen.pressByTestIdAsync('review-detail:tab:qa');
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-try-it:lead')).not.toBeNull());
+    if (offered) await vi.waitFor(() => expect(screen.findHostByTestId('review-try-it:again')).not.toBeNull());
+    else expect(screen.findHostByTestId('review-try-it:again')).toBeNull();
   } finally { await screen.unmount(); }
 });

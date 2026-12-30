@@ -88,7 +88,7 @@ import { validateWorkflowDefinition, matchesWorkflowAcceptedDefinitionV1, normal
 import { readNamedSessionIdsV1 } from '../../workflows/workflowRunSourcesV1.js';
 import { projectRecordedWorkflowTriggerEventValuesV1 } from '../../workflows/workflowTriggerEventReferenceV1.js';
 import { ReviewRoundBindingV1Schema } from '../../reviews/reviewRoundAddressV1.js';
-import { ReviewStartInputSchema, reviewTryItReviewerIdsForStartV1 } from '../../reviews/reviewStart.js';
+import { ReviewStartInputSchema, reviewReviewerIdsForStartV1, reviewTryItReviewerIdsForStartV1 } from '../../reviews/reviewStart.js';
 import type { ReviewDocumentEditionRequestV1 } from '../../reviews/reviewKindsV1.js';
 import { ActionIdSchema, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_PREPARE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, type ActionId, type WorkflowActionIdV1 } from '../actionIds.js';
 import { workflowReadsPreviousRoundField } from './workflowRoundContext.js';
@@ -1808,7 +1808,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     if (input.managedProjectFiles && readHostReviewedChildOperationV1(args.context,
       args.actionId, input)?.parent.actionId !== args.actionId) throw workflowError('run_access_denied');
     const reviewedSourceRunId = reviewedRoot?.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1
-      && reviewedRoot.input.reviewerIds === undefined ? reviewedRoot.input.runId : undefined;
+      && reviewedRoot.input.reviewerIds === undefined && reviewedRoot.input.tryItScope !== 'failed_only' ? reviewedRoot.input.runId : undefined;
     const reviewContinuationSourceRunId = typeof reviewedSourceRunId === 'string'
       && input.runId === deriveReviewContinuationRunIdV1(reviewedSourceRunId, readRecord(reviewedRoot?.input.subject).bodyVersion) ? reviewedSourceRunId : undefined;
     const rawSource = input.source;
@@ -1894,6 +1894,18 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       && block.input.reviewRound?.kind === 'input' ? [block.input.reviewRound.name] : [])[0];
     const reviewBinding = reviewRoundInput === undefined ? undefined
       : ReviewRoundBindingV1Schema.safeParse(replaySource?.accepted.inputs[reviewRoundInput]).data;
+    if (replayRequest?.tryItScope === 'failed_only') {
+      if (reviewedRoot?.actionId !== REVIEW_NEW_ROUND_ACTION_ID_V1
+        || reviewedRoot.input.tryItScope !== replayRequest.tryItScope
+        || replaySource?.snapshot.keyCensus.access === 'view') throw workflowError('run_access_denied');
+      const reviewInput = ReviewStartInputSchema.safeParse(replaySource?.accepted.inputs.reviewInput).data;
+      const { supportsReviewReviewerRetryV1 } = await import('../../workflows/builtins/reviewAndConverge.js');
+      if (!replaySource?.accepted.origin?.reviewRoundAdmitted || !reviewBinding || !reviewInput
+        || reviewInput.then === 'improve' || reviewTryItReviewerIdsForStartV1(reviewInput).length === 0
+        || !supportsReviewReviewerRetryV1(replaySource.accepted.authoredDefinition, reviewReviewerIdsForStartV1(reviewInput))) {
+        throw workflowError('review_reviewer_retry_unavailable');
+      }
+    }
     const startsAnotherRound = replayRequest?.intent === 'another_round' || reviewBinding !== undefined;
     let reviewImproveSource = rebuiltRound?.reviewImproveSource;
     const originalInputs = proposal ? WorkflowRunStartRequestV1Schema.shape.inputs.parse(proposal.original) : undefined;
@@ -1967,6 +1979,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         [WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1]: StrictJsonValueSchema.parse({ runId: replayRequest.runId,
           state: replaySource.snapshot.run.state, outcomes,
           ...(replayRequest.scope === undefined ? {} : { scope: replayRequest.scope }),
+          ...(replayRequest.tryItScope ? { tryItScope: replayRequest.tryItScope } : {}),
           ...(replayRequest.reviewerIds ? { reviewerIds: replayRequest.reviewerIds } : {}) }) };
       if (replayRequest.reviewers || document) {
         // A changed program is admitted like any start, in the place of the round before.

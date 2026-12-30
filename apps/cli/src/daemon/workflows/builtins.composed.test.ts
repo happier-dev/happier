@@ -343,6 +343,7 @@ type Fixtures = {
   originSessionInput?: Parameters<typeof createWorkflowSessionStepExecutor>[0]['originSessionInput'];
   onFreshSessionStart?: (launch: unknown) => void;
   machineAdmission?: ActionExecutorContext['machineAdmission'];
+  workflowRunAccess?: (runId: string) => 'owner' | 'view';
   accountId?: string;
   nativeDetachedRuns?: Pick<ActionExecutorDeps, 'executionRunStart' | 'executionRunGet'>;
   projectDirectory?: string;
@@ -387,7 +388,7 @@ function harness(fixtures: Fixtures = {}) {
     return opened.content;
   };
   const keyCensus = (runId: string) => WorkflowRunRecipientCensusResponseV1Schema.parse({ runId, ownerAccountId: accountId, visibleTeamId: null,
-    encryptionMode: 'plain', access: 'owner', ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
+    encryptionMode: 'plain', access: fixtures.workflowRunAccess?.(runId) ?? 'owner', ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
     dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [] });
   const managedCreations = new Map<string, string>();
   const terminalWorkflows = new Map<string, Awaited<ReturnType<ReturnType<typeof createWorkflowCoordinator>['run']>>>();
@@ -4446,48 +4447,89 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     const writes: unknown[] = [];
     const inputs: Array<{ sessionId: string; text: string; scope: ReviewVerificationScopeV1 | undefined }> = [];
     let sessionNumber = 0;
+    let repaired = false;
+    let viewerOfRun: string | undefined;
+    const machineAdmission = {
+      actorAccountId: 'account', custodianAccountId: 'machine-owner', machineId: workspace.machineId,
+      installationId: '00000000-0000-4000-8000-000000000a13', role: 'manage', encryptionMode: 'plain',
+    } as const;
+    const actionsSettings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: {
+      'review.new_round': ['agent'], 'workflow.run.start': ['agent'],
+    } });
     const comment = ReviewCommentV1Schema.parse({ v: 1, id: 'tester-finding', accountId: 'account', reviewId: 'review',
       findingIdentity: 'b'.repeat(64), workspace: { machineId: 'machine', path: '/repo' }, sessionId: 'tester-session',
       body: 'Saved filter disappeared', bodyVersion: 1, edits: [], flags: {}, dispositions: {}, threadId: 'tester-finding', transitions: [],
       anchor: { kind: 'finding', runId: 'builtin-run', findingId: 'filter' }, snapshot: { kind: 'none', capturedAt: 1 },
       author: { kind: 'workflow', runId: 'builtin-run' }, state: 'proposed', serverRevision: 1, createdAt: 1, updatedAt: 1 });
     const address = { scenarioId: 'filters', stepId: 'reopen', targetId: 'phone', occurrence: 1, attempt: 1 };
-    const h = harness({ freshSessionId: () => `tester-session-${++sessionNumber}`,
+    const h = harness({ reviewCounts: { total: 0, needsDecision: 0 },
+      freshSessionId: () => `tester-session-${++sessionNumber}`,
+      machineAdmission, actionsSettings,
+      workflowRunAccess: runId => runId === viewerOfRun ? 'view' : 'owner',
       sessionInputEnqueue: async request => {
         inputs.push({ sessionId: request.sessionId, text: request.text, scope: request.reviewVerification });
         return { status: 'accepted', localId: `tester-input-${inputs.length}` };
       },
-      readTryItView: async () => ({ recordings: [], actions: [{
-        requestId: 'host-failure', actionId: 'browser.automation.check', status: 'succeeded',
-        check: { met: false, expected: 'Saved filter', observed: 'All statuses' },
-      }] }),
+      readTryItView: async ({ browserSessionId }) => {
+        const failed = inputs.find(input => input.sessionId === browserSessionId)?.scope?.tryIt?.profileId === 'billing-profile';
+        return { machineName: 'QA computer',
+          recordings: [{ recordingId: browserSessionId, sessionId: browserSessionId, coverage: 'partial',
+            chapters: ['reopen', 'save'].map((chapterId, index) => ({ v: 1, chapterId, actionKind: 'check' as const,
+              requesterClass: 'agent' as const, status: 'succeeded' as const, diagnosticsRefs: [],
+              startOffsetMs: index * 100, endOffsetMs: (index + 1) * 100,
+            })),
+          }],
+          actions: [{
+            requestId: 'host-check', actionId: 'browser.automation.check', status: 'succeeded', timelineEntryId: 'reopen',
+            pageUrl: failed ? 'https://ledger.example.test/filters?sort' : 'https://ledger.example.test/my-saved-filters',
+            check: { met: repaired || !failed, expected: 'Saved filter', observed: failed && !repaired ? 'All statuses' : 'Saved filter' },
+          }, {
+            requestId: 'save-check', actionId: 'browser.automation.check', status: 'succeeded', timelineEntryId: 'save',
+            check: { met: true, expected: 'Saved filter', observed: 'Saved filter' },
+          }],
+        };
+      },
       session: (stepId) => {
         const failed = stepId === 'step-1-reviewer-1';
         const targetId = failed ? 'phone' : 'desktop';
-        return { reviewOutcome: 'complete', summary: 'Tried saved filters', findings: failed ? [{
+        return { reviewOutcome: 'complete', summary: 'Tried saved filters', findings: failed && !repaired ? [{
           id: 'filter', title: 'Saved filter disappeared', summary: 'The saved filter was missing after reopen.',
           severity: 'high', category: 'correctness', tryItStep: address,
         }] : [], questions: [], assumptions: [],
         tryIt: { scenarios: [{ scenarioId: 'filters', title: 'Saved filters', steps: [
           { stepId: 'open', title: 'Open filters', targetId, verdict: 'passed', requestIds: [] },
           { stepId: 'reopen', title: 'Reopen Ledger', targetId, verdict: 'passed',
-            requestIds: failed ? ['host-failure', 'unknown-request'] : [] },
+            requestIds: failed ? ['host-check', 'unknown-request'] : ['host-check'] },
           { stepId: 'unassigned', title: 'Unassigned size', targetId: failed ? 'desktop' : 'phone',
-            verdict: 'failed', requestIds: ['host-failure'] },
-        ] }], notCovered: ['Export'] } };
+            verdict: 'failed', requestIds: ['host-check'] },
+        ] }, ...(failed ? [
+          { scenarioId: 'save', title: 'Save a filter', steps: [
+            { stepId: 'save', title: 'Save the filter', targetId, verdict: 'passed', requestIds: ['save-check'] },
+          ] },
+          { scenarioId: 'export', title: 'Export filters', steps: [
+            { stepId: 'export', title: 'Export the list', targetId, verdict: repaired ? 'passed' : 'could_not_do', requestIds: [] },
+          ] },
+          { scenarioId: 'archive', title: 'Archive a filter', steps: [
+            { stepId: 'archive', title: 'Archive the filter', targetId, verdict: 'not_run', requestIds: [] },
+          ] },
+        ] : [])], notCovered: ['Export'] } };
       },
       commentWrite: async (_actionId, input) => { writes.push(input); return { comment }; },
     });
     const reviewer = { kind: 'model', launch: { executionTarget: { serverId: 'home', machineId: 'machine' },
       directory: { kind: 'path', path: '/repo' }, agentTarget, permissionMode: 'yolo' } };
-    const step = { kind: 'try', instructions: 'Try saved filters',
+    const testerInstructions = "Use the test invoice and don't send mail. Try opening, reopening, saving, and exporting filters.";
+    const step = { kind: 'try', instructions: testerInstructions,
       reviewers: [{ ...reviewer, targetIds: ['phone'] }, { ...reviewer, targetIds: ['desktop'] }],
-      tryIt: { app: { url: 'https://ledger.example.test' }, targets: [
+      tryIt: { app: { url: 'https://ledger.example.test', name: 'Ledger' }, targets: [
         { targetId: 'phone', kind: 'browser', viewport: { width: 412, height: 839 } },
         { targetId: 'desktop', kind: 'browser', viewport: { width: 1920, height: 1080 } },
       ] } };
     const request = { sessionId: 'origin', cwd: workspace.directory, scope: 'repository',
-      reviewers: [reviewer], instructions: 'Try the app', steps: [step] };
+      reviewers: [reviewer], instructions: 'Try the app', steps: [
+        { ...step, reviewers: [step.reviewers[0]], tryIt: { ...step.tryIt, signIn: { profileId: 'billing-profile', name: 'Billing tester' } } },
+        { ...step, reviewers: [step.reviewers[1]], tryIt: { ...step.tryIt, signIn: { profileId: 'support-profile', name: 'Support tester' } } },
+      ] };
     const reviewInput = ReviewStartInputSchema.parse(request);
     for (const targetIds of [[], ['unknown']]) {
       expect(ReviewStartInputSchema.safeParse({ ...request, steps: [{ ...step, reviewers: [{ ...reviewer, targetIds }] }] }).success).toBe(false);
@@ -4517,12 +4559,14 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     const binding = ReviewRoundBindingV1Schema.parse(reviewRound);
     await expect(h.runRetained(run.id)).resolves.toMatchObject({ state: 'succeeded' });
     const outcomes = [
-      { reviewerId: 'step-1-reviewer-1', tryIt: { targets: [{ targetId: 'phone' }], steps: [{ verdict: 'passed' },
-        { stepId: 'reopen', verdict: 'failed', actions: [{ requestId: 'host-failure' }],
-          expected: 'Saved filter', observed: 'All statuses', reason: expect.stringContaining('unknown-request') }],
+      { reviewerId: 'step-1-reviewer-1', tryIt: { appName: 'Ledger', machineName: 'QA computer', signInName: 'Billing tester', targets: [{ targetId: 'phone' }], steps: expect.arrayContaining([expect.objectContaining({ verdict: 'passed' }),
+        expect.objectContaining({ stepId: 'reopen', verdict: 'failed', pageUrl: 'https://ledger.example.test/filters?sort',
+          actions: [expect.objectContaining({ requestId: 'host-check' })], expected: 'Saved filter', observed: 'All statuses',
+          reason: expect.stringContaining('unknown-request') })]),
         notCovered: ['Export'] } },
-      { reviewerId: 'step-1-reviewer-2', tryIt: { targets: [{ targetId: 'desktop' }],
-        steps: [{ verdict: 'passed' }, { stepId: 'reopen', verdict: 'passed' }] } },
+      { reviewerId: 'step-2-reviewer-1', tryIt: { appName: 'Ledger', machineName: 'QA computer', signInName: 'Support tester',
+        targets: [{ targetId: 'desktop' }], steps: [{ verdict: 'passed' },
+          { stepId: 'reopen', verdict: 'passed', pageUrl: 'https://ledger.example.test/my-saved-filters' }] } },
     ];
     expect((await h.readReview(binding.reviewId))?.rounds[0]?.reviewerOutcomes).toMatchObject(outcomes);
     const prompts = inputs.map(input => input.text);
@@ -4538,22 +4582,103 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       const targets: Array<{ viewId: string }> = JSON.parse(match[1]!);
       expect(scope).toEqual({ reviewId: binding.reviewId, verify: true, tryIt: {
         browserSessionId: sessionId, origin: 'https://ledger.example.test', viewIds: targets.map(target => target.viewId),
+        profileId: text.includes('"targetId":"phone"') ? 'billing-profile' : 'support-profile',
       } });
     }
     expect(writes).toEqual([expect.objectContaining({ evidence: expect.arrayContaining([{
       kind: 'tryIt', ...binding, ...address, reviewerId: 'step-1-reviewer-1',
     }]) })]);
 
-    const next = await h.executeAction('review.new_round', { runId: run.id, continuedReviewId: binding.reviewId },
-      { ...ui, externalActionTarget: { kind: 'machine', machineId: workspace.machineId } });
-    expect(next, JSON.stringify(next)).toMatchObject({ ok: true, result: { admission: 'created' } });
-    if (!next.ok) throw new Error('Try it continuation declined');
-    await h.store.commitFrontier({ nextBlockOrdinal: 0 });
-    await expect(h.runRetained((next.result as { run: { id: string } }).run.id)).resolves.toMatchObject({ state: 'succeeded' });
+    const machineContext = { ...ui, externalActionTarget: { kind: 'machine', machineId: workspace.machineId } } as const;
+    const caller = { kind: 'session' as const, sessionId: 'origin', starterDepth: 0, turnDepth: 0 };
+    const project = { machineId: workspace.machineId, directory: workspace.directory };
+    const agentContext = {
+      ...machineContext, surface: 'agent', authority: 'account_automation', actionCaller: caller, machineAdmission,
+      verifyMachineAdmissionCurrent: async () => true,
+      externalActionTarget: { kind: 'machine', machineId: workspace.machineId, project },
+      sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
+      agentStartContext: { caller, baseline: { ...project, configuration: { permissionMode: 'read-only' } },
+        roles: {}, callerPermissionCeiling: 'read-only', ledSubtreeSessionIds: [], workDepthLimit: 4 },
+    } satisfies ActionExecutorContext;
+    const admitAnother = async (runId: string, tryItScope: 'everything' | 'failed_only') => {
+      const result = await h.executeAction('review.new_round', { runId, continuedReviewId: binding.reviewId, tryItScope },
+        tryItScope === 'failed_only' ? agentContext : machineContext);
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { admission: 'created', run: { ownerAccountId: 'account' } } });
+      if (!result.ok) throw new Error('Try it continuation declined');
+      const id = (result.result as { run: { id: string } }).run.id;
+      await h.store.commitFrontier({ nextBlockOrdinal: 0 });
+      return id;
+    };
+    const startAnother = async (runId: string, tryItScope: 'everything' | 'failed_only') => {
+      const id = await admitAnother(runId, tryItScope);
+      await expect(h.runRetained(id)).resolves.toMatchObject({ state: 'succeeded' });
+      return id;
+    };
+    const repeated = await startAnother(run.id, 'everything');
     expect((await h.readReview(binding.reviewId))?.rounds).toMatchObject([
       { ordinal: binding.roundOrdinal, reviewerOutcomes: outcomes },
       { ordinal: binding.roundOrdinal + 1, reviewerOutcomes: outcomes },
     ]);
+    const before = (await h.readReview(binding.reviewId))!.rounds;
+    viewerOfRun = repeated;
+    try {
+      await expect(h.executeAction('review.new_round', { runId: repeated, continuedReviewId: binding.reviewId, tryItScope: 'failed_only' },
+        machineContext)).resolves.toMatchObject({ ok: false, errorCode: 'run_access_denied' });
+    } finally {
+      viewerOfRun = undefined;
+    }
+    expect((await h.readReview(binding.reviewId))!.rounds).toEqual(before);
+    const from = (ref: { scenarioId: string; stepId: string; targetId: string }) => ({
+      ...ref, occurrence: 1, attempt: 1, reviewId: binding.reviewId, roundOrdinal: binding.roundOrdinal + 1,
+      reviewerId: ref.targetId === 'phone' ? 'step-1-reviewer-1' : 'step-2-reviewer-1',
+    });
+    const saved = from({ scenarioId: 'save', stepId: 'save', targetId: 'phone' });
+    const clean = from({ scenarioId: 'filters', stepId: 'reopen', targetId: 'desktop' });
+    const notRun = from({ scenarioId: 'archive', stepId: 'archive', targetId: 'phone' });
+    const retried = await startAnother(repeated, 'failed_only');
+    repaired = true;
+    const repairedRun = await startAnother(retried, 'failed_only');
+    const after = (await h.readReview(binding.reviewId))!.rounds;
+    expect(after.slice(0, 2)).toEqual(before);
+    expect(inputs).toHaveLength(6);
+    for (const prompt of inputs.slice(4).map(input => input.text)) {
+      expect(prompt).toContain(testerInstructions);
+      expect(prompt.slice(prompt.indexOf(testerInstructions) + testerInstructions.length))
+        .toContain('Try only these expectations');
+      expect(prompt).toContain('"scenarioId":"filters"');
+      expect(prompt).toContain('"scenarioId":"export"');
+      expect(prompt).not.toContain('"scenarioId":"save"');
+      expect(prompt).not.toContain('"scenarioId":"archive"');
+      expect(prompt).not.toContain('"targetId":"desktop"');
+    }
+    for (const [index, round] of after.slice(2).entries()) {
+      const billingRecording = inputs[2]!.sessionId;
+      const supportRecording = inputs[3]!.sessionId;
+      expect(round.reviewerOutcomes).toMatchObject([
+        { reviewerId: 'step-1-reviewer-1', tryIt: {
+          recordings: expect.arrayContaining([expect.objectContaining({ recordingId: billingRecording, sessionId: billingRecording })]),
+          steps: expect.arrayContaining([
+            expect.objectContaining({ stepId: 'reopen', verdict: index === 0 ? 'failed' : 'passed' }),
+            expect.objectContaining({ stepId: 'export', verdict: index === 0 ? 'could_not_do' : 'passed' }),
+            expect.objectContaining({ stepId: 'save', verdict: 'passed', carriedFrom: saved,
+              moments: [{ recordingId: billingRecording, chapterId: 'save' }] }),
+            expect.objectContaining({ stepId: 'archive', verdict: 'not_run', carriedFrom: notRun }),
+          ]),
+        } },
+        { reviewerId: 'step-2-reviewer-1', tryIt: {
+          recordings: [expect.objectContaining({ recordingId: supportRecording, sessionId: supportRecording })],
+          steps: expect.arrayContaining([
+            expect.objectContaining({ stepId: 'reopen', verdict: 'passed', carriedFrom: clean,
+              moments: [{ recordingId: supportRecording, chapterId: 'reopen' }] }),
+          ]),
+        } },
+      ]);
+      expect(round.reviewerOutcomes?.[1]?.runId).toBeUndefined();
+    }
+    const empty = await admitAnother(repairedRun, 'failed_only');
+    await expect(h.runRetained(empty)).resolves.toMatchObject({ state: 'interrupted', reason: 'review_reviewer_retry_unavailable' });
+    expect((await h.readReview(binding.reviewId))!.rounds).toEqual(after);
+    expect(inputs).toHaveLength(6);
   });
 
   it('finishes executable coverage while a required human verdict remains visible without a Workflow hold', async () => {

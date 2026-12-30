@@ -32,6 +32,17 @@ export const ReviewTryItStepRefV1Schema = lazyZodSchema(() => z.strictObject({
 export type ReviewTryItStepRefV1 = z.infer<typeof ReviewTryItStepRefV1Schema>;
 export type ReviewTryItStepAddressV1 = Omit<ReviewTryItStepRefV1, 'reviewId' | 'roundOrdinal' | 'reviewerId'>;
 
+export const ReviewTryItRoundScopeV1Schema = lazyZodSchema(() => z.enum(['failed_only', 'everything']));
+export type ReviewTryItRoundScopeV1 = z.infer<typeof ReviewTryItRoundScopeV1Schema>;
+
+export const ReviewTryItRetryExpectationV1Schema = lazyZodSchema(() => z.strictObject({
+  scenarioId: Id, targetId: Id, row: z.optional(Id), title: Id,
+  steps: z.array(z.strictObject({ stepId: Id, occurrence: Count, title: Id, expected: z.optional(z.string()) })),
+}));
+export type ReviewTryItRetryExpectationV1 = z.infer<typeof ReviewTryItRetryExpectationV1Schema>;
+export const ReviewTryItRetryV1Schema = lazyZodSchema(() => z.record(Id, z.array(ReviewTryItRetryExpectationV1Schema)));
+export type ReviewTryItRetryV1 = z.infer<typeof ReviewTryItRetryV1Schema>;
+
 /** A missed expectation is `failed`; a step that could not be carried out is `could_not_do`. */
 export const ReviewTryItVerdictV1Schema = lazyZodSchema(() => z.enum(['passed', 'failed', 'could_not_do', 'not_run']));
 export type ReviewTryItVerdictV1 = z.infer<typeof ReviewTryItVerdictV1Schema>;
@@ -86,8 +97,8 @@ const reviewTryItBrowserTargetFields = {
 };
 
 const reviewTryItAppFields = {
-  app: z.strictObject({ url: BrowserHttpUrlV1Schema }),
-  signIn: z.optional(z.strictObject({ profileId: Id })),
+  app: z.strictObject({ url: BrowserHttpUrlV1Schema, name: z.optional(Id) }),
+  signIn: z.optional(z.strictObject({ profileId: Id, name: z.optional(Id) })),
 };
 
 export const ReviewTryItInputV1Schema = lazyZodSchema(() => z.strictObject({
@@ -134,6 +145,8 @@ export const ReviewTryItStepResultV1Schema = lazyZodSchema(() => z.strictObject(
   ...stepAddressFields,
   title: Id,
   verdict: ReviewTryItVerdictV1Schema,
+  /** The Browser address at the check, with private URL values removed. */
+  pageUrl: z.optional(BrowserHttpUrlV1Schema),
   /** Source of the verdict. Older reports did not record its source. */
   verification: z.optional(z.enum(['checked', 'self_reported', 'unavailable'])),
   expected: z.optional(z.string()),
@@ -142,12 +155,18 @@ export const ReviewTryItStepResultV1Schema = lazyZodSchema(() => z.strictObject(
   reason: z.optional(z.string()),
   actions: z.array(ReviewTryItActionV1Schema),
   moments: z.array(z.strictObject({ recordingId: Id, chapterId: Id })),
+  /** Original observation when this result was carried into a later round. */
+  carriedFrom: z.optional(ReviewTryItStepRefV1Schema),
 }));
 export type ReviewTryItStepResultV1 = z.infer<typeof ReviewTryItStepResultV1Schema>;
 
 /** One tester's result in one round, kept with that reviewer's outcome. */
 export const ReviewTryItReportV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
+  /** Names captured for this run, independent of later renames or removals. */
+  appName: z.optional(Id),
+  signInName: z.optional(Id),
+  machineName: z.optional(Id),
   targets: z.array(ReviewTryItTargetV1Schema),
   scenarios: z.array(z.strictObject({ scenarioId: Id, title: Id })),
   steps: z.array(ReviewTryItStepResultV1Schema),
@@ -162,6 +181,41 @@ export const ReviewTryItReportV1Schema = lazyZodSchema(() => z.strictObject({
   notCovered: z.array(Id),
 }));
 export type ReviewTryItReportV1 = z.infer<typeof ReviewTryItReportV1Schema>;
+
+export const REVIEW_TRY_IT_VERDICT_ORDER_V1: readonly ReviewTryItVerdictV1[] = ['failed', 'could_not_do', 'not_run', 'passed'];
+
+export function worstReviewTryItVerdictV1(verdicts: readonly ReviewTryItVerdictV1[]): ReviewTryItVerdictV1 {
+  return REVIEW_TRY_IT_VERDICT_ORDER_V1.find(verdict => verdicts.includes(verdict)) ?? 'not_run';
+}
+
+export function reviewTryItExpectationKeyV1(step: Pick<ReviewTryItStepAddressV1, 'scenarioId' | 'targetId' | 'row'>): string {
+  return JSON.stringify([step.scenarioId, step.targetId, step.row]);
+}
+
+/** A target and data row can have their own result for the same scenario. Its latest attempt decides. */
+export function projectReviewTryItExpectationsV1(report: ReviewTryItReportV1) {
+  const titles = new Map(report.scenarios.map(scenario => [scenario.scenarioId, scenario.title]));
+  const groups = new Map<string, ReviewTryItStepResultV1[]>();
+  for (const step of report.steps) {
+    const key = reviewTryItExpectationKeyV1(step);
+    const group = groups.get(key);
+    if (group) group.push(step);
+    else groups.set(key, [step]);
+  }
+  return [...groups].map(([key, all]) => {
+    const first = all[0]!;
+    const attempts = [...new Set(all.map(step => step.attempt))].sort((a, b) => a - b);
+    const steps = all.filter(step => step.attempt === attempts.at(-1));
+    return { key, scenarioId: first.scenarioId, targetId: first.targetId, row: first.row,
+      title: titles.get(first.scenarioId) ?? first.title, attempts, all, steps,
+      verdict: worstReviewTryItVerdictV1(steps.map(step => step.verdict)) };
+  });
+}
+
+/** What "Failed only" tries again: everything that ended failed or couldn't be done. The rest is carried over. */
+export function retriedReviewTryItExpectationsV1(report: ReviewTryItReportV1) {
+  return projectReviewTryItExpectationsV1(report).filter(({ verdict }) => verdict === 'failed' || verdict === 'could_not_do');
+}
 
 /** The step a finding or a saved test points to. Another attempt, row or target never stands in for it. */
 export function findReviewTryItStepV1(report: ReviewTryItReportV1, address: ReviewTryItStepAddressV1): ReviewTryItStepResultV1 | null {

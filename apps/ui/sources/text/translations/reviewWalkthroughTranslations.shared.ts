@@ -222,6 +222,8 @@ export type ReviewWalkthroughTranslations = {
           leadBlocked: (params: Readonly<{ title: string }>) => string;
           leadBlockedCount: (params: Readonly<{ count: number; total: number }>) => string;
           leadNotRun: (params: Readonly<{ count: number; total: number }>) => string;
+          leadFixed: (params: Readonly<{ title: string }>) => string;
+          leadFixedCount: (params: Readonly<{ count: number }>) => string;
           leadPassed: (params: Readonly<{ names: string }>) => string;
           leadPassedUnchecked: (params: Readonly<{ names: string; count: number; total: number }>) => string;
           groupFailed: (params: Readonly<{ count: number }>) => string;
@@ -257,6 +259,20 @@ export type ReviewWalkthroughTranslations = {
           triedBy: string;
           commit: (params: Readonly<{ sha: string }>) => string;
           notCovered: string;
+          tryAgain: string;
+          failedOnly: string;
+          everything: string;
+          everythingLine: (params: Readonly<{ count: number }>) => string;
+          runsAs: (params: Readonly<{ round: number }>) => string;
+          runsAsOn: (params: Readonly<{ round: number; sha: string }>) => string;
+          tryCountAgain: (params: Readonly<{ count: number }>) => string;
+          failedOnlyUnavailable: string;
+          groupThisRound: (params: Readonly<{ group: string }>) => string;
+          groupInRound: (params: Readonly<{ group: string; round: number }>) => string;
+          carriedFrom: (params: Readonly<{ time: string }>) => string;
+          beforeInRound: (params: Readonly<{ result: string; round: number }>) => string;
+          signedInAs: string;
+          savedSignIn: string;
         }>;
         historyEarlierRuns: (params: Count) => string;
         seenBefore: string;
@@ -728,6 +744,8 @@ export const en: ReviewWalkthroughTranslations = {
           leadBlocked: ({ title }) => `“${title}” couldn’t be checked.`,
           leadBlockedCount: ({ count, total }) => `${count} of ${total} expectations couldn’t be checked.`,
           leadNotRun: ({ count, total }) => `${count} of ${total} expectations weren’t tried.`,
+          leadFixed: ({ title }) => `Fixed. ${title}.`,
+          leadFixedCount: ({ count }) => `${count} problems fixed.`,
           leadPassed: ({ names }) => `Everything ${names} tried works.`,
           leadPassedUnchecked: ({ names, count, total }) => `Everything ${names} tried works. For ${count} of ${total} steps, that is only the tester’s word.`,
           groupFailed: ({ count }) => `${count} failed`,
@@ -763,6 +781,20 @@ export const en: ReviewWalkthroughTranslations = {
           triedBy: 'Tried by',
           commit: ({ sha }) => `commit ${sha}`,
           notCovered: 'What this check couldn’t see',
+          tryAgain: 'Try again',
+          failedOnly: 'Failed only',
+          everything: 'Everything',
+          everythingLine: ({ count }) => count === 1 ? '1 expectation' : `All ${count} expectations`,
+          runsAs: ({ round }) => `Runs as round ${round}`,
+          runsAsOn: ({ round, sha }) => `Runs as round ${round} on ${sha}`,
+          tryCountAgain: ({ count }) => `Try ${count} again`,
+          failedOnlyUnavailable: 'This round can’t try only what failed. Choose Everything.',
+          groupThisRound: ({ group }) => `${group} this round`,
+          groupInRound: ({ group, round }) => `${group} in round ${round}`,
+          carriedFrom: ({ time }) => `from ${time}`,
+          beforeInRound: ({ result, round }) => `${result} in round ${round}`,
+          signedInAs: 'Signed in as',
+          savedSignIn: 'saved sign-in',
         },
         historyEarlierRuns: ({ count }) => count === 1 ? 'Also in 1 earlier run' : `Also in ${count} earlier runs`,
         seenBefore: 'Seen before',

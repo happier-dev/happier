@@ -638,6 +638,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     const [tryItServices, setTryItServices] = React.useState<readonly ReviewTryItService[]>(NO_TRY_IT_SERVICES);
     const reviewTryIt = React.useMemo(() => ({ services: tryItServices, onServicesChange: setTryItServices }), [tryItServices]);
     const shownTryItApp = tryItServices[0]?.url ?? null;
+    const shownTryItAppName = tryItServices[0]?.name;
     const reviewKind = intent !== 'review' ? null : reviewLauncherRunsOnlyTryIt(actionInput) ? 'qa' as const
         : readReviewLauncherSteps(actionInput).some(isReviewTryItStep) ? 'reviewAndTry' as const : 'review' as const;
     // What reviewers, or testers alone, are asked when the person writes nothing.
@@ -685,7 +686,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             ...(secretOverlayState.overlay ? { secretReferenceOverlay: secretOverlayState.overlay } : {}),
         };
         const compiled = boundedIntent === 'review' ? compileReviewLauncherInput(
-            settleReviewLauncherTryItApp(applyRememberedReviewOptions(draftInput, rememberableReviewOptions), shownTryItApp), submission.text,
+            settleReviewLauncherTryItApp(applyRememberedReviewOptions(draftInput, rememberableReviewOptions), shownTryItApp, shownTryItAppName), submission.text,
             props.sessionId && serverId ? { sessionId: props.sessionId, serverId } : null) : draftInput;
         const drafted = boundedIntent === 'review' && !selectingReviewInput
             ? nameReviewLauncherAgentDefaults(compiled, options.backendChoices, reviewInheritedModel) : compiled;
@@ -857,7 +858,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             stopWatchingLaunch?.();
             submitInFlightRef.current = false;
         }
-    }, [accountLifetime, childChoice.begin, childChoice.offer, chosenWorkspace, comparisonReview.submit, comparisonReview.launchInput, destinationFocus, isDestinationFocused, launcher, layoutPresentation, mounted, startAction, identity.correlationId, options.actionId, options.actionSpec, options.backendChoices, options.fields, props.comparisonReview, props.reviewSelectionProjection, props.selectionIsCurrent, props.onLaunchSelection, props.onRunStarted, props.onStartAccepted, props.sessionId, readReviewInventory, reviewEngineInventory, reviewInheritedModel, selectingReviewInput, reviewStartBlocked, reviewProjectKey, resolveReviewProfile, rememberableReviewOptions, shownTryItApp, router, secretOverlayState.overlay, secretOverlayState.readiness.ok, teamCredential.available, wakesDetachedMachine]);
+    }, [accountLifetime, childChoice.begin, childChoice.offer, chosenWorkspace, comparisonReview.submit, comparisonReview.launchInput, destinationFocus, isDestinationFocused, launcher, layoutPresentation, mounted, startAction, identity.correlationId, options.actionId, options.actionSpec, options.backendChoices, options.fields, props.comparisonReview, props.reviewSelectionProjection, props.selectionIsCurrent, props.onLaunchSelection, props.onRunStarted, props.onStartAccepted, props.sessionId, readReviewInventory, reviewEngineInventory, reviewInheritedModel, selectingReviewInput, reviewStartBlocked, reviewProjectKey, resolveReviewProfile, rememberableReviewOptions, shownTryItApp, shownTryItAppName, router, secretOverlayState.overlay, secretOverlayState.readiness.ok, teamCredential.available, wakesDetachedMachine]);
 
     submitBoundedStartRef.current = submitBoundedStart;
 
@@ -1433,7 +1434,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                 input: launcher.prepareStartInput('review.start', settleReviewLauncherTryItApp(applyRememberedReviewOptions({
                     ...comparisonReview.launchInput,
                     ...(secretOverlayState.overlay ? { secretReferenceOverlay: secretOverlayState.overlay } : {}),
-                }, rememberableReviewOptions), shownTryItApp)),
+                }, rememberableReviewOptions), shownTryItApp, shownTryItAppName)),
                 instructions,
                 sourceSession: props.sessionId ? { sessionId: props.sessionId, serverId } : null,
                 name: resolveExecutionRunLaunchTitle({ intent: 'review', instructions }),
@@ -1449,7 +1450,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             return { ok: false, code: 'internal_error' };
         }
     }, [accountLifetime, mountedComposerRef, serverId, launcher.prepareStartInput, comparisonReview.launchInput,
-        secretOverlayState.overlay, rememberableReviewOptions, shownTryItApp, props.sessionId, whereTarget, router]);
+        secretOverlayState.overlay, rememberableReviewOptions, shownTryItApp, shownTryItAppName, props.sessionId, whereTarget, router]);
     const reviewDraftCommands = useCurrentUiContextLocalCommands(intent === 'review' && !selectingReviewInput && editable ? [{
         key: 'review.start.save_as_workflow',
         title: t('workflows.run.saveAsWorkflow'),

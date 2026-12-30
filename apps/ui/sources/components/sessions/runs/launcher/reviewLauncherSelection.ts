@@ -222,10 +222,11 @@ export function reviewLauncherNeedsTryItApp(input: Record<string, unknown>, show
 }
 
 /** The app the sheet names by itself becomes the start's own, so what starts (or is saved) is what was shown. */
-export function settleReviewLauncherTryItApp(input: Record<string, unknown>, shownAppUrl: string | null): Record<string, unknown> {
+export function settleReviewLauncherTryItApp(input: Record<string, unknown>, shownAppUrl: string | null, shownAppName?: string | null): Record<string, unknown> {
     if (!shownAppUrl || !readReviewLauncherSteps(input).some(isReviewTryItStep)) return input;
+    const app = { url: shownAppUrl, ...(shownAppName ? { name: shownAppName } : {}) };
     return { ...input, steps: readReviewLauncherSteps(input).map(step => isReviewTryItStep(step)
-        ? { ...step, tryIt: { app: { url: shownAppUrl }, ...step.tryIt } } : step) };
+        ? { ...step, tryIt: { app, ...step.tryIt } } : step) };
 }
 
 /** People are asked once; only a reviewer that works by itself can read each fix again. */

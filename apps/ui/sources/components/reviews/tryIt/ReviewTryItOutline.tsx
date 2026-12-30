@@ -2,7 +2,7 @@ import * as React from 'react';
 import { Image, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierPressable, joinHappierFacts, type HappierPressableStyleState } from '@happier-dev/plugin-ui/presentation';
-import type { ReviewTryItStepResultV1, ReviewTryItVerdictV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
+import type { ReviewTryItRecordingV1, ReviewTryItStepResultV1, ReviewTryItVerdictV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 
 import { formatRunDuration } from '@/components/projects/projectSetup/projectScriptPresentation';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -11,15 +11,21 @@ import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Text } from '@/components/ui/text/Text';
 import { formatPlaybackTime } from '@/components/workspaces/files/file/filePageMediaFacts';
 import { withVideoFrameSource } from '@/components/workspaces/files/file/videoFrameAccess';
+import { Typography } from '@/constants/Typography';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
+import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 
 import type { TryItPlayback } from './tryItPlayback';
-import { readTryItMoment, sameTryItStep, TRY_IT_VERDICT_ORDER, tryItDisagrees, tryItKeyStep, type TryItExpectation, type TryItIdle, type TryItResult } from './tryItReport';
+import { useTryItRecordingMedia } from './ReviewTryItPlayer';
+import { groupTryItExpectations, readTryItMoment, sameTryItStep, tryItDisagrees, tryItKeyStep, type TryItBefore, type TryItEarlierRound, type TryItExpectation, type TryItIdle,
+  type TryItMoment, type TryItResult } from './tryItReport';
 import { TryItVerdictGlyph, tryItVerdictInk } from './tryItVerdict';
 
 /** Lab `q-tw`: a picture of the moment beside its expectation. */
 const PICTURE = { width: 64, height: 40 } as const;
 const GLYPH_COLUMN = 18;
+const HISTORY_GLYPH = 13;
 
 const GROUP_KEYS = {
   failed: 'reviewWalkthrough.detail.tryIt.groupFailed',
@@ -55,20 +61,58 @@ export function useTryItPictures(uri: string | null, timesKey: string): Readonly
 }
 const NO_PICTURES: ReadonlyMap<number, string> = new Map();
 
-/** The moment each expectation is pictured at, and those pictures: read once, however many outlines draw them. */
-export function useTryItOutlinePictures(expectations: readonly TryItExpectation[], reviewerId: string, recordingId: string | null, mediaUri: string | null) {
-  const times = React.useMemo(() => {
-    const byKey = new Map<string, number>();
+type RecordingPictures = Readonly<{ recording: ReviewTryItRecordingV1; timesKey: string }>;
+const pictureKey = (recordingId: string, timesKey: string) => `${recordingId}|${timesKey}`;
+
+/**
+ * The moment each expectation is pictured at, and those pictures: read once, however many outlines draw them. What an
+ * earlier round's recording shows is read after the recording on screen has arrived; `readers` does that.
+ */
+export function useTryItOutlinePictures(expectations: readonly TryItExpectation[], reviewerId: string, recordingId: string | null, mediaUri: string | null,
+  lifetime: ServerAccountScopeLifetime | null, isActive: boolean) {
+  const { moments, recordings } = React.useMemo(() => {
+    const moments = new Map<string, TryItMoment>();
     for (const expectation of expectations) {
       const result = expectation.results.find(item => item.tester.rowId === reviewerId);
       const moment = result && readTryItMoment(result.tester.report, tryItKeyStep(result));
-      if (moment && moment.recording.recordingId === recordingId) byKey.set(expectation.key, moment.atMs);
+      if (moment) moments.set(expectation.key, moment);
     }
-    return byKey;
-  }, [expectations, recordingId, reviewerId]);
-  const pictures = useTryItPictures(mediaUri, React.useMemo(() => [...new Set(times.values())].sort((a, b) => a - b).join(','), [times]));
-  return React.useMemo(() => ({ times, pictures, pictured: mediaUri !== null }), [mediaUri, pictures, times]);
+    const byId = new Map([...moments.values()].map(({ recording }) => [recording.recordingId, recording]));
+    return { moments, recordings: [...byId.values()].map((recording): RecordingPictures => ({ recording, timesKey: [...new Set([...moments.values()]
+      .flatMap(moment => moment.recording.recordingId === recording.recordingId ? [moment.atMs] : []))].sort((a, b) => a - b).join(',') })) };
+  }, [expectations, reviewerId]);
+  const [read, setRead] = React.useState<ReadonlyMap<string, ReadonlyMap<number, string>>>(NOTHING_READ);
+  const keep = React.useCallback((key: string, pictures: ReadonlyMap<number, string>) => setRead(previous => new Map(previous).set(key, pictures)), []);
+  const onScreen = recordings.find(item => item.recording.recordingId === recordingId);
+  const onScreenKey = onScreen ? pictureKey(onScreen.recording.recordingId, onScreen.timesKey) : null;
+  const pictures = useTryItPictures(onScreenKey !== null && read.has(onScreenKey) ? null : mediaUri, onScreen?.timesKey ?? '');
+  React.useEffect(() => { if (onScreenKey !== null && pictures.size > 0) keep(onScreenKey, pictures); }, [keep, onScreenKey, pictures]);
+  const readers = !isActive || recordingId !== null && mediaUri === null ? null : recordings.map(item => {
+    const key = pictureKey(item.recording.recordingId, item.timesKey);
+    return key === onScreenKey || read.has(key) ? null : <TryItPictureReader key={key} id={key} {...item} lifetime={lifetime} onRead={keep} />;
+  });
+  const pictureOf = React.useCallback((key: string): Readonly<{ timeMs: number; pictured: boolean; uri: string | undefined }> | null => {
+    const moment = moments.get(key);
+    if (!moment) return null;
+    const id = moment.recording.recordingId;
+    const kept = read.get(pictureKey(id, recordings.find(item => item.recording.recordingId === id)!.timesKey));
+    return { timeMs: moment.atMs, pictured: kept !== undefined || id === recordingId && mediaUri !== null, uri: kept?.get(moment.atMs) };
+  }, [mediaUri, moments, read, recordingId, recordings]);
+  return { pictureOf, readers };
 }
+const NOTHING_READ: ReadonlyMap<string, ReadonlyMap<number, string>> = new Map();
+
+/** Reads the pictures of a recording that isn't on screen. */
+function TryItPictureReader(props: RecordingPictures & Readonly<{ id: string; lifetime: ServerAccountScopeLifetime | null; onRead: (id: string, pictures: ReadonlyMap<number, string>) => void }>) {
+  const { id, onRead } = props;
+  const { uri } = useTryItRecordingMedia(props.recording, props.lifetime, true);
+  const pictures = useTryItPictures(uri, props.timesKey);
+  React.useEffect(() => { if (pictures.size > 0) onRead(id, pictures); }, [id, onRead, pictures]);
+  return null;
+}
+
+/** The round on screen among the Review's rounds: what its kept results come from, and how the rest ended before. */
+export type TryItRounds = Readonly<{ current: number; earlier: readonly TryItEarlierRound[]; before: ReadonlyMap<string, TryItBefore> }>;
 
 /** What was tried and where the person stands: expectations, what needs them first; the open one shows its steps. */
 export const ReviewTryItOutline = React.memo(function ReviewTryItOutline(props: Readonly<{
@@ -77,7 +121,8 @@ export const ReviewTryItOutline = React.memo(function ReviewTryItOutline(props: 
   reviewerId: string;
   openKey: string;
   step: ReviewTryItStepResultV1;
-  pictures: ReturnType<typeof useTryItOutlinePictures>;
+  pictureOf: ReturnType<typeof useTryItOutlinePictures>['pictureOf'];
+  rounds: TryItRounds | null;
   /** The recording on screen, and where nothing was tried in it. */
   recordingId: string | null;
   idle: readonly TryItIdle[];
@@ -90,19 +135,21 @@ export const ReviewTryItOutline = React.memo(function ReviewTryItOutline(props: 
   /** The outline scrolls on its own, so the current step is brought into view. */
   reveals: boolean;
 }>) {
-  const { expectations, openKey, reviewerId } = props;
-  const { pictured, pictures, times } = props.pictures;
+  const { expectations, openKey, pictureOf, reviewerId, rounds } = props;
+  const groups = React.useMemo(() => groupTryItExpectations(expectations), [expectations]);
+  const keepsEarlier = groups.some(group => group.carriedRound !== null);
   return <View style={styles.outline} testID="review-try-it:outline">
-    {TRY_IT_VERDICT_ORDER.map(verdict => {
-      const group = expectations.filter(expectation => expectation.verdict === verdict);
-      return group.length === 0 ? null : <View key={verdict} style={styles.group} testID={`review-try-it:group:${verdict}`}>
-        <Text variant="meta" emphasis="medium" accessibilityRole="header" style={styles.groupTitle}>{t(GROUP_KEYS[verdict], { count: group.length })}</Text>
+    {groups.map(({ carriedRound, expectations: group, key, verdict }) => {
+      const carried = carriedRound === null ? null : { round: carriedRound, from: rounds?.earlier.find(round => round.ordinal === carriedRound) ?? null };
+      return <View key={key} style={styles.group} testID={`review-try-it:group:${key}`}>
+        <Text variant="meta" emphasis="medium" accessibilityRole="header" style={styles.groupTitle}>{groupTitle(verdict, group.length, carriedRound, keepsEarlier)}</Text>
         {group.map(expectation => {
           const open = expectation.key === openKey;
-          const timeMs = times.get(expectation.key);
+          const picture = pictureOf(expectation.key);
+          const before = carried ? undefined : rounds?.before.get(expectation.key);
           return <React.Fragment key={expectation.key}>
-            <ExpectationRow expectation={expectation} open={open} timeMs={timeMs} picture={timeMs === undefined ? undefined : pictures.get(timeMs)}
-              pictured={pictured} stacked={props.stacked} onPress={props.onSelectExpectation} />
+            <ExpectationRow expectation={expectation} open={open} timeMs={picture?.timeMs} picture={picture?.uri} pictured={picture?.pictured ?? false}
+              carried={carried} before={before} round={rounds?.current} stacked={props.stacked} onPress={props.onSelectExpectation} />
             {open ? <Steps expectation={expectation} reviewerId={reviewerId} step={props.step} onSelectStep={props.onSelectStep}
               onSelectAttempt={props.onSelectAttempt} recordingId={props.recordingId} idle={props.idle} playback={props.playback} stacked={props.stacked} reveals={props.reveals} /> : null}
           </React.Fragment>;
@@ -112,26 +159,49 @@ export const ReviewTryItOutline = React.memo(function ReviewTryItOutline(props: 
   </View>;
 });
 
+/** A round that keeps earlier results says of each group which round it is from. */
+function groupTitle(verdict: ReviewTryItVerdictV1, count: number, carriedRound: number | null, keepsEarlier: boolean): string {
+  const group = t(GROUP_KEYS[verdict], { count });
+  return carriedRound !== null ? t('reviewWalkthrough.detail.tryIt.groupInRound', { group, round: carriedRound })
+    : keepsEarlier ? t('reviewWalkthrough.detail.tryIt.groupThisRound', { group }) : group;
+}
+
 export function tryItExpectationTitle(expectation: Pick<TryItExpectation, 'title' | 'row'>): string {
   return joinHappierFacts(expectation.title, expectation.row);
 }
 
 const ExpectationRow = React.memo(function ExpectationRow(props: Readonly<{
   expectation: TryItExpectation; open: boolean; timeMs: number | undefined; picture: string | undefined; pictured: boolean; stacked: boolean; onPress: (key: string) => void;
+  /** The round its result was kept from. */
+  carried: Readonly<{ round: number; from: TryItEarlierRound | null }> | null;
+  before: TryItBefore | undefined; round: number | undefined;
 }>) {
-  const { expectation, open, stacked, timeMs } = props;
+  const { before, carried, expectation, open, round, stacked, timeMs } = props;
+  // Worth a line only where a round changed something, or didn't although it should have.
+  const history = before && round !== undefined && !(before.verdict === 'passed' && expectation.verdict === 'passed') ? before : null;
   const rowStyle = useRowStyle();
   return <HappierPressable testID={`review-try-it:expectation:${expectation.scenarioId}`} expanded={open}
-    accessibilityLabel={joinHappierFacts(tryItExpectationTitle(expectation), t(GROUP_KEYS[expectation.verdict], { count: 1 }))}
+    accessibilityLabel={joinHappierFacts(tryItExpectationTitle(expectation), groupTitle(expectation.verdict, 1, carried?.round ?? null, false),
+      history ? t('reviewWalkthrough.detail.tryIt.beforeInRound', { result: t(GROUP_KEYS[history.verdict], { count: 1 }), round: history.round }) : undefined)}
     onPress={() => props.onPress(expectation.key)} style={state => [rowStyle(state, false), styles.expectation, open ? styles.expectationOpen : null, stacked ? styles.touchRow : null]}>
     <View style={styles.glyph}><TryItVerdictGlyph verdict={expectation.verdict} /></View>
     <View style={styles.words}>
       <Text variant="body" emphasis={open ? 'semiBold' : undefined} style={styles.title}>{tryItExpectationTitle(expectation)}</Text>
       {tryItDisagrees(expectation) ? <Text variant="meta" style={styles.quiet}>{expectation.results.map(result =>
         t(SAW_KEYS[result.verdict], { name: result.tester.name })).join(', ')}</Text> : null}
+      {carried?.from && (carried.from.finishedAt !== null || carried.from.commit) ? <Text variant="meta" testID="review-try-it:carried" style={styles.quiet}>
+        {carried.from.finishedAt === null ? null : t('reviewWalkthrough.detail.tryIt.carriedFrom', { time: formatAsOfTime(carried.from.finishedAt) })}
+        {carried.from.finishedAt !== null && carried.from.commit ? ' · ' : null}
+        {carried.from.commit ? <Text variant="meta" style={styles.commit}>{carried.from.commit}</Text> : null}
+      </Text> : null}
+      {history ? <View style={styles.history} testID="review-try-it:history">
+        <View style={styles.historyGlyph}><TryItVerdictGlyph verdict={history.verdict} size={HISTORY_GLYPH} /></View><Text variant="meta" style={styles.quiet}>{t('reviewWalkthrough.detail.round', { round: history.round })}</Text>
+        <Text variant="meta" style={styles.arrow}>→</Text>
+        <View style={styles.historyGlyph}><TryItVerdictGlyph verdict={expectation.verdict} size={HISTORY_GLYPH} /></View><Text variant="meta" style={styles.quiet}>{t('reviewWalkthrough.detail.round', { round: round! })}</Text>
+      </View> : null}
     </View>
     {open || timeMs === undefined ? null : props.pictured ? <View style={styles.picture}>
-      {props.picture ? <Image source={{ uri: props.picture }} style={StyleSheet.absoluteFill} resizeMode="cover" accessible={false} /> : null}
+      {props.picture ? <Image source={{ uri: props.picture }} style={[StyleSheet.absoluteFill, carried ? styles.pictureKept : null]} resizeMode="cover" accessible={false} /> : null}
       <Text variant="micro" style={styles.pictureTime}>{formatPlaybackTime(timeMs / 1000)}</Text>
     </View> : <Text variant="meta" style={styles.time}>{formatPlaybackTime(timeMs / 1000)}</Text>}
   </HappierPressable>;
@@ -218,6 +288,12 @@ const styles = StyleSheet.create(theme => ({
   words: { flex: 1, minWidth: 0 },
   title: { color: theme.colors.text.primary },
   quiet: { color: theme.colors.text.secondary },
+  commit: { ...Typography.mono(), color: theme.colors.text.secondary },
+  history: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4, minHeight: 20 },
+  historyGlyph: { width: 18, alignItems: 'center' },
+  arrow: { color: theme.colors.text.tertiary, marginHorizontal: theme.space.s2 },
+  // Lab `rt-thumb old`.
+  pictureKept: { opacity: 0.5 },
   time: { color: theme.colors.text.tertiary, fontVariant: ['tabular-nums'], lineHeight: 20 },
   steps: { paddingBottom: theme.space.s8 },
   idle: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6, paddingLeft: GLYPH_COLUMN + theme.space.s20, paddingRight: theme.space.s10, paddingVertical: 1 },

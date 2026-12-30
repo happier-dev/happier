@@ -44,6 +44,8 @@ export function buildReviewTryItReportFixture(options: Readonly<{
   recordingId?: string;
   /** The steps the Browser checked; every other step is then only the tester's word. Absent as in an older report. */
   checked?: readonly string[];
+  /** The run kept the names of the app, the saved sign-in and the computer, and the page of every step. */
+  named?: boolean;
 }> = {}): ReviewTryItReportV1 {
   const { checked, story = 'failed', recording = 'complete', recordingId = 'recording-1' } = options;
   const expectations = story === 'passed' ? [SAVE, RENAME_WORKS, DELETE, PHONE]
@@ -53,7 +55,7 @@ export function buildReviewTryItReportFixture(options: Readonly<{
   const chapterId = (targetId: string, expectation: Expectation, index: number) => `${targetId}:${expectation.id}:${index}`;
   const stepsOn = (targetId: string, list: readonly Expectation[]): ReviewTryItStepResultV1[] => list.flatMap(expectation => expectation.steps.map((step, index) => ({
     scenarioId: expectation.id, stepId: `${expectation.id}-${index + 1}`, targetId, occurrence: 1, attempt: 1,
-    title: step.title, verdict: step.verdict ?? 'passed',
+    title: step.title, verdict: step.verdict ?? 'passed', ...(options.named ? { pageUrl: 'http://localhost:5173/transactions' } : {}),
     ...(checked ? { verification: checked.includes(`${expectation.id}-${index + 1}`) ? 'checked' as const : 'self_reported' as const } : {}), ...(step.expected ? { expected: step.expected } : {}),
     ...(step.observed ? { observed: step.observed } : {}), ...(step.reason ? { reason: step.reason } : {}),
     actions: expectation.id === 'save' && index === 0 ? [{ requestId: `${targetId}:open`, actionId: 'browser.automation.navigate',
@@ -69,7 +71,7 @@ export function buildReviewTryItReportFixture(options: Readonly<{
       status: 'succeeded' as const, requesterClass: 'agent' as const, diagnosticsRefs: [] }] : [])),
   });
   const phoneExpectations = [SAVE, RENAME_WORKS];
-  return { v: 1,
+  return { v: 1, ...(options.named ? { appName: 'ledger-web', signInName: 'ledger-dev', machineName: 'MacBook Pro' } : {}),
     targets: [{ targetId: 'desktop', kind: 'browser', viewport: { width: 1440, height: 900 } },
       ...(options.phone ? [{ targetId: 'phone', kind: 'browser' as const, viewport: { width: 390, height: 844 } }] : [])],
     scenarios: expectations.map(({ id, title }) => ({ scenarioId: id, title })),
@@ -77,4 +79,14 @@ export function buildReviewTryItReportFixture(options: Readonly<{
     recordings: [recordingOn('desktop', expectations), ...(options.phone ? [recordingOn('phone', phoneExpectations)] : [])],
     notCovered: ['Filters shared with a teammate: only one account could sign in.', 'Safari and Firefox.'],
   };
+}
+
+/** Round 2 of that story after "Failed only": the rename was tried again, and everything else kept its result and recording from round 1. */
+export function buildReviewTryItRetriedFixture(options: Readonly<{ reviewId?: string; reviewerId?: string; named?: boolean }> = {}): ReviewTryItReportV1 {
+  const { named, reviewerId = 'qa', reviewId = 'review' } = options;
+  const first = buildReviewTryItReportFixture({ named });
+  const again = buildReviewTryItReportFixture({ story: 'passed', recordingId: 'recording-2', named });
+  const kept = first.steps.filter(step => step.scenarioId !== 'rename').map(step => ({ ...step, carriedFrom: { reviewId, roundOrdinal: 1, reviewerId,
+    scenarioId: step.scenarioId, stepId: step.stepId, targetId: step.targetId, occurrence: step.occurrence, attempt: step.attempt } }));
+  return { ...again, steps: [...kept, ...again.steps.filter(step => step.scenarioId === 'rename')], recordings: [...again.recordings, ...first.recordings] };
 }

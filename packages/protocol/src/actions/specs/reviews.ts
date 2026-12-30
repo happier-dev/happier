@@ -140,7 +140,7 @@ function createReviewActionSpecs(): readonly [
     },
     title: 'New Review round', safety: 'safe', sideEffectClass: 'external', changesAccount: containsStartThatChangesAccount, placements: [],
     description: 'Review current code in the same Review, reusing the accepted workflow or retained native reviewer, or with another Agent or model in a reviewer\'s place.',
-    inputHints: { description: 'Review the current code again in the existing Review using its saved workflow or reviewer. To let another Agent or model review, for example after a usage limit, pass reviewer (one native reviewer) or reviewers by reviewer id (a workflow) as { kind: "engine", engineId, modelId }.', fields: [], },
+    inputHints: { description: 'Review the current code again in the existing Review using its saved workflow or reviewer. For an app test workflow, set tryItScope to failed_only to retry failed and blocked expectations, or everything to repeat the whole test. To let another Agent or model review, for example after a usage limit, pass reviewer (one native reviewer) or reviewers by reviewer id (a workflow) as { kind: "engine", engineId, modelId }.', fields: [], },
     surfaces: { ui: true, cli: true, agent: true, mcp: true, voice: true, rpc: false },
     bindings: { mcpToolName: 'review_new_round', voiceClientToolName: 'review_new_round' },
     // The same own work as Review start and `execution.run.action`, which this signed root stands for.

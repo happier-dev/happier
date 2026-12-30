@@ -845,7 +845,12 @@ function renderSessionStepPrompt(
   const instruction = buildExecutionRunResultContractPrompt(review
     ? { kind: 'json', schema: getReviewModelOutputJsonSchema(Boolean(tryIt)) }
     : effectiveResult);
-  const text = withWorkflowRoleInstructions(params.input.text, params.roleInstructions);
+  const task = review?.tryItRetry
+    ? `${params.input.text}
+
+Try only these expectations on this retry. This list overrides any earlier list of what to try. Keep the person's other test instructions. Keep each scenarioId, targetId, row and stepId in the report: ${JSON.stringify(review.tryItRetry)}`
+    : params.input.text;
+  const text = withWorkflowRoleInstructions(task, params.roleInstructions);
   const reviewGuidance = review && !tryIt
     ? `\n\n${REVIEW_CURRENT_FINDINGS_GUIDANCE}\nRate the quality of the reviewed changes from 1 to 5 in quality.score, with a one-line rationale in quality.rationale.`
     : '';

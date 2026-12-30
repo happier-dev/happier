@@ -19,6 +19,7 @@ import type { BrowserContextRoutes } from '../../context/routes';
 import type { BrowserDaemonControlAdapter } from '../../control/types';
 import { BrowserSidecarCdpTransportError, isBrowserSidecarCdpCommandNotDispatched } from '../../sidecar/cdpTransport';
 import { browserCdpOperationFailure } from '../cdpOperationFailure';
+import { BrowserHttpUrlV1Schema } from '@happier-dev/protocol/browser/url';
 import { redactSidecarContextUrl } from '../../sidecar/diagnostics/redaction';
 import { readBrowserNamedKeyCode } from './namedKeys';
 import type { BrowserAutomationAdapterExecuteResult, BrowserAutomationAdapterExecutionContext } from './types';
@@ -1304,6 +1305,11 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
     ownsView: (view) => input.adapter.ownsView(view),
     releaseInput,
     getNavigationGeneration: (view) => contextCapture?.getNavigationState?.(view)?.navigationGeneration ?? null,
+    readReviewPageUrl: (view, generation) => {
+      const observed = contextCapture?.getNavigationState?.(view);
+      if (observed?.navigationGeneration !== generation) return undefined;
+      return BrowserHttpUrlV1Schema.safeParse(redactSidecarContextUrl(observed.currentUrl)).data;
+    },
     dispatchControlCommand: async (command, context) => await input.adapter.dispatchCommand(command, context),
     dispatchPageQuery,
     prepareConfidentialFill,

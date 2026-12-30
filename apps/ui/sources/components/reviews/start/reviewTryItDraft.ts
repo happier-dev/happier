@@ -88,11 +88,11 @@ export function compileReviewTryItStep(
 ): ReviewTryItStep | null {
   if (step.reviewers.length === 0) return null;
   const settled = withTesterTargets(step, step.reviewers.map(tester => targetIdsOf(step, tester)));
-  const url = step.tryIt.app?.url ?? shown.appUrl;
+  const app = step.tryIt.app ?? (shown.appUrl ? { url: shown.appUrl } : undefined);
   return {
     ...settled,
     instructions: step.instructions.trim() || shown.instructions,
-    tryIt: { ...settled.tryIt, ...(url ? { app: { url } } : {}) },
+    tryIt: { ...settled.tryIt, ...(app ? { app } : {}) },
   };
 }
 

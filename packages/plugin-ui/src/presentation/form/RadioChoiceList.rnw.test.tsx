@@ -36,6 +36,20 @@ describe('radio choice list', () => {
     expect(important.getAttribute('aria-label')).toBe('Important');
   });
 
+  it('keeps a menu row’s count and line out of its name, and reads both after it', () => {
+    const view = mountThroughReactNativeWeb(
+      <HappierRadioChoiceList presentation="menu" accessibilityLabel="Try again" value="failed" onChange={() => undefined}
+        options={[{ id: 'failed', title: 'Failed only', tag: '1', description: 'Renaming keeps the results' }, { id: 'all', title: 'Everything', tag: '4' }]}
+        theme={createSurfaceContext().theme} testIDPrefix="again" />,
+    );
+    onTestFinished(() => view.unmount());
+    const failed = view.container.querySelector<HTMLElement>('[data-testid="again:failed"]')!;
+    expect(failed.getAttribute('role')).toBe('radio');
+    expect(failed.getAttribute('aria-label')).toBe('Failed only');
+    expect(failed.textContent).toContain('1');
+    expect(failed.textContent).toContain('Renaming keeps the results');
+  });
+
   it('does not change a disabled group with arrow keys, including keys sent to its previously focused choice', () => {
     const onChange = vi.fn();
     const view = mountThroughReactNativeWeb(
@@ -110,7 +124,7 @@ describe('radio choice list', () => {
     expect(onChange).not.toHaveBeenCalled();
   });
 
-  it.each(['compact', 'rows'] as const)('keeps the %s group in the tab order with a disabled selection', (presentation) => {
+  it.each(['compact', 'rows', 'menu'] as const)('keeps the %s group in the tab order with a disabled selection', (presentation) => {
     const theme = createSurfaceContext().theme;
     const onChange = vi.fn();
     function Group() {

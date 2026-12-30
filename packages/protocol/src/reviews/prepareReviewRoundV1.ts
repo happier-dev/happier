@@ -327,6 +327,7 @@ export async function prepareReviewRoundV1(input: ReviewRoundPreparationInputV1,
   const isInitialAdmission = 'reviewStart' in input;
   const isNewRound = !isInitialAdmission && input.previousRoundContext !== undefined && input.previousRoundContext !== null;
   const newCommits = isNewRound && readRecord(input.previousRoundContext).scope === 'new_commits';
+  const retryFailedTryIt = isNewRound && readRecord(input.previousRoundContext).tryItScope === 'failed_only';
   const subject = input.reviewInput.subject;
   if (newCommits && (subject || input.reviewInput.scope === 'repository' || !deps.comparisonTarget)) refuseNewCommits('baseline_unavailable');
   let pinnedRound: ReviewArtifactV1['rounds'][number] | undefined;
@@ -390,7 +391,8 @@ export async function prepareReviewRoundV1(input: ReviewRoundPreparationInputV1,
   const habitTryIt = input.reviewInput.habitTryIt;
   const selectedReviewerIds = pinnedRound?.reviewerIds
     ?? (isInitialAdmission ? input.reviewStart.reviewerIds : retried ?? roster);
-  const omitHabitTesters = habitTryIt && !pinnedRound && (isInitialAdmission || isNewRound)
+  // Trying again what failed is a person's own choice, so the habit leaves nobody out of it.
+  const omitHabitTesters = habitTryIt && !retryFailedTryIt && !pinnedRound && (isInitialAdmission || isNewRound)
     && tryItReviewerIds.some(id => selectedReviewerIds.includes(id));
   const skipSummary = omitHabitTesters && !habitTryIt.tryIt.app
     ? 'Try it was skipped because this Review has no app address.'
@@ -415,8 +417,8 @@ export async function prepareReviewRoundV1(input: ReviewRoundPreparationInputV1,
     subjectKind: comparison?.source.kind === 'pullRequest' ? 'pull_request' : input.reviewStart.subjectKind,
     reviewedHead: readReviewedHead(comparison),
     startedAt: deps.startedAt, signal: deps.signal,
-  }) : pinnedRound ? { reviewRound: { reviewId: input.reviewRound.reviewId, roundOrdinal: pinnedRound.ordinal },
-    updateHandle: undefined, retryFromRuns: undefined } : isNewRound ? await deps.reviewRecords.start({
+  }) : pinnedRound && !retryFailedTryIt ? { reviewRound: { reviewId: input.reviewRound.reviewId, roundOrdinal: pinnedRound.ordinal },
+    updateHandle: undefined, retryFromRuns: undefined, tryItRetry: undefined } : isNewRound ? await deps.reviewRecords.start({
     reviewId: input.reviewRound.reviewId, title,
     subjectKind: subject ? 'document' : (newCommits || comparison?.source.kind === 'pullRequest') ? 'pull_request'
       : comparison ? 'comparison' : 'repository',
@@ -427,6 +429,7 @@ export async function prepareReviewRoundV1(input: ReviewRoundPreparationInputV1,
     ...(skipSummary ? { summary: skipSummary } : {}),
     ...(typeof replayWorkflowRunId === 'string' ? { replayWorkflowRunId } : {}),
     ...(retried ? { retryReviewerOutcomes: true } : {}),
+    ...(retryFailedTryIt ? { retryFailedTryIt: true } : {}),
     ...(await deps.readReviewerIdentities?.(input.reviewInput) ?? reviewReviewerIdentitiesForStartV1(input.reviewInput)),
     ...(comparison ? { comparisonId: comparison.id } : {}),
     ...(comparison && comparisonCapture && deps.comparisonTarget ? { comparisonCapture: {
@@ -434,7 +437,7 @@ export async function prepareReviewRoundV1(input: ReviewRoundPreparationInputV1,
         cwd: comparisonCapture.cwd, source: comparison.source, comparisonId: comparison.id },
     } } : {}),
     startedAt: deps.startedAt, newRound: true, signal: deps.signal,
-  }) : { reviewRound: input.reviewRound, updateHandle: undefined, retryFromRuns: undefined };
+  }) : { reviewRound: input.reviewRound, updateHandle: undefined, retryFromRuns: undefined, tryItRetry: undefined };
   const reviewRound = started.reviewRound;
   const previousRunId = readRecord(input.previousRoundContext).runId;
   const previousDocumentSubject = subject && deps.previousReview?.rounds.find(round => round.runs
@@ -442,11 +445,15 @@ export async function prepareReviewRoundV1(input: ReviewRoundPreparationInputV1,
   const editionChanged = previousDocumentSubject && subject?.bodyVersion !== previousDocumentSubject.bodyVersion;
   const earlierFindings = isNewRound && !editionChanged && deps.listComments
     ? await readEarlierFindings(reviewRound.reviewId, deps.listComments) : [];
+  const retry = started.tryItRetry;
+  const notRetried = retry ? roster.filter(id => !Object.hasOwn(retry, id)) : [];
+  const leftOut = retry ? notRetried.length ? Object.fromEntries(notRetried.map(id => [id, true as const])) : undefined : skippedReviewers;
   return { reviewRound, ...((isInitialAdmission || (isNewRound && deps.sourceKind === 'direct'))
     ? { updateHandle: started.updateHandle } : {}),
     ...(scmReviewScope ? { scmReviewScope } : {}),
     ...(earlierFindings.length ? { earlierFindings } : {}),
-    ...(skippedReviewers ? { skippedReviewers } : {}),
+    ...(retry ? { tryItRetry: retry } : {}),
+    ...(leftOut ? { skippedReviewers: leftOut } : {}),
     retryFromRuns: Object.fromEntries(roster.map(id => [id, started.retryFromRuns?.[id] ?? null])),
     ...(comparison ? { comparisonId: comparison.id, comparison } : {}),
     ...(input.reviewInput.inlineThreshold === undefined ? {} : { inlineThreshold: input.reviewInput.inlineThreshold }) };

@@ -1,8 +1,14 @@
 import { describe, expect, it } from 'vitest';
 
-import { resolveReviewRunContinuityV1 } from './reviewRoundActionsV1.js';
+import { ReviewNewRoundInputV1Schema, resolveReviewRunContinuityV1 } from './reviewRoundActionsV1.js';
 
 describe('native Review round continuity', () => {
+  it('lets a Try it round request failed expectations without admitting conflicting scopes', () => {
+    const input = { runId: 'original-workflow', continuedReviewId: 'review', tryItScope: 'failed_only' };
+    expect(ReviewNewRoundInputV1Schema.safeParse(input)).toMatchObject({ success: true, data: input });
+    expect(ReviewNewRoundInputV1Schema.safeParse({ ...input, scope: 'new_commits' }).success).toBe(false);
+    expect(ReviewNewRoundInputV1Schema.safeParse({ ...input, reviewerIds: ['tester'] }).success).toBe(false);
+  });
   it('continues a reviewer the host can resume and starts it fresh without recovery evidence', () => {
     const run = { status: 'succeeded', retentionPolicy: 'resumable',
       lifecycle: { v: 1, state: 'recoverable_with_input' } } as const;

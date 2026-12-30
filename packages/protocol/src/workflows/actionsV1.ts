@@ -222,6 +222,7 @@ export const WorkflowRunSourceV1Schema = lazyZodSchema(() => z.discriminatedUnio
       scope: z.optional(ReviewNewRoundScopeV1Schema),
       subject: z.optional(ReviewDocumentSubjectV1Schema),
       /** Another round of a Review that retries only these reviewers. */
+      tryItScope: z.optional(z.literal('failed_only')),
       reviewerIds: z.optional(z.array(z.string().check(z.minLength(1))).check(z.minLength(1))),
       /** Another round of a Review with another engine per reviewer id; the Review owner reads the choices. */
       reviewers: z.optional(z.record(z.string().check(z.minLength(1)), StrictJsonValueSchema)),
@@ -237,7 +238,7 @@ export const WorkflowRunSourceV1Schema = lazyZodSchema(() => z.discriminatedUnio
     if (replay?.intent === 'from_occurrence') {
       if (!replay.fromOccurrencePath || replay.fromOccurrencePath.blockId === '$root' || !replay.sourceAttemptId
         || !source.sourceArtifactId || source.visibleTeamId !== undefined || source.testStep
-        || replay.scope !== undefined || replay.reviewerIds !== undefined || replay.reviewers !== undefined || replay.agentOverride !== undefined) {
+        || replay.scope !== undefined || replay.tryItScope !== undefined || replay.reviewerIds !== undefined || replay.reviewers !== undefined || replay.agentOverride !== undefined) {
         context.addIssue({ code: 'custom', path: ['replay'], message: 'A partial replay needs a Workflow and exact source occurrence and attempt' });
       }
     } else if (replay && (source.sourceArtifactId !== undefined || source.visibleTeamId !== undefined
@@ -253,6 +254,10 @@ export const WorkflowRunSourceV1Schema = lazyZodSchema(() => z.discriminatedUnio
     }
     if ((source.replay?.reviewerIds ?? source.replay?.reviewers) !== undefined && source.replay?.intent !== 'another_round') {
       context.addIssue({ code: 'custom', path: ['replay', 'reviewerIds'], message: 'Retrying reviewers starts another round' });
+    }
+    if (replay?.tryItScope !== undefined && (replay.intent !== 'another_round' || replay.scope === 'new_commits'
+      || replay.reviewerIds || replay.reviewers || replay.subject)) {
+      context.addIssue({ code: 'custom', path: ['replay', 'tryItScope'], message: 'Trying failed expectations requires a new Try it round' });
     }
     if (replay?.subject !== undefined && replay.intent !== 'another_round') {
       context.addIssue({ code: 'custom', path: ['replay', 'subject'], message: 'A Document edition requires another Review round' });

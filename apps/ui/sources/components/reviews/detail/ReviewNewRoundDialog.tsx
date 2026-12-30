@@ -19,11 +19,8 @@ import type {
 } from '@/modal/types';
 import { t } from '@/text';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
-import { scmStatusSync } from '@/scm/scmStatusSync';
-import { useSessionProjectScmSummarySnapshot, useWorkspaceScmSummarySnapshot } from '@/sync/store/scmHooks';
-import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 import { REVIEW_CREW_WORDS, type ReviewRoundCrew } from '../reviewRoundReviewers';
+import { useReviewCheckout, type ReviewCheckout } from './useReviewCheckout';
 import { ExecutionRunProfileOptionFields, ExecutionRunProfileOptionsDisclosure } from '@/components/sessions/runs/launcher/ExecutionRunLauncherOptions';
 
 /** A reviewer of the round being repeated, with what happens to it in the new round (from the round owner). */
@@ -53,19 +50,13 @@ export function projectReviewNewRoundStart(result: { ok: true } | { ok: false; e
   }
   return { ok: false, message: resolveActionExecutionErrorMessage(result, t('common.error')) };
 }
-/** The pull request a round reads from its host, and the checkout it was started from: a Session's, or its folder's own. */
-export type ReviewNewRoundPullRequest = Readonly<{ number: number; reviewedHead?: string; serverId: string; sessionId?: string; folder?: WorkspaceScopeBase }>;
+/** The pull request a round reads from its host, and the checkout it was started from. */
+export type ReviewNewRoundPullRequest = ReviewCheckout & Readonly<{ number: number; reviewedHead?: string }>;
 
 /** Work the reviewers won't see: a pull request round reads what was pushed. The checkout is read once, on open. */
 function UnpushedWorkNote(props: Readonly<{ pullRequest: ReviewNewRoundPullRequest }>) {
-  const { sessionId = null, serverId, folder = null, number, reviewedHead } = props.pullRequest;
-  React.useEffect(() => {
-    const target = sessionId ?? folder;
-    if (target) fireAndForget(scmStatusSync.invalidateFromUserAndAwait(target, serverId), { tag: 'ReviewNewRoundDialog.unpushed' });
-  }, [folder, serverId, sessionId]);
-  const sessionCheckout = useSessionProjectScmSummarySnapshot(sessionId, serverId);
-  const folderCheckout = useWorkspaceScmSummarySnapshot(sessionId ? null : folder);
-  const checkout = sessionId ? sessionCheckout : folderCheckout;
+  const { number, reviewedHead } = props.pullRequest;
+  const checkout = useReviewCheckout(props.pullRequest);
   if (!checkout) return null;
   const { branch: { ahead, headOid, upstreamOid }, totals } = checkout;
   // A Machine that can't ask the forge which pull request is open knows the pushed commit the last round read.

@@ -1,6 +1,6 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
-import { ReviewTryItInputV1Schema } from './reviewTryItV1.js';
+import { ReviewTryItInputV1Schema, ReviewTryItRetryV1Schema, ReviewTryItRoundScopeV1Schema } from './reviewTryItV1.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { ScmComparisonSchema } from '../scm/comparison.js';
 import { ScmComparisonCaptureInputSchema } from '../scm/diffSummary.js';
@@ -58,6 +58,7 @@ export const ReviewPreparedRoundV1Schema: z.ZodMiniObject<{
     scmReviewScope: z.ZodMiniOptional<typeof ReviewScmScopeV1Schema>;
     earlierFindings: z.ZodMiniOptional<z.ZodMiniArray<typeof ReviewEarlierFindingV1Schema>>;
     skippedReviewers: z.ZodMiniOptional<typeof SkippedReviewersV1Schema>;
+    tryItRetry: z.ZodMiniOptional<typeof ReviewTryItRetryV1Schema>;
     retryFromRuns: z.ZodMiniOptional<z.ZodMiniRecord<z.ZodMiniString<string>, z.ZodMiniNullable<z.ZodMiniString<string>>>>;
 }, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   reviewRound: ReviewRoundBindingV1Schema,
@@ -71,6 +72,7 @@ export const ReviewPreparedRoundV1Schema: z.ZodMiniObject<{
   earlierFindings: z.optional(z.array(ReviewEarlierFindingV1Schema)),
   /** Roster slots left out of this round; their leaves do not run. */
   skippedReviewers: z.optional(SkippedReviewersV1Schema),
+  tryItRetry: z.optional(ReviewTryItRetryV1Schema),
   retryFromRuns: z.optional(z.record(z.string().check(z.minLength(1)), z.nullable(z.string().check(z.minLength(1))))),
 }));
 export type ReviewPreparedRoundV1 = z.infer<typeof ReviewPreparedRoundV1Schema>;
@@ -148,11 +150,13 @@ export const ReviewNewRoundInputV1Schema = lazyZodSchema(() => z.union([
     continuedReviewId: ReviewNativeNewRoundInputV1Schema.shape.continuedReviewId,
     scope: z.optional(ReviewNewRoundScopeV1Schema),
     subject: z.optional(ReviewDocumentSubjectV1Schema),
+    tryItScope: z.optional(ReviewTryItRoundScopeV1Schema),
     /** Retry only these admitted reviewers in a new round; earlier findings carry over by identity. */
     reviewerIds: z.optional(z.array(z.string().check(z.minLength(1))).check(z.minLength(1))),
     /** New options or another Agent per reviewer id; the others run as before. */
     reviewers: z.optional(z.record(z.string().check(z.minLength(1)), ReviewWorkflowReviewerUpdateV1Schema)) })
-    .check(z.refine(input => input.scope !== 'new_commits' || input.reviewerIds === undefined)),
+    .check(z.refine(input => (input.scope !== 'new_commits' || input.reviewerIds === undefined)
+      && (input.tryItScope !== 'failed_only' || (input.scope !== 'new_commits' && !input.reviewerIds && !input.reviewers && !input.subject)))),
   z.strictObject({ runId: z.string().check(z.minLength(1)), sessionId: z.string().check(z.minLength(1)),
     ...ReviewNativeNewRoundInputV1Schema.shape }),
   z.strictObject({ runId: z.string().check(z.minLength(1)), target: z.strictObject({ kind: z.literal('detached') }),

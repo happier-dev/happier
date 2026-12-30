@@ -6,6 +6,7 @@ import { useStorage } from '@/sync/domains/state/storage';
 import { targetsForeignReviewMachine } from '@/sync/ops/actions/executionRunActionDeps';
 import { isPersonOnlyReviewRoundV1, type ReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { ReviewNewRoundRefusalV1Schema, type ReviewNewRoundRefusalV1, type ReviewNewRoundScopeV1 } from '@happier-dev/protocol/reviews/reviewNewRoundScopeV1';
+import type { ReviewTryItRoundScopeV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 import type { WorkflowInvocationDetailV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { describeKnownWorkflowRunFailure } from '@/components/workflows/presentation/workflowProblemPresentation';
@@ -13,13 +14,16 @@ import { useWorkflowInlineRunInvocations } from '@/components/workflows/run/useW
 import { scmReviewComparisonOfSource } from '@/sync/domains/scm/diffSummary/selection';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { parseWorkflowRunStartActionResultReferenceV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { createWorkflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { presentActionExecutionResult } from '@/sync/ops/actions/alertActionExecutionFailure';
 import { t } from '@/text';
 import { Modal } from '@/modal';
 import { resolveFilesComparisonLabel } from '@/components/sessions/files/comparison/filesComparison';
+import { readReviewCheckout } from './useReviewCheckout';
 import { reviewRosterOf, reviewRoundCrew, type ReviewRoundReviewer } from '../reviewRoundReviewers';
 import type { ReviewNewRoundPullRequest, ReviewNewRoundReviewer } from './ReviewNewRoundDialog';
+import { followReviewContinuation } from './reviewContinuation';
 
 type Round = ReviewArtifactV1['rounds'][number];
 type NativeRef = Extract<Round['runs'][number], { kind: 'execution' }>;
@@ -28,12 +32,9 @@ export type ReviewRetriedReviewer = Pick<ReviewRoundReviewer, 'reviewerId' | 'na
 
 /** A pull request round, with the checkout it was started from, whose Git state can say what isn't pushed yet. */
 function readPullRequest(round: Round | undefined, scope: ServerAccountScope | null): ReviewNewRoundPullRequest | undefined {
-    const capture = round?.comparisonCapture;
-    if (!scope || capture?.input.source.kind !== 'pullRequest') return undefined;
-    const { serverId } = scope;
-    const { source, sessionId, cwd } = capture.input;
-    return { serverId, number: source.locator.number, reviewedHead: round?.reviewedHead, ...(sessionId ? { sessionId }
-        : capture.target.kind === 'machine' ? { folder: { serverId, machineId: capture.target.machineId, rootPath: cwd } } : {}) };
+    const source = round?.comparisonCapture?.input.source;
+    const checkout = scope && readReviewCheckout(round, scope.serverId);
+    return checkout && source?.kind === 'pullRequest' ? { ...checkout, number: source.locator.number, reviewedHead: round?.reviewedHead } : undefined;
 }
 
 type RoundStartResult = Readonly<{ refusal: ReviewNewRoundRefusalV1 | null; failure?: string }>;
@@ -187,6 +188,32 @@ export function useReviewNewRound(input: Readonly<{
             onWorkflowStarted: runId => setStartAttempt({ ...attempt, outcome: { runId } }),
             retriedEveryone: previous.reviewerIds.every(id => reviewers.some(reviewer => reviewer.reviewerId === id)) } });
     }, [execution.binding, execution.execute, input.people, input.record, previous, retryAvailable, workflow]);
+    /** The testers try again what failed, or everything. The page follows the Run it starts, as it does for every new round. */
+    const tryAgain = React.useCallback(async (tryItScope: ReviewTryItRoundScopeV1): Promise<Readonly<{ ok: true } | { ok: false; message: string }>> => {
+        const lifetime = execution.binding;
+        if (!retryAvailable || !input.record || !previous || !workflow || !lifetime) return { ok: false, message: t('common.unavailable') };
+        const attempt = { lifetime, reviewId: input.record.reviewId, roundOrdinal: previous.ordinal };
+        const controller = new AbortController();
+        const retirement = lifetime.onRetire(() => controller.abort());
+        const read = (runId: string) => createWorkflowRunDetailActions({ accountLifetime: lifetime }).getRun(runId, controller.signal, { includeUsage: false });
+        try {
+            // What failed is read from the round's own Run. Everything goes on from the last Run that ended.
+            const runId = tryItScope === 'failed_only' ? workflow.runId : (await followReviewContinuation(workflow.runId, read)).sourceRunId;
+            const { machineId } = (await read(runId)).run;
+            if (!machineId) return { ok: false, message: t('common.unavailable') };
+            const result = await execution.execute('review.new_round', { runId, continuedReviewId: attempt.reviewId, tryItScope },
+                { externalActionTarget: { kind: 'machine', machineId } });
+            if (!result.ok) return { ok: false, message: result.errorCode === 'review_reviewer_retry_unavailable'
+                ? t('reviewWalkthrough.detail.tryIt.failedOnlyUnavailable') : resolveActionExecutionErrorMessage(result, describeKnownWorkflowRunFailure(result.errorCode, result.error)?.message ?? t('common.error')) };
+            const started = parseWorkflowRunStartActionResultReferenceV1(result);
+            if (started && lifetime.isCurrent()) setStartAttempt({ ...attempt, outcome: { runId: started.runId } });
+            return { ok: true };
+        } catch (error) {
+            return { ok: false, message: resolveActionExecutionErrorMessage(error, t('common.error')) };
+        } finally {
+            retirement.dispose();
+        }
+    }, [execution.binding, execution.execute, input.record, previous, retryAvailable, workflow]);
     // A Review whose rounds never got a Run has nothing to repeat: it starts again in the start form, which captures
     // the same comparison anew and says itself when that is no longer possible.
     const neverRan = previous?.state === 'failed' && !personOnly && !runs ? previous.comparisonCapture : undefined;
@@ -219,6 +246,7 @@ export function useReviewNewRound(input: Readonly<{
         startFailure: outcome && 'failedRunId' in outcome && previous
             ? { roundOrdinal: previous.ordinal + 1, runId: outcome.failedRunId, message: outcome.message } : null,
         retry: retryAvailable ? retry : null,
+        tryAgain: retryAvailable ? tryAgain : null,
         startAgain: comparisonAgain && execution.ready ? startAgain : null,
         // The dialog where a stopped reviewer gets another Agent or model: its own retry, or a directly started Run's New round.
         changeEngine: retryAvailable ? retry

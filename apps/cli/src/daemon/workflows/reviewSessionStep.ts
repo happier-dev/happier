@@ -55,7 +55,12 @@ type RetainedWorkflowSessionReviewInput = Omit<WorkflowSessionReviewInput, 'para
 export function readWorkflowSessionReviewStep(input: ReviewStepInput) {
   const selection = input.values.map(value => ReviewSessionInputV1Schema.safeParse(value)).find(value => value.success);
   const prepared = input.values.map(value => ReviewPreparedRoundV1Schema.safeParse(value)).find(value => value.success);
-  return selection?.success && prepared?.success ? { ...selection.data, prepared: prepared.data } : null;
+  if (!selection?.success || !prepared?.success) return null;
+  const { reviewerId, tryIt } = selection.data;
+  const tryItRetry = prepared.data.tryItRetry?.[reviewerId];
+  const targetIds = tryItRetry && new Set(tryItRetry.map(expectation => expectation.targetId));
+  return { ...selection.data, prepared: prepared.data, tryItRetry,
+    tryIt: tryIt && targetIds ? { ...tryIt, targets: tryIt.targets.filter(target => targetIds.has(target.targetId)) } : tryIt };
 }
 
 export function readWorkflowLocatorRepairSessionStep(stepId: string, input: ReviewStepInput) {
@@ -77,12 +82,17 @@ export function projectWorkflowSessionReviewResult(
   if (result.kind === 'cancelled' && params.signal?.aborted) return result;
   const step = readWorkflowSessionReviewStep(params.input);
   if (!step) return result;
+  const tryIt = step.tryIt && step.tryItRetry && joinReviewTryItReport({
+    round: step.prepared.reviewRound, reviewerId: step.reviewerId, tryIt: step.tryIt,
+    retry: step.tryItRetry, answer: null, views: new Map(),
+  }).tryIt;
   return { kind: 'completed', resultEncoding: 'typed',
     ...(result.usage ? { usage: result.usage } : {}),
     ...(result.replyOutcome ? { replyOutcome: result.replyOutcome } : {}),
     result: projectNativeJsonValueForTransport({ reviewRound: step.prepared.reviewRound,
       reviewedFingerprint: null, commentIds: [], perEngineOutcome: [{ key: step.reviewerId,
         outcome: result.kind,
+        ...(tryIt ? { tryIt } : {}),
         ...(result.kind === 'failed' ? { errorCode: result.code } : {}),
         ...(result.kind === 'failed' && result.failureCause ? { failureCause: result.failureCause } : {}),
         ...(result.kind === 'failed' && result.runtimeIssueV1 ? { runtimeIssueV1: result.runtimeIssueV1 } : {}),
@@ -209,7 +219,7 @@ export async function materializeWorkflowSessionReview(input: RetainedWorkflowSe
   if (!content) return { kind: 'failed', code: readWorkflowSessionReplyFailureCode(input.rawText, 'invalid_output') };
   const tryIt = step.tryIt && joinReviewTryItReport({
     round: reviewRound, reviewerId: step.reviewerId, machineId: input.workspace.machineId,
-    tryIt: step.tryIt, answer: readReviewOutputRecord(answer),
+    tryIt: step.tryIt, answer: readReviewOutputRecord(answer), retry: step.tryItRetry,
     views: await collectReviewTryItViews({ round: reviewRound, reviewerId: step.reviewerId,
       invocationRecordId: input.params.invocationRecordId ?? input.params.invocation.logicalInvocationRecordId,
       sessionId: input.sessionId, tryIt: step.tryIt, read: input.readTryItView }),

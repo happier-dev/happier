@@ -71,6 +71,29 @@ describe('browser automation daemon service', () => {
     } finally { service.dispose(); }
   });
 
+  it('keeps queries and entered text out of the page address a Review reader sees', async () => {
+    let currentUrl = '';
+    const service = createBrowserAutomationDaemonService({ adapter: { ...readOnlyAdapter(), readReviewPageUrl: () => currentUrl } });
+    const run = async (automationRequestId: string, actionKind: 'check' | 'type' | 'navigate', payload: Record<string, unknown>) => {
+      await expect(service.execute(request({ automationRequestId, actionKind, payload }),
+        { callerSessionId: view.browserSessionId }, `browser.automation.${actionKind}`)).resolves.toMatchObject({ status: 'succeeded' });
+    };
+    const addressAt = async (url: string) => {
+      currentUrl = url;
+      const automationRequestId = `check:${url}`;
+      await run(automationRequestId, 'check', { expect: { kind: 'url', match: 'contains', value: '/' } });
+      return service.readReviewActions(view).find(action => action.requestId === automationRequestId)?.pageUrl;
+    };
+    try {
+      expect.soft(await addressAt('https://example.test/magic?8f3kd02lqpz9xw1c')).toBe('https://example.test/magic');
+      await run('type-search', 'type', { locator: '#search', text: 'Jane@example.com' });
+      expect.soft(await addressAt('https://example.test/search/jane%40example.com/results')).toBe('https://example.test');
+      await run('open-reset', 'navigate', { url: 'https://example.test/reset/blue-river' });
+      expect.soft(await addressAt('https://example.test/reset/blue-river/confirm')).toBe('https://example.test');
+      expect.soft(await addressAt('https://example.test/invoices')).toBe('https://example.test/invoices');
+    } finally { service.dispose(); }
+  });
+
   it('withholds printable presses and preserves navigation keys and shortcuts', async () => {
     const service = createBrowserAutomationDaemonService({ adapter: readOnlyAdapter() });
     try {

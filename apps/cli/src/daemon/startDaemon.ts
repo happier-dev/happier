@@ -41,6 +41,7 @@ import { createManagedActivityInventory, createLiveWorkProducerGroup, type LiveW
 import { projectDaemonRequesterWorkAttribution } from './lifecycle/requesterWorkAttribution';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { createExecutionRunLiveWorkProducer } from './executionRunRegistry';
+import { readMachineName } from '@happier-dev/protocol/machines/machineDisplayNames';
 import type { ManagedTargetRequesterV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { createDaemonManagedMachinePolicyRuntime, readManagedMachinePolicyCensus } from './startup/managedMachinePolicyRuntime';
 import { rebuildManagedPresetsAfterUpdate } from '@/machines/managed/presetPreparationRebuild';
@@ -1038,8 +1039,13 @@ export async function startDaemon(
     });
     let workflowRuntime: ReturnType<typeof createProductionDaemonWorkflowRuntime> | null = null;
     let browserTryItViewReader: import('./workflows/reviewTryItReport').ReadReviewTryItViewFacts | null = null;
-    const readTryItView: import('./workflows/reviewTryItReport').ReadReviewTryItViewFacts = async view =>
-      await browserTryItViewReader?.(view) ?? { actions: [], recordings: [] };
+    const readTryItView: import('./workflows/reviewTryItReport').ReadReviewTryItViewFacts = async view => {
+      const opened = apiMachineForSessions?.getMachineMetadataSnapshot();
+      const metadata = opened?.status === 'ready' ? opened.metadata : metadataForRegistration;
+      const machineName = readMachineName(metadata);
+      const viewFacts = await browserTryItViewReader?.(view) ?? { actions: [], recordings: [] };
+      return { ...viewFacts, ...(machineName ? { machineName } : {}) };
+    };
     const getWorkflowRuntime = externalActionAccountId
       ? async (scope?: Readonly<{ credentials: StoredCredentials; accountId: string; serverId: string; machineOwnRuntime?: true }>) => {
           const { createProductionDaemonWorkflowRuntime } = await import('./workflows/daemonRuntime');

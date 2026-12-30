@@ -22,6 +22,8 @@ import { ExternalActionTargetV1Schema } from '../actions/externalActionTargetV1.
 import { ScmComparisonCaptureInputSchema } from '../scm/diffSummary.js';
 import { ReviewEngineIdSchema, type ReviewEngineId } from './reviewKindsV1.js';
 import type { ReviewRoundBindingV1 } from './reviewRoundAddressV1.js';
+import { normalizeReviewTryItStepAddressV1, projectReviewTryItExpectationsV1, retriedReviewTryItExpectationsV1,
+  type ReviewTryItReportV1, type ReviewTryItRetryV1 } from './reviewTryItV1.js';
 export { ReviewRoundBindingV1Schema } from './reviewRoundAddressV1.js';
 export type { ReviewRoundBindingV1 } from './reviewRoundAddressV1.js';
 export { REVIEW_ARTIFACT_KIND_V1 } from '../artifacts/artifactKindV1.js';
@@ -244,6 +246,7 @@ type Opened = Readonly<{ artifactId: string; header: Readonly<Record<string, unk
 /** Internal mutation result; only reviewRound crosses an Action or Workflow boundary. */
 export type ReviewRecordStartResultV1 = Readonly<{ reviewRound: ReviewRoundBindingV1;
   retryFromRuns?: Readonly<Record<string, string>>;
+  tryItRetry?: ReviewTryItRetryV1;
   updateHandle: Opened & Readonly<{ body: string; reviewMetadata: ReviewRoundStartMetadataV1 }> }>;
 export type ReviewWorkflowLinkV1 = Readonly<{
   artifactId: string;
@@ -276,7 +279,7 @@ export type ReviewRoundStartV1 = Readonly<{ reviewId: string; title: string; sub
   tryItReviewerIds?: readonly string[];
   summary?: string;
   replayOfRoundOrdinal?: number;
-  replayWorkflowRunId?: string; retryReviewerOutcomes?: true; signal?: AbortSignal }>;
+  replayWorkflowRunId?: string; retryReviewerOutcomes?: true; retryFailedTryIt?: true; signal?: AbortSignal }>;
 export type ReviewRoundSettlementV1 = Readonly<ReviewRoundBindingV1 & {
   outcome: Exclude<ReviewRoundStateV1, 'running'>; finishedAt: number; runs: readonly ReviewRunReferenceV1[];
   /** Reserved composed Workflow whose launch was never attempted. */
@@ -323,6 +326,52 @@ export function selectReviewReviewerFailureReceiptV1(own: readonly ReviewReviewe
     || item.reviewOutcome !== 'complete' || item.materialization?.kind !== 'complete') ?? own[0];
 }
 
+function refuseTryItRetry(): never {
+  throw createActionExecuteFailureError({ ok: false, errorCode: 'review_reviewer_retry_unavailable', error: 'review_reviewer_retry_unavailable' });
+}
+
+function readFailedTryItRound(reviewId: string, source: ReviewArtifactV1['rounds'][number] | undefined, roster: readonly string[]) {
+  if (!source || source.state === 'running') return refuseTryItRetry();
+  const retry: ReviewTryItRetryV1 = {};
+  const carried: ReviewRoundReviewerOutcomeV1[] = [];
+  for (const { reviewerId, displayName, agentId, engineId, outcome, tryIt } of source.reviewerOutcomes ?? []) {
+    if (!tryIt || !roster.includes(reviewerId)) continue;
+    const failed = retriedReviewTryItExpectationsV1(tryIt);
+    const retried = new Set(failed.map(group => group.key));
+    if (failed.length) retry[reviewerId] = failed.map(({ scenarioId, targetId, row, title, steps }) => ({
+      scenarioId, targetId, ...(row === undefined ? {} : { row }), title,
+      steps: steps.map(({ stepId, occurrence, title, expected }) => ({
+        stepId, occurrence, title, ...(expected === undefined ? {} : { expected }),
+      })),
+    }));
+    const steps = projectReviewTryItExpectationsV1(tryIt).filter(group => !retried.has(group.key))
+      .flatMap(group => group.all.map(step => ({ ...step, carriedFrom: step.carriedFrom ?? {
+        reviewId, roundOrdinal: source.ordinal, reviewerId, ...normalizeReviewTryItStepAddressV1(step),
+      } })));
+    if (!steps.length) continue;
+    const recordingIds = new Set(steps.flatMap(step => step.moments.map(moment => moment.recordingId)));
+    const scenarioIds = new Set(steps.map(step => step.scenarioId));
+    const { sourceTurn: _sourceTurn, ...report } = tryIt;
+    carried.push({ reviewerId, displayName, agentId, engineId, outcome, tryIt: {
+      ...report, steps, recordings: report.recordings.filter(recording => recordingIds.has(recording.recordingId)),
+      scenarios: report.scenarios.filter(scenario => scenarioIds.has(scenario.scenarioId)),
+    } });
+  }
+  if (Object.keys(retry).length === 0) return refuseTryItRetry();
+  return { retry, carried };
+}
+
+function mergeRetriedTryItReport(carried: ReviewTryItReportV1 | undefined, current: ReviewTryItReportV1 | undefined) {
+  const steps = carried?.steps.filter(step => step.carriedFrom) ?? [];
+  if (!carried || !steps.length) return current;
+  if (!current) return { ...carried, steps };
+  const recordings = new Set(steps.flatMap(step => step.moments.map(moment => moment.recordingId)));
+  const scenarios = new Map([...carried.scenarios, ...current.scenarios].map(scenario => [scenario.scenarioId, scenario]));
+  const targets = new Map([...carried.targets, ...current.targets].map(target => [target.targetId, target]));
+  return { ...current, steps: [...steps, ...current.steps], scenarios: [...scenarios.values()], targets: [...targets.values()],
+    recordings: [...current.recordings, ...carried.recordings.filter(recording => recordings.has(recording.recordingId))] };
+}
+
 export function projectReviewRoundReviewerOutcomeV1(reviewerId: string, round: ReviewArtifactV1['rounds'][number],
   input: Pick<ReviewRoundSettlementV1, 'outcome' | 'reviewerOutcomes'>): ReviewRoundReviewerOutcomeV1 {
   const own = (input.reviewerOutcomes ?? []).filter(item => item.key === reviewerId);
@@ -335,7 +384,8 @@ export function projectReviewRoundReviewerOutcomeV1(reviewerId: string, round: R
   const displayName = round.reviewerDisplayNames?.[reviewerId];
   const agentId = round.reviewerAgentIds?.[reviewerId];
   const engineId = round.reviewerEngineIds?.[reviewerId];
-  const tryIt = own.find(item => item.tryIt)?.tryIt;
+  const tryIt = mergeRetriedTryItReport(round.reviewerOutcomes?.find(item => item.reviewerId === reviewerId)?.tryIt,
+    own.find(item => item.tryIt)?.tryIt);
   return { reviewerId, ...(displayName ? { displayName } : {}), ...(agentId ? { agentId } : {}), ...(engineId ? { engineId } : {}),
     outcome,
     ...(tryIt ? { tryIt } : {}),
@@ -381,6 +431,9 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
         if (previous && previousSubject?.artifactId !== input.subject?.artifactId) refused('invalid_parameters');
         const workflowReplaySource = input.replayWorkflowRunId
           ? readLatestReviewRoundForWorkflowV1(previous, input.replayWorkflowRunId) : undefined;
+        const failedTryIt = input.retryFailedTryIt
+          ? readFailedTryItRound(input.reviewId, workflowReplaySource, input.tryItReviewerIds ?? []) : undefined;
+        const reviewerIds = failedTryIt ? input.reviewerIds.filter(id => Object.hasOwn(failedTryIt.retry, id)) : input.reviewerIds;
         const retrySource = input.retryReviewerOutcomes ? workflowReplaySource : undefined;
         const retryFromRuns = retrySource && Object.fromEntries((retrySource.reviewerOutcomes ?? [])
           .flatMap(outcome => outcome.runId && outcome.outcome !== 'completed' && input.reviewerIds.includes(outcome.reviewerId)
@@ -389,7 +442,8 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
           : previous?.rounds.find(round => round.ordinal === input.replayOfRoundOrdinal));
         const partialTranscriptReviewerIds = (input.partialTranscriptReviewerIds ?? replaySource?.partialTranscriptReviewerIds)
           ?.filter(id => input.reviewerIds.includes(id));
-        const tryItReviewerIds = input.tryItReviewerIds?.filter(id => input.reviewerIds.includes(id));
+        const tryItReviewerIds = input.tryItReviewerIds?.filter(id => reviewerIds.includes(id)
+          || failedTryIt?.carried.some(outcome => outcome.reviewerId === id));
         const lastOrdinal = previous?.rounds.at(-1)?.ordinal ?? 0;
         const ordinal = lastOrdinal + 1;
         // A selected retry omits other slots; their admitted identities still belong to
@@ -443,8 +497,9 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
             ...(comparisonId ? { comparisonId } : {}),
             ...(input.reviewedHead ? { reviewedHead: input.reviewedHead } : {}),
             ...(input.comparisonCapture ? { comparisonCapture: input.comparisonCapture } : {}), state: reviewMetadata.state, startedAt: input.startedAt,
-            finishedAt: reviewMetadata.finishedAt, reviewerIds: [...input.reviewerIds],
+            finishedAt: reviewMetadata.finishedAt, reviewerIds: [...reviewerIds],
             ...(input.summary === undefined ? {} : { summary: input.summary }),
+            ...(failedTryIt?.carried.length ? { reviewerOutcomes: failedTryIt.carried } : {}),
             ...(partialTranscriptReviewerIds?.length ? { partialTranscriptReviewerIds } : {}),
             ...(tryItReviewerIds?.length ? { tryItReviewerIds } : {}),
             runs: workflowRunId ? [{ kind: 'workflow', runId: workflowRunId }] : [],
@@ -483,6 +538,7 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
           revision = result.revision;
         }
         return { reviewRound: { reviewId: input.reviewId, roundOrdinal: ordinal },
+          ...(failedTryIt ? { tryItRetry: failedTryIt.retry } : {}),
           ...(retryFromRuns && Object.keys(retryFromRuns).length > 0 ? { retryFromRuns } : {}),
           updateHandle: { artifactId: input.reviewId, ...nextContent, revision, reviewMetadata } };
       };
@@ -614,6 +670,7 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
         const outcome = reviewerOutcomes.length === 0 ? input.outcome
           : reviewerOutcomes.every(reviewer => reviewer.outcome === 'cancelled') ? 'cancelled'
           : reviewerCoverage;
+        const carriedOnly = round.reviewerOutcomes?.filter(reviewer => !round.reviewerIds.includes(reviewer.reviewerId)) ?? [];
         const reviewerQuestionSummaries = (input.reviewerOutcomes ?? []).flatMap(reviewer =>
           round.reviewerIds.includes(reviewer.key) && reviewer.questionSummary
             ? [{ reviewerId: reviewer.key, ...reviewer.questionSummary }] : []);
@@ -623,7 +680,7 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
           run.kind !== 'workflow' || run.runId !== admittedWorkflow.runId)] : [...input.runs];
         const nextRound = { ...round, reviewerQuestionSummaries, state: outcome, finishedAt: input.finishedAt, runs,
           ...(reviewerQuality.length ? { reviewerQuality } : {}),
-          ...(reviewerOutcomes.length ? { reviewerOutcomes } : {}),
+          ...(reviewerOutcomes.length || carriedOnly.length ? { reviewerOutcomes: [...reviewerOutcomes, ...carriedOnly] } : {}),
           ...(outcome === 'completed' && reviewerQuality.length > 0 ? { medianQualityScore: medianReviewerScore(reviewerQuality) } : {}),
           ...(input.summary === undefined ? {} : { summary: input.summary }) };
         const next = { ...current, rounds: current.rounds.map(item => item === round ? nextRound : item) };

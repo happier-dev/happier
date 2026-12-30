@@ -57,6 +57,8 @@ export type BrowserAutomationAdapter = Readonly<{
   supportedOperations?: ReadonlySet<BrowserAutomationActionKindV1>;
   /** Read the engine-owned generation; automation never increments it from action success. */
   getNavigationGeneration?(view: Readonly<{ browserSessionId: string; viewId: string }>): number | null;
+  /** The safe address observed for this exact Browser generation. */
+  readReviewPageUrl?(view: Readonly<{ browserSessionId: string; viewId: string }>, generation: number): string | undefined;
   prepareConfidentialFill?(request: BrowserAutomationSecretFillRequestV1): Promise<BrowserConfidentialFillPreparation>;
   execute(request: BrowserAutomationExecutionRequest, context?: BrowserAutomationAdapterExecutionContext): Promise<BrowserAutomationAdapterExecuteResult>;
 }>;

@@ -16,7 +16,7 @@ import { sameStrictJsonValue } from '../../json/sameStrictJsonValue.js';
 import { ActionApprovalRequestCreatedResultSchema } from '../actionApprovalRequestCreatedResultV1.js';
 import { readHappierActionToolPayload, readHappierActionToolResultCandidates } from '../happierActionToolResult.js';
 import { reviewTryItViewIdV1 } from '../../reviews/reviewTryItViewIdV1.js';
-import type { ReviewTryItActionV1, ReviewTryItReportV1 } from '../../reviews/reviewTryItV1.js';
+import type { ReviewTryItActionV1, ReviewTryItReportV1, ReviewTryItStepResultV1 } from '../../reviews/reviewTryItV1.js';
 import { containsTranscriptSecretMask, projectTranscriptBodySemanticContent } from '../../sessions/messages/transcriptBodySemanticProjection.js';
 import { BrowserAutomationActionRequestV1Schema } from '../../browser/automation/v1.js';
 import { BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS } from '../specs/browser.js';
@@ -142,7 +142,28 @@ export async function captureWorkflowDefinitionV1(input: unknown, context: Actio
     const report = round?.reviewerOutcomes?.find(item => item.reviewerId === request.reviewerId)?.tryIt;
     if (!report || round?.state === 'running') return unavailable();
     context.signal?.throwIfAborted();
-    const operands = readSession && await readReviewOperands(request, report, context, readSession);
+    const operands = new Map<ReviewTryItActionV1, ReviewCapturedRequest>();
+    if (readSession) {
+      const selections = new Set(request.scenarios.map(reviewCaptureScenarioKey));
+      const sources = new Map<string, { roundOrdinal: number; reviewerId: string; steps: ReviewTryItStepResultV1[] }>();
+      for (const step of report.steps) {
+        if (!selections.has(reviewCaptureScenarioKey(step))) continue;
+        const origin = step.carriedFrom ?? request;
+        if (origin.reviewId !== request.reviewId) continue;
+        const { roundOrdinal, reviewerId } = origin;
+        const key = JSON.stringify([roundOrdinal, reviewerId]);
+        const source = sources.get(key);
+        if (source) source.steps.push(step);
+        else sources.set(key, { roundOrdinal, reviewerId, steps: [step] });
+      }
+      for (const { roundOrdinal, reviewerId, steps } of sources.values()) {
+        const original = review?.rounds.find(item => item.ordinal === roundOrdinal)
+          ?.reviewerOutcomes?.find(item => item.reviewerId === reviewerId)?.tryIt;
+        if (!original?.sourceTurn) continue;
+        const recovered = await readReviewOperands({ ...request, roundOrdinal, reviewerId }, { ...original, steps }, context, readSession);
+        for (const [action, value] of recovered) operands.set(action, value);
+      }
+    }
     const captured = captureWorkflowReviewV1(request, report, operands);
     if (captured.drafts.some(draft => draft.definition && !validateWorkflowDefinition(draft.definition).valid)) return unavailable();
     return WorkflowReviewCaptureResultV1Schema.parse(captured);

@@ -44,6 +44,7 @@ export type BrowserAutomationCdpTransport = Readonly<{
   ownsView(view: BrowserAutomationViewRef): boolean;
   releaseInput?(view: BrowserAutomationViewRef): Promise<void>;
   getNavigationGeneration?(view: BrowserAutomationViewRef): number | null;
+  readReviewPageUrl?(view: BrowserAutomationViewRef, generation: number): string | undefined;
   prepareConfidentialFill?(request: BrowserAutomationSecretFillRequestV1): Promise<BrowserConfidentialFillPreparation>;
   readFocusedCredentialTarget?(view: BrowserAutomationViewRef): Promise<BrowserFocusedCredentialTargetV1 | undefined>;
   /** Apply actor-aware page-dialog handling for the entire action, including navigation and queries. */
@@ -283,6 +284,7 @@ export function createBrowserAutomationCdpAdapter(input: Readonly<{
     ...(input.transport.releaseInput ? { releaseInput: input.transport.releaseInput } : {}),
     supportedOperations: resolveCdpSupportedOperations(input.transport),
     getNavigationGeneration: input.transport.getNavigationGeneration,
+    readReviewPageUrl: input.transport.readReviewPageUrl,
     ...(input.transport.prepareConfidentialFill ? { prepareConfidentialFill: input.transport.prepareConfidentialFill } : {}),
     execute: (request, context = {}) => {
       const executionContext = { ...context, deadlineMs: context.deadlineMs
