@@ -16,6 +16,7 @@ import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServe
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { applyApprovalProfileToApiToken } from '@/sync/engine/settings/approvalProfileConnections';
 import { useAutomations, useServerScopedMachineRecordSelection } from '@/sync/store/hooks';
+import type { StorageState } from '@/sync/store/types';
 import { t } from '@/text';
 import { getMachineDisplayName, getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 
@@ -158,6 +159,11 @@ function useSaveAsProfile(token: ApiTokenSettingsToken): () => void {
     }));
 }
 
+/** Whether the Home has said which Machines this Account has: only then is an unknown one gone. */
+function isMachineListAnswered(state: Pick<StorageState, 'machineListStatusByServerId'>, serverId: string | null | undefined): boolean {
+    return serverId != null && state.machineListStatusByServerId[serverId] === 'idle';
+}
+
 /** Mounted only for a key that names targets: live publications never redraw another key's page. */
 function WhereFact(props: Readonly<{ token: ApiTokenSettingsToken }>) {
     const targets = props.token.grant.targets!;
@@ -175,10 +181,13 @@ function WhereFact(props: Readonly<{ token: ApiTokenSettingsToken }>) {
     }
     const machineTargets = Array.from(namedMachineIds, (machineId) => ({ serverId: scope?.serverId, machineId }));
     const machineNames = useServerScopedMachineRecordSelection(machineTargets, (state) => {
-        const names: Record<string, string> = {};
+        // `null`: gone from an answered list. A list that hasn't answered yet names nobody.
+        const answered = isMachineListAnswered(state, scope?.serverId);
+        const names: Record<string, string | null> = {};
         for (const { serverId, machineId } of machineTargets) {
             const machine = resolveServerScopedMachine(state, serverId, machineId);
             if (machine && isMachineVisibleForSelection(machine)) names[machineId] = getMachineDisplayName(machine);
+            else if (answered) names[machineId] = null;
         }
         return names;
     }, true);
@@ -193,7 +202,8 @@ function WhereFact(props: Readonly<{ token: ApiTokenSettingsToken }>) {
             environmentIds.length > 0 ? environment.name ?? t('settingsApiTokens.summary.environments', { count: environmentIds.length }) : null,
         ].filter(Boolean).join(' · '),
         names: nameFacts([
-            ...machineIds.map((id) => ({ key: `machine:${id}`, icon: 'desktop' as const, label: machineNames[id] ?? t('settingsApiTokens.detail.unknownComputer') })),
+            ...machineIds.filter((id) => machineNames[id] !== undefined)
+                .map((id) => ({ key: `machine:${id}`, icon: 'desktop' as const, label: machineNames[id] ?? t('settingsApiTokens.detail.unknownComputer') })),
             ...sessionIds.map((id) => ({ key: `session:${id}`, label: !visibleSessionIds.has(id) ? t('settings.session')
                 : named.get(id) ?? t('settingsApiTokens.detail.unknownSession') })),
         ]),
@@ -249,13 +259,15 @@ function CreatesFact(props: Readonly<{ machineId: string }>) {
     const targets = React.useMemo(() => [{ serverId: scope?.serverId, machineId }], [scope?.serverId, machineId]);
     const machineName = useServerScopedMachineRecordSelection(targets, (state) => {
         const machine = resolveServerScopedMachine(state, scope?.serverId, machineId);
-        return machine && isMachineVisibleForSelection(machine) ? getMachineSentenceName(machine) : null;
+        if (machine && isMachineVisibleForSelection(machine)) return getMachineSentenceName(machine);
+        return isMachineListAnswered(state, scope?.serverId) ? null : undefined;
     }, true);
     return <RecordFactColumn fact={{
         key: 'creates',
         testID: 'settings-api-token-detail-create',
         label: t('settingsApiTokens.detail.sessionLimits'),
         value: t('settingsApiTokens.detail.createsSessions'),
-        detail: t('settingsApiTokens.detail.createsSessionsOn', { computer: machineName ?? t('settingsApiTokens.detail.unknownComputer') }),
+        ...(machineName === undefined ? {}
+            : { detail: t('settingsApiTokens.detail.createsSessionsOn', { computer: machineName ?? t('settingsApiTokens.detail.unknownComputer') }) }),
     }} />;
 }

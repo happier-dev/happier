@@ -122,7 +122,7 @@ function ProcessConfirmDialog(props: DialogProps) {
               mode="info"
               showChevron={false}
               density="compact"
-              {...(fact.mono ? { detailStyle: styles.mono } : {})}
+              detailStyle={[styles.factValue, fact.mono ? styles.mono : null]}
             />
           ))}
         </ItemGroup>
@@ -227,6 +227,10 @@ const styles = StyleSheet.create((theme) => ({
   paragraph: {
     ...Typography.variant('reading'),
     color: theme.colors.text.secondary,
+  },
+  // Values end on the buttons' edge (lab r3b `tab-kill`).
+  factValue: {
+    textAlign: 'right',
   },
   mono: {
     ...Typography.mono(),

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, ApprovalProfileArtifactV1Schema, buildApprovalProfileArtifactHeaderV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
@@ -280,6 +281,19 @@ describe('a key’s record', () => {
     ] as const)('explains who can answer for a credential %s', async (_kind, grant, detail) => {
         const screen = await openRecord({ ...API_TOKEN_FULL_GRANT_V1, approve: true, ...grant } as ApiTokenGrantV1);
         expect(screen.getTextContent().match(/apiTokenRecord\.(?:itAnswersDetail|youAnswerDetail)\w*/g)).toEqual([detail]);
+    });
+
+    it('calls a computer gone only once the Home has listed the Account’s computers', async () => {
+        let scope: Parameters<typeof import('@/dev/testkit/harness/machinePresence').publishMachineInventoryForTest>[0] | undefined;
+        const screen = await openRecord({ ...API_TOKEN_FULL_GRANT_V1, targets: { sessions: [], machines: ['devbox'] } }, null,
+            { beforeMount: harness => { scope = harness.scope; } });
+        const { storage } = await import('@/sync/domains/state/storage');
+        await act(async () => { storage.setState({ machineListStatusByServerId: { [scope!.serverId]: 'loading' } }); });
+        expect(screen.getTextContent()).toContain('settingsApiTokens.summary.computers');
+        expect(screen.getTextContent()).not.toContain('settingsApiTokens.detail.unknownComputer');
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        await act(async () => { await publishMachineInventoryForTest(scope!, []); });
+        expect(screen.getTextContent()).toContain('settingsApiTokens.detail.unknownComputer');
     });
 
     it('says Encryption access only for a key that carries the Account’s own key', async () => {

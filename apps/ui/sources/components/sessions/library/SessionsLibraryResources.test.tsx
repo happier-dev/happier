@@ -539,6 +539,21 @@ it.each(['the Machine goes offline', 'the Session moves to another Machine', 'le
     } finally { await screen.unmount(); }
 });
 
+it('sorts by CPU only while columns are drawn and keeps the choice for when they are', async () => {
+    const accounts = new Map<string, string>();
+    let columns = true;
+    const owner = await renderHook(() => useSessionsLibraryResourceSort(accounts, newestFirst, columns));
+    await act(async () => { owner.getCurrent().sort.onChange('cpu'); });
+    expect(owner.getCurrent().sort).toMatchObject({ key: 'cpu', direction: 'descending' });
+    columns = false;
+    await owner.rerender();
+    expect(owner.getCurrent().sort).toMatchObject({ key: 'updated', direction: 'descending' });
+    columns = true;
+    await owner.rerender();
+    expect(owner.getCurrent().sort).toMatchObject({ key: 'cpu', direction: 'descending' });
+    await owner.unmount();
+});
+
 it('evaluates summary snapshots only for changed sessions and skips viewport/cell rerenders on unrelated parent updates', async () => {
     const serverId = await homes.addHome({ name: 'Scoped Fanout', serverUrl: 'https://scoped-fanout.test',
         serverIdentityId: 'srv_scoped_fanout', accountId: 'owner', currentAccount: true });

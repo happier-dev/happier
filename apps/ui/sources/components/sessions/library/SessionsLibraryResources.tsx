@@ -63,6 +63,8 @@ function retainEligibleSortReadings(chosen: ChosenSort, accounts: ReadonlyMap<st
 export function useSessionsLibraryResourceSort<Row extends Readonly<{ key: string; item: Readonly<{ type: string }> }>>(
     accounts: ReadonlyMap<string, string> | undefined,
     byUpdated: (left: Row, right: Row, direction?: SessionsLibraryResourceSort['direction']) => number,
+    /** A phone draws no columns (lab r3b `t-sorthelp`, 390): it keeps the choice and shows the newest first. */
+    columns = true,
 ) {
     const [chosen, setChosen] = React.useState<ChosenSort>(DEFAULT_SORT);
     const current = React.useMemo(() => retainEligibleSortReadings(chosen, accounts), [accounts, chosen]);
@@ -72,14 +74,15 @@ export function useSessionsLibraryResourceSort<Row extends Readonly<{ key: strin
         }
     }, [accounts, chosen, current]);
 
+    const shown = columns || current.key === 'updated' ? current : DEFAULT_SORT;
     const [readings] = React.useState<SortReadings>(() => new Map());
-    const order = React.useMemo(() => current.key === 'updated'
-        ? (left: Row, right: Row) => byUpdated(left, right, current.direction)
-        : compareSessionsLibraryResource(current, byUpdated), [byUpdated, current]);
+    const order = React.useMemo(() => shown.key === 'updated'
+        ? (left: Row, right: Row) => byUpdated(left, right, shown.direction)
+        : compareSessionsLibraryResource(shown, byUpdated), [byUpdated, shown]);
     const sort = React.useMemo(() => ({
-        key: current.key, direction: current.direction,
+        key: shown.key, direction: shown.direction,
         onChange: (key: string) => {
-            const direction = current.key === key && current.direction === 'descending' ? 'ascending' : 'descending';
+            const direction = shown.key === key && shown.direction === 'descending' ? 'ascending' : 'descending';
             if (key === 'updated') {
                 setChosen({ key, direction });
                 return;
@@ -92,7 +95,7 @@ export function useSessionsLibraryResourceSort<Row extends Readonly<{ key: strin
             }
             setChosen({ key, direction, snapshot });
         },
-    }), [accounts, current, readings]);
+    }), [accounts, readings, shown]);
     return { readings, order, sort };
 }
 

@@ -1612,7 +1612,11 @@ describe('MachineProcessesTab', () => {
   });
 
   it("promises a continuing Session only when killing a Session's own process", async () => {
-    const { screen } = await mount({ answer: terminalPortsAnswer(), askBeforeKill: true });
+    const measured = terminalPortsAnswer();
+    // Nothing has measured a CPU share yet: the question names the memory alone.
+    const answer = { ...measured, owners: measured.owners.map(owner => ({ ...owner,
+      members: owner.members.map(member => member.rowId !== 'term-server' ? member : { ...member, cpuPercent: undefined, memoryBytes: 1024 * 1024 }) })) };
+    const { screen } = await mount({ answer, askBeforeKill: true });
     const openKill = async (owner: string, process: string) => {
       await act(async () => { await vi.waitFor(() => expect(screen.findByTestId(`machine-processes-row-o:${owner}`)).not.toBeNull()); });
       await act(async () => { screen.pressByTestId(`machine-processes-row-o:${owner}`); });
@@ -1622,6 +1626,8 @@ describe('MachineProcessesTab', () => {
     };
     const terminalBody = await openKill('terminal:dev', 'term-server');
     expect(terminalBody).toContain('It ends at once');
+    expect(terminalBody).toContain('1 MiB');
+    expect(terminalBody).not.toContain('% CPU');
     expect(terminalBody).not.toContain('The session keeps working');
     await act(async () => { screen.pressByTestId('machine-processes-kill-process-cancel'); });
     expect(await openKill('session:refactor', 'vite')).toContain('The session keeps working');

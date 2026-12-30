@@ -141,6 +141,13 @@ const PLATFORM_NAMES = {
   win32: 'Windows',
 } as const;
 
+/** What it uses: a CPU share that isn't measured yet is left out, not drawn as a dash. */
+function usingValue(item: Readonly<{ memoryBytes: number | null; cpuPercent: number | null }>): string {
+  const memory = formatProcessMemory(item.memoryBytes);
+  return item.cpuPercent === null ? memory
+    : t('machineProcesses.kill.usingValue', { memory, cpu: formatProcessCpu(item.cpuPercent).replace('%', '') });
+}
+
 function durationSince(startedAtMs: number): string {
   return formatMachineDuration(Math.max(0, Date.now() - startedAtMs));
 }
@@ -575,10 +582,7 @@ export function useProcessesController(
       const name = titleOf(item);
       const using: ProcessConfirmFact = {
         label: t('machineProcesses.kill.facts.using'),
-        value: t('machineProcesses.kill.usingValue', {
-          memory: formatProcessMemory(item.memoryBytes),
-          cpu: formatProcessCpu(item.cpuPercent).replace('%', ''),
-        }),
+        value: usingValue(item),
       };
       if (item.kind === 'appMember') {
         runKill(item.key, name, { ref: item.row.ref, expect: { level: 'not_happier' } }, false, {
@@ -714,10 +718,7 @@ export function useProcessesController(
           facts: [
             {
               label: t('machineProcesses.kill.facts.using'),
-              value: t('machineProcesses.kill.usingValue', {
-                memory: formatProcessMemory(item.memoryBytes),
-                cpu: formatProcessCpu(item.cpuPercent).replace('%', ''),
-              }),
+              value: usingValue(item),
             },
             ...(root
               ? [
