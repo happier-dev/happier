@@ -524,6 +524,7 @@ export function isBuiltInReadOnlyProfileActionId(id: string): boolean {
     "workflow.definition.list",
     "workflow.discussion.round.project",
     "workflow.events.list",
+    "workflow.experiment.evaluate",
     "workflow.library.view.get",
     "workflow.run.get",
     "workflow.run.invocations.get",

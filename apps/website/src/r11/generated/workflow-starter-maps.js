@@ -2028,6 +2028,74 @@ export const WORKFLOW_STARTER_MAPS = {
    "label": "Finish (Nothing to do)"
   }
  ],
+ "work-through-a-job": [
+  {
+   "nodeId": "list-free-tasks",
+   "kind": "action",
+   "parentNodeId": null,
+   "label": "List Tasks that can start"
+  },
+  {
+   "nodeId": "stop-after-list-free-tasks",
+   "kind": "finish",
+   "parentNodeId": null,
+   "label": "Stop if the job is unavailable"
+  },
+  {
+   "nodeId": "job-tasks",
+   "kind": "loop",
+   "parentNodeId": null,
+   "label": "Work through the available Tasks"
+  },
+  {
+   "nodeId": "acquire-work-session",
+   "kind": "step",
+   "parentNodeId": "job-tasks",
+   "label": "Start a work Session"
+  },
+  {
+   "nodeId": "take-task",
+   "kind": "action",
+   "parentNodeId": "job-tasks",
+   "label": "Claim the Task"
+  },
+  {
+   "nodeId": "work-task",
+   "kind": "step",
+   "parentNodeId": "job-tasks",
+   "label": "Work the claimed Task"
+  },
+  {
+   "nodeId": "finish-task",
+   "kind": "action",
+   "parentNodeId": "job-tasks",
+   "label": "Leave the Task for review"
+  },
+  {
+   "nodeId": "release-task",
+   "kind": "action",
+   "parentNodeId": "job-tasks",
+   "label": "Release the Task claim"
+  },
+  {
+   "nodeId": "list-remaining-tasks",
+   "kind": "action",
+   "parentNodeId": null,
+   "label": "Read the job after working its Tasks"
+  },
+  {
+   "nodeId": "stop-after-list-remaining-tasks",
+   "kind": "finish",
+   "parentNodeId": null,
+   "label": "Stop if the job is unavailable"
+  },
+  {
+   "nodeId": "summarize-job",
+   "kind": "step",
+   "parentNodeId": null,
+   "label": "Say what remains"
+  }
+ ],
  "check-first-ci-failure": [
   {
    "nodeId": "check",

@@ -198,7 +198,7 @@ export const ACTION_SPEC_FAMILY_ASYNC_IDS: readonly (readonly string[])[] = [
   ["memory.decision.save", "memory.remember", "memory.update", "memory.forget", "memory.read", "memory.list"],
   ["doc.read", "doc.comment.reply", "doc.edit.propose", "doc.edit.accept", "doc.edit.decline"],
   ["testInbox.address.create", "testInbox.code.read", "projects.pages.list", "projects.trust.list", "projects.trust.revoke", "projects.prepare", "projects.script.run", "projects.compute.exec"],
-  ["workflow.discussion.round.project", "webhooks.call", "machines.command.run"],
+  ["workflow.experiment.evaluate", "workflow.discussion.round.project", "webhooks.call", "machines.command.run"],
   ["workspace.files.link.get", "workspace.tabs.list", "workspace.tabs.open", "workspace.tabs.activate", "workspace.tabs.close", "workspace.tabs.close_others", "workspace.tabs.close_left", "workspace.tabs.close_right", "workspace.tabs.close_all", "workspace.tabs.closed.list", "workspace.tabs.reopen", "workspace.tabs.pin", "workspace.tabs.move", "workspace.tabs.reorder", "workspace.groups.focus", "workspace.groups.maximize", "workspace.groups.restore", "workspace.split", "workspace.resize"],
   ["projects.worktree.ports.reassign", "projects.inspect", "projects.manifest.update"],
   ["workflow.authoring.conversation.bind", "workflow.authoring.draft.get", "workflow.authoring.draft.edit", "workflow.authoring.draft.undo", "workflow.authoring.draft.redo", "workflow.authoring.draft.save", "workflow.authoring.draft.discard", "workflow.run.review.draft.set"],

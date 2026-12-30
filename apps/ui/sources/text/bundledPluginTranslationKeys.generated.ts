@@ -11110,6 +11110,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.actions.unreadable'
     | 'plugins.triage.surface.actions.untitledSession'
     | 'plugins.triage.surface.actions.withAgent'
+    | 'plugins.triage.surface.actions.workOnOwn'
     | 'plugins.triage.surface.actions.workspace.pullRequest'
     | 'plugins.triage.surface.actions.workspace.referenceOnly'
     | 'plugins.triage.surface.actions.workspace.repository'
@@ -23359,6 +23360,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.actions.unreadable",
   "plugins.triage.surface.actions.untitledSession",
   "plugins.triage.surface.actions.withAgent",
+  "plugins.triage.surface.actions.workOnOwn",
   "plugins.triage.surface.actions.workspace.pullRequest",
   "plugins.triage.surface.actions.workspace.referenceOnly",
   "plugins.triage.surface.actions.workspace.repository",

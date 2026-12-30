@@ -11112,6 +11112,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.actions.unreadable": "这些操作由更新版本的 Happier 写入，因此保持原样未做改动。",
   "plugins.triage.surface.actions.untitledSession": "未命名会话",
   "plugins.triage.surface.actions.withAgent": "使用 {agent} {action}",
+  "plugins.triage.surface.actions.workOnOwn": "自己来做…",
   "plugins.triage.surface.actions.workspace.pullRequest": "已准备好的评审工作树",
   "plugins.triage.surface.actions.workspace.referenceOnly": "无工作副本",
   "plugins.triage.surface.actions.workspace.repository": "我选择的项目",

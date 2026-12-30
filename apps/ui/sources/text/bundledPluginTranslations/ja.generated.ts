@@ -11112,6 +11112,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.actions.unreadable": "これらのアクションは新しいバージョンの Happier が書き込んだため、そのまま残されました。",
   "plugins.triage.surface.actions.untitledSession": "無題のセッション",
   "plugins.triage.surface.actions.withAgent": "{agent} で{action}",
+  "plugins.triage.surface.actions.workOnOwn": "自分で進める…",
   "plugins.triage.surface.actions.workspace.pullRequest": "準備済みのレビュー用ワークツリー",
   "plugins.triage.surface.actions.workspace.referenceOnly": "作業コピーなし",
   "plugins.triage.surface.actions.workspace.repository": "自分が選ぶプロジェクト",
