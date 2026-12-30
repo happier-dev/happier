@@ -1,3 +1,4 @@
+import { goalChangesAccount } from '../accountChangingInput.js';
 import { lazyActionSpecArray } from '../../lazyActionSpecValue.js';
 import { SessionModelTransitionResultV1Schema } from '../../../sessions/control/modelTransitionV1.js';
 import { SessionIdRequiredInputSchema, SessionTargetRequiredInputSchema } from '../common.js';
@@ -754,7 +755,7 @@ function createSessionStateActionSpecs() {
   {
     id: 'session.goal.set', executionPlacement: 'session', approval: {result: 'none'},
     originalExecution: { daemonIngressSurfaces: ['cli', 'ui'], machineAdmission: 'requester_own_work' },
-    sideEffectClass: 'write', changesAccount: false,
+    sideEffectClass: 'write', changesAccount: goalChangesAccount,
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
     title: 'Set Session goal',
     description: 'Save or update a session goal. Saving leaves an idle session idle. Set resumeInactiveWithInitialGoal to true only when explicitly asked to start.',

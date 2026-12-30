@@ -1,4 +1,4 @@
-import { startChangesAccount } from '../accountChangingInput.js';
+import { goalChangesAccount, startChangesAccount } from '../accountChangingInput.js';
 import { VOICE_SPAWN_NAMED_MODEL_GUIDANCE } from '../../actionInputVoiceGuidance.js';
 import { lazyActionSpecArray } from '../../lazyActionSpecValue.js';
 import { SESSION_WORKSPACE_RETURN_ACTION_SPECS_V1 } from './projectFilesReturn.js';
@@ -340,7 +340,7 @@ function createSessionLifecycleActionSpecs() {
     titleKey: "runs.openSession",
     title: 'Open Session',
     description: 'Show a Session on the person\'s screen, or resume it. When the person names a Session, include their name as sessionTitle, even alongside sessionId. A destination shows one Run, one message or an SCM comparison (Files, Walkthrough or pending-only Commits). It is open only once this succeeds. If the name does not match, use listSessions to check how it is written. If several fit, ask which one they mean. Explicit fresh-folder consent lets the daemon recover a missing managed folder.',
-    sideEffectClass: 'external', changesAccount: false,
+    sideEffectClass: 'external', changesAccount: (input: unknown) => goalChangesAccount(readRecord(readRecord(input).resumeRequest).initialGoal),
     safety: 'safe',
     placements: ['command_palette', 'session_info', 'voice_panel'],
     prompting: { voiceHotPath: true },
