@@ -23997,6 +23997,14 @@ const ru: WorkStatusTranslations = {
         stopped: 'Остановлено',
         canceled: 'Отменено',
     },
+    items: {
+        tab: 'Элементы',
+        done: ({ done, total }: { done: string; total: string }) => `Готово ${done} из ${total}`,
+        tally: ({ done, total }: { done: string; total: string }) => `${done} из ${total}`,
+        number: ({ number }: { number: string }) => `Элемент ${number}`,
+        unread: 'Ещё не прочитано',
+        more: ({ count }: { count: string }) => `Ещё не прочитано: ${count}`,
+    },
     words: {
         permission: 'Разрешение',
         question: 'Вопрос',

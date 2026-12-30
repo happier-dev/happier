@@ -4,8 +4,9 @@ import { resolvePieceGroup } from './pieceGroup.js';
 
 describe('the shared work piece group', () => {
   it('lets a witnessed failure defeat an apparently completed task and a witnessed retry move a stopped attempt back to work', () => {
-    expect(resolvePieceGroup({ state: 'completed', lastAttempt: 'failed' })).toBe('stopped');
+    expect(resolvePieceGroup({ state: 'completed', lastAttempt: 'failed' })).toBe('failed');
     expect(resolvePieceGroup({ state: 'started', lastAttempt: 'stopped', running: true })).toBe('working');
+    expect(resolvePieceGroup({ state: 'started', lastAttempt: 'stopped' })).toBe('stopped');
     expect(resolvePieceGroup({ state: 'started', running: true, questionWaiting: true })).toBe('needs_you');
     expect(resolvePieceGroup({ state: 'canceled', lastAttempt: 'stopped' })).toBe('canceled');
   });

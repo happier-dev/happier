@@ -102,6 +102,8 @@ type MachineNavigationInput = Readonly<{ scope: 'machine'; pages: readonly (Deta
 type WorkflowNavigationInput = Readonly<({ scope: 'workflowEditor' } | { scope: 'workflowRun' }) & {
     agentAvailable?: boolean;
     canvasCompanionAvailable?: boolean;
+    /** The Run goes over items, so its page offers all of them at once. */
+    runItemsAvailable?: boolean;
 }>;
 /**
  * Host companions an Environment page offers beside itself (DEPLOY-COMPOSE R2). The page names the ones it can show
@@ -181,7 +183,8 @@ export function resolveDetailNavigationItems(input: MachineNavigationInput | Wor
                 ...(input.agentAvailable ? [companion('agent', t('workflows.authoring.agent'), 'sparkle')] : []),
                 // The Events feed beside the workflow being written (D11); on a phone, in More.
                 companion('events', t('workflows.events.liveEvents'), 'pulse')]
-            : [page('flow', t('workflows.tabs.map'), 'graph'), page('steps', t('workflows.tabs.steps'), 'list'),
+            : [...(input.runItemsAvailable ? [page('items', t('workStatus.items.tab'), 'squares-four')] : []),
+                page('flow', t('workflows.tabs.map'), 'graph'), page('steps', t('workflows.tabs.steps'), 'list'),
                 page('activity', t('workflows.tabs.activity'), 'pulse')];
         const primaryPageId = input.scope === 'workflowEditor' ? 'steps' : 'flow';
         return Object.freeze(descriptors.map((item, phoneOrder) => Object.freeze({ ...item, phoneOrder,

@@ -25,6 +25,7 @@ export function useWorkflowNavigation(input: Readonly<{
     pageKind: WorkflowPageKind; identity: string; scope: ServerAccountScope | null;
     activeId: string; phone: boolean; presented: boolean; phoneStepOpen?: boolean;
     canvasCompanionAvailable?: boolean;
+    runItemsAvailable?: boolean;
     selectPage: (id: string) => void;
     companion?: Readonly<{ activeId: string | null; activeIds?: readonly string[]; select: (id: string) => void; close: () => void }>;
 }>) {
@@ -33,9 +34,10 @@ export function useWorkflowNavigation(input: Readonly<{
     const locale = usePreferredLanguage();
     const items = React.useMemo(() => {
         const catalog = resolveDetailNavigationItems({ scope: input.pageKind,
-            canvasCompanionAvailable: !input.phone && input.canvasCompanionAvailable !== false });
+            canvasCompanionAvailable: !input.phone && input.canvasCompanionAvailable !== false,
+            runItemsAvailable: input.runItemsAvailable === true });
         return input.phone ? resolveDetailNavigationProjection(catalog, 'mobile').phone : catalog;
-    }, [input.pageKind, input.phone, input.canvasCompanionAvailable, locale]);
+    }, [input.pageKind, input.phone, input.canvasCompanionAvailable, input.runItemsAvailable, locale]);
     const mainControls = React.useRef<PaneMainColumnState | null>(null);
     const onMainColumnControlsChange = React.useCallback((controls: PaneMainColumnState | null) => { mainControls.current = controls; }, []);
     const chromeRevision = React.useMemo(() => ({ sideIds, phoneStepOpen: input.phoneStepOpen }), [sideIds, input.phoneStepOpen]);

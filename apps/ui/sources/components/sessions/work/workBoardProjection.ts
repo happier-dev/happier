@@ -11,10 +11,12 @@ const EMPTY_BOARD: readonly WorkBoardEntry[] = Object.freeze([]);
 /** Adapt the Work owner's observed state. Presentation tone is not evidence that an attempt succeeded. */
 function readWorkItemGroupInput(item: WorkItem): PieceGroupInput {
     const { state, bucket, hasCurrentRequest } = item.status;
-    if (state === 'cancelled' || state === 'canceled') return { state: 'canceled' };
     if (hasCurrentRequest === true) return { questionWaiting: true };
     if (isWorkStatusFailure(item.status)) return { lastAttempt: 'failed' };
     switch (state) {
+        // Work that was ended early is "Stopped" wherever it is shown; only a Task is canceled.
+        case 'cancelled':
+        case 'canceled':
         case 'stopped':
         case 'expired':
         case 'interrupted':

@@ -17,5 +17,5 @@ export function describeWorkStatusBucket(bucket: WorkStatusBucket): string {
 
 /** The one label for where a piece of work stands (Needs you · Can start · Working · Waiting · Ready for review · Done). */
 export function describePieceGroup(group: PieceGroup): string {
-    return t(`workStatus.pieces.${group}`);
+    return group === 'failed' ? t('workflows.runState.failed') : t(`workStatus.pieces.${group}`);
 }

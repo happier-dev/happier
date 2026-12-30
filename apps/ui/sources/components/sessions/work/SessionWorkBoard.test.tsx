@@ -33,7 +33,7 @@ describe('SessionWorkBoard', () => {
         const onOpenItem = vi.fn();
         const screen = await renderScreen(<SessionWorkBoard projection={projection} layout="stacked" onOpenItem={onOpenItem} />);
         const text = () => screen.getTextContent();
-        expect(['needs_you', 'working', 'stopped'].map(group => text().indexOf(`workStatus.pieces.${group}`)).every(index => index >= 0)).toBe(true);
+        expect(['workStatus.pieces.needs_you', 'workStatus.pieces.working', 'workflows.runState.failed'].map(word => text().indexOf(word)).every(index => index >= 0)).toBe(true);
         expect(text()).not.toContain('workStatus.pieces.done');
 
         const asks = projection.agents.find(item => item.title === 'asks')!;

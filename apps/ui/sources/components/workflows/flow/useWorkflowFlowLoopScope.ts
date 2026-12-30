@@ -4,14 +4,13 @@ import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import type { WorkflowInvocationLifecycleContext } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 
 import {
-    resolveWorkflowFlowOccurrenceStatus,
+    classifyWorkflowFlowOccurrence,
     resolveWorkflowFlowLoopScope,
     retainWorkflowFlowLoopPicks,
     type WorkflowFlowLoopItemFilter,
-    type WorkflowFlowLoopItemStatus,
     type WorkflowFlowLoopView,
 } from './workflowFlowLoopItems';
-import type { WorkflowFlowNode, WorkflowFlowNodeRunState, WorkflowFlowProjection } from './workflowFlowProjection';
+import type { WorkflowFlowNodeRunState, WorkflowFlowProjection } from './workflowFlowProjection';
 
 const NO_PICKS: ReadonlyMap<string, number> = new Map();
 const NO_FILTERS: ReadonlyMap<string, WorkflowFlowLoopItemFilter> = new Map();
@@ -58,7 +57,7 @@ export function useWorkflowFlowLoopScope(input: Readonly<{
         if (!enabled || runStates === undefined) return { runStates, loops: NO_LOOPS };
         return resolveWorkflowFlowLoopScope({
             projection, runStates, picks, filters, following: following ? selectedState.repetitions : undefined,
-            classify: (state, node) => classifyOccurrence(state, node, invocationStatusContext),
+            classify: (state, node) => classifyWorkflowFlowOccurrence(state, node.kind, invocationStatusContext),
         });
     }, [enabled, filters, following, invocationStatusContext, picks, projection, runStates, selectedState]);
     if (following) {
@@ -90,15 +89,4 @@ export function useWorkflowFlowLoopScope(input: Readonly<{
     });
 
     return { runStates: scope.runStates, loops: scope.loops, selectItem, filterItems };
-}
-
-function classifyOccurrence(
-    state: WorkflowFlowNodeRunState,
-    node: WorkflowFlowNode,
-    context: WorkflowInvocationLifecycleContext | undefined,
-): WorkflowFlowLoopItemStatus {
-    const { tone, bucket } = resolveWorkflowFlowOccurrenceStatus(state, node.kind, context);
-    if (tone === 'attention') return 'needsYou';
-    if (tone === 'danger') return 'failed';
-    return bucket === 'working' ? 'running' : null;
 }

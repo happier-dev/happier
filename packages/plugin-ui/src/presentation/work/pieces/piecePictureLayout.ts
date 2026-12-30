@@ -43,6 +43,8 @@ const OPEN_GAP = 5;
 const MINI_MARK = 4;
 const MINI_GAP = 1.5;
 const OPEN_MARK_MAX = 34;
+/** A group that is the whole picture stays about this much of its width high, so what stands under it is seen too. */
+const OPEN_HEIGHT = 0.7;
 /** An opened group's marks beside the others'. */
 const OPEN_WEIGHT = 2;
 
@@ -50,19 +52,24 @@ type Group = Readonly<{ key: string; marks: readonly PiecePictureMark[] }>;
 
 /** A column fills from the ground: what is finished, then what moves, then what asks or can begin, and what waits on top. */
 const GROUND: Readonly<Record<PiecePictureMark['state'], number>> = {
-  done: 0, canceled: 1, ready_for_review: 2, working: 3, stopped: 4, needs_you: 5, can_start: 6, waiting: 7, unread: 8, new: 9, gone: 10,
+  done: 0, canceled: 1, ready_for_review: 2, working: 3, stopped: 4, failed: 5, needs_you: 6, can_start: 7, waiting: 8, unread: 9, new: 10, gone: 11,
 };
 
-/** Columns in the order the pieces can be done; a step too high for one column is folded into several. */
-export function stackPieceColumns(marks: readonly PiecePictureMark[], max = COLUMN_MAX): PiecePictureMark[][] {
+/** The pieces of each step from the ground up, steps in the order they can be done. */
+function sortPieceSteps(marks: readonly PiecePictureMark[]): PiecePictureMark[][] {
   const steps = new Map<number, PiecePictureMark[]>();
   for (const mark of marks) {
     const step = steps.get(mark.step);
     if (step === undefined) steps.set(mark.step, [mark]);
     else step.push(mark);
   }
-  return [...steps].sort(([left], [right]) => left - right).flatMap(([, step]) => {
-    const pieces = [...step].sort((left, right) => GROUND[left.state] - GROUND[right.state]);
+  return [...steps].sort(([left], [right]) => left - right)
+    .map(([, step]) => step.sort((left, right) => GROUND[left.state] - GROUND[right.state]));
+}
+
+/** Columns in the order the pieces can be done; a step too high for one column is folded into several. */
+export function stackPieceColumns(marks: readonly PiecePictureMark[], max = COLUMN_MAX): PiecePictureMark[][] {
+  return sortPieceSteps(marks).flatMap((pieces) => {
     const columns = Math.ceil(pieces.length / max);
     return Array.from({ length: columns }, (_, column) => pieces.filter((_piece, index) => index % columns === column));
   });
@@ -78,6 +85,13 @@ export function layoutPiecePictureMini(marks: readonly PiecePictureMark[]): Omit
   }))) };
 }
 
+/** Pieces with nothing before or beside them lie along the width; only what doesn't fit there is stacked. */
+function readColumnMax(groups: readonly Group[], width: number): number {
+  const marks = groups.length === 1 ? groups[0]!.marks : [];
+  if (marks.length === 0 || marks.some(mark => mark.step !== marks[0]!.step)) return COLUMN_MAX;
+  return Math.min(COLUMN_MAX, Math.ceil(marks.length / Math.max(1, Math.floor((width + GAP) / (MARK_MAX + GAP)))));
+}
+
 /** The size of one column when no group is narrower than `room`: the wide groups give what the short ones lack. */
 function fitColumn(units: readonly number[], available: number, room: number, largest: number): number {
   let wide = units;
@@ -91,7 +105,8 @@ function fitColumn(units: readonly number[], available: number, room: number, la
 
 /** Wide: every group stands on its own ground, side by side, columns growing upwards. */
 export function layoutPiecePicture(groups: readonly Group[], width: number, openKey?: string): PiecePictureLayout {
-  const columns = groups.map(group => stackPieceColumns(group.marks));
+  const columnMax = readColumnMax(groups, width);
+  const columns = groups.map(group => stackPieceColumns(group.marks, columnMax));
   const weight = (index: number) => groups[index]!.key === openKey ? OPEN_WEIGHT : 1;
   const units = columns.map((group, index) => Math.max(group.length, GROUP_COLUMNS_MIN) * weight(index));
   const groupGap = Math.min(GROUP_GAP, width / Math.max(1, groups.length));
@@ -132,7 +147,7 @@ export function layoutPiecePictureRows(groups: readonly Group[], width: number):
   const spans: PiecePictureSpan[] = [];
   let y = 0;
   for (const group of groups) {
-    const ordered = stackPieceColumns(group.marks).flat();
+    const ordered = sortPieceSteps(group.marks).flat();
     const used = Math.min(lines, Math.max(ROW_LINES, Math.ceil(ordered.length / Math.max(1, Math.floor((room + ROW_GAP) / (size + ROW_GAP))))));
     const drawn = used * (size + ROW_GAP) - ROW_GAP;
     const height = Math.max(PIECE_PICTURE_ROW_MIN_PX, drawn + PIECE_PICTURE_ROW_PADDING_PX * 2);
@@ -147,15 +162,17 @@ export function layoutPiecePictureRows(groups: readonly Group[], width: number):
   return { width, height: y, boxes, spans };
 }
 
-/** Narrow, one group opened: the same marks, big enough for a finger. */
+/** Narrow, one group by itself: big enough for a finger, and with many pieces small enough to be seen as one picture. */
 export function layoutPiecePictureOpen(group: Group, width: number): PiecePictureLayout {
-  const size = Math.min(OPEN_MARK_MAX, (width - OPEN_GAP * (OPEN_COLUMNS - 1)) / OPEN_COLUMNS);
-  const ordered = stackPieceColumns(group.marks).flat();
+  const columns = Math.max(OPEN_COLUMNS, Math.ceil(Math.sqrt(group.marks.length / OPEN_HEIGHT)));
+  const gap = OPEN_GAP * OPEN_COLUMNS / columns;
+  const size = Math.min(OPEN_MARK_MAX, (width - gap * (columns - 1)) / columns);
+  const ordered = sortPieceSteps(group.marks).flat();
   const boxes = ordered.map((mark, index) => ({
     key: mark.key, mark, size,
-    x: (index % OPEN_COLUMNS) * (size + OPEN_GAP), y: Math.floor(index / OPEN_COLUMNS) * (size + OPEN_GAP),
+    x: (index % columns) * (size + gap), y: Math.floor(index / columns) * (size + gap),
   }));
-  const height = Math.max(1, Math.ceil(ordered.length / OPEN_COLUMNS)) * (size + OPEN_GAP) - OPEN_GAP;
+  const height = Math.max(1, Math.ceil(ordered.length / columns)) * (size + gap) - gap;
   return { width, height, boxes, spans: [{ key: group.key, x: 0, width, y: 0, height }] };
 }
 

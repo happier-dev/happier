@@ -23834,6 +23834,14 @@ const zhHans: WorkStatusTranslations = {
         stopped: '已停止',
         canceled: '已取消',
     },
+    items: {
+        tab: '项目',
+        done: ({ done, total }: { done: string; total: string }) => `已完成 ${done} / ${total}`,
+        tally: ({ done, total }: { done: string; total: string }) => `${done} / ${total}`,
+        number: ({ number }: { number: string }) => `第 ${number} 项`,
+        unread: '尚未读取',
+        more: ({ count }: { count: string }) => `${count} 项尚未读取`,
+    },
     words: {
         permission: '权限',
         question: '问题',

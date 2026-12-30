@@ -23894,6 +23894,14 @@ const ja: WorkStatusTranslations = {
         stopped: '停止',
         canceled: 'キャンセル',
     },
+    items: {
+        tab: '項目',
+        done: ({ done, total }: { done: string; total: string }) => `${done} / ${total} 件が完了`,
+        tally: ({ done, total }: { done: string; total: string }) => `${done} / ${total}`,
+        number: ({ number }: { number: string }) => `項目 ${number}`,
+        unread: '未読み込み',
+        more: ({ count }: { count: string }) => `未読み込み ${count} 件`,
+    },
     words: {
         permission: '許可',
         question: '質問',

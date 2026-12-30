@@ -67,6 +67,8 @@ import { ListPresentationProvider } from '@/components/ui/lists/listPresentation
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import type { ItemAction } from '@/components/ui/lists/itemActions';
 import { Text } from '@/components/ui/text/Text';
+import { PluginUiScrollActivityProvider } from '@happier-dev/plugin-ui/advanced';
+import { createScrollViewNearViewportTracker } from '@/components/widgets/nearViewport';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import {
     canResumeWorkflowRunBoundary,
@@ -119,6 +121,7 @@ import { WorkflowRunPublicationRequestRow } from './WorkflowRunPublicationReques
 import type { WorkflowRunPublicationRequest } from './useWorkflowRunPublicationRequests';
 import { useWorkflowCardModal } from './useWorkflowCardModal';
 import { WorkflowInvocationList, WorkflowInvocationLoading } from './WorkflowInvocationList';
+import { WorkflowRunItems, workflowGoesOverItems } from './WorkflowRunItems';
 import { WorkflowRunSteps } from './WorkflowRunSteps';
 import { WorkflowAcceptedRunRoles } from './WorkflowRunRoles';
 import {
@@ -128,6 +131,7 @@ import {
     createWorkflowInvocationStructureProjector,
     type WorkflowInvocationStructureEntry,
     type WorkflowOccurrenceCoordinate,
+    type WorkflowInvocationOpenedEvidence,
 } from './workflowInvocationStructure';
 import { WorkflowSuiteResults, type WorkflowSuiteTestRow } from './WorkflowSuiteResults';
 import type { WorkflowSuiteResultsRead } from './useWorkflowSuiteResults';
@@ -189,7 +193,7 @@ import { describeWorkflowRunFailedStep, formatQuietSkippedRunRowSubtitle, format
 
 const NO_SUITE_TESTS: readonly WorkflowSuiteTest[] = Object.freeze([]);
 
-export type WorkflowRunDetailView = 'activity' | 'flow' | 'steps';
+export type WorkflowRunDetailView = 'activity' | 'flow' | 'items' | 'steps';
 
 /**
  * The durable operations a Run accepts against its `expectedRevision`. The
@@ -302,6 +306,9 @@ export type WorkflowRunContentProps = Readonly<{
      */
     onDeselectInvocation?: () => void;
     onLoadMoreInvocations?: () => void;
+    /** The loaded pages' own records: what Items reads its names, steps and totals from. */
+    invocationEvidenceById?: ReadonlyMap<string, WorkflowInvocationOpenedEvidence>;
+    canInspectExecution?: boolean;
     loadingMoreInvocations?: boolean;
     /**
      * The next page of that window could not be loaded. Loaded rows stay; this
@@ -695,9 +702,12 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     const reviewers = React.useMemo(() => projectWorkflowReviewerStatuses(props.resultReview?.reviewers), [props.resultReview?.reviewers]);
     const router = useRouter();
     const selectPage = React.useCallback((id: string) => {
-        if (id === 'flow' || id === 'steps' || id === 'activity') props.onChangeView(id);
+        if (id === 'flow' || id === 'items' || id === 'steps' || id === 'activity') props.onChangeView(id);
     }, [props.onChangeView]);
-    const navigation = useWorkflowNavigation({ pageKind: 'workflowRun', identity: props.run.id, scope: navigationScope,
+    const itemsScrollRef = React.useRef<ScrollView | null>(null);
+    const itemsScrollTracker = React.useMemo(() => createScrollViewNearViewportTracker(itemsScrollRef, false), []);
+    const goesOverItems = React.useMemo(() => workflowGoesOverItems(props.definition, props.frozenChildren), [props.definition, props.frozenChildren]);
+    const navigation = useWorkflowNavigation({ pageKind: 'workflowRun', runItemsAvailable: goesOverItems, identity: props.run.id, scope: navigationScope,
         activeId: props.view,
         phone, presented: props.active !== false,
         selectPage });
@@ -2511,7 +2521,24 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     const invocationRowInset = phone ? styles.documentInsetPhone : styles.documentInset;
     // Show the accepted Run immediately, while its map waits for the first step
     // states (DESIGN-15 R12). An unread held step must never say "Not started".
-    const outline = props.view === 'steps' && props.definition !== null && props.invocationsLoaded ? (
+    const outline = props.view === 'items' && goesOverItems && props.invocationsLoaded && props.invocationEvidenceById !== undefined ? (
+        <PluginUiScrollActivityProvider tracker={itemsScrollTracker}>
+            <ScrollView ref={itemsScrollRef} testID={`${testIDPrefix}-items`} style={styles.scroll}
+                onScroll={itemsScrollTracker.onScroll} scrollEventThrottle={32} onLayout={itemsScrollTracker.onLayout} onContentSizeChange={itemsScrollTracker.onContentSizeChange}
+                contentContainerStyle={[styles.root, outlineColumnStyle, props.contentContainerStyle]}>
+                {header}
+                <View style={pageSectionStyle}><WorkflowRunItems invocations={props.invocations}
+                    invocationEvidenceById={props.invocationEvidenceById} canInspectExecution={props.canInspectExecution === true}
+                    invocationStatusContext={invocationStatusContext} flowProjection={flowProjection} agentMarkForNode={agentMarkForNode}
+                    historyComplete={props.invocationHistoryComplete === true} runEnded={isTerminalWorkflowRunState(props.run.state)}
+                    notStartedLabel={notStartedLabel} phone={phone} onOpenItem={selectInvocation} testID={`${testIDPrefix}-items`} /></View>
+                {props.onLoadMoreInvocations === undefined ? null : <WorkflowRunPagingAction
+                    testIDPrefix={`${testIDPrefix}-items`} onLoadMore={props.onLoadMoreInvocations}
+                    loading={props.loadingMoreInvocations === true} failed={props.loadMoreInvocationsFailed === true} />}
+                {footer}
+            </ScrollView>
+        </PluginUiScrollActivityProvider>
+    ) : props.view === 'steps' && props.definition !== null && props.invocationsLoaded ? (
         <ScrollView testID={`${testIDPrefix}-steps`} style={styles.scroll}
             contentContainerStyle={[styles.root, outlineColumnStyle, props.contentContainerStyle]}>
             {header}

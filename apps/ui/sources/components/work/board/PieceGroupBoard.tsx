@@ -60,7 +60,7 @@ export function PieceGroupBoard<Entry extends PieceGroupBoardEntry>(props: Reado
         axis: PIECE_GROUP_ORDER.filter((group) => shownGroups.split(' ').includes(group)).map((group) => ({
             key: group,
             title: describePieceGroup(group),
-            tone: group === 'needs_you' ? 'attention' as const : 'neutral' as const,
+            tone: group === 'needs_you' ? 'attention' as const : group === 'failed' ? 'danger' as const : 'neutral' as const,
         })),
         groupOf,
         retainEmpty: keepsEmpty,
@@ -94,7 +94,7 @@ export function PieceGroupBoard<Entry extends PieceGroupBoardEntry>(props: Reado
                     ))}
                 </ScrollView>
             )}
-            <View testID={`${props.testID}-scope`} onLayout={onLayout} style={height === undefined ? null : { height }}>
+            <View testID={`${props.testID}-scope`} onLayout={onLayout} style={[layout === 'columns' ? styles.columns : null, height === undefined ? null : { height }]}>
                 <Collection
                     model={model}
                     anatomy={props.anatomy}
@@ -116,4 +116,6 @@ export function PieceGroupBoard<Entry extends PieceGroupBoardEntry>(props: Reado
 
 const styles = StyleSheet.create((theme) => ({
     tabs: { gap: theme.space.s6, paddingHorizontal: theme.space.s16 },
+    // A Board's cards stand in from its edges: here they start where the page's text does and scroll out to its border.
+    columns: { marginHorizontal: -theme.space.s16 },
 }));

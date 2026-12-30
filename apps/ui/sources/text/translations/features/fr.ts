@@ -24031,6 +24031,14 @@ const fr: WorkStatusTranslations = {
         stopped: 'Arrêté',
         canceled: 'Annulé',
     },
+    items: {
+        tab: 'Éléments',
+        done: ({ done, total }: { done: string; total: string }) => `${done} sur ${total} terminés`,
+        tally: ({ done, total }: { done: string; total: string }) => `${done} sur ${total}`,
+        number: ({ number }: { number: string }) => `Élément ${number}`,
+        unread: 'Pas encore lu',
+        more: ({ count }: { count: string }) => `${count} pas encore lus`,
+    },
     words: {
         permission: 'Autorisation',
         question: 'Question',

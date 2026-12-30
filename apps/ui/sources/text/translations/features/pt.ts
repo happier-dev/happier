@@ -23943,6 +23943,14 @@ const pt: WorkStatusTranslations = {
         stopped: 'Parado',
         canceled: 'Cancelado',
     },
+    items: {
+        tab: 'Itens',
+        done: ({ done, total }: { done: string; total: string }) => `${done} de ${total} concluídos`,
+        tally: ({ done, total }: { done: string; total: string }) => `${done} de ${total}`,
+        number: ({ number }: { number: string }) => `Item ${number}`,
+        unread: 'Ainda por ler',
+        more: ({ count }: { count: string }) => `${count} ainda por ler`,
+    },
     words: {
         permission: 'Permissão',
         question: 'Pergunta',

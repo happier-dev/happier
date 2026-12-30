@@ -27,9 +27,10 @@ export const SessionWorkBoard = React.memo(function SessionWorkBoard(props: Read
         glyph: ({ item }) => <AgentMarkGlyph agentId={item.agentId} iconName={presentWorkItem(item).iconName} size={16} />,
         title: ({ item }) => item.title,
         // The column says the state and the mark says who: a card adds only what is going on, and its state's own
-        // word where that says more ("Failed" under Stopped, "Permission" under Needs you).
+        // word where that says more ("Permission" under Needs you, "Skipped" under Stopped).
         description: ({ item }) => joinHappierFacts(...item.facts) || null,
-        reason: ({ item, group }) => (group === 'working' || group === 'done' || item.status.word === describePieceGroup(group) ? null
+        reason: ({ item, group }) => (group === 'working' || group === 'done' || group === 'failed' && item.status.state === 'failed'
+            || item.status.word === describePieceGroup(group) ? null
             : <HappierWorkStatusWord tone={item.status.tone} theme={theme}>{item.status.word}</HappierWorkStatusWord>),
         accessibilityLabel: ({ item }) => presentWorkItem(item).accessibilityLabel,
         testID: ({ key }) => `session-work-board-card:${key}`,

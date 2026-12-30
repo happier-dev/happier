@@ -35,7 +35,7 @@ describe('Session Work Board projection', () => {
         ]));
         expect(groupWorkForBoard(work).map(({ item, group }) => [item.title, group])).toEqual([
             ['question', 'needs_you'], ['dependency', 'waiting'], ['live', 'working'], ['queued', 'waiting'],
-            ['done', 'done'], ['failed', 'stopped'], ['canceled', 'canceled'], ['unknown', 'waiting'],
+            ['done', 'done'], ['failed', 'failed'], ['canceled', 'stopped'], ['unknown', 'waiting'],
         ]);
     });
 
@@ -75,7 +75,7 @@ describe('Session Work Board projection', () => {
             ],
         };
         expect(groupWorkForBoard(projectWork(input)).map(({ key, group }) => [key, group])).toEqual([
-            ['session:live', 'working'], ['run:fails-inside', 'stopped'], ['run:review', 'ready_for_review'], ['agent:background', 'stopped'],
+            ['session:live', 'working'], ['run:fails-inside', 'failed'], ['run:review', 'ready_for_review'], ['agent:background', 'failed'],
         ]);
     });
 
@@ -106,7 +106,7 @@ describe('Session Work Board projection', () => {
             }],
         });
         expect(groupWorkForBoard(work).map(({ key, group }) => [key, group])).toEqual([
-            ['session:only-failure', 'stopped'], ['session:with-question', 'needs_you'], ['run:held', 'needs_you'],
+            ['session:only-failure', 'failed'], ['session:with-question', 'needs_you'], ['run:held', 'needs_you'],
         ]);
     });
 

@@ -14,6 +14,7 @@ import {
   createWorkflowInvocationIndexFixture,
   createWorkflowRunSummaryFixture,
 } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { createWorkflowRunItemsFixture } from '@/dev/testkit/fixtures/workflowRunItemsFixture';
 import {
   WorkflowRunContent,
   type WorkflowRunDetailView,
@@ -355,3 +356,28 @@ export function WorkflowRunSpecimen(
 const styles = StyleSheet.create((theme) => ({
   root: { flex: 1, backgroundColor: theme.colors.surface.base },
 }));
+
+/** A Run over 240 pieces: `items` half an hour in, `items-reading` while older pages are still away, `items-ended` stopped early. */
+export function WorkflowRunItemsSpecimen(props: Readonly<{ scene: 'items' | 'items-reading' | 'items-ended' }>) {
+  const data = React.useMemo(() => createWorkflowRunItemsFixture({
+    total: 240,
+    states: Array.from({ length: props.scene === 'items-reading' ? 60 : 206 }, (_, index) => (
+      index === 31 || index === 118 ? 'failed' : index === 77 || index === 140 || index === 141 ? (props.scene === 'items-ended' ? 'cancelled' : 'waiting_for_review')
+        : index < 196 ? 'completed' : props.scene === 'items-ended' ? 'cancelled' : 'running')),
+    ...(props.scene === 'items-ended' ? { runState: 'cancelled' as const } : {}),
+  }), [props.scene]);
+  const [selected, setSelected] = React.useState<string | null>(null);
+  const [view, setView] = React.useState<WorkflowRunDetailView>('items');
+  return (
+    <View testID="workflow-run-specimen" style={styles.root}>
+      <WorkflowRunContent active={false} run={data.run} title="Translate the shop" machineName="Nora’s laptop" machineReachable
+        definition={data.definition} invocations={data.invocations} invocationsLoaded
+        invocationHistoryComplete={props.scene !== 'items-reading'} firstFailedInvocationId={null} firstFailedInvocationResolution="resolved"
+        invocationEvidenceById={data.invocationEvidenceById} canInspectExecution
+        {...(props.scene === 'items-reading' ? { onLoadMoreInvocations: () => {} } : {})}
+        selectedInvocationId={selected}
+        selectedInvocationProgress={selected === null ? null : data.invocationEvidenceById.get(selected)?.progress ?? null}
+        onSelectInvocation={setSelected} onDeselectInvocation={() => setSelected(null)} view={view} onChangeView={setView} />
+    </View>
+  );
+}

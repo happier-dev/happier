@@ -23986,6 +23986,14 @@ const pl: WorkStatusTranslations = {
         stopped: 'Zatrzymane',
         canceled: 'Anulowane',
     },
+    items: {
+        tab: 'Elementy',
+        done: ({ done, total }: { done: string; total: string }) => `Gotowe: ${done} z ${total}`,
+        tally: ({ done, total }: { done: string; total: string }) => `${done} z ${total}`,
+        number: ({ number }: { number: string }) => `Element ${number}`,
+        unread: 'Jeszcze nieodczytane',
+        more: ({ count }: { count: string }) => `Jeszcze nieodczytane: ${count}`,
+    },
     words: {
         permission: 'Uprawnienie',
         question: 'Pytanie',

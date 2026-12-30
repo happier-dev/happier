@@ -610,6 +610,8 @@ export function* walkWorkflowInvocationAncestry(
     }
 }
 
+export type WorkflowInvocationOpenedEvidence = Readonly<{ index: WorkflowRunInvocationIndexV1; progress: WorkflowProgressEnvelopeV1 }>;
+
 export type WorkflowInvocationStructureInputs = Readonly<{
     definition: WorkflowDefinitionV1 | null;
     frozenChildren?: FrozenChildren;
@@ -619,7 +621,7 @@ export type WorkflowInvocationStructureInputs = Readonly<{
     /** Exact rows already opened through the authorized Action; authoritative when present. */
     progressByInvocationId?: ReadonlyMap<string, WorkflowProgressEnvelopeV1>;
     /** Exact opened tokens qualify additional private labels; stale retained content cannot disclose them. */
-    invocationEvidenceById?: ReadonlyMap<string, Readonly<{ index: WorkflowRunInvocationIndexV1; progress: WorkflowProgressEnvelopeV1 }>>;
+    invocationEvidenceById?: ReadonlyMap<string, WorkflowInvocationOpenedEvidence>;
     /** Home-qualified Session titles from the canonical display-name projection; no private reads. */
     sessionDisplayLabelsById?: Pick<ReadonlyMap<string, string>, 'get'>;
     resolveAgentLabel?: (targetKey: string) => string | null;
@@ -631,37 +633,71 @@ export type WorkflowInvocationStructureInputs = Readonly<{
 type WorkflowInvocationStructureObservation = Pick<WorkflowInvocationStructureInputs,
     'invocations' | 'progressByInvocationId' | 'invocationEvidenceById' | 'sessionDisplayLabelsById'>;
 
-type InvocationEvidence = Readonly<{ index: WorkflowRunInvocationIndexV1; progress: WorkflowProgressEnvelopeV1 }>;
 type ItemFrameLabel = Readonly<{ scopeKey: string; label: string }>;
 
-function currentInvocationProgress(invocation: WorkflowRunInvocationIndexV1, opened: InvocationEvidence | undefined) {
+function currentInvocationProgress(invocation: WorkflowRunInvocationIndexV1, opened: WorkflowInvocationOpenedEvidence | undefined) {
     return opened && opened.index.id === invocation.id && opened.index.runId === invocation.runId
         && opened.index.attempt === invocation.attempt && opened.index.contentRevision === invocation.contentRevision
         && opened.progress.attempt === invocation.attempt ? opened.progress : undefined;
 }
 
 /** Physical item-frame evidence is the sole private ancestor input of an opened path. */
-function qualifiedItemFrameLabel(invocation: WorkflowRunInvocationIndexV1, opened: InvocationEvidence | undefined): ItemFrameLabel | undefined {
+function qualifiedItemFrameLabel(invocation: WorkflowRunInvocationIndexV1, opened: WorkflowInvocationOpenedEvidence | undefined): ItemFrameLabel | undefined {
     return itemFrameLabelFromProgress(currentInvocationProgress(invocation, opened));
 }
 
 function itemFrameLabelFromProgress(progress: WorkflowProgressEnvelopeV1 | undefined): ItemFrameLabel | undefined {
-    const frame = progress?.frame;
-    if (!progress || progress.blockKind !== 'loop' || frame?.ownerBlockId !== progress.invocationPath.blockId
-        || frame.source.kind !== 'item' || frame.source.displayLabel === undefined) return undefined;
+    if (!progress) return undefined;
+    const frame = itemFrameFromProgress(progress);
+    if (!frame || frame.label === null) return undefined;
+    return { scopeKey: JSON.stringify(progress.invocationPath.scope), label: frame.label };
+}
+
+function itemFrameFromProgress(progress: WorkflowProgressEnvelopeV1) {
+    const frame = progress.frame;
+    if (progress.blockKind !== 'loop' || frame?.ownerBlockId !== progress.invocationPath.blockId || frame.source.kind !== 'item') return undefined;
     const scope = progress.invocationPath.scope;
     const coordinate = scope[scope.length - 1];
     if (coordinate?.kind !== 'iteration' || coordinate.blockId !== frame.ownerBlockId
         || String(coordinate.index) !== frame.source.index) return undefined;
-    return { scopeKey: JSON.stringify(scope), label: frame.source.displayLabel };
+    return { index: coordinate.index, label: frame.source.displayLabel ?? null };
+}
+
+export type WorkflowItemWorkerRef = Readonly<{ kind: 'session'; sessionId: string } | { kind: 'detached_run'; runId: string }>;
+
+/** The Items view reads only current, authorized page facts and never sees the source value or execution input. */
+export function projectWorkflowItemInvocationEvidence(
+    invocation: WorkflowRunInvocationIndexV1,
+    opened: WorkflowInvocationOpenedEvidence | undefined,
+    canInspectExecution: boolean,
+) {
+    const progress = currentInvocationProgress(invocation, opened);
+    if (!progress || progress.blockKind === 'root') return undefined;
+    const { invocationPath, blockKind, container } = progress;
+    const execution = canInspectExecution ? progress.execution : undefined;
+    let workerRef: WorkflowItemWorkerRef | undefined;
+    if (execution?.kind === 'session' || execution?.kind === 'session_ready') {
+        workerRef = { kind: 'session', sessionId: execution.sessionId };
+    } else if (execution?.kind === 'detached_run') {
+        workerRef = { kind: 'detached_run', runId: execution.runId };
+    }
+    return {
+        invocationPath,
+        nodeId: scopedBlockId(invocationPath.blockId, invocationPath.scope),
+        blockKind,
+        isFrame: progress.frame !== undefined,
+        itemFrame: itemFrameFromProgress(progress),
+        itemCount: container?.kind === 'loop' && container.mode === 'items' ? Number(container.itemCount) : undefined,
+        workerRef,
+    };
 }
 
 type AncestorStructureField = 'blockId' | 'scopeKey' | 'ownsFrame' | 'selectedBranch';
-type StructureInvocation = WorkflowRunInvocationIndexV1 & Readonly<{ opened?: InvocationEvidence }>;
+type StructureInvocation = WorkflowRunInvocationIndexV1 & Readonly<{ opened?: WorkflowInvocationOpenedEvidence }>;
 
 type WorkflowInvocationStructureProjector = ((observation: WorkflowInvocationStructureObservation) => ReadonlyMap<string, WorkflowInvocationStructureEntry>) & Readonly<{
     /** null: unopened structural ancestry; otherwise only these physical item-label scopes. */
-    ancestorLabelScopes: (opened: InvocationEvidence | undefined) => readonly string[] | null;
+    ancestorLabelScopes: (opened: WorkflowInvocationOpenedEvidence | undefined) => readonly string[] | null;
     itemFrameLabel: typeof qualifiedItemFrameLabel;
     /** Only the private inputs childContextFromProgress consumes; root progress never maps children. */
     ancestorStructureInput: (invocation: StructureInvocation | undefined, field: AncestorStructureField) => string | boolean | undefined;
@@ -888,7 +924,7 @@ export function createWorkflowInvocationStructureProjector(context: Omit<Workflo
                     blocksById.get(scopedBlockId(progress.invocationPath.blockId, progress.invocationPath.scope))?.kind);
             }
         },
-        ancestorLabelScopes(opened: InvocationEvidence | undefined): readonly string[] | null {
+        ancestorLabelScopes(opened: WorkflowInvocationOpenedEvidence | undefined): readonly string[] | null {
             if (opened === undefined) return null;
             const { invocationPath, frame } = opened.progress;
             return describeOccurrence(invocationPath.scope, loopsById, frame).flatMap((coordinate, position) =>

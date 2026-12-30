@@ -23971,6 +23971,14 @@ const ca: WorkStatusTranslations = {
         stopped: 'Aturat',
         canceled: 'Cancel·lat',
     },
+    items: {
+        tab: 'Elements',
+        done: ({ done, total }: { done: string; total: string }) => `${done} de ${total} fets`,
+        tally: ({ done, total }: { done: string; total: string }) => `${done} de ${total}`,
+        number: ({ number }: { number: string }) => `Element ${number}`,
+        unread: 'Encara no llegit',
+        more: ({ count }: { count: string }) => `${count} encara no llegits`,
+    },
     words: {
         permission: 'Permís',
         question: 'Pregunta',

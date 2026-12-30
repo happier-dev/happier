@@ -60,6 +60,25 @@ it('orders steps from left to right, keeps the empty phase between its neighbour
   expectPlaced(opened, groups.flatMap(group => group.marks));
 });
 
+it('reads a large step in one order where it is drawn in lines: finished first, what waits last', () => {
+  const states = ['done', 'working', 'waiting'] as const;
+  const marks: PiecePictureMark[] = Array.from({ length: 60 }, (_, index) => ({ key: String(index), state: states[index % 3]!, step: 0 }));
+  const inOrder = [...states.flatMap(state => Array.from({ length: 20 }, () => state))];
+  const group = { key: 'items', marks };
+  const read = (boxes: PiecePictureLayout['boxes'], lines: 'rows' | 'columns') => [...boxes]
+    .sort((a, b) => lines === 'rows' ? a.y - b.y || a.x - b.x : a.x - b.x || a.y - b.y).map(box => box.mark.state);
+  expect(read(layoutPiecePictureOpen(group, 360).boxes, 'rows')).toEqual(inOrder);
+  expect(read(layoutPiecePictureRows([group], 360).boxes, 'columns')).toEqual(inOrder);
+});
+
+it('lays the items of one step along the width and stacks only what does not fit there', () => {
+  const items = (count: number) => [{ key: 'items', marks: Array.from({ length: count }, (_, index) => ({ key: String(index), state: 'done' as const, step: 0 })) }];
+  const lines = (count: number) => new Set(layoutPiecePicture(items(count), 810).boxes.map(box => box.y)).size;
+  expect(lines(12)).toBe(1);
+  expect(lines(240)).toBe(8);
+  expect(Math.min(...layoutPiecePicture(items(240), 810).boxes.map(box => box.size))).toBe(24);
+});
+
 it('keeps the miniature dimensions and mark size stable when the same pieces change state', () => {
   const marks: PiecePictureMark[] = [
     { key: 'a', state: 'waiting', step: 0 },

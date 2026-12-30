@@ -1,7 +1,8 @@
-import type { WorkflowInvocationLifecycleV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import type { WorkflowInvocationLifecycleV1, WorkflowInvocationPathV1, WorkflowRunInvocationIndexV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 import { resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
-import { describeWorkflowInvocationLifecycle, type WorkflowInvocationLifecycleContext } from '@/components/workflows/presentation/workflowLifecyclePresentation';
+import { describeWorkflowInvocationLifecycle, indexCurrentWorkflowInvocationSlots, type WorkflowInvocationLifecycleContext } from '@/components/workflows/presentation/workflowLifecyclePresentation';
+import { projectWorkflowItemInvocationEvidence, walkWorkflowInvocationAncestry, type WorkflowInvocationOpenedEvidence, type WorkflowItemWorkerRef } from '@/components/workflows/run/workflowInvocationStructure';
 
 import type { WorkflowFlowNode, WorkflowFlowNodeRunState, WorkflowFlowProjection } from './workflowFlowProjection';
 
@@ -21,6 +22,17 @@ export function resolveWorkflowFlowOccurrenceStatus(
 /** What a loop item is doing for the person: the one rollup behind the selector and its filter. */
 export type WorkflowFlowLoopItemStatus = 'needsYou' | 'failed' | 'running' | null;
 export type WorkflowFlowLoopItemFilter = 'all' | Exclude<WorkflowFlowLoopItemStatus, null>;
+
+export function classifyWorkflowFlowOccurrence(
+    state: Pick<WorkflowFlowNodeRunState, 'lifecycle'>,
+    blockKind: WorkflowFlowNode['kind'],
+    context: WorkflowInvocationLifecycleContext | undefined,
+): WorkflowFlowLoopItemStatus {
+    const { tone, bucket } = resolveWorkflowFlowOccurrenceStatus(state, blockKind, context);
+    if (tone === 'attention') return 'needsYou';
+    if (tone === 'danger') return 'failed';
+    return bucket === 'working' ? 'running' : null;
+}
 
 export type WorkflowFlowLoopItem = Readonly<{
     index: number;
@@ -43,6 +55,107 @@ export type WorkflowFlowLoopView = Readonly<{
 const STATUS_RANK: Readonly<Record<NonNullable<WorkflowFlowLoopItemStatus>, number>> = { needsYou: 0, failed: 1, running: 2 };
 const SETTLED_RANK = 3;
 const rankOf = (status: WorkflowFlowLoopItemStatus) => status === null ? SETTLED_RANK : STATUS_RANK[status];
+
+export type WorkflowRunItem = Readonly<{
+    index: number;
+    path: WorkflowInvocationPathV1;
+    label: string | null;
+    lifecycle: WorkflowInvocationLifecycleV1;
+    stepLifecycle: WorkflowInvocationLifecycleV1 | null;
+    /** Existing activity/Map selection address, using the current step attempt when available. */
+    invocationId: string;
+    stepNodeId: string | null;
+    workerRefs: readonly WorkflowItemWorkerRef[];
+}>;
+
+export type WorkflowRunItemGroup = Readonly<{
+    runId: string;
+    path: WorkflowInvocationPathV1;
+    total: number;
+    unknownCount: number;
+    completedCount: number;
+    items: readonly WorkflowRunItem[];
+}>;
+
+/** Projects the loaded invocation pages for an open Items view. Reading more remains the caller's existing page action. */
+export function projectWorkflowRunItems(params: Readonly<{
+    invocations: readonly WorkflowRunInvocationIndexV1[];
+    invocationEvidenceById: ReadonlyMap<string, WorkflowInvocationOpenedEvidence>;
+    canInspectExecution: boolean;
+    invocationStatusContext?: WorkflowInvocationLifecycleContext;
+}>): readonly WorkflowRunItemGroup[] {
+    type Step = Readonly<{
+        invocation: WorkflowRunInvocationIndexV1;
+        nodeId: string;
+        workerRef: WorkflowItemWorkerRef | undefined;
+        status: WorkflowFlowLoopItemStatus;
+    }>;
+    type Item = {
+        frame: WorkflowRunInvocationIndexV1;
+        index: number;
+        path: WorkflowInvocationPathV1;
+        label: string | null;
+        step?: Step;
+        workers: Map<string, WorkflowItemWorkerRef>;
+    };
+    type Group = { runId: string; path: WorkflowInvocationPathV1; total: number; items: Item[] };
+
+    const currentById = new Map<string, WorkflowRunInvocationIndexV1>();
+    const groups = new Map<string, Group>();
+    const frames: Item[] = [];
+    const steps: Step[] = [];
+    for (const invocation of indexCurrentWorkflowInvocationSlots(params.invocations).values()) {
+        if (invocation.lifecycle === 'superseded') continue;
+        currentById.set(invocation.id, invocation);
+        const evidence = projectWorkflowItemInvocationEvidence(invocation, params.invocationEvidenceById.get(invocation.id), params.canInspectExecution);
+        if (!evidence) continue;
+        const { itemCount, itemFrame, invocationPath } = evidence;
+        if (itemCount !== undefined) {
+            groups.set(invocation.id, { runId: invocation.runId, path: invocationPath, total: itemCount, items: [] });
+        } else if (itemFrame) {
+            frames.push({ frame: invocation, index: itemFrame.index, label: itemFrame.label, path: invocationPath, workers: new Map() });
+        } else if (!evidence.isFrame) {
+            steps.push({ invocation, nodeId: evidence.nodeId, workerRef: evidence.workerRef,
+                status: classifyWorkflowFlowOccurrence(invocation, evidence.blockKind, params.invocationStatusContext) });
+        }
+    }
+    if (groups.size === 0) return [];
+
+    const itemsById = new Map<string, Item>();
+    for (const item of frames) {
+        if (item.frame.parentRecordId === null) continue;
+        const group = groups.get(item.frame.parentRecordId);
+        if (!group) continue;
+        group.items.push(item);
+        itemsById.set(item.frame.id, item);
+    }
+    for (const step of steps) {
+        for (const ancestor of walkWorkflowInvocationAncestry(step.invocation.id, currentById)) {
+            const item = itemsById.get(ancestor.id);
+            if (!item) continue;
+            const previous = item.step;
+            const rank = (entry: Step) => item.frame.lifecycle === 'failed' && entry.invocation.lifecycle === 'failed' ? -1 : rankOf(entry.status);
+            if (!previous || rank(step) < rank(previous) || (rank(step) === rank(previous)
+                && BigInt(step.invocation.sequence) > BigInt(previous.invocation.sequence))) item.step = step;
+            if (step.workerRef) item.workers.set(workerRefKey(step.workerRef), step.workerRef);
+        }
+    }
+    return Array.from(groups.values(), group => ({
+        runId: group.runId, path: group.path, total: group.total, unknownCount: group.total - group.items.length,
+        completedCount: group.items.filter(item => item.frame.lifecycle === 'completed').length,
+        items: group.items.sort((left, right) => left.index - right.index).map(({ frame, index, label, path, step, workers }) => {
+            const currentWorker = step?.workerRef;
+            if (currentWorker) workers.delete(workerRefKey(currentWorker));
+            return { index, label, path, lifecycle: frame.lifecycle, invocationId: step?.invocation.id ?? frame.id,
+                stepLifecycle: step?.invocation.lifecycle ?? null, stepNodeId: step?.nodeId ?? null,
+                workerRefs: currentWorker ? [currentWorker, ...workers.values()] : Array.from(workers.values()) };
+        }),
+    }));
+}
+
+function workerRefKey(ref: WorkflowItemWorkerRef): string {
+    return ref.kind === 'session' ? `session:${ref.sessionId}` : `run:${ref.runId}`;
+}
 
 /**
  * A repeated body's item selection: which of the loop's items the Map draws. It decides from the run

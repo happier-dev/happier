@@ -436,6 +436,23 @@ function compareDecimalAttempts(left: string, right: string): number {
     return 0;
 }
 
+/** One current physical attempt per invocation slot. */
+export function indexCurrentWorkflowInvocationSlots<T extends Pick<WorkflowRunInvocationIndexV1, 'parentRecordId' | 'memberOrdinal' | 'attempt'>>(
+    invocations: readonly T[],
+): ReadonlyMap<string, T> {
+    const currentBySlot = new Map<string, T>();
+    for (const invocation of invocations) {
+        const slot = invocation.parentRecordId === null
+            ? `\u0000${invocation.memberOrdinal}`
+            : `${invocation.parentRecordId}\u0001${invocation.memberOrdinal}`;
+        const current = currentBySlot.get(slot);
+        if (current === undefined || compareDecimalAttempts(invocation.attempt, current.attempt) > 0) {
+            currentBySlot.set(slot, invocation);
+        }
+    }
+    return currentBySlot;
+}
+
 export function summarizeWorkflowInvocationCoverage(
     invocations: readonly Pick<WorkflowRunInvocationIndexV1, 'id' | 'parentRecordId' | 'memberOrdinal' | 'attempt' | 'lifecycle'>[],
     evidence: Readonly<{
@@ -447,16 +464,7 @@ export function summarizeWorkflowInvocationCoverage(
         permissionInvocationId?: string;
     }>,
 ): WorkflowRunCoverage {
-    const currentBySlot = new Map<string, (typeof invocations)[number]>();
-    for (const invocation of invocations) {
-        const slot = invocation.parentRecordId === null
-            ? `\u0000${invocation.memberOrdinal}`
-            : `${invocation.parentRecordId}\u0001${invocation.memberOrdinal}`;
-        const current = currentBySlot.get(slot);
-        if (current === undefined || compareDecimalAttempts(invocation.attempt, current.attempt) > 0) {
-            currentBySlot.set(slot, invocation);
-        }
-    }
+    const currentBySlot = indexCurrentWorkflowInvocationSlots(invocations);
     let completed = 0;
     let failed = 0;
     let attention = 0;

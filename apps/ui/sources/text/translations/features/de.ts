@@ -23468,6 +23468,14 @@ const de: WorkStatusTranslations = {
         stopped: 'Gestoppt',
         canceled: 'Abgebrochen',
     },
+    items: {
+        tab: 'Einträge',
+        done: ({ done, total }: { done: string; total: string }) => `${done} von ${total} sind erledigt`,
+        tally: ({ done, total }: { done: string; total: string }) => `${done} von ${total}`,
+        number: ({ number }: { number: string }) => `Eintrag ${number}`,
+        unread: 'Noch nicht gelesen',
+        more: ({ count }: { count: string }) => `${count} noch nicht gelesen`,
+    },
     words: {
         permission: 'Berechtigung',
         question: 'Frage',

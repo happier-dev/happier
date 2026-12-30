@@ -105,9 +105,9 @@ const PieceMarks = memo(function PieceMarks(props: Readonly<{ layout: PiecePictu
     const d = all(state, box => shape(box, 0, level));
     return d === '' ? null : <Path key={`${state}-${id}`} d={d} fill={color} fillOpacity={opacity} />;
   };
-  const line = (state: PiecePictureMark['state'], opacity: number, draw = slash) => {
+  const line = (state: PiecePictureMark['state'], opacity: number, draw = slash, color = colors.text) => {
     const d = all(state, draw);
-    return d === '' ? null : <Path key={`${state}-line`} d={d} fill="none" stroke={colors.text} strokeOpacity={opacity} strokeWidth={EDGE} />;
+    return d === '' ? null : <Path key={`${state}-line`} d={d} fill="none" stroke={color} strokeOpacity={opacity} strokeWidth={EDGE} />;
   };
   return <>
     {edge('waiting', colors.text, 0.16)}
@@ -121,6 +121,9 @@ const PieceMarks = memo(function PieceMarks(props: Readonly<{ layout: PiecePictu
     {fill('needs_you', colors.attention.foreground, 1, LEVEL.needs_you)}
     {edge('needs_you', colors.attention.foreground, 1)}
     {fill('done', colors.text, 0.86)}
+    {fill('failed', colors.danger.foreground, 0.12, 1, 'ground')}
+    {edge('failed', colors.danger.foreground, 1)}
+    {line('failed', 1, slash, colors.danger.foreground)}
     {edge('stopped', colors.text, 0.46)}
     {line('stopped', 0.46)}
     {edge('canceled', colors.text, 0.16)}
@@ -287,7 +290,7 @@ function PiecePictureDrawing(props: PiecePictureProps & Readonly<{
 
 /** How strong a small mark is drawn: too small for an outline, it says its state by ink alone. */
 const MINI_INK: Record<PiecePictureMark['state'], number> = {
-  done: 0.86, working: 0.46, ready_for_review: 0.72, needs_you: 1, can_start: 0.34, waiting: 0.16, stopped: 0.34, canceled: 0.1, unread: 0.1, new: 0.6, gone: 0.1,
+  done: 0.86, working: 0.46, ready_for_review: 0.72, needs_you: 1, can_start: 0.34, waiting: 0.16, stopped: 0.34, failed: 1, canceled: 0.1, unread: 0.1, new: 0.6, gone: 0.1,
 };
 
 /** The same marks beside a group's name, in a row or on a closed box of Flow. Its row says the numbers. */
@@ -297,7 +300,7 @@ export const PiecePictureMini = memo(function PiecePictureMini(props: Readonly<{
   const states = [...new Set(layout.boxes.map(box => box.mark.state))];
   return <Svg width={layout.width} height={layout.height} pointerEvents="none">
     {states.map(state => <Path key={state} fillOpacity={MINI_INK[state]}
-      fill={state === 'needs_you' ? theme.colors.attention.foreground : state === 'ready_for_review' ? theme.base.colors.success : theme.colors.text}
+      fill={state === 'needs_you' ? theme.colors.attention.foreground : state === 'failed' ? theme.colors.danger.foreground : state === 'ready_for_review' ? theme.base.colors.success : theme.colors.text}
       d={layout.boxes.filter(box => box.mark.state === state).map(box => shape(box, 0)).join('')} />)}
   </Svg>;
 });

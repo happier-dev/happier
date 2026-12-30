@@ -3027,6 +3027,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                 workspaceHomeDirectory={runMachineHomeDir ?? null}
                 onCopyWorkspace={(directory) => { void copyWorkspace(directory); }}
                 onOpenWorkspace={openWorkspace}
+                invocationEvidenceById={contentBelongsToActiveScope ? invocationEvidenceById : undefined}
+                canInspectExecution={summary.availability.inspectExecution === true}
                 onLoadMoreInvocations={invocationWindow?.nextCursor == null ? undefined : () => { void loadMoreInvocations(); }}
                 loadingMoreInvocations={loadingMoreInvocations}
                 loadMoreInvocationsFailed={visiblePagingFailure === 'history'}
