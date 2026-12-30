@@ -1473,6 +1473,23 @@ test('a worker whose disk gets short removes the contents that no run used for h
   assert.ok(!existsSync(kept));
 });
 
+test('a worker with little disk left keeps only the newest of what runs translated, and contents for an hour', { skip }, async t => {
+  const { base, run, worker } = checkout(t);
+  const state = join(worker, '.happier-stack/run'), kept = join(state, 'cache/kept');
+  assert.equal(run('--target=w', '--', 'true').status, 0);
+  mkdirSync(join(state, 'cache'), { recursive: true });
+  writeFileSync(kept, ''); truncateSync(kept, 5e9);
+  writeFileSync(join(base, 'worker-bin/find'), `#!/bin/sh\nPATH="\${PATH#*:}"\ncase "$*" in *cmin*) echo "$*" >>${base}/looked ;; esac\nexec find "$@"\n`, { mode: 0o755 });
+  for (const [free, minutes, stays] of [[50, 360, true], [30, 60, false]]) {
+    writeFileSync(join(base, 'worker-bin/df'), `#!/bin/sh\necho head; echo disk 0 0 ${free}000000 0% /\n`, { mode: 0o755 });
+    for (const mark of ['trimmed-files', 'trimmed-cache']) rmSync(join(state, mark), { force: true });
+    const { status, stderr } = run('--target=w', '--', 'sh', '-c', 'sleep 1'); assert.equal(status, 0, stderr);
+    for (let tries = 0; tries < 50 && existsSync(kept) && !stays; tries += 1) await new Promise(resolve => setTimeout(resolve, 100));
+    assert.equal(existsSync(kept), stays);
+    assert.match(readFileSync(join(base, 'looked'), 'utf8').trim().split('\n').at(-1), new RegExp(`-cmin \\+${minutes} `));
+  }
+});
+
 test('runs that come together to a worker without the files receive each content once', { skip, timeout: 90_000 }, async t => {
   const { base, start, write } = checkout(t);
   writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', places: 1, smallPlaces: 3 }] }));

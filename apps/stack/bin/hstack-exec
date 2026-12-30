@@ -512,13 +512,15 @@ serve() { # checkout-id folder wait size places needs command...
   find mirrors -mindepth 2 -maxdepth 2 -name used -mtime +3 | while IFS= read -r old; do rm -rf "${old%/used}"; done
   # What a run uses it holds by links of its own, so a kept file can go at any time. Beside the run and every ten minutes:
   # on 28 December 2026 looking took 6 seconds on a full worker, and deleting the 16 GB that no run had used for 6 hours 90.
+  # Below 40 GB both keep less: on 30 December 2026 they held 24 GB of a disk with 10 free, and runs need 20 to start.
+  local most=12e9 unused=360; [ "$(free_disk_mb "$base")" -ge 40000 ] || { most=4e9; unused=60; }
   if [ "$(free_disk_mb "$base")" -lt 60000 ] && [ -z "$(find trimmed-files -mmin -10 2>/dev/null)" ]; then
     # Those with more links are in the folder of a place, and deleting them would free nothing.
     touch trimmed-files; rm -f $(find runs/*/.git/kept -mmin +360 2>/dev/null)
-    nice find files -type f -links 1 -cmin +360 -delete </dev/null >/dev/null 2>&1 &
+    nice find files -type f -links 1 -cmin "+$unused" -delete </dev/null >/dev/null 2>&1 &
   fi
   # On 28 December 2026 the runs of half an hour read 11 GB, and 22 GB lay there after an hour.
-  trim_cache trimmed-cache 12e9 cache
+  trim_cache trimmed-cache "$most" cache
   places=${places:-$(default_places)}
   said=''
   while :; do
