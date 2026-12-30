@@ -31,6 +31,7 @@ import {
 } from '../../src/testkit/connectedServicesRecovery';
 import { createIsolatedFakeClaudeControlShim, fakeClaudeEchoResponseText, fakeClaudeFixturePath, readFakeClaudeLogEvents, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
 import { decryptStoredSessionPayload, openSessionForRead } from '../../../../apps/cli/src/session/transport/encryption/sessionEncryptionContext';
+import { writeOpenCodeResponsesBoundary } from '../../src/testkit/openCodeNativeBoundary';
 import { fetchAllMessages, fetchSessionV2 } from '../../src/testkit/sessions';
 import { fetchChanges, fetchCursor } from '../../src/testkit/changes';
 import { reloadConfiguration } from '../../../../apps/cli/src/configuration';
@@ -478,8 +479,11 @@ describe('ordinary native turn control', () => {
   });
 });
 
-it('reads and waits for an attached Run after its Session host exits on SQLite', async () => {
-  const testDir = run.testDir('attached-run-session-host-loss');
+it.each([
+  { name: 'reads and waits for an attached Run after its Session host exits', recoverFinished: false },
+  { name: 'wakes the Session and delivers explicit recovery once to its finished Run', recoverFinished: true },
+])('$name on SQLite', async ({ recoverFinished }) => {
+  const testDir = run.testDir(recoverFinished ? 'attached-run-recovery-wakes-session' : 'attached-run-session-host-loss');
   const project = await startProjectDaemonFixture({
     testDir, dbProvider: 'sqlite', personActionSurface: 'coreAction',
     observeActionRequests: true, advertiseRequestObservationEndpoint: true,
@@ -488,15 +492,33 @@ it('reads and waits for an attached Run after its Session host exits on SQLite',
   try {
     const account = await project.createAccount('attached-run-host-loss-owner');
     await project.claimHomeOwner(account);
-    const native = await createIsolatedFakeClaudeControlShim({ testDir, captureEnvironmentKeys: [], logFullStdin: false });
+    const modelId = 'fixture/recovery';
+    const initialPrompt = 'Reply ready in the retained Run.';
+    const summary = 'Recovered Delegate fixture result.';
+    const agentId = recoverFinished ? 'opencode' : 'claude';
+    const agentTargetKey = 'agent:happier.agent.opencode/opencode';
+    let nativeEnv: Record<string, string>;
+    if (recoverFinished) {
+      await writeOpenCodeResponsesBoundary(testDir, {
+        keepConversations: true, stopOpenRequest: true,
+        nativeReply: { modelId, text: JSON.stringify({ summary, deliverables: [{ id: 'fixture', title: 'Fixture result' }] }) },
+      });
+      nativeEnv = { HAPPIER_OPENCODE_BACKEND_MODE: 'server',
+        HAPPIER_OPENCODE_PATH: resolve(testDir, process.platform === 'win32' ? 'opencode.cmd' : 'opencode') };
+    } else {
+      const native = await createIsolatedFakeClaudeControlShim({ testDir, captureEnvironmentKeys: [], logFullStdin: false });
+      nativeEnv = { HAPPIER_CLAUDE_PATH: native.executablePath };
+    }
     const machine = await project.enrollDaemon(account, { env: {
-      HAPPIER_CLAUDE_PATH: native.executablePath, HAPPIER_DAEMON_SESSION_RESPAWN_ENABLED: '0',
+      ...nativeEnv, HAPPIER_DAEMON_SESSION_RESPAWN_ENABLED: '0',
     } });
     const execute = await project.resolveSessionControlExecute(account, machine);
     const launched = await execute('session.spawn_new', {
       executionTarget: machine.target,
-      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+      agentTarget: { kind: 'agent', identity: { pluginId: `happier.agent.${agentId}`, localId: agentId } },
       directory: { kind: 'path', path: machine.workspaceDir }, terminal: { mode: 'plain' },
+      ...(recoverFinished ? { modelSelection: { v: 2, updatedAt: Date.now(),
+        ref: { source: 'native', agentTargetKey, modelId } } } : {}),
     });
     if (!launched.ok) throw new Error(`Session launch refused (${launched.errorCode})`);
     const creation = SessionSpawnNewActionResultV1Schema.parse(launched.result);
@@ -504,19 +526,36 @@ it('reads and waits for an attached Run after its Session host exits on SQLite',
     const { sessionId } = creation;
     const localInputId = randomUUID();
     const started = await execute('execution.run.start', {
-      sessionId, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
-      modelSelection: null, connectedServices: null, permissionMode: 'read_only',
-      retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response',
-      localInputId, instructions: 'Reply ready in the retained Run.',
+      sessionId, intent: recoverFinished ? 'delegate' : 'agent', backendTarget: { kind: 'builtInAgent', agentId },
+      ...(recoverFinished ? { modelId, connectedServices: 'native' } : { modelSelection: null, connectedServices: null }),
+      permissionMode: 'read_only', retentionPolicy: 'resumable',
+      runClass: recoverFinished ? 'bounded' : 'long_lived', ioMode: 'request_response',
+      localInputId, instructions: initialPrompt,
     });
     if (!started.ok) throw new Error(`Attached Run launch refused (${started.errorCode})`);
     const { runId } = ExecutionRunStartResponseSchema.parse(started.result);
     const address = { sessionId, runId };
-    const observed = await execute('execution.run.get', { ...address, waitForInputId: localInputId });
-    if (!observed.ok) throw new Error(`Live attached Run read refused (${observed.errorCode})`);
-    expect(ExecutionRunGetResponseSchema.parse(observed.result).run).toMatchObject({
-      runId, status: 'running', inputTurns: { last: { state: 'completed', inputIds: [localInputId] } },
-    });
+    if (recoverFinished) {
+      const completed = await execute('execution.run.wait', { ...address, condition: 'terminal', timeoutSeconds: 110 });
+      if (!completed.ok) throw new Error(`Attached Delegate wait refused (${completed.errorCode})`);
+      expect(ExecutionRunWaitResultSchema.parse(completed.result)).toMatchObject({
+        ok: true, status: 'succeeded', result: { run: { runId, runClass: 'bounded' } },
+      });
+      await waitFor(async () => {
+        const state = await execute('execution.run.get', address);
+        if (!state.ok) throw new Error(`Attached Delegate read refused (${state.errorCode})`);
+        const { run } = ExecutionRunGetResponseSchema.parse(state.result);
+        if (run.lifecycle?.state === 'recovering') return false;
+        expect(run).toMatchObject({ status: 'succeeded', lifecycle: { state: 'recoverable_with_input' } });
+        return true;
+      }, { timeoutMs: 60_000, failFast: true, context: 'the finished Delegate has released its provider' });
+    } else {
+      const observed = await execute('execution.run.get', { ...address, waitForInputId: localInputId });
+      if (!observed.ok) throw new Error(`Live attached Run read refused (${observed.errorCode})`);
+      expect(ExecutionRunGetResponseSchema.parse(observed.result).run).toMatchObject({
+        runId, status: 'running', inputTurns: { last: { state: 'completed', inputIds: [localInputId] } },
+      });
+    }
     const tracked = await daemonControlPostJson<{ children: Array<{ happySessionId: string; pid: number }> }>({
       port: machine.daemon.state.httpPort, controlToken: machine.daemon.state.controlToken, path: '/list', body: {},
     });
@@ -530,6 +569,45 @@ it('reads and waits for an attached Run after its Session host exits on SQLite',
       { context: 'reopening the same Session after its host exits' });
     const reopened = await readSession();
     expect(reopened).toMatchObject({ id: sessionId, active: false });
+    if (recoverFinished) {
+      const { execute: cli } = await account.actionsFromAccountCli();
+      const localId = randomUUID();
+      const message = 'Reply in the recovered Run, ' + randomUUID();
+      const input = {
+        sessionId, localId, recipient: { kind: 'execution_run', runId }, message,
+        reply: 'wait', timeoutSeconds: 110,
+      };
+      expect(await cli('session.message.send', input)).toMatchObject({
+        ok: true, result: { status: 'rejected', failureCause: { errorCode: 'execution_run_input_required' } },
+      });
+      expect(await readSession()).toMatchObject({ active: false });
+
+      const result = await cli('session.message.send', { ...input, requestedAction: { v: 2, kind: 'recover_execution_run' } });
+      if (!result.ok) throw new Error(`Recovery reply refused (${result.errorCode})`);
+      const audit = await readFile(resolve(testDir, 'native-opencode-stop.log'), 'utf8');
+      const requests = audit.trim().split('\n').map(line => object(JSON.parse(line))).filter(event => event.event === 'prompt');
+      const initial = requests.find(event => typeof event.text === 'string' && event.text.includes(initialPrompt));
+      expect(initial?.sessionId).toEqual(expect.any(String));
+      const deliveries = requests.filter(event => typeof event.text === 'string' && event.text.includes(message));
+      expect(deliveries).toEqual([expect.objectContaining({ sessionId: initial?.sessionId })]);
+      const reply = SessionMessageSendResultV1Schema.parse(result.result);
+      if (reply.status !== 'replied' || reply.outcome.kind !== 'answer') {
+        throw new Error(`No inline recovery answer: ${JSON.stringify(reply)}`);
+      }
+      expect(reply.localId).toBe(localId);
+      expect(reply.outcome).toMatchObject({ messageRef: { messageId: expect.any(String) } });
+      expect(await readSession()).toMatchObject({ active: true });
+      const readBack = await cli('execution.run.get', address);
+      if (!readBack.ok) throw new Error(`Recovered Run read refused (${readBack.errorCode})`);
+      const { run } = ExecutionRunGetResponseSchema.parse(readBack.result);
+      expect(run).toMatchObject({
+        runId, status: 'succeeded', inputTurns: { last: { state: 'completed', inputIds: [localId] } },
+      });
+      const answer = run.inputTurns?.last?.result;
+      if (answer?.kind !== 'text') throw new Error('Recovered Run answer text unavailable');
+      expect(JSON.parse(answer.value)).toMatchObject({ runId, status: 'succeeded', summary });
+      return;
+    }
     const [get, wait] = await Promise.all([
       execute('execution.run.get', address),
       execute('execution.run.wait', { ...address, condition: 'terminal', timeoutSeconds: 30 }),
