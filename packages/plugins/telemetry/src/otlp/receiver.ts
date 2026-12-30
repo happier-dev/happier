@@ -1,8 +1,7 @@
-import {
-    deploymentPageFileContentType, deploymentPageFileHeaders, deploymentPageFileRequest,
-} from '@happier-dev/protocol/deployments/deploymentPageFileAddressesV1';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { ANALYTICS_INGEST_LIMITS_V1 as limits } from '@happier-dev/plugin-sdk/database';
+import {
+    ANALYTICS_INGEST_LIMITS_V1 as limits, deploymentPageFileContentType, deploymentPageFileHeaders, deploymentPageFileRequest,
+} from '@happier-dev/plugin-sdk/database';
 import { ANALYTICS_BROWSER_SCRIPT_JS } from '../analytics/browserScript.generated.js';
 import { createAnalyticsEventNormalizer, parseAnalyticsIngestBatch } from '../analytics/ingest.js';
 import { createAnalyticsIngressBudget } from '../analytics/ingressBudget.js';
