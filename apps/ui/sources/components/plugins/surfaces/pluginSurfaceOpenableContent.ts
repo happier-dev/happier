@@ -602,6 +602,11 @@ export function createWorkspaceFileOpenableContentBinding(input: Readonly<{
     const classification: OpenableContentClassificationMemo = { current: null };
     let openedEdition: OpenedWorkspaceFileEdition | null = null;
     const editionListeners = new Set<() => void>();
+    const holdOpenedEdition = (bytes: Uint8Array, digest: string, mimeType: string): void => {
+        if (!input.retainOpenedEdition || openedEdition?.sha256 === digest) return;
+        openedEdition = { bytes, sha256: digest, mimeType };
+        for (const listener of editionListeners) listener();
+    };
 
     const stat = async (options?: PluginSurfaceHostApiRequestOptions): Promise<OpenableContentStatResultV1> => (
         await statWorkspaceOpenableContent({
@@ -676,10 +681,7 @@ export function createWorkspaceFileOpenableContentBinding(input: Readonly<{
             const derived = deriveWorkspaceFileOpenableContentKind(filePath, bytes);
             const content = encodeOpenableContent(bytes, derived);
             if (signal?.aborted) return { status: 'cancelled' };
-            if (input.retainOpenedEdition && openedEdition?.sha256 !== digest) {
-                openedEdition = { bytes, sha256: digest, mimeType: derived.mimeType };
-                for (const listener of editionListeners) listener();
-            }
+            holdOpenedEdition(bytes, digest, derived.mimeType);
             return {
                 status: 'ready',
                 content,
@@ -688,6 +690,17 @@ export function createWorkspaceFileOpenableContentBinding(input: Readonly<{
         } catch {
             return signal?.aborted ? { status: 'cancelled' } : { status: 'unavailable' };
         }
+    };
+
+    const writeFile = createWorkspaceOpenableContentSave(input);
+    const save: typeof writeFile = async (request, options) => {
+        const result = await writeFile(request, options);
+        // The page keeps showing what it saved without reading it again.
+        if (request.as === 'replace' && result.status === 'saved') {
+            const bytes = decodeBase64(request.base64, 'base64');
+            holdOpenedEdition(bytes, bytesToHex(sha256(bytes)), deriveWorkspaceFileOpenableContentKind(filePath, bytes).mimeType);
+        }
+        return result;
     };
 
     const target = input.target;
@@ -710,7 +723,7 @@ export function createWorkspaceFileOpenableContentBinding(input: Readonly<{
                 return () => { editionListeners.delete(listener); };
             },
         } : {}),
-        ...(input.writable === false ? {} : { save: createWorkspaceOpenableContentSave(input) }),
+        ...(input.writable === false ? {} : { save }),
     });
 }
 

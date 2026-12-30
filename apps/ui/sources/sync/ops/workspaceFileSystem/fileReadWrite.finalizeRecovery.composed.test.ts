@@ -456,6 +456,36 @@ it('keeps bytes from a second writer that saves after the page opens', async () 
     expect(files.get(selectedPath)).toEqual(fileBytes('other writer'));
 });
 
+it('opens the connected editor on the bytes the page saved, and on the old ones after a refusal', async () => {
+    vi.stubEnv('EXPO_PUBLIC_HAPPIER_SESSION_FILE_INLINE_MAX_BYTES', '4');
+    const files = new Map([[selectedPath, fileBytes('original')]]);
+    harness = await createWorkspaceFileDownloadHarness({ files, bytes: fileBytes('original') });
+    const { createWorkspaceFileOpenableContentBinding } = await import('@/components/plugins/surfaces/pluginSurfaceOpenableContent');
+    const binding = createWorkspaceFileOpenableContentBinding({ target: harness.scope, filePath: 'selected.docx', retainOpenedEdition: true });
+    const stat = await binding.stat();
+    if (stat.status !== 'ready') throw new Error('Expected to open the selected file');
+    const { ref } = binding;
+    await expect(binding.read({ ref, expectedRevision: stat.revision, maxBytes: 100 })).resolves.toMatchObject({ status: 'ready' });
+    const announced: Array<string | undefined> = [];
+    binding.watchOpenedEdition?.(() => { announced.push(binding.readOpenedEdition?.()?.sha256); });
+    const save = (text: string, as: 'replace' | 'copy', expectedRevision: string) =>
+        binding.save!({ ref, expectedRevision, base64: Buffer.from(text).toString('base64'), as });
+
+    await expect(save('copied', 'copy', stat.revision)).resolves.toMatchObject({ status: 'saved' });
+    expect(binding.readOpenedEdition?.()?.bytes).toEqual(fileBytes('original'));
+
+    const saved = await save('hello', 'replace', stat.revision);
+    if (saved.status !== 'saved') throw new Error('Expected the page to save');
+    const savedDigest = '2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824';
+    expect(binding.readOpenedEdition?.()).toMatchObject({ bytes: fileBytes('hello'), sha256: savedDigest });
+    expect(announced).toEqual([savedDigest]);
+
+    await expect(workspaceWriteFile(harness.scope, selectedPath, 'other writer')).resolves.toMatchObject({ success: true });
+    await expect(save('stale', 'replace', saved.revision)).resolves.toEqual({ status: 'changed' });
+    expect(binding.readOpenedEdition?.()?.sha256).toBe(savedDigest);
+    expect(announced).toEqual([savedDigest]);
+});
+
 it('reports the original after a lost finalize reply and leaves the generic window closed', async () => {
     vi.stubEnv('EXPO_PUBLIC_HAPPIER_SESSION_FILE_INLINE_MAX_BYTES', '4');
     const files = new Map([[selectedPath, fileBytes('original')]]);
