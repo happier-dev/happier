@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
+import { BackendTargetKeyV2Schema } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
@@ -542,5 +543,56 @@ describe('projectWorkflowInvocationStructure', () => {
     it('resolves nothing at all without a frozen definition', () => {
         const structure = projectWorkflowInvocationStructure({ definition: null, invocations: [root] });
         expect(structure.size).toBe(0);
+    });
+
+    it('uses the canonical target predicate without BackendTargetKeyV2Schema.safeParse while preserving agent: and backend: labels', () => {
+        const agentKey = 'agent:happier.agent.muse/muse';
+        const backendKey = 'backend:claude';
+        const humanLabel = 'Deploy worker 1';
+        const definition = definitionOf([{
+            kind: 'loop',
+            id: 'targets',
+            repetition: {
+                kind: 'items',
+                items: { kind: 'literal', value: [agentKey, backendKey, humanLabel] },
+                execution: 'parallel',
+                failurePolicy: 'collect_outcomes',
+            },
+            body: [step('inspect')],
+        }]);
+        const loop = child({ id: 'loop', parentRecordId: root.id, memberOrdinal: '0', sequence: '1' });
+        const frames = [agentKey, backendKey, humanLabel].map((displayLabel, idx) => {
+            const frame = child({ id: `frame-${idx}`, parentRecordId: loop.id, memberOrdinal: String(idx), sequence: String(2 + idx * 2) });
+            const leaf = child({ id: `leaf-${idx}`, parentRecordId: frame.id, memberOrdinal: '0', sequence: String(3 + idx * 2) });
+            const progress: WorkflowProgressEnvelopeV1 = {
+                kind: 'happier.workflow-progress.v1',
+                blockKind: 'loop',
+                attempt: '0',
+                logicalInvocationRecordId: frame.id,
+                invocationPath: { blockId: 'targets', scope: [{ kind: 'iteration', blockId: 'targets', index: idx }] },
+                frame: { ownerBlockId: 'targets', source: { kind: 'item', index: String(idx), displayLabel } },
+            };
+            return { frame, leaf, progress };
+        });
+        const invocations = [root, loop, ...frames.flatMap(f => [f.frame, f.leaf])];
+        const progressByInvocationId = new Map(frames.map(f => [f.frame.id, f.progress]));
+        const invocationEvidenceById = new Map(frames.map(f => [f.frame.id, { progress: f.progress, index: f.frame }]));
+
+        const safeParseSpy = vi.spyOn(BackendTargetKeyV2Schema, 'safeParse');
+        try {
+            const structure = projectWorkflowInvocationStructure({
+                definition,
+                invocations,
+                progressByInvocationId,
+                invocationEvidenceById,
+                resolveAgentLabel: (key) => (key === agentKey ? 'Muse' : key === backendKey ? 'Claude' : null),
+            });
+            expect(safeParseSpy).not.toHaveBeenCalled();
+            expect(structure.get('leaf-0')?.occurrence[0]).toMatchObject({ kind: 'item', displayLabel: 'Muse' });
+            expect(structure.get('leaf-1')?.occurrence[0]).toMatchObject({ kind: 'item', displayLabel: 'Claude' });
+            expect(structure.get('leaf-2')?.occurrence[0]).toMatchObject({ kind: 'item', displayLabel: humanLabel });
+        } finally {
+            safeParseSpy.mockRestore();
+        }
     });
 });

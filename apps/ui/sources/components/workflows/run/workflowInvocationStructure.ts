@@ -9,7 +9,7 @@ import { readWorkflowValuePathV1 } from '@happier-dev/protocol/workflows/workflo
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { projectWorkflowLoopItemDisplayLabelV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { normalizeAuthoredExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
-import { BackendTargetKeyV2Schema } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { isBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type {
     WorkflowInvocationPathV1,
@@ -827,9 +827,8 @@ export function createWorkflowInvocationStructureProjector(context: Omit<Workflo
             for (let i = 0; i < occurrence.length; i += 1) {
                 const coordinate = occurrence[i]!;
                 if (coordinate.kind !== 'item' || coordinate.displayLabel === undefined) continue;
-                const target = BackendTargetKeyV2Schema.safeParse(coordinate.displayLabel);
-                if (!target.success) continue;
-                const displayLabel = resolveAgentLabel(target.data);
+                if (!isBackendTargetKeyV2(coordinate.displayLabel)) continue;
+                const displayLabel = resolveAgentLabel(coordinate.displayLabel);
                 if (displayLabel === null) continue;
                 mutated ??= [...occurrence];
                 mutated[i] = { ...coordinate, displayLabel };
