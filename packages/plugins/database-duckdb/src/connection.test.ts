@@ -49,6 +49,15 @@ it('opens an existing DuckDB file read-only, preserves exact values and paginate
                 .toMatchObject({ ok: true, results: [{ rows: [{ cells: [{ type: 'integer', value: '9007199254740994' }, { type: 'text', value: '9007199254740994' }] }] }] });
             expect(await runtime.execute(connection, { ...input, statement: { sql: 'DROP TABLE fixture', parameters: [] } }))
                 .toMatchObject({ ok: false, code: 'database_engine_error', cause: { code: 'read_only_statement_required' } });
+            expect(await runtime.execute(connection, { ...input, statement: { sql: 'SELECT ?::VARCHAR', parameters: [] } }))
+                .toMatchObject({ ok: false, code: 'database_engine_error', cause: { code: 'invalid_parameters' } });
+            expect(await runtime.execute(connection, { ...input, statement: { sql: 'SELECT ?::VARCHAR', parameters: [{ type: 'null' }] } }))
+                .toMatchObject({ ok: true, results: [{ rows: [{ cells: [{ type: 'null' }] }] }] });
+            expect(await runtime.execute(connection, { operation: 'statement.run', mode: 'write', target,
+                executionMode: 'transaction', statements: [
+                    { sql: 'DELETE FROM fixture', parameters: [] },
+                    { sql: 'INSERT INTO fixture VALUES (?)', parameters: [] },
+                ] })).toMatchObject({ ok: false, code: 'database_operation_unavailable' });
             const abort = new AbortController();
             const running = runtime.execute(connection, { ...input, statement: {
                 sql: 'SELECT sum(sin(range::DOUBLE)) FROM range(10000000000)', parameters: [],

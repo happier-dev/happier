@@ -13,10 +13,11 @@ import type {
     DatabaseRelationV1,
     DatabaseRowsReadInputV1,
     DatabaseSemanticTypeV1,
+    DatabaseStatementV1,
     DatabaseStatementResultV1,
     DatabaseValueV1,
 } from '@happier-dev/plugin-sdk/database';
-import { admitMysqlWorkbenchStatement, type MysqlLexicalOptions } from './statement.js';
+import { readMysqlWorkbenchStatement, type MysqlLexicalOptions } from './statement.js';
 import { fitDatabaseRowsRead, relationCatalogueContinuation } from '../resultEnvelope.js';
 import { projectDatabaseCellRange } from '../cellRange.js';
 import { databaseRowsBindingV1 } from '../rows.js';
@@ -62,6 +63,15 @@ export function mysqlGrantDatabaseName(database: string, partialRevokes: boolean
     return partialRevokes ? database : database.replace(/[\\_%]/gu, '\\$&');
 }
 function qualified(relation: DatabaseRelationV1): string { return `${quoteMysqlIdentifier(relation.schema)}.${quoteMysqlIdentifier(relation.name)}`; }
+function compileMysqlStatement(statement: DatabaseStatementV1, options: MysqlLexicalOptions, mode: 'read' | 'write'): MysqlCompiledStatement {
+    const { text, tokens } = readMysqlWorkbenchStatement(statement.sql, options, mode);
+    const parameterCount = tokens.filter(token => token.kind === 'parameter').length;
+    if (statement.parameters.length < parameterCount) {
+        throw new MysqlOperationError({ ok: false, status: 'failed', code: 'invalid_parameters', reason: 'missing_parameter_value' });
+    }
+    return { text, values: statement.parameters.map(mysqlParameter) };
+}
+
 export function mysqlParameter(value: DatabaseValueV1): string | number | boolean | Buffer | null {
     switch (value.type) {
         case 'null': return null;
@@ -396,9 +406,8 @@ export async function executeMysqlOperation(input: DatabaseOperationInputV1, que
             return decodeMysqlRowsRead(input, metadata, plan, await query(plan.statement));
         }
         case 'statement.run': {
-            const statements = (input.mode === 'read' ? [input.statement] : input.statements).map(statement => ({
-                text: admitMysqlWorkbenchStatement(statement.sql, options, input.mode), values: statement.parameters.map(mysqlParameter),
-            }));
+            const statements = (input.mode === 'read' ? [input.statement] : input.statements)
+                .map(statement => compileMysqlStatement(statement, options, input.mode));
             const results: DatabaseStatementResultV1[] = [];
             for (const [statementIndex, statement] of statements.entries()) {
                 try {
@@ -417,7 +426,8 @@ export async function executeMysqlOperation(input: DatabaseOperationInputV1, que
         case 'statement.explain': {
             const textPlan = input.mode === 'analyze' && options.dialect !== 'mariadb';
             const prefix = input.mode === 'plan' ? 'EXPLAIN FORMAT=JSON' : textPlan ? 'EXPLAIN ANALYZE' : 'ANALYZE FORMAT=JSON';
-            const native = await query({ text: `${prefix} ${admitMysqlWorkbenchStatement(input.statement.sql, options)}`, values: input.statement.parameters.map(mysqlParameter) });
+            const statement = compileMysqlStatement(input.statement, options, 'read');
+            const native = await query({ ...statement, text: `${prefix} ${statement.text}` });
             return { ok: true, operation: input.operation, format: textPlan ? 'text' : 'json', plan: native.rows.map(row => scalar(row, 0)).join('\n'), completeness: { complete: true } };
         }
         case 'edits.apply': {

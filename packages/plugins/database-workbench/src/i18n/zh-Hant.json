@@ -455,6 +455,8 @@
   "plugins.database.console.read": "讀取",
   "plugins.database.console.readModeChooseWrite": "此陳述式會變更資料庫。選擇「寫入」即可執行。",
   "plugins.database.console.ownTransaction": "主控台會在各自的交易中執行每個陳述式，因此無法在此執行這個陳述式。",
+  "plugins.database.console.parameterMissing": "請先填寫所有值，空值請選擇 NULL。",
+  "plugins.database.console.parameterMismatch": "有一個值與所選類型不符。",
   "plugins.database.console.incompleteSql": "此 SQL 不完整。請檢查是否有未關閉的引號或註解。",
   "plugins.database.console.readModeRefusal": "讀取模式只能執行不會變更資料庫的陳述式。",
   "plugins.database.console.result": "結果",

@@ -13,10 +13,12 @@ import type {
     DatabaseRelationV1,
     DatabaseRowsReadInputV1,
     DatabaseSemanticTypeV1,
+    DatabaseStatementV1,
     DatabaseStatementResultV1,
     DatabaseValueV1,
 } from '@happier-dev/plugin-sdk/database';
-import { admitPostgresqlWorkbenchStatement } from './statement.js';
+import { projectDatabaseParameterSlots } from '../lexer.js';
+import { readPostgresqlWorkbenchStatement } from './statement.js';
 import { fitDatabaseOperationResult, fitDatabaseRowsRead, relationCatalogueContinuation } from '../resultEnvelope.js';
 import { projectDatabaseCellRange } from '../cellRange.js';
 import { databaseRowsBindingV1 } from '../rows.js';
@@ -98,6 +100,14 @@ const builtinTypes: Readonly<Record<number, readonly [string, DatabaseSemanticTy
 function qualified(relation: DatabaseRelationV1): string {
     return `${quotePostgresqlIdentifier(relation.schema)}.${quotePostgresqlIdentifier(relation.name)}`;
 }
+function compilePostgresqlStatement(statement: DatabaseStatementV1): PostgresqlCompiledStatement {
+    const { text, tokens } = readPostgresqlWorkbenchStatement(statement.sql);
+    if (projectDatabaseParameterSlots(text, 'postgresql', tokens).some(({ index }) => index > statement.parameters.length)) {
+        throw new PostgresqlOperationError({ ok: false, status: 'failed', code: 'invalid_parameters', reason: 'missing_parameter_value' });
+    }
+    return { text, values: statement.parameters.map(postgresqlParameter) };
+}
+
 export function postgresqlParameter(value: DatabaseValueV1): string | boolean | Buffer | null {
     switch (value.type) {
         case 'null': return null;
@@ -544,14 +554,12 @@ async function executeDialectOperation(input: DatabaseOperationInputV1, query: P
         case 'relation.structure': return { ok: true, operation: input.operation, structure: await structure(query, input.relation) };
         case 'rows.read': return readRows(query, input);
         case 'statement.run': {
-            const statements = input.mode === 'read' ? [input.statement] : input.statements;
+            const statements = (input.mode === 'read' ? [input.statement] : input.statements).map(compilePostgresqlStatement);
             const results: DatabaseStatementResultV1[] = [];
             for (const [statementIndex, statement] of statements.entries()) {
-                const text = admitPostgresqlWorkbenchStatement(statement.sql);
                 try {
-                    const values = statement.parameters.map(postgresqlParameter);
                     const startedAt = performance.now();
-                    const native = await query({ text, values });
+                    const native = await query(statement);
                     const durationMs = performance.now() - startedAt;
                     results.push({ ...decodePostgresqlResult(native, await readResultTypeNames(query, native.fields)), durationMs });
                 } catch (error) {
@@ -564,8 +572,9 @@ async function executeDialectOperation(input: DatabaseOperationInputV1, query: P
             return { ok: true, operation: input.operation, results };
         }
         case 'statement.explain': {
-            const text = `EXPLAIN (${input.mode === 'analyze' ? 'ANALYZE, ' : ''}FORMAT TEXT) ${admitPostgresqlWorkbenchStatement(input.statement.sql)}`;
-            const plan = await query({ text, values: input.statement.parameters.map(postgresqlParameter) });
+            const statement = compilePostgresqlStatement(input.statement);
+            const text = `EXPLAIN (${input.mode === 'analyze' ? 'ANALYZE, ' : ''}FORMAT TEXT) ${statement.text}`;
+            const plan = await query({ ...statement, text });
             return { ok: true, operation: input.operation, format: 'text', plan: plan.rows.map(row => scalar(row, 0)).join('\n'), completeness: { complete: true } };
         }
         case 'edits.apply': {

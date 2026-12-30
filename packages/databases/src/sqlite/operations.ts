@@ -17,7 +17,7 @@ import type {
     DatabaseValueV1,
 } from '@happier-dev/plugin-sdk/database';
 import type { SqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
-import { admitSqliteWorkbenchStatement, scanSqliteStatements, sqliteStatementBindings } from './statement.js';
+import { scanSqliteStatements, sqliteStatementBindings } from './statement.js';
 import { quoteSqliteIdentifier, SQLITE_INTERNAL_OBJECT_NAME_GLOB } from './identifiers.js';
 import { fitDatabaseRowsRead, relationCatalogueContinuation } from '../resultEnvelope.js';
 import { projectDatabaseCellRange } from '../cellRange.js';
@@ -63,8 +63,10 @@ export function sqliteParameter(value: DatabaseValueV1): SqliteNativeValue {
     }
 }
 function compileStatement(statement: DatabaseStatementV1): SqliteCompiledStatement {
-    const binding = statement.parameters.length ? sqliteStatementBindings(statement.sql)
-        : { text: admitSqliteWorkbenchStatement(statement.sql) };
+    const { parameterCount, ...binding } = sqliteStatementBindings(statement.sql);
+    if (statement.parameters.length < parameterCount) {
+        throw new SqliteOperationError({ ok: false, status: 'failed', code: 'invalid_parameters', reason: 'missing_parameter_value' });
+    }
     return { ...binding, values: statement.parameters.map(sqliteParameter) };
 }
 export function sqliteSemanticType(nativeType: string | null): DatabaseSemanticTypeV1 {
@@ -471,11 +473,10 @@ export function executeSqliteOperation(input: DatabaseOperationInputV1, query: S
         case 'rows.read': return readRows(query, input);
         case 'cell.read': return readCell(query, input, options.utf16Encoding);
         case 'statement.run': {
-            const statements = input.mode === 'read' ? [input.statement] : input.statements;
+            const statements = (input.mode === 'read' ? [input.statement] : input.statements).map(compileStatement);
             const results: DatabaseStatementResultV1[] = [];
-            for (const [statementIndex, statement] of statements.entries()) {
+            for (const [statementIndex, compiled] of statements.entries()) {
                 try {
-                    const compiled = compileStatement(statement);
                     const startedAt = performance.now();
                     const native = query(compiled);
                     const durationMs = performance.now() - startedAt;

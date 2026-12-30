@@ -23,6 +23,24 @@ const metadata: DatabaseRelationStructureV1 = {
 const field = (name: string, columnType: number, characterSet = 45): MysqlNativeField => ({ name, columnType, characterSet });
 
 describe('MySQL pure execution semantics', () => {
+    it('refuses a missing value before sending any statement in a write run', async () => {
+        const writes: MysqlCompiledStatement[] = [];
+        const run = (withValue: boolean) => executeMysqlOperation({
+            operation: 'statement.run', target, mode: 'write', executionMode: 'transaction', statements: [
+                { sql: 'INSERT INTO nontransactional(id,label) VALUES (99,?)', parameters: [{ type: 'text', value: 'first' }] },
+                { sql: "UPDATE items SET label=COALESCE(?, '?')", parameters: withValue ? [{ type: 'null' }] : [] },
+            ],
+        }, async statement => {
+            writes.push(statement);
+            return { fields: [], rows: [], affectedRows: 1 };
+        });
+        const refused = run(false);
+        await expect(refused).rejects.toMatchObject({ failure: { code: 'invalid_parameters', reason: 'missing_parameter_value' } });
+        expect(writes).toEqual([]);
+        await expect(run(true)).resolves.toMatchObject({ ok: true, results: [{ affectedRows: '1' }, { affectedRows: '1' }] });
+        expect(writes.map(statement => statement.values)).toEqual([['first'], [null]]);
+    });
+
     it('compares samples of the same native MySQL digest generation and refuses a recreated digest', async () => {
         const key = 'app:digest';
         const source = { database: 'app', intervalBasis: { bindingKey: 'fixture', databaseIdentity: 'app', selectionKey: 'statements' } };

@@ -277,12 +277,13 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
                             if (value === undefined) throw invalidParameter();
                             return value;
                         });
-                        if ((savedOperand && !overrides.some(value => value !== undefined)) || (!savedQuery && !inputs.length)) {
-                            return { sql: statementSql, parameters: [] };
-                        }
+                        if (savedOperand && !overrides.some(value => value !== undefined)) return { sql: statementSql, parameters: [] };
                         const values: readonly DatabaseValueV1[] = savedQuery
                             ? bindSavedDatabaseQueryParametersV1({ parameters: overrides }, { ...savedQuery, sql: statementSql }).statement.parameters
-                            : overrides.map(value => value ?? { type: 'text', value: '' });
+                            : overrides.map(value => {
+                                if (!value) throw new PluginError({ code: 'invalid_parameters', message: 'missing_parameter_value' });
+                                return value;
+                            });
                         const parameters = savedOperand ? values : nativeStatementParameters(slots.map(slot => slot.bindIndex), values);
                         return { sql: statementSql, parameters: [...parameters] };
                     });

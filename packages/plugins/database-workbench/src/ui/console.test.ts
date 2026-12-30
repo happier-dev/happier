@@ -296,6 +296,12 @@ it('publishes typed parameter inputs locally and submits them without persisting
     const console = createConsole({ consoleState: () => text, consoleSavedState: () => createConsoleSavedState(), target: () => descriptor,
         statementRanges: sql => [{ start: 0, end: sql.length }], client: { presentDeviceStorageError(error) { throw error; } } }, 'target');
     await console.setText('select $1, $2');
+    // A field nobody filled is no empty text and no NULL: nothing is sent.
+    for (const inputs of [[], [{ type: 'integer' as const, text: '7' }]]) {
+        console.setStatementInputs(0, inputs);
+        expect(await console.run().controller.prepare({ signal: new AbortController().signal })).toBeNull();
+        expect(console.execution.get('run').error).toEqual({ code: 'invalid_parameters', message: 'missing_parameter_value' });
+    }
     console.setStatementInputs(0, [{ type: 'integer', text: 'invalid private value' }]);
     expect(await console.run().controller.prepare({ signal: new AbortController().signal })).toBeNull();
     expect(console.execution.get('run').error).toEqual({ code: 'invalid_parameters', message: 'A parameter does not match its selected type.' });

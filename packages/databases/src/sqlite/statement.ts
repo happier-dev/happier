@@ -32,11 +32,13 @@ export function admitSqliteWorkbenchStatement(sql: string): string {
     return readSqliteWorkbenchStatement(sql).text;
 }
 
-export function sqliteStatementBindings(sql: string): { text: string; namedParameters?: ReadonlyMap<number, string> } {
+export function sqliteStatementBindings(sql: string): { text: string; parameterCount: number; namedParameters?: ReadonlyMap<number, string> } {
     const { text, tokens } = readSqliteWorkbenchStatement(sql);
+    let parameterCount = 0;
     const namedParameters = new Map<number, string>();
     for (const { index, placeholder } of projectDatabaseParameterSlots(sql, 'sqlite', tokens)) {
+        parameterCount = Math.max(parameterCount, index);
         if (!placeholder.startsWith('?')) namedParameters.set(index, placeholder);
     }
-    return namedParameters.size ? { text, namedParameters } : { text };
+    return namedParameters.size ? { text, parameterCount, namedParameters } : { text, parameterCount };
 }

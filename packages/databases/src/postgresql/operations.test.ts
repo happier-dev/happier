@@ -1,7 +1,25 @@
 import { describe, expect, it } from 'vitest';
-import { decodePostgresqlResult, postgresqlParameter, quotePostgresqlIdentifier } from './operations.js';
+import { decodePostgresqlResult, executePostgresqlOperation, postgresqlParameter, quotePostgresqlIdentifier, type PostgresqlCompiledStatement } from './operations.js';
 
 describe('PostgreSQL typed native frames', () => {
+    it('refuses a missing value before sending an earlier sequence change', async () => {
+        const submitted: PostgresqlCompiledStatement[] = [];
+        const run = (withValue: boolean) => executePostgresqlOperation({
+            operation: 'statement.run', target: { kind: 'connection', ownerAccountId: 'a', connectionId: 's' },
+            mode: 'write', executionMode: 'transaction', statements: [
+                { sql: "SELECT setval('items_id_seq', $1::bigint)", parameters: [{ type: 'integer', value: '10' }] },
+                { sql: "UPDATE items SET note=COALESCE($1, $1, '$2')", parameters: withValue ? [{ type: 'null' }] : [] },
+            ],
+        }, async statement => {
+            submitted.push(statement);
+            return { fields: [], rows: [], command: 'UPDATE', rowCount: 1 };
+        });
+        await expect(run(false)).rejects.toMatchObject({ failure: { code: 'invalid_parameters', reason: 'missing_parameter_value' } });
+        expect(submitted).toEqual([]);
+        await expect(run(true)).resolves.toMatchObject({ ok: true });
+        expect(submitted.map(statement => statement.values)).toEqual([['10'], [null]]);
+    });
+
     it('keeps duplicate labels, SQL NULL, empty text, JSON null and exact native numbers distinct', () => {
         const fields = [
             { name: 'same', dataTypeID: 20 }, { name: 'same', dataTypeID: 25 },

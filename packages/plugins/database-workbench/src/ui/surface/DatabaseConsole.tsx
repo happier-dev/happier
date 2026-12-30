@@ -234,19 +234,21 @@ function ConsoleResult(
       </ContentInset>
     );
   if (last.columns.length === 0) {
+    const counts = result.results.flatMap(({ affectedRows }) => affectedRows === undefined ? [] : [BigInt(affectedRows)]);
+    const changed = counts.length ? String(counts.reduce((total, count) => total + count)) : undefined;
     return (
       <ContentInset>
         <RunSummary
           translate={props.translate}
           durationMs={last.durationMs}
           label={
-            last.affectedRows === '1'
+            changed === '1'
               ? props.translate('plugins.database.console.affectedOne', '1 row changed')
-              : last.affectedRows !== undefined
+              : changed !== undefined
               ? props.translate(
                   'plugins.database.console.affected',
                   '{count} rows changed',
-                  { count: last.affectedRows },
+                  { count: changed },
                 )
               : props.translate('plugins.database.console.done', 'Done')
           }
@@ -497,6 +499,10 @@ function DatabaseConsoleBody(props: Readonly<{
       ? translate('plugins.database.console.ownTransaction', 'The Console runs every statement in a transaction of its own, so this one can’t run here.')
     : refusedReason === 'incomplete_sql_input'
       ? translate('plugins.database.console.incompleteSql', 'This SQL isn’t complete. Look for an open quote or comment.')
+    : error?.code === 'invalid_parameters'
+      ? error.message === 'missing_parameter_value'
+        ? translate('plugins.database.console.parameterMissing', 'Fill in every value first, or choose NULL for an empty one.')
+        : translate('plugins.database.console.parameterMismatch', 'A value doesn’t fit the type chosen for it.')
     // The answer was lost: a read changed nothing, a write may have. The cause itself stays in the details.
     : error?.outcomeUnknown ? error.sentAsWrite
       ? translate('plugins.database.failure.database_outcome_unknown',

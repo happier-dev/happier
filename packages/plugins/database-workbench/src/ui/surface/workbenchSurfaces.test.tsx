@@ -5909,7 +5909,7 @@ describe('Database workbench surfaces', () => {
       { columns, rows: [row('WINTER', 'last')], completeness: { complete: true } },
       { columns, rows: [row('ONLY', 'one')], completeness: { complete: true } },
       { columns, rows: [], completeness: { complete: true } },
-      { columns: [], rows: [], affectedRows: '3', completeness: { complete: true } },
+      ['1', '2'].map(affectedRows => ({ columns: [], rows: [], affectedRows, completeness: { complete: true } })),
     ];
     const saved: { fileName: string; source: { text: string } }[] = [];
     const actions = createPluginUiActionControlTestHost(async request => {
@@ -5918,7 +5918,7 @@ describe('Database workbench surfaces', () => {
         return { ok: true, result: null };
       }
       return { ok: true, result: projectNativeJsonValueForTransport(DatabaseOperationResultV1Schema.parse(
-        { ok: true, operation: 'statement.run', results: [answers.shift()] })) };
+        { ok: true, operation: 'statement.run', results: [answers.shift()].flat() })) };
     });
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'console-export', mountNonce: 'console-export' },

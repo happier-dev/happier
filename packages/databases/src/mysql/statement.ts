@@ -16,6 +16,10 @@ export function mysqlStatementCommits(sql: string, options?: MysqlLexicalOptions
 /** A read stays inside its read-only transaction. A write may also change the schema: the Console says those changes stay.
  * Neither may end the transaction or change the session it runs in. */
 export function admitMysqlWorkbenchStatement(sql: string, options?: MysqlLexicalOptions, mode: 'read' | 'write' = 'read'): string {
+    return readMysqlWorkbenchStatement(sql, options, mode).text;
+}
+
+export function readMysqlWorkbenchStatement(sql: string, options?: MysqlLexicalOptions, mode: 'read' | 'write' = 'read') {
     const { tokens, ranges, hasExecutableComments } = scanSqlStatements(sql, 'mysql', options);
     if (ranges.length !== 1) throw new DatabaseStatementError('unsupported_multi_result');
     // MariaDB skips some MySQL version comments and executes its own. The first
@@ -33,5 +37,5 @@ export function admitMysqlWorkbenchStatement(sql: string, options?: MysqlLexical
         || words.some(word => ['TRANSACTION', 'TRANSACTION_READ_ONLY', 'TX_READ_ONLY', 'AUTOCOMMIT', 'SQL_MODE'].includes(word)));
     if (transaction || implicitCommit || dynamicSql || modeSetting) throw new DatabaseStatementError('mysql_transaction_control');
     if (mode === 'read' && selfCommitting.has(first)) throw new DatabaseStatementError('statement_changes_database');
-    return sql.slice(ranges[0]!.start, ranges[0]!.end);
+    return { text: sql.slice(ranges[0]!.start, ranges[0]!.end), tokens };
 }

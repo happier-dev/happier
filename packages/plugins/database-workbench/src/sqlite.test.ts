@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
-import type { DatabaseCellReadInputV1, DatabaseOperationInputV1, DatabaseTargetV1 } from '@happier-dev/plugin-sdk/database';
+import type { DatabaseCellReadInputV1, DatabaseOperationInputV1, DatabaseStatementV1, DatabaseTargetV1 } from '@happier-dev/plugin-sdk/database';
 import { DatabaseOperationResultV1Schema, DatabaseTargetV1Schema } from '@happier-dev/plugin-sdk/database';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/protocol/actions/externalActionLimits';
 import { openSqliteConnection, type SqliteConnection } from './sqlite.js';
@@ -458,6 +458,43 @@ describe('SQLite selected-file operations', () => {
                 ...(constraint ? { constraint } : {}) } });
         expect(result).not.toHaveProperty('cause.message', expect.stringContaining('reserved'));
         if (!constraint) expect(result).not.toHaveProperty('cause.constraint');
+    });
+
+    it('refuses a write run with an unbound value and accepts an explicit null on retry', async () => {
+        const { execute } = await fixture();
+        const run = (parameters: DatabaseStatementV1['parameters']) => execute({
+            operation: 'statement.run', target, mode: 'write', executionMode: 'transaction', statements: [
+                { sql: 'UPDATE records SET label=?1 WHERE id=2', parameters: [{ type: 'text', value: 'changed' }] },
+                { sql: 'UPDATE records SET label=?1 WHERE id=3', parameters },
+            ],
+        });
+        const read = () => execute({ operation: 'statement.run', target, mode: 'read',
+            statement: { sql: 'SELECT label FROM records WHERE id IN (2,3) ORDER BY id', parameters: [] } });
+
+        const refused = await run([]);
+        expect(await read()).toMatchObject({ ok: true, results: [{ rows: [
+            { cells: [{ type: 'text', value: 'two' }] }, { cells: [{ type: 'text', value: 'three' }] },
+        ] }] });
+        expect(refused).toMatchObject({ ok: false, code: 'invalid_parameters', reason: 'missing_parameter_value' });
+        expect(await execute({ operation: 'statement.run', target, mode: 'write', executionMode: 'transaction', statements: [
+            { sql: 'DELETE FROM nonexistent_table', parameters: [] },
+            { sql: 'UPDATE records SET label=?1 WHERE id=3', parameters: [] },
+        ] })).toMatchObject({ ok: false, code: 'invalid_parameters', reason: 'missing_parameter_value' });
+        expect(await run([{ type: 'null' }])).toMatchObject({ ok: true });
+        expect(await read()).toMatchObject({ ok: true, results: [{ rows: [
+            { cells: [{ type: 'text', value: 'changed' }] }, { cells: [{ type: 'null' }] },
+        ] }] });
+    });
+
+    it('refuses an unbound read and accepts one empty string for a repeated slot', async () => {
+        const { execute } = await fixture(true);
+        const run = (parameters: DatabaseStatementV1['parameters']) => execute({
+            operation: 'statement.run', target, mode: 'read', statement: { sql: 'SELECT ?1, ?1', parameters },
+        });
+        expect(await run([])).toMatchObject({ ok: false, code: 'invalid_parameters' });
+        expect(await run([{ type: 'text', value: '' }])).toMatchObject({ ok: true, results: [{ rows: [
+            { cells: [{ type: 'text', value: '' }, { type: 'text', value: '' }] },
+        ] }] });
     });
 
     it('applies changes atomically and rolls back earlier writes on optimistic conflicts and statement failures', async () => {

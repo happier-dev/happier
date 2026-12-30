@@ -37,6 +37,10 @@ export function normalizePostgresqlStatement(sql: string, observe?: StatementObs
 /** The engine enforces read/write effects; this boundary only keeps a console
  * statement inside its caller-owned transaction and transaction mode. */
 export function admitPostgresqlWorkbenchStatement(sql: string): string {
+    return readPostgresqlWorkbenchStatement(sql).text;
+}
+
+export function readPostgresqlWorkbenchStatement(sql: string) {
     const tokens: PostgresqlLexicalToken[] = [];
     const scanner = psqlInputScanner('query', { token: token => tokens.push(token) });
     scanner.write(sql, true);
@@ -54,5 +58,5 @@ export function admitPostgresqlWorkbenchStatement(sql: string): string {
             || (first === 'RESET' && words[1] === 'ALL');
     }
     if (escaped) throw new PostgresqlInputError('unsupported_action', 'postgresql_transaction_control');
-    return statement;
+    return { text: statement, tokens };
 }
