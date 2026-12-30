@@ -3947,7 +3947,7 @@ export class ApiMachineClient {
         } finally { await closeFilesystemEffectAfterResult(channel.dispose, context.actionRequestId); }
     }
 
-    async saveReviewedBrowserHar(input: Readonly<{ recordingFile: string; bytes: string }>, context: RpcActionExecutorContext) {
+    async saveReviewedBrowserHar(input: import('@/daemon/browser/diagnostics/saveHar').ReviewedHarFileInput, context: RpcActionExecutorContext) {
         const { harFailure, writeReviewedHar } = await import('@/daemon/browser/diagnostics/saveHar');
         if (context.workspaceWrites === 'deny') return harFailure('access_denied');
         const signal = context.signal ?? new AbortController().signal;

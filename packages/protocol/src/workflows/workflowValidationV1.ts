@@ -3,6 +3,8 @@ import { WorkflowStarterOriginV1Schema } from './workflowStarterOriginV1.js';
 import { WORKFLOW_SESSION_CONTEXT_FIELD_TYPES_V1 } from './workflowReferenceV1.js';
 import { declaresWorkflowReadingReportV1, isWorkflowReadingReportActionV1,
   WORKFLOW_READING_RESULT_FIELD_V1 } from './workflowReportDeclarationV1.js';
+import { BROWSER_REQUEST_RULES_ACTION_IDS_V1 } from '../actions/actionIdsBrowser.js';
+import { BrowserRequestRulesV1Schema } from '../browser/requestRules/v1.js';
 import { readWorkflowBrowserDefaultFieldsV1 } from '../actions/specs/browser.js';
 import { resolveAutomationEventFilterScalarLeafV1, resolveAutomationEventPayloadSchemaPathV1 } from '../automations/automationEventV1.js';
 import type { WorkflowTriggerEventDeclarationV1 } from './workflowTriggerEventReferenceV1.js';
@@ -390,6 +392,7 @@ type ScopeLevel = Readonly<{
 
 type WalkState = {
   readonly definition: WorkflowDefinitionV1;
+  readonly allowOutsideServiceRecording?: boolean;
   readonly triggerEvents?: readonly WorkflowTriggerEventDeclarationV1[];
   readonly issues: WorkflowValidationIssue[];
   readonly seenIds: Map<string, string>;
@@ -1045,6 +1048,17 @@ function validateLeafInputContract(
     } else deferredFields.add(field);
   }
   if (leaf.kind === 'action') {
+    if (leaf.actionId === BROWSER_REQUEST_RULES_ACTION_IDS_V1.set) {
+      const rules = BrowserRequestRulesV1Schema.safeParse(values.rules).data;
+      if (rules?.services.some(service => service.record !== undefined)
+        && (!state.allowOutsideServiceRecording || state.definition.purpose !== 'suite'
+          || Object.hasOwn(leaf.input, 'browserSessionId')
+          || !state.definition.blocks.some(block => block.kind === 'group' && block.purpose === 'setup'
+            && block.body.some(child => child.id === leaf.id)))) {
+        state.issues.push(issue('invalid_input', joinPath(path, 'input', 'rules'),
+          'Outside service recordings must be started for one Run.', leaf.id));
+      }
+    }
     const spec = findActionSpec(leaf.actionId);
     if (!spec) return; // Contributed contracts are resolved by the admission materializer.
     for (const field of Object.keys(spec.contextualDefaults ?? {})) {
@@ -1481,6 +1495,7 @@ function validateFinalOutput(state: WalkState, definition: WorkflowDefinitionV1)
 }
 
 export type ValidateWorkflowDefinitionOptions = Readonly<{
+  allowOutsideServiceRecording?: boolean;
   triggerEvents?: readonly WorkflowTriggerEventDeclarationV1[];
   /** Trusted host context; used only when the definition supplies no effective value. */
   context?: WorkflowIngressContextV1;
@@ -1533,22 +1548,23 @@ export function validateWorkflowDefinition(
       return { valid: false, issues: [...normalized.issues, ...targetIssues], targetValidation };
     }
     const structural = new Set(normalized.issues.map((entry) => entry.path));
-    const semantic = collectSemanticIssues(reparsed.definition, options.triggerEvents).filter((entry) => !structural.has(entry.path));
+    const semantic = collectSemanticIssues(reparsed.definition, options).filter((entry) => !structural.has(entry.path));
     return { valid: false, issues: [...normalized.issues, ...semantic, ...targetIssues], targetValidation };
   }
 
   const definition = normalized.definition;
-  const issues = [...collectSemanticIssues(definition, options.triggerEvents), ...targetIssues];
+  const issues = [...collectSemanticIssues(definition, options), ...targetIssues];
   const valid = issues.every((entry) => entry.severity !== 'error');
   return { valid, normalizedDefinition: definition, issues, targetValidation };
 }
 
 /** The canonical semantic walk over a parsed definition: inputs, ids, blocks, final output. */
-function collectSemanticIssues(definition: WorkflowDefinitionV1, triggerEvents?: readonly WorkflowTriggerEventDeclarationV1[]): WorkflowValidationIssue[] {
+function collectSemanticIssues(definition: WorkflowDefinitionV1, options: ValidateWorkflowDefinitionOptions): WorkflowValidationIssue[] {
   const invocationBlocks = workflowDefinitionInvocationBlocksV1(definition);
   const state: WalkState = {
     definition,
-    triggerEvents,
+    allowOutsideServiceRecording: options.allowOutsideServiceRecording,
+    triggerEvents: options.triggerEvents,
     issues: [],
     seenIds: new Map<string, string>(),
     workflowInputByName: new Map(definition.inputs.map((declared) => [declared.name, declared])),

@@ -1,7 +1,10 @@
 import { createMaskedBrowserHar, type BrowserHarExchange } from '@happier-dev/protocol/browser/diagnostics/egress/har';
+import { configuration } from '@/configuration';
+import type { WorkflowAnswerRecordingV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import type { SaveReviewedHar } from '../../diagnostics/saveHar';
 import type { SurfaceInputControl } from '../../../surfaces/inputControl';
 import type {
-    BrowserSidecarCdpEventNotification, BrowserSidecarCdpPageHandle, BrowserSidecarContextCaptureSurface,
+    BrowserSidecarCdpCommandScope, BrowserSidecarCdpEventNotification, BrowserSidecarCdpPageHandle, BrowserSidecarContextCaptureSurface,
 } from '../controlAdapter';
 import { headersField } from './cdpEventSource';
 import { readSidecarNetworkBody } from './requestDetails';
@@ -41,16 +44,20 @@ export type BrowserSidecarHarSurface = Readonly<{
     browserForOwner(owner: string): string | undefined;
 }>;
 
-export async function beginBrowserHarRecording(input: Readonly<{
-    origins: readonly string[];
+type CaptureInput = Readonly<{
     capture: BrowserSidecarContextCaptureSurface;
     views: readonly View[];
     resolveInputControl(view: View): SurfaceInputControl | undefined;
+}>;
+
+async function beginBrowserHarCapture(input: CaptureInput & Readonly<{
+    matches(address: string): boolean;
+    early?: true;
+    unavailable?(): void;
+    accept(order: number, exchange: BrowserHarExchange): void;
 }>) {
     const { capture } = input;
-    if (!capture.subscribeCdpEvents || !capture.subscribeViewLifecycle) return null;
-    const origins = new Set(input.origins);
-    const entries = new Map<number, BrowserHarExchange>();
+    if (!capture.subscribeCdpEvents || !capture.subscribeViewLifecycle || (input.early && !capture.subscribeBeforeNavigation)) return null;
     const requests = new Map<string, Request>();
     const requestExtra = new Map<string, ExtraHeaders>();
     const responseExtra = new Map<string, ExtraHeaders>();
@@ -61,7 +68,6 @@ export async function beginBrowserHarRecording(input: Readonly<{
     let order = 0;
     let partial = false;
     let disposed = false;
-    let reviewed: Promise<ReviewedBrowserHar | null> | undefined;
     const dispatch = (command: Parameters<typeof capture.transport.dispatchPageCommand>[0]) =>
         capture.transport.dispatchPageCommand(command);
 
@@ -80,7 +86,8 @@ export async function beginBrowserHarRecording(input: Readonly<{
         clearOpenRequests();
         await Promise.all(pending);
     }
-    async function bind(view: View) {
+    async function bind(view: View, handle = capture.resolvePageHandle(view), scope?: BrowserSidecarCdpCommandScope) {
+        if (!handle?.sessionId || disposed) return false;
         offByView.get(view.viewId)?.();
         const control = input.resolveInputControl(view);
         if (control) {
@@ -88,11 +95,10 @@ export async function beginBrowserHarRecording(input: Readonly<{
             offByView.set(view.viewId, control.registerConfidentialityDrain(drain));
             held();
         }
-        const handle = capture.resolvePageHandle(view);
-        if (!handle?.sessionId) return false;
+        if (input.early && handles.has(handle.sessionId)) return true;
         handles.set(handle.sessionId, handle);
         try {
-            await dispatch({ ...handle, method: 'Network.enable' });
+            await dispatch({ ...scope, ...handle, method: 'Network.enable' });
             return true;
         } catch {
             partial = true;
@@ -116,7 +122,7 @@ export async function beginBrowserHarRecording(input: Readonly<{
             // These CDP commands were already dispatched at loadingFinished. The
             // confidentiality drain waits for them before the secret is entered.
             if (disposed) return;
-            entries.set(request.order, {
+            input.accept(request.order, {
                 url: request.url, method: request.method, startedAtMs: request.startedAtMs,
                 durationMs: Math.max(0, (timestamp - request.timestamp) * 1000), status: response.status,
                 requestHeaders: { ...request.headers, ...firstRequestHeaders },
@@ -134,12 +140,14 @@ export async function beginBrowserHarRecording(input: Readonly<{
         };
     }
     function observe(event: BrowserSidecarCdpEventNotification) {
-        if (!event.method.startsWith('Network.') || !event.sessionId || held()) return;
+        if (disposed || !event.method.startsWith('Network.') || !event.sessionId || held()) return;
         const params = event.params ?? {};
         if (typeof params.requestId !== 'string') return;
         const key = JSON.stringify([event.sessionId, params.requestId]);
         // Chromium also emits Network events for attached targets without a logical view.
-        const handle = handles.get(event.sessionId) ?? { targetId: '', sessionId: event.sessionId };
+        const attached = handles.get(event.sessionId);
+        if (input.early && !attached) return;
+        const handle = attached ?? { targetId: '', sessionId: event.sessionId };
         const request = requests.get(key);
         const timestamp = typeof params.timestamp === 'number' ? params.timestamp : 0;
         switch (event.method) {
@@ -149,9 +157,7 @@ export async function beginBrowserHarRecording(input: Readonly<{
                 const raw = object(params.request);
                 if (typeof raw.url !== 'string' || typeof raw.method !== 'string'
                     || typeof params.wallTime !== 'number') return;
-                let origin: string;
-                try { origin = new URL(raw.url).origin; } catch { return; }
-                if (!origins.has(origin)) {
+                if (!input.matches(raw.url)) {
                     requestExtra.delete(key);
                     responseExtra.delete(key);
                     return;
@@ -207,9 +213,13 @@ export async function beginBrowserHarRecording(input: Readonly<{
             controls.delete(view.viewId);
         }
     });
+    const offBeforeNavigation = input.early ? capture.subscribeBeforeNavigation?.(async (view, handle, scope) => {
+        if (!(await bind(view, handle, scope))) input.unavailable?.();
+    }) : undefined;
     function unsubscribe() {
         offEvents();
         offViews();
+        offBeforeNavigation?.();
         for (const off of offByView.values()) off();
         offByView.clear();
         controls.clear();
@@ -219,33 +229,146 @@ export async function beginBrowserHarRecording(input: Readonly<{
         disposed = true;
         unsubscribe();
         clearOpenRequests();
-        entries.clear();
-        reviewed = undefined;
     }
-    if (!(await Promise.all(input.views.map(bind))).some(Boolean)) {
+    if (!input.early && !(await Promise.all(input.views.map(view => bind(view)))).some(Boolean)) {
         dispose();
         return null;
     }
     return {
-        stop(): Promise<ReviewedBrowserHar | null> {
-            if (disposed) return Promise.resolve(null);
-            if (reviewed) return reviewed;
+        async close() {
+            if (disposed) return true;
             held();
             offEvents();
             offViews();
-            reviewed = (async () => {
-                await Promise.all(pending);
+            offBeforeNavigation?.();
+            await Promise.all(pending);
+            const incomplete = partial || requests.size > 0;
+            dispose();
+            return incomplete;
+        },
+        dispose,
+    };
+}
+
+function reviewHar(entries: readonly BrowserHarExchange[], partial: boolean): ReviewedBrowserHar {
+    const har = createMaskedBrowserHar(entries, partial);
+    return { entries: har.log.entries, partial: har.log._partial, bytes: JSON.stringify(har) };
+}
+
+function inRequestOrder(entries: Map<number, BrowserHarExchange>): BrowserHarExchange[] {
+    return [...entries].sort(([first], [second]) => first - second).map(([, exchange]) => exchange);
+}
+
+export async function beginBrowserHarRecording(input: CaptureInput & Readonly<{ origins: readonly string[] }>) {
+    const origins = new Set(input.origins);
+    const entries = new Map<number, BrowserHarExchange>();
+    const capture = await beginBrowserHarCapture({
+        ...input,
+        matches: address => {
+            try { return origins.has(new URL(address).origin); }
+            catch { return false; }
+        },
+        accept: (order, exchange) => { entries.set(order, exchange); },
+    });
+    if (!capture) return null;
+    let disposed = false;
+    let reviewed: Promise<ReviewedBrowserHar | null> | undefined;
+    return {
+        stop() {
+            if (disposed) return Promise.resolve(null);
+            return reviewed ??= capture.close().then(partial => {
                 if (disposed) return null;
-                unsubscribe();
-                const har = createMaskedBrowserHar([...entries].sort(([first], [second]) => first - second)
-                    .map(([, exchange]) => exchange), partial || requests.size > 0);
-                clearOpenRequests();
+                const review = reviewHar(inRequestOrder(entries), partial);
                 entries.clear();
-                return { entries: har.log.entries, partial: har.log._partial, bytes: JSON.stringify(har) };
-            })();
-            return reviewed;
+                return review;
+            });
         },
         review: () => reviewed,
+        dispose() {
+            disposed = true;
+            capture.dispose();
+            entries.clear();
+            reviewed = undefined;
+        },
+    };
+}
+
+const unavailable = 'browser_request_rules_recording_unavailable';
+type AnswerRecordingOutcome = Exclude<WorkflowAnswerRecordingV1, { status: 'recording' }>;
+
+export function createWorkflowBrowserHarRecording(serviceId: string) {
+    // At most the existing Workspace recording read limit may be retained or published.
+    const maxBytes = configuration.filesDownloadMaxFileBytes;
+    const batches: Map<number, BrowserHarExchange>[] = [];
+    const open = new Set<() => void>();
+    let byteCount = 0;
+    let count = 0;
+    let partial = false;
+    let ended = false;
+
+    function dispose() {
+        ended = true;
+        for (const close of open) close();
+        open.clear();
+        for (const batch of batches) batch.clear();
+        batches.length = 0;
+    }
+
+    return {
+        count: () => count,
+        async attach(input: Omit<CaptureInput, 'views'> & Readonly<{ matches(address: string): boolean }>) {
+            if (ended) return async () => {};
+            const batch = new Map<number, BrowserHarExchange>();
+            batches.push(batch);
+            const capture = await beginBrowserHarCapture({
+                ...input, views: [], early: true, unavailable: dispose,
+                accept(order, exchange) {
+                    if (ended) return;
+                    byteCount += Buffer.byteLength(JSON.stringify(exchange));
+                    if (byteCount >= maxBytes) dispose();
+                    else batch.set(order, exchange);
+                },
+            });
+            if (!capture) {
+                dispose();
+                return async () => {};
+            }
+            if (ended) capture.dispose();
+            else open.add(capture.dispose);
+            let closing: Promise<void> | undefined;
+            return () => closing ??= (async () => {
+                if (!open.has(capture.dispose)) return;
+                const incomplete = await capture.close();
+                open.delete(capture.dispose);
+                if (ended) return;
+                partial ||= incomplete;
+                count += batch.size;
+            })();
+        },
+        async publish(write: (bytes: string) => ReturnType<SaveReviewedHar>): Promise<AnswerRecordingOutcome> {
+            const unsaved = (errorCode: string): AnswerRecordingOutcome => ({ status: 'unsaved', count, errorCode });
+            if (ended || open.size) {
+                dispose();
+                return unsaved(unavailable);
+            }
+            if (count === 0) {
+                dispose();
+                return unsaved('browser_har_no_answers');
+            }
+            try {
+                const { bytes, entries } = reviewHar(batches.flatMap(inRequestOrder), partial);
+                dispose();
+                if (!entries.length) return unsaved('browser_har_no_answers');
+                if (Buffer.byteLength(bytes) >= maxBytes) return unsaved(unavailable);
+                const result = await write(bytes);
+                return 'recordingFile' in result
+                    ? { status: 'saved', file: result.recordingFile, serviceId, count: entries.length }
+                    : unsaved(result.errorCode);
+            } catch {
+                dispose();
+                return unsaved(unavailable);
+            }
+        },
         dispose,
     };
 }

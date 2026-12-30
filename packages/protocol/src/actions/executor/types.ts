@@ -732,6 +732,15 @@ export type ActionExecutorContext = Readonly<{
   /** Host-local Browser ownership ends at the owning Workflow invocation settlement boundary. */
   browserRequestRulesRun?: Readonly<{
     suiteRules?: Readonly<{ browserSessionId: string; rules: BrowserRequestRulesV1 }>;
+    /** Root-owned, host-local outside service recording. */
+    answerRecording?: Readonly<{
+      retain(recording: Readonly<{
+        finish(signal?: AbortSignal): Promise<import('../../workflows/workflowProgressV1.js').WorkflowAnswerRecordingV1>;
+        dispose(): void;
+        count(): number;
+      }>): Promise<boolean>;
+      browserClosed(count: number): Promise<void>;
+    }>;
     automaticBrowser?: {
       pendingOpens: Set<Promise<unknown>>;
       finish?: () => Promise<void>;

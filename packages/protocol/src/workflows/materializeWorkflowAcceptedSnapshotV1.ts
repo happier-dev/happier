@@ -912,7 +912,11 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
   if (!overrides.success) return invalidInput(undefined, overrides.error.issues.map((issue) => ({
     code: 'invalid_input', path: `/roleOverrides/${issue.path.map(String).join('/')}`, message: issue.message, severity: 'error',
   })));
-  const normalized = input.definitionValidation ?? validateWorkflowDefinition(input.definition, { context: input.ingressContext });
+  const normalized = input.definitionValidation ?? validateWorkflowDefinition(input.definition, {
+    context: input.ingressContext,
+    allowOutsideServiceRecording: purpose === 'run' && !replay
+      && input.context.source.kind === 'inline' && input.context.source.sourceArtifactId !== undefined,
+  });
   if (!normalized.valid || !normalized.normalizedDefinition) return invalidDefinition(normalized.issues);
   let root = normalized.normalizedDefinition;
   const keepGoingOriginSessionId = input.context.origin?.originSessionId;

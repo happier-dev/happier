@@ -4,7 +4,7 @@ import {
     BROWSER_VIEW_OPEN_ACTION_ID_V1 as OPEN,
 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { PROJECT_SCRIPT_RUN_ACTION_ID_V1 as SCRIPT } from '@happier-dev/protocol/actions/projectActionIdsV1';
-import { BrowserRequestRulesV1Schema, type BrowserRequestRulesV1 } from '@happier-dev/protocol/browser/requestRules/v1';
+import { BrowserRequestRulesV1Schema, type BrowserAnswerRecordingV1, type BrowserRequestRulesV1 } from '@happier-dev/protocol/browser/requestRules/v1';
 import { BrowserViewTargetV1Schema, type BrowserViewTargetV1 } from '@happier-dev/protocol/browser/target/v1';
 import { BrowserPlatformV1Schema, type BrowserPlatformV1 } from '@happier-dev/protocol/browser/view/v1';
 import { DeploymentRunBranchCreateInputV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
@@ -25,6 +25,10 @@ import { WorkflowMachineCommandInputV1Schema } from '@happier-dev/protocol/workf
 import { listWorkflowSuiteTestsV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
 import { workflowDefinitionInvocationBlocksV1, type WorkflowActionLeafV1, type WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
 
+import type { WorkflowAnswerRecordingV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+
+import { buildWorkflowDefinitionCandidate } from './workflowAuthoring';
+import { updateWorkflowDefinition } from './workflowDefinitionActions';
 import type { WorkflowEditorDraft } from './workflowEditorDraft';
 import {
     insertSuiteTestStep,
@@ -372,6 +376,60 @@ export function setSuiteOutsideServices(draft: WorkflowEditorDraft, services: Su
     }
     const place = setupPlace(next, 'beforeAll');
     return place ? insertWorkflowBlock(place.draft, { list: place.list, index: 0, block }) : draft;
+}
+
+/** Apply the intent only to the definition passed to Start with changes. */
+export function prepareSuiteAnswerRecording(
+    draft: WorkflowEditorDraft, serviceId: string, record: BrowserAnswerRecordingV1,
+): WorkflowEditorDraft | null {
+    if (draft.purpose !== 'suite' || listWorkflowSuiteTestsV1(draft).length === 0) return null;
+    const services = readSuiteStartingState(draft).services;
+    if (!services.some(service => service.id === serviceId)) return null;
+    const changed = setSuiteOutsideServices(draft, services.map(service => {
+        if (service.id !== serviceId) return service;
+        const { answers: _answers, recordingFile: _file, unanswered: _unanswered, ...live } = service;
+        return { ...live, mode: 'passThrough', record };
+    }));
+    return changed === draft ? null : changed;
+}
+
+export function readSuiteAnswerRecording(
+    runState: string, recording: WorkflowAnswerRecordingV1 | null | undefined,
+): WorkflowAnswerRecordingV1 | undefined {
+    if (recording?.status !== 'recording') return recording ?? undefined;
+    switch (runState) {
+        case 'interrupted':
+        case 'outcome_uncertain':
+        case 'succeeded':
+            return { status: 'unsaved', count: recording.count, errorCode: 'browser_har_recording_lost' };
+        case 'failed':
+        case 'cancelled':
+        case 'skipped':
+            return { status: 'unsaved', count: recording.count, errorCode: 'browser_har_run_did_not_pass' };
+        default:
+            return recording;
+    }
+}
+
+export function applySuiteRecordedAnswers(draft: WorkflowEditorDraft, outcome: WorkflowAnswerRecordingV1 | null | undefined): WorkflowEditorDraft {
+    if (outcome?.status !== 'saved') return draft;
+    const services = readSuiteStartingState(draft).services;
+    const service = services.find(item => item.id === outcome.serviceId);
+    if (!service || (service.mode === 'answers' && service.recordingFile === outcome.file)) return draft;
+    const { answers: _answers, record: _record, ...saved } = service;
+    return setSuiteOutsideServices(draft, services.map(item => item === service
+        ? { ...saved, mode: 'answers', recordingFile: outcome.file }
+        : item));
+}
+
+export async function saveSuiteRecordedAnswers(
+    draft: WorkflowEditorDraft,
+    outcome: WorkflowAnswerRecordingV1,
+    save: Omit<Parameters<typeof updateWorkflowDefinition>[0], 'definition'>,
+) {
+    const next = applySuiteRecordedAnswers(draft, outcome);
+    if (next === draft) return;
+    return await updateWorkflowDefinition({ ...save, definition: buildWorkflowDefinitionCandidate(next) });
 }
 
 export function setSuiteSignIn(draft: WorkflowEditorDraft, profile: SuiteSignIn): WorkflowEditorDraft {

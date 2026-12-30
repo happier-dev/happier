@@ -1528,13 +1528,14 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     // not revoke an already-opened count; an observed invalid/unreadable root
     // below still explicitly projects null and fails closed.
     if (raw === undefined || raw === null) return {
-      stepProgress: undefined, stepProgressCurrentness: undefined, resultProvenance: undefined, startWaitReason: undefined, observedAgentTurns: undefined, skippedSummary: undefined,
+      stepProgress: undefined, stepProgressCurrentness: undefined, resultProvenance: undefined, answerRecording: undefined, startWaitReason: undefined, observedAgentTurns: undefined, skippedSummary: undefined,
     };
     const root = record(raw ?? {});
     const parsed = readWorkflowInvocationIndex.safeParse(root.index);
     let stepProgress: WorkflowRunSummaryV1['stepProgress'] = null;
     let stepProgressCurrentness: WorkflowRunSummaryV1['stepProgressCurrentness'] = null;
     let resultProvenance: WorkflowProgressEnvelopeV1['resultProvenance'];
+    let answerRecording: WorkflowRunSummaryV1['answerRecording'] = null;
     let startWaitReason: WorkflowRunSummaryV1['startWaitReason'] = null;
     let observedAgentTurns: WorkflowRunSummaryV1['observedAgentTurns'];
     let skippedSummary: WorkflowRunSummaryV1['skippedSummary'];
@@ -1544,7 +1545,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       if (index.runId === runId && index.parentRecordId === null && index.sequence === '0'
         && index.memberOrdinal === '0' && index.attempt === '0') {
         stepProgressCurrentness = { recordId: index.id, attempt: index.attempt, contentRevision: index.contentRevision };
-        if (!enc) return { stepProgress, stepProgressCurrentness, resultProvenance, startWaitReason, observedAgentTurns, skippedSummary };
+        if (!enc) return { stepProgress, stepProgressCurrentness, resultProvenance, answerRecording, startWaitReason, observedAgentTurns, skippedSummary };
         const opened = openWorkflowProgressSnapshotV1({ ...openMode(enc),
           destinationEnvelopes: root.destinationEnvelopes,
           binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: index.id,
@@ -1555,6 +1556,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         else if (opened.kind === 'available') {
           stepProgress = opened.content.stepProgress ?? null;
           resultProvenance = opened.content.resultProvenance;
+          answerRecording = opened.content.answerRecording ?? null;
           observedAgentTurns = opened.content.observedAgentTurns;
           const reason = opened.content.reason;
           if (errorCode === SAVED_CONTENT_AUTHORSHIP_REQUIRED && reason?.code === errorCode
@@ -1568,7 +1570,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         }
       }
     }
-    return { stepProgress, stepProgressCurrentness, resultProvenance, startWaitReason, observedAgentTurns, skippedSummary, failureCause };
+    return { stepProgress, stepProgressCurrentness, resultProvenance, answerRecording, startWaitReason, observedAgentTurns, skippedSummary, failureCause };
   };
 
   const assertWaitDoesNotOccupyTargetConversation = async (
@@ -1995,7 +1997,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const checkedInline = inputSource.kind === 'inline' && !replaySource
       ? validateWorkflowDefinition(
           inputSource.definition,
-          ingressContext ? { context: ingressContext } : {},
+          { context: ingressContext, allowOutsideServiceRecording: inputSource.sourceArtifactId !== undefined && !testStep },
         )
       : undefined;
     const normalizedInline = checkedInline?.normalizedDefinition;
@@ -5456,6 +5458,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
             let sourceWorkflow: WorkflowRunSummaryV1['sourceWorkflow'];
             let stepProgress: WorkflowRunSummaryV1['stepProgress'] = null;
             let resultProvenance: WorkflowProgressEnvelopeV1['resultProvenance'];
+            let answerRecording: WorkflowRunSummaryV1['answerRecording'] = null;
             let startWaitReason: WorkflowRunSummaryV1['startWaitReason'] = null;
             let observedAgentTurns: WorkflowRunSummaryV1['observedAgentTurns'];
             let skippedSummary: WorkflowRunSummaryV1['skippedSummary'];
@@ -5480,7 +5483,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
                   throw workflowError('content_unavailable');
                 }
                 if (resolved.kind !== 'available') throw workflowError(resolved.reason);
-                ({ stepProgress, stepProgressCurrentness, resultProvenance, startWaitReason, observedAgentTurns, skippedSummary } = openRootProgress(run,
+                ({ stepProgress, stepProgressCurrentness, resultProvenance, answerRecording, startWaitReason, observedAgentTurns, skippedSummary } = openRootProgress(run,
                   rootProgressByRunId[run.id], resolved.encryption, census.ownerAccountId));
                 const rawEnvelope = acceptedEnvelopesByRunId[run.id];
                 const rawDisplay = displayEnvelopesByRunId[run.id];
@@ -5639,7 +5642,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
               rowReviewsIncomplete,
               rowInvocationProvenance,
               rowActiveWaits,
-              row: activity ? activityRun : { ...publicRun, origin, where, startedBy, stepProgress, stepProgressCurrentness, startWaitReason, heldStep,
+              row: activity ? activityRun : { ...publicRun, origin, where, startedBy, stepProgress, stepProgressCurrentness, answerRecording, startWaitReason, heldStep,
                 ...(run.state === 'skipped' && observedAgentTurns !== undefined ? { observedAgentTurns } : {}),
                 ...(skippedSummary === undefined ? {} : { skippedSummary }),
                 ...(sourceSavedBy ? { sourceSavedBy } : {}),
@@ -5830,7 +5833,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           : args.context.workflowRunUsageMode === 'summary_only'
             ? undefined
             : await readRunUsage(args.input.runId, { accountId, enc }, args.context.signal, historyOnly ? true : undefined);
-      const { stepProgress, stepProgressCurrentness, startWaitReason, observedAgentTurns, skippedSummary, failureCause } = openRootProgress(
+      const { stepProgress, stepProgressCurrentness, answerRecording, startWaitReason, observedAgentTurns, skippedSummary, failureCause } = openRootProgress(
         { id: args.input.runId, state: snapshot.run.state }, snapshot.rootProgress, enc, accountId, snapshot.run.errorCode);
       const heldStep = snapshot.heldProgress === undefined ? undefined
         : projectHeldStep(snapshot.heldProgress, args.input.runId, accountId, enc, path => authoredStepContext(accepted, path));
@@ -5864,7 +5867,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
             seededFromRunId: testSource.seededFromRunId, sourceAttemptId: testSource.sourceAttemptId,
           } }),
         } }),
-        run: { ...snapshot.run, origin: projectAcceptedOrigin('origin' in accepted ? accepted.origin : undefined, snapshot.run.origin), stepProgress, stepProgressCurrentness, startWaitReason,
+        run: { ...snapshot.run, origin: projectAcceptedOrigin('origin' in accepted ? accepted.origin : undefined, snapshot.run.origin), stepProgress, stepProgressCurrentness, answerRecording, startWaitReason,
           observedAgentTurns: snapshot.run.state === 'skipped' ? observedAgentTurns : undefined,
           skippedSummary,
           ...(heldStep === undefined ? {} : { heldStep }) },

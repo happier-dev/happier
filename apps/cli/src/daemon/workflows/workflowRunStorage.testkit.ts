@@ -475,15 +475,17 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
         if (!row) throw notFound();
         const observedSettlement = ['completed', 'failed', 'cancelled', 'needs_attention', 'waiting_for_review'].includes(String(operation.lifecycle))
           || operation.lifecycle === 'outcome_uncertain' && canObserveLostWorkflowActionOperationV1(row.index.lifecycle);
+        const terminalAnswerRecording = operation.resolution === 'root_answer_recording';
         if (operation.expectedRevision !== undefined) {
           expectRevision();
-          if (operation.parentAttempt !== undefined || state !== 'interrupted') throw storageError('currentness_conflict');
-          if (operation.resolution === 'root_list_progress') {
+          if (operation.parentAttempt !== undefined || state !== (terminalAnswerRecording ? 'succeeded' : 'interrupted')) throw storageError('currentness_conflict');
+          if (terminalAnswerRecording || operation.resolution === 'root_list_progress') {
+            if (terminalAnswerRecording && operation.lifecycle !== 'completed') throw storageError('invalid_input');
             if (row.index.parentRecordId !== null || row.index.sequence !== '0' || row.index.memberOrdinal !== '0'
               || row.index.attempt !== '0' || operation.lifecycle !== operation.expectedLifecycle) throw storageError('invalid_input');
           } else if (operation.resolution !== 'observed_terminal_execution'
             || !observedSettlement) throw storageError('invalid_input');
-        } else if (operation.resolution === 'root_list_progress') throw storageError('invalid_input');
+        } else if (terminalAnswerRecording || operation.resolution === 'root_list_progress') throw storageError('invalid_input');
         if (row.index.lifecycle !== operation.expectedLifecycle) throw storageError('currentness_conflict');
         if (row.index.attempt !== operation.invocationAttempt) throw storageError('currentness_conflict');
         if (row.index.contentRevision !== operation.expectedContentRevision) throw storageError('currentness_conflict');
@@ -497,7 +499,7 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
               || (operation.expectedLifecycle === 'outcome_uncertain' && operation.lifecycle === 'outcome_uncertain')
               || ((operation.lifecycle === 'failed' || operation.lifecycle === 'cancelled')
                 && isTerminalAutomationRunStateV3(state)));
-        if (isTerminalWorkflowInvocationLifecycleV1(row.index.lifecycle)
+        if (isTerminalWorkflowInvocationLifecycleV1(row.index.lifecycle) && !terminalAnswerRecording
           && !(row.index.lifecycle === 'outcome_uncertain' && resolvesObservedTerminal)) {
           throw storageError('currentness_conflict');
         }

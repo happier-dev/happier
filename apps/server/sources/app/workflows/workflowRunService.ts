@@ -4098,10 +4098,10 @@ type WorkflowInvocationFactParams = Readonly<{
     cancelCleanup?: true;
 } & (
     | { parentAttempt: number; expectedRevision?: never; resolution?: "observed_terminal_execution" }
-    | { expectedRevision: number; parentAttempt?: never; resolution: "observed_terminal_execution" | "root_list_progress" }
+    | { expectedRevision: number; parentAttempt?: never; resolution: "observed_terminal_execution" | "root_list_progress" | "root_answer_recording" }
 )> & WorkflowLifecyclePoolInput;
 
-/** Commit a claimed fact, terminal observation, or exact root projection on the assigned interrupted Run. */
+/** Commit the current worker fact, terminal observation, or exact root projection. */
 export async function commitWorkflowInvocationFact(params: WorkflowInvocationFactParams,
     prepareLifecyclePools?: () => Promise<WorkflowLifecyclePoolSelections>): Promise<ReturnType<typeof WorkflowInvocationFactResultV1Schema.parse>> {
     const observation = params.expectedRevision !== undefined;
@@ -4115,7 +4115,12 @@ export async function commitWorkflowInvocationFact(params: WorkflowInvocationFac
     const expectedAttention = isWorkflowInvocationInAttentionV1({ lifecycle: params.expectedLifecycle });
     const requestsAttention = isWorkflowInvocationInAttentionV1({ lifecycle: params.lifecycle, waitDateOnly: params.waitDateOnly });
     const inputDeliverable = params.expectedLifecycle !== "admitting" && params.lifecycle === "admitting";
-    const rootProjection = params.resolution === "root_list_progress";
+    const terminalAnswerRecording = params.resolution === "root_answer_recording";
+    const rootProjection = terminalAnswerRecording || params.resolution === "root_list_progress";
+    if (terminalAnswerRecording && (params.expectedLifecycle !== "completed" || params.lifecycle !== "completed"
+        || params.cancelCleanup || params.discussionRound || params.destinationWrites?.length)) {
+        throw new WorkflowRunServiceError("invalid_input");
+    }
     const parentCurrentness = observation ? params.expectedRevision : params.parentAttempt;
     if (typeof parentCurrentness !== "number" || !Number.isSafeInteger(parentCurrentness)
         || parentCurrentness < 0
@@ -4156,7 +4161,11 @@ export async function commitWorkflowInvocationFact(params: WorkflowInvocationFac
             || rootProgress.expectedContentRevision < 0n || rootProgress.expectedContentRevision > MAX_DATABASE_BIGINT)) {
             throw new WorkflowRunServiceError("invalid_input");
         }
-        const parentWhere = observation ? workflowInvocationObservationRunWhere({ accountId: params.accountId,
+        const parentWhere = terminalAnswerRecording ? {
+            id: params.runId, accountId: params.accountId, revision: parentCurrentness, state: "succeeded",
+            claimedByMachineId: params.machineId, assignments: { some: { machineId: params.machineId } },
+        } satisfies Prisma.AutomationRunWhereInput
+            : observation ? workflowInvocationObservationRunWhere({ accountId: params.accountId,
             runId: params.runId, machineId: params.machineId, expectedRevision: parentCurrentness })
             : inputAdmission ? workflowInputAdmissionWhere({
                 accountId: params.accountId, runId: params.runId, machineId: params.machineId,
@@ -4226,7 +4235,7 @@ export async function commitWorkflowInvocationFact(params: WorkflowInvocationFac
             if (destinationWrites.length) throw new WorkflowRunServiceError("invalid_input");
             return await acknowledge(current, run.revision);
         }
-        if (isTerminalWorkflowInvocationLifecycleV1(current.lifecycle)
+        if (isTerminalWorkflowInvocationLifecycleV1(current.lifecycle) && !terminalAnswerRecording
             && !(current.lifecycle === "outcome_uncertain" && resolvesObservedTerminal)) {
             throw new WorkflowRunServiceError("currentness_conflict");
         }

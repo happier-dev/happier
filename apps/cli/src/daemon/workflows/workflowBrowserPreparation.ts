@@ -79,12 +79,15 @@ export function createWorkflowBrowserPreparations(
     }
     return false;
   }
-  function record(scope: BrowserPreparationScope, row: BrowserPreparationRow) {
+  function record(scope: BrowserPreparationScope, row: BrowserPreparationRow, restored = false) {
     const { execution } = row;
     if (execution?.kind !== 'action' || execution.actionId !== BROWSER_REQUEST_RULES_ACTION_IDS_V1.set) return;
     const browserSessionId = projectExternalActionBrowserSessionIdV1(execution.actionId, execution.input);
     if (!browserSessionId) return;
-    const own = execution.input.rules === null ? null : BrowserRequestRulesV1Schema.parse(execution.input.rules);
+    let own = execution.input.rules === null ? null : BrowserRequestRulesV1Schema.parse(execution.input.rules);
+    if (restored && own) {
+      own = { ...own, services: own.services.map(({ record: _record, ...service }) => service) };
+    }
     const inherited = scope.inherited?.rules;
     const rules = inherited ? mergeBrowserRequestRulesV1(inherited, own) : own;
     const preparation = { recordId: row.recordId, browserSessionId, rules };
@@ -120,7 +123,7 @@ export function createWorkflowBrowserPreparations(
         }
         key = parent.parentKey;
       }
-      if (active) record(owners.reduce((scope, key) => enter(key, scope), root), row);
+      if (active) record(owners.reduce((scope, key) => enter(key, scope), root), row, true);
     }
   }
   async function scopeOf(rows: BrowserPreparationRows, parentKey?: string) {

@@ -4,6 +4,8 @@ import { parseActionExecuteFailure, projectActionExecuteFailure } from '@happier
 import type { ActionExecuteFailure, ActionExecutorContext, BrowserRequestRulesV1 } from '@happier-dev/protocol';
 import { BrowserRequestRulesV1Schema, hasBrowserRequestRulesV1, mergeBrowserRequestRulesV1 } from '@happier-dev/protocol/browser/requestRules/v1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { createWorkflowBrowserHarRecording } from './diagnostics/har';
+import type { ReviewedHarFileInput, SaveReviewedHar } from '../diagnostics/saveHar';
 import { createPreparedBrowserRequests, materializeBrowserRequestRules, type PreparedBrowserRequests } from './preparedRequests';
 
 export type BrowserRequestRulesOwner = ReturnType<typeof createBrowserRequestRulesOwner>;
@@ -12,7 +14,13 @@ export function createBrowserRequestRulesOwner(input: {
     isOpen: (browserSessionId: string) => boolean;
     stop: (browserSessionId: string) => Promise<void>;
 }) {
+    type Recording = {
+        serviceId: string;
+        har: ReturnType<typeof createWorkflowBrowserHarRecording>;
+        browserClosed(count: number): Promise<void>;
+    };
     type ActivePolicy = PreparedBrowserRequests & {
+        recording?: Recording;
         materialized: BrowserRequestRulesV1;
         inheritedBy?: object;
         matchesRules(expected: BrowserRequestRulesV1): boolean;
@@ -29,10 +37,10 @@ export function createBrowserRequestRulesOwner(input: {
         const suite = active(inheritance.browserSessionId);
         return suite?.matchesRules(inheritance.rules) ? suite : undefined;
     }
-    function install(browserSessionId: string, rules: BrowserRequestRulesV1, materialized: BrowserRequestRulesV1, retain?: Run['retain'], inheritedBy?: object) {
+    function install(browserSessionId: string, rules: BrowserRequestRulesV1, materialized: BrowserRequestRulesV1, retain?: Run['retain'], inheritedBy?: object, recording?: Recording) {
         const policy = {
             ...createPreparedBrowserRequests(materialized),
-            materialized, inheritedBy,
+            materialized, inheritedBy, recording,
             // Compare the Set's input before expanding recording files.
             matchesRules: (expected: BrowserRequestRulesV1) => sameStrictJsonValue(rules, expected),
         };
@@ -57,7 +65,7 @@ export function createBrowserRequestRulesOwner(input: {
             const child = active(childBrowserId);
             if (child) return child.inheritedBy === owner && child.matchesRules(expected);
             if (input.isOpen(childBrowserId)) return false;
-            install(childBrowserId, rules, materialized, retainChild, owner);
+            install(childBrowserId, rules, materialized, retainChild, owner, recording);
             return true;
         });
     }
@@ -66,11 +74,15 @@ export function createBrowserRequestRulesOwner(input: {
             readRecording: (path: string) => Promise<Uint8Array>;
             retainForRun?: Run['retain'];
             suiteRules?: Run['suiteRules'];
+            answerRecording?: Run['answerRecording'];
+            saveRecording?: (input: ReviewedHarFileInput, signal?: AbortSignal) => ReturnType<SaveReviewedHar>;
             signal?: AbortSignal;
         }) {
             if (input.isOpen(browserSessionId)) return fail('browser_request_rules_browser_open');
             const inherited = options.suiteRules;
             const suiteRules = inherited?.rules;
+            const selected = rules?.services.find(service => service.record !== undefined);
+            if (selected && (!options.answerRecording || !options.saveRecording || inherited)) return unsupported();
             const preparedSuite = inherited && hasBrowserRequestRulesV1(inherited.rules) ? inherited : undefined;
             const suite = preparedSuite && readSuite(preparedSuite);
             if (preparedSuite && !suite) return unsupported();
@@ -78,7 +90,7 @@ export function createBrowserRequestRulesOwner(input: {
             const materializedSuite = suite?.materialized ?? suiteRules;
             if (!rules) {
                 if (suiteRules && materializedSuite) {
-                    install(browserSessionId, suiteRules, materializedSuite, options.retainForRun);
+                    install(browserSessionId, suiteRules, materializedSuite, options.retainForRun, undefined, suite?.recording);
                     return { ok: true as const };
                 }
                 policies.delete(browserSessionId);
@@ -99,8 +111,23 @@ export function createBrowserRequestRulesOwner(input: {
             if (preparedSuite && suite !== readSuite(preparedSuite)) return unsupported();
             const effective = suiteRules ? mergeBrowserRequestRulesV1(suiteRules, rules) : rules;
             if (suiteRules && !BrowserRequestRulesV1Schema.safeParse(effective).success) return unsupported();
+            let recording = suite?.recording;
+            const intent = selected?.record;
+            const { answerRecording, saveRecording } = options;
+            if (selected && intent && answerRecording && saveRecording) {
+                const har = createWorkflowBrowserHarRecording(selected.id);
+                const retained = await answerRecording.retain({
+                    count: har.count,
+                    dispose: har.dispose,
+                    finish: signal => har.publish(bytes => saveRecording({
+                        recordingFile: intent.file, expectedHash: intent.expectedHash, bytes,
+                    }, signal)),
+                });
+                options.signal?.throwIfAborted();
+                if (retained) recording = { serviceId: selected.id, har, browserClosed: answerRecording.browserClosed };
+            }
             install(browserSessionId, effective, materializedSuite ? mergeBrowserRequestRulesV1(materializedSuite, materialized) : materialized,
-                options.retainForRun);
+                options.retainForRun, undefined, recording);
             return { ok: true as const };
         },
         read(browserSessionId: string) {

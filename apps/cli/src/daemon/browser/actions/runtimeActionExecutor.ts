@@ -230,6 +230,9 @@ async function executeBrowserControlAction(
         return inherit(target, rules, retain, frame);
       })),
       suiteRules: run?.suiteRules,
+      answerRecording: run?.answerRecording,
+      saveRecording: control.saveReviewedHar && ((input, signal) =>
+        control.saveReviewedHar!(input, { ...args.context, signal })),
       readRecording: async path => {
         if (run) {
           const { directory, machineId } = run.workspace;

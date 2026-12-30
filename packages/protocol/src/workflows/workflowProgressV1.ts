@@ -316,6 +316,7 @@ export const WorkflowRunSummaryV1Schema = lazyZodSchema(() => z.strictObject({
   startedBy: zMini.optional(zMini.nullable(WorkflowRunStartedByV1Schema)),
   stepProgress: z.optional(z.nullable(WorkflowRunStepProgressV1Schema)),
   stepProgressCurrentness: z.optional(z.nullable(WorkflowRunStepProgressCurrentnessV1Schema)),
+  answerRecording: z.optional(z.nullable(WorkflowAnswerRecordingV1Schema)),
   /** Opened root progress. Null clears the wait; omission supplies no root observation. */
   startWaitReason: z.optional(z.nullable(z.literal(WORKFLOW_RUN_MACHINE_START_CAPACITY_WAIT_V1))),
   /** Authorized attention-list projection; null clears a hold, omission preserves a prior observation. */
@@ -790,6 +791,16 @@ export const WORKFLOW_CODE_RUNTIME_PROBE_PHASE_V1 = 'workflow.code.runtime_probe
 export const WORKFLOW_CODE_TIMEOUT_PHASE_V1 = 'workflow.code.timeout';
 export const WORKFLOW_CODE_TIMEOUT_BEFORE_POSSIBLE_REPLY_V1 = 'before_possible_reply';
 
+export const WorkflowAnswerRecordingV1Schema = lazyZodSchema(() => {
+  const count = z.number().check(z.int(), z.nonnegative());
+  return z.discriminatedUnion('status', [
+    z.strictObject({ status: z.literal('recording'), count }),
+    z.strictObject({ status: z.literal('saved'), count, serviceId: z.string(), file: z.string() }),
+    z.strictObject({ status: z.literal('unsaved'), count, errorCode: z.string() }),
+  ]);
+});
+export type WorkflowAnswerRecordingV1 = z.infer<typeof WorkflowAnswerRecordingV1Schema>;
+
 export const WorkflowProgressEnvelopeV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('happier.workflow-progress.v1'),
   invocationPath: WorkflowInvocationPathV1Schema,
@@ -799,6 +810,7 @@ export const WorkflowProgressEnvelopeV1Schema = lazyZodSchema(() => z.strictObje
   stepProgress: z.optional(WorkflowRunStepProgressV1Schema),
   /** Authenticated ordered destination rows stored separately from this root envelope. */
   destinationSnapshotDigest: z.optional(z.string().check(z.regex(/^[0-9a-f]{64}$/))),
+  answerRecording: z.optional(WorkflowAnswerRecordingV1Schema),
   /** Evaluated Notify me conditions keyed by the exact physical result, retained only on the mutable root. */
   resultProvenance: z.optional(WorkflowResultProvenanceV1Schema),
   /** Private condition state copied from the preceding retained successful Run and updated on this root. */
@@ -858,6 +870,9 @@ export const WorkflowProgressEnvelopeV1Schema = lazyZodSchema(() => z.strictObje
   }
   if (value.observedAgentTurns !== undefined && !isRoot) {
     context.addIssue({ code: 'custom', path: ['observedAgentTurns'], message: 'Agent turn count belongs to the root frame' });
+  }
+  if (value.answerRecording !== undefined && !isRoot) {
+    context.addIssue({ code: 'custom', path: ['answerRecording'], message: 'Answer recording belongs to the root frame' });
   }
   if (value.resultProvenance !== undefined && !isRoot) {
     context.addIssue({ code: "custom", path: ['resultProvenance'],
@@ -1081,6 +1096,7 @@ export const WorkflowInvocationFactV1Schema = lazyZodSchema(() => z.strictObject
   reading: z.optional(WorkflowAddressedReadingV1Schema),
   discussionReplyTo: z.optional(WorkflowDiscussionOriginV1Schema),
   wait: z.optional(WorkflowWaitMetadataV1Schema),
+  answerRecording: z.optional(WorkflowAnswerRecordingV1Schema),
   resultProvenance: z.optional(WorkflowResultProvenanceV1Schema),
   alertConditionStates: z.optional(WorkflowAlertConditionStatesV1Schema),
   validationIssues: z.optional(WorkflowResultValidationIssuesV1Schema),

@@ -152,6 +152,7 @@ export function createInMemoryWorkflowCoordinatorStore(): InMemoryWorkflowCoordi
         lifecycle: record.lifecycle, createdAt: timestamp, updatedAt: timestamp },
         progress: { kind: 'happier.workflow-progress.v1', invocationPath: record.path, blockKind,
           attempt: String(record.attempt), logicalInvocationRecordId: record.logicalInvocationRecordId ?? record.recordId,
+          ...(record.answerRecording ? { answerRecording: record.answerRecording } : {}),
           ...(record.execution ? { execution: record.execution } : {}),
           ...(record.workspace ? { workspace: record.workspace } : {}),
           ...(record.input ? { input: StrictJsonValueSchema.parse(record.input) } : {}),
@@ -221,7 +222,7 @@ export function createInMemoryWorkflowCoordinatorStore(): InMemoryWorkflowCoordi
         } });
       }
     },
-    commitFact: async ({ key, lifecycle, result, reading, replyOutcome, usage, reason, reasonMessage, reasonDetails, failureCause, runtimeIssueV1, validationIssues, review, execution, sharedConversationInvocationRecordId, observationDeadline, input, discussionReplyTo, resultContract, workspace, container, containerResult, resultProvenance, alertConditionStates }) => {
+    commitFact: async ({ key, lifecycle, result, reading, replyOutcome, usage, reason, reasonMessage, reasonDetails, failureCause, runtimeIssueV1, validationIssues, review, execution, sharedConversationInvocationRecordId, observationDeadline, input, discussionReplyTo, resultContract, workspace, container, containerResult, resultProvenance, alertConditionStates, answerRecording }) => {
       const existing = records.get(key);
       if (!existing) throw new Error('workflow_invocation_intent_missing');
       if (existing.lifecycle === 'completed' || existing.lifecycle === 'failed'
@@ -237,6 +238,7 @@ export function createInMemoryWorkflowCoordinatorStore(): InMemoryWorkflowCoordi
       }
       const committed = { ...existing, lifecycle, contentRevision: String(BigInt(existing.contentRevision ?? '0') + 1n),
         ...(resultProvenance ? { resultProvenance: mergeWorkflowResultProvenanceV1(existing.resultProvenance, resultProvenance) } : {}),
+        ...(answerRecording ? { answerRecording } : {}),
         ...(alertConditionStates ? { alertConditionStates: { ...existing.alertConditionStates, ...alertConditionStates } } : {}),
         ...(review ? { review } : {}), ...(result === undefined ? {} : { result }),
         ...(reading === undefined ? {} : { reading }), ...(usage === undefined ? {} : { usage }), ...(reason ? { reason } : {}), ...(execution ? { execution } : {}), ...(sharedConversationInvocationRecordId ? { sharedConversationInvocationRecordId: { ...existing.sharedConversationInvocationRecordId, ...sharedConversationInvocationRecordId } } : {}), ...(observationDeadline ? { observationDeadline } : {}), ...(input ? { input } : {}), ...(workspace ? { workspace: { ...existing.workspace, ...workspace } } : {}), ...(container ? { container } : {}), ...(containerResult ? { containerResult } : {}) };

@@ -50,7 +50,7 @@ const InvocationFactOperationSchema = z.strictObject({
     expectedLifecycle: WorkflowInvocationLifecycleV1Schema, lifecycle: WorkflowInvocationLifecycleV1Schema,
     waitEndsAt: z.optional(WorkflowWaitEndsAtV1Schema),
     waitDateOnly: z.optional(z.literal(true)),
-    contentEnvelope: WorkflowRunStoredEnvelopeStringSchema, cancelCleanup: z.optional(z.literal(true)), resolution: z.optional(z.enum(["observed_terminal_execution", "root_list_progress"])),
+    contentEnvelope: WorkflowRunStoredEnvelopeStringSchema, cancelCleanup: z.optional(z.literal(true)), resolution: z.optional(z.enum(["observed_terminal_execution", "root_list_progress", "root_answer_recording"])),
     discussionRound: z.optional(WorkflowDiscussionRoundProgressV1Schema),
     destinationWrites: z.optional(z.array(WorkflowRunDestinationWriteV1Schema).check(z.minLength(1))),
     frontier: z.optional(z.strictObject({ expectedParentRevision: z.number().check(z.int(), z.nonnegative()),
@@ -67,7 +67,7 @@ const InvocationFactOperationSchema = z.strictObject({
     const observation = value.expectedRevision !== undefined;
     if (observation
         ? value.parentAttempt !== undefined || value.resolution === undefined
-        : value.parentAttempt === undefined || value.resolution === "root_list_progress") {
+        : value.parentAttempt === undefined || value.resolution === "root_list_progress" || value.resolution === "root_answer_recording") {
         context.addIssue({ code: "custom", message: "Invocation facts require one exact worker attempt or terminal observation revision" });
     }
     if (value.frontier && observation) {

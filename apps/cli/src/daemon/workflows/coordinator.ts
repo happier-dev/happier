@@ -178,6 +178,7 @@ export type WorkflowCoordinatorInvocation = Readonly<{
   acceptedAtMs: number;
   contentRevision?: string;
   blockKind?: WorkflowProgressEnvelopeV1['blockKind'];
+  answerRecording?: WorkflowProgressEnvelopeV1['answerRecording'];
   review?: WorkflowProgressEnvelopeV1['review'];
   resultProvenance?: WorkflowProgressEnvelopeV1['resultProvenance'];
   alertConditionStates?: WorkflowProgressEnvelopeV1['alertConditionStates'];
@@ -248,6 +249,7 @@ export type WorkflowCoordinatorStore = Readonly<{
     advanceFrontierTo?: number;
     /** A dispatched Action reported a terminal result after Stop swept the admitted row. */
     retainStoppedActionSettlement?: true;
+    answerRecording?: WorkflowProgressEnvelopeV1['answerRecording'];
     review?: WorkflowProgressEnvelopeV1['review'];
     resultProvenance?: WorkflowProgressEnvelopeV1['resultProvenance'];
     alertConditionStates?: WorkflowProgressEnvelopeV1['alertConditionStates'];
@@ -1384,7 +1386,12 @@ class WorkflowReviewHolds {
   close(): void { this.closed = true; if (this.scheduled) clearImmediate(this.scheduled); this.onActivityChanged(); }
 }
 
+type BrowserAnswersStatus = NonNullable<WorkflowProgressEnvelopeV1['answerRecording']>;
+type RetainedBrowserAnswers = Parameters<NonNullable<WorkflowBrowserActionContext['answerRecording']>['retain']>[0];
+
 export type WorkflowCoordinatorDependencies = Readonly<{
+  /** Accept custody for publication after committing the passed verdict. */
+  retainAnswerRecording?: (recording: RetainedBrowserAnswers) => void;
   serverId?: string;
   /** Owner of the admitted Run, including starts without an originating Session. */
   browserAccountId?: string;
@@ -1508,6 +1515,39 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
       let settlePurposeFailure: ((facts: WorkflowPurposeFailureFacts) => ReturnType<typeof readWorkflowPurposeFailure>) | undefined;
       const browserRun = createWorkflowBrowserRun(runId);
       const dispatchedBrowserSets: ExecutionContext['dispatchedBrowserSets'] = new Map();
+      const changedSuite = source?.kind === 'inline' && source.sourceArtifactId !== undefined
+        && definition.purpose === 'suite' && !executionSeed;
+      let recording: RetainedBrowserAnswers | undefined;
+      let handedOverRecording = false;
+      let recordingInterrupted = false;
+      const discardRecording = () => recording?.dispose();
+      signal?.addEventListener('abort', discardRecording, { once: true });
+      const publishRecording = async (answerRecording: BrowserAnswersStatus) => {
+        try {
+          const owner = await trackedStore.readByLogicalInvocation(rootOwnerKey);
+          if (owner) await trackedStore.commitFact({ key: owner.key, lifecycle: owner.lifecycle, answerRecording });
+        } catch {
+          // A disconnected Home can still settle the verdict through its existing recovery.
+          logger.warn('[workflows] Browser recording progress could not be published.');
+        }
+      };
+      const retainAnswerRecording = deps.retainAnswerRecording;
+      const answerRecording: WorkflowBrowserActionContext['answerRecording'] = changedSuite && retainAnswerRecording ? {
+        async retain(next) {
+          if (!observesRunFromStart || cancelCleanup || signal?.aborted) {
+            next.dispose();
+            return false;
+          }
+          if (recording) {
+            next.dispose();
+            throw new Error('browser_request_rules_recording_unavailable');
+          }
+          recording = next;
+          await publishRecording({ status: 'recording', count: 0 });
+          return true;
+        },
+        browserClosed: count => signal?.aborted ? Promise.resolve() : publishRecording({ status: 'recording', count }),
+      } : undefined;
       try {
         const seed = executionSeed ? await prepareWorkflowExecutionSeed({ executionSeed, runId, definition: authoredDefinition,
           frozenChildren, inputs, triggerEventValues, store: trackedStore, invocationKey: workflowInvocationKey }) : undefined;
@@ -1571,7 +1611,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
             ...(deps.onReviewEntered ? { onReviewEntered: (input: Parameters<NonNullable<typeof deps.onReviewEntered>>[0]) => holds.track(() => deps.onReviewEntered!(input)) } : {}),
             allocateInvocationRecordId: deps.allocateInvocationRecordId ?? randomUUID },
           settlesCaughtFailures: false, admissionGate: new KeyedAdmissionGate(), signal, holds, turnObservation, browserRun, dispatchedBrowserSets,
-          hasBrowserSet, browserPreparations, browserPreparationScope: browserPreparations.root,
+          hasBrowserSet, browserPreparations, browserPreparationScope: browserPreparations.root, answerRecording,
         } satisfies ExecutionContext, holds.controller.signal);
         // Failed/stopped containers may never revisit their children. Recover
         // those committed leaf publications before traversing the frontier.
@@ -1688,9 +1728,14 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
         const finalResult = finalOutput === undefined || !finalProducer
           ? undefined
           : createWorkflowFinalResult(selectedStep, finalOutput, finalProducer, runId);
+        const completedWithFailures = root.collectedFailures || await hasCurrentWorkflowFailure(context.runId, context.deps.store);
+        if (recording && retainAnswerRecording && !completedWithFailures && !signal?.aborted) {
+          retainAnswerRecording(recording);
+          handedOverRecording = true;
+        }
         return {
           state: 'succeeded',
-          ...(root.collectedFailures || await hasCurrentWorkflowFailure(context.runId, context.deps.store) ? { completedWithFailures: true } : {}),
+          ...(completedWithFailures ? { completedWithFailures: true } : {}),
           ...(finalOutput === undefined ? {} : { finalOutput }),
           ...(finalResult ? { finalResult } : {}),
           ...(resolvedObservationFingerprint !== undefined ? { observationFingerprint: resolvedObservationFingerprint } : {}),
@@ -1720,9 +1765,11 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
             ...(error.summary !== undefined ? { skippedSummary: error.summary } : {}),
           };
         }
-        if (error instanceof WorkflowControlBoundary) return { state: error.state,
-          ...(error.code ? { reason: error.code } : {}),
-          ...(error.state === 'waiting_for_review' ? { parkRevision: holds.parkRevision } : {}) };
+        if (error instanceof WorkflowControlBoundary) {
+          recordingInterrupted = error.state === 'waiting_for_review' || error.state === 'paused';
+          return { state: error.state, ...(error.code ? { reason: error.code } : {}),
+            ...(error.state === 'waiting_for_review' ? { parkRevision: holds.parkRevision } : {}) };
+        }
         if (error instanceof WorkflowLeafFailure) return { state: error.state, reason: error.code,
           ...(error.code === SAVED_CONTENT_AUTHORSHIP_REQUIRED && error.failureCause !== undefined
             ? { reasonMessage: error.reasonMessage, failureCause: error.failureCause } : {}) };
@@ -1745,7 +1792,16 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
         }
         throw error;
       } finally {
+        if (!handedOverRecording) discardRecording();
+        signal?.removeEventListener('abort', discardRecording);
         await settlePreparedBrowsers(browserRun);
+        if (!handedOverRecording && changedSuite) {
+          const prior = await trackedStore.readInvocationBindingRow(rootOwnerKey).catch(() => undefined);
+          if (recording || prior?.progress.answerRecording?.status === 'recording') {
+            await publishRecording({ status: 'unsaved', count: recording?.count() ?? prior?.progress.answerRecording?.count ?? 0,
+              errorCode: recording && !recordingInterrupted && (!signal?.aborted || classifyWorkflowAbort(signal) === 'cancelled') ? 'browser_har_run_did_not_pass' : 'browser_har_recording_lost' }).catch(() => {});
+          }
+        }
         holds.close();
         if (activeHolds === holds) activeHolds = undefined;
       }
@@ -1782,6 +1838,7 @@ type ExecutionContext = Readonly<{
   inWorkflowHandler?: boolean;
   settlesCaughtFailures: boolean;
   browserRun: ReturnType<typeof createWorkflowBrowserRun>;
+  answerRecording?: WorkflowBrowserActionContext['answerRecording'];
   hasBrowserSet: boolean;
   browserPreparations: ReturnType<typeof createWorkflowBrowserPreparations>;
   browserPreparationScope: ExecutionContext['browserPreparations']['root'];
@@ -4560,6 +4617,7 @@ async function executeActionBlock(
       ...(selected.inputRoles ? { inputRoles: selected.inputRoles } : {}),
       ...(effectSignal ? { signal: effectSignal } : {}) })), actionRequestId,
       browserRequestRulesRun: { workspace: actionWorkspace,
+        ...(context.sourceKey === '$root' && context.answerRecording ? { answerRecording: context.answerRecording } : {}),
         ...(suiteRules ? { suiteRules } : {}),
         ...(ownsBrowserOpen ? { automaticBrowser: context.browserRun.automatic } : {}),
         retain: retainBrowserRules,

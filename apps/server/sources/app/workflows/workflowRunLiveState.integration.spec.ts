@@ -181,6 +181,37 @@ describe("workflow Run live state", () => {
             .toEqual({ state: "interrupted", revision: 0 });
     });
 
+    it("accepts a recording outcome only on the exact completed root of the passed Run", async () => {
+        const seeded = await seed();
+        const { input } = await admit(seeded);
+        const rootId = randomUUID();
+        const envelope = (recordId: string, parentRecordId: string | null, count: number) =>
+            serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+                mode: "plain", binding: { v: 1, purpose: "invocation_progress", accountId: seeded.accountId, runId: input.runId,
+                    recordId, sequence: parentRecordId ? "1" : "0", parentRecordId, memberOrdinal: "0", attempt: "0" },
+                progress: { kind: "happier.workflow-progress.v1", invocationPath: { blockId: parentRecordId ? "child" : "$root", scope: [] },
+                    blockKind: parentRecordId ? "step" : "root", attempt: "0", logicalInvocationRecordId: recordId,
+                    ...(parentRecordId ? {} : { observedAgentTurns: count }) },
+            }));
+        const childId = randomUUID();
+        for (const [id, parentRecordId] of [[rootId, null], [childId, rootId]] as const) {
+            await db.workflowRunInvocation.create({ data: { id, runId: input.runId, sequence: parentRecordId ? 1n : 0n,
+                parentRecordId, memberOrdinal: 0n, attempt: 0n, lifecycle: "completed", contentEnvelope: envelope(id, parentRecordId, 0) } });
+        }
+        const fact = { ...seeded, runId: input.runId, invocationAttempt: 0n, expectedRevision: 0,
+            expectedContentRevision: 0n, expectedLifecycle: "completed", lifecycle: "completed",
+            resolution: "root_answer_recording", invocationId: rootId, contentEnvelope: envelope(rootId, null, 2) };
+        await db.automationRun.update({ where: { id: input.runId }, data: { state: "cancelled", claimedByMachineId: seeded.machineId } });
+        const commit = (request: typeof fact) => Reflect.apply(service.commitWorkflowInvocationFact, undefined, [request]);
+        await expect(commit(fact)).rejects.toMatchObject({ code: "currentness_conflict" });
+        await db.automationRun.update({ where: { id: input.runId }, data: { state: "succeeded", workflowCustodyState: "settled" } });
+        await expect(commit({ ...fact, invocationId: childId, contentEnvelope: envelope(childId, rootId, 2) }))
+            .rejects.toMatchObject({ code: "invalid_input" });
+        await expect(commit(fact)).resolves.toMatchObject({ id: rootId, lifecycle: "completed", contentRevision: "1" });
+        await expect(service.getWorkflowRun({ accountId: seeded.accountId, runId: input.runId }))
+            .resolves.toMatchObject({ run: { state: "succeeded", revision: 0 }, rootProgress: { contentEnvelope: fact.contentEnvelope } });
+    });
+
     it("freezes the resolved Automation source once and rejoins after its trigger target changes", async () => {
         const seeded = await seed();
         const sourceArtifactId = randomUUID();

@@ -114,6 +114,10 @@ export function createPreparedBrowserRequests(rules: MaterializedRules) {
     };
     return {
         read,
+        recordsAddress: (address: string, serviceId: string) => {
+            const service = originDecision(address);
+            return service?.id === serviceId && service.mode === 'passThrough';
+        },
         hasRules: hasBrowserRequestRulesV1(rules),
         /** Guard the network even when no CDP target received the request. */
         stopAtNetworkBoundary(request: Request): boolean {

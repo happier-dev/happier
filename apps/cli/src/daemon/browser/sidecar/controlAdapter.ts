@@ -38,9 +38,21 @@ export type BrowserSidecarCdpOpenedPage = BrowserSidecarCdpPageHandle & Readonly
 export type BrowserSidecarCdpCommandScope = BrowserCommandScope;
 export type BrowserCdpInputPoint = Readonly<{ x: number; y: number }>;
 
+export type BrowserSidecarCdpOpenPageInput = BrowserSidecarCdpCommandScope & Readonly<{
+    url: string;
+    focus: boolean;
+    browserContextId?: string;
+    beforeNavigate?(handle: BrowserSidecarCdpPageHandle, scope: BrowserSidecarCdpCommandScope): Promise<void>;
+}>;
+type BeforeNavigation = (
+    view: Readonly<{ browserSessionId: string; viewId: string }>,
+    handle: BrowserSidecarCdpPageHandle,
+    scope: BrowserSidecarCdpCommandScope,
+) => Promise<void>;
+
 export type BrowserSidecarCdpControlTransport = Readonly<{
     attachPage?(targetId: string, scope?: BrowserSidecarCdpCommandScope): Promise<BrowserSidecarCdpPageHandle>;
-    openPage(input: BrowserSidecarCdpCommandScope & Readonly<{ url: string; focus: boolean; browserContextId?: string }>): Promise<BrowserSidecarCdpOpenedPage>;
+    openPage(input: BrowserSidecarCdpOpenPageInput): Promise<BrowserSidecarCdpOpenedPage>;
     dispatchPageCommand(input: BrowserSidecarCdpCommandScope & BrowserSidecarCdpPageHandle & Readonly<{
         method: string;
         params?: Record<string, unknown>;
@@ -131,6 +143,7 @@ export type BrowserSidecarContextCaptureSurface = Readonly<{
      * Optional view-binding lifecycle from the control adapter so the diagnostics runtime can attach
      * a per-view event source the moment a view's CDP page handle exists (and detach on close).
      */
+    subscribeBeforeNavigation?(listener: BeforeNavigation): () => void;
     subscribeViewLifecycle?(listener: BrowserSidecarViewLifecycleSubscriber): () => void;
     getNavigationEvent?(view: Readonly<{ browserSessionId: string; viewId: string }>): Extract<BrowserEventV1, { kind: 'navigationStateChanged' }> | null;
     getNavigationState?(view: Readonly<{ browserSessionId: string; viewId: string }>): BrowserSidecarNavigationState | null;
@@ -213,6 +226,7 @@ export type BrowserSidecarCdpControlAdapter = BrowserDaemonControlAdapter & Read
      * Subscribe to view-binding transitions (bind on openView, unbind on closeView). Returns an
      * unsubscribe handle. Listener errors never break control dispatch.
      */
+    subscribeBeforeNavigation(listener: BeforeNavigation): () => void;
     subscribeViewLifecycle(listener: BrowserSidecarViewLifecycleSubscriber): () => void;
     /** Invalidates all bindings before the owning connection/process is torn down. */
     dispose(): void;
@@ -329,6 +343,7 @@ export function createBrowserSidecarCdpControlAdapter(
     // Rebinding replaces it; it contains no CDP handles, navigation history or capture source.
     const terminalViews = new Map<string, BrowserDaemonViewV1>();
     const lifecycleListeners = new Set<BrowserSidecarViewLifecycleSubscriber>();
+    const beforeNavigation = new Set<BeforeNavigation>();
     const eventListeners = new Set<(event: BrowserEventV1) => void>();
     // Track native targets during setup so CDP can update them before they are visible as views.
     const attachingTargets = new Map<string, BoundView | null>();
@@ -417,6 +432,7 @@ export function createBrowserSidecarCdpControlAdapter(
         attachingTargets.clear();
         for (const view of [...boundViews.values()]) unbindView(view, false, unavailableReason);
         eventListeners.clear();
+        beforeNavigation.clear();
         lifecycleListeners.clear();
     }
     void input.transport.closed?.then(error => dispose(error.code));
@@ -927,6 +943,9 @@ export function createBrowserSidecarCdpControlAdapter(
                 ...scope,
                 url,
                 focus: command.focus ?? true,
+                ...(!lifetime && beforeNavigation.size ? { beforeNavigate: async (handle, navigationScope) => {
+                    await Promise.all([...beforeNavigation].map(listener => listener(command, handle, navigationScope)));
+                } } : {}),
             });
             if (page.targetId !== previous?.targetId) targetToClose = page.targetId;
             if (disposed || boundViews.get(key) !== previous || scope.signal?.aborted) return cdpFailure(command);
@@ -1028,6 +1047,10 @@ export function createBrowserSidecarCdpControlAdapter(
         viewportOwner,
         awaitInitialDocument,
         dispose,
+        subscribeBeforeNavigation(listener) {
+            beforeNavigation.add(listener);
+            return () => { beforeNavigation.delete(listener); };
+        },
         subscribeViewLifecycle(listener) {
             lifecycleListeners.add(listener);
             return () => {

@@ -4,7 +4,7 @@ import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/a
 import { configuration } from '@/configuration';
 import { openFilesystemEffectWorktreeCheckout, type FilesystemEffectChannel } from '@/rpc/handlers/fileSystem/filesystemEffectChannel';
 import { readInlineFilesystemWriteLimit } from '@/rpc/handlers/fileSystem/writeFileForRpc';
-import { harFailure } from './saveHar';
+import { harFailure, harFileExpectation, type ReviewedHarFileInput } from './saveHar';
 
 export async function readNativeHarWorkspaceFile(channel: FilesystemEffectChannel, input: Readonly<{ rootPath: string; path: string }>) {
     const unavailable = (error: string) => createActionExecuteFailureError({
@@ -35,12 +35,12 @@ export async function readNativeHarWorkspaceFile(channel: FilesystemEffectChanne
 }
 
 export async function saveNativeHarWorkspaceFile(channel: FilesystemEffectChannel,
-    input: Readonly<{ rootPath: string; recordingFile: string; bytes: string; signal?: AbortSignal }>) {
+    input: ReviewedHarFileInput & Readonly<{ rootPath: string; signal?: AbortSignal }>) {
     const checkout = await openFilesystemEffectWorktreeCheckout(channel, input.rootPath);
     if (!checkout) return harFailure('workspace_target_unavailable');
     try {
         const result = await checkout.replaceFile({
-            path: input.recordingFile, bytes: Buffer.from(input.bytes), expectedHash: null,
+            path: input.recordingFile, bytes: Buffer.from(input.bytes), expectedHash: harFileExpectation(input.expectedHash),
         });
         return result.success ? { recordingFile: input.recordingFile, hash: result.hash }
             : harFailure(result.errorCode, result.error);

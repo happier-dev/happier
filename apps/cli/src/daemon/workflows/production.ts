@@ -556,6 +556,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       key, recordId: index.id, sequence: index.sequence, contentRevision: index.contentRevision, blockKind: progress.blockKind,
       ...(progress.review ? { review: progress.review } : {}), logicalInvocationRecordId: progress.logicalInvocationRecordId,
       ...(progress.resultProvenance ? { resultProvenance: progress.resultProvenance } : {}),
+      ...(progress.answerRecording ? { answerRecording: progress.answerRecording } : {}),
       ...(progress.alertConditionStates ? { alertConditionStates: progress.alertConditionStates } : {}),
       runId: index.runId, blockId: progress.invocationPath.blockId,
       memberOrdinal: index.memberOrdinal,
@@ -1107,9 +1108,15 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
         || (fact.resultProvenance !== undefined || fact.workspace !== undefined || fact.sharedConversationInvocationRecordId !== undefined)
           && Object.keys(fact).every(key => key === 'key' || key === 'lifecycle' || key === 'resultProvenance'
             || key === 'workspace' || key === 'sharedConversationInvocationRecordId')
+        || (fact.answerRecording !== undefined && Object.keys(fact).every(key => key === 'key'
+          || key === 'lifecycle' || key === 'answerRecording'))
         || (fact.alertConditionStates !== undefined && Object.keys(fact).every(key => key === 'key'
           || key === 'lifecycle' || key === 'alertConditionStates')));
     if (preservesRootLifecycle) fact = { ...fact, lifecycle: current.lifecycle };
+    const publishedAnswers = persisted.progress.answerRecording;
+    if (fact.answerRecording && publishedAnswers && publishedAnswers.status !== 'recording') return current;
+    const terminalAnswerRecording = preservesRootLifecycle && fact.answerRecording !== undefined
+      && fact.answerRecording.status !== 'recording' && current.lifecycle === 'completed';
     const updatesInteraction = fact.interaction !== undefined;
     const observesDetachedExecution = fact.lifecycle === 'running' && (fact.execution?.kind === 'detached_run'
       || (fact.execution?.kind === 'action' && fact.execution.actionId === REVIEW_START_ACTION_ID_V1 && fact.execution.awaitedRuns?.length));
@@ -1316,9 +1323,10 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       const { parentRevision, frontierCommitted, rootProgressCommitted, ...updated } = WorkflowInvocationFactResultV1Schema.parse(await this.params.storage.execute({
         operation: 'invocations.fact', runId: this.params.runId,
         ...(this.cancelCleanup && fact.lifecycle === 'admitting' ? { cancelCleanup: true } : {}),
-        ...(stepProgress && this.params.projectionExpectedRevision !== undefined
-          ? { expectedRevision: this.params.projectionExpectedRevision, resolution: 'root_list_progress' }
-          : { parentAttempt: this.params.parentAttempt }),
+        ...(terminalAnswerRecording ? { expectedRevision: this.params.revision, resolution: 'root_answer_recording' }
+          : stepProgress && this.params.projectionExpectedRevision !== undefined
+            ? { expectedRevision: this.params.projectionExpectedRevision, resolution: 'root_list_progress' }
+            : { parentAttempt: this.params.parentAttempt }),
         accountCurrentness: this.params.encryption.witness,
         invocationId: index.id, invocationAttempt: index.attempt, expectedLifecycle: index.lifecycle, expectedContentRevision: index.contentRevision,
         lifecycle: fact.lifecycle, contentEnvelope: fitted.contentEnvelope,
@@ -1394,6 +1402,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
         && (fact.resultProvenance === undefined || Object.entries(fact.resultProvenance).every(([id, provenance]) =>
           refreshed.resultProvenance?.[id]?.notificationCondition === 'matched'
           || refreshed.resultProvenance?.[id]?.notificationCondition === provenance.notificationCondition))
+        && (fact.answerRecording === undefined || sameStrictJsonValue(refreshed.answerRecording, fact.answerRecording))
         && (stepProgress === undefined || sameStrictJsonValue(this.persisted.get(fact.key)?.progress.stepProgress, stepProgress))
         && (loopProgress === undefined || sameStrictJsonValue(this.persisted.get(fact.key)?.progress.loopProgress, loopProgress))
         && workspaceMatches
@@ -4280,8 +4289,11 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       ...(claim.signal ? { signal: claim.signal } : {}),
     });
     const claimSandboxLifetime = new AbortController();
-    try {
     let runSandbox: Awaited<ReturnType<OpenWorkflowRunSandbox>> | undefined;
+    let answerRecording: Parameters<NonNullable<Parameters<typeof createWorkflowCoordinator>[0]['retainAnswerRecording']>>[0] | undefined;
+    const discardAnswerRecording = () => answerRecording?.dispose();
+    claim.signal?.addEventListener('abort', discardAnswerRecording, { once: true });
+    try {
     if (placement?.kind === 'machine' && placement.configuredSandbox && !claim.creationSetupFailure) {
       if (!params.openRunSandbox) return await settleCoordinatorResult({ state: 'failed', reason: 'workspace_unavailable' });
       const signal = claim.signal ? AbortSignal.any([claim.signal, claimSandboxLifetime.signal]) : claimSandboxLifetime.signal;
@@ -4560,6 +4572,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     });
     const reviewDocument = readAdmittedReviewWorkflowDocumentV1(accepted);
     const coordinator = createWorkflowCoordinator({
+      retainAnswerRecording(recording) { answerRecording = recording; },
       serverId: params.execution.serverId,
       browserAccountId: initial.keyCensus.ownerAccountId,
       storageSignal: settlementSignal,
@@ -5013,6 +5026,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     }
     return await settleCoordinatorResult(result);
     } finally {
+      discardAnswerRecording();
+      claim.signal?.removeEventListener('abort', discardAnswerRecording);
       claimSandboxLifetime.abort();
       runStartupScope.dispose();
     }
@@ -5035,6 +5050,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       const useFrontierReceipt = result.state === 'succeeded' && !conflictSnapshot && durableStore.hasRunningFrontierReceipt;
       const control = useFrontierReceipt ? 'running'
         : await (conflictSnapshot ? durableStore.applyControlSnapshot(conflictSnapshot, true) : durableStore.readControl());
+      if (control === 'cancel_requested' || runCancelCleanup) discardAnswerRecording();
       if (control === 'cancel_requested' && !runCancelCleanup && initial.run.hasCleanup === true && !recoveryFailure) {
         const snapshot = conflictSnapshot ?? parseRunSnapshot(await storage.execute({ operation: 'get', runId: claim.runId }));
         if (snapshot.run.state === 'cancelled') {
@@ -5103,6 +5119,16 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             ...(result.observedAgentTurns !== undefined ? { observedAgentTurns: result.observedAgentTurns } : {}),
           });
         }
+      }
+      if (answerRecording && (result.state !== 'succeeded' || result.completedWithFailures || claim.signal?.aborted)) {
+        const count = answerRecording.count();
+        discardAnswerRecording();
+        answerRecording = undefined;
+        try {
+          const rootRow = await durableStore.readByLogicalInvocation(rootRecordId);
+          if (rootRow) await durableStore.commitFact({ key: rootRow.key, lifecycle: rootRow.lifecycle,
+            answerRecording: { status: 'unsaved', count, errorCode: 'browser_har_run_did_not_pass' } });
+        } catch { logger.warn('[workflows] Browser recording outcome could not be published.'); }
       }
       const rootBeforeSettlement = durableStore.rootIndex;
       if (!rootBeforeSettlement) throw new Error('workflow_root_invocation_missing');
@@ -5212,6 +5238,17 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         }
       }
       durableStore.applyParentTransition(committed, rootTerminal);
+      if (committed.state === 'succeeded' && answerRecording) {
+        const recording = answerRecording;
+        answerRecording = undefined;
+        try {
+          const publish = () => recording.finish(claim.signal);
+          const outcome = runSandbox ? await runWithWorkspaceSourceDemand(runSandbox.source, publish) : await publish();
+          const rootRow = await durableStore.readByLogicalInvocation(rootRecordId);
+          if (rootRow) await durableStore.commitFact({ key: rootRow.key, lifecycle: rootRow.lifecycle, answerRecording: outcome });
+        } catch { logger.warn('[workflows] Browser recording outcome could not be published.'); }
+        finally { recording.dispose(); }
+      }
       return await handOverFinishedPublication(committed, result, durableStore);
     }
   };

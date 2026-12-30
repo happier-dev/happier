@@ -7,7 +7,7 @@ import type {
     BrowserSidecarCdpCommandScope,
     BrowserSidecarCdpControlTransport,
     BrowserSidecarCdpEventSubscriber,
-    BrowserSidecarCdpOpenedPage,
+    BrowserSidecarCdpOpenedPage, BrowserSidecarCdpOpenPageInput,
     BrowserSidecarCdpPageHandle,
 } from './controlAdapter';
 /** Parent ends of Chromium's inherited descriptors: child reads fd 3 and writes fd 4. */
@@ -258,7 +258,7 @@ export function createBrowserSidecarCdpTransport(input: Readonly<{
         return { targetId, sessionId };
     }
 
-    async function openPage(pageInput: BrowserSidecarCdpCommandScope & Readonly<{ url: string; focus: boolean; browserContextId?: string }>): Promise<BrowserSidecarCdpOpenedPage> {
+    async function openPage(pageInput: BrowserSidecarCdpOpenPageInput): Promise<BrowserSidecarCdpOpenedPage> {
         const scope = { signal: pageInput.signal, deadlineMs: pageInput.deadlineMs };
         if (scope.signal?.aborted) throw new BrowserSidecarCdpRequestAbortedError('not_dispatched');
         // Drain an issued creation response on cancellation. Its target ID is needed to close the page.
@@ -276,6 +276,7 @@ export function createBrowserSidecarCdpTransport(input: Readonly<{
 
         try {
             const { sessionId } = await attachPage(targetId, scope);
+            if (prepared) await pageInput.beforeNavigate?.({ targetId, sessionId }, scope);
             const navigation = prepared ? recordValue(await sendCommand({
                 ...scope, sessionId, method: 'Page.navigate', params: { url: pageInput.url },
             })) : undefined;

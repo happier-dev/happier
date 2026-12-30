@@ -43,6 +43,12 @@ export const BrowserPreparedAnswerV1Schema = lazyZodSchema(() => z.strictObject(
 }));
 export type BrowserPreparedAnswerV1 = z.infer<typeof BrowserPreparedAnswerV1Schema>;
 
+const BrowserAnswerRecordingV1Schema = lazyZodSchema(() => z.strictObject({
+    file: z.string().check(z.refine(isPortableRelativePath)),
+    expectedHash: z.union([z.literal('absent'), z.string().check(z.regex(/^[a-f0-9]{64}$/))]),
+}));
+export type BrowserAnswerRecordingV1 = z.infer<typeof BrowserAnswerRecordingV1Schema>;
+
 const BrowserRequestServiceV1Schema = lazyZodSchema(() => z.strictObject({
     id: IdSchema,
     name: IdSchema,
@@ -51,7 +57,11 @@ const BrowserRequestServiceV1Schema = lazyZodSchema(() => z.strictObject({
     unanswered: z.optional(z.literal('pass')),
     answers: z.optional(z.array(BrowserPreparedAnswerV1Schema)),
     recordingFile: z.optional(z.string().check(z.refine(isPortableRelativePath))),
+    record: z.optional(BrowserAnswerRecordingV1Schema),
 }).check(z.superRefine((service, context) => {
+    if (service.record !== undefined && service.mode !== 'passThrough') {
+        context.addIssue({ code: 'custom', path: ['record'], message: 'Recording needs a live outside service' });
+    }
     if (service.unanswered !== undefined && service.mode !== 'answers') {
         context.addIssue({ code: 'custom', path: ['unanswered'], message: 'Unanswered requests can pass only in answers mode' });
     }
@@ -64,7 +74,13 @@ export const BrowserRequestRulesV1Schema = lazyZodSchema(() => z.strictObject({
 }).check(z.superRefine((rules, context) => {
     const ids = new Set<string>();
     const origins: { origin: RequestOrigin; serviceId: string }[] = [];
+    let recordsService = false;
     for (const [serviceIndex, service] of rules.services.entries()) {
+        if (service.record) {
+            if (recordsService) context.addIssue({ code: 'custom', path: ['services', serviceIndex, 'record'],
+                message: 'A Run records one outside service' });
+            recordsService = true;
+        }
         if (ids.has(service.id)) context.addIssue({ code: 'custom', path: ['services', serviceIndex, 'id'], message: 'Duplicate service id' });
         ids.add(service.id);
         for (const [index, raw] of service.origins.entries()) {
@@ -89,7 +105,7 @@ export function mergeBrowserRequestRulesV1(
 }
 
 export function hasBrowserRequestRulesV1(rules: BrowserRequestRulesV1): boolean {
-    return rules.services.some(service => service.mode !== 'passThrough');
+    return rules.services.some(service => service.mode !== 'passThrough' || service.record !== undefined);
 }
 
 /** Both Chromium's network boundary and paused requests consume this origin decision. */

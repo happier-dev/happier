@@ -4,7 +4,7 @@ import {
   WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1,
   WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1,
 } from '../actionIds.js';
-import { BROWSER_VIEW_OPEN_ACTION_ID_V1 } from '../actionIdsBrowser.js';
+import { BROWSER_REQUEST_RULES_ACTION_IDS_V1, BROWSER_VIEW_OPEN_ACTION_ID_V1 } from '../actionIdsBrowser.js';
 import { ExternalActionTargetV1Schema } from '../externalActionTargetV1.js';
 import { WorkflowDefinitionUpdateRequestV1Schema, WorkflowRunStartResultV1Schema } from '../../workflows/actionsV1.js';
 import { ARTIFACT_GET_ACTION_ID_V1 } from '../../artifacts/artifactActionIdsV1.js';
@@ -276,6 +276,48 @@ it('names the new Run where the old inputs named theirs, and keeps the old one w
   };
   await start(runId, {}, { card: runId, measured: 'nothing yet' });
   expect(await start(repeatedId, { replay: { runId } }, { card: runId, measured: runId })).toEqual({ card: repeatedId, measured: runId });
+});
+
+it('admits recording answers only on Start with changes from a saved suite', async () => {
+  const savedId = 'c0bf104e-a7f3-490e-ab44-e92f352e9531';
+  const record = { file: 'answers.har', expectedHash: 'absent' };
+  const authored = WorkflowDefinitionV1Schema.parse({ version: 1, purpose: 'suite', blocks: [
+    { kind: 'group', id: 'setup', purpose: 'setup', body: [{
+      kind: 'action', id: 'rules', actionId: BROWSER_REQUEST_RULES_ACTION_IDS_V1.set, input: { rules: { kind: 'literal', value: {
+        v: 1, services: [{ id: 'outside', name: 'Outside', mode: 'passThrough', origins: ['https://outside.test'], record }],
+      } } },
+    }] },
+  ] });
+  let admitted: string | undefined;
+  const deps = ownerDeps({ execute: async operation => {
+    if (operation.operation === 'get') throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
+    if (operation.operation !== 'admit') throw new Error('unexpected_storage_operation');
+    admitted = String(operation.acceptedEnvelope);
+    return { ...runSnapshot(), kind: 'created' };
+  } });
+  const owner = createWorkflowAccountRunActionOwner({ ...deps,
+    definitions: { get: async input => {
+      expect(input.definitionId).toBe(savedId);
+      return { definitionId: savedId, revision: { headerVersion: 1, bodyVersion: 1 },
+        definition: { ...authored, blocks: [] }, metadata: { title: 'Saved suite' } };
+    } },
+    resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true,
+      readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))),
+    } }),
+    prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } } }),
+  });
+  const context: ActionExecutorContext = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'default', serverId: 'home',
+    externalActionTarget: { kind: 'machine', machineId: 'machine-a', project: { machineId: 'machine-a', directory: '/repo' } } };
+  const start = (sourceArtifactId?: string) => owner.execute({ actionId: WORKFLOW_RUN_START_ACTION_ID_V1,
+    input: WorkflowRunStartRequestV1Schema.parse({ runId, source: { kind: 'inline', definition: authored, sourceArtifactId } }), context });
+  await expect(start()).rejects.toMatchObject({ code: 'invalid_input' });
+  await expect(start(savedId)).resolves.toMatchObject({ admission: 'created' });
+  const accepted = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+    binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId },
+    envelope: parseWorkflowStoredContentEnvelopeV1(admitted!) });
+  expect(accepted).toMatchObject({ kind: 'available', content: { authoredDefinition: { blocks: [
+    { body: [{ input: { rules: { kind: 'literal', value: { services: [{ record }] } } } }] },
+  ] } } });
 });
 
 it.each(['literal', 'text'] as const)('admits a real machines.command.run leaf through the current Action contract (%s)', async (bindingKind) => {

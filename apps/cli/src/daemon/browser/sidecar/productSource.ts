@@ -23,6 +23,7 @@ import { resolveProductBrowserSidecarBinary } from './binary';
 import type {
     BrowserSidecarControlAdapterFactory,
     BrowserSidecarControlAdapterFactoryResult,
+    BrowserSidecarCdpEventNotification,
     BrowserSidecarCdpEventSubscriber,
     BrowserSidecarViewLifecycleSubscriber,
     BrowserSidecarCdpPageHandle,
@@ -44,6 +45,39 @@ import { beginBrowserHarRecording } from './diagnostics/har';
 type CreateLaunchOwnerFactory = (
     input: BrowserSidecarLaunchOwnerControlAdapterFactoryInput,
 ) => BrowserSidecarControlAdapterFactory;
+
+// Network diagnostics retain slug-shaped paths. The Run recorder can first learn that
+// one is a credential in a later Browser. Expose only the origin of these service URLs
+// on the shared event stream; the recorder subscribes to the original CDP transport.
+function filterRecordedNetworkUrls(
+    notification: BrowserSidecarCdpEventNotification,
+    recordsAddress: (address: string) => boolean,
+): BrowserSidecarCdpEventNotification {
+    const { method, params } = notification;
+    if (!params || !method.startsWith('Network.')) return notification;
+
+    function filter(value: unknown): unknown {
+        if (Array.isArray(value)) return value.map(filter);
+        if (!value || typeof value !== 'object') return value;
+        const fields = value as Record<string, unknown>;
+        let output = fields;
+        for (const [key, field] of Object.entries(fields)) {
+            if (key === 'url' && typeof field === 'string' && recordsAddress(field)) {
+                if (output === fields) output = { ...fields };
+                output[key] = new URL(field).origin;
+            } else if (key === 'request' || key === 'response' || key === 'redirectResponse'
+                || key === 'initiator' || key === 'stack' || key === 'parent' || key === 'callFrames') {
+                const filtered = filter(field);
+                if (filtered === field) continue;
+                if (output === fields) output = { ...fields };
+                output[key] = filtered;
+            }
+        }
+        return output;
+    }
+
+    return { ...notification, params: filter(params) as Record<string, unknown> };
+}
 
 function unavailable(
     errorCode: BrowserSidecarErrorCodeV1,
@@ -309,6 +343,7 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
             if (scope?.signal?.aborted || (scope?.deadlineMs !== undefined && scope.deadlineMs <= Date.now())) cancelLaunch();
             else scope?.signal?.addEventListener('abort', cancelLaunch, { once: true });
             let stopping: Promise<void> | undefined;
+            let closeRecording: (() => Promise<void>) | undefined;
             const stop = (): Promise<void> => {
                 session.closing = true;
                 void session.har?.recording.then(recording => recording?.dispose());
@@ -318,6 +353,7 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
                 if (!session.result) cancellation.abort();
                 stopping ??= (async () => {
                     const result = await session.promise?.catch(() => undefined);
+                    await closeRecording?.();
                     const adapter = result?.ok ? result.adapter : undefined;
                     const lostViews = adapter?.listTerminalViews?.(sessionId)
                         .filter(view => view.events.some(event => event.kind === 'adapterUnavailable')) ?? [];
@@ -410,10 +446,34 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
                     invalidateProcessLaunchDiscovery();
                     // Private render pages have no ordinary Browser diagnostics, views or history.
                     if (finite) return result;
-                    result.contextCapture?.subscribeCdpEvents?.((notification) => emit(eventListeners, {
-                        ...notification,
-                        ...(notification.sessionId ? { sessionId: JSON.stringify([sessionId, notification.sessionId]) } : {}),
-                    }));
+                    const recording = preparedRequests?.recording;
+                    const recordsAddress = preparedRequests && recording
+                        ? (address: string) => preparedRequests.recordsAddress(address, recording.serviceId)
+                        : undefined;
+                    if (recording && recordsAddress && result.contextCapture) {
+                        const close = await recording.har.attach({
+                            capture: result.contextCapture,
+                            matches: recordsAddress,
+                            resolveInputControl: view => factoryInput.resolveInputControl?.(view),
+                        });
+                        closeRecording = async () => {
+                            try {
+                                await close();
+                                await recording.browserClosed(recording.har.count());
+                            } catch {
+                                recording.har.dispose();
+                                logger.warn('[workflows] Browser recording could not close.');
+                            }
+                        };
+                    } else {
+                        recording?.har.dispose();
+                    }
+                    result.contextCapture?.subscribeCdpEvents?.((notification) => {
+                        emit(eventListeners, {
+                            ...(recordsAddress ? filterRecordedNetworkUrls(notification, recordsAddress) : notification),
+                            ...(notification.sessionId ? { sessionId: JSON.stringify([sessionId, notification.sessionId]) } : {}),
+                        });
+                    });
                     result.contextCapture?.subscribeViewLifecycle?.((event) => {
                         if (event.type === 'bound') session.terminalViews = session.terminalViews.filter(view => !view.closedAfterRestart);
                         emit(viewListeners, event);

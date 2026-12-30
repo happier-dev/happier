@@ -1,7 +1,7 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -22,17 +22,20 @@ import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approva
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { buildActionExecuteResultFromRecordedApprovalExecution } from '@happier-dev/protocol/actions/executor/approvalResults';
 import { WorkflowCheckpointEnvelopeV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1,
+import { openWorkflowProgressSnapshotV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1,
   sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { createWorkflowActionAdmissionReader } from '../../workflows/workflowActionAdmission';
-import { DurableWorkflowCoordinatorStore } from '../../workflows/production';
+import { createProductionWorkflowRunCoordinator, DurableWorkflowCoordinatorStore } from '../../workflows/production';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { createDaemonApprovalExecutionOriginCurrentness } from '../../externalActions/daemonExternalActionTargetResolver';
 import { createWorkflowRunStorageTestkit } from '../../workflows/workflowRunStorage.testkit';
-import { createWorkflowCoordinator, workflowInvocationKey, type WorkflowCoordinatorStore } from '../../workflows/coordinator';
+import { createWorkflowCoordinator, WORKFLOW_CANCEL_REQUESTED_ABORT_REASON, workflowInvocationKey, type WorkflowCoordinatorStore } from '../../workflows/coordinator';
 import { buildWorkflowActionContext } from '../../workflows/workflowActionContext';
 import { createInMemoryWorkflowCoordinatorStore } from '../../workflows/workflowCoordinator.testkit';
 
+import { createBrowserDiagnosticsDaemonStore } from '../diagnostics/store';
+import { createSidecarCdpDiagnosticsRuntime } from './diagnostics/runtime';
+import { writeReviewedHar } from '../diagnostics/saveHar';
 import { createBrowserDaemonRuntimeActionExecutor } from '../actions/runtimeActionExecutor';
 import { createBrowserDaemonControlBroker } from '../control/broker';
 import { createBrowserDaemonControlRoutes } from '../control/routes';
@@ -46,6 +49,8 @@ import { hasPreparedRequestsChromium, managedBrowserRuntimeHome, resolvePrepared
 function actionContext(surface: 'agent' | 'cli', browserRequestRulesRun?: RuntimeActionExecuteArgs['context']['browserRequestRulesRun']) {
   return { surface, browserRequestRulesRun };
 }
+
+type Recording = Parameters<NonNullable<Parameters<typeof createWorkflowCoordinator>[0]['retainAnswerRecording']>>[0];
 
 describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across Workflow dispatches', () => {
   async function setup(approvalDeps?: Partial<ActionExecutorDeps>, machineAdmission?: RuntimeActionExecuteArgs['context']['machineAdmission']) {
@@ -68,7 +73,10 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
         r.end('<!doctype html><link rel="icon" href="data:,">' + stripe + '<body>' + (seed ?? user));
         return;
       }
-      leaked.push(q.url ?? ''); r.end('real service');
+      leaked.push(q.url ?? '');
+      if (q.url?.startsWith('/record-')) r.setHeader('content-type', 'text/html');
+      if (q.url === '/record-second') r.setHeader('X-Api-Key', 'fixture-late-credential');
+      r.end(q.url?.startsWith('/record-') ? '<link rel="icon" href="data:,">real service' : 'real service');
     });
     sealed.listen(0, '0.0.0.0'); await once(sealed, 'listening');
     const address = 'http://localhost:' + (sealed.address() as AddressInfo).port;
@@ -82,12 +90,19 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
           return chromium;
         } }),
     })({ machineId: 'machine' });
+    let beforeSaveRecording: (() => void) | undefined;
+    let retainedRecording: Recording | undefined;
+    let observeRecording = false;
     const start = async () => {
       const runtime = await startRuntime();
       if (!runtime.ok || !runtime.requestRules) throw new Error('Managed Chromium and its request rules are required');
       const broker = createBrowserDaemonControlBroker();
       broker.registerAdapter(runtime.adapter);
-      const control = createBrowserDaemonControlRoutes({ broker, requestRules: runtime.requestRules });
+      const control = createBrowserDaemonControlRoutes({ broker, requestRules: runtime.requestRules,
+        saveReviewedHar: (review, context) => {
+          beforeSaveRecording?.();
+          return writeReviewedHar({ ...review, rootPath: root, signal: context.signal });
+        } });
       return { runtime: { ...runtime, requestRules: runtime.requestRules }, execute: createBrowserDaemonRuntimeActionExecutor({ control, featureGate: { isEnabled: () => true, refresh: async () => {} } }) };
     };
     let { runtime, execute } = await start();
@@ -128,6 +143,16 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
         if (inspectView) await inspectView(browserSessionId, view.viewId);
         if (missesOnList.length) await requestMissing(browserSessionId, view.viewId, missesOnList.shift()!);
       }
+      const run = args.context.browserRequestRulesRun;
+      const recording = run?.answerRecording;
+      if (observeRecording && args.actionId === BROWSER_REQUEST_RULES_ACTION_IDS_V1.set && run && recording) {
+        return execute({ ...args, context: { ...args.context, browserRequestRulesRun: {
+          ...run, answerRecording: { ...recording, retain: candidate => {
+            retainedRecording = candidate;
+            return recording.retain(candidate);
+          } },
+        } } });
+      }
       return execute(args);
     },
       sessionSendMessage: async (a) => { sent.push(a.message);
@@ -136,7 +161,8 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
         return { status: 'accepted', localId: 'm' }; } });
     let verifyMiss = false;
     const agentInputs: string[] = [];
-    const coordinator = (s: WorkflowCoordinatorStore = store, rootInvocationRecordId?: string, observeApproval?: NonNullable<Parameters<typeof createWorkflowCoordinator>[0]['action']>['observeApproval']) => createWorkflowCoordinator({ store: s, rootInvocationRecordId, browserAccountId: approvalDeps ? 'account' : 'workflow-requester',
+    const coordinator = (s: WorkflowCoordinatorStore = store, rootInvocationRecordId?: string, observeApproval?: NonNullable<Parameters<typeof createWorkflowCoordinator>[0]['action']>['observeApproval'], retainAnswerRecording?: (recording: Recording) => void) => createWorkflowCoordinator({
+      store: s, rootInvocationRecordId, retainAnswerRecording, browserAccountId: approvalDeps ? 'account' : 'workflow-requester',
       onInvocationSettled: async ({ invocation }) => {
         if (verifyMiss && invocation.blockId === 'firstOpen') {
           expect(invocation.lifecycle).toBe('completed');
@@ -162,9 +188,9 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
         actionsSettings: setActionApprovalOverride({ settings: normalizeActionsSettingsV1(undefined), actionId: 'browser.view.open', surface: 'agent', approvalRequired: approvalDeps !== undefined }) }),
         observeRun: async () => { throw new Error('none'); } } });
     const childRef = randomUUID();
-    const accept = async (definition: WorkflowDefinitionV1, child?: WorkflowDefinitionV1, sibling?: { id: string; definition: WorkflowDefinitionV1 }) => {
+    const accept = async (definition: WorkflowDefinitionV1, child?: WorkflowDefinitionV1, sibling?: { id: string; definition: WorkflowDefinitionV1 }, sourceArtifactId?: string) => {
       const a = await materializeWorkflowAcceptedSnapshotV1({ definition,
-        context: { source: { kind: 'inline' }, inputs: {}, machineId: 'machine', executionTarget: { kind: 'session' }, workspaceTarget: { project: workspace }, authorization: { principal: { kind: 'host' } } },
+        context: { source: { kind: 'inline', ...(sourceArtifactId ? { sourceArtifactId } : {}) }, inputs: {}, machineId: 'machine', executionTarget: { kind: 'session' }, workspaceTarget: { project: workspace }, authorization: { principal: { kind: 'host' } } },
         admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true, readWorkflowDefinition: async ref => sibling && ref.kind === 'artifact' && ref.artifactId === sibling.id
             ? { definition: sibling.definition, sourceKey: sibling.id } : child ? { definition: child, sourceKey: childRef } : null,
           resolveSessionTarget: async sessionId => typeof sessionId === 'string'
@@ -194,7 +220,10 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
       process.kill(chromium.pid, 'SIGKILL');
       await exited;
     };
-    return { executor, profileStore, profileVisits, agentInputs, crashChromium,
+    return { executor, profileStore, profileVisits, agentInputs, crashChromium, root,
+      beforeSaveRecording: (before: () => void) => { beforeSaveRecording = before; },
+      observeRecording: () => { observeRecording = true; },
+      recording: () => retainedRecording,
       beforeOpenView: (inspect: NonNullable<typeof beforeOpen>) => { beforeOpen = inspect; }, inspectOpenView: (inspect: NonNullable<typeof inspectView>) => { inspectView = inspect; }, requestMissing, missDuringNextList: (path = '/missing-image') => { missesOnList.push(path); }, readBody, expectMissBeforeQuestion: () => { verifyMiss = true; }, leaked, get execute() { return execute; }, get runtime() { return runtime; }, rules, open, set, wait, msg, leaf, sent, store, coordinator, accept, answer, def, rows, childRef, address,
       restart: async () => { await runtime.dispose?.(); ({ runtime, execute } = await start()); },
       close: async () => { await runtime.dispose?.(); await new Promise<void>(r => sealed.close(() => r())); vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true }); } };
@@ -702,6 +731,269 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
       expect(t.leaked).not.toContain('/page');
     } finally { await t.close(); }
   });
+
+  it.each(['pass', 'fail', 'stop', 'conflict', 'empty', 'no owner'] as const)('records two tests from their initial navigation (%s)', async outcome => {
+    const t = await setup();
+    try {
+      const file = 'answers.har';
+      const location = join(t.root, file);
+      const old = 'original answers';
+      await writeFile(location, old);
+      const expectedHash = createHash('sha256').update(old).digest('hex');
+      const set = t.leaf('prepare', BROWSER_REQUEST_RULES_ACTION_IDS_V1.set, {
+        rules: { v: 1, services: [{ id: 'outside', name: 'Payments', mode: 'passThrough',
+          origins: [outcome === 'empty' ? 'https://unused.test' : t.address], record: { file, expectedHash } }] },
+      });
+      const test = (path: string, last = false) => t.def([
+        t.leaf('open', 'browser.view.open', { kind: 'openView', platform: 'web', engineOverride: 'managed',
+          target: { kind: 'externalUrl', targetId: 'page', url: t.address + path } }),
+        automaticBrowserActions(t).list,
+        ...(last && outcome === 'fail' ? [t.msg('alwaysFailed')] : []),
+      ], { purpose: 'test' });
+      const next = randomUUID();
+      const suite = t.def([
+        { kind: 'group', id: 'setup', purpose: 'setup', body: [set] },
+        { kind: 'workflow', id: 'first', workflowRef: t.childRef, input: {} },
+        { kind: 'workflow', id: 'second', workflowRef: next, input: {} },
+      ], { purpose: 'suite' });
+      const runId = randomUUID();
+      const rootKey = workflowInvocationKey({ runId, blockId: '$root', scope: [], attempt: 0 });
+      const snapshot = await t.accept(suite, test('/record-first/fixture-late-credential'),
+        { id: next, definition: test('/record-second', true) }, randomUUID());
+      const controller = new AbortController();
+      await t.store.ensureIntent({ key: rootKey, recordId: rootKey, logicalInvocationRecordId: rootKey,
+        runId, blockId: '$root', blockKind: 'root', memberOrdinal: '0', path: { blockId: '$root', scope: [] },
+        attempt: 0, lifecycle: 'running', acceptedAtMs: 1 });
+      let observedFirst: unknown;
+      let fileBeforeSecond: string | undefined;
+      let openedSecond = false;
+      let bodyProbeFailed = false;
+      t.inspectOpenView(async (browserId, viewId) => {
+        try { await t.readBody(browserId, viewId, 'real service'); }
+        catch (error) { bodyProbeFailed = true; throw error; }
+      });
+      t.beforeOpenView(async input => {
+        if (!JSON.stringify(input).includes('/record-second')) return;
+        openedSecond = true;
+        observedFirst = (await t.store.readInvocationBindingRow(rootKey))?.progress.answerRecording;
+        fileBeforeSecond = await readFile(location, 'utf8');
+        if (outcome === 'conflict') await writeFile(location, 'concurrent edit');
+        if (outcome === 'stop') controller.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
+      });
+      let recording: Recording | undefined;
+      const retain = outcome === 'no owner' ? undefined : (next: Recording) => { recording = next; };
+      const result = await t.coordinator(undefined, undefined, undefined, retain)
+        .run({ ...snapshot, runId, observesRunFromStart: true, signal: controller.signal });
+      if (outcome === 'no owner') {
+        expect((await readFile(location, 'utf8')) === old).toBe(true);
+        expect(result).toMatchObject({ state: 'failed' });
+        return;
+      }
+      const diagnostic = JSON.stringify({ state: result.state, reason: result.reason, rows: t.rows() });
+      expect(bodyProbeFailed, diagnostic).toBe(false);
+      expect(openedSecond, diagnostic).toBe(true);
+      expect(observedFirst).toEqual({ status: 'recording', count: outcome === 'empty' ? 0 : 1 });
+      expect(fileBeforeSecond).toBe(old);
+      expect(result.state, diagnostic).toBe(outcome === 'fail' ? 'failed' : outcome === 'stop' ? 'cancelled' : 'succeeded');
+      expect(await readFile(location, 'utf8')).toBe(outcome === 'conflict' ? 'concurrent edit' : old);
+      const finish = await recording?.finish();
+      recording?.dispose();
+      const bytes = await readFile(location, 'utf8');
+      if (outcome === 'pass') {
+        expect(bytes.includes('fixture-late-credential')).toBe(false);
+        expect(JSON.parse(bytes).log.entries.map((entry: { request: { url: string } }) =>
+          new URL(entry.request.url).pathname)).toEqual(['/record-first/REDACTED', '/record-second']);
+        expect(finish).toMatchObject({ status: 'saved', count: 2, file });
+      } else {
+        expect(bytes).toBe(outcome === 'conflict' ? 'concurrent edit' : old);
+        const errorCode = outcome === 'conflict' ? 'hash_mismatch'
+          : outcome === 'empty' ? 'browser_har_no_answers' : 'browser_har_run_did_not_pass';
+        const status = finish ?? (await t.store.readInvocationBindingRow(rootKey))?.progress.answerRecording;
+        expect(status).toMatchObject({ status: 'unsaved', errorCode });
+      }
+    } finally { await t.close(); }
+  });
+
+  it('keeps network diagnostics for another service while recording and withholds the recorded path', async () => {
+    const t = await setup();
+    const diagnostics = createBrowserDiagnosticsDaemonStore({ machineId: 'machine' });
+    const capture = t.runtime.contextCapture!;
+    const diagnosticRuntime = createSidecarCdpDiagnosticsRuntime({ ownerAccountId: 'workflow-requester', store: diagnostics,
+      isEnabled: () => true, contextCapture: {
+        ...capture, getNavigationState: capture.getNavigationState!, subscribeCdpEvents: capture.subscribeCdpEvents!,
+        subscribeViewLifecycle: capture.subscribeViewLifecycle!,
+      } });
+    try {
+      const file = 'answers.har';
+      const other = t.address.replace('localhost', '127.0.0.1');
+      const key = 'fixture-late-credential';
+      const initial = automaticBrowserActions(t);
+      let diagnosticFailure: unknown;
+      const observeRequests = async (browserSessionId: string, viewId: string) => {
+        await t.readBody(browserSessionId, viewId, 'real service');
+        await vi.waitFor(() => {
+          expect(diagnostics.getSnapshot().events).toContainEqual(expect.objectContaining({
+            kind: 'diagnostics.available', family: 'network', browserSessionId, viewId,
+          }));
+        });
+        const page = capture.resolvePageHandle({ browserSessionId, viewId })!;
+        await capture.transport.dispatchPageCommand({ ...page, method: 'Runtime.evaluate', params: {
+          expression: `(async () => {
+            await (await fetch(${JSON.stringify(other + '/ordinary-network')}, { mode: 'no-cors' })).text();
+            await (await fetch(${JSON.stringify('/record-network/' + key)})).text();
+          })()`, awaitPromise: true,
+        } });
+        await vi.waitFor(() => {
+          const events = diagnostics.getSnapshot().events.filter(event => event.family === 'network');
+          const finished = (origin: string, path: string) => events.some(event =>
+            event.kind === 'network.finished' && expect.objectContaining({
+              status: 200, url: { origin, path, queryKeys: [] },
+            }).asymmetricMatch(event.data));
+          expect(finished(other, '/ordinary-network'), 'unrelated service retains its path and status').toBe(true);
+          expect(JSON.stringify(events).includes(key), 'recorded service path stays private').toBe(false);
+          expect(finished(t.address, '/'), 'recorded service retains its origin and status').toBe(true);
+        });
+      };
+      t.inspectOpenView(async (browserSessionId, viewId) => {
+        try { await observeRequests(browserSessionId, viewId); }
+        catch (error) { diagnosticFailure = error; }
+      });
+      const run = await t.accept(t.def([
+        { kind: 'group', id: 'setup', purpose: 'setup', body: [t.leaf('prepare', BROWSER_REQUEST_RULES_ACTION_IDS_V1.set, {
+          rules: { v: 1, services: [{ id: 'outside', name: 'Payments', mode: 'passThrough',
+            origins: [t.address], record: { file, expectedHash: 'absent' } }] },
+        })] },
+        { kind: 'workflow', id: 'member', workflowRef: t.childRef, input: {} },
+      ], { purpose: 'suite' }), t.def([
+        t.leaf('open', 'browser.view.open', { kind: 'openView', platform: 'web', engineOverride: 'managed',
+          target: { kind: 'externalUrl', targetId: 'page', url: t.address + '/record-second' } }),
+        initial.list,
+      ], { purpose: 'test' }), undefined, randomUUID());
+      let recording: Recording | undefined;
+      const coordinator = t.coordinator(undefined, undefined, undefined, value => { recording = value; });
+      const result = await coordinator.run({ ...run, runId: randomUUID(), observesRunFromStart: true });
+      if (diagnosticFailure) throw diagnosticFailure;
+      expect(result, JSON.stringify(t.rows())).toMatchObject({ state: 'succeeded' });
+      expect(await recording?.finish()).toMatchObject({ status: 'saved', count: 2 });
+      expect((await readFile(join(t.root, file), 'utf8')).includes(key)).toBe(false);
+      recording?.dispose();
+    } finally { diagnosticRuntime.dispose(); await t.close(); }
+  });
+
+  it.each(['saved', 'lost verdict', 'Stop at verdict', 'completed with failures', 'write conflict'] as const)(
+    'settles a recording through the production executor (%s)', async outcome => {
+      const t = await setup();
+      try {
+        t.observeRecording();
+        const accountId = 'workflow-requester';
+        const machineId = 'machine';
+        const runId = randomUUID();
+        const file = 'answers.har';
+        const location = join(t.root, file);
+        const old = 'original answers';
+        await writeFile(location, old);
+        const expectedHash = createHash('sha256').update(old).digest('hex');
+        const setup = t.leaf('prepare', BROWSER_REQUEST_RULES_ACTION_IDS_V1.set, {
+          rules: { v: 1, services: [{ id: 'outside', name: 'Payments', mode: 'passThrough',
+            origins: [t.address], record: { file, expectedHash } }] },
+        });
+        const child = t.def([
+          t.leaf('open', 'browser.view.open', { kind: 'openView', platform: 'web', engineOverride: 'managed',
+            target: { kind: 'externalUrl', targetId: 'page', url: t.address + '/record-first' } }),
+          automaticBrowserActions(t).list,
+        ], { purpose: 'test' });
+        t.inspectOpenView((browserId, viewId) => t.readBody(browserId, viewId, 'real service'));
+        const snapshot = await t.accept(t.def([
+          { kind: 'group', id: 'setup', purpose: 'setup', body: [setup] },
+          { kind: 'workflow', id: 'member', workflowRef: t.childRef, input: {}, onFailure: { then: 'continue' } },
+        ], { purpose: 'suite', ...(outcome === 'completed with failures' ? { alwaysAtEnd: [t.msg('alwaysFailed')] } : {}) }),
+        child, undefined, randomUUID());
+        const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+          mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
+          acceptedSnapshot: snapshot,
+        }));
+        const home = createWorkflowRunStorageTestkit({ accountId, machineId, runId, origin: { kind: 'direct' }, acceptedEnvelope });
+        const witness = { mode: 'plain' as const, version: 1, contentKeyFingerprint: null };
+        const statesAtWrite: ReturnType<typeof home.run>['state'][] = [];
+        t.beforeSaveRecording(() => { statesAtWrite.push(home.run().state); });
+        const rejectedVerdict = new Error('Home did not commit the verdict');
+        const storage = {
+          observeChanges: home.observeChanges,
+          execute: async (...args: Parameters<typeof home.execute>) => {
+            const [operation] = args;
+            if (operation.operation === 'transition' && operation.state === 'succeeded') {
+              if (outcome === 'lost verdict') throw rejectedVerdict;
+              if (outcome === 'Stop at verdict') home.requestControl('cancelled');
+              if (outcome === 'write conflict') await writeFile(location, 'concurrent edit');
+            }
+            return home.execute(...args);
+          },
+        };
+        const coordinate = createProductionWorkflowRunCoordinator({
+          token: 'token', accountId, machineId, storage,
+          execution: {
+            credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
+            serverId: 'home', machineAdmissionTransport: vi.fn() as never,
+            resolveExistingSessionConversation: async () => null,
+            detachedRun: { actionExecutor: t.executor, resolveSessionConversation: async () => null } as never,
+            action: { executor: t.executor, buildContext: async params => ({ ...buildWorkflowActionContext(params), bypassApprovals: true }),
+              observeRun: async () => { throw new Error('unexpected observation'); } },
+          },
+          resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation', callerPermissionMode: 'yolo' }),
+          resolveAccountEncryption: async () => ({ kind: 'available', witness }),
+          isAcceptedAuthorizationCurrent: async () => true,
+          workspaceScm: {
+            realizeWorktree: async () => { throw new Error('unexpected worktree'); },
+            inspectLocation: async () => ({ canonicalPath: t.root,
+              inspection: { rootPath: t.root, isGitRepository: true, isWorktree: false, branch: 'main', committedRevision: 'abc' } }),
+            verifyRecordedWorkspace: async () => 'available',
+          },
+        });
+        const readProgress = (row: ReturnType<typeof home.rows>[number]) => openWorkflowProgressSnapshotV1({
+          mode: 'plain', envelope: parseWorkflowStoredContentEnvelopeV1(row.contentEnvelope),
+          binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: row.index.id,
+            sequence: row.index.sequence, parentRecordId: row.index.parentRecordId,
+            memberOrdinal: row.index.memberOrdinal, attempt: row.index.attempt },
+          destinationEnvelopes: row.destinationEnvelopes,
+        });
+        const result = coordinate({ runId, attempt: 0, expectedRevision: 0, acceptedEnvelope, accountCurrentness: witness });
+        if (outcome === 'lost verdict') {
+          await expect(result).rejects.toThrow(rejectedVerdict);
+          expect(home.run().state).toBe('running');
+        } else if (outcome === 'Stop at verdict') {
+          await expect(result).resolves.toMatchObject({ state: 'cancelled' });
+          expect(home.run().state).toBe('cancelled');
+        } else {
+          const value = await result;
+          const reasons = home.rows().map(row => {
+            const progress = readProgress(row);
+            return progress.kind === 'available' ? [progress.content.invocationPath.blockId, progress.content.reason?.code] : [progress.kind];
+          });
+          expect(value, JSON.stringify(reasons)).toMatchObject({ state: 'succeeded',
+            ...(outcome === 'completed with failures' ? { completedWithFailures: true } : {}) });
+          expect(home.run().state).toBe('succeeded');
+        }
+        const shouldWrite = outcome === 'saved' || outcome === 'write conflict';
+        expect(statesAtWrite).toEqual(shouldWrite ? ['succeeded'] : []);
+        const bytes = await readFile(location, 'utf8');
+        if (outcome === 'saved') expect(JSON.parse(bytes).log.entries).toHaveLength(1);
+        else expect(bytes).toBe(outcome === 'write conflict' ? 'concurrent edit' : old);
+
+        // A retained real recorder can no longer publish after any of these terminal paths.
+        await expect(t.recording()?.finish()).resolves.toMatchObject({
+          status: 'unsaved', errorCode: 'browser_request_rules_recording_unavailable',
+        });
+        expect(await readFile(location, 'utf8')).toBe(bytes);
+        if (outcome === 'lost verdict' || outcome === 'Stop at verdict') return;
+        const row = home.rows().find(row => row.index.parentRecordId === null)!;
+        const opened = readProgress(row);
+        expect(opened).toMatchObject({ kind: 'available', content: { answerRecording: outcome === 'saved'
+          ? { status: 'saved', count: 1, file, serviceId: 'outside' }
+          : { status: 'unsaved', count: 1, errorCode: outcome === 'write conflict' ? 'hash_mismatch' : 'browser_har_run_did_not_pass' },
+        } });
+      } finally { await t.close(); }
+    },
+  );
 
   function automaticBrowserActions(t: Awaited<ReturnType<typeof setup>>) {
     const { browserSessionId, viewId, commandId, ...open } = t.open();

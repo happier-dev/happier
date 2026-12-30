@@ -13,6 +13,9 @@ import {
     removeSuiteMomentStep,
     removeSuiteTest,
     setSuiteOutsideServices,
+    prepareSuiteAnswerRecording,
+    applySuiteRecordedAnswers,
+    readSuiteAnswerRecording,
     setSuiteSignIn,
     setSuiteTestData,
     trySetSuiteTestData,
@@ -61,6 +64,31 @@ const roundTrip = async (draft: WorkflowEditorDraft): Promise<WorkflowEditorDraf
 };
 
 describe('suite Starting state after saving and reopening', () => {
+    it('records one service in a changed Run and only saves its published file as answers', async () => {
+        const services = [
+            { id: 'outside', name: 'Outside', mode: 'answers', recordingFile: 'old.har', origins: ['https://outside.test'] },
+            { id: 'other', name: 'Other', mode: 'block', origins: ['https://other.test'] },
+        ] satisfies SuiteOutsideServices;
+        const suite = setSuiteOutsideServices(makeDraft('suite', [test]), services);
+        const record = { file: 'old.har', expectedHash: 'a'.repeat(64) };
+        const run = prepareSuiteAnswerRecording(suite, 'outside', record);
+        expect(run && readSuiteStartingState(run).services).toEqual([
+            { id: 'outside', name: 'Outside', mode: 'passThrough', origins: ['https://outside.test'], record },
+            services[1],
+        ]);
+        expect(readSuiteStartingState(suite).services).toEqual(services);
+        expect(run && validateWorkflowEditorDraft(run).valid).toBe(false);
+        expect(run && validateWorkflowEditorDraft(run, { allowOutsideServiceRecording: true }).valid).toBe(true);
+        expect(readSuiteAnswerRecording('running', { status: 'recording', count: 1 })).toEqual({ status: 'recording', count: 1 });
+        const lost = readSuiteAnswerRecording('interrupted', { status: 'recording', count: 1 });
+        expect(lost).toEqual({ status: 'unsaved', count: 1, errorCode: 'browser_har_recording_lost' });
+        expect(applySuiteRecordedAnswers(suite, lost)).toBe(suite);
+        const saved = applySuiteRecordedAnswers(suite, { status: 'saved', serviceId: 'outside', count: 2, file: 'recorded.har' });
+        expect(readSuiteStartingState(await roundTrip(saved)).services).toEqual([
+            { ...services[0], recordingFile: 'recorded.har' }, services[1],
+        ]);
+    });
+
     it('saves, changes and clears the sign-in for a suite with only saved test calls', async () => {
         const draft = makeDraft('suite', [test]);
         const selected = await roundTrip(setSuiteSignIn(draft, 'shop-accountant'));
