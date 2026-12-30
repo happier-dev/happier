@@ -3359,7 +3359,7 @@ async function prepareOriginalAccountAction(
         const { roleId } = sessionInput.data;
         if (restrictedStart && (root.sealsRequesterSignIn || roleId)) restrictedStart = { ...restrictedStart,
           startValues: { ...restrictedStart.startValues, roles: await restrictedStart.readRequesterRoles(root.sealsRequesterSignIn ? undefined : roleId) } };
-        if (root.sealsRequesterSignIn && restrictedStart && input.invocation?.admittedSessionRolesV1?.crew) {
+        if (root.sealsRequesterSignIn && restrictedStart?.startValues && input.invocation?.admittedSessionRolesV1?.crew) {
           const [{ createRequesterAgentReads }, { prepareCliRestrictedRunStartContent }] = await Promise.all([
             import('@/session/creation/requesterAgentReads'), import('@/session/creation/restrictedSessionStart'),
           ]);
