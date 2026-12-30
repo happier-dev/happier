@@ -35,6 +35,8 @@ export type WorkflowTriggerRunFoldInput = Readonly<{
   inputs: Readonly<Record<string, unknown>> | null;
   /** What Keep going's second opinion said (08 §3.1); null while the run's record of it is not read. */
   secondOpinionDisagreed: boolean | null;
+  /** The run agreed the goal was met, but the Goal didn't take it (it changed meanwhile). */
+  completionRefused?: boolean;
   trigger: AutomationRunCause | null | undefined;
 }>;
 
@@ -139,7 +141,9 @@ export function describeWorkflowTriggerRunFold(
               : t(
                   input.secondOpinionDisagreed
                     ? 'workflows.triggerRunFold.secondOpinionDisagreed'
-                    : 'workflows.triggerRunFold.goalReached',
+                    : input.completionRefused
+                      ? 'goalControl.standing.stillOpen'
+                      : 'workflows.triggerRunFold.goalReached',
                 )
             : outcome.arm === 1
               ? t('workflows.triggerRunFold.outOfBudget')

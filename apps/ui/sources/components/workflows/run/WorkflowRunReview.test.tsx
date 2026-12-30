@@ -572,19 +572,24 @@ it.each([
   { ending: 'goal with unreadable opinion', result: { kind: 'stop_condition', arm: 0 }, selected: null, says: t('workflows.runState.succeeded') },
   { ending: 'goal with agreement', result: { kind: 'stop_condition', arm: 0 }, selected: 'otherwise', says: t('workflows.triggerRunFold.goalReached') },
   { ending: 'goal with disagreement', result: { kind: 'stop_condition', arm: 0 }, selected: 'then', says: t('workflows.triggerRunFold.secondOpinionDisagreed') },
+  { ending: 'goal that changed before it was complete', result: { kind: 'stop_condition', arm: 0 }, selected: 'otherwise', completion: 'failed', says: t('goalControl.standing.stillOpen') },
   { ending: 'budget', result: { kind: 'stop_condition', arm: 1 }, selected: undefined, says: t('workflows.triggerRunFold.outOfBudget') },
   { ending: 'no progress', result: { kind: 'stop_condition', arm: 2 }, selected: undefined, says: t('workflows.triggerRunFold.noProgress', { count: 3 }) },
   { ending: 'round limit', result: { kind: 'exhausted', rounds: 2 }, selected: undefined, says: t('workflows.triggerRunFold.stoppedAfterRounds', { count: 2 }) },
-] as const)('shows the Keep going ending and reads second-opinion history only for a finished goal ($ending)', async ({ ending, result, selected, says }) => {
+] as const)('shows the Keep going ending and reads second-opinion history only for a finished goal ($ending)', async ({ ending, result, selected, says, ...rest }) => {
   const runId = `kept-goal-${ending.replaceAll(' ', '-')}`;
   const definition = getBuiltinWorkflowCatalogV1().find((entry) => entry.id === 'builtin:keep-going')!.definition;
   // The rows a finished Run lists: each names its parent and place; the branch an "if" took stays in its content.
   const row = (id: string, parent: string | null, memberOrdinal: string, sequence: string) => createWorkflowInvocationIndexFixture({
     id: `${runId}-${id}`, runId, sequence, memberOrdinal, lifecycle: 'completed', parentRecordId: parent && `${runId}-${parent}` });
-  const decision = row('decision', 'goal-met', '1', '5');
-  const invocations = [row('root', null, '0', '1'), row('turns', 'root', '0', '2'), row('goal-met', 'root', '1', '3'),
-    row('opinion', 'goal-met', '0', '4'), decision, row('branch', 'decision', '0', '6'),
-    ...(selected === 'otherwise' ? [row('detach', 'decision', '1', '7')] : [])];
+  // The opinion belongs to the round that asked for it: an earlier round's disagreement isn't the ending.
+  const round = (index: number, sequence: number) => [row(`round-${index}`, 'turns', String(index), String(sequence)),
+    row(`goal-met-${index}`, `round-${index}`, '2', String(sequence + 1)), row(`opinion-${index}`, `goal-met-${index}`, '0', String(sequence + 2))];
+  const decision = row('decision', 'goal-met-1', '1', '13');
+  const invocations = [row('root', null, '0', '1'), row('turns', 'root', '0', '2'), ...round(0, 3), row('earlier', 'goal-met-0', '1', '6'),
+    row('told', 'earlier', '0', '7'), ...round(1, 10), decision,
+    { ...row('branch', 'decision', '0', '14'), ...('completion' in rest ? { lifecycle: rest.completion } : {}) },
+    ...(selected === 'otherwise' && !('completion' in rest) ? [row('detach', 'decision', '1', '15')] : [])];
   const history = createDeferred<void>();
   homes.answer(serverId, 'POST /v3/automations/runs/workflow-storage', {
     select: (input) => {
@@ -620,7 +625,7 @@ it.each([
   const screen = await renderWithSessionTranscriptSource(
     <WorkflowRunFold turnId="goal-turn" run={{ runId, turnCount: 2 }} serverId={serverId}>{null}</WorkflowRunFold>, source);
   const outcomes = ['workflows.runState.succeeded', 'workflows.triggerRunFold.goalReached',
-    'workflows.triggerRunFold.secondOpinionDisagreed'] as const;
+    'workflows.triggerRunFold.secondOpinionDisagreed', 'goalControl.standing.stillOpen'] as const;
   const said = () => outcomes.map((key) => t(key)).filter((label) => screen.getTextContent().includes(label));
   const historyReads = () => homes.requestsFor('/v3/automations/runs/workflow-storage')
     .filter(({ input }) => (input as { operation?: string }).operation === 'invocations.list');

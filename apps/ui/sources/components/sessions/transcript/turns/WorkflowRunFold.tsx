@@ -57,6 +57,7 @@ import {
 } from '@/sync/store/hooks';
 import { useStorage } from '@/sync/domains/state/storageStore';
 import { workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
+import { findLast } from '@/utils/findLast';
 import { navigateWithBlurOnWeb } from '@/utils/platform/navigateWithBlurOnWeb';
 
 import { useTranscriptRowLayoutMutation } from '../measurement/TranscriptRowLayoutMutationContext';
@@ -121,20 +122,20 @@ function useTriggerRunRow(
 
 /**
  * Whether Keep going's second opinion disagreed (08 §3.1): the branch its own condition recorded. The step
- * index names the condition but not the branch, so its content is opened. Null until it is read.
+ * index names the condition but not the branch, so its content is opened. Null until it is read. A Goal that
+ * changed while the opinion was written refuses to be completed: then the first step of the other branch failed.
  */
 const SecondOpinionOutcome = React.memo(function SecondOpinionOutcome(
   props: Readonly<{
     runId: string;
     serverId: string | null;
-    children: (disagreed: boolean | null) => React.ReactNode;
+    children: (disagreed: boolean | null, completionRefused: boolean) => React.ReactNode;
   }>,
 ) {
   const flow = useSessionManagedWorkflowRunFlow(props.runId, props.serverId);
   const lifetime = useActiveServerAccountScopeLifetime();
   const { runId } = props;
-  const decisionId = flow?.runStates.get('second-opinion-disagreed')
-    ?.find((state) => state.lifecycle === 'completed')?.invocationId;
+  const decisionId = findLast(flow?.runStates.get('second-opinion-disagreed') ?? [], (state) => state.lifecycle === 'completed')?.invocationId;
   const storeKey = lifetime === null ? null : workflowRunStoreKey(runId, lifetime.scope);
   const subscription = React.useMemo(
     () => storeKey === null ? undefined : { workflowRunInvocationsByRunId: [storeKey] as const },
@@ -153,8 +154,11 @@ const SecondOpinionOutcome = React.memo(function SecondOpinionOutcome(
       signal: controller.signal }).catch(() => undefined);
     return () => controller.abort();
   }, [decisionId, lifetime, runId, selected]);
+  const completionRefused = useStorage((state) => storeKey !== null && selected === 'otherwise'
+    && Object.values(state.workflowRunInvocationsByRunId[storeKey]?.factsById ?? {}).some((row) =>
+      row.parentRecordId === decisionId && row.memberOrdinal === '0' && row.lifecycle === 'failed'), subscription);
   const disagreed = selected === null ? null : selected === 'then';
-  return <>{props.children(disagreed)}</>;
+  return <>{props.children(disagreed, completionRefused)}</>;
 });
 
 export const WorkflowRunFold = React.memo(function WorkflowRunFold(
@@ -203,7 +207,7 @@ export const WorkflowRunFold = React.memo(function WorkflowRunFold(
     ? readWorkflowFinalLoopOutcome(result)
     : null;
   const probeSecondOpinion = outcome?.kind === 'stop_condition' && outcome.arm === 0;
-  const renderHeader = (secondOpinionDisagreed: boolean | null) => {
+  const renderHeader = (secondOpinionDisagreed: boolean | null, completionRefused = false) => {
     const presentation = describeWorkflowTriggerRunFold({
       catalogRef,
       workflowTitle:
@@ -219,6 +223,7 @@ export const WorkflowRunFold = React.memo(function WorkflowRunFold(
       result,
       inputs: inputs ?? null,
       secondOpinionDisagreed,
+      completionRefused,
       trigger:
         summary?.origin.kind === 'automation' ? summary.origin.cause : null,
     });
