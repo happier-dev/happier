@@ -170,6 +170,33 @@ it('asks for a piece at each run or leaves it out, and keeps the choice while th
     expect(router.value?.spies.push).not.toHaveBeenCalled();
 });
 
+it('numbers its steps as the editor does when the first piece is asked at each run', async () => {
+    const { screen, row, editor, settled } = await openSaveAsWorkflow();
+    await settled(() => expect(row('plan:notes')).not.toBeNull());
+    await screen.pressByTestIdAsync('discussion-pattern-capture-message:run:review');
+    await screen.pressByTestIdAsync('discussion-pattern-capture-review');
+    await settled(() => expect(editor()?.props.disabled).not.toBe(true));
+    await screen.pressByTestIdAsync('discussion-pattern-capture-step:plan:notes:header');
+    await screen.pressByTestIdAsync('discussion-pattern-capture-role:plan:notes:input');
+    await settled(() => expect(screen.findByTestId('discussion-pattern-capture-step-input:plan:notes')).not.toBeNull());
+    await settled(() => expect(editor()?.props.disabled).not.toBe(true));
+    const shown = (id: string) => String(screen.findByTestId(`discussion-pattern-capture-step:${id}:header`)?.props.accessibilityLabel);
+    const named = (id: string) => shown(id).split('.')[0]!.trim();
+    const labels = { notes: named('plan:notes'), publish: named('plan:publish'), review: named('run:review'), uses: shown('plan:publish') };
+
+    await screen.pressByTestIdAsync('discussion-pattern-capture-open-editor');
+    await settled(() => expect(router.value?.spies.push).toHaveBeenCalledTimes(1));
+    const entry = router.value?.spies.push.mock.calls[0]?.[0] as { params: { definitionDraftSeedId: string } };
+    const { blocks } = readWorkflowDefinitionDraftSeed(entry.params.definitionDraftSeedId, { serverId, accountId: 'account-a' })!.definition!;
+    const ordinals = listWorkflowBlockOrdinalsV1(blocks);
+    const inEditor = (text: string) => ordinals.get(walkWorkflowBlocks(blocks).find(block => block.kind === 'step' && block.document.text === text)!.id);
+    expect(labels.publish).toBe(`${inEditor('Publish the release')} Publish the release`);
+    expect(labels.review).toBe(`${inEditor('Read the notes as a customer')} Reviewer`);
+    // What is asked at each run is no step: no number, and it is used by its name.
+    expect(labels.notes).toBe('Write the release notes');
+    expect(labels.uses).toContain('steps=Write the release notes');
+});
+
 it('ticks the default Uses link and keeps it cleared when opening the editor', async () => {
     computer.answer.mockResolvedValue({ ok: true, result: { kind: 'session_sources',
         items: work.map(item => ({ ...item, dependsOnIds: [] })) } });

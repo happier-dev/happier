@@ -49,6 +49,12 @@ export function describeTriggerTarget(target: TriggerTargetV1 | undefined, resol
     }) ?? t('workflows.triggers.row.workflowUnavailable');
 }
 
+/** What an Account trigger's own steps do, as its Library row and its popover name them: a single Action by its title. */
+export function describeTriggerSteps(target: TriggerTargetV1 | undefined): string {
+    const blocks = target?.kind === 'inline' ? target.definition.blocks : [];
+    return blocks.length === 1 && blocks[0]?.kind === 'action' ? workflowBlockReferenceLabel(blocks[0]) : describeTriggerTarget(target, () => null);
+}
+
 /** Read-only predecessor presentation shared by the column, session and editor. Never write authority. */
 export function describeLegacyTriggerSet(set: WorkflowTriggerSetV1, resolveMachineTitle?: (id: string) => string | null): Readonly<{
     title: string; qualifier: string; qualifierTime?: ScheduledRunQualifierTime;

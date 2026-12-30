@@ -57,9 +57,14 @@ export function useAutomationEventFilterDraft(params: Readonly<{
             if (clause.id !== id || clause.field === field) return clause;
             if (selected.collection) return { ...clause, field, op: 'contains', valueText: sampleText(selected.sampleValue) };
             if (clause.op === 'contains') return { ...clause, field, op: 'eq', valueText: sampleText(selected.sampleValue) };
+            // A yes/no field takes neither another field's words nor its comparison, and leaves none behind.
+            if (selected.scalarKind === 'boolean') return { ...clause, field, op: 'eq', valueText: sampleText(selected.sampleValue) };
+            if (payloadBrowser.fields.find(candidate => candidate.pointer === clause.field)?.scalarKind === 'boolean') {
+                return { ...clause, field, valueText: sampleText(selected.sampleValue) };
+            }
             return { ...clause, field };
         }));
-    }, [selectableFields, update]);
+    }, [payloadBrowser.fields, selectableFields, update]);
     const setFilterClauseOperator = React.useCallback((id: string, op: PluginEventAutomationFilterClauseDraft['op']) => {
         update(current => current.map(clause => clause.id === id ? { ...clause, op } : clause));
     }, [update]);

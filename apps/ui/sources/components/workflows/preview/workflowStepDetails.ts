@@ -20,7 +20,7 @@ import {
 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { findRoleDisplayName } from '@/sync/domains/roles/roleCatalog';
-import { indexWorkflowProducerReferenceLabels, workflowBlockKindLabel, workflowBlockReferenceLabel, workflowBlockShownKind, type WorkflowBlockShownKind } from '@/sync/domains/workflows/workflowBlockLabel';
+import { indexWorkflowProducerReferenceLabels, workflowBlockCardName, workflowBlockKindLabel, workflowBlockShownKind, type WorkflowBlockShownKind } from '@/sync/domains/workflows/workflowBlockLabel';
 import { t } from '@/text';
 
 import { formatWorkflowWaitRule } from '@/sync/domains/workflows/workflowWaitDate';
@@ -191,7 +191,7 @@ function whenSection(definition: WorkflowDefinitionV1, block: WorkflowBlock, enc
     if (definition.onRunFailure?.some(entry => entry.id === block.id)) rows.push(fact(t('workflows.map.whenRunFails')));
     if (definition.alwaysAtEnd?.some(entry => entry.id === block.id)) rows.push(fact(t('workflows.map.alwaysAtEnd')));
     for (const { block: parent, list } of enclosing) {
-        if (list === 'onFailure') rows.push(fact(`${workflowBlockReferenceLabel(parent)} · ${t('workflows.stepFailure.title')}`));
+        if (list === 'onFailure') rows.push(fact(`${workflowBlockCardName(parent)} · ${t('workflows.stepFailure.title')}`));
         else if (parent.kind === 'if') {
             const condition = formatWorkflowConditionSentence(definition, parent.when);
             rows.push(fact(list === 'then' ? t('workflows.page.inspector.ifSentence', { condition })
@@ -216,7 +216,7 @@ function failureSection(block: WorkflowBlock): WorkflowStepDetailSection[] {
     if (attempts === undefined && failure === undefined) return [];
     return [{ id: 'failure', title: t('workflows.stepFailure.title'), rows: [
         ...(attempts === undefined ? [] : [{ label: t('workflows.stepFailure.attempts'), value: String(attempts) }]),
-        ...(failure?.steps ?? []).map(step => ({ label: workflowBlockReferenceLabel(step), value: '' })),
+        ...(failure?.steps ?? []).map(step => ({ label: workflowBlockCardName(step), value: '' })),
         ...(failure === undefined ? [] : [{ label: t(failure.then === 'stop' ? 'workflows.stepFailure.stop' : 'workflows.stepFailure.continue'), value: '' }]),
     ] }];
 }
@@ -294,7 +294,7 @@ export function projectWorkflowPreview(definition: WorkflowDefinitionV1): Workfl
             blockId: block.id,
             kind: workflowBlockShownKind(block),
             kindLabel: workflowBlockKindLabel(workflowBlockShownKind(block)),
-            title: workflowBlockReferenceLabel(block),
+            title: workflowBlockCardName(block),
             ordinal: ordinal === undefined ? null : Number(ordinal),
             count: ordinals.size,
             sections: [

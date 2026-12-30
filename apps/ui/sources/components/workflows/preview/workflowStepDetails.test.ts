@@ -52,6 +52,13 @@ describe('projectWorkflowPreview', () => {
         expect(details('gate').ordinal).toBeNull();
     });
 
+    it('tells an unnamed step apart by what it asks for, as its card does', () => {
+        const say = (id: string, text: string) => ({ kind: 'step', id, document: { text, references: [], attachments: [] }, input: [] });
+        const { details: steps } = projectWorkflowPreview(WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: {},
+            blocks: [say('notes', 'Write the notes'), say('publish', 'Publish the release')] }));
+        expect([...steps.values()].map(step => step.title)).toEqual(['Write the notes', 'Publish the release']);
+    });
+
     it('says who runs an agent step and with what', () => {
         expect(section('draft', 'runs')?.rows).toEqual([
             { label: 'Agent', value: 'Claude' },

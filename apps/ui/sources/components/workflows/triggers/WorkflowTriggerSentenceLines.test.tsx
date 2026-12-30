@@ -92,14 +92,15 @@ describe('editing a sentence trigger filter', () => {
       expect(screen.findByTestId(valueID)).not.toBeNull();
       await screen.pressByTestIdAsync('automation-event-filter-clause-draft-0-field-picker');
       await screen.pressByTestIdAsync('automation-event-filter-clause-draft-0-field-option-/changedFiles');
-      await act(async () => screen.findByTestId(valueID)!.props.onChangeText('true'));
+      await screen.pressByTestIdAsync(`${valueID}:true`);
       expect(buildTriggerDefinition({ when: current, enabled: true, sessionId: null })).toMatchObject({
         filter: { v: 1, all: [{ field: '/changedFiles', op: 'eq', value: true }] },
       });
       expect(screen.findByTestId('habit')).not.toBeNull();
-      expect(screen.findByTestId(valueID)?.props.value).toBe('true');
+      expect(screen.findByTestId(`${valueID}:true`)?.props.accessibilityState?.checked).toBe(true);
       // Becoming incomplete again must keep the same editable operand, rather than recreating the editor.
-      await act(async () => screen.findByTestId(valueID)!.props.onChangeText(''));
+      await screen.pressByTestIdAsync('automation-event-filter-clause-draft-0-field-picker');
+      await screen.pressByTestIdAsync('automation-event-filter-clause-draft-0-field-option-/launchProfileId');
       expect(current).toMatchObject({ filterInvalid: true });
       expect(screen.findByTestId('habit')).not.toBeNull();
       expect(screen.findByTestId(valueID)?.props.value).toBe('');

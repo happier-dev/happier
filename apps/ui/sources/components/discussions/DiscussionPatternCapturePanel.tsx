@@ -5,6 +5,7 @@ import type {
   WorkflowDefinitionCaptureRequestV1,
   WorkflowDefinitionCaptureResultV1,
 } from '@happier-dev/protocol/workflows/actionsV1';
+import { listWorkflowBlockOrdinalsV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
 
 import { useExecutableParticipantLabel } from '@/components/sessions/authoring/useExecutableParticipantLabel';
 import { ExecutableParticipantPickerBody } from '@/components/sessions/authoring/ExecutableParticipantPickerBody';
@@ -71,6 +72,8 @@ export type WorkflowCaptureStep = Readonly<{
   usesIds: readonly string[];
   inputName?: string;
   participantInputName?: string;
+  /** The step it became in the Workflow. */
+  blockId?: string;
   participant?: DiscussionDraft['steps'][number]['participant'];
   perRun: boolean;
   /** Work of a Session brings its own name, who did it and what they were asked; a message has neither. */
@@ -512,11 +515,13 @@ function Review(
   const numbers = React.useMemo(() => {
     const map = new Map<string, number>();
     if (showsFlow) return map;
+    // Once the pieces form a Workflow, each one carries the number its step has in the editor. Something asked at each run is no step.
+    const ordinals = definition ? listWorkflowBlockOrdinalsV1(definition.blocks) : null;
     draft?.steps
-      .filter((step) => step.role !== 'exclude')
-      .forEach((step, index) => map.set(step.id, index + 1));
+      .filter((step) => step.role !== 'exclude' && !(step.work && step.role === 'input'))
+      .forEach((step, index) => map.set(step.id, Number(ordinals?.get(step.blockId ?? '') ?? index + 1)));
     return map;
-  }, [draft, showsFlow]);
+  }, [definition, draft, showsFlow]);
   const pointsByStep = new Map<string, WorkflowCaptureOpenPoint[]>();
   for (const point of review.openPoints)
     if (point.stepId !== null)
@@ -757,9 +762,8 @@ function CaptureStepRow(
     step.participant,
     props.accountLifetime.scope.serverId,
   );
-  const uses = step.usesIds
-    .map((id) => props.numbers.get(id))
-    .filter((value): value is number => value !== undefined);
+  // Something asked at each run has no number: it goes by its own title.
+  const uses = step.usesIds.flatMap((id) => props.numbers.get(id) ?? props.usable.find((other) => other.id === id)?.work?.title ?? []);
   const title =
     work
       ? work.title
@@ -932,7 +936,7 @@ function CaptureStepRow(
               const checked = step.usesIds.includes(
                 other.id,
               );
-              const number = props.numbers.get(other.id) ?? 0;
+              const number = props.numbers.get(other.id);
               return (
                 <Item
                   key={other.id}
@@ -955,7 +959,7 @@ function CaptureStepRow(
                       }
                     />
                   }
-                  title={`${number} · ${other.work?.title ?? (other.text.trim() || stepInputLabel(other, number))}`}
+                  title={[number, other.work?.title ?? (other.text.trim() || stepInputLabel(other, number ?? 0))].filter((part) => part !== undefined).join(' · ')}
                   titleLines={1}
                   onPress={() => toggleUse(other.id)}
                 />

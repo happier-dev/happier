@@ -411,6 +411,29 @@ describe('Run a workflow trigger inputs', () => {
         await screen.pressByTestIdAsync('once-period-submit');
         expect(submit.mock.calls[0]?.[1]).toMatchObject({ trigger: { kind: 'schedule', schedule }, inputs: { period } });
     });
+    it('names steps it cannot write, says their condition, and saves them as they are', async () => {
+        const { readTriggerThen, readScheduleWhen } = await import('./sessionTriggerForm');
+        const { workflowBlockReferenceLabel } = await import('@/sync/domains/workflows/workflowBlockLabel');
+        const literal = (value: string) => ({ kind: 'literal' as const, value });
+        const target = { kind: 'inline' as const, definition: WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {}, inputs: [], blocks: [{
+            kind: 'action', id: 'send', actionId: 'session.message.send', input: { sessionId: literal('s1'), message: literal('Ship it') },
+            onlyWhen: { kind: 'compare', left: literal('a'), operator: 'eq', right: literal('b') },
+        }] }) };
+        const submit = vi.fn<ExistingTriggerSubmit>(async () => {});
+        const openSteps = vi.fn();
+        const screen = await renderScreen(<TriggerPopover testID="kept" anchorRef={React.createRef()} onRequestClose={vi.fn()}
+            whenKinds={['schedule']} sessionId={null} workflowOptions={[]} onSubmit={submit} onSaveAsWorkflow={openSteps}
+            initial={{ when: readScheduleWhen({ kind: 'cron', scheduleExpr: '0 9 * * *', everyMs: null, timezone: 'UTC' }), enabled: true, then: readTriggerThen(target) }} />);
+        const then = screen.findByTestId('kept-then')?.props.accessibilityLabel;
+        expect(then).toContain(workflowBlockReferenceLabel(target.definition.blocks[0]!));
+        expect(then).toContain('workflows.page.inspector.onlyWhenSentence');
+        expect(then).not.toContain('common.choose');
+        await screen.pressByTestIdAsync('kept-submit');
+        expect(submit.mock.calls[0]?.[1].target).toEqual(target);
+        await screen.pressByTestIdAsync('kept-save-as-workflow');
+        expect(openSteps).toHaveBeenCalledWith(target);
+        await screen.unmount();
+    });
     it('names the month the next date uses, and lets a person fix one', async () => {
         const { t } = await import('@/text');
         const { readScheduleWhen } = await import('./sessionTriggerForm');

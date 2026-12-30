@@ -29,6 +29,11 @@ export function expandWorkflowCaptureDependenciesV1(steps: readonly WorkflowCapt
   }
 }
 
+/** The block that does the step at this place (from 1) among the captured steps. */
+export function workflowCaptureStepBlockIdV1(place: number): string {
+  return `step_${place}`;
+}
+
 export function projectWorkflowCaptureBlocksV1(
   steps: readonly WorkflowCaptureGraphStepV1[],
   inputDefinitions: WorkflowInputDefinition[],
@@ -76,7 +81,7 @@ export function projectWorkflowCaptureBlocksV1(
     const leaves = roles.map((role, branchIndex): WorkflowBlock => {
       const step = role[0]!;
       const index = executableIndexByMessageId.get(step.messageId)!;
-      const id = `step_${index}`;
+      const id = workflowCaptureStepBlockIdV1(index);
       const multiple = role.length > 1;
       const participantName = step.agentTarget ? undefined
         : multiple ? ++participantGroupIndex === 1 ? 'participants' : `participants_${participantGroupIndex}` : `participant_${index}`;

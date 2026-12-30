@@ -5,10 +5,9 @@ import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
 import { createWorkflowDefinitionRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { formatWorkflowDefinitionLibraryTitle } from '../presentation/workflowProblemPresentation';
-import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import { readAccountCloudDataViewSchedule } from '../triggers/accountTriggerRows';
 import { formatTriggerSetSummary } from '../triggers/formatTriggerSummary';
-import { describeLegacyTriggerSet, describeTriggerTarget, isWorkflowTriggerSourceGone } from '../triggers/sessionTriggerGroups';
+import { describeLegacyTriggerSet, describeTriggerSteps, isWorkflowTriggerSourceGone } from '../triggers/sessionTriggerGroups';
 import type { WorkflowLibraryDefinition } from './workflowLibraryReads';
 import type { WorkflowAutomationRunSummary, WorkflowLibraryRunSummary } from './useWorkflowLibrarySummaries';
 import { t } from '@/text';
@@ -75,12 +74,10 @@ export function readHostedViewTitleArtifactId(set: WorkflowTriggerSetV1) {
 
 export function describeAccountWorkflowLibraryRecord(set: WorkflowTriggerSetV1, hostedViewTitles?: ReadonlyMap<string, string>) {
     const sourceGone = isWorkflowTriggerSourceGone(set);
-    const inline = set.target?.kind === 'inline' ? set.target.definition.blocks : null;
-    const standaloneAction = inline?.length === 1 && inline[0]?.kind === 'action' ? inline[0] : undefined;
     const triggerSetOff = isWorkflowLibraryTriggerSetOff(set);
     const summary = formatTriggerSetSummary(set.triggers, {
         offSaidElsewhere: triggerSetOff,
-        ...(inline === null ? {} : { form: 'clause' }),
+        ...(set.target?.kind !== 'inline' ? {} : { form: 'clause' }),
     });
     const cloudSchedule = readAccountCloudDataViewSchedule(set);
     const triggerSummary = set.turnOffPending ? joinHappierFacts(t('workflows.triggers.custody.turnOffPending.title'), summary)
@@ -95,8 +92,7 @@ export function describeAccountWorkflowLibraryRecord(set: WorkflowTriggerSetV1, 
             ?? (hostedViewArtifactId === undefined ? undefined : hostedViewTitles?.get(hostedViewArtifactId))
             ?? t('workflows.triggers.hosted.view')
         : named ?? describeLegacyTriggerSet(set)?.title
-            ?? (standaloneAction ? workflowBlockReferenceLabel(standaloneAction)
-                : set.observationOnly ? summary : describeTriggerTarget(set.target, () => null));
+            ?? (set.observationOnly ? summary : describeTriggerSteps(set.target));
     return { name, sourceGone, triggerSummary, triggerSetOff };
 }
 

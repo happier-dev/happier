@@ -68,6 +68,8 @@ const LazyWorkflowRunInputs = retryableLazy(async () => ({
 
 import { SessionLifecycleFilterFields } from './SessionLifecycleFilterFields';
 import { presentScheduleHold, type ScheduleHold } from './scheduleHoldPresentation';
+import { describeTriggerSteps } from './sessionTriggerGroups';
+import { formatWorkflowConditionSentence } from '../presentation/workflowConditionPresentation';
 import { formatNextScheduledRunTime, readNextScheduledRunRefreshAtMs, formatTriggerSummary } from './formatTriggerSummary';
 import {
     NOTIFY_ME_ACTION_ID,
@@ -411,6 +413,8 @@ export function FieldSelect(props: Readonly<{
     search?: boolean;
     items: readonly DropdownMenuItem[];
     selectedId: string | null;
+    /** The stored value's name when no choice stands for it (a Then this form does not write). */
+    selectedLabel?: string;
     onSelect: (id: string) => void;
     onOpenChange?: (open: boolean) => void;
     stackField?: boolean;
@@ -462,6 +466,7 @@ export function FieldSelect(props: Readonly<{
             itemTrigger={{
                 title: props.title,
                 ...(props.subtitle === undefined ? {} : { subtitle: props.subtitle }),
+                ...(props.selectedLabel === undefined ? {} : { detailFormatter: selected => selected?.title ?? props.selectedLabel ?? null }),
                 ...(props.invalid ? { field: { invalid: true } } : {}),
                 itemProps: { subtitleLines: 0, accessoryLayout: props.stackField ? 'stacked' : accessoryLayout },
             }}
@@ -469,6 +474,16 @@ export function FieldSelect(props: Readonly<{
             {...(props.listsNames ? { matchTriggerWidth: false, maxWidthCap: STATED_FIELD_MENU_MIN_WIDTH_PX, popoverAnchorAlign: 'end' as const } : {})}
         />
     );
+}
+
+/** Steps this form does not write keep their name, and say what the form leaves out: the one step's condition, or how many there are. */
+function describeKeptThen(target: TriggerTargetV1): Readonly<{ selectedLabel: string; subtitle?: string }> {
+    const selectedLabel = describeTriggerSteps(target);
+    const blocks = target.kind === 'inline' ? target.definition.blocks : [];
+    const only = blocks.length === 1 ? blocks[0] : undefined;
+    if (target.kind === 'inline' && only && 'onlyWhen' in only && only.onlyWhen !== undefined) return { selectedLabel,
+        subtitle: t('workflows.page.inspector.onlyWhenSentence', { condition: formatWorkflowConditionSentence(target.definition, only.onlyWhen) }) };
+    return blocks.length > 1 ? { selectedLabel, subtitle: t('workflows.triggers.row.steps', { count: blocks.length }) } : { selectedLabel };
 }
 
 /**
@@ -931,7 +946,8 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
                                         <FieldSelect
                                             testID={`${props.testID}-then`}
                                             title={t('workflows.triggers.then.label')}
-                                            {...(then.kind === 'sendPrompt' && sessionScoped ? { subtitle: t('workflows.triggers.then.sendPromptDescription') } : {})}
+                                            {...(then.kind === 'sendPrompt' && sessionScoped ? { subtitle: t('workflows.triggers.then.sendPromptDescription') }
+                                                : then.kind === 'kept' ? describeKeptThen(then.target) : {})}
                                             items={thenItems}
                                             selectedId={then.kind === 'kept' ? null : then.kind}
                                             onSelect={(id) => {

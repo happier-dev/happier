@@ -5,7 +5,8 @@ import { StrictJsonValueSchema, type JsonValue } from '../json/strictJsonValue.j
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { SessionSetupBodyV1Schema } from '../sessions/creation/sessionSetupBodyV1.js';
 import { z } from '../zodRuntimePolicy.js';
-import { expandWorkflowCaptureDependenciesV1, projectWorkflowCaptureBlocksV1, type WorkflowCaptureGraphStepV1 } from './workflowCaptureGraphV1.js';
+import { expandWorkflowCaptureDependenciesV1, projectWorkflowCaptureBlocksV1, workflowCaptureStepBlockIdV1,
+  type WorkflowCaptureGraphStepV1 } from './workflowCaptureGraphV1.js';
 import { WorkflowDefinitionTitleV1Schema } from './workflowDefinitionTitleV1.js';
 import { WorkflowInputNameSchema } from './workflowReferenceV1.js';
 import {
@@ -53,6 +54,7 @@ export const WorkflowSessionCaptureResultV1Schema = lazyZodSchema(() => z.strict
     role: roleSchema, text: z.string(), dependsOnIds: itemIds(),
     instruction: z.optional(z.string()),
     inputName: z.optional(WorkflowInputNameSchema), participantInputName: z.optional(WorkflowInputNameSchema),
+    blockId: z.optional(z.string()),
   })),
   inputs: z.record(z.string(), StrictJsonValueSchema),
   unresolved: z.array(unresolvedSchema),
@@ -169,6 +171,8 @@ export function captureWorkflowSessionV1(request: DraftRequest, selected: readon
   if (graphReady) expandWorkflowCaptureDependenciesV1(ordered);
   const definition = graphReady ? { version: 1 as const, defaults: {}, inputs: inputDefinitions,
     blocks: projectWorkflowCaptureBlocksV1(ordered, inputDefinitions, inputs, false) } : null;
+  const blockIds = new Map(graphReady ? ordered.filter(step => step.role === 'step')
+    .map((step, index) => [step.messageId, workflowCaptureStepBlockIdV1(index + 1)]) : []);
   for (const step of executable) {
     if (!step.agentTarget) unresolved.push({ id: step.messageId, reason: 'agent_required',
       ...(step.participantInputName ? { inputName: step.participantInputName } : {}) });
@@ -179,6 +183,7 @@ export function captureWorkflowSessionV1(request: DraftRequest, selected: readon
       id: source.id, kind: source.kind, role, text: source.requestText, dependsOnIds: dependsOnMessageIds,
       ...(instruction === undefined ? {} : { instruction }),
       ...(inputName ? { inputName } : {}), ...(participantInputName ? { participantInputName } : {}),
+      ...(blockIds.has(source.id) ? { blockId: blockIds.get(source.id)! } : {}),
     })),
     inputs, unresolved, provenance: { session: request.session, items: selected.map(({ id, kind }) => ({ id, kind })) },
   });
