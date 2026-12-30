@@ -1,6 +1,4 @@
 import * as React from 'react';
-import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/database-protocol';
-import { projectReturnedDatabaseFailureV1 } from '@happier-dev/plugin-sdk/actions';
 import { isSavedConnectionTarget } from '../../targetIdentity.js';
 import type { DatabaseOperationResultV1, DatabaseStatementResultV1 } from '@happier-dev/plugin-sdk/database';
 import { formatUsageCost } from '@happier-dev/plugin-sdk/usage';
@@ -476,8 +474,6 @@ function DatabaseConsoleBody(props: Readonly<{
   const error = sql.error;
   const cause = error?.cause;
   const nativeErrorCode = cause?.code;
-  const transactionNotCommitted = error?.sentAsWrite &&
-    projectReturnedDatabaseFailureV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1, { mode: 'write' }, sql.result)?.details !== undefined;
   const descriptor = instance.target(props.targetKey);
   // The host stops waiting immediately. The provider may still be processing cancellation.
   const stoppedWaiting = (error?.code === 'aborted' && !error.sentAsWrite)
@@ -743,7 +739,7 @@ function DatabaseConsoleBody(props: Readonly<{
               : errorMessage ?? sql.error.message}
             details={[sql.error.outcomeUnknown ? sql.error.message : undefined, sql.error.code, nativeErrorCode === sql.error.code ? undefined : nativeErrorCode,
               sql.error.phase, sql.error.requestId].filter(Boolean).join(' · ') || undefined}
-            description={[sql.error.hint, transactionNotCommitted
+            description={[sql.error.hint, sql.error.transactionNotCommitted
               ? translate('plugins.database.console.transactionNotCommitted', 'The transaction did not commit.') : null,
               recoverWriteAccess ? translate('plugins.database.console.nothingChanged', 'Nothing was changed.') : null]
               .filter(Boolean).join('\n') || undefined}

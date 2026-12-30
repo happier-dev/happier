@@ -342,6 +342,147 @@ it('retries the same admitted page after a failed or stopped Next, even after ed
 });
 
 
+it.each(['late rows', 'late engine error', 'late page', 'settled page'] as const)(
+    'opens another saved query on the same connection without showing its predecessor’s %s',
+    async scenario => {
+        const text = createConsoleState({ read: async () => null, write: async () => {} });
+        const connectionRef = { ownerAccountId: 'owner', connectionId: 'connection' };
+        const console = createConsole({
+            consoleState: () => text, consoleSavedState: () => createConsoleSavedState(),
+            target: () => ({ ...descriptor, target: { kind: 'connection', ...connectionRef } }),
+            statementRanges: databaseStatementRangesV1,
+            client: { presentDeviceStorageError(error) { throw error; } },
+        }, 'target', 1);
+        const savedQuery = (queryId: string, sql: string) => ({
+            ...connectionRef, queryId, sql, rowId: queryId + ':1', revision: 1, label: queryId, connectionRef,
+            parameters: [], visibility: 'private', contentDigest: 'a'.repeat(64), status: 'verified', access: 'owner',
+        } as const);
+        const first = savedQuery('first', 'select 1');
+        const second = savedQuery('second', 'select 2');
+        const pageResult = (value: string) => ({
+            ok: true, operation: 'statement.run', results: [{
+                columns: [{ name: 'value', nativeType: 'INT', semanticType: 'integer' }],
+                rows: [{ cells: [{ type: 'integer', value }] }],
+                completeness: { complete: false, reason: 'page', continuation: {
+                    kind: 'rerun', snapshot: false, input: 'original', demand: { rows: 1, window: { kind: 'rows', offset: 1 } },
+                } },
+            }],
+        } as const);
+        const firstPage = pageResult('1');
+        const run = console.run();
+        const next = console.next();
+        const gesture = { signal: run.signal };
+        await console.openSaved(first);
+        expect(await run.controller.prepare(gesture)).toMatchObject({ input: { savedQuery: { rowId: first.rowId } } });
+
+        const alreadyPaged = scenario === 'late page' || scenario === 'settled page';
+        if (alreadyPaged) {
+            run.controller.onSettled({ ok: true, result: firstPage });
+            expect(console.canContinue(console.execution.get('run').result)).toBe(true);
+        }
+        if (scenario === 'late page') {
+            expect(await next.controller.prepare(gesture)).toMatchObject({ input: { savedQuery: { rowId: first.rowId } } });
+        }
+
+        await console.openSaved(second);
+        expect(text.get().sql).toBe(second.sql);
+        expect(console.execution.get('run')).toEqual({ mode: 'read', running: scenario !== 'settled page' });
+        if (scenario !== 'settled page') {
+            expect(gesture.signal.aborted).toBe(false);
+            expect(await run.controller.prepare(gesture)).toBeNull();
+        }
+        if (scenario === 'late page') {
+            next.controller.onSettled({ ok: true, result: pageResult('3') });
+        } else if (scenario === 'late engine error') {
+            run.controller.onSettled({ ok: true, result: { ok: false, status: 'failed', code: 'database_engine_error',
+                cause: { source: 'engine', code: '395', message: 'Read failed' } } });
+        } else if (scenario === 'late rows') {
+            run.controller.onSettled({ ok: true, result: firstPage });
+        }
+
+        expect(console.execution.get('run')).toEqual({ mode: 'read', running: false });
+        expect(await next.controller.prepare(gesture)).toBeNull();
+        expect(text.get().history).toEqual([{ sql: first.sql, finishedAt: expect.any(Number),
+            ...(scenario === 'late engine error' ? { failed: true } : {}) }]);
+
+        expect(await run.controller.prepare(gesture)).toMatchObject({ input: { savedQuery: { rowId: second.rowId } } });
+        const secondPage = pageResult('2');
+        run.controller.onSettled({ ok: true, result: secondPage });
+        expect(console.execution.get('run').result).toEqual(secondPage);
+        expect(await next.controller.prepare(gesture)).toMatchObject({ input: { savedQuery: { rowId: second.rowId } } });
+    },
+);
+
+it.each([
+    {
+        name: 'engine error',
+        settlement: { ok: true, result: { ok: false, status: 'failed', code: 'database_engine_error',
+            cause: { source: 'engine', code: '23514', message: 'Check constraint failed', position: 8 } } },
+        error: { code: 'database_engine_error', sentAsWrite: true, transactionNotCommitted: true },
+        history: { failed: true },
+    },
+    {
+        name: 'native unknown outcome',
+        settlement: { ok: true, result: { ok: false, status: 'outcome_unknown', code: 'database_outcome_unknown',
+            cause: { source: 'transport', code: 'ECONNRESET', message: 'Connection reset during COMMIT' } } },
+        error: { code: 'database_outcome_unknown', sentAsWrite: true, outcomeUnknown: true },
+    },
+    {
+        name: 'host unknown outcome',
+        settlement: { ok: false, errorCode: 'action_outcome_unknown', error: 'The Machine lost the receipt.',
+            requestId: 'write-receipt', effectAttempted: true },
+        error: { code: 'action_outcome_unknown', sentAsWrite: true, outcomeUnknown: true, requestId: 'write-receipt' },
+    },
+    {
+        name: 'host refusal',
+        settlement: { ok: false, errorCode: 'credential_scope_denied', error: 'Write access was refused.',
+            failureCause: { phase: 'execution_authorization', errorClass: 'HttpStatusError',
+                errorCode: 'machine_manage_required', httpStatus: 403 } },
+        error: { code: 'credential_scope_denied', sentAsWrite: true, refusal: { code: 'credential_scope_denied' } },
+    },
+    {
+        name: 'success',
+        settlement: { ok: true, result: { ok: true, operation: 'statement.run', results: [] } },
+        history: {},
+    },
+] as const)('reports a detached write $name without attaching it to the saved SQL', async scenario => {
+    const text = createConsoleState({ read: async () => null, write: async () => {} });
+    const connectionRef = { ownerAccountId: 'owner', connectionId: 'connection' };
+    const console = createConsole({
+        consoleState: () => text, consoleSavedState: () => createConsoleSavedState(),
+        target: () => ({ ...descriptor, target: { kind: 'connection', ...connectionRef } }),
+        statementRanges: databaseStatementRangesV1,
+        client: { presentDeviceStorageError(error) { throw error; } },
+    }, 'target');
+    const write = 'update items set note = 1';
+    await console.setText(write);
+    console.setMode('write');
+    const run = console.run();
+    const gesture = { signal: run.signal };
+    expect(await run.controller.prepare(gesture)).toMatchObject({ input: { mode: 'write', statements: [{ sql: write }] } });
+
+    await console.openSaved({ ...connectionRef, queryId: 'saved', rowId: 'saved:1', revision: 1, label: 'Saved',
+        connectionRef, sql: 'select 2', parameters: [], visibility: 'private', contentDigest: 'a'.repeat(64),
+        status: 'verified', access: 'owner' });
+    run.controller.onSettled(scenario.settlement);
+
+    const state = console.execution.get('run');
+    if ('error' in scenario) {
+        expect(state).toMatchObject({ mode: 'read', running: false, error: scenario.error });
+        expect(state.error).not.toHaveProperty('positionedIn');
+        expect(state.error).not.toHaveProperty('range');
+        expect(state.error).not.toHaveProperty('statementRange');
+    } else {
+        expect(state).toEqual({ mode: 'read', running: false });
+    }
+    expect(state).not.toHaveProperty('result');
+    expect(state).not.toHaveProperty('rowOffset');
+    expect(await console.next().controller.prepare(gesture)).toBeNull();
+    expect(text.get().history).toEqual('history' in scenario
+        ? [{ sql: write, finishedAt: expect.any(Number), ...scenario.history }]
+        : []);
+});
+
 it('runs a contributed ClickHouse query from the ordinary Console cursor', async () => {
     const text = createConsoleState({ read: async () => null, write: async () => {} });
     const console = createConsole({

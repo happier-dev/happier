@@ -14,7 +14,7 @@ import {
 } from '@happier-dev/plugin-sdk/database';
 import type { DatabaseStatementParameterSlotV1 } from '@happier-dev/databases/statements';
 import type { PluginUiActionControlController } from '@happier-dev/plugin-sdk/ui';
-import { databaseActionLocalIdV1 } from '@happier-dev/plugin-sdk/actions';
+import { databaseActionLocalIdV1, projectReturnedDatabaseFailureV1 } from '@happier-dev/plugin-sdk/actions';
 import { isPluginActionConfirmationDeclined, type PluginActionExecution } from '@happier-dev/plugin-ui/actionSettlement';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import type { createConsoleState } from './consoleState.js';
@@ -55,6 +55,7 @@ export type ConsoleExecution = Readonly<{
         message: string; hint?: string; code?: string; phase?: string; requestId?: string; outcomeUnknown?: true;
         /** The statement was sent in Write, whatever mode the editor is in now. */
         sentAsWrite?: true;
+        transactionNotCommitted?: true;
         sentAsAnalyze?: true;
         cause?: DatabaseFailureCauseV1;
         details?: unknown;
@@ -92,7 +93,8 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
     }
     let originalRead: ConsoleReadRequest | undefined;
     let originalTarget: DatabaseDescriptorV1['target'] | undefined;
-    let requestedOffset = 0;
+    // The requested page offset is absent when a saved-query open detaches the running result.
+    let requestedOffset: number | undefined;
     let draft: { sql: string; engine: string; layout: ReturnType<typeof readConsoleStatementLayout> } | undefined;
     function statementLayout() {
         const sql = text.get().sql;
@@ -163,12 +165,12 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
                     const subscriptionId = previousId === undefined ? undefined : await readDemand(originalTarget, signal);
                     if (closed || signal.aborted || execution.get('run') !== heldExecution) return null;
                     const demand = subscriptionId === undefined ? {} : { subscriptionId };
-                    execution.set('run', { mode, running: true, result: heldExecution.result,
-                        ...(heldExecution.rowOffset ? { rowOffset: heldExecution.rowOffset } : {}) });
                     const { continuation, rowCount } = next;
                     requestedOffset = continuation.kind === 'provider'
                         ? (heldExecution.rowOffset ?? 0) + rowCount
                         : continuation.demand.window?.kind === 'rows' ? continuation.demand.window.offset : 0;
+                    execution.set('run', { mode, running: true, result: heldExecution.result,
+                        ...(heldExecution.rowOffset ? { rowOffset: heldExecution.rowOffset } : {}) });
                     const input = continuation.kind === 'provider'
                         ? { ...read, ...demand, pricing: continuation.request }
                         : { ...read, ...demand, demand: continuation.demand };
@@ -255,12 +257,23 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
                 if (closed) return;
                 const settled = databaseActionSettlement(value, explainMode ? 'statement.explain' : 'statement.run');
                 const { mode, result: previousResult, rowOffset } = execution.get('run');
+                function finish(outcome: Omit<ConsoleExecution, 'mode' | 'running'>) {
+                    if (requestedOffset !== undefined) {
+                        execution.set('run', { mode, running: false, ...outcome });
+                        return;
+                    }
+                    if (outcome.error?.sentAsWrite) {
+                        // This write still needs an answer, but its diagnostic belongs to the previous editor.
+                        const { range, positionedIn, statementRange, ...error } = outcome.error;
+                        execution.set('run', { mode, running: false, error });
+                    } else execution.set('run', { mode, running: false });
+                }
                 const retainedPage = page && previousResult?.ok ? previousResult : undefined;
                 const retained = retainedPage ? { result: retainedPage, ...(rowOffset ? { rowOffset } : {}) } : {};
                 if (settled.status === 'success') {
                     const result = settled.result;
                     if (result.ok) {
-                        execution.set('run', { mode, running: false, result, ...(requestedOffset ? { rowOffset: requestedOffset } : {}) });
+                        finish({ result, ...(requestedOffset ? { rowOffset: requestedOffset } : {}) });
                         if (estimateOnly || page) return;
                         const finishedAt = Date.now();
                         void text.recordMany(submitted.map(({ sql }, index) => {
@@ -277,12 +290,15 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
                         }
                         const characters = statement ? [...statement.sql] : [];
                         const offset = cause?.position && statement ? characters.slice(0, cause.position - 1).join('').length + statement.range.start : undefined;
-                        execution.set('run', { mode, running: false, result, ...retained, error: { code: result.code,
+                        const transactionNotCommitted = sentAsWrite &&
+                            projectReturnedDatabaseFailureV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1, { mode: 'write' }, result)?.details !== undefined;
+                        finish({ result, ...retained, error: { code: result.code,
                             ...(cause ? { cause } : {}),
                             message: cause?.message ?? ('reason' in result ? result.reason ?? result.code : result.code),
                             ...(cause?.hint ? { hint: cause.hint } : {}),
                             ...(result.status === 'outcome_unknown' ? { outcomeUnknown: true } : {}),
                             ...(sentAsWrite ? { sentAsWrite } : {}),
+                            ...(transactionNotCommitted ? { transactionNotCommitted: true } : {}),
                             ...(explainMode === 'analyze' ? { sentAsAnalyze: true } : {}),
                             ...(statement ? { statementRange: statement.range } : {}),
                             ...(offset === undefined ? {} : { positionedIn: submittedSql,
@@ -292,7 +308,7 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
                     const details = settled.details;
                     const detailPhase = details && typeof details === 'object' && 'phase' in details ? details.phase : undefined;
                     const phase = settled.failureCause?.phase ?? (typeof detailPhase === 'string' ? detailPhase : undefined);
-                    execution.set('run', { mode, running: false, ...retained, error: {
+                    finish({ ...retained, error: {
                         code: settled.code, message: settled.message,
                         ...(details === undefined ? {} : { details }),
                         ...(settled.status === 'error' && settled.failureCause ? { refusal: settled } : {}),
@@ -301,7 +317,7 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
                         ...(settled.status === 'outcomeUnknown' ? { outcomeUnknown: true } : {}),
                         ...(sentAsWrite ? { sentAsWrite } : {}),
                     } });
-                } else execution.set('run', { mode, running: false, ...retained });
+                } else finish(retained);
                 submitted = [];
                 submittedSql = undefined;
             },
@@ -325,6 +341,9 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
         /** Open a saved revision: its SQL becomes the Console text. */
         openSaved(query: SavedQuery & { sql: string }) {
             if (closed) return;
+            requestedOffset = undefined;
+            originalRead = undefined;
+            originalTarget = undefined;
             saved.set('saved', query);
             // Leave parameter defaults to the saved-query Action when the Console has no overrides.
             parameterInputs.set('parameters', []);
