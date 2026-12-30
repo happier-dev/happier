@@ -146,9 +146,9 @@ export const DeploymentFlagsView = React.memo(function DeploymentFlagsView({ cha
         const latest = shownVersion(change);
         const tidy = flagTidy(change, nowMs, complete);
         const shown = latest && servedChoice(latest);
-        const next = waits && latest ? FLAG_PLACES.find((place, index) => index > flagPosition(latest) && place !== 'chosen') : undefined;
+        const next = waits && latest ? FLAG_PLACES.find((place, index) => index > flagPosition(latest) && place !== 'us') : undefined;
         const removes = tidy === 'removable' && onRemoveFromCode && !quiet;
-        const action = next ? <RoundButton testID={`visitor-flags.${change.key}.next`} size="small" display="secondary" title={latest?.test ? t('visitorVersions.openTest') : flagPlaceEffect(next).button} onPress={() => onOpen(change.key)} />
+        const action = next && latest ? <RoundButton testID={`visitor-flags.${change.key}.next`} size="small" display="secondary" title={latest.test ? t('visitorVersions.openTest') : flagPlaceEffect(next, latest.audience).button} onPress={() => onOpen(change.key)} />
             : removes ? <RoundButton testID={`visitor-flags.${change.key}.remove`} size="small" display="secondary" title={t('visitorVersions.removeFromCode')} onPress={() => onRemoveFromCode([change.key])} /> : null;
         const line = quiet ? t('visitorVersions.quietFor', { days: flagQuietDays(change, nowMs) })
             : removes && latest && flagState(latest) === 'everybody' ? t('visitorVersions.everybodySince', { when: formatCalendarDate(new Date(latest.publishedAtMs ?? latest.changedAtMs), undefined, nowMs) }) : change.sentence;

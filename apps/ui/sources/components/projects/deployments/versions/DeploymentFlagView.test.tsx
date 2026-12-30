@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createVisitorChange, createVisitorVersion, createVisitorVersionActions, VISITOR_VERSIONS_NOW } from '@/dev/testkit/fixtures/visitorVersionsFixtures';
 
+import type { DeploymentVersionAudienceView } from './deploymentVersionViews';
 import type { VersionVisitor } from './FlagWhy';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -26,6 +27,33 @@ it('says who sees the flag now, and after a lost answer never that nothing has c
     expect(screen.getTextContent(screen.findByTestId('visitor-flag.sentence')!)).toBe(t('visitorVersions.pullShare', { count: 10 }));
     await screen.pressByTestIdAsync('visitor-flag.apply');
     expect(screen.getTextContent(screen.findByTestId('visitor-versions.effect')!)).toBe(t('visitorVersions.answerLost'));
+});
+
+it('lets only us see it first, keeps us and the named at every share, and says who gets it before it counts', async () => {
+    const given: DeploymentVersionAudienceView[] = [];
+    const page = (audience: DeploymentVersionAudienceView, revision: number) => {
+        const version = createVisitorVersion({ audience, revision });
+        return <DeploymentFlagView change={createVisitorChange({ environments: [version] })} environmentId={version.environmentId} nowMs={VISITOR_VERSIONS_NOW} onOpenPage={() => {}}
+            actions={{ ...createVisitorVersionActions(), setAudience: async (input) => { given.push(input.audience); return { status: 'done' }; } }} onBack={() => {}} onSelectEnvironment={() => {}} onOpenTest={() => {}} onOpenApproval={() => {}} />;
+    };
+    const nobody = { us: false, people: [], groups: [], share: 0 }, trade = { id: 'trade', name: 'Trade customers' };
+    const screen = await renderScreen(page(nobody, 1));
+    const text = (id: string) => screen.getTextContent(screen.findByTestId(id)!);
+    expect(text('visitor-flag.apply')).toBe(t('visitorVersions.giveUs'));
+    expect(screen.findByTestId('visitor-flag.openPage')).toBeNull();
+    await screen.pressByTestIdAsync('visitor-flag.place.us');
+    expect(text('visitor-flag.sentence')).toBe(t('visitorVersions.pullUs'));
+    await screen.pressByTestIdAsync('visitor-flag.apply');
+    await screen.update(page({ ...nobody, us: true }, 2));
+    expect(text('visitor-flag.sentence')).toBe(t('visitorVersions.lookFirst'));
+    expect(screen.findByTestId('visitor-flag.openPage')).not.toBeNull();
+    await screen.pressByTestIdAsync('visitor-flag.apply');
+    await screen.update(page({ us: false, people: [], groups: [trade], share: 10 }, 3));
+    await screen.pressByTestIdAsync('visitor-flag.place.us');
+    expect(text('visitor-flag.sentence')).toBe(t('visitorVersions.pullUsChosen'));
+    expect(text('visitor-flag.apply')).toBe(t('visitorVersions.giveUsAnd', { name: trade.name }));
+    await screen.pressByTestIdAsync('visitor-flag.apply');
+    expect(given).toEqual([{ ...nobody, us: true }, { ...nobody, us: true, share: 10 }, { us: true, people: [], groups: [trade], share: 0 }]);
 });
 
 it('answers why only for somebody who is named, by ID or by group', async () => {

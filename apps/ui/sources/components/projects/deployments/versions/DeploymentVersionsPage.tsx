@@ -10,6 +10,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { t } from '@/text';
 
 import { deploymentFlagEnvironmentId, deploymentInsightsPath } from '../deploymentInsightsNavigation';
+import { useDeploymentLiveAddress } from '../useDeploymentLiveAddress';
 import { useDeploymentProject } from '../useDeploymentProject';
 import { useDeploymentEnvironmentRecord } from '../useDeploymentReads';
 import { openAppServerKey } from './AppServerKey';
@@ -83,6 +84,7 @@ export function DeploymentVersionsPage({ lifetime, demand, projectSourceId, envi
     const nowMs = React.useMemo(() => Date.now(), [changes]);
     const items = React.useMemo(() => changes.map((change) => ({ ...change, environments: change.environments.map((version) => versionNow(version, nowMs)) })), [changes, nowMs]);
     const entries = React.useMemo(() => deploymentTestEntries(items, environmentId), [environmentId, items]);
+    const { address: live } = useDeploymentLiveAddress(project.controller, environmentId, environment.snapshot.value?.runtimeTargetLink?.activeDeploymentId ?? null, demand);
     const counted = Boolean(environment.snapshot.value?.environment.telemetryPlacement);
     const readingAddress = React.useMemo(() => ({ projectSourceId, environmentId }), [projectSourceId, environmentId]);
     const numberSource = { lifetime, projectSourceId, demand };
@@ -139,7 +141,7 @@ export function DeploymentVersionsPage({ lifetime, demand, projectSourceId, envi
     }
     if (lens === 'flags') {
         return <TestMaking key={changeKey} lifetime={lifetime} projectSourceId={projectSourceId} demand={demand} made={version}>
-            {(making) => <DeploymentFlagPage lifetime={lifetime} projectSourceId={projectSourceId} change={change} making={making} closedEnvironments={read.closedEnvironments} complete={complete} environmentId={environmentId} actions={actions} nowMs={nowMs} onBack={back} onOpenApproval={openApproval}
+            {(making) => <DeploymentFlagPage lifetime={lifetime} projectSourceId={projectSourceId} pageAddress={live?.url ?? null} change={change} making={making} closedEnvironments={read.closedEnvironments} complete={complete} environmentId={environmentId} actions={actions} nowMs={nowMs} onBack={back} onOpenApproval={openApproval}
                 onSelectEnvironment={(id) => open(deploymentInsightsPath({ id, projectSourceId }, 'flags', changeKey))}
                 onTryWithVisitors={() => void openTestStart({ change, version, actions, counted, numberSource, fromFlag: change.environments.filter((candidate) => candidate !== version), onOpenApproval: openApproval })}
                 onRemoveFromCode={() => removeFlags([changeKey])}

@@ -46,7 +46,10 @@ export type VisitorVersionsCopy = Readonly<{
     onlyUs: string;
     us: string;
     giveUs: string;
-    usSentence: string;
+    giveUsAnd: string;
+    pullUs: string;
+    pullUsChosen: string;
+    lookFirst: string;
     openToLook: string;
     openOnce: string;
     whyTeam: string;
@@ -430,6 +433,7 @@ export function createVisitorVersionsTranslations(copy: VisitorVersionsCopy) {
             runningUntil: fillTranslation<{ last: string; result: string }>(copy.runningUntil),
             stoppedLine: fillTranslation<{ when: string }>(copy.stoppedLine),
             giveTo: fillTranslation<{ count: number }>(copy.giveTo),
+            giveUsAnd: fillTranslation<{ name: string }>(copy.giveUsAnd),
             pullShare: fillTranslation<{ count: number }>(copy.pullShare),
             testDecides: fillTranslation<{ environment: string }>(copy.testDecides),
             appKeyStays: fillTranslation<{ environment: string }>(copy.appKeyStays),

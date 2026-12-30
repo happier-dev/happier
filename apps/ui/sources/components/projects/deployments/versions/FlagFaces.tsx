@@ -37,7 +37,7 @@ export const FlagFaces = React.memo(function FlagFaces({ audience, disabled, onR
 
 const styles = StyleSheet.create((theme) => ({
     root: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s6 },
-    face: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6, height: 30, maxWidth: 220, paddingHorizontal: theme.space.s8, borderRadius: 15, backgroundColor: theme.colors.surface.base, borderWidth: 1, borderColor: theme.colors.border.default },
+    face: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6, height: 30, maxWidth: '100%', paddingHorizontal: theme.space.s8, borderRadius: 15, backgroundColor: theme.colors.surface.base, borderWidth: 1, borderColor: theme.colors.border.default },
     faceHovered: { borderColor: theme.colors.text.tertiary },
-    name: { color: theme.colors.text.primary, flexShrink: 1 },
+    name: { color: theme.colors.text.primary, flexShrink: 1, maxWidth: 170 },
 }));

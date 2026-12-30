@@ -1,9 +1,14 @@
 import { DEPLOYMENT_VERSION_ANSWER_GRANT_ID_V1 } from '@happier-dev/protocol/auth/apiTokenActionIdsV1';
 import { evaluateApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
-import { DeploymentVersionTrustedAnswerInputV1Schema, type DeploymentVersionAudienceFactsV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import {
+    DEPLOYMENT_VERSION_ONLY_US_EXCHANGE_HTTP_PATH_V1, DEPLOYMENT_VERSION_ONLY_US_FRAGMENT_V1, DEPLOYMENT_VERSION_ONLY_US_OPEN_HTTP_PATH_V1,
+    DeploymentVersionBrowserAnswerInputV1Schema, DeploymentVersionOnlyUsExchangeInputV1Schema, DeploymentVersionOnlyUsExchangeResultV1Schema,
+    DeploymentVersionOnlyUsOpenInputV1Schema, DeploymentVersionOnlyUsOpenResultV1Schema,
+    DeploymentVersionTrustedAnswerInputV1Schema, type DeploymentVersionDecisionAudienceV1,
+} from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { z } from 'zod/mini';
 import {
-    DEPLOYMENT_VERSION_ANSWER_HTTP_PATH_V1, DeploymentActionFailureV1Schema, DeploymentVersionAnswerV1Schema, DeploymentVersionAnswerInputV1Schema,
+    DEPLOYMENT_VERSION_ANSWER_HTTP_PATH_V1, DeploymentActionFailureV1Schema, DeploymentVersionAnswerV1Schema,
 } from '@happier-dev/protocol';
 import type { onRequestHookHandler } from 'fastify';
 import { log } from '@/utils/logging/log';
@@ -12,9 +17,13 @@ import { AccountRouteAuthenticationForbiddenResponseSchema } from '@/app/api/uti
 import { answerDeploymentVersions, readDeploymentVersionPublications, rememberDeploymentVersionAudienceGroups } from '@/app/deployments/deploymentVersionService';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { readTeamOperationAuthenticationFromRequest } from '@/app/teams/actorContext';
-import { inReadSnapshot } from '@/storage/inTx';
+import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { loadDeploymentEnvironmentInTx } from '@/app/deployments/deploymentEnvironmentService';
 import { canDeployDeploymentEnvironment, deploymentFailure } from '@/app/deployments/deploymentAdmission';
+import { isVerifiedPresentPersonRequest } from '@/app/api/utils/requirePresentUser';
+import {
+    exchangeDeploymentVersionTeamLinkInTx, issueDeploymentVersionTeamLinkInTx, verifyDeploymentVersionTeamAccess,
+} from '@/app/deployments/deploymentVersionTeamProof';
 
 const environmentParams = z.object({ environmentId: z.string() });
 const preventCaching: onRequestHookHandler = async (_request, reply) => {
@@ -22,7 +31,57 @@ const preventCaching: onRequestHookHandler = async (_request, reply) => {
 };
 const publicOptions = { onRequest: preventCaching, config: { cors: false as const }, schema: { params: environmentParams } };
 
+function readVersionRequestBody(body: unknown): unknown {
+    if (typeof body !== 'string') return body;
+    try { return JSON.parse(body); } catch { return undefined; }
+}
+
 export function registerDeploymentVersionAnswerRoutes(app: Fastify) {
+    app.post(DEPLOYMENT_VERSION_ONLY_US_OPEN_HTTP_PATH_V1, {
+        preHandler: app.authenticate,
+        schema: { params: environmentParams, body: DeploymentVersionOnlyUsOpenInputV1Schema,
+            response: { 200: DeploymentVersionOnlyUsOpenResultV1Schema,
+                403: z.union([DeploymentActionFailureV1Schema, AccountRouteAuthenticationForbiddenResponseSchema]) } },
+    }, async (request, reply) => {
+        reply.header('cache-control', 'private, no-store');
+        const denied = deploymentFailure('deployment_access_denied');
+        if (!isVerifiedPresentPersonRequest(request)) return reply.code(403).send(denied);
+        const { environmentId } = request.params;
+        const url = new URL(request.body.url);
+        if (url.username || url.password) return reply.code(403).send(denied);
+        const rows = await readDeploymentVersionPublications(environmentId, url.origin);
+        if (rows.length === 0) {
+            return reply.code(403).send(denied);
+        }
+        const code = await inTx(tx => issueDeploymentVersionTeamLinkInTx(tx, { environmentId, origin: url.origin }, {
+            accountId: request.userId,
+            authenticationEvidence: request.authTokenAuthenticationEvidence?.slice(),
+        }));
+        if (!code) return reply.code(403).send(denied);
+        const fragment = new URLSearchParams({ [DEPLOYMENT_VERSION_ONLY_US_FRAGMENT_V1]: code });
+        if (url.hash) fragment.set('anchor', url.hash.slice(1));
+        url.hash = fragment.toString();
+        return reply.code(200).send({ url: url.href });
+    });
+
+    app.post(DEPLOYMENT_VERSION_ONLY_US_EXCHANGE_HTTP_PATH_V1, {
+        ...publicOptions, schema: { ...publicOptions.schema, response: {
+            200: DeploymentVersionOnlyUsExchangeResultV1Schema, 400: DeploymentActionFailureV1Schema, 403: DeploymentActionFailureV1Schema,
+        } },
+    }, async (request, reply) => {
+        const origin = request.headers.origin;
+        const { environmentId } = request.params;
+        const denied = deploymentFailure('deployment_access_denied');
+        if (!origin || !(await readDeploymentVersionPublications(environmentId, origin)).length) {
+            return reply.code(403).send(denied);
+        }
+        reply.header('access-control-allow-origin', origin);
+        const parsed = DeploymentVersionOnlyUsExchangeInputV1Schema.safeParse(readVersionRequestBody(request.body));
+        if (!parsed.success) return reply.code(400).send(deploymentFailure('deployment_invalid'));
+        const proof = await inTx(tx => exchangeDeploymentVersionTeamLinkInTx(tx, { environmentId, origin }, parsed.data.code));
+        return proof ? reply.code(200).send({ proof }) : reply.code(403).send(denied);
+    });
+
     app.options(DEPLOYMENT_VERSION_ANSWER_HTTP_PATH_V1, publicOptions, async (request, reply) => {
         const origin = request.headers.origin;
         if (!origin || !(await readDeploymentVersionPublications(request.params.environmentId, origin)).length) {
@@ -38,14 +97,11 @@ export function registerDeploymentVersionAnswerRoutes(app: Fastify) {
             403: z.union([DeploymentActionFailureV1Schema, AccountRouteAuthenticationForbiddenResponseSchema]),
         } },
     }, async (request, reply) => {
-        let body = request.body;
-        if (typeof body === 'string') {
-            try { body = JSON.parse(body); } catch { return reply.code(400).send(deploymentFailure('deployment_invalid')); }
-        }
+        const body = readVersionRequestBody(request.body);
         const origin = request.headers.origin;
         const { environmentId } = request.params;
         const trusted = DeploymentVersionTrustedAnswerInputV1Schema.safeParse(body);
-        let audience: DeploymentVersionAudienceFactsV1 | undefined;
+        let audience: DeploymentVersionDecisionAudienceV1 | undefined;
         if (trusted.success) {
             const denied = deploymentFailure('deployment_access_denied');
             if (origin) return reply.code(403).send(denied);
@@ -65,11 +121,16 @@ export function registerDeploymentVersionAnswerRoutes(app: Fastify) {
             if (!allowed) return reply.code(403).send(denied);
             audience = trusted.data.audience;
         }
-        const parsed = trusted.success ? trusted : DeploymentVersionAnswerInputV1Schema.safeParse(body);
+        const browser = trusted.success ? null : DeploymentVersionBrowserAnswerInputV1Schema.safeParse(body);
+        const parsed = browser ?? trusted;
         if (!parsed.success) return reply.code(400).send(deploymentFailure('deployment_invalid'));
         const rows = await readDeploymentVersionPublications(environmentId, origin);
         if (origin && rows.length === 0) return reply.code(403).send(deploymentFailure('deployment_access_denied'));
         if (origin) reply.header('access-control-allow-origin', origin);
+        const proof = browser?.success ? browser.data.teamProof : undefined;
+        if (origin && proof && await verifyDeploymentVersionTeamAccess({ environmentId, origin }, proof)) {
+            audience = { groups: [], team: true };
+        }
         const consent = request.headers.dnt === '1' || request.headers['sec-gpc'] === '1' ? 'refused' : parsed.data.consent;
         if (audience) {
             try {

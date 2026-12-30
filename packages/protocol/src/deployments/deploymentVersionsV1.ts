@@ -381,6 +381,17 @@ export const DeploymentVersionHistoryResultV1Schema = z.object({
         kind: DeploymentVersionHistoryKindV1Schema, audience: DeploymentVersionAudienceViewV1Schema.nullable() }).strict()),
 }).strict();
 
+export const DEPLOYMENT_VERSION_ONLY_US_OPEN_HTTP_PATH_V1 = '/v1/deployments/environments/:environmentId/versions/only-us/open';
+export const DEPLOYMENT_VERSION_ONLY_US_EXCHANGE_HTTP_PATH_V1 = '/v1/deployments/environments/:environmentId/versions/only-us/exchange';
+export const DEPLOYMENT_VERSION_ONLY_US_FRAGMENT_V1 = 'happier-only-us';
+export const DeploymentVersionOnlyUsOpenInputV1Schema = z.object({ url: z.url({ protocol: /^https?$/ }) }).strict();
+export const DeploymentVersionOnlyUsOpenResultV1Schema = DeploymentVersionOnlyUsOpenInputV1Schema;
+export const DeploymentVersionOnlyUsExchangeInputV1Schema = z.object({ code: z.string().regex(/^[A-Za-z0-9_-]{43}$/) }).strict();
+export const DeploymentVersionOnlyUsExchangeResultV1Schema = z.object({ proof: identifier }).strict();
+export const DeploymentVersionBrowserAnswerInputV1Schema = DeploymentVersionAnswerInputV1Schema.extend({
+    teamProof: identifier.optional(),
+});
+
 export function deploymentVersionStartAllocationRevisionV1(expectedRevision: number): number {
     return expectedRevision + 1;
 }

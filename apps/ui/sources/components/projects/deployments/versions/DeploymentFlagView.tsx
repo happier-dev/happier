@@ -100,16 +100,11 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
     const original = choices.find((choice) => choice.original) ?? choices[0]!;
     const changed = servedChoice(version) ?? original;
     const share = draft ? flagPlaceShare(draft) : version.off ? 0 : audience.share;
-    const next = FLAG_PLACES.find((place, index) => index > position && (place !== 'chosen' || named)) ?? null;
+    const next = FLAG_PLACES.find((place, index) => index > position) ?? null;
     const target = draft ?? next;
 
     const pick = (place: FlagPlace) => {
         setNote(null);
-        if (place === 'chosen' && !named) {
-            setDraft(null);
-            setChoosing(true);
-            return;
-        }
         setDraft(FLAG_PLACES.indexOf(place) === position ? null : place);
     };
     const setChosen = (next: DeploymentVersionAudienceView) => void run('people', () => actions.setAudience({ environmentId: version.environmentId, key, expectedRevision: revision, audience: next }));
@@ -119,6 +114,10 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
             return;
         }
         const base = version.off ? { us: false, people: [], groups: [], share: 0 } : audience;
+        if (id === 'us') {
+            setChosen({ ...base, us: true });
+            return;
+        }
         const group = groups.find((candidate) => `group:${candidate.id}` === id);
         if (group) {
             setChosen({ ...base, groups: [...base.groups, group] });
@@ -128,6 +127,7 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
         if (entered && !base.people.some((person) => person.id === entered)) setChosen({ ...base, people: [...base.people, { id: entered, name: null }] });
     };
     const chooseItems: DropdownMenuItem[] = [
+        ...(audience.us && !version.off ? [] : [{ id: 'us', title: t('visitorVersions.us'), icon: <Icon name="user-circle" size={16} color={theme.colors.text.secondary} /> }]),
         ...groups.filter((group) => !audience.groups.some((chosen) => chosen.id === group.id)).map((group) => ({ id: `group:${group.id}`, title: group.name, icon: <Icon name="users" size={16} color={theme.colors.text.secondary} /> })),
         { id: 'person', title: t('visitorVersions.somebodyElse'), icon: <Icon name="user-plus" size={16} color={theme.colors.text.secondary} /> },
         ...(onSetUpGroups && groups.length === 0 ? [{ id: 'setUpGroups', title: t('visitorVersions.appGroups'), icon: <Icon name="users" size={16} color={theme.colors.text.secondary} /> }] : []),
@@ -183,8 +183,9 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
         testID: 'visitor-flag.off', title: t(testRuns ? 'visitorVersions.turnOffTest' : 'visitorVersions.turnOff'), loading: busy === 'off',
         onPress: () => void run('off', () => actions.turnOff({ environmentId: version.environmentId, key, expectedRevision: revision })),
     };
-    const names = [...(audience.us ? [t(named ? 'visitorVersions.us' : 'visitorVersions.onlyUs')] : []), ...audience.people.map((person) => person.name ?? person.id), ...audience.groups.map((group) => group.name)];
-    const people = names.length > 0 && !version.off ? names.join(', ') : null;
+    const shown = draft ? audienceAt(draft, audience) : audience;
+    const names = [...(shown.us ? [t(named ? 'visitorVersions.us' : 'visitorVersions.onlyUs')] : []), ...shown.people.map((person) => person.name ?? person.id), ...shown.groups.map((group) => group.name)];
+    const people = names.length > 0 && (draft || !version.off) ? names.join(', ') : null;
     // Past its result date a test gives everybody the original until somebody chooses.
     const tests = !testRuns ? null : version.test?.state === 'decide' ? 0 : version.test?.shares.find((part) => part.versionId === changed.id)?.percent ?? null;
     const originalLabel = t(tests === null && share >= 100 ? 'visitorVersions.before' : 'visitorVersions.today');
@@ -193,9 +194,10 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
         { choice: changed, who: t('visitorVersions.ofHundred', { count: tests }), count: tests },
     ] : [
         { choice: original, who: share >= 100 ? t('visitorVersions.nobody') : share > 0 ? t('visitorVersions.ofHundred', { count: 100 - share }) : t('visitorVersions.everybody'), count: 100 - share },
-        { choice: changed, who: share >= 100 ? t('visitorVersions.everybody') : share > 0 ? t('visitorVersions.ofHundred', { count: share }) : people && draft !== 'nobody' ? people : t('visitorVersions.nobody'), count: share },
+        { choice: changed, who: share >= 100 ? t('visitorVersions.everybody') : share > 0 ? t('visitorVersions.ofHundred', { count: share }) : people ?? t('visitorVersions.nobody'), count: share },
     ];
-    const effect = target ? flagPlaceEffect(target) : null;
+    const grow = phone ? styles.grow : undefined;
+    const effect = target ? flagPlaceEffect(target, audience) : null;
     // While the change isn't online yet, that is the page's one button; moving the line makes that press the main one again.
     const nextStep = making && !draft ? testNextStepAction(making.nextStep) : undefined;
     const notes: VersionNote[] = [];
@@ -234,7 +236,7 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
                                         </View>
                                         {choice === changed && !choice.original && typed && !testRuns ? <TextLinkButton testID="visitor-flag.value" label={t('visitorVersions.changeValue')} disabled={busy !== null} onPress={() => void changeValue()} /> : null}
                                         {making ? <VersionDesignLink links={making.links} versionId={choice.id} /> : null}
-                                        {choice === changed && !choice.original && !version.off && !testRuns ? <FlagFaces audience={audience} disabled={busy !== null} onRemoveUs={() => setChosen({ ...audience, us: false })}
+                                        {choice === changed && !choice.original && (draft || !version.off) && !testRuns ? <FlagFaces audience={shown} disabled={busy !== null || draft !== null} onRemoveUs={() => setChosen({ ...audience, us: false })}
                                             onRemove={(kind, id) => setChosen({ ...audience, [kind]: audience[kind].filter((entry) => entry.id !== id) })} /> : null}
                                     </View>
                                 ))}
@@ -245,7 +247,7 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
                                     <View style={phone ? styles.trackPhone : styles.track}>
                                         <Slider stops testID="visitor-flag.line" min={0} max={FLAG_PLACES.length - 1} step={1} value={draft ? FLAG_PLACES.indexOf(draft) : position}
                                             onValueChange={(value) => pick(FLAG_PLACES[Math.round(value)]!)} disabled={busy !== null}
-                                            accessibilityLabel={t('visitorVersions.whoSees', { name: changeTitle(change) })} formatValueText={(value) => flagPlaceName(FLAG_PLACES[Math.round(value)]!)} />
+                                            accessibilityLabel={t('visitorVersions.whoSees', { name: changeTitle(change) })} formatValueText={(value) => flagPlaceName(FLAG_PLACES[Math.round(value)]!, named)} />
                                     </View>
                                     <View style={phone ? styles.placesPhone : styles.places}>
                                         {FLAG_PLACES.map((place, index) => {
@@ -253,8 +255,8 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
                                             return (
                                                 <Pressable key={place} testID={`visitor-flag.place.${place}`} accessibilityRole="button" accessibilityState={{ selected: now }}
                                                     disabled={busy !== null} onPress={() => pick(place)}
-                                                    accessibilityLabel={flagPlaceName(place)} style={[styles.place, { left: `${index * 25}%` }]}>
-                                                    <Text variant="body" emphasis="medium" style={{ color: now ? theme.colors.text.primary : theme.colors.text.secondary }} numberOfLines={1}>{place === 'chosen' && audience.us && !named ? t(phone ? 'visitorVersions.us' : 'visitorVersions.onlyUs') : flagPlaceName(place, phone)}</Text>
+                                                    accessibilityLabel={flagPlaceName(place, named)} style={[styles.place, { left: `${index * 25}%` }]}>
+                                                    <Text variant="body" emphasis="medium" style={{ color: now ? theme.colors.text.primary : theme.colors.text.secondary }} numberOfLines={1}>{flagPlaceName(place, named, phone)}</Text>
                                                 </Pressable>
                                             );
                                         })}
@@ -262,15 +264,15 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
                                 </View>
                             )}
                             <View style={[styles.foot, phone ? styles.footPhone : null]}>
-                                <Text testID="visitor-flag.sentence" variant="reading" style={styles.sentence}>
+                                <Text testID="visitor-flag.sentence" variant={draft ? 'body' : 'reading'} style={[styles.sentence, draft ? styles.sentenceDraft : null]}>
                                     {tested ? t('visitorVersions.offTestRuns') : testRuns ? t('visitorVersions.testDecides', { environment: version.environmentName })
-                                        : draft && effect ? effect.sentence : position === 0 ? t('visitorVersions.offLine') : position <= 1 ? t('visitorVersions.onlyChosen') : share >= 100 ? t('visitorVersions.everybodyNow') : t('visitorVersions.pullShare', { count: share })}
+                                        : draft && effect ? effect.sentence : position === 0 ? t('visitorVersions.offLine') : position <= 1 ? t(!audience.us ? 'visitorVersions.onlyChosen' : 'visitorVersions.lookFirst') : share >= 100 ? t('visitorVersions.everybodyNow') : t('visitorVersions.pullShare', { count: share })}
                                 </Text>
                                 {testRuns ? <RoundButton testID="visitor-flag.test" display="secondary" title={t('visitorVersions.openTest')} onPress={onOpenTest} />
                                     : <View style={phone ? styles.buttonsPhone : styles.buttons}>
-                                        {onOpenPage && !draft && audience.us && !version.off ? <RoundButton testID="visitor-flag.openPage" display="secondary" title={t('visitorVersions.openToLook')} onPress={onOpenPage} /> : null}
-                                        {draft ? <RoundButton testID="visitor-flag.undo" display="inverted" title={t('visitorVersions.pullBack')} disabled={busy !== null} onPress={() => setDraft(null)} /> : null}
-                                        {target && effect ? <RoundButton testID="visitor-flag.apply" display={nextStep && !draft ? 'secondary' : 'default'} title={effect.button} loading={busy === 'audience'} onPress={() => apply(target)} /> : null}
+                                        {onOpenPage && !draft && audience.us && !version.off ? <RoundButton testID="visitor-flag.openPage" style={grow} display="secondary" title={t('visitorVersions.openToLook')} onPress={onOpenPage} /> : null}
+                                        {draft ? <RoundButton testID="visitor-flag.undo" style={grow} display="inverted" title={t('visitorVersions.pullBack')} disabled={busy !== null} onPress={() => setDraft(null)} /> : null}
+                                        {target && effect ? <RoundButton testID="visitor-flag.apply" style={grow} display={!draft && (nextStep || position === 0 || (share <= 0 && !audience.us)) ? 'secondary' : 'default'} title={effect.button} loading={busy === 'audience'} onPress={() => apply(target)} /> : null}
                                     </View>}
                             </View>
                         </View>
@@ -305,6 +307,9 @@ const styles = StyleSheet.create((theme) => ({
     foot: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s16, borderTopWidth: 1, borderTopColor: theme.colors.border.divider, paddingTop: theme.space.s14 },
     footPhone: { flexDirection: 'column', alignItems: 'stretch' },
     sentence: { flex: 1, color: theme.colors.text.primary },
-    buttonsPhone: { gap: theme.space.s10 },
+    sentenceDraft: { color: theme.colors.text.secondary },
+    // Beside each other; a long word takes its own row.
+    buttonsPhone: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s10 },
+    grow: { flexGrow: 1 },
     buttons: { flexDirection: 'row', gap: theme.space.s8, justifyContent: 'flex-end' },
 }));

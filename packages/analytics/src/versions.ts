@@ -33,7 +33,7 @@ export type DeploymentVersionAudience = Readonly<{
 }>;
 
 type Transport = Readonly<{ endpoint: string; fetch?: typeof globalThis.fetch }>;
-type AnswerRequest = Readonly<{ path: string; consent: Consent; visitorId?: string; pins: readonly Pin[] }>;
+type AnswerRequest = Readonly<{ path: string; consent: Consent; visitorId?: string; pins: readonly Pin[]; teamProof?: string }>;
 
 async function requestAnswer(options: Transport, visit: Visit, body: AnswerRequest,
     trusted?: { authorization: string; audience: DeploymentVersionAudience }): Promise<DeploymentVersionAnswer | undefined> {
@@ -138,13 +138,68 @@ function readValue(value: Value | undefined): string | number | undefined {
     }
 }
 
+// Keep the fragment name in sync with DEPLOYMENT_VERSION_ONLY_US_FRAGMENT_V1.
+const onlyUsFragment = 'happier-only-us';
+
+function createBrowserTeamProof(options: Transport) {
+    const miss = { needsAnswer: false, resolve: async () => undefined };
+    if (typeof window === 'undefined') return miss;
+    let endpoint: URL;
+    try {
+        endpoint = new URL(options.endpoint, window.location.href);
+    } catch {
+        return miss;
+    }
+    if (!/^https?:$/.test(endpoint.protocol) || !endpoint.pathname.endsWith('/versions/answer')) return miss;
+    const storageKey = `happier-only-us:${endpoint.origin}${endpoint.pathname}`;
+    const address = new URL(window.location.href);
+    const fragment = new URLSearchParams(address.hash.slice(1));
+    const code = fragment.get(onlyUsFragment);
+    let stored: string | undefined;
+    try {
+        if (code !== null) window.localStorage.removeItem(storageKey);
+        else stored = window.localStorage.getItem(storageKey) ?? undefined;
+    } catch {
+        // A private browser may disable persistence.
+    }
+    if (code !== null) {
+        address.hash = fragment.get('anchor') ?? '';
+        window.history.replaceState(window.history.state, '', address.href);
+    }
+    async function exchange() {
+        try {
+            const url = new URL(endpoint);
+            url.pathname = endpoint.pathname.replace(/\/answer$/, '/only-us/exchange');
+            url.search = '';
+            url.hash = '';
+            const response = await (options.fetch ?? globalThis.fetch)(url.href, {
+                method: 'POST', credentials: 'omit', cache: 'no-store', redirect: 'error',
+                headers: { 'content-type': 'text/plain' }, body: JSON.stringify({ code }),
+            });
+            if (!response.ok) return undefined;
+            const claim: unknown = await response.json();
+            if (typeof claim !== 'object' || claim === null || !('proof' in claim) || typeof claim.proof !== 'string') return undefined;
+            try { window.localStorage.setItem(storageKey, claim.proof); } catch { /* use the proof for this page */ }
+            return claim.proof;
+        } catch {
+            return undefined;
+        }
+    }
+    let pending: Promise<string | undefined> | undefined;
+    return {
+        needsAnswer: code !== null || stored !== undefined,
+        resolve: () => code === null ? Promise.resolve(stored) : pending ??= exchange(),
+    };
+}
+
 export function createDeploymentVersions(options: Readonly<{
     endpoint: string;
     fetch?: typeof globalThis.fetch;
     initialAnswer?: DeploymentVersionAnswer;
 }>) {
     const storageKey = `happier-versions:${options.endpoint}`;
-    let answer = readAnswer(options.initialAnswer);
+    const team = createBrowserTeamProof(options);
+    let answer = team.needsAnswer ? undefined : readAnswer(options.initialAnswer);
     let hydrated = answer !== undefined;
     let hydrationView: object | undefined;
     let currentVisit: Visit | undefined;
@@ -176,7 +231,10 @@ export function createDeploymentVersions(options: Readonly<{
         },
         async load(visit: Visit): Promise<DeploymentVersionAnswer | undefined> {
             currentVisit = visit;
-            const allow = visit.consent === 'allowed';
+            if (visit.signal?.aborted) return undefined;
+            const teamProof = team.needsAnswer ? await team.resolve() : undefined;
+            if (currentVisit !== visit || visit.signal?.aborted) return undefined;
+            const allow = visit.consent === 'allowed' && !teamProof;
             const ordinaryAnswer = !answer?.visitorId && !answer?.versions.some(version => version.assignment);
             const sameHydrationView = visit.view !== undefined && visit.view === hydrationView;
             if ((hydrated || sameHydrationView) && (allow || ordinaryAnswer) && !visit.signal?.aborted) {
@@ -194,7 +252,8 @@ export function createDeploymentVersions(options: Readonly<{
             const stored = allow ? readStored() : {};
             const previousPins = previous?.versions.flatMap(version => version.assignment ? [version.assignment] : []);
             const result = await requestAnswer(options, visit, {
-                path: visit.path, consent: visit.consent,
+                path: visit.path, consent: teamProof ? 'refused' : visit.consent,
+                ...(teamProof ? { teamProof } : {}),
                 visitorId: allow ? visit.visitorId ?? previous?.visitorId ?? stored.visitorId : undefined,
                 pins: allow ? visit.pins ?? previousPins ?? stored.pins ?? [] : [],
             });
