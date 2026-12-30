@@ -4221,6 +4221,7 @@ const apiTokenSettingsTranslations = { es: translated({
                 notAuthorized: "Sin acceso desatendido al equipo",
                 evidenceLimit: "Esta credencial tiene demasiados métodos de autenticación verificados para copiarlos. No se creó ningún token.",
                 evidenceUnavailable: "Esta credencial con sesión iniciada no tiene evidencia de autenticación actual para copiar. Vuelve a autenticarte con el método requerido; no se creó ningún token.",
+                teamSignInNeeded: "Este equipo exige un inicio de sesión concreto y la clave aún no lo tiene. Permite arriba el acceso al equipo y vuelve a crearla.",
             },
             title: 'Tokens de API',
             entrySubtitle: 'Permite que scripts, servidores y apps insertadas actúen por ti, solo con el acceso que les des.',

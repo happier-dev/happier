@@ -4334,6 +4334,7 @@ const apiTokenSettingsTranslations = { it: translated({
                 notAuthorized: "Nessun accesso non presidiato al team",
                 evidenceLimit: "Questa credenziale ha troppi metodi di autenticazione verificati da copiare. Non è stato creato alcun token.",
                 evidenceUnavailable: "Questa credenziale con accesso effettuato non ha prove di autenticazione attuali da copiare. Autenticati di nuovo con il metodo richiesto; non è stato creato alcun token.",
+                teamSignInNeeded: "Questo team richiede un accesso specifico e la chiave non lo ha ancora. Consenti l’accesso al team qui sopra, poi creala di nuovo.",
             },
             title: 'Token API',
             entrySubtitle: 'Consenti a script, server e app incorporate di agire per te, solo con l’accesso che concedi loro.',

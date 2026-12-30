@@ -262,6 +262,20 @@ export type VisitorVersionsCopy = Readonly<{
     somebodyAdd: string;
     somebodyBody: string;
     somebodyElse: string;
+    appKey: string;
+    appKeyPurpose: string;
+    appKeyStays: string;
+    appKeyName: string;
+    appKeyReady: string;
+    appKeyOnce: string;
+    appKeyCopy: string;
+    appKeyStep: string;
+    appKeyCopyCode: string;
+    appKeyNew: string;
+    appKeyMake: string;
+    appGroups: string;
+    appGroupsLine: string;
+    appGroupsSetUp: string;
     tryWithVisitors: string;
     unchangedBody: string;
     waitsForYou: string;
@@ -349,6 +363,8 @@ export function createVisitorVersionsTranslations(copy: VisitorVersionsCopy) {
             pullShare: fillTranslation<{ count: number }>(copy.pullShare),
             changedAt: fillTranslation<{ when: string }>(copy.changedAt),
             testDecides: fillTranslation<{ environment: string }>(copy.testDecides),
+            appKeyStays: fillTranslation<{ environment: string }>(copy.appKeyStays),
+            appKeyName: fillTranslation<{ environment: string }>(copy.appKeyName),
             environment: fillTranslation<{ name: string }>(copy.environment),
             sharesLabel: fillTranslation<{ left: string; right: string }>(copy.sharesLabel),
             noRight: fillTranslation<{ environment: string }>(copy.noRight),

@@ -4338,6 +4338,7 @@ const apiTokenSettingsTranslations = { de: translated({
                 notAuthorized: "Kein unbeaufsichtigter Teamzugriff",
                 evidenceLimit: "Dieser Zugangsnachweis hat zu viele verifizierte Anmeldemethoden zum Kopieren. Es wurde kein Token erstellt.",
                 evidenceUnavailable: "Für diesen angemeldeten Zugangsnachweis gibt es keinen aktuellen Authentifizierungsnachweis zum Kopieren. Melde dich mit der erforderlichen Methode erneut an; es wurde kein Token erstellt.",
+                teamSignInNeeded: "Dieses Team verlangt eine bestimmte Anmeldung, und der Schlüssel hat noch keine. Erlaube oben den Teamzugriff und erstelle ihn dann noch einmal.",
             },
             title: 'API-Tokens',
             entrySubtitle: 'Lass Skripte, Server und eingebettete Apps für dich handeln – nur mit dem Zugriff, den du ihnen gibst.',

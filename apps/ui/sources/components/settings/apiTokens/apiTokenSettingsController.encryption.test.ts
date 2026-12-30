@@ -15,7 +15,7 @@ import { decodeBase64 } from '@/encryption/base64';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { signEmbedSessionRecipientBindingV2, verifyEmbedSessionRecipientBindingV2 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV2';
-import { API_TOKEN_FULL_GRANT_V1, materializeApiTokenApprovalProfileGrantV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { API_TOKEN_FULL_GRANT_V1, buildApiTokenDeploymentVersionAnswerGrantV1, materializeApiTokenApprovalProfileGrantV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { buildEmbedParentGrantV1 } from '@happier-dev/protocol/embed';
 import { DEFAULT_EMBED_DRAFT } from '@/components/settings/embeds/embedDraft';
 import { projectApprovalProfileCredentialRulesV1, type ApprovalProfileContentV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
@@ -171,6 +171,43 @@ describe('trusted token UI encryption lifecycle', () => {
         });
         expect(JSON.stringify(request?.body.label)).not.toContain('Private deployment');
         expect(controller.getState().reveal?.apiToken.label).toBe('Private deployment');
+        controller.retire();
+    }, 180_000);
+
+    it('exposes the Team sign-in refusal and sends the unattended choice on retry', async () => {
+        const { controller, requests } = await harness({ mode: 'e2ee', failure: 'team-authentication-required' });
+        const grant = buildApiTokenDeploymentVersionAnswerGrantV1('environment');
+        const draft = { label: 'Site', expiryPreset: '90d', access: 'limited', grant } as const;
+        controller.setCreateDraft(draft);
+
+        await controller.createToken();
+        expect.soft(controller.getState().operationError).toBe('team_authentication_required');
+        expect(controller.getState().reveal).toBeNull();
+
+        controller.setCreateDraft({ ...draft, authorizeUnattendedTeamAccess: true });
+        await controller.createToken();
+        const creates = requests.filter(entry => entry.path === '/v1/auth/api-tokens/create');
+        expect(creates.map(entry => entry.body.authorizeUnattendedTeamAccess)).toEqual([undefined, true]);
+        expect(controller.getState().operationError).toBeNull();
+        expect(controller.getState().reveal?.apiToken.hasUnattendedTeamAccess).toBe(true);
+    }, 180_000);
+
+    it('reveals only the bearer for a single-Environment version answer key on an encrypted Account', async () => {
+        const { controller, requests } = await harness({ mode: 'e2ee' });
+        await controller.refreshEncryptionAvailability();
+        expect(controller.getState().encryptionAvailability).toBe('ready');
+        const grant = buildApiTokenDeploymentVersionAnswerGrantV1('environment');
+        controller.setCreateDraft({ label: 'Site', expiryPreset: '90d', access: 'limited', grant });
+
+        await controller.createToken();
+
+        const body = requests.find(entry => entry.path === '/v1/auth/api-tokens/create')?.body;
+        expect(body?.grant).toEqual(grant);
+        expect.soft(body).not.toHaveProperty('encryption');
+        expect.soft(controller.getState().reveal).toMatchObject({
+            token: `hap_v1_${body?.tokenId}_${'A'.repeat(43)}`,
+            apiToken: { hasEncryptionAccess: false },
+        });
         controller.retire();
     }, 180_000);
 

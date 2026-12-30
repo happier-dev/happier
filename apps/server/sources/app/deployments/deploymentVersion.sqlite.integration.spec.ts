@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
     DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1, DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1,
@@ -9,11 +9,22 @@ import { DeploymentVersionServingV1Schema } from '@happier-dev/protocol/deployme
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import {
+    ACCOUNT_API_TOKEN_CHILDREN_CREATE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1,
+    ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1,
+} from '@happier-dev/protocol/auth/accountApiTokens';
+import { buildApiTokenDeploymentVersionAnswerGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { DEPLOYMENT_VERSION_ANSWER_GRANT_ID_V1 } from '@happier-dev/protocol/auth/apiTokenActionIdsV1';
+import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { createApiTokenEmbedSessionRecipientV1, deriveApiTokenProofKeyPairV1 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { signEmbedSessionRecipientBindingV2 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV2';
+import { registerAccountApiTokenManagementRoutes } from '@/app/api/routes/auth/registerAccountApiTokenManagementRoutes';
+import { createEnrolledE2eeFixtureAccount } from '@/testkit/accountEncryption';
 import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
-import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrantSchemaV1';
 import { auth } from '@/app/auth/auth';
-import { preparePlainAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
+import { prepareCurrentE2eeAccountApiTokenLabel, preparePlainAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -78,6 +89,173 @@ describe('Deployment wording versions through the Home', () => {
             expect((await list(outsiderToken)).statusCode).toBe(404);
             await db.teamMembership.delete({ where: { id: membership.id } });
             expect((await list(testerToken)).statusCode).toBe(404);
+        }, { authentication: 'real' });
+    });
+
+    it('mints a plain answer key with current deploy authority and refuses withdrawn access at the next question', async () => {
+        await withAuthenticatedTestApp(app => {
+            registerDeploymentRoutes(app);
+            registerAccountApiTokenManagementRoutes(app);
+        }, async app => {
+            const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const tester = await createEnrolledE2eeFixtureAccount();
+            const team = await db.team.create({ data: { name: 'Answer Key Team' } });
+            await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'owner' } });
+            const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: tester.id, role: 'member' } });
+            const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
+                serverId, owner: { kind: 'team', teamId: team.id }, requestKey: randomUUID(), name: 'Answer Key Site', audience: [], repository,
+            }));
+            if (!source.ok) throw new Error('Expected a Team Project Source');
+            const scope = { projectSourceId: source.source.id, createdByAccountId: owner.id,
+                purpose: 'standard', contentHeaderVersion: 0, contentBodyVersion: 0 };
+            const environment = await db.deploymentEnvironment.create({ data: { ...scope, protection: 'nonProduction', deployerMode: 'members' } });
+            const production = await db.deploymentEnvironment.create({ data: { ...scope, protection: 'production', deployerMode: 'managers' } });
+            const appSignIn = await db.accountSignIn.create({ data: { accountId: tester.id, kind: 'account', method: 'qr' } });
+            const signedIn = await auth.createToken(tester.id, undefined, { kind: 'account', authority: 'present_user', signIn: { existing: appSignIn.id } });
+            const tokenId = randomUUID();
+            const grant = buildApiTokenDeploymentVersionAnswerGrantV1(environment.id);
+            const otherGrant = buildApiTokenDeploymentVersionAnswerGrantV1(production.id);
+            const request = (url: string, payload: object, bearer = signedIn) => app.inject({
+                method: 'POST', url, headers: { authorization: `Bearer ${bearer}` }, payload,
+            });
+            const label = await prepareCurrentE2eeAccountApiTokenLabel(tester.id, tokenId, 'Answer key');
+            const wrappingSecret = randomBytes(32);
+            const recipient = await createApiTokenEmbedSessionRecipientV1(wrappingSecret);
+            const proof = deriveApiTokenProofKeyPairV1(wrappingSecret);
+            const recipientPublicKey = encodeBase64(recipient.publicKey, 'base64url');
+            const access = { v: 3, serverIdentityId: serverId, contentPublicKey: encodeBase64(tester.content.publicKey),
+                embedSessionRecipientPublicKey: recipientPublicKey,
+                embedSessionRecipientBinding: signEmbedSessionRecipientBindingV2({ contentRoot: tester.cliEncryption.contentRoot,
+                    payload: { v: 2, homeId: serverId, accountId: tester.id, tokenId, recipientPublicKey,
+                        proofPublicKey: encodeBase64(proof.publicKey, 'base64url'), grant, expiresAt: null, computers: [] },
+                }),
+            };
+            const create = (payload: object, bearer?: string) => request(ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, payload, bearer);
+            const createPayload = { tokenId, label, grant };
+            const encrypted = await create({ ...createPayload, encryption: { access } });
+            expect.soft(encrypted.statusCode).toBe(403);
+            expect.soft(encrypted.json().error).toBe('credential_scope_denied');
+            if (encrypted.statusCode === 200) await request(ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1, { tokenId });
+            const deniedId = randomUUID();
+            const denied = await create({ tokenId: deniedId, grant: otherGrant,
+                label: await prepareCurrentE2eeAccountApiTokenLabel(tester.id, deniedId, 'Closed Environment key') });
+            expect.soft(denied.statusCode).toBe(403);
+            expect.soft(denied.json().error).toBe('credential_scope_denied');
+            const created = await create(createPayload);
+            expect(created.statusCode).toBe(200);
+            const { token } = created.json();
+            expect(token).toMatch(/^hap_v1_/);
+            expect(created.json().apiToken.hasEncryptionAccess).toBe(false);
+            expect(await db.accountApiToken.findUniqueOrThrow({ where: { id: tokenId }, select: { encryptionAccess: true } }))
+                .toEqual({ encryptionAccess: null });
+            const listed = await request(ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, {});
+            expect(listed.statusCode).toBe(200);
+            expect(listed.json().tokens).toContainEqual(expect.objectContaining({ tokenId, grant, hasEncryptionAccess: false }));
+
+            const answer = (environmentId: string, bearer = token) => request(
+                `/v1/deployments/environments/${environmentId}/versions/answer`,
+                { path: '/', consent: 'refused', audience: { personId: 'visitor', groups: [] } }, bearer,
+            );
+            const multiId = randomUUID();
+            const multi = await create({ tokenId: multiId,
+                label: await prepareCurrentE2eeAccountApiTokenLabel(tester.id, multiId, 'Multi-Environment key'),
+                grant: { ...grant, targets: { environments: [environment.id, production.id], sessions: [], machines: [] } },
+            });
+            expect(multi.statusCode).toBe(200);
+            const multiToken = multi.json().token;
+            expect((await answer(production.id, multiToken)).statusCode).toBe(403);
+            await db.deploymentEnvironment.update({ where: { id: production.id }, data: { deployerMode: 'members' } });
+            expect((await answer(production.id, multiToken)).statusCode).toBe(200);
+            expect((await answer(production.id)).statusCode).toBe(403);
+            const converted = await request(ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, { tokenId: multiId, grant: otherGrant });
+            expect.soft([converted.statusCode, converted.json().error]).toEqual([403, 'credential_scope_denied']);
+            expect((await create(createPayload, token)).statusCode).toBe(403);
+            const widenedGrant = { ...grant,
+                actions: { families: [], ids: [DEPLOYMENT_VERSION_ANSWER_GRANT_ID_V1, DEPLOYMENT_DEPLOY_ACTION_ID_V1] },
+            };
+            const childId = randomUUID();
+            const child = await request(ACCOUNT_API_TOKEN_CHILDREN_CREATE_HTTP_PATH_V1, {
+                tokenId: childId, label: await prepareCurrentE2eeAccountApiTokenLabel(tester.id, childId, 'Child'),
+                expiresAt: new Date(Date.now() + 60_000).toISOString(), grant: widenedGrant,
+            }, token);
+            expect(child.statusCode).toBe(400);
+            expect(child.json().error).toBe('api_token_child_invalid');
+            const widened = await request(ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, { tokenId, grant: widenedGrant });
+            expect.soft(widened.statusCode).toBe(403);
+            expect.soft(widened.json().error).toBe('credential_scope_denied');
+
+            expect((await answer(environment.id)).statusCode).toBe(200);
+            await db.accountApiToken.update({ where: { id: tokenId }, data: { expiresAt: new Date(0) } });
+            expect((await answer(environment.id)).statusCode).toBe(401);
+            const replacementId = randomUUID();
+            const replacement = await create({ tokenId: replacementId, grant,
+                label: await prepareCurrentE2eeAccountApiTokenLabel(tester.id, replacementId, 'Replacement key') });
+            expect(replacement.statusCode).toBe(200);
+            const replacementToken = replacement.json().token;
+            expect((await answer(environment.id, replacementToken)).statusCode).toBe(200);
+            await db.teamMembership.delete({ where: { id: membership.id } });
+            expect((await answer(environment.id, replacementToken)).statusCode).toBe(403);
+            expect((await request(ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1, { tokenId: replacementId })).json()).toEqual({ revoked: true });
+            expect((await answer(environment.id, replacementToken)).statusCode).toBe(401);
+        }, { authentication: 'real' });
+    });
+
+    it('requires an answer key to carry the Team sign-in it needs for its first question', async () => {
+        await withAuthenticatedTestApp(app => {
+            registerDeploymentRoutes(app);
+            registerAccountApiTokenManagementRoutes(app);
+        }, async app => {
+            const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const tester = await createEnrolledE2eeFixtureAccount();
+            const team = await db.team.create({ data: { name: 'Restricted Answer Key Team' } });
+            await db.teamMembership.createMany({ data: [
+                { teamId: team.id, accountId: owner.id, role: 'owner' },
+                { teamId: team.id, accountId: tester.id, role: 'member' },
+            ] });
+            const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
+                serverId, owner: { kind: 'team', teamId: team.id }, requestKey: randomUUID(), name: 'Restricted Answer Key Site',
+                audience: [], repository,
+            }));
+            if (!source.ok) throw new Error('Expected a Team Project Source');
+            await db.team.update({ where: { id: team.id }, data: {
+                authenticationPolicy: { v: 1, mode: 'restricted', accepted: [{ kind: 'home_method', methodId: 'key_challenge' }] },
+            } });
+            const scope = { projectSourceId: source.source.id, createdByAccountId: owner.id,
+                purpose: 'standard', contentHeaderVersion: 0, contentBodyVersion: 0 };
+            const environment = await db.deploymentEnvironment.create({ data: { ...scope, protection: 'nonProduction', deployerMode: 'members' } });
+            const production = await db.deploymentEnvironment.create({ data: { ...scope, protection: 'production', deployerMode: 'managers' } });
+            const appSignIn = await db.accountSignIn.create({ data: { accountId: tester.id, kind: 'account', method: 'qr' } });
+            const present = { kind: 'account', authority: 'present_user', signIn: { existing: appSignIn.id } } as const;
+            const signedIn = await auth.createToken(tester.id, undefined, {
+                ...present, authenticationEvidence: [{ kind: 'home_method', methodId: 'key_challenge' }],
+            });
+            const withoutEvidence = await auth.createToken(tester.id, undefined, present);
+            const request = (url: string, payload: object, bearer: string) => app.inject({
+                method: 'POST', url, headers: { authorization: `Bearer ${bearer}` }, payload,
+            });
+            const create = async (environmentId: string, bearer: string, unattended = false) => {
+                const tokenId = randomUUID();
+                return request(ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, {
+                    tokenId, label: await prepareCurrentE2eeAccountApiTokenLabel(tester.id, tokenId, 'Answer key'),
+                    grant: buildApiTokenDeploymentVersionAnswerGrantV1(environmentId),
+                    ...(unattended ? { authorizeUnattendedTeamAccess: true } : {}),
+                }, bearer);
+            };
+
+            const closed = await create(production.id, signedIn);
+            expect([closed.statusCode, closed.json().error]).toEqual([403, 'credential_scope_denied']);
+            const unqualified = await create(environment.id, withoutEvidence);
+            expect([unqualified.statusCode, unqualified.json().error]).toEqual([403, 'credential_scope_denied']);
+
+            const denied = await create(environment.id, signedIn);
+            expect.soft([denied.statusCode, denied.json().error]).toEqual([403, 'team_authentication_required']);
+            const created = await create(environment.id, signedIn, true);
+            expect(created.statusCode, created.body).toBe(200);
+            expect(created.json().apiToken.hasUnattendedTeamAccess).toBe(true);
+            const answer = await request(`/v1/deployments/environments/${environment.id}/versions/answer`, {
+                path: '/', consent: 'refused', audience: { personId: 'visitor', groups: [] },
+            }, created.json().token);
+            expect(answer.statusCode, answer.body).toBe(200);
         }, { authentication: 'real' });
     });
 
@@ -381,12 +559,9 @@ describe('Deployment wording versions through the Home', () => {
             expect(targeted.statusCode, targeted.body).toBe(200);
             const mint = async (accountId: string, environmentId: string) => (await auth.createApiToken({
                 accountId, tokenId: randomUUID(), label: await preparePlainAccountApiTokenLabel(accountId, 'Flag answers'),
-                grant: { ...API_TOKEN_FULL_GRANT_V1, actions: { ids: ['deployment.version.answer'], families: [] },
-                    targets: { environments: [environmentId], machines: [], sessions: [] } },
+                grant: buildApiTokenDeploymentVersionAnswerGrantV1(environmentId),
             })).token;
             const appToken = await mint(owner.id, environment.id);
-            const foreignToken = await mint(outsider.id, environment.id);
-            const wrongEnvironmentToken = await mint(owner.id, randomUUID());
             const groups = [{ id: 'subscribed', name: 'Paid plan' }];
             const visit = { consent: 'refused', audience: { personId: 'person-a', groups } };
             await db.$executeRaw`CREATE TRIGGER reject_group_learning BEFORE INSERT ON DeploymentVersionAudienceGroup
@@ -404,7 +579,7 @@ describe('Deployment wording versions through the Home', () => {
             expect(trusted.body).not.toMatch(/subscribed|Paid plan|person-a|reason/);
             expect((await answer({ ...visit, audience: { ...visit.audience, personId: 'person-b' } }, undefined, appToken))
                 .json()).toMatchObject({ versions: [{ key, versionId: 'a' }] });
-            for (const bearer of [foreignToken, wrongEnvironmentToken, ownerToken, undefined]) {
+            for (const bearer of [ownerToken, undefined]) {
                 expect((await answer(visit, undefined, bearer)).statusCode).toBeGreaterThanOrEqual(400);
             }
             expect((await answer(visit, origin, appToken)).statusCode).toBe(403);

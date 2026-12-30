@@ -3,7 +3,7 @@ import { buildPublicShareApplicationUrlV1 } from '@happier-dev/protocol/sharing/
 import { resolveBuildDefaultProfile, resolveDefaultWebappUrl } from '@happier-dev/cli-common/happierCloud';
 
 import { resolvePreferredShareableServerUrl, resolveValidatedShareableServerUrl, sanitizeServerUrlForShareableLink } from '@/sync/domains/server/url/shareableServerUrl';
-import { getSavedHomeConnectionAddress, getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { getSavedHomeConnectionAddress, getServerProfileById, type ServerProfile } from '@/sync/domains/server/serverProfiles';
 import { buildHomeApplicationUrl } from '@/sync/domains/server/url/resolveWebappUrlFromServerUrl';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { resolveWebDeploymentBaseUrl } from '@/utils/web/resolveWebDeploymentBaseUrl';
@@ -33,11 +33,14 @@ export function resolvePublicShareApplicationUrl(routePath: string, serverId: st
         return `${resolveWebDeploymentBaseUrl()}${routePath}`;
     }
     const home = getServerProfileById(serverId);
-    if (!home) return null;
+    return home ? buildHomeApplicationUrl(routePath, resolveReachableHomeUrl(home)) : null;
+}
+
+/** Where others, or a server elsewhere, reach this Home: an address they can use goes before this computer's own one. */
+export function resolveReachableHomeUrl(home: ServerProfile): string {
     const canonicalServerUrl = home.canonicalServerUrl ?? home.serverUrl;
     const connectionAddress = getSavedHomeConnectionAddress({ canonicalServerUrl, serverIdentityId: home.serverIdentityId });
-    // Other people open this link, so an address they can reach goes before this computer's own one.
-    return buildHomeApplicationUrl(routePath, resolvePreferredShareableServerUrl({
+    return resolvePreferredShareableServerUrl({
         preferredShareableServerUrl: resolveValidatedShareableServerUrl({
             shareableServerUrl: home.shareableServerUrl,
             validatedAgainstServerUrl: home.shareableServerUrlValidatedAgainstServerUrl,
@@ -45,5 +48,5 @@ export function resolvePublicShareApplicationUrl(routePath: string, serverId: st
         }),
         canonicalServerUrl,
         activeServerUrl: connectionAddress,
-    }) ?? connectionAddress);
+    }) ?? connectionAddress;
 }

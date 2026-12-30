@@ -4361,6 +4361,7 @@ const apiTokenSettingsTranslations = { fr: translated({
                 notAuthorized: "Aucun accès autonome à l’équipe",
                 evidenceLimit: "Cet identifiant comporte trop de méthodes d’authentification vérifiées à copier. Aucun jeton n’a été créé.",
                 evidenceUnavailable: "Cet identifiant connecté ne comporte aucune preuve d’authentification actuelle à copier. Authentifie-toi à nouveau avec la méthode requise ; aucun jeton n’a été créé.",
+                teamSignInNeeded: "Cette équipe exige une certaine connexion, et la clé n’en a pas encore. Autorise l’accès d’équipe ci-dessus, puis crée-la à nouveau.",
             },
             title: 'Jetons API',
             entrySubtitle: 'Laisse des scripts, des serveurs et des apps intégrées agir pour toi, avec uniquement l’accès que tu leur donnes.',

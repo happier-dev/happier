@@ -2,6 +2,7 @@ import * as React from 'react';
 
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
+import { openAppServerKey } from './AppServerKey';
 import { DeploymentFlagView } from './DeploymentFlagView';
 import type { FlagCodeLine } from './FlagAbout';
 import type { VersionVisitor } from './FlagWhy';
@@ -9,7 +10,7 @@ import { loadFlagCodeLines } from './loadFlagCodeLines';
 import { openFlagWhy } from './openFlagWhy';
 import { useDeploymentAudienceChoices, useDeploymentVersionExplanation, useDeploymentVersionHistory } from './useDeploymentVersionPrivateReads';
 
-type Props = Omit<React.ComponentProps<typeof DeploymentFlagView>, 'groups' | 'groupsAgain' | 'history' | 'historyAgain' | 'code' | 'onWhy'> & Readonly<{
+type Props = Omit<React.ComponentProps<typeof DeploymentFlagView>, 'groups' | 'groupsAgain' | 'onSetUpGroups' | 'history' | 'historyAgain' | 'code' | 'onWhy'> & Readonly<{
     lifetime: ServerAccountScopeLifetime;
     projectSourceId: string;
 }>;
@@ -36,6 +37,7 @@ export function DeploymentFlagPage({ lifetime, projectSourceId, ...view }: Props
         return { status: status === 'denied' ? 'unavailable' as const : status, value: data, retry };
     };
     return <DeploymentFlagView {...view} groups={choices.groups} history={history.items} code={code}
-        {...(notRead(choices.status) ? { groupsAgain: choices.retry } : {})} {...(notRead(history.status) ? { historyAgain: history.retry } : {})}
+        {...(notRead(choices.status) ? { groupsAgain: choices.retry } : {})}
+        {...(choices.status === 'ready' ? { onSetUpGroups: () => void openAppServerKey(lifetime, { id: environmentId, name: version.environmentName }) } : {})} {...(notRead(history.status) ? { historyAgain: history.retry } : {})}
         onWhy={() => openFlagWhy({ change, version, nowMs, groups: choices.groups, useExplanation })} />;
 }

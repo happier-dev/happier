@@ -39,6 +39,7 @@ export const english = {
             notAuthorized: "No unattended Team access",
             evidenceLimit: "This credential has too many verified authentication methods to copy. No token was created.",
             evidenceUnavailable: "This signed-in credential has no current authentication evidence to copy. Re-authenticate with the required method; no token was created.",
+            teamSignInNeeded: "This Team asks for a certain sign-in, and the key has none yet. Allow Team access above, then create it again.",
         },
         title: 'API tokens',
         entrySubtitle: 'Let scripts, servers and embedded apps act for you, with only the access you give them.',

@@ -4230,6 +4230,7 @@ const apiTokenSettingsTranslations = { 'zh-Hans': translated({
                 notAuthorized: "无无人值守团队访问",
                 evidenceLimit: "此凭据包含过多已验证的身份验证方式，无法复制。未创建令牌。",
                 evidenceUnavailable: "此已登录凭据没有可复制的当前身份验证凭证。请使用所需方式重新验证身份；未创建令牌。",
+                teamSignInNeeded: "这个团队要求特定的登录方式，而密钥还没有。请在上方允许团队访问，然后重新创建。",
             },
             title: 'API 令牌',
             entrySubtitle: '让脚本、服务器和嵌入式应用代表你执行操作，且仅拥有你授予的访问权限。',

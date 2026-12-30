@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { DEPLOYMENT_VERSION_ANSWER_GRANT_ID_V1 } from './apiTokenActionIdsV1.js';
 import { ACTION_INVOKE_ACTION_ID_V1, isApprovalRequestObservationActionIdV1 } from '../actions/actionIds.js';
 import { evaluateApiTokenActionDiscoveryV1, getActionSpec, listActionSpecs, projectSessionSpawnNewApiRequest, resolveActionExecutionPlacementForInput } from '../actions/actionSpecs.js';
 import { DECISION_ACTION_IDS } from '../actions/actionIds.js';
@@ -13,6 +14,7 @@ import {
   API_TOKEN_FULL_GRANT_V1 as full, ApiTokenGrantV1Schema,
   StoredApiTokenGrantV1Schema,
   evaluateApiTokenGrantV1 as evaluate, isApiTokenGrantWithinV1 as within,
+  buildApiTokenDeploymentVersionAnswerGrantV1, isApiTokenDeploymentVersionAnswerGrantV1,
   isApiTokenDeploymentGrantV1, isModelRefGrantedV1, isPermissionModeGrantedV1, isOriginAllowedByApiTokenGrantV1,
   resolveApiTokenSessionCapabilityCeilingV1,
   resolveEffectiveApiTokenModelRefV1,
@@ -40,6 +42,24 @@ const spawn = {
 const grant = (patch: Partial<ApiTokenGrantV1> = {}): ApiTokenGrantV1 => ApiTokenGrantV1Schema.parse({ ...full, ...patch });
 
 describe('API token grant admission', () => {
+  it('builds and recognizes only the single-Environment version answer preset', () => {
+    const grant = buildApiTokenDeploymentVersionAnswerGrantV1('env');
+    expect(grant).toEqual({ ...full,
+      actions: { ids: [DEPLOYMENT_VERSION_ANSWER_GRANT_ID_V1], families: [] },
+      targets: { environments: ['env'], sessions: [], machines: [] },
+    });
+    expect(isApiTokenDeploymentVersionAnswerGrantV1(grant)).toBe(true);
+    for (const other of [
+      full,
+      { ...grant, approve: true },
+      { ...grant, actions: { ids: [DEPLOYMENT_VERSION_ANSWER_GRANT_ID_V1, 'deployments.deploy' as const], families: [] } },
+      { ...grant, actions: { ids: [DEPLOYMENT_VERSION_ANSWER_GRANT_ID_V1], families: ['deployments' as const] } },
+      { ...grant, targets: { environments: ['env', 'other'], sessions: [], machines: [] } },
+      { ...grant, targets: { environments: ['env'], sessions: ['session'], machines: [] } },
+      { ...grant, targets: { environments: ['env'], sessions: [], machines: ['computer'] } },
+      { ...grant, targets: { sessions: [], machines: [] } },
+    ]) expect(isApiTokenDeploymentVersionAnswerGrantV1(other)).toBe(false);
+  });
   it.each([
     ['follow.get', false],
     ['follow.set', false],

@@ -1,5 +1,5 @@
 import { DEPLOYMENT_VERSION_ANSWER_GRANT_ID_V1 } from './apiTokenActionIdsV1.js';
-import { ApiTokenSessionPresetAcquisitionV1Schema, ApiTokenSessionSpawnAdmissionV1Schema,
+import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema, ApiTokenSessionPresetAcquisitionV1Schema, ApiTokenSessionSpawnAdmissionV1Schema,
   readApiTokenDeployChoiceV1, withCurrentApiTokenDeployChoiceV1,
   readApiTokenGrantAvailabilityV1, hasApiTokenUsageAppCallsScopeV1,
   isApiTokenGrantCreationMachineCoveredV1, isApiTokenGrantTargetMemberV1, isApiTokenPlacementWithinTargetsV1, type ApiTokenGrantV1, type ApiTokenSessionSpawnAdmissionV1 } from './apiTokenGrantSchemaV1.js';
@@ -87,6 +87,25 @@ export function resolveApiTokenDeploymentGrantV1(grant: ApiTokenGrantV1,
   const { deployApproval: _previous, ...base } = grant;
   return deployment?.deployApproval === 'automatic' ? { ...base, deployApproval: 'automatic' } : base;
 }
+/** Restrict an app server to answering version questions for its one Environment. */
+export function buildApiTokenDeploymentVersionAnswerGrantV1(environmentId: string): ApiTokenGrantV1 {
+  return ApiTokenGrantV1Schema.parse({
+    ...API_TOKEN_FULL_GRANT_V1,
+    actions: { ids: [DEPLOYMENT_VERSION_ANSWER_GRANT_ID_V1], families: [] },
+    targets: { environments: [environmentId], sessions: [], machines: [] },
+  });
+}
+
+export function isApiTokenDeploymentVersionAnswerGrantV1(grant: ApiTokenGrantV1): grant is ApiTokenGrantV1 & {
+  targets: { environments: [string] };
+} {
+  const { actions, targets } = grant;
+  return !grant.approve && grant.create === null && grant.oauth === undefined && grant.approvalProfile === undefined
+    && actions !== null && actions.ids.length === 1 && actions.ids[0] === DEPLOYMENT_VERSION_ANSWER_GRANT_ID_V1
+    && actions.families.length === 0 && targets !== null && targets.environments?.length === 1
+    && targets.sessions.length === 0 && targets.machines.length === 0;
+}
+
 function projectSavedApiTokenApprovalProfile(
   { id: profileId, profile, revision: profileRevision }: Pick<ReadableApprovalProfileV1, 'id' | 'profile' | 'revision'>,
 ) {

@@ -62,7 +62,8 @@ import { completeAccountContentRootUpgradeInTx } from "@/app/encryption/complete
 import { acquireAccountSessionOwnerMetadataFenceInTx } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import { deriveAccountEncryptionCurrentnessFromRow, readCurrentAccountResourceRecipientsInTx } from "@/app/encryption/accountContentKeyAdmission";
 import { readAccountPqRecipientEnrollmentInTx } from "@/app/encryption/accountRecipientEnvelopeReadiness";
-import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
+import { getOrCreateServerIdentityId, readCurrentServerIdentityId } from "@/app/serverIdentity/serverIdentity";
+import type { TeamOperationAuthenticationContext } from "@/app/teams/actorContext";
 import { assertAccountActive } from "./accountStatus";
 import { admitExternalActionBrowserSessionInTx } from './externalActionBrowserAdmission';
 import { isActiveHomeAccountStatus } from '@happier-dev/protocol/home/governance';
@@ -92,7 +93,7 @@ import { computeActionInputApprovalDigestV1, DECISION_ACTION_IDS } from '@happie
 import { isApiTokenStatementCurrentV2, readUnverifiedEmbedSessionRecipientBindingV2 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV2';
 import { EMBED_SESSION_BINDING_REQUIRED_ERROR, type AccountApiTokenApprovalProfileUpdateV1, type AccountApiTokenDeploymentInputV1, type AccountApiTokensReapplyProfileHttpInputV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import type { EmbedSessionRecipientStateV1 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingSchemasV1';
-import { resolveApiTokenDeploymentGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { isApiTokenDeploymentVersionAnswerGrantV1, resolveApiTokenDeploymentGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { resolveManagedAcquireReviewV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -374,7 +375,7 @@ function projectChildApiTokenAuthority(grant: ApiTokenGrantV1): ApiTokenGrantV1 
 }
 
 export class ApiTokenOperationError extends Error {
-    constructor(readonly code: ApprovalProfileBindingRefusal | typeof EMBED_SESSION_BINDING_REQUIRED_ERROR | "account-disabled" | "invalid_token" | "api_token_id_conflict" | "api_token_encryption_not_ready" | "api_token_encryption_stale" | "api_token_encryption_unavailable" | "api_token_label_invalid" | "api_token_label_mode_mismatch" | "api_token_label_recipient_envelope_rejected" | "credential_authentication_evidence_limit" | "credential_authentication_evidence_unavailable" | "api_token_child_forbidden" | "api_token_child_invalid" | "credential_scope_denied" | "source_access_denied" | "source_changed" | "deployment_content_unavailable" | "target_unavailable" | "invalid_envelope" | "present_user_required" | "workflow_requester_confirmation_required" | "approval_stale",
+    constructor(readonly code: ApprovalProfileBindingRefusal | typeof EMBED_SESSION_BINDING_REQUIRED_ERROR | "account-disabled" | "invalid_token" | "api_token_id_conflict" | "api_token_encryption_not_ready" | "api_token_encryption_stale" | "api_token_encryption_unavailable" | "api_token_label_invalid" | "api_token_label_mode_mismatch" | "api_token_label_recipient_envelope_rejected" | "credential_authentication_evidence_limit" | "credential_authentication_evidence_unavailable" | "team_authentication_required" | "api_token_child_forbidden" | "api_token_child_invalid" | "credential_scope_denied" | "source_access_denied" | "source_changed" | "deployment_content_unavailable" | "target_unavailable" | "invalid_envelope" | "present_user_required" | "workflow_requester_confirmation_required" | "approval_stale",
         readonly grantReason?: ApiTokenGrantDenialReasonV1,
         readonly details?: import('@happier-dev/protocol/actions/actionExecutionResult').ActionExecuteFailure['details'],
         readonly failureCause?: import('@happier-dev/protocol/actions/actionExecutionResult').ActionExecuteFailure['failureCause']) {
@@ -702,6 +703,7 @@ type CreateApiTokenParams = Readonly<{
     encryption?: AccountApiTokenCreateEncryptionV1;
     authenticationEvidence?: readonly AuthTokenAuthenticationEvidenceV1[];
     grant?: ApiTokenGrantV1; embedConfig?: EmbedConfigV1;
+    deploymentAuthentication?: TeamOperationAuthenticationContext;
     /** The person's Connect approval; the only way a new credential gains the consent. */
     oauthEncryptedContent?: 'via_home';
     /** The person's proof of the connection's rules. */
@@ -2160,7 +2162,10 @@ class AuthModule {
     }>): Promise<CreatedApiToken> {
         if (!isApiTokenChildMintRoot(params.principal)) throw new ApiTokenOperationError("api_token_child_forbidden");
         return this.mintApiToken({ accountId: params.principal.accountId, tokenId: params.tokenId,
-            label: params.label, expiresAt: params.expiresAt, grant: params.grant }, new Date(), {
+            label: params.label, expiresAt: params.expiresAt, grant: params.grant,
+            deploymentAuthentication: { authenticationAuthority: params.principal.authority,
+                authenticationEvidence: params.principal.authenticationEvidence },
+        }, new Date(), {
             parentTokenId: params.principal.credentialId,
             requireCreatedByChildTokenId: params.requireCreatedByChildTokenId,
             sessionKeys: params.sessionKeys,
@@ -2207,6 +2212,8 @@ class AuthModule {
                 encryptedContentProof: params.oauthEncryptedContentProof } };
         }
         if (readApiTokenGrantAvailabilityV1(grant)) throw new ApiTokenOperationError("credential_scope_denied");
+        const answerEnvironmentId = isApiTokenDeploymentVersionAnswerGrantV1(grant) ? grant.targets.environments[0] : undefined;
+        if (answerEnvironmentId !== undefined && encryption) throw new ApiTokenOperationError("credential_scope_denied");
         let embedConfig = params.embedConfig === undefined ? null : EmbedConfigV1Schema.parse(params.embedConfig);
         const serverIdentityId = encryption || params.deployment !== undefined ? await getOrCreateServerIdentityId() : null;
         try {
@@ -2397,6 +2404,24 @@ class AuthModule {
             const authenticationEvidenceSnapshot = authenticationEvidence.length > 0
                 ? AuthTokenAuthenticationEvidenceSnapshotV1Schema.parse({ v: 1, evidence: authenticationEvidence })
                 : null;
+            if (answerEnvironmentId !== undefined) {
+                const homeId = await readCurrentServerIdentityId(process.env, tx);
+                if (!homeId) throw new ApiTokenOperationError("credential_scope_denied");
+                const { loadDeploymentEnvironmentInTx } = await import("@/app/deployments/deploymentEnvironmentService");
+                const { canDeployDeploymentEnvironment } = await import("@/app/deployments/deploymentAdmission");
+                const keyAccess = await loadDeploymentEnvironmentInTx(tx, accountId, homeId, answerEnvironmentId, {
+                    authenticationAuthority: "account_automation",
+                    authenticationEvidence: authenticationEvidenceSnapshot?.evidence,
+                });
+                if (!keyAccess.ok || !canDeployDeploymentEnvironment(keyAccess.admission, keyAccess.row)) {
+                    const callerAccess = await loadDeploymentEnvironmentInTx(
+                        tx, accountId, homeId, answerEnvironmentId, params.deploymentAuthentication,
+                    );
+                    throw new ApiTokenOperationError(callerAccess.ok && canDeployDeploymentEnvironment(callerAccess.admission, callerAccess.row)
+                        ? "team_authentication_required"
+                        : "credential_scope_denied");
+                }
+            }
             const row = await tx.accountApiToken.create({
                 data: {
                     id: tokenId,
@@ -2580,6 +2605,11 @@ class AuthModule {
                 }
             } catch { throw new ApiTokenOperationError('credential_scope_denied'); }
             const grantChanged = grant !== undefined && !isDeepStrictEqual(grant, storedGrant);
+            // Minting is the admission boundary for the fixed, bearer-only Environment key.
+            if (grant && grantChanged && (isApiTokenDeploymentVersionAnswerGrantV1(storedGrant)
+                || isApiTokenDeploymentVersionAnswerGrantV1(grant))) {
+                throw new ApiTokenOperationError("credential_scope_denied");
+            }
             if (grant && grantChanged && storedGrant.oauth && row.Account.encryptionMode === 'e2ee' && !withdrawWithoutProof
                 && !isSameRemoteAssistantGrantV2(storedGrant, grant)
                 && (params.oauthEncryptedContentProof === undefined

@@ -18,6 +18,7 @@ import { flagQuietDays, flagTidy, type FlagTidy } from './flagTidy';
 import { FlagPile } from './FlagPile';
 import { servedChoice } from './servedChange';
 import { ShareBar } from './ShareBar';
+import { VersionNotes } from './VersionNotes';
 import { VersionPicture } from './VersionPicture';
 import { VersionsEmpty } from './VersionsEmpty';
 import { MANY_VERSIONS, VersionsToolbar } from './VersionsToolbar';
@@ -80,7 +81,7 @@ const DraftRow = React.memo(function DraftRow({ draft, phone, onOpen }: Readonly
 });
 
 /** All flags of one app, with who gets each in every Environment. */
-export const DeploymentFlagsView = React.memo(function DeploymentFlagsView({ changes, drafts = NO_DRAFTS, nowMs, closedEnvironments = NO_CLOSED, complete = closedEnvironments.length === 0, visible, onOpen, onOpenDraft, onNew, onRemoveFromCode, onAskAgent }: Readonly<{
+export const DeploymentFlagsView = React.memo(function DeploymentFlagsView({ changes, drafts = NO_DRAFTS, nowMs, closedEnvironments = NO_CLOSED, complete = closedEnvironments.length === 0, visible, onOpen, onOpenDraft, onNew, onRemoveFromCode, onAskAgent, onSetUpGroups }: Readonly<{
     changes: readonly DeploymentChangeView[];
     /** Changes with private words only. */
     drafts?: readonly DeploymentVersionDraftView[];
@@ -95,6 +96,8 @@ export const DeploymentFlagsView = React.memo(function DeploymentFlagsView({ cha
     /** Several flags whose old code nobody needs any more. */
     onRemoveFromCode?: (keys: readonly string[]) => void;
     onAskAgent?: (keys: readonly string[]) => void;
+    /** Lets the app tell the Home who is signed in and which groups they are in. */
+    onSetUpGroups?: () => void;
 }>) {
     const { theme } = useUnistyles();
     const phone = useDeviceType() === 'phone';
@@ -214,10 +217,10 @@ export const DeploymentFlagsView = React.memo(function DeploymentFlagsView({ cha
                     ) : null}
                     {onOpenDraft && foundDrafts.length > 0 ? <View style={styles.group}>{head(t('visitorVersions.notPublished'), foundDrafts.length)}{foundDrafts.map((draft) => <DraftRow key={`${draft.environmentId}:${draft.key}`} draft={draft} phone={phone} onOpen={onOpenDraft} />)}</View> : null}
                     {groups.map((group) => group.rows.length === 0 ? null : <View key={group.id} style={styles.group}>{group.title ? head(group.title, group.rows.length) : null}{group.rows.map((change) => row(change))}</View>)}
-                    <View style={styles.note}>
-                        <Icon name="info" size={16} color={theme.colors.text.secondary} />
-                        <Text variant="body" style={styles.noteText}>{t('visitorVersions.flagsProtect')}</Text>
-                    </View>
+                    <View style={styles.notes}><VersionNotes notes={[
+                        { id: 'protects', icon: 'info', text: t('visitorVersions.flagsProtect') },
+                        ...(onSetUpGroups ? [{ id: 'groups', icon: 'users' as const, text: t('visitorVersions.appGroupsLine'), action: { label: t('visitorVersions.appGroupsSetUp'), onPress: onSetUpGroups } }] : []),
+                    ]} /></View>
                 </View>
             </BareSectionContent></ItemGroup>
         </ItemList>
@@ -252,6 +255,5 @@ const styles = StyleSheet.create((theme) => ({
     phoneBars: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s12, marginTop: theme.space.s8 },
     phoneColumn: { gap: theme.space.s4, flexGrow: 1, flexBasis: 100 },
     who: { color: theme.colors.text.secondary, marginTop: theme.space.s6 },
-    note: { flexDirection: 'row', gap: theme.space.s10, marginTop: theme.space.s24, alignItems: 'flex-start' },
-    noteText: { flex: 1, color: theme.colors.text.secondary },
+    notes: { marginTop: theme.space.s24 },
 }));

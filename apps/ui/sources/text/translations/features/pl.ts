@@ -4339,6 +4339,7 @@ const apiTokenSettingsTranslations = { pl: translated({
                 notAuthorized: "Brak nienadzorowanego dostępu do zespołu",
                 evidenceLimit: "To poświadczenie ma zbyt wiele zweryfikowanych metod uwierzytelniania do skopiowania. Token nie został utworzony.",
                 evidenceUnavailable: "To zalogowane poświadczenie nie ma aktualnego dowodu uwierzytelnienia do skopiowania. Uwierzytelnij się ponownie wymaganą metodą; token nie został utworzony.",
+                teamSignInNeeded: "Ten zespół wymaga określonego logowania, a klucz jeszcze go nie ma. Zezwól powyżej na dostęp do zespołu i utwórz go ponownie.",
             },
             title: 'Tokeny API',
             entrySubtitle: 'Pozwól skryptom, serwerom i osadzonym aplikacjom działać w Twoim imieniu, tylko z dostępem, który im dasz.',

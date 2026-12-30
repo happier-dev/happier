@@ -4251,6 +4251,7 @@ const apiTokenSettingsTranslations = { 'zh-Hant': translated({
                 notAuthorized: "無無人值守團隊存取",
                 evidenceLimit: "此憑證包含過多已驗證的驗證方式，無法複製。未建立權杖。",
                 evidenceUnavailable: "此已登入憑證沒有可複製的目前驗證憑據。請使用所需方式重新驗證；未建立權杖。",
+                teamSignInNeeded: "這個團隊要求特定的登入方式，而金鑰還沒有。請在上方允許團隊存取，然後重新建立。",
             },
             title: 'API 權杖',
             entrySubtitle: '讓指令碼、伺服器和內嵌應用程式代表你執行操作，且只擁有你授予的存取權。',

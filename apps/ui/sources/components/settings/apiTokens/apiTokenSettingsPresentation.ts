@@ -111,6 +111,7 @@ export function resolveApiTokenOperationErrorMessageKey(error: unknown, operatio
     if (error === 'api_token_required') return 'approvalProfileConnections.failure.connectionGone';
     if (error === 'credential_authentication_evidence_limit') return 'settingsApiTokens.unattended.evidenceLimit';
     if (error === 'credential_authentication_evidence_unavailable') return 'settingsApiTokens.unattended.evidenceUnavailable';
+    if (error === 'team_authentication_required') return 'settingsApiTokens.unattended.teamSignInNeeded';
     if (error === 'outcome_unknown') {
         return operation === 'create'
             ? 'settingsApiTokens.encryption.outcomeUnknown'

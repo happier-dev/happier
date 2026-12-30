@@ -64,6 +64,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     // The one-time reveal is not a page section: it keeps its own breath under the card header.
     revealStep: {
         paddingTop: theme.space.s20,
+        gap: theme.space.s24,
     },
     note: {
         marginTop: theme.space.s16,
@@ -116,6 +117,7 @@ const stylesheet = StyleSheet.create((theme) => ({
 type CreateStage = 'basics' | 'access';
 
 export type ApiTokenRevealCopy = Readonly<{ title: string; shownOnce: string; copy: string }>;
+export type ApiTokenPresetCopy = Readonly<{ title: string; subtitle: string; body: string; submit: string }>;
 
 /**
  * Create an API token (label, access, expiry, content and Team access; then, for limited access, the
@@ -127,10 +129,14 @@ export function ApiTokenCreateModal(props: Readonly<{
     mode?: 'create' | 'editAccess';
     /** Domain-specific copy actions can accompany the canonical one-time reveal. */
     revealAccessory?: React.ReactNode;
+    /** What to do with the secret once it is saved (a snippet to paste): stands under the whole reveal. */
+    revealSteps?: React.ReactNode;
     /** A domain's wording for the reveal (an embed's key): the band title, warning and Copy. */
     revealCopy?: ApiTokenRevealCopy;
     /** An exact Environment grant preset; only its saved deployment choice remains editable. */
     deploymentTitle?: string;
+    /** The draft's grant is already the whole answer: only a name and an end are asked. */
+    preset?: ApiTokenPresetCopy;
 }> & CustomModalInjectedProps) {
     if (props.mode === 'editAccess') return <ApiTokenEditAccessContent {...props} />;
     return <ApiTokenCreateContent {...props} />;
@@ -144,7 +150,7 @@ const CI_ALLOW_ROWS = [
     { actionId: 'deployments.backups.run', titleKey: 'projects.deployments.overviewStatus.ciAllowBackup' },
 ] as const satisfies ReadonlyArray<{ actionId: typeof API_TOKEN_ENVIRONMENT_WORK_ACTION_IDS_V1[number]; titleKey: string; detailKey?: string }>;
 
-function ApiTokenCreateContent(props: Readonly<{ controller: ApiTokenSettingsController; revealAccessory?: React.ReactNode; revealCopy?: ApiTokenRevealCopy; deploymentTitle?: string }> & CustomModalInjectedProps) {
+function ApiTokenCreateContent(props: Readonly<{ controller: ApiTokenSettingsController; revealAccessory?: React.ReactNode; revealSteps?: React.ReactNode; revealCopy?: ApiTokenRevealCopy; deploymentTitle?: string; preset?: ApiTokenPresetCopy }> & CustomModalInjectedProps) {
     const styles = stylesheet;
     const { theme } = useUnistyles();
     const router = useRouter();
@@ -160,7 +166,10 @@ function ApiTokenCreateContent(props: Readonly<{ controller: ApiTokenSettingsCon
     // Read only is a complete answer by itself: it needs no second step.
     const hasReadOnlyGrant = draft.grant !== undefined && areApiTokenGrantsEqual(draft.grant, API_TOKEN_READ_ONLY_GRANT_V1);
     const readOnly = restricted && hasReadOnlyGrant;
-    const limited = restricted && !readOnly;
+    const { preset } = props;
+    const limited = restricted && !readOnly && !preset;
+    // The Home says so when a preset's key needs the person's own sign-in for a Team.
+    const teamSignIn = draft.authorizeUnattendedTeamAccess === true || state.operationError === 'team_authentication_required';
     const grant: ApiTokenGrantV1 = draft.grant ?? API_TOKEN_LIMITED_GRANT_START_V1;
     const onAccessStage = restricted && stage === 'access' && !reveal;
     const grantPicker = useApiTokenGrantPicker();
@@ -214,7 +223,7 @@ function ApiTokenCreateContent(props: Readonly<{ controller: ApiTokenSettingsCon
                     ) : (
                         <RoundButton
                             size="normal"
-                            title={t('settingsApiTokens.create.submit')}
+                            title={preset?.submit ?? t('settingsApiTokens.create.submit')}
                             testID="settings-api-tokens-create-submit"
                             disabled={!canSubmit}
                             loading={state.createPending}
@@ -224,7 +233,7 @@ function ApiTokenCreateContent(props: Readonly<{ controller: ApiTokenSettingsCon
                 </>
             )}
         </View>
-    ), [canSubmit, deploymentReady, grantPicker.close, labelReady, limited, onAccessStage, pickerOpen, props.controller.createToken, props.onClose, reducedMotion, reveal, state.createPending, state.recoveryTokenId, styles.footer]);
+    ), [canSubmit, deploymentReady, grantPicker.close, labelReady, limited, onAccessStage, pickerOpen, preset?.submit, props.controller.createToken, props.onClose, reducedMotion, reveal, state.createPending, state.recoveryTokenId, styles.footer]);
 
     useModalCardChrome(props.setChrome, React.useMemo(() => ({
         kind: 'card' as const,
@@ -232,21 +241,23 @@ function ApiTokenCreateContent(props: Readonly<{ controller: ApiTokenSettingsCon
             ? props.revealCopy?.title ?? t('settingsApiTokens.reveal.title')
             : onAccessStage ? t('settingsApiTokens.create.accessTitle')
             // Opened from an Environment's Deploy from CI, the sheet keeps that section's name and purpose.
-            : props.deploymentTitle !== undefined ? t('projects.deployments.overviewStatus.ciTitle') : t('settingsApiTokens.create.title'),
+            : props.deploymentTitle !== undefined ? t('projects.deployments.overviewStatus.ciTitle') : preset?.title ?? t('settingsApiTokens.create.title'),
         // The reveal body already says the token is shown once; the band does not repeat it. `null`
         // clears the band (chrome merges `undefined` as "keep", which left the create subtitle up).
         subtitle: reveal ? null : onAccessStage ? draft.label.trim()
             : props.deploymentTitle !== undefined ? t('projects.deployments.overviewStatus.ciDescription', { name: props.deploymentTitle })
-            : t('settingsApiTokens.create.subtitle'),
+            : preset?.subtitle ?? t('settingsApiTokens.create.subtitle'),
         testID: 'settings-api-tokens-create-modal',
         closeButtonTestID: 'settings-api-tokens-create-close',
         phonePresentation: 'sheet' as const,
         // The form keeps one height while its steps change; the one-time reveal is a short final
         // step, so the card fits it instead of leaving an empty void under the warning (lab T8).
-        scrollHost: reveal ? 'overlay' as const : 'body' as const,
+        // A preset has no such steps, so its card always fits what it asks.
+        scrollHost: preset ? 'bounded' as const : reveal ? 'overlay' as const : 'body' as const,
+        ...(preset ? { screenKey: reveal ? 'reveal' : 'create' } : {}),
         dimensions: { width: HAPPIER_PAGE_METRICS.dialogWidthPx.wide, maxHeightRatio: 0.9, size: 'md' as const },
         footer,
-    }), [draft.label, footer, onAccessStage, props.deploymentTitle, props.revealCopy?.title, reveal]));
+    }), [draft.label, footer, onAccessStage, !!preset, preset?.subtitle, preset?.title, props.deploymentTitle, props.revealCopy?.title, reveal]));
 
     // A token that nothing limits any more works like full access, so it gets the same choice.
     const widened = !deployment && !draft.embedConfig && !isApiTokenGrantRestrictedV1(grant);
@@ -329,6 +340,7 @@ function ApiTokenCreateContent(props: Readonly<{ controller: ApiTokenSettingsCon
                             copy={props.revealCopy}
                             accessory={props.revealAccessory}
                         />
+                        {props.revealSteps}
                     </View>
                 ) : onAccessStage ? (
                     <View style={pickerFills ? styles.filled : styles.stack}>
@@ -371,7 +383,7 @@ function ApiTokenCreateContent(props: Readonly<{ controller: ApiTokenSettingsCon
                     </View>
                 ) : (
                     <View style={styles.stack}>
-                        <ItemGroup>
+                        <ItemGroup description={preset?.body}>
                             <Item
                                 title={t('settingsApiTokens.create.label')}
                                 accessoryLayout="adaptive"
@@ -394,7 +406,7 @@ function ApiTokenCreateContent(props: Readonly<{ controller: ApiTokenSettingsCon
                                 mode="info"
                                 showChevron={false}
                             />
-                            {!deployment ? <SegmentedChoiceItem
+                            {!deployment && !preset ? <SegmentedChoiceItem
                                 title={t('settingsApiTokens.create.access')}
                                 testIDPrefix="settings-api-tokens-access"
                                 options={[
@@ -417,7 +429,7 @@ function ApiTokenCreateContent(props: Readonly<{ controller: ApiTokenSettingsCon
                                 onChange={(expiryPreset) => setDraft({ ...draft, expiryPreset })}
                             />
                         </ItemGroup>
-                        {!deployment ? <ItemGroup>
+                        {!deployment && (!preset || teamSignIn) ? <ItemGroup>
                             {!restricted ? encryptionChoice : null}
                             <Item
                                 title={t('settingsApiTokens.unattended.choice')}

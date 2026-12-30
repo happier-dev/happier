@@ -49,7 +49,7 @@ const NO_CLOSED: readonly DeploymentClosedEnvironmentView[] = [];
 const NO_HISTORY: readonly DeploymentVersionHistoryView[] = [];
 
 /** One flag: what it shows, who gets it in each Environment, and one line to move it on. */
-export const DeploymentFlagView = React.memo(function DeploymentFlagView({ change, environmentId, actions, nowMs, onBack, onSelectEnvironment, closedEnvironments = NO_CLOSED, complete = closedEnvironments.length === 0, groups = NO_GROUPS, groupsAgain, history = NO_HISTORY, historyAgain, code = null, onWhy, onTryWithVisitors, onRemoveFromCode, onOpenPage, onOpenTest, onOpenApproval }: Readonly<{
+export const DeploymentFlagView = React.memo(function DeploymentFlagView({ change, environmentId, actions, nowMs, onBack, onSelectEnvironment, closedEnvironments = NO_CLOSED, complete = closedEnvironments.length === 0, groups = NO_GROUPS, groupsAgain, onSetUpGroups, history = NO_HISTORY, historyAgain, code = null, onWhy, onTryWithVisitors, onRemoveFromCode, onOpenPage, onOpenTest, onOpenApproval }: Readonly<{
     change: DeploymentChangeView;
     environmentId: string;
     actions: Pick<DeploymentVersionActions, 'setAudience' | 'turnOff' | 'save' | 'keepOnPurpose'>;
@@ -63,6 +63,8 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
     groups?: readonly Readonly<{ id: string; name: string }>[];
     /** They couldn't be read; asks for them again. */
     groupsAgain?: () => void;
+    /** The app never named a group: shows how its server can. */
+    onSetUpGroups?: () => void;
     history?: readonly DeploymentVersionHistoryView[];
     /** It couldn't be read; asks for it again. */
     historyAgain?: () => void;
@@ -105,6 +107,10 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
     };
     const setChosen = (next: DeploymentVersionAudienceView) => void run('people', () => actions.setAudience({ environmentId: version.environmentId, key, expectedRevision: revision, audience: next }));
     const choose = async (id: string) => {
+        if (id === 'setUpGroups') {
+            onSetUpGroups?.();
+            return;
+        }
         const base = version.off ? { us: false, people: [], groups: [], share: 0 } : audience;
         const group = groups.find((candidate) => `group:${candidate.id}` === id);
         if (group) {
@@ -117,6 +123,7 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
     const chooseItems: DropdownMenuItem[] = [
         ...groups.filter((group) => !audience.groups.some((chosen) => chosen.id === group.id)).map((group) => ({ id: `group:${group.id}`, title: group.name, icon: <Icon name="users" size={16} color={theme.colors.text.secondary} /> })),
         { id: 'person', title: t('visitorVersions.somebodyElse'), icon: <Icon name="user-plus" size={16} color={theme.colors.text.secondary} /> },
+        ...(onSetUpGroups && groups.length === 0 ? [{ id: 'setUpGroups', title: t('visitorVersions.appGroups'), icon: <Icon name="users" size={16} color={theme.colors.text.secondary} /> }] : []),
     ];
     const typed = changed.value.kind === 'text' || changed.value.kind === 'number' ? changed.value : null;
     const changeValue = async () => {

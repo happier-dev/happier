@@ -12,6 +12,7 @@ import { t } from '@/text';
 import { deploymentFlagEnvironmentId, deploymentInsightsPath } from '../deploymentInsightsNavigation';
 import { useDeploymentProject } from '../useDeploymentProject';
 import { useDeploymentEnvironmentRecord } from '../useDeploymentReads';
+import { openAppServerKey } from './AppServerKey';
 import { ClosedEnvironment } from './ClosedEnvironment';
 import { DeploymentDraftView } from './DeploymentDraftView';
 import { DeploymentFlagsView } from './DeploymentFlagsView';
@@ -93,12 +94,14 @@ export function DeploymentVersionsPage({ lifetime, demand, projectSourceId, envi
     const complete = read.closedEnvironments.length === 0 && read.failure === null;
     const closed = read.closedEnvironments.find((candidate) => candidate.environmentId === environmentId);
     if (changeKey === undefined) {
+        const here = closed ? undefined : items.flatMap((change) => change.environments).find((candidate) => candidate.environmentId === environmentId);
         if (closed && (lens === 'tests' || items.length + drafts.length === 0)) return <ClosedEnvironment environment={closed} />;
         return lens === 'tests'
             ? <DeploymentTestsView entries={entries} nowMs={nowMs} visible={demand.visible} onOpen={openKey} />
             : <DeploymentFlagsView changes={items} drafts={drafts} nowMs={nowMs} closedEnvironments={read.closedEnvironments} complete={complete} visible={demand.visible} onOpen={openKey}
                 onOpenDraft={(key, id) => open(deploymentInsightsPath({ id, projectSourceId }, 'flags', key))}
-                onRemoveFromCode={removeFlags} onAskAgent={(keys) => void askAgent('askPrompt', keys)} />;
+                onRemoveFromCode={removeFlags} onAskAgent={(keys) => void askAgent('askPrompt', keys)}
+                {...(here ? { onSetUpGroups: () => void openAppServerKey(lifetime, { id: environmentId, name: here.environmentName }) } : {})} />;
     }
     const change = items.find((candidate) => candidate.key === changeKey);
     const version = change?.environments.find((candidate) => candidate.environmentId === environmentId);

@@ -4326,6 +4326,7 @@ const apiTokenSettingsTranslations = { ca: translated({
                 notAuthorized: "Sense accés desatès a l’equip",
                 evidenceLimit: "Aquesta credencial té massa mètodes d’autenticació verificats per copiar-los. No s’ha creat cap token.",
                 evidenceUnavailable: "Aquesta credencial iniciada no té cap evidència d’autenticació actual per copiar. Torna a autenticar-te amb el mètode requerit; no s’ha creat cap token.",
+                teamSignInNeeded: "Aquest equip demana un inici de sessió concret i la clau encara no en té cap. Permet l’accés a l’equip aquí dalt i torna-la a crear.",
             },
             title: "Tokens d'API",
             entrySubtitle: 'Permet que scripts, servidors i aplicacions incrustades actuïn en nom teu, només amb l’accés que els donis.',

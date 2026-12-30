@@ -414,7 +414,7 @@ export const AccountApiTokensServerErrorV1Schema = lazyZodSchema(() => z.strictO
     SESSION_EMBED_KEY_PENDING_ERROR, EMBED_SESSION_BINDING_REQUIRED_ERROR,
     'approval_profile_changed', 'approval_profile_unavailable', 'approval_profile_not_owner_exclusive',
     'credential_authentication_evidence_limit',
-    'credential_authentication_evidence_unavailable',
+    'credential_authentication_evidence_unavailable', 'team_authentication_required',
     'database_transaction_conflict_exhausted', 'database_transaction_timeout', 'database_connection_unavailable',
   ]),
   statusCode: z.optional(z.literal(503)),
