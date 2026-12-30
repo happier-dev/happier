@@ -6,6 +6,8 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
  imageNamed: "image {image} du service {service}",
  imageUnnamed: "image du service {service}",
  folderFilesOnlyOn: "Les fichiers de cette application se trouvent uniquement sur {machine}.",
+ installationKeyUnboundGuest: "Attends une minute et réessaie. Si le problème persiste, demande à {owner} de redémarrer Happier sur cette machine. Rien ne lui a été envoyé.",
+ installationKeyUnboundOwner: "la personne à qui appartient la machine",
  backupBusy: "Opération en cours : {operation}. Réessayez quand elle sera terminée.",
  backupBusyUnnamed: "Une autre opération est en cours sur la base de données. Réessayez quand elle sera terminée.",
  remedy: {

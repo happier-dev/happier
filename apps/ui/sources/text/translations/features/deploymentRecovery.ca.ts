@@ -6,6 +6,8 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
  imageNamed: "imatge {image} del servei {service}",
  imageUnnamed: "imatge del servei {service}",
  folderFilesOnlyOn: "Els fitxers d’aquesta aplicació només són a {machine}.",
+ installationKeyUnboundGuest: "Espera un minut i torna-ho a provar. Si el problema continua, demana a {owner} que reiniciï Happier en aquesta màquina. No s’hi ha enviat res.",
+ installationKeyUnboundOwner: "la persona propietària de la màquina",
  backupBusy: "Operació en curs: {operation}. Torna-ho a provar quan acabi.",
  backupBusyUnnamed: "Hi ha una altra operació de base de dades en curs. Torna-ho a provar quan acabi.",
  remedy: {

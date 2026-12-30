@@ -23,6 +23,7 @@ import { actionTargetUnavailable } from '@happier-dev/protocol/actions/actionExe
 import { refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
 
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { presentRecordedApprovalFailure } from '@/components/tools/shell/approvals/approvalFailurePresentation';
 import { getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
 import { resolveResumeFailurePresentation } from '@/sync/domains/session/resume/resolveResumeFailurePresentation';
@@ -338,12 +339,31 @@ describe('Action failure presentation', () => {
             .toBe(t('errors.sessionNotFound'));
     });
 
-    it('says how to repair a computer whose key is not confirmed yet, for any Action', () => {
+    it('says how to repair a computer whose key is not confirmed yet, for any Action', async () => {
         const failure = (recovery: string) => ({ ok: false, errorCode: 'installation_key_unbound', error: 'installation_key_unbound',
             details: { machineId: 'machine-7', recovery } });
         const shown = resolveActionExecutionFailureMessage(failure('restart_daemon'), 'Request failed.');
         expect(shown).toContain('recovery key');
         expect(shown).toContain('pair the computer again');
+        // On somebody else's computer only its owner can restart it: the person is told to wait, then whom to ask.
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const shareFrom = (displayName: string) => storage.getState().applyMachines([createMachineFixture({ id: 'machine-7', isShared: true,
+            access: { role: 'use', resourceMode: 'e2ee', accessState: 'ready', custodian: { accountId: 'account-owner', displayName } } })], true);
+        try {
+            shareFrom('Ada');
+            const mismatch = { ...failure('restart_daemon'), errorCode: 'installation_key_mismatch', error: 'installation_key_mismatch' };
+            for (const refused of [failure('restart_daemon'), mismatch]) {
+                const guest = resolveActionExecutionFailureMessage(refused, 'Request failed.');
+                expect(guest).toBe(t('deploymentRecovery.installationKeyUnboundGuest', { owner: 'Ada' }));
+                expect(guest).toContain('Ada');
+                expect(guest).not.toContain('pair the computer again');
+            }
+            shareFrom('');
+            expect(resolveActionExecutionFailureMessage(failure('restart_daemon'), 'Request failed.'))
+                .toBe(t('deploymentRecovery.installationKeyUnboundGuest', { owner: null }));
+        } finally {
+            storage.getState().applyMachines([], true);
+        }
         // Telemetry setup has its own repair and keeps its caller's sentence.
         expect(resolveActionExecutionFailureMessage(failure('telemetry_setup'), 'Request failed.')).toBe('Request failed.');
     });

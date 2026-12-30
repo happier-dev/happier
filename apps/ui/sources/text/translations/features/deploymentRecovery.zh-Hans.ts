@@ -6,6 +6,8 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
  imageNamed: "服务 {service} 的镜像 {image}",
  imageUnnamed: "服务 {service} 的镜像",
  folderFilesOnlyOn: "此应用的文件只在 {machine} 上。",
+ installationKeyUnboundGuest: "请等待一分钟后重试。如果问题仍然存在，请让 {owner} 在该机器上重启 Happier。未向其发送任何内容。",
+ installationKeyUnboundOwner: "机器所有者",
  backupBusy: "正在执行“{operation}”。请在操作完成后重试。",
  backupBusyUnnamed: "正在执行另一项数据库操作。请在操作完成后重试。",
  remedy: {

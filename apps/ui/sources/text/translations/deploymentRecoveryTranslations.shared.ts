@@ -11,6 +11,10 @@ export type DeploymentRecoveryCopy = Readonly<{
     registrySignIn: string;
     registrySecretFormat: string;
     folderFilesOnlyOn: string;
+    /** The key refusal on somebody else's computer, where only its owner can restart Happier. */
+    installationKeyUnboundGuest: string;
+    /** Who that is when the owner has no display name. */
+    installationKeyUnboundOwner: string;
     backupBusy: string;
     backupBusyUnnamed: string;
     remedy: Readonly<Record<Id, string>>;
@@ -28,6 +32,8 @@ export function createDeploymentRecoveryTranslations(copy: DeploymentRecoveryCop
             registrySignIn: fillTranslation<{ host: string }>(copy.registrySignIn),
             registrySecretFormat: copy.registrySecretFormat,
             folderFilesOnlyOn: fillTranslation<{ machine: string }>(copy.folderFilesOnlyOn),
+            installationKeyUnboundGuest: ({ owner }: { owner: string | null }) =>
+                fillTranslation<{ owner: string }>(copy.installationKeyUnboundGuest)({ owner: owner ?? copy.installationKeyUnboundOwner }),
             backupBusy: fillTranslation<{ operation: string }>(copy.backupBusy),
             backupBusyUnnamed: copy.backupBusyUnnamed,
             remedy: {

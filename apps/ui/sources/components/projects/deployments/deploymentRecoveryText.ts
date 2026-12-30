@@ -2,6 +2,9 @@ import { readDeploymentFailureRecoverySentencesV1, readDeploymentFailureRecovery
   type DeploymentFailureRecoveryPresentationV1, type DeploymentRecoverySentenceV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 
 import { t } from '@/text';
+import { readOtherMachineOwner } from '@/components/machines/setup/machineSignInScope';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { storage } from '@/sync/domains/state/storageStore';
 import { describeSavedContentAuthorshipRefusal, resolveMachineShareRefusalCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 
 type RecoveryArgs = Parameters<typeof readDeploymentFailureRecoveryV1>;
@@ -23,7 +26,17 @@ export function readDeploymentRefusalRecoveryText(
   const recovery = readDeploymentRefusalRecoveryV1(...args);
   const authorship = describeSavedContentAuthorshipRefusal(errorCode, details);
   if (authorship) return { ...readDeploymentFailureRecoveryV1(...args), remedy: authorship };
-  return recovery && say(recovery, args, context);
+  const said = recovery && say(recovery, args, context);
+  const guestRemedy = said && errorCode === 'installation_key_unbound' ? describeKeyRefusalForGuest(details) : null;
+  return guestRemedy ? { ...said!, remedy: guestRemedy } : said;
+}
+
+/** On somebody else's computer the person can't update, restart or pair it: only its owner can. */
+function describeKeyRefusalForGuest(details: unknown): string | null {
+  const machineId = details && typeof details === 'object' && 'machineId' in details ? details.machineId : null;
+  const owner = typeof machineId === 'string'
+    ? readOtherMachineOwner(resolveServerScopedMachine(storage.getState(), null, machineId)) : null;
+  return owner === null ? null : t('deploymentRecovery.installationKeyUnboundGuest', { owner: owner || null });
 }
 
 function say(recovery: DeploymentFailureRecoveryPresentationV1, args: RecoveryArgs,

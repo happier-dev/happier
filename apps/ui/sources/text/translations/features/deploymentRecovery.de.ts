@@ -6,6 +6,8 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
  imageNamed: "Image {image} für Dienst {service}",
  imageUnnamed: "Image für Dienst {service}",
  folderFilesOnlyOn: "Die Dateien dieser App liegen nur auf {machine}.",
+ installationKeyUnboundGuest: "Warte eine Minute und versuche es erneut. Wenn das nicht hilft, bitte {owner}, Happier auf diesem Rechner neu zu starten. Es wurde nichts dorthin gesendet.",
+ installationKeyUnboundOwner: "die Person, der der Rechner gehört",
  backupBusy: "Vorgang läuft: {operation}. Versuch es nach Abschluss erneut.",
  backupBusyUnnamed: "Ein anderer Datenbankvorgang läuft. Versuch es nach Abschluss erneut.",
  remedy: {
