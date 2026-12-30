@@ -9,6 +9,8 @@ import { projectWorkflowMaterializationLaunchFacts } from '@happier-dev/protocol
 import { openAutomationRunFailureDetailStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationRunFailureDetailStoredContent';
 import { managedMachineActionEndpointPathV1, ManagedListInputV1Schema, ManagedListOutputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { HomeGovernanceGetInputV1Schema } from '@happier-dev/protocol/home/governance/actionsV1';
+import { HomeSessionDefaultsProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
@@ -136,6 +138,13 @@ describe.skipIf(process.platform === 'win32')('a Run that needs an Agent this co
       if (path === '/v1/artifacts') return { status: 200, data: new URL(String(url)).search
         ? { items: [], hasUnclassified: false, coverage: { status: 'complete', unclassifiedCount: 0 } } : [] };
       throw Object.assign(new Error(`Unexpected Home read ${path}`), { response: { status: 404, data: {} } });
+    });
+    const request = axios.request.bind(axios);
+    vi.spyOn(axios, 'request').mockImplementation(async config => {
+      if (new URL(String(config.url)).pathname !== '/v1/home/governance/get') return request(config);
+      expect(config.method).toBe('POST');
+      expect(HomeGovernanceGetInputV1Schema.parse(config.data)).toEqual({ projection: 'session_defaults' });
+      return { status: 200, data: HomeSessionDefaultsProjectionV1Schema.parse({ homeDefaults: null }) };
     });
     const accepted: unknown[] = [];
     vi.spyOn(axios, 'post').mockImplementation(async (url, body: unknown) => {
