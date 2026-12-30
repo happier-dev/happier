@@ -411,7 +411,7 @@ export function useSessionWorkStateGoalController(params: Readonly<{
                         error: goalStart.error,
                         onStart: goalStart.run,
                         onSetAgain: goal ? () => {
-                            void runGoalMutation({ objective: goal.title, status: 'active', resumeInactiveWithInitialGoal: false });
+                            void runGoalMutation({ objective: goal.title, resumeInactiveWithInitialGoal: false });
                         } : undefined,
                         onOpenRun: (runId) => {
                             closeGoalControl();

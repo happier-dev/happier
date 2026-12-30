@@ -11,6 +11,7 @@ import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/ac
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 import { SessionWorkStateContent } from './SessionWorkStateContent';
+import { SessionWorkStatePopover } from './SessionWorkStatePopover';
 import { AgentInputActionMenuSubmenuContext } from '@/components/sessions/agentInput/selection/agentInputActionMenuSubmenu';
 import { storage } from '@/sync/domains/state/storageStore';
 import { getActiveServerSnapshot, upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
@@ -633,6 +634,20 @@ describe('the Goal control: one continuation owner (FIN 04 §5.5, 07 S16c)', () 
         expect(onSetGoal).toHaveBeenLastCalledWith(saved, expect.anything());
     });
 
+    it('says where a waiting Goal stands from the badge above the message field too', async () => {
+        installTriggerHost([]);
+        const base = goalSnapshot();
+        const waiting: SessionWorkStateSnapshot = { ...base, items: [{ ...base.items[0]!, status: 'pending', goalApplication: { status: 'pending' } }] };
+        storage.setState({ sessions: { [SESSION_ID]: createSessionFixture({ id: SESSION_ID, serverId: getActiveServerSnapshot().serverId }) } });
+        const { continuation } = goalControlElement({ nativeGoalOwner: true }).props;
+        let tree: renderer.ReactTestRenderer | undefined;
+        await act(async () => { tree = renderer.create(<SessionWorkStatePopover open anchorRef={{ current: null }} snapshot={waiting}
+            editableGoal continuation={continuation} onRequestClose={vi.fn()} onSetGoal={vi.fn()} onClearGoal={vi.fn()} />); });
+        renderedTrees.push(tree!);
+        expect(hasTestId(tree!, 'session-goal-standing-start')).toBe(true);
+        expect(hasTestId(tree!, 'session-goal-keep-going-switch')).toBe(true);
+    });
+
     it('gives a Goal the agent refused to it again, with the same sentence', async () => {
         installTriggerHost([]);
         const base = goalSnapshot();
@@ -643,7 +658,7 @@ describe('the Goal control: one continuation owner (FIN 04 §5.5, 07 S16c)', () 
         const tree = await renderGoalControl({ nativeGoalOwner: true, snapshot: refused, onSetGoal });
         await act(async () => { await findByTestId(tree, 'session-goal-standing-set-again', 'onPress').props.onPress(); });
         expect(onSetGoal).toHaveBeenCalledWith({
-            objective: 'Every retry state has customer copy', status: 'active', resumeInactiveWithInitialGoal: false,
+            objective: 'Every retry state has customer copy', resumeInactiveWithInitialGoal: false,
         }, expect.anything());
     });
 });

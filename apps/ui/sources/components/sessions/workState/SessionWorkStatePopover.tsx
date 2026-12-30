@@ -30,6 +30,7 @@ import { renderSessionWorkflowActivitySection } from './SessionWorkflowActivityS
 import type { SessionManagedWorkflowRunsState } from '@/components/workflows/run/useContextManagedWorkflowRuns';
 import type { GoalActionCapabilities } from './goalActionVisibility';
 import type { SessionWorkflowActivityState } from './useSessionWorkflowActivity';
+import type { SessionGoalContinuationContext } from './sessionGoalContinuation';
 import {
     useSessionWorkStateGoalController,
     type SessionWorkStateGoalOperationResult,
@@ -83,6 +84,8 @@ export function SessionWorkStatePopover(props: Readonly<{
     // Provider goal-action profile for the "Set goal" form (no goal item yet) so the Codex-only
     // budget editor stays hidden on providers that don't support it (e.g. Claude). QA-CHIP-2.
     goalActionCapabilityProfile?: GoalActionCapabilities | null;
+    /** The Goal control's continuation owner, as the "+" menu gives it: where the Goal stands and how it goes on. */
+    continuation?: SessionGoalContinuationContext | null;
     onRequestClose: () => void;
     onSetGoal?: (request: SessionWorkStateGoalSetRequest, signal?: AbortSignal) => Promise<SessionWorkStateGoalOperationResult>;
     onClearGoal?: (signal?: AbortSignal) => Promise<SessionWorkStateGoalOperationResult>;
@@ -139,6 +142,7 @@ export function SessionWorkStatePopover(props: Readonly<{
         workflowSection,
         showEmptyGoalControls: false,
         goalStatusShownByAnchor: props.anchorNamesGoalStatus === true,
+        continuation: props.continuation ?? null,
         onRequestClose: props.onRequestClose,
         onSetGoal: props.onSetGoal,
         onClearGoal: props.onClearGoal,

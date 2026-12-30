@@ -54,9 +54,11 @@ export function saveDeferredNativeGoal(
     ? undefined : readSessionGoalMutationRefusalV1(workState, request.expectedRevision, request);
   if (refusal) return { ok: false as const, errorCode: refusal };
   const existing = readDeferredNativeGoal(workState) ?? readSessionWorkStatePrimaryGoalV1(workState);
+  // Giving a refused Goal again begins it anew: its Start is dated by this, and the refused one is already spent.
+  const sameGoal = existing?.title === request.objective && existing.goalApplication?.status !== 'refused';
   const goal: SessionWorkStateItemV1 = {
     id: existing?.id ?? deferredGoalId, kind: 'goal', origin: 'happier', status: 'pending', title: request.objective,
-    updatedAt: now, createdAt: (existing?.title === request.objective ? existing.createdAt : undefined) ?? now,
+    updatedAt: now, createdAt: (sameGoal ? existing.createdAt : undefined) ?? now,
     goalApplication: { status: 'pending' },
     ...(request.conditions === undefined ? {} : { conditions: request.conditions }),
     ...(request.tokenBudget === undefined ? {} : { tokenBudget: request.tokenBudget }),

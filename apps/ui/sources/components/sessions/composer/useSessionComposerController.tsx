@@ -2262,13 +2262,14 @@ export function useSessionComposerController({
                     bot={botWorkHeader}
                     work={workOverview}
                     goalActionCapabilityProfile={sessionGoalActionCapabilityProfile}
+                    continuation={sessionGoalContinuation}
                     onRequestClose={onRequestClose}
                     onSetGoal={canEditSessionGoals ? setSessionGoalForView : undefined}
                     onClearGoal={canEditSessionGoals ? clearSessionGoalForView : undefined}
                 />
             ) }),
         }];
-    }, [activeStatusBadgeKey, botWorkHeader, canEditSessionGoals, clearSessionGoalForView, hasWorkOverview, openManagedWorkflowRun, openSessionWork, sessionGoalActionCapabilityProfile, sessionId, sessionManagedWorkflowRuns, sessionManagedWorkflowSignal, sessionRouteServerId, sessionWorkStateSnapshot, sessionWorkflowActivity, setSessionGoalForView, workAgentsLine, workOverview, workSummary]);
+    }, [activeStatusBadgeKey, botWorkHeader, canEditSessionGoals, clearSessionGoalForView, hasWorkOverview, openManagedWorkflowRun, openSessionWork, sessionGoalActionCapabilityProfile, sessionGoalContinuation, sessionId, sessionManagedWorkflowRuns, sessionManagedWorkflowSignal, sessionRouteServerId, sessionWorkStateSnapshot, sessionWorkflowActivity, setSessionGoalForView, workAgentsLine, workOverview, workSummary]);
     const usageLimitRecoverySettings: UsageLimitRecoverySettings = React.useMemo(() => {
         return normalizeUsageLimitRecoverySettings(settings.usageLimitRecoverySettingsV1);
     }, [settings.usageLimitRecoverySettingsV1]);
@@ -7587,14 +7588,15 @@ export function useSessionComposerController({
         // reference so the chip-combine cache stays referentially stable.
         const sessionGoalActionChips = React.useMemo<ReadonlyArray<AgentInputExtraActionChip> | undefined>(() => {
             if (!canEditSessionGoals) return undefined;
-            const activeGoalItem = sessionWorkStateSnapshot?.items.find(
-                (item) => item.kind === 'goal' && item.status === 'active',
+            // A Goal that waits for its Agent, is paused or was refused is still the Goal of this Session.
+            const openGoalItem = sessionWorkStateSnapshot?.items.find(
+                (item) => item.kind === 'goal' && item.status !== 'complete' && item.status !== 'cancelled',
             ) ?? null;
             return [createGoalActionChip({
                 snapshot: sessionWorkStateSnapshot,
                 editableGoal: canEditSessionGoals,
                 goalActionCapabilityProfile: sessionGoalActionCapabilityProfile,
-                currentObjective: activeGoalItem?.title ?? null,
+                currentObjective: openGoalItem?.title ?? null,
                 onSetGoal: setSessionGoalForView,
                 onClearGoal: clearSessionGoalForView,
                 continuation: sessionGoalContinuation,
