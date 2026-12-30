@@ -1599,6 +1599,7 @@ async function handleRecoveryKey(
         const registration = await registerMachineWithAuthenticatedHomeRuntime({
           credentials: { token, encryption: plain ? null : replaced ?? dataKey },
           ...(rePair ? { rePair } : { forceNew: true }),
+          ...(!rePair && needsMachineConfirmation ? { newMachineRecoveryProof: { homeId: serverIdentityId, secret: parsed.bytes } } : {}),
           runtimeOrigin: serverApiUrl,
         }).catch(error => {
           // The Home refused this sign-in for its Machine, so nothing uses it.

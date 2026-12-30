@@ -27,6 +27,18 @@ export class MachineSignInRePairUnavailableError extends Error {
     }
 }
 
+export const MACHINE_INSTALLATION_BINDING_INVALID = 'machine_installation_binding_invalid';
+
+/** Registration rejected the proof for this new Machine before binding its sign-in. */
+export class MachineInstallationBindingInvalidError extends Error {
+    readonly code = MACHINE_INSTALLATION_BINDING_INVALID;
+
+    constructor() {
+        super('The Home refused this computer’s signed pairing. Sign in again with the current recovery key.');
+        this.name = 'MachineInstallationBindingInvalidError';
+    }
+}
+
 /** The Home's limit on connected Machines is reached, so this computer has no place until another one is freed. */
 export class MachineLimitReachedError extends Error {
     readonly code = MACHINE_REGISTRATION_LIMIT_REACHED;
@@ -47,9 +59,7 @@ export function isMachineLimitReachedError(error: unknown): error is MachineLimi
 
 /** The Home's refusal to register this computer, whose own message names the next step. */
 export function readMachineRegistrationRefusal(error: unknown): Readonly<{ code: string; message: string }> | null {
-    return isMachineSignInRePairRequiredError(error) || isMachineLimitReachedError(error)
-        || (error instanceof Error && error.name === 'MachineSignInRePairUnavailableError' && 'code' in error
-            && error.code === MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE)
+    return isMachineSignInRefusedError(error) || isMachineLimitReachedError(error)
         ? { code: String(error.code), message: error.message } : null;
 }
 
@@ -111,8 +121,9 @@ export function isMachineSignInRePairRequiredError(error: unknown): error is Mac
 }
 
 /** The Home or this computer refused the sign-in for its Machine, so nothing was registered with it. */
-export function isMachineSignInRefusedError(error: unknown): error is MachineSignInRePairRequiredError | MachineSignInRePairUnavailableError {
+export function isMachineSignInRefusedError(error: unknown): error is MachineSignInRePairRequiredError | MachineSignInRePairUnavailableError | MachineInstallationBindingInvalidError {
     return isMachineSignInRePairRequiredError(error)
+        || error instanceof MachineInstallationBindingInvalidError
         || (error instanceof Error && error.name === 'MachineSignInRePairUnavailableError'
             && 'code' in error && error.code === MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE);
 }

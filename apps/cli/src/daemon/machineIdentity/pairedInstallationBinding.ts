@@ -158,7 +158,7 @@ export async function recordPairedInstallationBinding(params: Readonly<{
 }
 
 /**
- * A recovery-key re-pair holds the Account signing key, so this installation signs the binding an approving
+ * A recovery-key sign-in holds the Account signing key, so this installation signs the binding an approving
  * device otherwise supplies. A binding signed before a key replacement no longer verifies at the Home.
  */
 export async function signOwnInstallationBinding(params: Readonly<{
@@ -167,19 +167,22 @@ export async function signOwnInstallationBinding(params: Readonly<{
     token: string;
     homeServerIdentityId: string;
     recoverySecret: Uint8Array;
+    expectedAccountMlDsa65Pk?: string;
 }>): Promise<boolean> {
-    const { installation, machineId, token, homeServerIdentityId, recoverySecret } = params;
+    const { installation, machineId, token, homeServerIdentityId, recoverySecret, expectedAccountMlDsa65Pk } = params;
     const accountId = readAccountIdFromToken(token);
     if (!accountId) return false;
     const seed = deriveAccountSigningSeedV2(recoverySecret);
     try {
         const accountMlDsa65PublicKey = await deriveAccountMlDsa65PublicKey(seed);
+        const accountMlDsa65Pk = encodeCanonicalBase64Url(accountMlDsa65PublicKey);
+        if (expectedAccountMlDsa65Pk !== undefined && expectedAccountMlDsa65Pk !== accountMlDsa65Pk) return false;
         const binding = await signMachineInstallationBindingV1({
             payload: {
                 v: 1, homeId: homeServerIdentityId, accountId, machineId, installationId: installation.installationId,
                 installationEd25519Pk: installation.publicKey, installationXWingPk: await readInstallationXWingPublicKey(installation),
             },
-            recoverySecret, accountMlDsa65Pk: encodeCanonicalBase64Url(accountMlDsa65PublicKey), randomBytes,
+            recoverySecret, accountMlDsa65Pk, randomBytes,
         });
         return binding !== null && await recordPairedInstallationBinding({ binding, token, homeServerIdentityId, accountMlDsa65PublicKey });
     } finally {

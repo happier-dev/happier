@@ -189,6 +189,47 @@ async function recoveryHome() {
 }
 
 describe('recovery-key sign-in after two recovery-key replacements', () => {
+  it('registers signed pairings on the first sign-in with either current recovery key', async () => {
+    await withTempDir('first-signed-machine-original-', async originalDevice => {
+      await withTempDir('first-signed-machine-replaced-', async freshDevice => {
+        const f = await recoveryHome();
+        f.home.state.phase = 'original';
+        expect(await f.login(originalDevice, f.originalKey, f.selectHome)).toEqual({ exitCode: 0, error: null, historyReads: 0 });
+        const [originalMachineId] = [...f.home.state.machines.keys()];
+        expect(f.home.state.machines.get(originalMachineId)?.installationBinding).toMatchObject({
+          v: 1, homeId, accountId, machineId: originalMachineId,
+        });
+
+        f.home.state.phase = 'replaced';
+        expect(await f.login(freshDevice, f.currentKey, f.selectHome)).toEqual({ exitCode: 0, error: null, historyReads: 1 });
+        const [freshMachineId] = [...f.home.state.machines.keys()].filter(id => id !== originalMachineId);
+        const binding = f.home.state.machines.get(freshMachineId)?.installationBinding;
+        expect(binding).toMatchObject({ v: 1, homeId, accountId, machineId: freshMachineId });
+        expect((await f.registerSavedMachine(freshDevice)).registered).toMatchObject({ machineId: freshMachineId, rotated: false });
+        const { readMachineRegistration } = await import('@/daemon/machineIdentity/machineRegistrationStore');
+        expect((await readMachineRegistration()).installationBindingByMachineId?.[freshMachineId]).toEqual(binding);
+      });
+    });
+  }, caseTimeoutMs);
+
+  it('retires the sign-in and clears the local binding when Home refuses the first binding', async () => {
+    await withTempDir('rejected-first-machine-binding-', async device => {
+      const f = await recoveryHome();
+      f.home.state.phase = 'original';
+      f.home.state.rejectNewInstallationBinding = true;
+
+      expect(await f.login(device, f.originalKey, f.selectHome)).toEqual({
+        exitCode: 1, error: 'machine_installation_binding_invalid', historyReads: 0,
+      });
+      const { readMachineRegistration } = await import('@/daemon/machineIdentity/machineRegistrationStore');
+      const registration = await readMachineRegistration();
+      expect(registration.installationBindingByMachineId ?? {}).toEqual({});
+      expect(registration.accountMlDsa65PkByMachineId ?? {}).toEqual({});
+      expect(f.home.state.machines.size).toBe(0);
+      expect(f.home.state.signedOut.size).toBe(1);
+    });
+  }, caseTimeoutMs);
+
   it('opens what the original device wrote from the fresh sign-in\'s saved custody, one history read each', async () => {
     await withTempDir('rotated-original-device-', async originalDevice => withTempDir('rotated-fresh-device-', async freshDevice => {
       const f = await recoveryHome();

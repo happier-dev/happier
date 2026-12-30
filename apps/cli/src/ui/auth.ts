@@ -1353,6 +1353,7 @@ export async function registerMachineWithAuthenticatedHomeRuntime(input: Readonl
     forceNew?: boolean;
     runtimeOrigin: string;
     rePair?: MachineSignInRePairTarget;
+    newMachineRecoveryProof?: Parameters<ApiClient['getOrCreateMachine']>[0]['newMachineRecoveryProof'];
     /** A person just approved this sign-in, now stored, for this computer: its Machine may move to it when the Home asks. */
     approvedPairing?: true;
 }>): Promise<Readonly<{ machineId: string }>> {
@@ -1371,6 +1372,7 @@ export async function registerMachineWithAuthenticatedHomeRuntime(input: Readonl
             machineId,
             metadata: initialMachineMetadata,
             caller: 'auth.login',
+            ...(input.newMachineRecoveryProof ? { newMachineRecoveryProof: input.newMachineRecoveryProof } : {}),
             ...(input.rePair ? { rePairInstallation: input.rePair.installation } : {}),
             ...(approvedRePair ? { approvedRePairInstallation: approvedRePair.installation, approvedSignInStored: true } : {}),
         });

@@ -191,8 +191,10 @@ import {
   shouldTreatGetOrCreateSessionErrorAsOffline,
 } from './client/offlineErrors';
 import {
+  MACHINE_INSTALLATION_BINDING_INVALID,
   MachineContentPublicKeyMismatchError,
   MachineIdConflictError,
+  MachineInstallationBindingInvalidError,
   MachineLimitReachedError,
   MachineReplacedError,
   MachineRevokedError,
@@ -239,7 +241,8 @@ import { createSessionContentRootUpgradePendingError, readOlderSessionFormatRefu
 import { readCliAccountPredecessorHistory, resolveCliAccountContentStorageContext, resolveCliAccountContentStorageForIdentity } from '@/api/client/accountKvJsonTransport';
 import { consumeMachineReplacementCandidateAfterRegistration } from '@/daemon/machineIdentity/machineReplacementCandidates';
 import { resolveMachineRegistrationIdentity } from '@/daemon/machineIdentity/resolveMachineRegistrationIdentity';
-import { forgetStalePairedInstallationBinding, readConfirmedRestrictedMachineInstallation } from '@/daemon/machineIdentity/pairedInstallationBinding';
+import { forgetStalePairedInstallationBinding, readConfirmedRestrictedMachineInstallation, signOwnInstallationBinding } from '@/daemon/machineIdentity/pairedInstallationBinding';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { admitSessionCreateReceiptMode, openSessionEncryptionContextFromCredentials, tryDecryptSessionOwnerMetadata } from '@/session/transport/encryption/sessionEncryptionContext';
 import { SessionStoredContentError } from '@/session/transport/encryption/sessionStoredContentCodec';
 import { AccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client/account/accountModeAdmission';
@@ -1908,6 +1911,7 @@ export class ApiClient {
     registrationIdentity?: MachineRegistrationIdentity,
     managedEnrollment?: MachineEnrollmentCorrelationV1,
     rePairInstallation?: MachineInstallationIdentityV1,
+    newMachineRecoveryProof?: Readonly<{ homeId: string; secret: Uint8Array }>,
     publishInstallationKeySelfBinding?: true,
   } & ({ metadata: MachineMetadata; receivedKeyFor?: never } | {
     metadata?: never;
@@ -2009,6 +2013,17 @@ export class ApiClient {
         value,
       ));
     };
+    const recoveryProof = opts.newMachineRecoveryProof;
+    const enrolledAccountKey = recipientCurrentness?.signedXWingRecipient?.binding.mlDsa65Pk;
+    const signsBindingForNewMachine = !incumbentRow && !managedBootstrap && !opts.rePairInstallation && !opts.registrationIdentity
+      && recoveryProof && recoveryProof.homeId === homeId && enrolledAccountKey;
+    if (signsBindingForNewMachine) {
+      const installation = await readOrCreateInstallationIdentity();
+      if (!await signOwnInstallationBinding({ installation, machineId: opts.machineId, token: registrationCredentials.token,
+        homeServerIdentityId: recoveryProof.homeId, recoverySecret: recoveryProof.secret, expectedAccountMlDsa65Pk: enrolledAccountKey })) {
+        throw new MachineSignInRePairUnavailableError('The Machine registration on this computer changed during sign-in.');
+      }
+    }
     const registrationIdentity = opts.registrationIdentity && !opts.rePairInstallation
       ? MachineRegistrationIdentitySchema.parse(opts.registrationIdentity)
       : await this.resolveMachineRegistrationIdentity(opts.machineId, pin, opts.rePairInstallation);
@@ -2160,6 +2175,15 @@ export class ApiClient {
     } catch (error) {
       if (axios.isAxiosError<Record<string, unknown>>(error) && error.response) {
         const { data: body, status } = error.response;
+        if (signsBindingForNewMachine && registrationIdentity?.installationBinding && status === 400
+          && body?.error === 'invalid-params' && body.reason === MACHINE_INSTALLATION_BINDING_INVALID) {
+          await forgetStalePairedInstallationBinding(registrationIdentity.installationBinding).catch(() => {
+            logger.warnLocalFile('[API] Could not clear rejected Machine installation binding', {
+              code: MACHINE_INSTALLATION_BINDING_INVALID, phase: 'machine_registration',
+            });
+          });
+          throw new MachineInstallationBindingInvalidError();
+        }
         const recipientRefusal = status === 409 ? AccountRecipientKeyUnavailableResponseSchema.safeParse(body) : undefined;
         if ((body?.error === 'invalid-params' && body.reason === MACHINE_REGISTRATION_SIGN_IN_REQUIRED)
           || (recipientRefusal?.success && recipientRefusal.data.reason === 'encryption_inconsistent')) {

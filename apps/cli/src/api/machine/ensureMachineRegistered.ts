@@ -86,6 +86,7 @@ export async function ensureMachineRegistered(opts: Readonly<{
   caller?: string;
   managedEnrollment?: MachineEnrollmentCorrelationV1;
   rePairInstallation?: MachineInstallationIdentityV1;
+  newMachineRecoveryProof?: Parameters<ApiClient['getOrCreateMachine']>[0]['newMachineRecoveryProof'];
   /** A just-approved pairing from the same Account, eligible to re-pair or register after manual replacement. */
   approvedRePairInstallation?: MachineInstallationIdentityV1;
   /** The approved sign-in already replaced the stored sign-in on this computer. */
@@ -117,6 +118,7 @@ export async function ensureMachineRegistered(opts: Readonly<{
       publishInstallationKeySelfBinding: opts.publishInstallationKeySelfBinding,
       ...(opts.managedEnrollment ? { managedEnrollment: opts.managedEnrollment } : {}),
       ...(opts.rePairInstallation ? { rePairInstallation: opts.rePairInstallation } : {}),
+      ...(opts.newMachineRecoveryProof ? { newMachineRecoveryProof: opts.newMachineRecoveryProof } : {}),
     });
     return await completed(machine, opts.machineId, false);
   } catch (error) {
@@ -186,6 +188,7 @@ export async function ensureMachineRegistered(opts: Readonly<{
       timeoutMs: opts.timeoutMs,
       publishInstallationKeySelfBinding: opts.publishInstallationKeySelfBinding,
       ...(opts.managedEnrollment ? { managedEnrollment: opts.managedEnrollment } : {}),
+      ...(opts.newMachineRecoveryProof ? { newMachineRecoveryProof: opts.newMachineRecoveryProof } : {}),
     });
 
     recoveryLogger.info(`[MACHINE] [RECOVERED] Machine id rotated${caller}: ${opts.machineId} -> ${rotated}`);
