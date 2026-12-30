@@ -32,6 +32,7 @@ export type InertDeclarativeLabels = Readonly<{
 const ENGLISH_COUNTED_GROUPS_WORDS: HappierCountedGroupsWords = {
   states: { known: 'I know this', needsYou: 'I need you here', asks: 'I’ll ask you' },
   total: (count) => `${count} in all`,
+  example: (line) => `“${line}”`,
   markUnit: (count) => `each mark is ${count}`,
 };
 

@@ -251,6 +251,12 @@ export type SessionWidgetHostProps = Readonly<{
 }>;
 
 const stylesheet = StyleSheet.create((theme) => ({
+    ground: {
+        paddingHorizontal: theme.space.s14,
+        paddingTop: theme.space.s6,
+        borderRadius: 14,
+        backgroundColor: theme.colors.surface.inset,
+    },
     titleWrap: {
         flexShrink: 1,
         minWidth: 0,
@@ -957,6 +963,8 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
     // Frameless drops the item's own chrome, never the host's inset, so its text never meets an edge.
     const bodyReachesEdge = state.kind === 'ready' && state.item.frame === 'full_bleed';
     const placement = section ? 'companion' as const : 'board' as const;
+    // Counted groups are one picture of what was read (lab story 5 `.fq`): in a reply they stand on their own quiet ground.
+    const onGround = reply && readyItem?.source.kind === 'declarative' && readyItem.source.document.root.kind === 'countedGroups';
     const frameStyle = props.frameStyle ?? (section || reply ? 'plain' : 'card');
 
     const moveHandle = props.entityDrag ? (
@@ -1005,7 +1013,8 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
     const pageFacts = props.expanded === true && state.kind === 'ready' && !state.item.snapshot && props.item.changedAt !== undefined && isLivePage(state.item) ? (
         <LivePageFacts testID={`${testID}-provenance`} source={state.item.source} changedAt={props.item.changedAt} />
     ) : null;
-    const source = pageFacts ?? (provenance ? (
+    // There the marks already say that these are groups; only a snapshot still names who made it and when.
+    const source = pageFacts ?? (provenance && !(onGround && !readyItem?.snapshot) ? (
         <View
             testID={`${testID}-provenance`}
             style={styles.provenanceStack}
@@ -1097,7 +1106,9 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
               * the content itself from assistive technology; the heading
               * supplies the grouping relationship instead.
               */}
+            <View style={onGround ? styles.ground : null}>
             <WidgetFrame
+                {...(onGround ? { separator: 'space' as const } : {})}
                 testID={testID}
                 frameStyle={frameStyle}
                 placement={placement}
@@ -1139,6 +1150,7 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
                     ),
                 }}
             />
+            </View>
             {/*
               * Removal is NOT drawn here. It is the card's one destructive
               * operation and it lives last in the action menu with every

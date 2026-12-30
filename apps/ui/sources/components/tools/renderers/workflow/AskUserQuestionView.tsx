@@ -1272,13 +1272,15 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
     // A grouped question goes out with the set's one Send, so its own line would describe a button it lacks; while
     // the computer is away the agent has no next step.
     const showsFooterHint = !pageAlone && (footerHint.kind === 'progress' || !computerAway && (!grouped || sendFooter?.single === true));
-    // The person's own words: in the foot (a Project's Overview), in the message field (the tray's one question), else under "Other".
-    const answerFieldInFoot = answersInFoot && showActions && questions.length === 1 && firstQuestion !== undefined
+    // The person's own words always have a field in sight: the message field (the tray's one question), the foot, or below
+    // the choices where the foot has no room for it (a phone, several questions) or it needs its own line of help.
+    const answerFieldInFoot = showActions
+        && (answersInFoot || !grouped && !isPhone && Boolean(firstQuestion?.options.length) && !firstQuestion?.freeform?.description) && questions.length === 1 && firstQuestion !== undefined
         && !firstQuestion.isSecret && !firstQuestion.page && (firstQuestion.options.length === 0 || Boolean(firstQuestion.freeform))
         && firstQuestion.freeform?.inputMode !== 'multiLine';
     const composerAnswer = composerQuestion ? sendFooter?.composer : undefined;
     const ownAnswer: OwnAnswerPlace | undefined = answerFieldInFoot
-        ? { place: 'foot', write: () => { ownAnswerFieldRef.current?.focus(); } }
+        ? { place: 'foot', ...(answersInFoot ? { write: () => { ownAnswerFieldRef.current?.focus(); } } : {}) }
         : composerAnswer ? { place: 'message', typed: composerAnswer.typed, write: composerAnswer.write } : undefined;
     const recommendation = resolveAskUserQuestionRecommendation({ recommendation: questionV1?.recommendation, questions });
     // Enter on a chosen answer or in a one-line typed answer sends a complete form; in a group the group's one Send does.
@@ -1443,9 +1445,10 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                         ) : null}
                         {!dismissInBar ? <View style={[styles.footerActions, noteInFoot && styles.footerWithNote]}>
                             {noteInFoot ? <QuestionNoteField form={form} questionIndex={0} canInteract={canInteract} onChange={editForm} onPersonEdit={markPersonEdit} /> : null}
-                            {answerFieldInFoot && firstQuestion ? <QuestionOwnAnswerField ref={ownAnswerFieldRef} form={form} question={firstQuestion}
-                                canInteract={canInteract} onChange={editForm} onSubmitKey={submitFromKeyboard} /> : null}
                             {answersInFoot ? null : dismissAction}
+                            {answerFieldInFoot && firstQuestion ? <QuestionOwnAnswerField ref={ownAnswerFieldRef} form={form} question={firstQuestion}
+                                placeholder={t(answersInFoot ? 'tools.askUserQuestion.writeAnswer' : 'tools.askUserQuestion.replyInOwnWords')}
+                                canInteract={canInteract} onChange={editForm} onSubmitKey={submitFromKeyboard} /> : null}
                             {submitAction}
                         </View> : null}
                     </View>

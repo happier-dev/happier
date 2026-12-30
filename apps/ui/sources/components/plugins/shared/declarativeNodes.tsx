@@ -165,6 +165,7 @@ export function renderDeclarativeNode(node: unknown, context: DeclarativeNodeRen
         countedGroupsWords: {
             states: { known: t('widgetDefinition.groupKnown'), needsYou: t('widgetDefinition.groupNeedsYou'), asks: t('widgetDefinition.groupAsks') },
             total: (count) => t('widgetDefinition.groupTotal', { count }),
+            example: (line) => t('sessionWork.cameBack.person.said', { line }),
             markUnit: (count) => t('widgetDefinition.groupMarkUnit', { count }),
         },
         readDataNode: (value) => { const result = PluginDeclarativeNodeV2Schema.safeParse(value); return result.success ? result.data : null; },

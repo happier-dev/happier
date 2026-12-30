@@ -80,12 +80,13 @@ describe('public Session portable declarative rendering', () => {
                 'Follow-up, 3, I’ll ask you, Rollout',
                 'Deferred, 0, I know this, Backlog',
             ]);
+            // On screen an example stands in quotation marks; its name for assistive technology needs none.
+            expect(rows[0].textContent).toContain('“Unit tests”');
             // The SVG packs the marks into one path. Each closed subpath draws one mark.
             expect(rows.map(row => {
-                const drawing = row.querySelector('svg');
-                if (!drawing) return 0;
-                expect(drawing.getAttribute('aria-hidden')).toBe('true');
-                return [...drawing.querySelectorAll('path')]
+                // Every drawing is decoration; the state's check mark is a line, the counted marks are filled.
+                for (const drawing of row.querySelectorAll('svg')) expect(drawing.getAttribute('aria-hidden')).toBe('true');
+                return [...row.querySelectorAll('svg path[fill]:not([fill="none"])')]
                     .reduce((count, path) => count + (path.getAttribute('d')?.match(/z/giu)?.length ?? 0), 0);
             })).toEqual(marks);
         } finally { mounted.unmount(); }

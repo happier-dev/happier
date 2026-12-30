@@ -37,11 +37,10 @@ type ChoicesProps = Readonly<{
   replaced?: ReadonlySet<number>;
   canInteract: boolean;
   messageId?: string;
-  /** "Other", the last choice: the person's own words, written under it or where `field` is not given. */
+  /** "Other", the last choice: the person's own words, written where `onWrite` leads. */
   other?: Readonly<{
     selected: boolean;
     description: string;
-    field?: React.ReactNode;
     onChoose(): void;
     /** A press, not an arrow key passing by: the writing place takes the focus. */
     onWrite(): void;
@@ -144,7 +143,6 @@ export function AskUserQuestionChoices(props: ChoicesProps) {
         onSubmitKey={props.onSubmitKey}
       />,
     );
-    if (other.field) rendered.push(<View key="other-field" style={styles.otherField}>{other.field}</View>);
   }
   if (paired && multiSelect) return <View style={styles.pairs}>{rendered}</View>;
   if (multiSelect) return tiled || props.prominent ? <View style={[tiled ? styles.tiles : null, props.prominent && styles.cards]}>{rendered}</View> : <View>{rendered}</View>;
@@ -395,8 +393,6 @@ const styles = StyleSheet.create((theme) => ({
   bareOther: { flexGrow: 1 },
   bareActive: { backgroundColor: theme.colors.surface.pressedOverlay },
   bareLabel: { ...Typography.variant('label', 'medium') },
-  // On the words' edge of the choice it belongs to.
-  otherField: { width: '100%', paddingLeft: 30, paddingTop: theme.space.s4, paddingBottom: theme.space.s8 },
   optionButtonInTile: {
     borderWidth: 0,
     borderRadius: 0,
