@@ -836,7 +836,7 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
               if (!check) return { ok: false, errorCode: 'runtime_unavailable' };
               lastCheck = {
                 ok: true, data: { check },
-                ...(lastCheck?.protectedOperand || observationData?.protectedOperand === true ? { protectedOperand: true } : {}),
+                ...(observationData?.protectedOperand === true ? { protectedOperand: true } : {}),
               };
               if (check.met === true || lastCheck.protectedOperand || query.deadlineMs === undefined) return lastCheck;
             } else {
