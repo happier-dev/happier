@@ -32,7 +32,7 @@ export type HappierSelectionActionBarAction = Readonly<{
   accessibilityLabel?: string;
   /**
    * `glyph`: a small companion of the main verb (Copy) that never prints its words; its help text still names it.
-   * `label`: what the selection was made for; it keeps its words when the others give theirs up on a phone.
+   * `label`: what the selection was made for; where the others are left with their glyphs, it stands with its words alone.
    */
   presentation?: 'label' | 'glyph';
   /** One `primary` per bar; `destructive` for the irreversible one. Everything else is quiet. */
@@ -243,6 +243,14 @@ export function resolveHappierSelectionActionBarLayout(input: Readonly<{
       if (fit.shown.includes(chosen)) break;
     }
   }
+  // The verb the selection was made for is read whole: beside its words the glyphs that find no room wait under ⋯.
+  if (fit.mode === 'scroll' && fit.labels === 'hidden' && pinned.some(action => action.presentation === 'label')) {
+    const slot = input.glyphSlotWidth ?? GEOMETRY.pill.action + ACTION_GAP;
+    const missing = input.glyphWidth - input.containerWidth + (fit.overflow.length === 0 ? slot : 0);
+    const waiting = pinned.filter(action => action.presentation !== 'label').slice(-Math.ceil(missing / slot));
+    return { labels: 'hidden', scrolling: waiting.length * slot < missing,
+      inline: pinned.filter(action => !waiting.includes(action)), overflow: [...waiting, ...fit.overflow] };
+  }
   return { labels: fit.labels, scrolling: fit.mode === 'scroll', inline: fit.shown, overflow: fit.overflow };
 }
 
@@ -439,15 +447,16 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
   const chip = presented.selectAll !== undefined && presented.count !== undefined;
 
   // What both the bar and its two measuring ghosts draw for one action, so the measured width is the drawn one.
-  const actionFace = (action: HappierSelectionActionBarAction, labels: 'shown' | 'hidden') => (
-    <>
+  const actionFace = (action: HappierSelectionActionBarAction, barLabels: 'shown' | 'hidden') => {
+    const labels = wordsOf(action, barLabels);
+    return <>
       {filled(action) ? (
         <View pointerEvents="none" style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, borderRadius: geometry.actionRadius, backgroundColor: primary.background }} />
       ) : null}
-      {action.renderIcon(inkOf(action), geometry.glyph)}
+      {labels === 'shown' && barLabels === 'hidden' ? null : action.renderIcon(inkOf(action), geometry.glyph)}
       {labels === 'shown' ? <Text numberOfLines={1} style={{ ...actionTextStyle, color: labelInkOf(action) }}>{action.label}</Text> : null}
-    </>
-  );
+    </>;
+  };
   const countFace = (labels: 'shown' | 'hidden', testID?: string) => (
     <>
       <Text testID={testID} accessibilityLabel={chip ? undefined : presented.labelAccessibilityLabel ?? presented.label} numberOfLines={1} tabularNumbers
@@ -483,7 +492,7 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
         {presented.label !== undefined && presented.actions.length > 0 ? divider : null}
         {listed.map((action) => <View key={action.id} style={actionBoxStyle(geometry, wordsOf(action, labels))}
           {...(labels === 'shown' && onLabeledVerbLayout ? { onLayout: (event: LayoutChangeEvent) => onLabeledVerbLayout(action.id, event.nativeEvent.layout.width) } : {})}
-        >{actionFace(action, wordsOf(action, labels))}</View>)}
+        >{actionFace(action, labels)}</View>)}
         {menuOnly ? <View style={glyphBox}>{props.host.renderGlyph('more', foreground, geometry.glyph)}</View> : null}
         {collapse ? <View style={glyphBox}>{collapseFace}</View> : null}
         {dismiss ? <View style={dismissBoxStyle}>{dismissFace}</View> : null}
@@ -596,7 +605,7 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
                 opacity: action.disabled ? 0.45 : pressed ? HAPPIER_PRESS_FEEDBACK_V1.opacity : 1,
               })}
             >
-              {actionFace(action, wordsOf(action, layout.labels))}
+              {actionFace(action, layout.labels)}
             </HappierPressable>
             ), action.hintHidden)}
             </View>

@@ -182,7 +182,8 @@ describe('HappierSelectionActionBar', () => {
       const bar = mounted.container.querySelector('[role="toolbar"]')!;
       expect(bar.textContent).toContain('Make a task');
       expect(bar.textContent).not.toContain('Copy');
-      expect(buttonNamed(mounted.container, 'Copy')).toBeTruthy();
+      expect(buttonNamed(mounted.container, 'Make a task')!.querySelector('[data-glyph]')).toBeNull();
+      expect(buttonNamed(mounted.container, 'Copy')!.querySelector('[data-glyph]')).not.toBeNull();
     } finally { mounted.unmount(); vi.unstubAllGlobals(); }
   });
 
@@ -478,6 +479,21 @@ describe('HappierSelectionActionBar', () => {
 });
 
 describe('resolveHappierSelectionActionBarLayout', () => {
+  it('moves the glyphs under ⋯ before it cuts the words of the main verb', () => {
+    const verb = (id: string, more: Partial<HappierSelectionActionBarAction> = {}): HappierSelectionActionBarAction => ({ id, label: id, renderIcon: () => null, onPress: () => {}, ...more });
+    const input = { actions: [verb('copy'), verb('ask'), verb('task', { presentation: 'label' }), verb('all', { placement: 'menu' })],
+      labeledWidth: 600, canHideLabels: true, glyphSlotWidth: 46 };
+    const at = (containerWidth: number, glyphWidth: number) => {
+      const layout = resolveHappierSelectionActionBarLayout({ ...input, containerWidth, glyphWidth });
+      return [layout.inline.map(action => action.id), layout.overflow.map(action => action.id), layout.scrolling];
+    };
+    expect(at(366, 360)).toEqual([['copy', 'ask', 'task'], ['all'], false]);
+    expect(at(366, 400)).toEqual([['copy', 'task'], ['ask', 'all'], false]);
+    expect(at(366, 440)).toEqual([['task'], ['copy', 'ask', 'all'], false]);
+    // Even alone its words don't fit: they can be scrolled.
+    expect(at(366, 500)).toEqual([['task'], ['copy', 'ask', 'all'], true]);
+  });
+
   const list = actions(() => undefined);
   // One glyph action takes 36 + its 2 px gap; the count, divider and ✕ around them take the rest of the glyph width.
   const nine = Array.from({ length: 9 }, (_, index) => ({ id: `verb-${index}`, label: `Verb ${index}`, renderIcon: glyph(`verb-${index}`),
