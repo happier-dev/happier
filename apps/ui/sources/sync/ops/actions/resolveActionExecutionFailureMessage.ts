@@ -53,6 +53,7 @@ import { normalizeSpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSes
 import { readProviderRefusalCodeV1 } from '@happier-dev/protocol/providers/refusalTextV1';
 import { connectedServiceUxDiagnosticBodyKey } from '@/components/sessions/connectedServices/diagnostics/connectedServiceUxDiagnostics';
 import { describeManagedAcquisitionRefusal } from './managedAcquisitionFailureCopy';
+import { describeRequesterAccountMaterialUnavailable } from './describeRequesterAccountMaterialUnavailable';
 import { isMachineAgentStartRefusalCode } from '@/components/machines/agents/machineAgentStartRefusalCode';
 import { discussionFailureLabel } from '@/components/discussions/discussionFailureLabel';
 import { describeUploadFailure } from '@/components/transfers/describeUploadFailure';
@@ -668,8 +669,9 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (code === 'agent_isolation_unavailable') return t('errors.agentIsolationUnavailable');
     // Sync and Service moves to another person's Machine wait for an owner-decided consent step; none exists yet.
     if (code === 'requester_credential_disclosure_required') return t('errors.requesterCredentialDisclosureRequired');
-    if (code === 'requester_account_material_unavailable') return t('errors.requesterAccountMaterialUnavailable', {
-        machine: options?.machine?.displayName ?? options?.serviceCommand?.machine ?? t('machines.sharing.accessClass.thisMachine') });
+    if (code === 'requester_account_material_unavailable') {
+        return describeRequesterAccountMaterialUnavailable(options?.machine?.displayName ?? options?.serviceCommand?.machine);
+    }
     const heldCause = describeSessionInputHeldCause(code);
     if (heldCause) return heldCause;
     if (code === 'sandbox_unavailable' || code === 'browser_root_unsupported' || code === 'managed_package_missing' || code === 'browser_runtime_provisioning_failed') {

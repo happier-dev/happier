@@ -902,7 +902,7 @@ function RegistryAddForm(
       });
       props.onAdded(result.source.id);
     } catch (failure) {
-      setError(describeRegistrySourceSubmitFailure(failure));
+      setError(await describeRegistrySourceSubmitFailure(failure));
     } finally {
       setAdding(false);
     }

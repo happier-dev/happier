@@ -1,7 +1,7 @@
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { RegistrySourceStatusV1Schema, type RegistrySourceStatusV1 } from '@happier-dev/protocol/registries';
 import { t } from '@/text';
-import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { describeRequesterAccountMaterialUnavailable } from '@/sync/ops/actions/describeRequesterAccountMaterialUnavailable';
 
 /** URL refusals and detected source failures retain the Action owner's typed reason. */
 export function describeRegistrySourceInputFailure(error: unknown): string {
@@ -14,10 +14,11 @@ export function describeRegistrySourceInputFailure(error: unknown): string {
     return status ? describeRegistrySourceStatus(status) : t('capabilities.registries.add.unreachable');
 }
 
-export function describeRegistrySourceSubmitFailure(error: unknown): string {
+export async function describeRegistrySourceSubmitFailure(error: unknown): Promise<string> {
     const { result, status } = readRegistrySourceActionFailure(error);
     if (status?.state === 'auth_failed') return t('capabilities.registries.add.tokenRejected');
     if (status) return describeRegistrySourceStatus(status);
+    const { resolveActionExecutionErrorMessage } = await import('@/sync/ops/actions/resolveActionExecutionFailureMessage');
     return resolveActionExecutionErrorMessage(result ?? error, t('capabilities.registries.add.failed'), { closedCodesOnly: true });
 }
 
@@ -106,6 +107,6 @@ export function readRegistryFailureStatus(details: unknown, errorCode?: string):
     if (status?.success && status.data.state !== 'ok') return status.data;
     if (errorCode === 'github_account_required') return { state: errorCode };
     // Another person's computer doesn't get an encrypted Account's settings, so it can't open a source that needs its token.
-    if (errorCode === 'requester_account_material_unavailable') return { state: 'restricted', reason: resolveActionExecutionErrorMessage({ code: errorCode }, errorCode) };
+    if (errorCode === 'requester_account_material_unavailable') return { state: 'restricted', reason: describeRequesterAccountMaterialUnavailable() };
     return null;
 }
