@@ -1103,7 +1103,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channelEmail.text.registerAnApplicationInMicrosoftEntraAnd": "Microsoft Entra でアプリケーションを登録し、クライアントシークレットを作成してください。",
   "plugins.channelEmail.text.resendApiKey": "Resend APIキー",
   "plugins.channelEmail.text.resendReceivingAddress": "Resendの受信アドレス",
-  "plugins.channelEmail.text.selectAMailboxConnectedAccountConfiguredWith": "Resend を使う場合のみ。その場合、上のメールアカウントに Resend API キーが必要です。メールを読み取るコンピューターの電源が切れている間は、メールは保留されます。",
+  "plugins.channelEmail.text.selectAMailboxConnectedAccountConfiguredWith": "Resend を使う場合のみ。その場合、上のメールアカウントに Resend API キーが必要です。メールを読み取るコンピューターの電源が切れている間は、メールは保留されます。クラウドコンピューターは、メールが届くと起動できます。",
   "plugins.channelEmail.text.smtpSecurity": "送信時の暗号化",
   "plugins.channelEmail.text.smtpSubmissionPort": "送信ポート",
   "plugins.channelEmail.text.theEmailAddressToNotify": "通知するメールアドレス。",

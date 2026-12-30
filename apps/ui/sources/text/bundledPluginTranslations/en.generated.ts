@@ -1103,7 +1103,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channelEmail.text.registerAnApplicationInMicrosoftEntraAnd": "Register an application in Microsoft Entra and create a client secret.",
   "plugins.channelEmail.text.resendApiKey": "Resend API key",
   "plugins.channelEmail.text.resendReceivingAddress": "Resend receiving address",
-  "plugins.channelEmail.text.selectAMailboxConnectedAccountConfiguredWith": "Only if you use Resend. The email account above then needs a Resend API key. Mail waits while the computer that reads it is off.",
+  "plugins.channelEmail.text.selectAMailboxConnectedAccountConfiguredWith": "Only if you use Resend. The email account above then needs a Resend API key. Mail waits while the computer that reads it is off. A cloud computer can wake for it.",
   "plugins.channelEmail.text.smtpSecurity": "Outgoing encryption",
   "plugins.channelEmail.text.smtpSubmissionPort": "Outgoing port",
   "plugins.channelEmail.text.theEmailAddressToNotify": "The email address to notify.",
