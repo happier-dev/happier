@@ -641,14 +641,14 @@ describe("rpcHandler", () => {
                 const requestId = 'worker-question';
                 const worker = createMutableApiSessionClientFixture({ sessionId: workerId, agentState: { requests: {
                     [requestId]: { tool: 'AskUserQuestion', kind: 'user_action', createdAt: 100,
-                        arguments: { questions: [{ question: 'Continue?' }] }, questionV1: { mode: 'wait', lasting: false },
-                        currentHandler: { kind: 'session', sessionId: managerId } },
+                        arguments: { questions: [{ question: 'Which heading?' }] }, questionV1: { mode: 'wait', lasting: false },
+                        questionKind: 'wording', currentHandler: { kind: 'session', sessionId: managerId } },
                 } }, overrides: { readQuestionSessionSnapshot: client.readQuestionSessionSnapshot.bind(client) } });
                 new ProviderEnforcedPermissionHandler(worker, { logPrefix: '[Home manager answer]' });
                 target.emitWithAck.mockImplementation((_event, packet) =>
                     worker.rpcHandlerManager.handleRequest(packet, undefined, 'authenticated_home_socket'));
                 const answer = await callSocketRpc({ socket: sourceSocket, target: { kind: 'session', id: workerId },
-                    method, content: { mode: 'plain' }, params: { id: requestId, approved: true, answers: { 'Continue?': ['Yes'] } },
+                    method, content: { mode: 'plain' }, params: { id: requestId, approved: true, answers: { 'Which heading?': ['Summary'] } },
                     authorization: { kind: 'session.action', sessionId: workerId, origin: { v: 1,
                         caller: { kind: 'session', sessionId: managerId, starterDepth: 0, turnDepth: 0 },
                         sourceTurnId: 'manager-turn', requestId: 'manager-answer', callerPermissionMode: 'default' } } });
