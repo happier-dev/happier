@@ -11712,6 +11712,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.job.countReview.other": "{count} ready for review",
   "plugins.triage.tasks.job.countStopped.one": "{count} stopped",
   "plugins.triage.tasks.job.countStopped.other": "{count} stopped",
+  "plugins.triage.tasks.job.countWaiting.one": "{count} waiting",
+  "plugins.triage.tasks.job.countWaiting.other": "{count} waiting",
   "plugins.triage.tasks.job.countWorking.one": "{count} working",
   "plugins.triage.tasks.job.countWorking.other": "{count} working",
   "plugins.triage.tasks.job.daySet": "The day set for it",

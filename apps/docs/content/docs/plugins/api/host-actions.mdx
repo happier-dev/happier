@@ -6762,6 +6762,134 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `runId` (text, required): Run id
 
+## `deployment.version.keep`
+
+**Keep tested version** — Keep tested version
+
+- Safety: `danger`; side effect: `write`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `cli`, `api`.
+
+### Input guidance
+
+- `serverId` (text, required): Server id
+- `environmentId` (text, required): Environment id
+- `key` (text, required): Key
+- `expectedRevision` (integer, required): Expected revision
+- `versionId` (text, required): Version id
+
+## `deployment.version.list`
+
+**List deployment versions** — Read saved versions in the selected Project’s deployment Environments.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `cli`, `api`.
+
+### Input guidance
+
+- `serverId` (text, required): Server id
+- `projectSourceId` (text, required): Project source id
+
+## `deployment.version.save`
+
+**Save deployment version** — Save deployment version
+
+- Safety: `danger`; side effect: `write`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `cli`, `api`.
+
+### Input guidance
+
+- `serverId` (text, required): Server id
+- `environmentId` (text, required): Environment id
+- `key` (text, required): Key
+- `expectedRevision` (json, required): Expected revision
+- `serving` (json): Serving
+- `content` (json): Content
+- `draft` (json): Draft
+- `originDomains` (json): Origin domains
+- `keepOnPurpose` (boolean): Keep on purpose
+
+## `deployment.version.setAudience`
+
+**Change deployment version audience** — Change deployment version audience
+
+- Safety: `danger`; side effect: `write`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `cli`, `api`.
+
+### Input guidance
+
+- `serverId` (text, required): Server id
+- `environmentId` (text, required): Environment id
+- `key` (text, required): Key
+- `expectedRevision` (integer, required): Expected revision
+- `rules` (json, required): Rules
+
+## `deployment.version.start`
+
+**Start test with visitors** — Start test with visitors
+
+- Safety: `danger`; side effect: `write`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `cli`, `api`.
+
+### Input guidance
+
+- `serverId` (text, required): Server id
+- `environmentId` (text, required): Environment id
+- `key` (text, required): Key
+- `expectedRevision` (integer, required): Expected revision
+- `shares` (json, required): Shares
+- `newVisitorsUntilMs` (json, required): New visitors until ms
+- `resultOnMs` (json, required): Result on ms
+- `ruleId` (text): Rule id
+
+## `deployment.version.stop`
+
+**Stop test with visitors** — Stop test with visitors
+
+- Safety: `danger`; side effect: `write`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `cli`, `api`.
+
+### Input guidance
+
+- `serverId` (text, required): Server id
+- `environmentId` (text, required): Environment id
+- `key` (text, required): Key
+- `expectedRevision` (integer, required): Expected revision
+
+## `deployment.version.turnOff`
+
+**Turn off deployment version** — Turn off deployment version
+
+- Safety: `danger`; side effect: `write`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `cli`, `api`.
+
+### Input guidance
+
+- `serverId` (text, required): Server id
+- `environmentId` (text, required): Environment id
+- `key` (text, required): Key
+- `expectedRevision` (integer, required): Expected revision
+
 ## `deployments.backups.configure`
 
 **Configure deployment backups** — Configure backups for a saved Environment, including before its first deployment. Test proves the selected repository without saving configuration; initializeAndSave explicitly creates a missing repository. Retain returned destinationSetup and setupOperation when continuing receiver setup. After kind: "configured", a captured nonnull review.creationDefaults.values.backupSchedule is a separate follow-up: resolve the Nightly backups starter through workflow.starters.list and workflow.starters.resolve, then call workflow.trigger.add with that exact schedule, backupEnvironment: &#123; serverId, environmentId &#125; and verificationLevel: "manifestReadBack". The standing approval binds the Environment; each occurrence reads its current deployment and backup settings. A null schedule means no schedule Action. If schedule authoring fails, retry only workflow.trigger.add; do not repeat Configure. Stopping after Configure leaves the backup configured with no schedule.
@@ -7348,6 +7476,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `input.dimension` (json): Dimension
 - `input.dayOffsets` (json): Day offsets
 - `input.comparisonBucketMs` (json): Comparison bucket ms
+- `input.rollingWindowDays` (json): Rolling window days
 - `input.funnelId` (json): Funnel id
 - `input.steps` (json): Steps
 - `input.includeVisitMetrics` (json): Include visit metrics
@@ -16788,6 +16917,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `webhookEndpointId` (text, required): Webhook endpoint id
+- `includeBrokerVerifier` (boolean): Include broker verifier
 
 ## `plugin.webhook.endpoint.retarget`
 
@@ -16852,6 +16982,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
+- `includeBrokerVerifier` (boolean): Include broker verifier
 - `endpointCursor` (text): Endpoint cursor
 - `pageSize` (integer): Page size
 - `deadLetterPageSize` (integer): Dead letter page size
@@ -32483,6 +32614,9 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `robustScoreThreshold` (number): Robust score threshold — Required for the recent normal range.
 - `minAbsoluteChange` (number): Minimum absolute change — Required for percentage change and the recent normal range.
 - `minPercentChange` (number): Minimum percent change — Required for percentage change and the recent normal range.
+- `consecutiveReadings` (json): Consecutive readings
+- `minimumSampleCount` (json): Minimum sample count
+- `severeThreshold` (json): Severe threshold
 - `source` (json): Source
 
 ## `workflow.authoring.conversation.bind`

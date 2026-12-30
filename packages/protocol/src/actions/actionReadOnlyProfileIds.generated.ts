@@ -83,6 +83,7 @@ export function isBuiltInReadOnlyProfileActionId(id: string): boolean {
     "crews.get",
     "crews.list",
     "dataViews.hosted.result.read",
+    "deployment.version.list",
     "deployments.backups.history",
     "deployments.backups.inventory",
     "deployments.backups.verify",

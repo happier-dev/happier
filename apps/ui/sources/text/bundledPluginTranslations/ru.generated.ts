@@ -11714,6 +11714,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.job.countReview.other": "готово к проверке: {count}",
   "plugins.triage.tasks.job.countStopped.one": "остановлено: {count}",
   "plugins.triage.tasks.job.countStopped.other": "остановлено: {count}",
+  "plugins.triage.tasks.job.countWaiting.one": "ожидает: {count}",
+  "plugins.triage.tasks.job.countWaiting.other": "ожидает: {count}",
   "plugins.triage.tasks.job.countWorking.one": "в работе: {count}",
   "plugins.triage.tasks.job.countWorking.other": "в работе: {count}",
   "plugins.triage.tasks.job.daySet": "Назначенный день",

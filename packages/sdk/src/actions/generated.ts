@@ -250,6 +250,12 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "daemon.filesystem.upload",
   "daemon.filesystem.writeFile",
   "dataViews.hosted.remove",
+  "deployment.version.keep",
+  "deployment.version.save",
+  "deployment.version.setAudience",
+  "deployment.version.start",
+  "deployment.version.stop",
+  "deployment.version.turnOff",
   "deployments.backups.configure",
   "deployments.backups.prune",
   "deployments.backups.restore",
@@ -1953,6 +1959,17 @@ export type GeneratedActions = Readonly<{
       readonly result: Readonly<{
         readonly read: (input: PublicActionInputById["dataViews.hosted.result.read"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"dataViews.hosted.result.read">>;
       }> ;
+    }> ;
+  }> ;
+  readonly deployment: Readonly<{
+    readonly version: Readonly<{
+      readonly keep: (input: PublicActionInputById["deployment.version.keep"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"deployment.version.keep">>;
+      readonly list: (input: PublicActionInputById["deployment.version.list"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"deployment.version.list">>;
+      readonly save: (input: PublicActionInputById["deployment.version.save"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"deployment.version.save">>;
+      readonly setAudience: (input: PublicActionInputById["deployment.version.setAudience"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"deployment.version.setAudience">>;
+      readonly start: (input: PublicActionInputById["deployment.version.start"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"deployment.version.start">>;
+      readonly stop: (input: PublicActionInputById["deployment.version.stop"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"deployment.version.stop">>;
+      readonly turnOff: (input: PublicActionInputById["deployment.version.turnOff"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"deployment.version.turnOff">>;
     }> ;
   }> ;
   readonly deployments: Readonly<{
@@ -5678,6 +5695,19 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
           },
         },
       }) as GeneratedActions["dataViews"];
+    },
+    get deployment() {
+      return (namespaces["deployment"] ??= {
+        version: {
+          keep: (input: PublicActionInputById["deployment.version.keep"], options?: ActionExecutionOptions) => execute("deployment.version.keep", input, options),
+          list: (input: PublicActionInputById["deployment.version.list"], options?: ActionExecutionOptions) => execute("deployment.version.list", input, options),
+          save: (input: PublicActionInputById["deployment.version.save"], options?: ActionExecutionOptions) => execute("deployment.version.save", input, options),
+          setAudience: (input: PublicActionInputById["deployment.version.setAudience"], options?: ActionExecutionOptions) => execute("deployment.version.setAudience", input, options),
+          start: (input: PublicActionInputById["deployment.version.start"], options?: ActionExecutionOptions) => execute("deployment.version.start", input, options),
+          stop: (input: PublicActionInputById["deployment.version.stop"], options?: ActionExecutionOptions) => execute("deployment.version.stop", input, options),
+          turnOff: (input: PublicActionInputById["deployment.version.turnOff"], options?: ActionExecutionOptions) => execute("deployment.version.turnOff", input, options),
+        },
+      }) as GeneratedActions["deployment"];
     },
     get deployments() {
       return (namespaces["deployments"] ??= {

@@ -11712,6 +11712,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.job.countReview.other": "{count}件レビュー待ち",
   "plugins.triage.tasks.job.countStopped.one": "{count}件停止",
   "plugins.triage.tasks.job.countStopped.other": "{count}件停止",
+  "plugins.triage.tasks.job.countWaiting.one": "{count}件待機中",
+  "plugins.triage.tasks.job.countWaiting.other": "{count}件待機中",
   "plugins.triage.tasks.job.countWorking.one": "{count}件作業中",
   "plugins.triage.tasks.job.countWorking.other": "{count}件作業中",
   "plugins.triage.tasks.job.daySet": "決めた日",

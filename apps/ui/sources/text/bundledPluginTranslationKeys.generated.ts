@@ -11712,6 +11712,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.job.countReview.other'
     | 'plugins.triage.tasks.job.countStopped.one'
     | 'plugins.triage.tasks.job.countStopped.other'
+    | 'plugins.triage.tasks.job.countWaiting.one'
+    | 'plugins.triage.tasks.job.countWaiting.other'
     | 'plugins.triage.tasks.job.countWorking.one'
     | 'plugins.triage.tasks.job.countWorking.other'
     | 'plugins.triage.tasks.job.daySet'
@@ -23869,6 +23871,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.job.countReview.other",
   "plugins.triage.tasks.job.countStopped.one",
   "plugins.triage.tasks.job.countStopped.other",
+  "plugins.triage.tasks.job.countWaiting.one",
+  "plugins.triage.tasks.job.countWaiting.other",
   "plugins.triage.tasks.job.countWorking.one",
   "plugins.triage.tasks.job.countWorking.other",
   "plugins.triage.tasks.job.daySet",
