@@ -46,6 +46,7 @@ const TIMELINE_STAGGER_STEP_MS = 28;
 const TIMELINE_STAGGER_DURATION_MS = 180;
 
 export type TranscriptNavigationEntryListProps = Readonly<{
+    /** Oldest first, as derived; the list shows them newest first. */
     entries: readonly TranscriptNavigationEntry[];
     activeEntryId: string | null;
     onEntryPress: TranscriptNavigationEntryPressHandler;
@@ -446,7 +447,9 @@ export const TranscriptNavigationEntryList = React.memo((props: TranscriptNaviga
     const mountedRef = React.useRef(true);
     const reducedMotion = useReducedMotionPreference();
     const nowMs = useNowMs();
-    const entries = props.entries;
+    // Newest first, so the panel opens on the turn that is live now and older pages append below.
+    // Every index in this component is a display index.
+    const entries = React.useMemo(() => [...props.entries].reverse(), [props.entries]);
     const activeEntryId = props.activeEntryId;
     const onEntryPress = props.onEntryPress;
     const onRequestClose = props.onRequestClose;
@@ -585,9 +588,9 @@ export const TranscriptNavigationEntryList = React.memo((props: TranscriptNaviga
                 </View>
             );
         }
-        // The spine above the reader's current position is tinted, so the panel doubles
-        // as a "how far through this session am I" indicator.
-        const travelled = activeEntryIndex >= 0 && item.entryIndex <= activeEntryIndex;
+        // The spine from the oldest turn up to the reader's current position is tinted, so the
+        // panel doubles as a "how far through this session am I" indicator.
+        const travelled = activeEntryIndex >= 0 && item.entryIndex >= activeEntryIndex;
         return (
             <TimelineEntryRow
                 entry={item.entry}
@@ -595,21 +598,20 @@ export const TranscriptNavigationEntryList = React.memo((props: TranscriptNaviga
                 isFocused={item.entryIndex === focusedIndex}
                 isFirstRow={isFirstRow}
                 isLastRow={isLastRow}
-                isNewestEntry={item.entryIndex === entries.length - 1}
+                isNewestEntry={item.entryIndex === 0}
                 nowMs={nowMs}
                 onPress={handleEntryPress}
                 pressState={pressStates.get(item.entry.id) ?? null}
                 reducedMotion={reducedMotion}
                 staggerIndex={index < TIMELINE_STAGGER_ROW_LIMIT ? index : -1}
                 testIDPrefix={testIDPrefix}
-                travelledAbove={travelled}
-                travelledBelow={activeEntryIndex >= 0 && item.entryIndex < activeEntryIndex}
+                travelledAbove={activeEntryIndex >= 0 && item.entryIndex > activeEntryIndex}
+                travelledBelow={travelled}
             />
         );
     }, [
         activeEntryId,
         activeEntryIndex,
-        entries.length,
         focusedIndex,
         handleEntryPress,
         nowMs,

@@ -265,7 +265,8 @@ describe('TranscriptNavigationPanel', () => {
 
         expect(preventDefault).toHaveBeenCalled();
         expect(onEntryPress).toHaveBeenCalledTimes(1);
-        expect(onEntryPress).toHaveBeenCalledWith(ENTRIES[1]);
+        // The list opens on the newest entry, so one step down is the older one.
+        expect(onEntryPress).toHaveBeenCalledWith(ENTRIES[0]);
     });
 
     it('closes on Escape when the panel provides a close request handler', async () => {

@@ -109,6 +109,46 @@ describe('TranscriptNavigationEntryList timeline', () => {
         expect(screen.findByTestId('nav-node-pinned:turn-3')).toBeNull();
     });
 
+    it('opens on the newest turn, with older turns below it', async () => {
+        standardCleanup();
+        const screen = await renderTimeline({
+            entries: [
+                entry({ id: 'turn-1', seq: 1, createdAtMs: atLocal(2026, 7, 26, 9) }),
+                entry({ id: 'turn-2', seq: 2, createdAtMs: atLocal(2026, 7, 27, 9) }),
+                entry({ id: 'turn-3', seq: 3, createdAtMs: atLocal(2026, 7, 27, 10) }),
+            ],
+        });
+
+        const rowIds = screen.tree.root
+            .findAll((node) => typeof node.type === 'string' && /^nav-(day|entry):/.test(String(node.props.testID)))
+            .map((node) => node.props.testID);
+        expect(rowIds).toEqual([
+            `nav-day:${atLocal(2026, 7, 27, 0)}`,
+            'nav-entry:turn-3',
+            'nav-entry:turn-2',
+            `nav-day:${atLocal(2026, 7, 26, 0)}`,
+            'nav-entry:turn-1',
+        ]);
+    });
+
+    it('tints the spine from the reader position down to the oldest turn', async () => {
+        standardCleanup();
+        const screen = await renderTimeline({
+            entries: [entry({ id: 'turn-1', seq: 1 }), entry({ id: 'turn-2', seq: 2 }), entry({ id: 'turn-3', seq: 3 })],
+            activeEntryId: 'turn-2',
+        });
+
+        const tinted = (id: string, kind: string) => {
+            const segments = screen.findByTestId(`nav-node-${kind}:${id}`)?.parent?.children ?? [];
+            return [segments[0], segments[2]].map((segment) => (
+                [(segment as any).props.style].flat(Infinity).some((style) => style?.opacity === 0.55)
+            ));
+        };
+        expect(tinted('turn-3', 'plain')).toEqual([false, false]);
+        expect(tinted('turn-2', 'current')).toEqual([false, true]);
+        expect(tinted('turn-1', 'plain')).toEqual([true, false]);
+    });
+
     it('announces the current row as selected and labels every row as one button', async () => {
         standardCleanup();
         const screen = await renderTimeline({
