@@ -69,7 +69,7 @@ export type AnalyticsClient = Readonly<{
   capture(name: string, properties?: AnalyticsProperties, options?: AnalyticsCaptureOptions): void;
   pageview(path?: string, properties?: AnalyticsProperties, options?: AnalyticsCaptureOptions): void;
   screen(name: string, properties?: AnalyticsProperties, options?: AnalyticsCaptureOptions): void;
-  identify(actorId: string, properties?: AnalyticsProperties, options?: AnalyticsCaptureOptions): void;
+  identify(actorId: string, properties?: AnalyticsProperties, options?: Pick<AnalyticsCaptureOptions, 'versionContext'>): void;
   group(type: string, key: string, properties?: AnalyticsProperties, options?: AnalyticsCaptureOptions): void;
   flush(): Promise<void>;
   optIn(): void;

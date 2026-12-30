@@ -533,15 +533,16 @@ export function createSqliteAnalyticsStore(
             }
             if (actorId === undefined) return deleteMatching('partition = ?', [partition]);
             // Retain the actor's rows as the source of linkage until the anonymous rows are erased.
-            const linked = await deleteMatching(`partition = ? AND actorId IS NOT ? AND EXISTS (
+            const linked = await deleteMatching(`partition = ? AND EXISTS (
                 SELECT 1 FROM json_each(analyticsEvents.versionContext) candidate
                 WHERE candidate.value ->> 'kind' = 'test'
+                    AND (analyticsEvents.actorId IS NULL OR analyticsEvents.actorId = '' OR candidate.value -> 'anonymous' = 'true')
                     AND (candidate.value ->> 'testId', candidate.value ->> 'visitorId') IN (
                     SELECT known.value ->> 'testId', known.value ->> 'visitorId'
                     FROM analyticsEvents AS identified, json_each(identified.versionContext) known
                     WHERE identified.partition = ? AND identified.actorId = ? AND known.value ->> 'kind' = 'test'
                 )
-            )`, [partition, actorId, partition, actorId]);
+            )`, [partition, partition, actorId]);
             return linked + await deleteMatching('partition = ? AND actorId = ?', [partition, actorId]);
         });
         if (changed) publish(partition);

@@ -101,10 +101,15 @@ export function createAnalyticsEventNormalizer(options?: Readonly<{ visitorSaltS
                 properties,
                 device: dimensions.device ?? (vital && isWebVitalDevice(properties?.device) ? properties.device : undefined),
                 actorId: event.actorId ?? pseudonym ?? null,
-                versionContext: event.name === '$version' ? event.versionContext : event.versionContext?.map(entry => {
-                    if (entry.kind === 'flag' || entry.outcome === undefined) return entry;
-                    const { outcome: _outcome, ...context } = entry;
-                    return context;
+                versionContext: event.versionContext?.map(entry => {
+                    if (entry.kind === 'flag') return entry;
+                    const { outcome, ...test } = entry;
+                    return {
+                        ...test,
+                        ...(event.name === '$version' && outcome !== undefined ? { outcome } : {}),
+                        // A browser pseudonym occupies actorId but was not supplied by the caller.
+                        ...(event.actorId == null ? { anonymous: true } : {}),
+                    };
                 }),
                 serviceVersion: event.serviceVersion ?? appVersion,
             }];

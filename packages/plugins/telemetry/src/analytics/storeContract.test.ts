@@ -9,6 +9,7 @@ import { startOtlpReceiver } from '../otlp/receiver.js';
 import { createCaptureSqliteWalFixture } from '../testing/sqlite.js';
 import { createClickHouseAnalyticsStore } from './clickhouseStore.js';
 import { readAnalyticsFunnel } from './funnels.js';
+import { createAnalyticsEventNormalizer } from './ingest.js';
 import { analyticsDatabaseDefinition, createSqliteAnalyticsStore } from './sqliteStore.js';
 import type { AnalyticsEventV1, AnalyticsStore } from './types.js';
 
@@ -119,8 +120,8 @@ function storeContract(open: () => Promise<StoreFixture>) {
         const order = { id: 'order', at: first + 19, name: 'buy', actorId: 'signed-in',
             properties: { amount: 12, paid: true }, versionContext: [a(), b()] };
         await store.ingest(partition, [
-            { id: 'assign', at: first, name: '$version', actorId: 'anonymous', versionContext: [a('assigned'), b('assigned')] },
-            { id: 'show', at: first + 1, name: '$version', actorId: 'anonymous', versionContext: [a('shown'), b('shown')] },
+            { id: 'assign', at: first, name: '$version', versionContext: [a('assigned'), b('assigned')] },
+            { id: 'show', at: first + 1, name: '$version', versionContext: [a('shown'), b('shown')] },
             { id: 'other', at: first + 1, name: '$version', actorId: 'untouched', versionContext: [original] },
             { id: 'order-before-assignment', at: first - 1, name: 'buy', properties: { amount: 400, paid: true }, versionContext: [a(), b()] },
             order,
@@ -199,41 +200,73 @@ function storeContract(open: () => Promise<StoreFixture>) {
         expect(result.goals[0]?.versions.map(({ value }) => value)).toEqual([28 / 280, 93 / 168, 70 / 112]);
     });
 
-    it('erases a signed-in actor and linked anonymous arrivals through the ingest route', async () => {
+    it('erases pseudonymous browser arrivals and preserves a second person through HTTP ingest', async () => {
         const { store } = fixture;
-        const otherPartition = `${partition}:other`;
         const pin = { kind: 'test' as const, testId: 'purchase', round: 1, allocationRevision: 1, version: 'A', visitorId: 'visitor' };
-        const actor = { id: 'signed', at: start, name: '$identify', actorId: 'person', versionContext: [pin] };
-        const anonymous = { id: 'assign', at: start + 1, name: '$version', actorId: 'anon',
-            versionContext: [{ ...pin, outcome: 'assigned' as const }] };
-        const otherTest = { id: 'other-test', at: start + 2, name: 'buy', actorId: 'another',
-            versionContext: [{ ...pin, testId: 'other' }] };
+        const actor = { id: 'signed', at: start + 3, name: '$identify', actorId: 'person', versionContext: [pin] };
+        const second = { id: 'second', at: start + 4, name: 'buy', actorId: 'a'.repeat(64), versionContext: [pin] };
+        const visits = [
+            { id: 'assign', at: start, name: '$version', versionContext: [{ ...pin, outcome: 'assigned' as const }] },
+            { id: 'show', at: start + 1, name: '$version', versionContext: [{ ...pin, outcome: 'shown' as const }] },
+            { id: 'browse', at: start + 2, name: '$pageview', versionContext: [pin] },
+        ];
         const receiver = await startOtlpReceiver({
             port: 0, context: {}, normalizeStatement: createPostgresqlObservationNormalizer(),
             onBatch: async () => ({ accepted: true }),
             analytics: {
-                admit: () => ({ accepted: true, context: { partition, browser: false, isAssigned: () => true } }),
+                admit: () => ({ accepted: true, context: { partition, browser: true, isAssigned: () => true } }),
                 allowsOrigin: () => false,
                 ingest: (scope, batch) => store.ingest(scope, batch),
             },
         });
         try {
-            const response = await fetch(`${receiver.url}/v1/analytics/events`, {
-                method: 'POST', headers: { 'content-type': 'application/json' },
-                body: JSON.stringify({ events: [actor, anonymous, otherTest] }),
+            const send = (batch: readonly unknown[]) => fetch(`${receiver.url}/v1/analytics/events`, {
+                method: 'POST', headers: { 'content-type': 'application/json', 'user-agent': 'Mozilla/5.0' },
+                body: JSON.stringify({ events: batch }),
             });
-            expect(response.status).toBe(200);
-            await store.ingest(otherPartition, [anonymous]);
-            expect(await store.deleteActor(partition, 'person')).toEqual({ deleted: 2 });
-            expect(await store.exportEvents({ ...window(), limit: 20 })).toMatchObject({ events: [{ id: otherTest.id }] });
-            expect(await store.exportEvents({ ...window(), partition: otherPartition, limit: 20 }))
-                .toMatchObject({ events: [{ id: anonymous.id }] });
+            const anonymous = await send(visits);
+            expect(anonymous.status).toBe(200);
+            expect(await anonymous.json()).toMatchObject({ accepted: 3 });
+            const signedIn = await send([actor, second]);
+            expect(signedIn.status).toBe(200);
+            expect(await signedIn.json()).toMatchObject({ accepted: 2 });
+
+            const before = await store.exportEvents({ ...window(), limit: 20 });
+            expect(before.events.filter(({ id }) => visits.some(visit => visit.id === id)))
+                .toEqual(visits.map(({ id }) => expect.objectContaining({ id, actorId: expect.stringMatching(/^[a-f0-9]{64}$/u) })));
+            const { deleted } = await store.deleteActor(partition, 'person');
+            const remaining = await store.exportEvents({ ...window(), limit: 20 });
+            expect({ deleted, actors: remaining.events.map(({ id, actorId }) => ({ id, actorId })) })
+                .toEqual({ deleted: 4, actors: [{ id: second.id, actorId: second.actorId }] });
             expect(await store.deleteActor(partition, 'person')).toEqual({ deleted: 0 });
         } finally {
             await receiver.close();
-            await store.clear(otherPartition);
         }
     }, 30_000);
+
+    it.each([
+        { scenario: 'sharing a browser', firstVisitor: 'shared', secondVisitor: 'shared' },
+        { scenario: 'using the second person’s visitor ID', firstVisitor: 'first-browser', secondVisitor: 'second-browser' },
+    ])('preserves the second person when erasing the first ($scenario)', async ({ firstVisitor, secondVisitor }) => {
+        const { store } = fixture;
+        const row = { at: start, name: 'buy' };
+        const context = (visitorId: string): NonNullable<AnalyticsEventV1['versionContext']> =>
+            [{ kind: 'test', testId: 'purchase', round: 1, allocationRevision: 1, version: 'A', visitorId }];
+        await store.ingest(partition, [
+            { ...row, id: 'first', actorId: 'first-person', versionContext: context(firstVisitor) },
+            { ...row, id: 'first-shared', actorId: 'first-person', versionContext: context(secondVisitor) },
+            { ...row, id: 'second-linked', actorId: 'second-person', versionContext: context(secondVisitor) },
+            { ...row, id: 'second-unlinked', actorId: 'second-person' },
+            { ...row, id: 'anonymous', versionContext: context(secondVisitor) },
+            { ...row, id: 'anonymous-empty', actorId: '', versionContext: context(secondVisitor) },
+            { ...row, id: 'anonymous-unlinked', versionContext: context('different') },
+        ]);
+
+        const result = await store.deleteActor(partition, 'first-person');
+        const remaining = await store.exportEvents({ ...window(), limit: 20 });
+        expect(remaining.events.map(({ id }) => id).sort()).toEqual(['anonymous-unlinked', 'second-linked', 'second-unlinked']);
+        expect(result).toEqual({ deleted: 4 });
+    });
 
     it('counts a retried idempotency-keyed HTTP batch once before any store compaction', async () => {
         const { store } = fixture;
@@ -903,6 +936,33 @@ describe.skipIf(!liveUrl)('ClickHouse AnalyticsStore contract', () => {
         const store = await createClickHouseAnalyticsStore({ url: liveUrl!, publish: partition => published.push(partition) });
         return { store, published, statelessDuplicateIngest: true, dispose: () => store.close() };
     });
+
+    it('limits person erasure settlement to the person and linked pseudonymous rows', async () => {
+        const partition = `erasure:${randomUUID()}`;
+        const store = createClickHouseAnalyticsStore({ url: liveUrl! });
+        const row = { at: start, name: 'buy' };
+        const context: NonNullable<AnalyticsEventV1['versionContext']> =
+            [{ kind: 'test', testId: 'purchase', round: 1, allocationRevision: 1, version: 'A', visitorId: 'shared' }];
+        try {
+            const normalize = createAnalyticsEventNormalizer();
+            await store.ingest(partition, normalize([
+                { ...row, id: 'first', actorId: 'first-person', versionContext: context },
+                { ...row, id: 'second', actorId: 'a'.repeat(64), versionContext: context },
+                { ...row, id: 'anonymous', versionContext: context },
+                { ...row, id: 'anonymous-unlinked' },
+            ], { partition, now, browser: true, ip: '192.0.2.1', ua: 'Mozilla/5.0' }));
+
+            const prepare = vi.fn(async (findStoredEvents: (ids: readonly string[]) => Promise<ReadonlySet<string>>) => {
+                const stored = await findStoredEvents(['first', 'second', 'anonymous', 'anonymous-unlinked', 'missing']);
+                expect([...stored].sort()).toEqual(['anonymous', 'first']);
+            });
+            expect(await store.deleteActor(partition, 'first-person', prepare)).toEqual({ deleted: 2 });
+            expect(prepare).toHaveBeenCalledOnce();
+        } finally {
+            await store.clear(partition);
+            await store.close();
+        }
+    }, 30_000);
 
     it('keeps new linked arrivals after a person erasure starts', async () => {
         const partition = `erasure:${randomUUID()}`;

@@ -183,9 +183,10 @@ const actorVisitorLinks = `
     FROM (SELECT version_context FROM analytics_events FINAL WHERE ${erasureActor} AND version_context != '')
     ARRAY JOIN JSONExtractArrayRaw(version_context) AS ctx
     WHERE JSONExtractString(ctx, 'kind') = 'test'`;
-const hasVisitorLink = (identities: string) =>
-    `arrayExists(ctx -> JSONExtractString(ctx, 'kind') = 'test' AND
-        ${testVisitorIdentity('ctx')} IN ${identities}, JSONExtractArrayRaw(version_context))`;
+const linkedAnonymous = (identities: string) =>
+    `arrayExists(ctx -> JSONExtractString(ctx, 'kind') = 'test'
+        AND (actor_id = '' OR JSONExtractBool(ctx, 'anonymous'))
+        AND ${testVisitorIdentity('ctx')} IN ${identities}, JSONExtractArrayRaw(version_context))`;
 
 function httpError(status?: number, clickhouseCode?: string | null) {
     if (status === undefined || status >= 500) {
@@ -827,13 +828,12 @@ export function createClickHouseAnalyticsStore(options: {
         },
         async deleteActor(partition, actorId, prepare) {
             return serializeClear(async () => {
-                // INSERT uses this same store clock. Set the boundary before checking admitted writes,
-                // so a new admission can never appear inside the erasure after that check.
+                // Use the store's INSERT clock to exclude arrivals after the erasure starts.
                 const [clock] = await lookup<{ beforeNs: string }>('SELECT toString(toUnixTimestamp64Nano(now64(9))) AS beforeNs', {});
                 if (typeof clock?.beforeNs !== 'string' || !/^\d+$/u.test(clock.beforeNs)) throw httpError();
                 const params = { partition, actorId, beforeNs: clock.beforeNs };
                 await prepare?.(ids => lookupEventIds(
-                    `${erasureScope} AND (actor_id = {actorId:String} OR ${hasVisitorLink(`(${actorVisitorLinks})`)})`,
+                    `${erasureScope} AND (actor_id = {actorId:String} OR (${linkedAnonymous(`(${actorVisitorLinks})`)}))`,
                     params, ids,
                 ));
                 const links = await query<{ identity: string }>(actorVisitorLinks, params);
@@ -845,8 +845,7 @@ export function createClickHouseAnalyticsStore(options: {
                 let deleted = 0;
                 // Record the identities before mutating, and retain the actor rows until linked erasure finishes.
                 for (const ids of queryIdLookupSlices(links.map(({ identity }) => identity))) {
-                    deleted += await erase(`${erasureScope} AND actor_id != {actorId:String}
-                        AND ${hasVisitorLink('{ids:Array(String)}')}`, { ...params, ids });
+                    deleted += await erase(`${erasureScope} AND ${linkedAnonymous('{ids:Array(String)}')}`, { ...params, ids });
                 }
                 deleted += await erase(erasureActor, params);
                 if (deleted) options.publish?.(partition);

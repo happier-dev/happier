@@ -291,19 +291,22 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             const selected = [...rows.entries()].filter(([, row]) => row.partition === partition
                 && (beforeNs === null || (row.insertedAtNs ?? 0) < Number(beforeNs)));
             const actor = input.searchParams.get('param_actorId');
-            const linksFor = (row: Row) => {
-                const contexts = JSON.parse(row.version_context || '[]') as { kind: string; testId?: string; visitorId?: string }[];
-                return contexts.filter(context => context.kind === 'test')
-                    .map(context => JSON.stringify([context.testId, context.visitorId]));
-            };
-            const actorLinks = () => new Set(selected.flatMap(([, row]) => row.actor_id === actor ? linksFor(row) : []));
+            type TestContext = { kind: string; testId?: string; visitorId?: string; anonymous?: boolean };
+            const testContexts = (row: Row) => (JSON.parse(row.version_context || '[]') as TestContext[])
+                .filter(context => context.kind === 'test');
+            const identity = (context: TestContext) => JSON.stringify([context.testId, context.visitorId]);
+            const actorLinks = () => new Set(selected.flatMap(([, row]) =>
+                row.actor_id === actor ? testContexts(row).map(identity) : []));
+            const hasAnonymousLink = (row: Row, matches: (id: string) => boolean) => testContexts(row).some(context =>
+                (row.actor_id === '' || (sql.includes("JSONExtractBool(ctx, 'anonymous')") && context.anonymous === true))
+                && matches(identity(context)));
             if (sql.startsWith('SELECT DISTINCT toJSONString(')) {
                 return new Response([...actorLinks()].map(identity => JSON.stringify({ identity })).join('\n'));
             }
             const erases = (row: Row) => {
-                if (sql.includes('actor_id != {actorId:String}')) {
+                if (sql.includes('IN {ids:Array(String)}, JSONExtractArrayRaw(version_context))')) {
                     const ids = parseClickHouseStringArrayParam(input.searchParams.get('param_ids'));
-                    return row.actor_id !== actor && linksFor(row).some(id => ids.includes(id));
+                    return hasAnonymousLink(row, id => ids.includes(id));
                 }
                 return actor === null || row.actor_id === actor;
             };
@@ -311,7 +314,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 const ids = new Set(parseClickHouseStringArrayParam(input.searchParams.get('param_ids')));
                 const linked = sql.includes('arrayExists(') ? actorLinks() : new Set<string>();
                 const existing = selected.filter(([, row]) => ids.has(row.id)
-                    && (erases(row) || linksFor(row).some(id => linked.has(id))))
+                    && (erases(row) || hasAnonymousLink(row, id => linked.has(id))))
                     .map(([, row]) => JSON.stringify({ id: row.id }));
                 await onReadExisting?.();
                 return new Response(existing.join('\n'));
@@ -1291,55 +1294,94 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             .toMatchObject({ code: 'hosted_analytics_events_limit', current: 3 });
     });
 
-    it('waits for a pre-erasure linked insert and preserves its spent allowance', async () => {
+    it('erases a person and preserves the allowance of an unrelated in-flight insert', async () => {
         vi.stubEnv('HAPPIER_TELEMETRY_ANALYTICS_NO_ORIGIN_IP_BURST', '10');
         await start();
         const f = await fixture(false);
         const sibling = await fixture(false, f.ownerId);
-        const versionContext = [{ kind: 'test', testId: 'purchase', round: 1, allocationRevision: 1,
-            visitorId: 'anonymous-purchase', version: 'candidate' }];
-        const send = (target: Fixture, id: string, visitor: string, context?: typeof versionContext) => app.inject({
-            method: 'POST', url: `${endpoint}?key=${target.key}`,
-            payload: { events: [{ id, name: 'purchase', actorId: visitor, versionContext: context }] },
-        });
-        expect((await send(f, 'identified', actorId, versionContext)).statusCode).toBe(200);
+        const send = (target: Fixture, id: string, visitor: string) =>
+            ingest(target, {}, [{ id, name: 'purchase', actorId: visitor }]);
+        expect((await send(f, 'identified', actorId)).statusCode).toBe(200);
         expect((await send(f, 'unrelated', 'someone-else')).statusCode).toBe(200);
 
         let release!: () => void;
         let started!: () => void;
         const held = new Promise<void>(resolve => { release = resolve; });
         const inFlight = new Promise<void>(resolve => { started = resolve; });
-        loseInsertResponse = true;
-        onInsert = async () => {
-            started();
-            await held;
-            onReadExisting = async () => { throw new Error('connection lost during write verification'); };
-        };
-        const arriving = send(f, 'linked-late', 'anonymous-purchase', versionContext);
-        let eraseWhileInFlight: Awaited<ReturnType<typeof query>>;
+        onInsert = async () => { started(); await held; };
+        const arriving = send(f, 'unrelated-late', 'someone-else');
         try {
             await inFlight;
-            eraseWhileInFlight = await query(f, f, 'deleteActor');
-            expect([...rows.values()].map(row => row.id).sort()).toEqual(['identified', 'unrelated']);
+            const erased = await query(f, f, 'deleteActor');
+            expect(erased.statusCode, erased.body).toBe(200);
+            expect(erased.json()).toEqual({ ok: true, result: { deleted: 1 } });
+            expect([...rows.values()].map(row => row.id)).toEqual(['unrelated']);
         } finally {
             release();
             await arriving;
         }
-        expect(eraseWhileInFlight.statusCode, eraseWhileInFlight.body).toBe(503);
-        expect(eraseWhileInFlight.json()).toMatchObject({ code: 'analytics_store_unavailable' });
-        expect((await arriving).statusCode).toBe(503);
-        expect([...rows.values()].map(row => row.id).sort()).toEqual(['identified', 'linked-late', 'unrelated']);
+        const arrived = await arriving;
+        expect(arrived.statusCode, arrived.body).toBe(200);
+        expect(arrived.json()).toMatchObject({ accepted: 1 });
+        expect([...rows.values()].map(row => row.id)).toEqual(['unrelated', 'unrelated-late']);
 
-        onInsert = undefined;
-        onReadExisting = undefined;
-        loseInsertResponse = false;
-        terminalInsertIds.add(lastInsertId);
-        expect((await query(f, f, 'deleteActor')).json()).toEqual({ ok: true, result: { deleted: 2 } });
-        expect([...rows.values()].map(row => row.id)).toEqual(['unrelated']);
         const overLimit = await send(sibling, 'over-limit', 'someone-else');
         expect(overLimit.statusCode, overLimit.body).toBe(429);
         expect(overLimit.json()).toMatchObject({ code: 'hosted_analytics_events_limit', current: 3 });
-        expect(await usage(f)).toMatchObject({ settled: 3 });
+        expect(await usage(f)).toMatchObject({ reserved: 0, settled: 3 });
+    });
+
+    it('erases and settles pseudonymous browser visits through the hosted route', async () => {
+        const config = JSON.parse(env.HAPPIER_PLANS__CONFIG) as { plans: { limits: { hostedAnalyticsEventsPerMonth: number } }[] };
+        config.plans[0]!.limits.hostedAnalyticsEventsPerMonth = 4;
+        vi.stubEnv('HAPPIER_PLANS__CONFIG', JSON.stringify(config));
+        await start();
+        const f = await fixture();
+        const partition = hostedAnalyticsPartition(f.sourceId, f.environmentId);
+        const pending = () => db.simpleCache.findMany({
+            where: { key: { startsWith: hostedAnalyticsInFlightPrefix(partition) } }, select: { key: true },
+        });
+        const pin = { kind: 'test', testId: 'purchase', round: 1, allocationRevision: 1, version: 'A', visitorId: 'shared' };
+        const second = { id: 'second-person', name: 'purchase', actorId: 'a'.repeat(64), versionContext: [pin] };
+        const send = (events: readonly unknown[]) => app.inject({
+            method: 'POST', url: `${endpoint}?key=${f.key}`, headers: { origin, 'user-agent': 'Mozilla/5.0' },
+            payload: { events },
+        });
+        const forged = await send([{ ...second, versionContext: [{ ...pin, anonymous: true }] }]);
+        expect(forged.statusCode, forged.body).toBe(400);
+        expect(forged.json()).toMatchObject({ code: 'invalid_batch' });
+
+        // Leave the actual insert claims outstanding after the store receives the rows.
+        loseInsertResponse = true;
+        onInsertStored = async () => {
+            onReadExisting = async () => { throw new Error('connection lost during write verification'); };
+        };
+        const sendWithoutAcknowledgement = async (events: readonly unknown[]) => {
+            const sent = await send(events);
+            onReadExisting = undefined;
+            expect(sent.statusCode, sent.body).toBe(503);
+        };
+        await sendWithoutAcknowledgement([
+            { id: 'assigned', name: '$version', versionContext: [{ ...pin, outcome: 'assigned' }] },
+            { id: 'shown', name: '$version', versionContext: [{ ...pin, outcome: 'shown' }] },
+        ]);
+        await sendWithoutAcknowledgement([{ id: 'signed', name: '$identify', actorId, versionContext: [pin] }]);
+        const beforeSecond = new Set((await pending()).map(({ key }) => key));
+        expect(beforeSecond.size).toBe(3);
+        await sendWithoutAcknowledgement([second]);
+        const secondClaims = (await pending()).filter(({ key }) => !beforeSecond.has(key));
+        expect(secondClaims).toHaveLength(1);
+        expect([...rows.values()].filter(({ id }) => id === 'assigned' || id === 'shown').map(({ actor_id }) => actor_id))
+            .toEqual([expect.stringMatching(/^[a-f0-9]{64}$/u), expect.stringMatching(/^[a-f0-9]{64}$/u)]);
+
+        const erased = await query(f, f, 'deleteActor');
+        expect(erased.statusCode, erased.body).toBe(200);
+        expect({
+            deleted: erased.json().result.deleted,
+            ids: [...rows.values()].map(({ id }) => id),
+            claims: await pending(),
+        }).toEqual({ deleted: 3, ids: [second.id], claims: secondClaims });
+        expect(await usage(f)).toMatchObject({ reserved: 0, settled: 4 });
     });
 
     it('refuses oversized public payloads without reserving or writing any events', async () => {

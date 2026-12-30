@@ -177,8 +177,8 @@ async function observeSubmittedEventClaims(
     const observeBatch = async (batch: readonly SubmittedEvents[]) => {
         if (!batch.length) return;
         try {
-            // Both erasure paths have checked admitted writes. For actor erasure, a missing
-            // row can be outside the actor's scope and cannot prove that a charge should be refunded.
+            // Partition erasure has checked admitted writes. Actor erasure only confirms
+            // rows it sees in its own scope, so a missing row never proves a refund.
             const quiescent = erasure ? undefined : await clickhouse.quiescentInsertIds(batch.map(({ insert }) => insert));
             const eligible = quiescent ? batch.filter(({ insert }) => quiescent.has(insert.queryId)) : batch;
             if (!eligible.length) return;
@@ -850,10 +850,10 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
                 case 'export': return await run(schemas.export.input, input => clickhouse.exportEvents({ ...input, signal }));
                 case 'deleteActor': return await run(schemas.deleteActor.input, async ({ partition, actorId, environmentId }) => {
                     const result = await clickhouse.deleteActor(partition, actorId, async findStoredEvents => {
-                        const { claims, submissions } = await readAnalyticsErasureCustody(partition);
-                        if (!await clickhouse.hasQuiescentInserts(submissions)) {
-                            throw new HostedAnalyticsQueryRefusal('analytics_store_unavailable', 503);
-                        }
+                        const claims = await db.simpleCache.findMany({
+                            where: { key: { startsWith: hostedAnalyticsInFlightPrefix(partition) } },
+                            select: { key: true, value: true, createdAt: true },
+                        });
                         await settleAnalyticsClaimsBeforeErasing(clickhouse, partition, environmentId, claims, {
                             kind: 'actor', findStoredEvents,
                         });
