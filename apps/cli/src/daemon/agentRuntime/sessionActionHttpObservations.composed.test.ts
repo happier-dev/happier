@@ -1654,8 +1654,8 @@ it.each(['bound', 'restricted', 'stopped-at-raise', 'foreign-witness', 'wrong-ha
     await workerMcp.mcp.connect(workerServerTransport);
     await workerClient.connect(workerClientTransport);
     const raised = await workerClient.callTool({ name: 'action_execute', arguments: { actionId: 'session.needs_you.raise',
-      input: { mode: 'continue', assumption: 'Proceed', lasting: false, type: 'decision',
-        questions: [{ id: 'choose', prompt: 'Continue?', type: 'text' }] } } });
+      input: { mode: 'continue', assumption: 'Use the shorter title', lasting: false, type: 'decision',
+        questionKind: 'wording', questions: [{ id: 'choose', prompt: 'Use the shorter title?', type: 'text' }] } } });
     const requestId = Object.keys(worker.getAgentStateSnapshot()?.requests ?? {})[0];
     expect(requestId, JSON.stringify(raised)).toBeTruthy();
     expect(worker.getAgentStateSnapshot()?.requests?.[requestId!]).toMatchObject({
