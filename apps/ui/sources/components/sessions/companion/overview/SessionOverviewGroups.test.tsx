@@ -492,6 +492,23 @@ describe('Session Overview groups', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('starts with what didn’t work instead of saying that nothing needs the person', async () => {
+        const now = Date.now();
+        storage.getState().applySessions([
+            session(leadId), session('failed-helper', { latestTurnStatus: 'completed', latestTurnStatusObservedAt: now }),
+        ]);
+        let observed: SessionWorkSources | undefined;
+        const screen = await renderScreen(<runtime.Wrapper><Groups onSources={value => { observed = value; }} /></runtime.Wrapper>);
+        const ids = ['overview-nothing-waits', 'overview-didnt-work', 'overview-history'];
+        try {
+            await vi.waitFor(() => expect(observed?.managedRuns.phase).toBe('loaded'));
+            await act(async () => { workerUpdate('failed', 1); });
+            await vi.waitFor(() => expect([...new Set(testIdsInOrder(screen, ids))]).toEqual(['overview-didnt-work', 'overview-history']));
+            await act(async () => { workerUpdate('settled', 2); });
+            await vi.waitFor(() => expect([...new Set(testIdsInOrder(screen, ids))]).toEqual(['overview-nothing-waits', 'overview-history']));
+        } finally { await screen.unmount(); }
+    });
+
     it('says nothing about what waits while the Session itself waits for an answer that is not read yet', async () => {
         storage.getState().applySessions([session(leadId)]);
         let observed: SessionWorkSources | undefined;

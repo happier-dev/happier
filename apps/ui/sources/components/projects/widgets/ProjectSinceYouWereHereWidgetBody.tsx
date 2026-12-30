@@ -114,7 +114,7 @@ function Groups({ workspaceRef, scope, presented, testID }: Readonly<{
     return (
         <View testID={testID} style={[styles.groups, phone && styles.groupsOnPhone]}>
             {needsYou.length > 0 ? (
-                <OverviewGroup testID={`${testID}.needsYou`} title={describeWorkStatusBucket('needs_you')} all={history}>
+                <OverviewGroup testID={`${testID}.needsYou`} title={describeWorkStatusBucket('needs_you')} history={history}>
                     {needsYou.length > GROUP_ROWS ? (
                         // Many questions are answered in the Inbox: one card keeps what else happened in sight.
                         <OverviewRowCard><InboxWorkRow testID={`${testID}.needsYou.inbox`} mark={<Icon name="tray" size={18} />}
@@ -122,15 +122,15 @@ function Groups({ workspaceRef, scope, presented, testID }: Readonly<{
                             trailingAccessory={<Icon name="caret-right" size={15} color={theme.colors.text.primary} />} /></OverviewRowCard>
                     ) : <QuestionsLeftToYou serverId={serverId} groups={waitingWork}>{needsYou.map(row => <ResultSheet key={rowKey(row)}><WaitingRow row={row} serverId={serverId} navigate={navigate} /></ResultSheet>)}</QuestionsLeftToYou>}
                 </OverviewGroup>
-            ) : waiting || failedSources.length > 0 ? null : (
-                // Said only once every source answered. Earlier answers stay one press away.
-                <OverviewGroup testID={`${testID}.empty`} title={t('sessionCompanion.overview.nothingNeedsYou')} all={history}>
+            ) : waiting || failedSources.length > 0 || failures.length > 0 ? null : (
+                // Said only once every source answered, and never above a failure. Earlier answers stay one press away.
+                <OverviewGroup testID={`${testID}.empty`} title={t('sessionCompanion.overview.nothingNeedsYou')} history={history}>
                     {empty && !failed ? <Text variant="body" style={styles.quiet}>{lastVisit === null ? t('sessionCompanion.overview.nothingHappened')
                         : t('sessionCompanion.overview.nothingHappenedSince', { when: describeVisit(lastVisit, Date.now()) })}</Text> : null}
                 </OverviewGroup>
             )}
             {failures.length > 0 ? (
-                <OverviewGroup testID={`${testID}.didntWork`} title={t('sessionCompanion.overview.didntWork')}
+                <OverviewGroup testID={`${testID}.didntWork`} title={t('sessionCompanion.overview.didntWork')} history={needsYou.length > 0 ? undefined : history}
                     all={failures.length < repeats.rows.length ? {
                         testID: `${testID}.didntWork.all`, label: t('sessionCompanion.overview.showAll', { count: repeats.rows.length }),
                         onPress: () => showAllFailures(true),

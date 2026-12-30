@@ -7,6 +7,7 @@ import { createAutomationRunFixture, createWorkflowRunSummaryFixture } from '@/d
 import { installWorkflowActionHttpBoundary } from '@/dev/testkit/fixtures/workflowActionHttpBoundary';
 import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppRuntimeHarness';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
+import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { storage } from '@/sync/domains/state/storageStore';
 import { workflowRunRowFromAutomationRun, workflowRunRowFromSummary } from '@/sync/store/domains/workflowRuns';
 import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
@@ -147,6 +148,8 @@ describe('Do it now on what didn’t work', () => {
             const project = useProjectSinceYouWereHere({ workspaceRef, enabled: true });
             return { project, repeat: useFailureRepeats(project.didntWork, () => {}, true) };
         }, { wrapper: ({ children }) => <InboxWorkProjectionBoundary>{children}</InboxWorkProjectionBoundary> });
+        const { ProjectSinceYouWereHereWidgetBody } = await import('@/components/projects/widgets/ProjectSinceYouWereHereWidgetBody');
+        const page = await renderScreen(<ProjectSinceYouWereHereWidgetBody target={{ kind: 'project', projectKey: 'anchor', checkout: workspaceRef }} serverId={serverId} testID="since" />);
         try {
             await vi.waitFor(() => expect(hook.getCurrent().project.didntWork).toMatchObject([
                 { kind: 'session', entry: { candidate: { sessionId: step.id } } },
@@ -156,6 +159,9 @@ describe('Do it now on what didn’t work', () => {
             await vi.waitFor(() => expect(hook.getCurrent().project.didntWork).toMatchObject([
                 { kind: 'workflow_run', runId: summary.id },
             ]));
+            // The failure is the first thing said: nothing above it reassures, and earlier answers stay reachable.
+            await vi.waitFor(() => expect(page.findByTestId('since.didntWork')?.findAll(node => node.props.testID === 'since.history').length).toBeGreaterThan(0));
+            expect(page.findByTestId('since.empty')).toBeNull();
             if (action === 'opened') {
                 const accountLifetime = captureActiveServerAccountScopeLifetime()!;
                 const request = readWorkflowRunFailureSeenInput(summary, accountLifetime.scope.accountId)!;
@@ -171,6 +177,7 @@ describe('Do it now on what didn’t work', () => {
             await vi.waitFor(() => expect(hook.getCurrent().project.didntWork.filter(row => 'kind' in row && row.kind === 'workflow_run')).toEqual([]));
             expect(hook.getCurrent().project.didntWork).toEqual([]);
         } finally {
+            await page.unmount();
             await hook.unmount();
         }
     });

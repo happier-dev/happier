@@ -78,13 +78,13 @@ export const SessionOverviewGroups = React.memo(function SessionOverviewGroups(p
     // Session's own status can know of a question before its words are read.
     const sessionWaits = summary.status !== null && readSessionPresentationStateWorkStatusV1(summary.status.state).bucket === 'needs_you';
     const nothingWaits = waiting === 0 && !sessionWaits && !runsUnavailable && (work?.managedRuns.phase === 'loaded' || work?.managedRuns.phase === 'idle');
-    // Earlier answers stay one press away, also when nothing waits.
+    // Earlier answers stay one press away, on whichever group comes first. A failure is never under a line that reassures.
     const history = { testID: `${testID}-history`, label: t('inbox.work.history.open'), onPress: () => router.push(decisionHistoryRoute(address) as never) };
 
     return (
         <View testID={testID} style={styles.groups}>
             {waiting > 0 ? (
-                <OverviewGroup testID={`${testID}-needs-you`} title={describeWorkStatusBucket('needs_you')} all={history}>
+                <OverviewGroup testID={`${testID}-needs-you`} title={describeWorkStatusBucket('needs_you')} history={history}>
                     {summary.needsYou ? (
                         <SessionSummaryAsk ask={summary.needsYou} session={props.session} serverId={address.serverId} readOnly={false} testID={testID} />
                     ) : null}
@@ -99,9 +99,9 @@ export const SessionOverviewGroups = React.memo(function SessionOverviewGroups(p
                             : cardOf(item);
                     })}
                 </OverviewGroup>
-            ) : nothingWaits ? <OverviewGroup testID={`${testID}-nothing-waits`} title={t('sessionCompanion.overview.nothingNeedsYou')} all={history} /> : null}
+            ) : nothingWaits && didntWork.length === 0 ? <OverviewGroup testID={`${testID}-nothing-waits`} title={t('sessionCompanion.overview.nothingNeedsYou')} history={history} /> : null}
             {didntWork.length > 0 ? (
-                <OverviewGroup testID={`${testID}-didnt-work`} title={t('sessionCompanion.overview.didntWork')}>
+                <OverviewGroup testID={`${testID}-didnt-work`} title={t('sessionCompanion.overview.didntWork')} history={waiting > 0 ? undefined : history}>
                     {didntWork.map(item => cardOf(item, true))}
                 </OverviewGroup>
             ) : null}
