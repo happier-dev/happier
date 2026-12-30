@@ -22,6 +22,7 @@ import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { buildPluginContributionRegistry } from '@/plugins/projection/registry/normalize/package';
 import type { LoadedPlugin } from '@/plugins/discovery/load/installed';
+import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
 import { createTargetActionInvocationRegistry } from '@/plugins/runtime/invocation/targetActionRegistry';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
@@ -203,15 +204,15 @@ export async function createWorkflowPullRequestPublicationTestkit(requester: str
     executionRealm: 'account' as const,
     contributes,
     declarationContributes: contributes,
-    targetActionInvocations: targets,
+    targetActionInvocations: { ...baseRuntime.targetActionInvocations, ...targets },
     readPluginOccurrenceId: (pluginId: string) => occurrences.get(pluginId) ?? null,
     resolveCurrentPluginExecutionOrigin: async (pluginId: string) => PluginMachineMaterializationExecutionOriginV1Schema.parse({
       serverIdentityId: 'srv_qa-home', materializationRef: { pluginId, machineId, materializationId: 'qa-test-installation' },
     }),
     resolveCurrentPluginApprovalReplayPlacement: async () => ({ serverId: 'server-1', machineId }),
   };
-  const acquireRuntimeRegistryLease = async () => ({
-    registry, source: 'active' as const, durableRevision: 1, release: async () => {},
+  const acquireRuntimeRegistryLease = async (): Promise<PluginRuntimeRegistryLease> => ({
+    registry, source: 'active', durableRevision: 1, release: async () => {},
   });
   const approvals = new Map<string, TargetActionApprovalRequestV1>();
   const storeRequest = (artifactId: string, request: TargetActionApprovalRequestV1) => {
