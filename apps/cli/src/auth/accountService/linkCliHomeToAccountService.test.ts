@@ -245,7 +245,8 @@ describe('linkCliHomeToAccountService production adapter', () => {
       sessionFixture.reopened = null;
       await Promise.all([home.close(), rm(happyHomeDir, { recursive: true, force: true })]);
     }
-  });
+  // Starting the CLI from source takes about a minute on a busy machine.
+  }, 120_000);
 
   it.each([200, 302, 307])('settles an authenticated unlink (%s) without forwarding its bearer or body', async (status) => {
     let secondHopRequests = 0;
