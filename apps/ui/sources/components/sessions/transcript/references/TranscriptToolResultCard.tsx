@@ -27,6 +27,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 
 const McpAppToolResult = React.lazy(() => import('./McpAppToolResult'));
 const DesignProposalActionResultReference = React.lazy(() => import('./DesignProposalActionResultReference'));
+const OfficeEditActionResultReference = React.lazy(() => import('./OfficeEditActionResultReference'));
 
 /** A tool's result is a reply block, outside both its own disclosure and tool groups. */
 export function TranscriptToolResultCard(props: Readonly<{
@@ -75,6 +76,10 @@ function TranscriptActionResultCard(props: React.ComponentProps<typeof Transcrip
         case 'template-draft': return <BotTemplateDraftCard tool={props.tool} serverId={props.serverId} />;
         case 'memory-mutation': return <MemoryMutationActionResultReference tool={props.tool} serverId={props.serverId} />;
         case 'artifact-update': return <ArtifactUpdateActionResultReference tool={props.tool} serverId={props.serverId} />;
+        case 'office-edit': return <React.Suspense fallback={null}>
+            <OfficeEditActionResultReference tool={props.tool} serverId={props.serverId}
+                contentDemand={contentDemand && props.mediaPreviewEnabled} />
+        </React.Suspense>;
         case 'design-proposal': return <React.Suspense fallback={null}>
             <DesignProposalActionResultReference tool={props.tool} contentDemand={contentDemand} />
         </React.Suspense>;

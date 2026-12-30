@@ -2,4 +2,4 @@
 export { OFFICE_ACTION_REFS } from './officeActionIds.js';
 export const POWERPOINT_PRESENTATION_MIME = 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
 
-export { OfficeInspectInputSchema, OfficeInspectResultSchema } from './contracts.js';
+export { OfficeEditResultSchema, OfficeInspectInputSchema, OfficeInspectResultSchema } from './contracts.js';

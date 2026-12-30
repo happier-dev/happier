@@ -326,6 +326,23 @@ describe('useFilePreviewSource', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('reads raw Office preview bytes on demand once for each retained edition', async () => {
+        const first = new Uint8Array([1, 2, 3]);
+        const second = new Uint8Array([4, 5, 6]);
+        const readBytes = vi.fn().mockResolvedValueOnce({ rawBytes: first }).mockResolvedValueOnce({ rawBytes: second });
+        const source = { kind: 'resource' as const, id: 'office-preview-editions', name: 'Prices.xlsx', readBytes };
+        const hidden = await renderHook(() => useFilePreviewSource({ source, cacheKey: 'first', enabled: false }));
+        expect(readBytes).not.toHaveBeenCalled();
+        await hidden.unmount();
+
+        for (const [cacheKey, bytes] of [['first', first], ['first', first], ['second', second]] as const) {
+            const preview = await renderHook(() => useFilePreviewSource({ source, cacheKey, enabled: true }));
+            await vi.waitFor(() => expect(preview.getCurrent().bytes).toEqual(bytes));
+            await preview.unmount();
+        }
+        expect(readBytes).toHaveBeenCalledTimes(2);
+    });
+
     it('retires cache-owned resource bytes after the last preview consumer unmounts', async () => {
         let current = true;
         const retire = new Set<() => void>();

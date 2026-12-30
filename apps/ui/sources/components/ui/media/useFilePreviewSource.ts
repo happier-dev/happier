@@ -25,7 +25,7 @@ export type ResourceFilePreviewSource = Readonly<{
     id: string;
     name: string;
     /** `text`: a small preview made of text (first lines, a page standing still). It is held like any other preview. */
-    readBytes: (signal: AbortSignal) => Promise<Uint8Array | Readonly<{ bytes: Uint8Array; mimeType: string }> | Readonly<{ text: string; mimeType: string }>>;
+    readBytes: (signal: AbortSignal) => Promise<Uint8Array | Readonly<{ bytes: Uint8Array; mimeType: string }> | Readonly<{ text: string; mimeType: string }> | Readonly<{ rawBytes: Uint8Array }>>;
     lifetime: Pick<ServerAccountScopeLifetime, 'isCurrent' | 'onRetire'>;
 }>;
 
@@ -59,7 +59,7 @@ export type FilePreviewProgress = Readonly<{ receivedBytes: number; totalBytes: 
 export type FilePreviewSourceState =
     | Readonly<{ status: 'disabled'; uri: null; error: null }>
     | Readonly<{ status: 'loading'; uri: null; error: null; progress?: FilePreviewProgress }>
-    | Readonly<{ status: 'loaded'; uri: string; error: null; byteLength?: number; mimeType?: string; text?: string }>
+    | Readonly<{ status: 'loaded'; uri: string; error: null; byteLength?: number; mimeType?: string; text?: string; bytes?: Uint8Array }>
     | Readonly<{ status: 'error'; uri: null; error: string; errorCode: string | null }>;
 
 /** The bytes are the resource; the count only ends very long lists of very small pictures. */
@@ -89,7 +89,8 @@ function previewState(value: ImagePreviewCacheValue): FilePreviewSourceState {
     return { status: 'loaded', uri: value.uri, error: null,
         ...(typeof value.byteLength === 'number' ? { byteLength: value.byteLength } : {}),
         ...(value.mimeType ? { mimeType: value.mimeType } : {}),
-        ...(value.text === undefined ? {} : { text: value.text }) };
+        ...(value.text === undefined ? {} : { text: value.text }),
+        ...(value.bytes === undefined ? {} : { bytes: value.bytes }) };
 }
 
 export function useFilePreviewSource(input: UseFilePreviewSourceInput): FilePreviewSourceState {
@@ -215,6 +216,14 @@ export function useFilePreviewSource(input: UseFilePreviewSourceInput): FilePrev
         };
         const readResourcePreview = async (current: ResourceFilePreviewSource, signal: AbortSignal) => {
             const resource = await current.readBytes(signal);
+            if ('rawBytes' in resource) {
+                signal.throwIfAborted();
+                const bytes = resource.rawBytes;
+                if (normalizedMaxBytes !== null && bytes.byteLength > normalizedMaxBytes) {
+                    return { status: 'error', error: t('files.imagePreviewTooLarge'), errorCode: 'too_large' } as const;
+                }
+                return { status: 'loaded', uri: '', bytes, byteLength: bytes.byteLength } as const;
+            }
             if ('text' in resource) {
                 signal.throwIfAborted();
                 return { status: 'loaded', uri: '', text: resource.text, mimeType: resource.mimeType, byteLength: resource.text.length * 2 } as const;

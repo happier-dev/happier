@@ -1,0 +1,12 @@
+--- apps/ui/sources/text/translations/fr.ts
++++ apps/ui/sources/text/translations/fr.ts
+@@ -12991,6 +12991,9 @@
+             kind: fileViewerTranslations.fr.kind,
+             agentWritingThisFile: ({ agent }: { agent: string }) => `${agent} écrit dans ce fichier`,
+             agentChangingOfficePlace: ({ agent, place }: { agent: string; place: string }) => `${agent} modifie ${place}`,
++            officeResultChanged: 'Modifié',
++            officeResultChangedJustNow: 'Modifié à l’instant',
++            officeResultChangedAt: 'Modifié {time}',
+             revealInFiles: "Afficher dans Fichiers",
+             openChanges: "Ouvrir les modifications",
+     searchPlaceholder: "Rechercher des fichiers…",
