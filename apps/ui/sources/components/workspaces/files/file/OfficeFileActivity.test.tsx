@@ -8,6 +8,7 @@ import { OFFICE_ACTION_REFS } from '@happier-dev/plugins-document-previews/actio
 
 import { createSessionFilesViewFixture, prepareSessionFilesViewTestkit } from '@/components/sessions/files/views/sessionFilesViewTestkit';
 import { standardCleanup } from '@/dev/testkit';
+import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 
 const pluginId = OFFICE_ACTION_REFS.inspect.pluginId;
@@ -59,7 +60,7 @@ function phone(file: string, active = true) {
     </PhoneComposerDockContext.Provider></PhoneAskSheetProvider>;
 }
 
-it('lets the page alone say who is changing the open file, and gives its room to the question', async () => {
+it.each(['permission', 'Action approval'])('lets the page alone say who is changing the open file, and gives its room to the question (%s)', async (question) => {
     const screen = await fixture.render(phone(path));
     try {
         await vi.waitFor(() => expect(screen.findByTestId('office-file-activity-bar')).not.toBeNull());
@@ -71,6 +72,16 @@ it('lets the page alone say who is changing the open file, and gives its room to
         expect(screen.getTextContent()).not.toContain('8.16 KB');
 
         await act(async () => {
+            if (question === 'Action approval') {
+                // The Office change itself asks this way: the request lies beside the Session, not in it.
+                fixture.storage.getState().applyArtifacts([{ id: 'change-price', title: 'Change the price', draft: false,
+                    header: { title: 'Change the price', kind: 'approval_request.v1', approvalStatus: 'open',
+                        serverId: fixture.scope.serverId, askingSessionId: fixture.session.id, sessionId: fixture.session.id,
+                        sessions: [fixture.session.id] },
+                    sessions: [fixture.session.id], sourceServerId: fixture.scope.serverId,
+                    headerVersion: 1, seq: 1, createdAt: 5, updatedAt: 5, isDecrypted: true } as DecryptedArtifact]);
+                return;
+            }
             const session = fixture.storage.getState().sessions[fixture.session.id]!;
             fixture.storage.getState().applySessions([{ ...session, pendingPermissionRequestCount: 1, pendingUserActionRequestCount: 0,
                 pendingRequestObservedAt: Date.now(), agentState: { requests: { ask: { tool: 'Bash', kind: 'permission', arguments: {}, createdAt: Date.now() } },

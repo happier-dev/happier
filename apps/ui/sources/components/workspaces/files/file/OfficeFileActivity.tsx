@@ -21,7 +21,7 @@ import { useStorage } from '@/sync/domains/state/storage';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import { hasSessionAgentInputAccess } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { createFrontDoorActionExecute, requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
-import { useSessionAcceptedWorkspaceRef } from '@/sync/store/hooks';
+import { useSessionAcceptedWorkspaceRef, useSessionOpenApproval } from '@/sync/store/hooks';
 import { t } from '@/text';
 
 import { readActiveOfficeSelectionMessage, resolveActiveOfficeSelectionFile } from './resolveActiveOfficeSelectionFile';
@@ -59,6 +59,9 @@ export function OfficeFileActivity({ scope, sessionId, path, active, children }:
             asks: asks.hasPendingPermissionRequests || asks.hasPendingUserActionRequests,
         };
     }), { sessions: [sessionId], sessionMessages: [sessionId] });
+    // The question about a change to the file is an Action approval, which lies beside the Session.
+    const openApproval = useSessionOpenApproval(scope.serverId, sessionId);
+    const asks = openApproval !== null || activity?.asks === true;
     const message = activity?.message ?? null;
     const place = React.useMemo(() => resolveActiveOfficeSelectionFile(message, file), [file, message]);
     const stop = async () => {
@@ -72,7 +75,7 @@ export function OfficeFileActivity({ scope, sessionId, path, active, children }:
         }
     };
     // While it asks the person something it changes nothing, and the question needs the room.
-    const status = place && !activity?.asks ? t('files.agentChangingOfficePlace', {
+    const status = place && !asks ? t('files.agentChangingOfficePlace', {
         agent: activity?.agent ?? t('session.collaboration.readiness.facts.agent'), place,
     }) : null;
     // The question stands in the composer docked under the file; without that dock the capsule has to bring it.
