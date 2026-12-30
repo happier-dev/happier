@@ -1967,6 +1967,7 @@ describe("workflowRunService (integration)", () => {
             const known = await prepareRequest();
             const knownResponse = await send({ ...known, starterOrigin: knownOrigin });
             expect(knownResponse.statusCode, knownResponse.body).toBe(200);
+            expect.soft(WorkflowRunSummaryV1Schema.parse(knownResponse.json().run).starterOrigin).toBe(knownOrigin);
             expect(knownResponse.json()).toMatchObject({ [outcome]: "created", run: { id: known.runId } });
 
             const ordinary = await prepareRequest();
@@ -2000,24 +2001,29 @@ describe("workflowRunService (integration)", () => {
         expect(logs.join("")).not.toContain(futureOrigin);
     });
 
-    it("finds accepted experiment origins through the authorized Run list and keeps encrypted titles private", async () => {
-        const { id: accountId } = await createEnrolledE2eeFixtureAccount();
-        const { id: machineId } = await db.machine.create({ data: {
-            id: randomUUID(), accountId, installationId: randomUUID(), metadata: 'encrypted-machine-metadata',
-        }, select: { id: true } });
+    it.each(['plain', 'e2ee'] as const)("finds accepted experiment origins on authorized Run reads (%s)", async mode => {
+        const { accountId, machineId } = mode === 'plain' ? await seed() : await (async () => {
+            const { id: accountId } = await createEnrolledE2eeFixtureAccount();
+            const { id: machineId } = await db.machine.create({ data: {
+                id: randomUUID(), accountId, installationId: randomUUID(), metadata: 'encrypted-machine-metadata',
+            }, select: { id: true } });
+            return { accountId, machineId };
+        })();
         const outsider = await seed();
         const { app, headers } = await createReviewStorageApp(accountId);
         const outsiderApp = await createReviewStorageApp(outsider.accountId);
         const origin = IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN;
         const title = 'Private edited experiment title';
+        const contentMode = mode === 'e2ee' ? e2eeWorkflowContent : { mode: 'plain' as const };
+        const keyEnvelopes = mode === 'e2ee' ? { recipientKeyEnvelopes: [await encryptedRunOwnerEnvelope(accountId)] } : {};
         const read = (request: object, service = { app, headers }) => service.app.inject({ method: 'POST',
             url: '/v3/automations/runs/workflow-storage', headers: service.headers,
             payload: { operation: 'list', request, pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } });
         try {
             const preexisting = randomUUID();
             await admitWorkflowRun({ accountId, machineId, runId: preexisting, origin: { kind: 'direct' },
-                acceptedEnvelope: await acceptedEnvelope({ accountId, machineId, runId: preexisting, mode: 'e2ee' }),
-                recipientKeyEnvelopes: [await encryptedRunOwnerEnvelope(accountId)] });
+                acceptedEnvelope: await acceptedEnvelope({ accountId, machineId, runId: preexisting, mode }),
+                ...keyEnvelopes });
             const empty = await read({ starterOrigin: origin });
             expect(empty.statusCode, empty.body).toBe(200);
             expect(empty.json().runs).toEqual([]);
@@ -2027,15 +2033,31 @@ describe("workflowRunService (integration)", () => {
                     blocks: definition.blocks.map(block => ({ ...block, name: index ? 'Unsaved experiment' : title })),
                     starterOrigin: origin,
                 } });
-                const envelopes = sealWorkflowRunAcceptedEnvelopesV1({ ...e2eeWorkflowContent, accountId, runId, acceptedSnapshot });
+                const envelopes = sealWorkflowRunAcceptedEnvelopesV1({ ...contentMode, accountId, runId, acceptedSnapshot });
                 await admitWorkflowRun({ accountId, machineId, runId, origin: { kind: 'direct' }, ...envelopes,
-                    recipientKeyEnvelopes: [await encryptedRunOwnerEnvelope(accountId)] });
+                    ...keyEnvelopes });
             }
             const found = await read({ starterOrigin: origin, limit: 1 });
             expect(found.statusCode, found.body).toBe(200);
             expect(found.json().runs).toEqual([expect.objectContaining({ starterOrigin: origin })]);
-            expect(found.body).not.toContain(title);
-            expect(found.body).not.toContain('Unsaved experiment');
+            if (mode === 'e2ee') {
+                expect(found.body).not.toContain(title);
+                expect(found.body).not.toContain('Unsaved experiment');
+            }
+            await db.automationRun.update({ where: { id: preexisting }, data: { starterOrigin: 'builtin:future-experiment' } });
+            for (const request of [{}, { runIds }]) {
+                const response = await read(request);
+                expect(response.statusCode, response.body).toBe(200);
+                const runs = response.json<{ runs: unknown[] }>().runs.map(value => WorkflowRunSummaryV1Schema.parse(value));
+                expect.soft(runs.filter(run => run.starterOrigin === origin).map(run => run.id).sort()).toEqual([...runIds].sort());
+                expect((await read(request, outsiderApp)).json().runs).toEqual([]);
+            }
+            const get = (runId: string, service = { app, headers }) => service.app.inject({ method: 'POST',
+                url: '/v3/automations/runs/workflow-storage', headers: service.headers, payload: { operation: 'get', runId } });
+            const detail = await get(runIds[0]!);
+            expect(detail.statusCode, detail.body).toBe(200);
+            expect.soft(WorkflowRunSummaryV1Schema.parse(detail.json().run).starterOrigin).toBe(origin);
+            expect((await get(runIds[0]!, outsiderApp)).statusCode).toBe(404);
             const cursor = found.json().nextCursor;
             expect(typeof cursor).toBe('string');
             const next = await read({ starterOrigin: origin, limit: 1, cursor });

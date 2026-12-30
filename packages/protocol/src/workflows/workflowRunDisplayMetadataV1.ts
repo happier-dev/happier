@@ -33,14 +33,26 @@ export const BUILTIN_WORKFLOW_TITLES_V1 = Object.freeze({
 export function readWorkflowRunDisplayMetadataV1(context: Readonly<{
   source: WorkflowRunAcceptedContextV1['source'];
   metadata?: WorkflowDefinitionMetadataV1 | null;
-}>, readDefinition?: () => Pick<WorkflowDefinitionV1, 'blocks'> | Readonly<{ displayTitle: string | null }>): WorkflowDefinitionMetadataV1 | null {
+  accepted?: Pick<WorkflowRunAcceptedContextV1, 'inputs'> & {
+    authoredDefinition: Pick<WorkflowDefinitionV1, 'starterOrigin'>;
+  };
+}>, readFallback?: () => Pick<WorkflowDefinitionV1, 'blocks'> | Readonly<{ displayTitle: string | null }>,
+  options?: Readonly<{ fallback: false }>): WorkflowDefinitionMetadataV1 | null {
   if (context.metadata) return context.metadata;
+  if (context.accepted?.authoredDefinition.starterOrigin === IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN) {
+    const objective = context.accepted.inputs.objective;
+    if (typeof objective === 'string') {
+      const title = objective.trim();
+      if (title) return { title };
+    }
+  }
+  if (options?.fallback === false) return null;
   const ref = context.source.kind === 'catalog' ? context.source.ref : null;
   if (ref !== null && Object.hasOwn(BUILTIN_WORKFLOW_TITLES_V1, ref)) {
     return { title: BUILTIN_WORKFLOW_TITLES_V1[ref as BuiltinWorkflowIdV1] };
   }
-  if (readDefinition) {
-    const definition = readDefinition();
+  if (readFallback) {
+    const definition = readFallback();
     const title = 'displayTitle' in definition ? definition.displayTitle : workflowDefinitionDisplayTitleV1(definition.blocks);
     if (title) return { title };
   }

@@ -112,7 +112,7 @@ export function createWorkflowRunDetailActions(dependencies: Readonly<{
         call('workflow.run.cancel', input, (value) => WorkflowRunControlResultV1Schema.parse(value), signal);
 
     const getRun: WorkflowRunDetailActions['getRun'] = (runId, signal, options, context) =>
-        call('workflow.run.get', WorkflowRunGetRequestV1Schema.parse({ runId, ...options, includeTriggerEventValues: true }),
+        call('workflow.run.get', WorkflowRunGetRequestV1Schema.parse({ runId, ...options, includeTriggerEventValues: true, includeDisplayMetadata: true }),
             (value) => dependencies.execute === undefined
                 ? value as WorkflowRunGetResultV1
                 : WorkflowRunGetResultV1Schema.parse(value),

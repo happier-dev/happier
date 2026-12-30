@@ -729,6 +729,8 @@ function selectCurrentSummaryProjection(
         || (incoming.summary.revision === stored.summary.revision
             && toEpochMilliseconds(incoming.summary.updatedAt) > toEpochMilliseconds(stored.summary.updatedAt))
         ? incomingSummary : stored.summary;
+    const starterOrigin = stored.summary.starterOrigin ?? incoming.summary.starterOrigin;
+    if (summary.starterOrigin !== starterOrigin) summary = { ...summary, starterOrigin };
     // Accepted Discussion routing is immutable and opened by the Action host.
     // Raw control rows omit it; equal-revision full reads can first reveal it.
     if (summary.origin.kind === 'direct') {

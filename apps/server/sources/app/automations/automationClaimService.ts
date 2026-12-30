@@ -708,6 +708,7 @@ const automationClaimCandidateSelect = {
     ...automationRunWithAutomationSelect,
     admittedPresetPlacement: true,
     managedCreationId: true,
+    starterOrigin: true,
     sourceArtifactId: true,
     visibleTeamId: true,
     automationScopeCaptured: true,

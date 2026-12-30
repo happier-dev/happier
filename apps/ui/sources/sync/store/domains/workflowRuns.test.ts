@@ -1,3 +1,4 @@
+import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } from '@happier-dev/protocol/workflows/workflowStarterOriginV1';
 import { describe, expect, it } from 'vitest';
 import { createStore } from 'zustand/vanilla';
 
@@ -99,6 +100,22 @@ function summary(input: Readonly<{
 }
 
 describe('workflow run body store', () => {
+    it('keeps an accepted starter origin across sparse and out-of-order summaries', () => {
+        const harness = createHarness();
+        const run = createWorkflowRunSummaryFixture({ id: 'experiment', revision: 2 });
+        harness.get().upsertWorkflowRuns([workflowRunRowFromSummary(run)], null);
+        harness.get().upsertWorkflowRuns([workflowRunRowFromSummary({
+            ...run, revision: 1, starterOrigin: IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN,
+        })], null);
+        expect.soft(harness.get().workflowRunsById[run.id]?.summary).toMatchObject({
+            revision: 2, starterOrigin: IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN,
+        });
+        harness.get().upsertWorkflowRuns([workflowRunRowFromSummary({ ...run, revision: 3 })], null);
+        expect(harness.get().workflowRunsById[run.id]?.summary).toMatchObject({
+            revision: 3, starterOrigin: IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN,
+        });
+    });
+
     it('retains acknowledged failure facts across delayed equal-revision summaries while accepting independent holds', () => {
         const failedAt = '2026-10-23T10:00:00.000Z';
         const unseen = createWorkflowRunSummaryFixture({ id: 'failure-seen', state: 'failed', revision: 2,

@@ -12,6 +12,7 @@ import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { StoredContentEnvelopeV1Schema } from '../automations/automationStoredContentEnvelopeV1.js';
 import { preservedBoundedNfcString } from '../strings/preservedBoundedNfcString.js';
 import { WorkflowAcceptedSnapshotListingV1Schema, WorkflowRunAcceptedContentV1Schema, WorkflowRunDisplaySummaryV1Schema, workflowRunStepNameKeyV1, type WorkflowAcceptedSnapshotListingV1, type WorkflowAcceptedSnapshotV1, type WorkflowRunAcceptedContentV1, type WorkflowRunDisplaySummaryV1 } from './workflowDefinitionV1.js';
+import { readWorkflowRunDisplayMetadataV1 } from './workflowRunDisplayMetadataV1.js';
 import { deriveWorkflowDestinationsV1 } from './workflowDestinationsV1.js';
 import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, type WorkflowBlock } from './workflowV1.js';
 import {
@@ -431,7 +432,8 @@ export function projectWorkflowRunDisplaySummaryV1(snapshot: WorkflowRunAccepted
     stepNames: projectWorkflowRunStepNamesV1(snapshot),
     targetSessionIds: listed.targetSessionIds ?? deriveWorkflowDestinationsV1({ definition: snapshot.definition,
       materializedLeaves: snapshot.materializedLeaves, originSessionId: 'origin' in snapshot ? snapshot.origin?.originSessionId : undefined }).targetSessionIds,
-    startedBy: listed.startedBy, authoredDefinition: listed.authoredDefinition, metadata: listed.metadata,
+    startedBy: listed.startedBy, authoredDefinition: listed.authoredDefinition,
+    metadata: readWorkflowRunDisplayMetadataV1({ ...listed, accepted: snapshot }, undefined, { fallback: false }),
     source: listed.source, machineId: listed.machineId, workspaceTarget: listed.workspaceTarget,
     ...(listed.origin ? { origin: listed.origin } : {}),
     ...(listed.visibleTeamId ? { visibleTeamId: listed.visibleTeamId } : {}),

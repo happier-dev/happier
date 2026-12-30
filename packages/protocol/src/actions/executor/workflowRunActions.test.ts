@@ -1,3 +1,4 @@
+import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } from '../../workflows/workflowStarterOriginV1.js';
 import { ReviewStartInputSchema } from '../../reviews/reviewStart.js';
 import {
   WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1,
@@ -1189,6 +1190,48 @@ function storedRootInvocation(snapshot: ReturnType<typeof runSnapshot>, workspac
 }
 
 describe('shared Account workflow run owner', () => {
+  it.each([
+    { kind: 'catalog', marked: true, objective: '  Reduce time to first paint  ', expected: 'Reduce time to first paint' },
+    { kind: 'inline', marked: true, objective: 'Improve dashboard throughput', expected: 'Improve dashboard throughput' },
+    { kind: 'inline', marked: true, objective: 'Improve dashboard throughput', title: 'The title I chose', expected: 'The title I chose' },
+    { kind: 'inline', marked: true, objective: '   ', expected: 'work' },
+    { kind: 'inline', marked: false, objective: 'This is an unrelated workflow', expected: 'work' },
+    { kind: 'inline', marked: true, objective: 'Already admitted', legacy: true, expected: 'work' },
+  ] as const)('uses the sealed Run title for $expected in list and detail', async test => {
+    if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
+    const { snapshot } = acceptedSnapshotResult;
+    const starter = IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN;
+    const authoredDefinition = test.marked ? { ...snapshot.authoredDefinition, starterOrigin: starter } : snapshot.authoredDefinition;
+    const acceptedSnapshot = {
+      ...snapshot,
+      authoredDefinition,
+      source: test.kind === 'catalog' ? { kind: 'catalog' as const, ref: starter, version: 1 } : { kind: 'inline' as const },
+      inputs: { objective: test.objective },
+      ...('title' in test ? { metadata: { title: test.title } } : {}),
+    };
+    const envelope = sealWorkflowRunAcceptedEnvelopesV1({ mode: 'plain', accountId: 'account-1', runId, acceptedSnapshot });
+    const displayEnvelope = 'legacy' in test
+      ? serializeWorkflowStoredContentEnvelopeV1(sealWorkflowRunDisplaySummaryStoredEnvelopeV1({
+        mode: 'plain', binding: { v: 1, purpose: 'display_summary', accountId: 'account-1', runId },
+        displaySummary: { ...projectWorkflowRunDisplaySummaryV1(acceptedSnapshot), metadata: null },
+      }))
+      : envelope.displayEnvelope;
+    const stored = runSnapshot();
+    const owner = createWorkflowAccountRunActionOwner(ownerDeps({ execute: async operation => {
+      if (operation.operation === 'list') return { runs: [stored.run],
+        acceptedEnvelopesByRunId: {}, displayEnvelopesByRunId: { [runId]: displayEnvelope }, keyCensusByRunId: { [runId]: stored.keyCensus } };
+      if (operation.operation === 'get') return { ...stored, acceptedEnvelope: envelope.acceptedEnvelope, displayEnvelope };
+      throw new Error('unexpected_storage_operation');
+    } }));
+    const page = await owner.execute({ actionId: 'workflow.run.list', input: {}, context: {} });
+    expect.soft(page.metadataByRunId[runId]).toEqual({ kind: 'available', value: { title: test.expected } });
+    const detail = await owner.execute({ actionId: 'workflow.run.get',
+      input: { runId, includeUsage: false, includeDisplayMetadata: true }, context: {} });
+    expect(detail.displayMetadata ?? readWorkflowRunDisplayMetadataV1(detail.acceptedContext, () => detail.authoredDefinition))
+      .toMatchObject({ title: test.expected });
+    expect(detail.acceptedContext.metadata ?? null).toEqual('title' in test ? { title: test.title } : null);
+  });
+
   it('refuses creating an Environment before an encrypted guest approves Start on a shared computer', async () => {
     const { encryption, census } = await currentE2eeRunAccountFixture();
     const retained = retainedRunKeyFixture(encryption);

@@ -463,7 +463,17 @@ function parseSnapshot(value: unknown) {
     keyCensus: WorkflowRunRecipientCensusResponseV1Schema.parse(parsed.keyCensus),
     rootProgress: parsed.rootProgress,
     heldProgress: parsed.heldProgress,
+    displayEnvelope: parsed.displayEnvelope,
   };
+}
+
+function readStoredRunDisplaySummary(runId: string, accountId: string, enc: WorkflowRunEncryptionV1, raw: unknown) {
+  const envelope = typeof raw === 'string' ? parseWorkflowStoredContentEnvelopeV1(raw) : null;
+  if (!envelope) throw workflowError('content_unavailable');
+  const summary = openWorkflowRunDisplaySummaryStoredEnvelopeV1({ ...openMode(enc), envelope,
+    binding: { v: 1, purpose: 'display_summary', accountId, runId } });
+  if (summary.kind !== 'available') throw workflowError(workflowStoredContentReadErrorCodeV1(summary));
+  return summary.content;
 }
 
 function readStoredAcceptedContent(runId: string, snapshot: Pick<ReturnType<typeof parseSnapshot>, 'acceptedEnvelope' | 'keyCensus'>, enc: WorkflowRunEncryptionV1) {
@@ -5493,20 +5503,17 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
                 // for Runs admitted before summaries the snapshot's listed facts.
                 // The frozen program is admitted only when this page must name
                 // authored steps or derive an older snapshot's destinations.
+                const displaySummary = rawDisplay == null ? undefined
+                  : readStoredRunDisplaySummary(run.id, census.ownerAccountId, resolved.encryption, rawDisplay);
                 let accepted: WorkflowAcceptedSnapshotListingV1;
-                let stepNames: WorkflowRunDisplaySummaryV1['stepNames'];
+                const stepNames = displaySummary?.stepNames;
                 if (acceptedOpen) {
                   const listed = openWorkflowAcceptedSnapshotListingStoredEnvelopeV1(acceptedOpen);
                   if (listed.kind !== 'available') throw workflowError(workflowStoredContentReadErrorCodeV1(listed));
                   accepted = listed.content;
                 } else {
-                  const displayEnvelope = typeof rawDisplay === 'string' ? parseWorkflowStoredContentEnvelopeV1(rawDisplay) : null;
-                  if (!displayEnvelope) throw workflowError('content_unavailable');
-                  const summary = openWorkflowRunDisplaySummaryStoredEnvelopeV1({ ...openMode(resolved.encryption), envelope: displayEnvelope,
-                    binding: { v: 1, purpose: 'display_summary', accountId: census.ownerAccountId, runId: run.id } });
-                  if (summary.kind !== 'available') throw workflowError(workflowStoredContentReadErrorCodeV1(summary));
-                  accepted = summary.content;
-                  stepNames = summary.content.stepNames;
+                  if (!displaySummary) throw workflowError('content_unavailable');
+                  accepted = displaySummary;
                 }
                 if (!historyOnly && !args.input.includeAnsweredReviews) await prepareRunRecipients(run.id, resolved.encryption, census, () => accepted.visibleTeamId, args.context.signal, readPageSubjectServerId);
                 let program: WorkflowRunAcceptedContentV1 | undefined;
@@ -5584,7 +5591,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
                   ...(workspaceTarget.project.workspaceRefId ? { workspaceRefId: workspaceTarget.project.workspaceRefId } : {}) } : undefined;
                 // Names come from this already-opened snapshot, never a mutable
                 // definition lookup. Unnamed Runs use the frozen authored step.
-                const displayMetadata = readWorkflowRunDisplayMetadataV1(accepted, () => accepted.authoredDefinition);
+                const displayed = displaySummary ?? accepted;
+                const displayMetadata = readWorkflowRunDisplayMetadataV1(displayed, () => displayed.authoredDefinition);
                 projected = displayMetadata
                   ? { kind: 'available', value: displayMetadata }
                   : null;
@@ -5793,6 +5801,9 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         result = opened.result.value;
         finalProducer = projectWorkflowFinalResultProducerV1(opened, args.input.runId);
       }
+      const displayMetadata = args.input.includeDisplayMetadata && snapshot.displayEnvelope != null
+        ? readStoredRunDisplaySummary(args.input.runId, accountId, enc, snapshot.displayEnvelope).metadata
+        : null;
       const usage = !wantsUsage
         ? undefined
         : snapshot.run.usageSummary !== undefined
@@ -5846,6 +5857,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         },
         ...(args.input.includeTriggerEventValues && accepted.triggerEventValues?.length
           ? { triggerEventValues: accepted.triggerEventValues } : {}),
+        ...(displayMetadata ? { displayMetadata } : {}),
         checkpoint,
         ...(result === undefined ? {} : { result }),
         ...(finalProducer?.kind === 'same_run' ? { finalOutputInvocationId: finalProducer.recordId } : {}),

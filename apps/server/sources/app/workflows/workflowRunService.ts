@@ -1,4 +1,4 @@
-import type { WorkflowStarterOriginV1 } from '@happier-dev/protocol/workflows/workflowStarterOriginV1';
+import { WorkflowStarterOriginV1Schema, type WorkflowStarterOriginV1 } from '@happier-dev/protocol/workflows/workflowStarterOriginV1';
 import { WORKFLOW_ADMISSION_REVIEW_SLOT_V1, isWorkflowAdmissionReviewInvocationV1, isWorkflowActionApprovalInvocationV1, workflowAdmissionReviewIdV1, type WorkflowPaidWorkObservationV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { serializeUsageCostUsd } from '@happier-dev/protocol/usage/usageMoney';
 import { readSettledPaidAutomaticWorkMonthInTx } from '@/app/usage/usageQueryService';
@@ -158,6 +158,7 @@ const workflowRunProjectionSelect = {
     id: true,
     accountId: true,
     managedCreationId: true,
+    starterOrigin: true,
     sourceArtifactId: true,
     visibleTeamId: true,
     originKind: true,
@@ -269,6 +270,7 @@ function projectRun(row: WorkflowRunRow, viewerAccountId: string = row.accountId
     // Null until a computer is assigned: skipped times, hosted jobs, and Runs still waiting for a cloud computer or failed before it existed.
     const machineId = row.assignments[0]?.machineId ?? null;
     const state = row.state as WorkflowRunState;
+    const starterOrigin = WorkflowStarterOriginV1Schema.safeParse(row.starterOrigin);
     const failureUnseen = workflowRunFailureUnseen(row, viewerAccountId);
     const interruptedFailureAt = state === "interrupted" ? workflowRunFailureAt(row, viewerAccountId) : undefined;
     const invocationAttentionRequired = state !== 'cancelled' && row.invocationAttentionRequired;
@@ -281,6 +283,7 @@ function projectRun(row: WorkflowRunRow, viewerAccountId: string = row.accountId
     return {
         id: row.id,
         sourceArtifactId: row.sourceArtifactId,
+        ...(starterOrigin.success ? { starterOrigin: starterOrigin.data } : {}),
         ownerAccountId: row.accountId,
         visibleTeamId: row.visibleTeamId,
         attentionRequired: failureUnseen || invocationAttentionRequired,
@@ -1896,7 +1899,7 @@ export async function getWorkflowRun(params: Readonly<{
     return await inReadSnapshot(async (tx) => {
         const { run: row, keyCensus } = await withWorkflowRunAccess(() => readWorkflowRunWithKeyProjectionInTx(tx,
             { actorAccountId: params.accountId, runId: params.runId, authentication: params.authentication, retainedHistory: params.retainedHistory },
-            where => tx.automationRun.findUnique({ where, select: { ...workflowRunSelect, errorMessage: true, ...workflowRunKeyFactsSelect } })));
+            where => tx.automationRun.findUnique({ where, select: { ...workflowRunSelect, workflowDisplaySummaryEnvelope: true, errorMessage: true, ...workflowRunKeyFactsSelect } })));
         const mode = keyCensus.encryptionMode;
         if (row.workflowAcceptedSnapshotEnvelope === null) {
             refuseExactPreExecutionFailure(row, keyCensus, params.accountId);
@@ -1935,7 +1938,10 @@ export async function getWorkflowRun(params: Readonly<{
             ? await tx.team.findFirst({ where: { id: keyCensus.visibleTeamId, archivedAt: null },
                 select: { sessionCreationPolicy: true } })
             : undefined;
+        const displayEnvelope = run.starterOrigin ? row.workflowDisplaySummaryEnvelope : null;
+        if (displayEnvelope !== null) assertWorkflowStoredEnvelopeOuterForMode({ raw: displayEnvelope, mode, binding: { v: 1, purpose: "display_summary", accountId: keyCensus.ownerAccountId, runId: params.runId } });
         return { run, managedCreationId: row.managedCreationId, acceptedEnvelope: row.workflowAcceptedSnapshotEnvelope, checkpointEnvelope, resultEnvelope, keyCensus,
+            ...(displayEnvelope === null ? {} : { displayEnvelope }),
             ...(pressedTeam !== undefined ? { pressedTeamPolicy: pressedTeam?.sessionCreationPolicy ?? null } : {}),
             rootProgress: projectWorkflowInvocationProgress(progress.rootsByRunId.get(row.id), keyCensus),
             heldProgress: projectWorkflowHeldProgress(progress.heldByRunId.get(row.id), progress.approvalHoldsByRunId.get(row.id) ?? [], keyCensus) };
@@ -2336,10 +2342,6 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
                 authentication: params.authentication }))
             : readWorkflowRunCandidateVisibilityInTx(tx, accountId, [filters(afterDate, afterId)], triggerAudience, params.authentication);
     };
-    const projectListRun = (row: WorkflowRunRow): WorkflowRunSummaryV1 => ({
-        ...projectRun(row, params.accountId),
-        ...(params.starterOrigin === undefined ? {} : { starterOrigin: params.starterOrigin }),
-    });
     const captureBatch = async (tx: Tx, callerScope: Prisma.AutomationRunWhereInput,
         readPageKeys: ReturnType<typeof createWorkflowRunKeyProjectionReader> | null,
         pageAfterDate: string | null, pageAfterId: string | null, remaining: number) => {
@@ -2468,7 +2470,8 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
                         const noPrivateContent = (pendingBeforeSeal || settledBeforeContent)
                             && candidate.workflowAcceptedSnapshotEnvelope == null && candidate.workflowDisplaySummaryEnvelope == null;
                         const row = { ...candidate, workflowAcceptedSnapshotEnvelope: candidate.workflowAcceptedSnapshotEnvelope ?? null,
-                            workflowDisplaySummaryEnvelope: programRequired ? null : candidate.workflowDisplaySummaryEnvelope ?? null, noPrivateContent,
+                            workflowDisplaySummaryEnvelope: programRequired && candidate.starterOrigin === null
+                                ? null : candidate.workflowDisplaySummaryEnvelope ?? null, noPrivateContent,
                             invocationAttentionRequired: attentionIds.has(candidate.id), frontierContinuationAvailable: continuation.has(candidate.id), keyCensus, rootProgress, invocationProgress, heldProgress };
                         const readable = (raw: string | null, purpose: "accepted_snapshot" | "display_summary") => {
                             if (raw === null) return null;
@@ -2497,8 +2500,8 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
                             : undefined,
                         // Each Run occupies the `runs` array and the private accepted
                         // sidecar object, so it contributes both exact members.
-                        serializeMembers: (row) => !row.keyCensus ? [JSON.stringify(projectListRun(row as WorkflowRunRow))] : [
-                            JSON.stringify(projectListRun(row as WorkflowRunRow)),
+                        serializeMembers: (row) => !row.keyCensus ? [JSON.stringify(projectRun(row as WorkflowRunRow, params.accountId))] : [
+                            JSON.stringify(projectRun(row as WorkflowRunRow, params.accountId)),
                             ...(shipsAcceptedEnvelope(row) ? [`${JSON.stringify(row.id)}:${JSON.stringify(row.workflowAcceptedSnapshotEnvelope)}`] : []),
                             ...(row.workflowDisplaySummaryEnvelope !== null ? [`${JSON.stringify(row.id)}:${JSON.stringify(row.workflowDisplaySummaryEnvelope)}`] : []),
                             `${JSON.stringify(row.id)}:${JSON.stringify(row.keyCensus)}`,
@@ -2532,7 +2535,7 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
     const workflowRows = page.rows.filter(row => row.workflowCustodyState !== null);
     return {
         ...(publicSelection ? { projection: params.projection } : {}),
-        runs: page.rows.map(row => projectListRun(row as WorkflowRunRow)),
+        runs: page.rows.map(row => projectRun(row as WorkflowRunRow, params.accountId)),
         ...(page.triggerDispositions === undefined ? {} : { triggerDispositions: page.triggerDispositions }),
         acceptedEnvelopesByRunId: Object.fromEntries(page.rows.flatMap((row) => row.keyCensus && shipsAcceptedEnvelope(row) ? [[row.id, row.workflowAcceptedSnapshotEnvelope] as const] : [])),
         ...(displayEnvelopes.length > 0 ? { displayEnvelopesByRunId: Object.fromEntries(displayEnvelopes) } : {}),

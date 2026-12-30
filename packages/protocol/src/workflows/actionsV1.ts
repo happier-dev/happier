@@ -633,6 +633,8 @@ export const WorkflowRunGetRequestV1Schema = lazyZodSchema(() => z.strictObject(
   includeUsage: z.optional(z.boolean()),
   /** Details that inspect run inputs can opt into the values sealed at admission. */
   includeTriggerEventValues: z.optional(z.boolean()),
+  /** Read the title sealed for display separately from the accepted program. */
+  includeDisplayMetadata: z.optional(z.boolean()),
 }));
 export const WorkflowRunReadStateSetRequestV1Schema = lazyZodSchema(() => z.strictObject({
   runId: WorkflowRunIdV1Schema,
@@ -906,6 +908,7 @@ export const WorkflowRunGetResultV1Schema: z.ZodMiniObject<{
     definition: typeof WorkflowDefinitionV1Schema;
     acceptedContext: typeof WorkflowRunAcceptedContextV1Schema;
     triggerEventValues: zMini.ZodMiniOptional<typeof WorkflowTriggerEventValuesV1Schema>;
+    displayMetadata: zMini.ZodMiniOptional<typeof WorkflowDefinitionMetadataV1Schema>;
     authoredDefinition: typeof WorkflowDefinitionV1Schema;
     checkpoint: zMini.ZodMiniNullable<typeof WorkflowCheckpointEnvelopeV1Schema>;
     result: zMini.ZodMiniOptional<typeof StrictJsonValueSchema>;
@@ -926,6 +929,7 @@ export const WorkflowRunGetResultV1Schema: z.ZodMiniObject<{
   acceptedContext: WorkflowRunAcceptedContextV1Schema,
   /** Exact qualified values selected by the accepted definition. */
   triggerEventValues: z.optional(WorkflowTriggerEventValuesV1Schema),
+  displayMetadata: z.optional(WorkflowDefinitionMetadataV1Schema),
   /** Authenticated authored source before role/selection materialization; used for semantic rejoin. */
   authoredDefinition: WorkflowDefinitionV1Schema,
   checkpoint: zMini.nullable(WorkflowCheckpointEnvelopeV1Schema),
