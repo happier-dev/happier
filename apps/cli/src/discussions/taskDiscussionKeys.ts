@@ -4,7 +4,7 @@ import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } 
 import type { DiscussionSummaryV1 } from '@happier-dev/protocol/discussions/models';
 import { DiscussionListResponseV1Schema, DiscussionMessagesResponseV1Schema, type DiscussionCreateRequestV1 } from '@happier-dev/protocol/discussions/api';
 import { bindDiscussionActionHttpRequestV1 } from '@happier-dev/protocol/actions/discussionActionFamily';
-import { deriveDiscussionIdV1 } from '@happier-dev/protocol/discussions/sealedIdentityV1';
+import { deriveDiscussionIdV1, isHomePublicReviewDiscussionV1 } from '@happier-dev/protocol/discussions/sealedIdentityV1';
 import axios from '@/api/client/credentialAxios';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1 } from '@happier-dev/protocol/tasks/entryRefV1';
@@ -73,7 +73,7 @@ export async function admitCliDiscussionForMutation(params: Readonly<{
   readMessages?: (bound: ReturnType<typeof bindDiscussionActionHttpRequestV1>) => Promise<unknown>;
 }>): Promise<void> {
   const { credentials, row, serverUrl, signal } = params;
-  if (row.encryptionMode !== 'plain' || row.publicReviewLinkV1) return;
+  if (row.encryptionMode !== 'plain' || isHomePublicReviewDiscussionV1(row)) return;
   try {
     admitOwnItemPlainMode({ own: params.ownRequester !== false && row.ownerAccountId === readAccountIdFromToken(credentials.token),
       custody: readAccountE2eeCustody(credentials) });

@@ -127,6 +127,7 @@ describe("W83 Network Wire Compression & Conditional 304 P7 (UI)", () => {
         };
 
         const adapter = createDiscussionActionAdapter({
+            accountE2eeCustody: 'absent',
             scope: { serverId: "home-a", accountId: "acct-a" },
             request,
             accountMode: "plain",

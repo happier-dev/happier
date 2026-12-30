@@ -112,7 +112,7 @@ async function mount(route: Parameters<typeof serveAccountHomes>[0]['route'], en
         discussionAction: async args => {
             const account = await captureLazyActionAccountContext(lifetime.scope.serverId);
             try {
-                return await createDiscussionActionAdapter({ scope: lifetime.scope, request: account.request,
+                return await createDiscussionActionAdapter({ accountE2eeCustody: 'absent', scope: lifetime.scope, request: account.request,
                     accountMode: 'plain', encryption: null, availability: 'available', assertCurrent: account.assertCurrent })(args);
             } finally { account.dispose(); }
         },

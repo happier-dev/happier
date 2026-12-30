@@ -18,7 +18,7 @@ const profile = (id: string) => ({ id, name: id, firstName: id, lastName: null, 
 describe('registered Discussion candidate Action', () => {
     it('searches the captured Account directory through the real executor and preserves its continuation', async () => {
         const requests: string[] = [];
-        const action = createDiscussionActionAdapter({ scope, availability: 'available', encryption: null,
+        const action = createDiscussionActionAdapter({ accountE2eeCustody: 'absent', scope, availability: 'available', encryption: null,
             request: async path => {
                 requests.push(path);
                 return Response.json({ users: [profile('alice'), profile('bob')], nextCursor: 'people-next' });
@@ -40,7 +40,7 @@ describe('registered Discussion candidate Action', () => {
         const requests: Readonly<{ path: string; body: unknown }>[] = [];
         const roster = { discussionId: 'discussion', ownerAccountId: 'alice', access: 'owner', grants: [],
             participants: [{ participant: { kind: 'session', sessionId: 'joined' }, answerPolicy: 'when_addressed', createdAt: 1 }] };
-        const action = createDiscussionActionAdapter({ scope, availability: 'available', encryption: null,
+        const action = createDiscussionActionAdapter({ accountE2eeCustody: 'absent', scope, availability: 'available', encryption: null,
             request: async (path, init) => {
                 requests.push({ path, body: init?.body ? JSON.parse(String(init.body)) : undefined });
                 if (path.endsWith('/participants')) return Response.json(roster);
@@ -65,7 +65,7 @@ describe('registered Discussion candidate Action', () => {
 
     it('refuses denied and foreign-Home reads before offering directory data and preserves cancellation', async () => {
         const requests: string[] = [];
-        const action = createDiscussionActionAdapter({ scope, availability: 'available', encryption: null,
+        const action = createDiscussionActionAdapter({ accountE2eeCustody: 'absent', scope, availability: 'available', encryption: null,
             request: async path => { requests.push(path); return Response.json({ error: 'discussion_read_denied' }, { status: 403 }); } });
         const executor = createActionExecutor(createActionExecutorBoundaryFixture({ discussionAction: action }));
         const actionId = ActionIdSchema.parse('discussion.candidates.list');
@@ -85,7 +85,7 @@ describe('registered Discussion candidate Action', () => {
 
     it('projects supplied ordinary model selections without discovering, probing or starting anything', async () => {
         const requests: string[] = [];
-        const action = createDiscussionActionAdapter({ scope, availability: 'available', encryption: null,
+        const action = createDiscussionActionAdapter({ accountE2eeCustody: 'absent', scope, availability: 'available', encryption: null,
             request: async path => { requests.push(path); throw new Error('Unexpected network read'); } });
         const option = { label: 'Chosen model', selection: { kind: 'model', launch: {
             executionTarget: { serverId: scope.serverId, machineId: 'machine' }, directory: { kind: 'path', path: '/work' },

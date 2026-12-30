@@ -241,6 +241,7 @@ describe("W87 Network Wire Pass #5 (single-owner httpConditionalCache across Art
 
         const makeFreshAdapter = (serverId: string, accountId: string) =>
             createDiscussionActionAdapter({
+                accountE2eeCustody: 'absent',
                 scope: { serverId, accountId },
                 request: (path, init) => backing(path, init), // brand-new closure every call!
                 accountMode: "plain",

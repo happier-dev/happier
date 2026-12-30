@@ -2399,6 +2399,36 @@ describe('Home Discussion resource transport', () => {
     expect(titles).toEqual(renamed);
   });
 
+  it.each([
+    { reviewId: discussionId, refused: true },
+    { reviewId: `task-discussion-external-${'a'.repeat(64)}`, refused: true },
+    { reviewId: 'task-discussion-task-cm0cqktrl000108l87z45fbpg', refused: true },
+    { reviewId: 'home-review-1', refused: false },
+  ])('admits a plain review according to its Discussion identity ($reviewId)', async ({ reviewId, refused }) => {
+    const discussion = DiscussionSummaryV1Schema.parse({ ...wireSummary(), id: reviewId,
+      publicReviewLinkV1: { artifactId: 'document-1', shareId: 'share-1', everyoneSeesComments: true } });
+    const writes: unknown[] = [];
+    axiosRequest.mockImplementation(async (request: { url: string; method: string; data?: string }) => {
+      if (request.method === 'GET') return { status: 200, data: { discussion } };
+      const body = DiscussionPostRequestV1Schema.parse(JSON.parse(request.data!));
+      writes.push(body);
+      return { status: 200, data: { message: { ...wireMessage(), discussionId: reviewId,
+        localId: body.localId, seq: 2, content: body.content }, messageSeq: 2 } };
+    });
+
+    const result = await action({ credentials })({
+      actionId: 'discussion.post', input: { discussionId: reviewId, localId: 'reply', content }, context,
+    });
+
+    if (refused) {
+      expect(result).toMatchObject({ ok: false, errorCode: 'account_mode_downgrade_unverified' });
+      expect(writes).toHaveLength(0);
+    } else {
+      expect(result).toMatchObject({ message: { content } });
+      expect(writes).toHaveLength(1);
+    }
+  });
+
   it('refuses a plain row when retrying creation of a shared encrypted Discussion', async () => {
     const { caller, homeId, currentnessResponse } = await discussionCreateFixture('e2ee');
     const writes: unknown[] = [];

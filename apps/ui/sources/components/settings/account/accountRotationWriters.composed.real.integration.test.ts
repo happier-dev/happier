@@ -481,7 +481,7 @@ async function exerciseWriters(accountId: string, credentials: AuthCredentials,
             discussionId, principal: { kind: 'account', accountId: viewer.accountId }, accessLevel: 'view',
         });
         expect(granted).toMatchObject({ changed: true });
-        const viewerAdapter = createDiscussionActionAdapter({ scope: { accountId: viewer.accountId, serverId: homeId },
+        const viewerAdapter = createDiscussionActionAdapter({ accountE2eeCustody: 'absent', scope: { accountId: viewer.accountId, serverId: homeId },
             serverIdentityId: homeId, request: viewerRequest, accountMode: 'e2ee', encryption: viewerEncryption, availability: 'available' });
         expect(await viewerAdapter({ actionId: 'discussion.get', context, input: { discussionId } }))
             .toMatchObject({ discussion: { id: discussionId, title: 'After enrollment' } });
@@ -966,7 +966,7 @@ it('edits an older Artifact and Discussion after the owner replaced their recove
     const encryption = await createEncryptionFromAuthCredentials(newcomer.credentials);
     expect((await fetchArtifactWithBodyFromApi({ credentials: newcomer.credentials, request, serverId: homeId, encryption, artifactId,
         artifactDataKeys: new Map(), fresh: true, prepareRecipientKeys: false }))?.body).toBe(documentBody('Edited content'));
-    const read = await createDiscussionActionAdapter({ scope: { accountId: newcomer.accountId, serverId: homeId }, serverIdentityId: homeId, request,
+    const read = await createDiscussionActionAdapter({ accountE2eeCustody: 'absent', scope: { accountId: newcomer.accountId, serverId: homeId }, serverIdentityId: homeId, request,
         accountMode: 'e2ee', encryption, availability: 'available' })({ actionId: 'discussion.read', context, input: { discussionId } });
     expect((read as { messages: { content: unknown }[] }).messages.map(message => message.content)).toEqual(
         expect.arrayContaining([text('Older message'), text('Later message')]));
@@ -1040,6 +1040,7 @@ it.each(['Artifact', 'Task', 'Discussion'] as const)('delivers an owed %s key on
     const context = { surface: 'ui' as const, serverId: homeId };
     const title = 'Shared before the App returned';
     const discussion = async (account: SignedInAccount) => createDiscussionActionAdapter({
+        accountE2eeCustody: 'absent',
         scope: { accountId: account.accountId, serverId: homeId }, serverIdentityId: homeId,
         request: requestFor(account.credentials), accountMode: 'e2ee',
         encryption: await createEncryptionFromAuthCredentials(account.credentials), availability: 'available',

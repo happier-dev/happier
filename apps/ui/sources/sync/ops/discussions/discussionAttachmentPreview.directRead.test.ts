@@ -273,6 +273,7 @@ describe('Discussion inline attachment preview direct read (real SQLite + Fastif
 
         const seedExecute = (attachmentSource: { reference: BinaryBlobReferenceV1; bytes: Uint8Array; name: string }) =>
             createDiscussionActionAdapter({
+                accountE2eeCustody: 'absent',
                 scope,
                 serverIdentityId: homeId,
                 accountMode: 'e2ee',
@@ -454,6 +455,7 @@ describe('Discussion inline attachment preview direct read (real SQLite + Fastif
 
         const makeOwnerAdapter = (attachmentSource?: { reference: BinaryBlobReferenceV1; bytes: Uint8Array; name: string }) =>
             createDiscussionActionAdapter({
+                accountE2eeCustody: 'absent',
                 scope: { serverId: 'disc-sec', accountId: owner.id },
                 serverIdentityId: homeId,
                 accountMode: 'e2ee',
@@ -637,6 +639,7 @@ describe('Discussion inline attachment preview direct read (real SQLite + Fastif
         const coldRef = makeReference(coldBytes);
         const makeSeed = (attachmentSource: { reference: BinaryBlobReferenceV1; bytes: Uint8Array; name: string }) =>
             createDiscussionActionAdapter({
+                accountE2eeCustody: 'absent',
                 scope: { serverId: 'disc-cold', accountId: owner.id },
                 serverIdentityId: homeId,
                 accountMode: 'e2ee',
@@ -759,6 +762,7 @@ describe('Discussion inline attachment preview direct read (real SQLite + Fastif
         const coldRef = makeReference(coldBytes);
         const makeSeed = (attachmentSource: { reference: BinaryBlobReferenceV1; bytes: Uint8Array; name: string }) =>
             createDiscussionActionAdapter({
+                accountE2eeCustody: 'absent',
                 scope: { serverId: 'disc-policy', accountId: owner.id },
                 serverIdentityId: homeId,
                 accountMode: 'e2ee',

@@ -29,7 +29,7 @@ import { createUiTaskResourceOptions } from '@/sync/domains/todos/taskResourceTr
 import { createUiTaskResourceCrypto } from '@/sync/encryption/taskResourceCrypto';
 import { DiscussionAccessRecipientCensusResponseV1Schema, DiscussionRecipientKeyEnvelopeCommitResponseV1Schema } from '@happier-dev/protocol/discussions/access';
 import type { ItemRecipientAdmissionV1, ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
-import { admitCreatedDiscussionRecipientsV1, admitDiscussionRecipientsV1, deriveDiscussionIdV1, readDiscussionTitleV1 } from '@happier-dev/protocol/discussions/sealedIdentityV1';
+import { admitCreatedDiscussionRecipientsV1, admitDiscussionRecipientsV1, deriveDiscussionIdV1, isHomePublicReviewDiscussionV1, readDiscussionTitleV1 } from '@happier-dev/protocol/discussions/sealedIdentityV1';
 import { runResourceRecipientKeyPreparationV1, sealResourceRecipientKeyEnvelopesV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1, DiscussionCreateInputV1Schema, DiscussionCreateResultV1Schema, DiscussionDetailsResultV1Schema, DiscussionListResultV1Schema, DiscussionOpenedMessageV1Schema, DiscussionOpenedSummaryV1Schema, DiscussionPostInputV1Schema, DiscussionPostResultV1Schema, DiscussionReadInputV1Schema, DiscussionReadResultV1Schema, DiscussionReadStateResultV1Schema, DiscussionRenameInputV1Schema, type DiscussionActionInputV1ById } from '@happier-dev/protocol/discussions/actions';
 import { DiscussionMessageContentV1Schema, DiscussionMessageContentV1StoredSchema, DiscussionTitleV1Schema, type DiscussionTitleV1, readDiscussionMentionedParticipantIdsV1, readDiscussionAttachmentReferencesV1, isDiscussionArtifactEditProposalContentV1 } from '@happier-dev/protocol/discussions/content';
@@ -131,7 +131,6 @@ type AdapterOptions = Readonly<{
     encryption: DiscussionAccountEncryption | null;
     resolveEncryption?: () => Promise<DiscussionAccountEncryption | null>;
     resolveCreationCrypto?: () => Promise<CreationCrypto>;
-    accountE2eeCustody?: AccountE2eeCustody;
     readSourceArtifactRecipients?: ReturnType<typeof createArtifactAccessApi>['readRecipients'];
     createTaskOptions?: () => TaskResourceClientOptionsV1;
     /** This person's own record of whom they chose. Read only when somebody still waits for a key. */
@@ -144,6 +143,8 @@ type AdapterOptions = Readonly<{
     assertCurrent?: () => void;
     conditionalCacheOwner?: object;
 }>;
+type MutationAdapterOptions = AdapterOptions & Readonly<{ accountE2eeCustody: AccountE2eeCustody }>;
+
 function failure(errorCode: string) { return { ok: false as const, errorCode, error: errorCode }; }
 function refusal(code: string): Error & { code: string } { return Object.assign(new Error(code), { code }); }
 
@@ -260,10 +261,10 @@ async function readTransportJson(options: AdapterOptions, path: string, method: 
         }
     }
 }
-async function openDiscussionForMutation(options: AdapterOptions, row: DiscussionSummaryV1, signal?: AbortSignal) {
-    if (row.encryptionMode === 'plain' && !row.publicReviewLinkV1) {
+async function openDiscussionForMutation(options: MutationAdapterOptions, row: DiscussionSummaryV1, signal?: AbortSignal) {
+    if (row.encryptionMode === 'plain' && !isHomePublicReviewDiscussionV1(row)) {
         try {
-            admitOwnItemPlainMode({ own: row.ownerAccountId === options.scope.accountId, custody: options.accountE2eeCustody ?? 'absent' });
+            admitOwnItemPlainMode({ own: row.ownerAccountId === options.scope.accountId, custody: options.accountE2eeCustody });
         } catch (error) {
             if (!isAccountModeDowngradeUnverifiedError(error) || !await isPlainItemCommentDiscussionV1(row, async () => {
                 const { messages } = DiscussionMessagesResponseV1Schema.parse(await readJson(options, 'discussion.read',
@@ -275,7 +276,7 @@ async function openDiscussionForMutation(options: AdapterOptions, row: Discussio
     return resourceKey(options, row);
 }
 
-async function readMutationKey(options: AdapterOptions, discussionId: string, signal?: AbortSignal, taskThread?: DiscussionSummaryV1 | null) {
+async function readMutationKey(options: MutationAdapterOptions, discussionId: string, signal?: AbortSignal, taskThread?: DiscussionSummaryV1 | null) {
     const held = options.mutationKeyContext;
     const usable = held?.id === discussionId && held.keyReadiness
         && (held.encryptionMode === 'plain'
@@ -455,7 +456,7 @@ function equality(key: ResourceDataKey, canonicalIntent: string) {
 }
 
 /** One host adapter; grants stay server-owned and content uses the Discussion's own key. */
-export function createDiscussionActionAdapter(options: AdapterOptions): DiscussionAction {
+export function createDiscussionActionAdapter(options: MutationAdapterOptions): DiscussionAction {
     const execute: DiscussionAction = async ({ actionId, input, context, signal, shares }) => {
         if (options.availability === 'unavailable') return failure('unsupported_action');
         if (context.serverId && !areServerProfileIdentifiersEquivalent(context.serverId, options.scope.serverId)) return failure('discussion_not_found');
@@ -605,7 +606,7 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                         const taskOwnerId = internalTask && ownAccountId ? internalTaskOwnerAccountIdV1(internalTask, ownAccountId) : null;
                         const foreignTask = taskOwnerId !== null && taskOwnerId !== ownAccountId && retained.ownerAccountId === taskOwnerId;
                         const ownsRequest = !foreignTask;
-                        admitOwnItemPlainMode({ own: ownsRequest, custody: options.accountE2eeCustody ?? 'absent' });
+                        admitOwnItemPlainMode({ own: ownsRequest, custody: options.accountE2eeCustody });
                     }
                     key = await resourceKey(options, retained);
                 }
@@ -930,6 +931,7 @@ function discussionAccountOptions(account: LazyActionAccountContext) {
         encryption: null,
         assertCurrent: () => account.assertCurrent(),
         resolveEncryption: () => resolveAccountContextEncryption(account),
+        accountE2eeCustody: readAccountE2eeCustody(account.credentials),
     };
 }
 
@@ -962,7 +964,6 @@ export async function executeDiscussionActionInAccountContext(account: LazyActio
     account.assertCurrent();
     const options = discussionAccountOptions(account);
     return createDiscussionActionAdapter({ ...options, availability, attachmentSources, mutationKeyContext,
-        accountE2eeCustody: readAccountE2eeCustody(account.credentials),
         readSourceArtifactRecipients: createArtifactAccessApi(account.credentials, { serverId: account.serverId, request: account.request }).readRecipients,
         createTaskOptions: () => createUiTaskResourceOptions({ ...options.scope, credentials: account.credentials,
             request: account.request, signal: args.signal, requireCurrent: () => account.assertCurrent(),
@@ -985,9 +986,7 @@ export async function executeDiscussionActionInAccountContext(account: LazyActio
  */
 export async function openDiscussionContentInAccountContext(account: LazyActionAccountContext, discussionId: string, signal?: AbortSignal) {
     account.assertCurrent();
-    const key = await readMutationKey({ scope: { serverId: account.serverId, accountId: account.accountId },
-        serverIdentityId: account.serverIdentityId, request: lendHttpConditionalTransportScope((path: string, init?: RequestInit) => account.request(path, init, { retry: 'none' }), account.request),
-        encryption: null, availability: 'available', assertCurrent: () => account.assertCurrent(),
+    const key = await readMutationKey({ ...discussionAccountOptions(account), availability: 'available',
         resolveEncryption: async () => (await account.resolveAccountEncryption(signal)).encryption }, discussionId, signal);
     account.assertCurrent();
     return key ? createDiscussionStoredContentCodec(key) : null;
@@ -1042,7 +1041,7 @@ export type DiscussionPostOutcome = Exclude<DiscussionClientOutcome<DiscussionPo
     | (DiscussionClientFailure & Readonly<{ stage?: 'participant_invitation' | 'participant_restart' }>);
 
 async function mutateDiscussionMessageReaction(
-    options: AdapterOptions,
+    options: MutationAdapterOptions,
     discussionId: string,
     messageId: string,
     change: MessageReactionChangeV1,
