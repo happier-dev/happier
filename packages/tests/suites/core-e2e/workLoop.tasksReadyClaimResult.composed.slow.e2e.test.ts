@@ -1,19 +1,35 @@
 import { randomUUID } from 'node:crypto';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { createActionExecutor } from '@happier-dev/protocol';
+import {
+  createActionExecutor,
+  ExecutionRunGetResponseSchema,
+  ExecutionRunStartResponseSchema,
+  ExecutionRunWaitResultSchema,
+} from '@happier-dev/protocol';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import {
+  InternalTaskCreateOutputSchema,
   InternalTaskDeleteOutputSchema,
   InternalTaskListOutputSchema,
   InternalTaskMutationOutputSchema,
   InternalTaskReadOutputSchema,
 } from '@happier-dev/protocol/actions/internalTaskActions';
+import { SessionTranscriptGetSemanticSuccessSchema } from '@happier-dev/protocol/actions/specs/session/transcript';
+import { WorkflowEventsListOutputV1Schema } from '@happier-dev/protocol/actions/specs/workflowEvents';
+import { PluginEventAutomationSetupResultV1Schema } from '@happier-dev/protocol/automations/automationEventSetupResultV1';
+import { WorkflowRunListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowTriggerListResultV1Schema, WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { TranscriptRawRecordV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { connectUiTriageActionClient } from '@happier-tests/ui-action-client';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { createCliActionDeps } from '../../../../apps/cli/src/session/actions/createCliActionDeps';
+import { readWorkerResult } from '../../../../apps/ui/sources/components/sessions/work/readWorkerResult';
+import { pushRuntimeFetchOverlay } from '../../../../apps/ui/sources/utils/system/runtimeFetch';
+import type { RecordedHttpProxyRequest } from '../../src/testkit/httpRequestRecordingProxy';
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { createIsolatedFakeClaudeControlShim, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
 import { repoRootDir } from '../../src/testkit/paths';
@@ -23,6 +39,8 @@ import { fetchMessagesPage, maxMessageSeq } from '../../src/testkit/sessions';
 import { addFriend, setUsername } from '../../src/testkit/socialFriends';
 import { waitFor } from '../../src/testkit/timing';
 
+const workflowFeatures = { HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1', HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' };
+const isKvWrite = (request: RecordedHttpProxyRequest) => request.method === 'POST' && request.path === '/v1/kv';
 const testDir = createRunDirs({ runLabel: 'work-loop-durable-tasks' }).testDir('ready-claim-result');
 let database: Awaited<ReturnType<typeof startDatabaseWorkbenchPostgres>> | undefined;
 let fixture: Awaited<ReturnType<typeof startProjectDaemonFixture>> | undefined;
@@ -32,8 +50,9 @@ let claimRace: { path: string; writes: number; gate: PromiseWithResolvers<void> 
 beforeAll(async () => {
   database = await startDatabaseWorkbenchPostgres({ preloadStatistics: false });
   fixture = await startProjectDaemonFixture({ testDir, dbProvider: 'postgres',
-    serverEnv: { DATABASE_URL: database.homeDatabaseUrl, SERVER_ROLE: 'api' },
+    serverEnv: { DATABASE_URL: database.homeDatabaseUrl, SERVER_ROLE: 'api', ...workflowFeatures },
     personActionSurface: 'coreAction', observeActionRequests: true, advertiseRequestObservationEndpoint: true,
+    requestObservation: { captureRequestBody: isKvWrite },
     beforeHttpRequest: async request => {
       const race = claimRace;
       if (!race || request.method !== 'PUT' || request.path !== race.path) return;
@@ -366,3 +385,222 @@ it('reopens moved, paused and reparented Tasks through the App while keeping a s
     expect(await reopened.read(remaining.waitingId)).toMatchObject({ todo: { readiness: { ready: false } } });
   });
 }, 720_000);
+
+it('takes only the open part of saved live Work through Ready Automation after a lost reply', async ({ onTestFailed, signal }) => {
+  const home = fixture;
+  if (!home) throw new Error('Task fixture did not start');
+  const account = await home.createAccount('save-live-work');
+  const root = repoRootDir();
+  const release = join(testDir, 'release-working-part');
+  const native = await createIsolatedFakeClaudeControlShim({
+    testDir: join(testDir, 'save-live-work'), scenario: 'delegate-json', runtimeContinuityReleaseFile: release,
+    captureEnvironmentKeys: [], logFullStdin: true,
+  });
+  const machine = await home.enrollDaemon(account, {
+    env: { HAPPIER_CLAUDE_PATH: native.executablePath, ...workflowFeatures },
+    cliLaunchSpec: { command: process.execPath, cwd: root,
+      args: ['--import', join(root, 'packages/cli-common/registerSourceRuntime.mjs'), join(root, 'apps/cli/src/index.ts')] },
+  });
+  const lead = await home.assertKnownGoodSessionControl(account, machine);
+  let checkpoint = 'open the Ready subscription';
+  onTestFailed(() => { console.error(`Save Work journey checkpoint: ${checkpoint}`); });
+
+  const project = { machineId: machine.target.machineId, directory: machine.workspaceDir };
+  const act = async (actionId: ActionId, input: unknown, targeted = false) => {
+    const response = await account.execute(actionId, input, { presentUserConfirmation: { actionId },
+      ...(targeted ? { externalActionTarget: { kind: 'machine', machineId: project.machineId, project } } : {}) });
+    if (!response.ok) throw createActionExecuteFailureError(response);
+    return response.result;
+  };
+  const catalog = WorkflowEventsListOutputV1Schema.parse(await act('workflow.events.list', machine.target));
+  const event = catalog.events.find(({ event }) =>
+    event.identity.pluginId === 'happier.triage' && event.identity.localId === 'task-ready');
+  if (!event?.observationBinding) throw new Error('Task Ready event is unavailable');
+  const source = PluginEventAutomationSetupResultV1Schema.parse(await act('action.invoke', {
+    action: event.setupAction.identity, expectedContributorOccurrenceId: event.setupAction.occurrenceId,
+    input: { v: 1, serverId: home.serverId },
+  }, true));
+  const eventValue = (field: string) => ({ kind: 'trigger_event', event: event.event.identity, path: ['task', field] });
+  const address = { taskId: eventValue('taskId'), ownerAccountId: eventValue('ownerAccountId') };
+  const linked = await account.executeAsPerson('workflow.trigger.add', {
+    target: { kind: 'inline', definition: { version: 1,
+      defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+      blocks: [
+      { kind: 'step', id: 'acquire', document: { text: '', references: [], attachments: [] },
+        input: [], inputMode: 'none', result: { kind: 'text' }, execution: { conversation: { kind: 'fresh' } } },
+      { kind: 'action', id: 'read', actionId: 'tasks.internal.read', input: address },
+      { kind: 'action', id: 'take', actionId: 'tasks.internal.transition',
+        execution: { conversation: { kind: 'from_step', producer: { blockId: 'acquire', scope: { kind: 'current' } } } },
+        input: { ...address, state: { kind: 'literal', value: 'started' }, claim: { kind: 'literal', value: { kind: 'take' } },
+          expectedVersion: { kind: 'result', producer: { blockId: 'read', scope: { kind: 'current' } }, path: ['todo', 'version'] } } },
+    ] } },
+    project,
+    trigger: {
+      kind: 'pluginEvent', enabled: true, eventRef: event.event.identity,
+      sourceInstanceId: source.sourceInstanceId, sourceContractVersion: source.sourceContractVersion,
+      sourceConfig: source.sourceConfig, displayLabel: source.displayLabel,
+      observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: event.observationBinding.materializationRef },
+      filter: null, maximumObservationAgeMs: null,
+    },
+  });
+  if (!linked.ok) throw createActionExecuteFailureError(linked);
+  const trigger = WorkflowTriggerWriteResultV1Schema.parse(linked.result);
+  const { automationId } = trigger.set;
+  await waitFor(async () => {
+    const snapshot = WorkflowTriggerListResultV1Schema.parse(await act('workflow.trigger.list', { automationId, triggerId: trigger.triggerId }));
+    const row = snapshot.sets.flatMap(set => set.triggers).find(row => row.id === trigger.triggerId);
+    return row?.kind === 'pluginEvent' && row.sourceStatus?.state === 'observing';
+  }, { context: 'Ready Automation is observing before Save', failFast: true });
+  const history = async () => WorkflowRunListResultV1Schema.parse(await act('workflow.run.list', {
+    automationId, triggerId: trigger.triggerId, includeTriggerDispositions: true,
+  }));
+  const proxy = home.requestProxy;
+  if (!proxy) throw new Error('Task HTTP recording is unavailable');
+  const saveWrites = (request: RecordedHttpProxyRequest) =>
+    isKvWrite(request) && request.body?.text.includes('"key":"todo.plan-');
+
+  const connect = async () => {
+    const client = await connectUiTriageActionClient({
+      ...home.personActionConnection, accountSecret: account.auth.accountSigningSeed, withAccountLifecycle: true,
+    });
+    ui = client;
+    await waitFor(() => client.isAccountReady(), { context: 'signed-in App can read Work Tasks' });
+    return { client, invoke: async (actionId: ActionId, input: unknown) => {
+      const result = await client.executeConfirmed(actionId, input, {
+        surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+        serverId: client.serverId, serverIdentityId: home.serverId, defaultSessionId: lead.sessionId, signal,
+      });
+      if (!result.ok) throw createActionExecuteFailureError(result);
+      return result.result;
+    } };
+  };
+  try {
+    checkpoint = 'start real helpers and read the returned report from the lead transcript';
+    const desktop = await connect();
+    await desktop.invoke('follow.preferences.set', { runReportPolicy: { preset: 'everything' } });
+    const start = async (instructions: string) => ExecutionRunStartResponseSchema.parse(await desktop.invoke('execution.run.start', {
+      sessionId: lead.sessionId, intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+      instructions, notifyParentOnCompletion: true, permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+    })).runId;
+    const working = await start('DAEMON_RUNTIME_CONTINUITY_HOLD_BEFORE_RECEIPT_WORK: keep the first part open.');
+    await waitForFakeClaudeUserText(native.logPath, text => text.includes('DAEMON_RUNTIME_CONTINUITY_HOLD_BEFORE_RECEIPT_WORK'));
+    const returned = await start('Write the checked report for the second part.');
+    expect(ExecutionRunWaitResultSchema.parse(await desktop.invoke('execution.run.wait', {
+      sessionId: lead.sessionId, runId: returned, condition: 'terminal', timeoutSeconds: 60,
+    }))).toMatchObject({ ok: true, status: 'succeeded' });
+
+    const attempt = (runId: string) => ({ sessionId: lead.sessionId, runId });
+    const stillWorking = ExecutionRunGetResponseSchema.parse(await desktop.invoke('execution.run.get', attempt(working)));
+    expect(stillWorking.run.status).toBe('running');
+    const readReport = async () => {
+      const { items } = SessionTranscriptGetSemanticSuccessSchema.parse(await desktop.invoke('session.transcript.get', {
+        sessionId: lead.sessionId, scope: 'main', includeEvents: true, includeRaw: true,
+      }));
+      for (const item of items) {
+        const row = TranscriptRawRecordV1Schema.safeParse(item.raw);
+        if (!row.success || row.data.role !== 'agent') continue;
+        const { content } = row.data;
+        const event = content.type === 'event' ? content.data
+          : content.type === 'acp' && content.data.type === 'event' ? content.data.data : undefined;
+        if (!event || typeof event !== 'object' || !('type' in event) || event.type !== 'worker-update') continue;
+        const { update } = event;
+        if (update.workerKind === 'execution_run' && update.workerId === returned && update.ownerState === 'succeeded') {
+          return readWorkerResult(update).text;
+        }
+      }
+    };
+    let report: string | undefined;
+    await waitFor(async () => Boolean(report = await readReport()), {
+      context: 'the returned helper report is committed in the lead transcript', failFast: true,
+    });
+    if (!report) throw new Error('The returned helper has no report');
+
+    // Submit the Work payload from owner facts without mounting the App's activity roster.
+    const workingKey = `run:${working}`;
+    const returnedKey = `run:${returned}`;
+    const openKey = 'release-notes';
+    const plan = {
+      sessionId: lead.sessionId,
+      source: { kind: 'session_work' as const, id: workingKey },
+      tasks: [
+        { id: workingKey, title: 'Build the first part', work: { state: 'working', attempt: attempt(working) } },
+        { id: returnedKey, title: 'Check the second part', work: { state: 'returned', attempt: attempt(returned), report } },
+        { id: openKey, title: 'Add release notes' },
+      ],
+    };
+    expect((await history()).runs).toHaveLength(0);
+
+    checkpoint = 'lose the successful Save reply and Check on the submitting App';
+    let lostReply = false;
+    const restoreTransport = pushRuntimeFetchOverlay(next => async (input, init) => {
+      const response = await next(input, init);
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (!lostReply && init?.method === 'POST' && url.pathname === '/v1/kv'
+        && typeof init.body === 'string' && init.body.includes('"key":"todo.plan-') && response.status === 200) {
+        lostReply = true;
+        await response.body?.cancel();
+        throw new TypeError('fetch failed');
+      }
+      return response;
+    });
+    try {
+      const saved = InternalTaskCreateOutputSchema.parse(await desktop.invoke('tasks.internal.create', { plan }));
+      expect(lostReply, 'the real successful Home reply was discarded at the App transport').toBe(true);
+      expect(saved).toMatchObject({ status: 'uncertain' });
+    } finally {
+      restoreTransport();
+    }
+    const checked = InternalTaskReadOutputSchema.parse(await desktop.invoke('tasks.internal.read', { plan }));
+    if (checked.status !== 'plan_applied' || !checked.jobTaskId) throw new Error(`Check failed: ${JSON.stringify(checked)}`);
+    expect(checked.tasks.map(row => row.planTaskId)).toEqual(plan.tasks.map(task => task.id));
+    expect(proxy.count(saveWrites)).toBe(1);
+
+    checkpoint = 'save the same stable helper addresses from a fresh App';
+    await desktop.client.close();
+    ui = undefined;
+    const phone = await connect();
+    const replay = InternalTaskCreateOutputSchema.parse(await phone.invoke('tasks.internal.create', { plan }));
+    expect(replay).toEqual({ ...checked, alreadySaved: plan.tasks.map(task => task.id) });
+    expect(proxy.count(saveWrites)).toBe(1);
+    const read = async (taskId: string) => {
+      const result = InternalTaskReadOutputSchema.parse(await phone.invoke('tasks.internal.read', { taskId }));
+      if (result.status !== 'applied') throw new Error(`Could not open ${taskId}: ${JSON.stringify(result)}`);
+      return result.todo;
+    };
+    const partId = (key: string) => {
+      const row = checked.tasks.find(task => task.planTaskId === key);
+      if (!row) throw new Error(`Check omitted ${key}`);
+      return row.taskId;
+    };
+    const openTaskId = partId(openKey);
+
+    checkpoint = 'observe exactly one Workflow take and both untouched attempts';
+    let automationRunId: string | undefined;
+    await waitFor(async () => {
+      const { runs } = await history();
+      expect(runs.length).toBeLessThanOrEqual(1);
+      automationRunId = runs[0]?.id;
+      return automationRunId !== undefined;
+    }, { context: 'the Ready subscription starts a Workflow for the committed work', failFast: true });
+    expect(await act('workflow.run.wait', { runId: automationRunId, conditions: ['terminal'] }))
+      .toMatchObject({ observation: 'terminal', run: { id: automationRunId, state: 'succeeded' } });
+    const taken = await read(openTaskId);
+    expect(taken).toMatchObject({ state: 'started', parentId: checked.jobTaskId,
+      attemptBinding: { sessionId: expect.any(String), runId: automationRunId } });
+    expect(taken.attemptBinding?.sessionId).not.toBe(lead.sessionId);
+    expect(await read(checked.jobTaskId)).toMatchObject({ group: true, readiness: { reason: 'task_group' } });
+    expect(await read(partId(workingKey))).toMatchObject({ state: 'started', parentId: checked.jobTaskId,
+      attemptBinding: { sessionId: lead.sessionId, runId: working } });
+    expect(await read(partId(returnedKey))).toMatchObject({ state: 'ready_for_review', parentId: checked.jobTaskId,
+      report, lastReturned: { by: attempt(returned), addedAtSave: true }, runLink: { sessionId: lead.sessionId, runId: returned } });
+    const listed = InternalTaskListOutputSchema.parse(await phone.invoke('tasks.internal.list', {}));
+    if (listed.status !== 'ok') throw new Error(`Task list failed: ${JSON.stringify(listed)}`);
+    expect(listed.todos.map(todo => todo.id).sort()).toEqual([checked.jobTaskId, ...checked.tasks.map(row => row.taskId)].sort());
+    const observed = await history();
+    expect(observed.runs.map(run => run.id)).toEqual([automationRunId]);
+    expect(observed.triggerDispositions?.filter(row => row.disposition === 'admitted_ran'))
+      .toEqual([expect.objectContaining({ runId: automationRunId })]);
+  } finally {
+    await writeFile(release, '');
+  }
+}, 360_000);
