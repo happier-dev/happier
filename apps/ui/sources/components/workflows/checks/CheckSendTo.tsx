@@ -18,7 +18,7 @@ type CheckSendToProps = Readonly<{
     testID: string;
     /** The places a computer can send to; null when only the Home tells. */
     options: readonly Readonly<{ value: string; label: string; unavailableReason?: string }>[] | null;
-    /** Empty: the phone and the Inbox. */
+    /** The places chosen beside the Inbox and the phone, which every check tells. */
     selected: readonly NotificationSendTo[];
     onChange: (selected: readonly NotificationSendTo[]) => void;
     machineId: string | null;
@@ -32,18 +32,10 @@ export function CheckSendTo(props: CheckSendToProps) {
     const styles = stylesheet;
     const { selected, homeTells, testID } = props;
     const extras = (props.options ?? []).filter(option => option.value !== PHONE);
-    const usual = selected.length === 0;
-    const phone = usual || selected.some(entry => entry.channelId === PHONE);
-    const phoneListed = props.options?.some(option => option.value === PHONE && option.unavailableReason === undefined) === true;
-    const { toggle, recipientsUnavailable } = useNotificationSendToChoice({ selected, machineId: props.machineId, onChange: next => {
-        // A further place is chosen beside the phone, and the phone alone is what an empty choice means.
-        if (usual && phoneListed && next.length > 0) props.onChange([{ channelId: PHONE }, ...next]);
-        else props.onChange(next.some(entry => entry.channelId !== PHONE) ? next : []);
-    } });
+    const { toggle, recipientsUnavailable } = useNotificationSendToChoice({ selected, machineId: props.machineId, onChange: props.onChange });
     const own = <>
-        <SendToChip testID={`${testID}:inbox`} label={t('viewChecks.inbox')} icon="tray" on={usual} />
-        <SendToChip testID={`${testID}:phone`} label={t('viewChecks.phone')} icon="device-mobile" on={phone}
-            {...(usual || !phoneListed ? {} : { onPress: () => toggle(PHONE) })} />
+        <SendToChip testID={`${testID}:inbox`} label={t('viewChecks.inbox')} icon="tray" on />
+        <SendToChip testID={`${testID}:phone`} label={t('viewChecks.phone')} icon="device-mobile" on />
     </>;
     const others = extras.map(option => {
         const chosen = selected.find(entry => entry.channelId === option.value);

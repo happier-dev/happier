@@ -258,9 +258,10 @@ export function CheckForm(props: CheckWindowProps & Readonly<{
     const accountLifetime = props.existing?.accountLifetime;
     const channels = useNotifyMeChannelOptions(true, accountLifetime);
     const channelOptions = channels.result?.kind === 'ready' ? channels.result.options : [];
-    const where = sendTo.length === 0 ? t('viewChecks.where') : sendTo.map(({ channelId, destination }) =>
-        channelId === BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID ? t('viewChecks.phone')
-            : formatNotificationSendTo(channelOptions.find(option => option.value === channelId)?.label ?? channelId, destination)).join(', ');
+    // Every check tells the phone and the Inbox; the chosen places come on top.
+    const further = sendTo.filter(({ channelId }) => channelId !== BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID).map(({ channelId, destination }) =>
+        formatNotificationSendTo(channelOptions.find(option => option.value === channelId)?.label ?? channelId, destination));
+    const where = further.length === 0 ? t('viewChecks.where') : [t('viewChecks.phone'), t('viewChecks.inbox'), ...further].join(', ');
     const lastRunAt = useAutomation(accountLifetime ? '' : record?.set.automationId ?? '')?.lastRunAt ?? null;
     // An addressed set's Run status need not be in the active Home's Automation projection.
     const confirmStop = accountLifetime !== undefined || lastRunAt !== null;

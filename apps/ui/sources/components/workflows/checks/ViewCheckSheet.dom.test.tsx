@@ -299,14 +299,13 @@ it('shows the notice as it arrives, and names where it goes as chosen under Send
     await app.until(() => !app.find('view-check.message'));
     await act(async () => showViewCheckSheet({ artifactId: ARTIFACT, name: 'Orders' }));
     await app.until(() => app.find('view-check.where')?.textContent === 'On your phone and in your Inbox');
-    // Every place is in view. A further one is told beside the phone; without it the usual two are told again.
+    // Every place is in view. A further one is told beside the usual two, which stay.
     const ticked = (id: string) => app.find(`view-check.to:${id}`)?.getAttribute('aria-checked');
     await app.until(() => app.find('view-check.to:email'));
     expect(['inbox', 'phone', 'email'].map(ticked)).toEqual(['true', 'true', 'false']);
     await app.press('view-check.to:email');
-    await app.until(() => app.find('view-check.where')?.textContent === 'Phone, Email');
-    // An explicit choice doesn't reach the Inbox, so the Inbox isn't ticked.
-    expect(['inbox', 'phone', 'email'].map(ticked)).toEqual(['false', 'true', 'true']);
+    await app.until(() => app.find('view-check.where')?.textContent === 'Phone, Inbox, Email');
+    expect(['inbox', 'phone', 'email'].map(ticked)).toEqual(['true', 'true', 'true']);
     await app.press('view-check.to:email');
     await app.until(() => app.find('view-check.where')?.textContent === 'On your phone and in your Inbox');
 });
