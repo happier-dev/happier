@@ -209,7 +209,8 @@ import { listSelectedProviderSessionGrantsV1 } from '@happier-dev/protocol/provi
 import { prepareProviderSettingsForCli } from '@/providers/settings/hydrate';
 import { projectSelectedProviderSnapshot } from '@/providers/settings/read';
 import { addScopedSessionHomeCallProof } from '../spawn/scopedSessionHomeCalls';
-import { allowsNativeAccountCredentials, isScopedSessionLaunch, readScopedSessionRequester, resolveScopedSessionCredentialRefusal, type ScopedSessionRequester } from '../spawn/scopedSessionLaunch';
+import { allowsNativeAccountCredentials, canPickScopedSessionConnectedAccount, isScopedSessionLaunch,
+    readScopedSessionRequester, resolveScopedSessionCredentialRefusal, type ScopedSessionRequester } from '../spawn/scopedSessionLaunch';
 import { readAdmittedSessionStartValues, readRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import type { OwnCreationSetupHost } from '@/machines/setup/armedCreationSetup';
@@ -431,6 +432,7 @@ export async function executeSpawnSessionRequest(
     // A person's start on another person's Machine brings the Agent entry and launch profile it selected.
     const scopedStartAuthorization = scopedSession ? options.spawnActionContext?.externalActionExecutionAuthorization : undefined;
     const scopedSessionRequester = scopedSession ? readScopedSessionRequester({ token: params.credentials.token, options }) : undefined;
+    const mayUsePreviouslyLentAccounts = !!options.scopedSessionReopen && canPickScopedSessionConnectedAccount(scopedSessionRequester);
     const followedApprovalProfile = scopedSessionRequester && options.scopedSessionReopen?.followedApprovalProfile;
     const suppliedStart = scopedSessionRequester?.startValues
         ?? (scopedStartAuthorization && readAdmittedSessionStartValues(scopedStartAuthorization));
@@ -985,6 +987,7 @@ export async function executeSpawnSessionRequest(
                     grantedSecrets: normalizedExistingSessionId ? undefined : options.secretReferenceOverlay,
                     suppliedSecretNames: normalizedExistingSessionId ? undefined : suppliedStart?.secretEnvironmentNames,
                     startsSession: !normalizedExistingSessionId,
+                    mayUsePreviouslyLentAccounts,
                     teamCredentialBindings: options.teamCredentialBindings, modelSelection,
                     // A Workflow's step or an API key has nobody present to record a Team pick for it at the Home.
                     requesterSignIn: scopedStartAuthorization && ('credentialId' in scopedStartAuthorization.binding
@@ -2183,6 +2186,11 @@ export async function executeSpawnSessionRequest(
                     connectedServices.agentLaunchMaterials?.memberIdentity, params.agentIsolation?.managedHappierBinaryPath),
                 signal: params.signal,
             });
+            const requestedScopedBindings = mayUsePreviouslyLentAccounts
+                ? ConnectedServicesBindingsIngressSchema.safeParse(options.connectedServices).data : undefined;
+            const retainedAutomaticBindings = requestedScopedBindings
+                && Object.values(requestedScopedBindings.bindingsByServiceId).some(binding => binding.source === 'native')
+                ? requestedScopedBindings : undefined;
             const childEnvironment = await prepareDaemonSpawnChildEnvironment({
                 signal: params.signal,
                 admittedAgentCliLaunch: cloudAgentCliAdmission ?? (memberAgentCliLaunch ? undefined : admittedAgentCliLaunch),
@@ -2212,7 +2220,8 @@ export async function executeSpawnSessionRequest(
                 connectedServiceMaterializationIdentity,
                 providerBindingAttempt,
                 managedPurpose: daemonProviderLaunch.managedPurpose,
-                retainedConnectedServices: (poolTeamLaunch && poolConnectedServices) || daemonProviderLaunch.retainedConnectedServices,
+                retainedConnectedServices: retainedAutomaticBindings
+                    ?? ((poolTeamLaunch && poolConnectedServices) || daemonProviderLaunch.retainedConnectedServices),
                 managedTarget: controllerWorkspace ? undefined : sessionTarget?.target,
                 providerAgentTargetKey,
                 providerDiagnosticRedactionLease,

@@ -8,12 +8,19 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions/execut
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { t } from '@/text';
-import { REQUESTER_SIGN_IN_RENEWALS_PATH_V1, RequesterSignInRenewalsResponseV1Schema, SessionLentAccountsResponseV1Schema, type MachineSessionSecretGrantContentV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
+import { REQUESTER_SIGN_IN_RENEWALS_PATH_V1, RequesterSignInRenewalsResponseV1Schema, SessionLentAccountsResponseV1Schema, SessionSecretGrantResultV1Schema, sessionConnectedAccountPickProofRequestV1, type MachineSessionSecretGrantContentV1, type SessionSecretGrantRequestV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
+import { SESSION_CONNECTED_ACCOUNT_NEW_SESSION_REQUIRED } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
+import { createScopedWorkProofsV1, verifyScopedWorkProofsV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
 import { AccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { readRestrictedSpawnConnectedServiceSelectionV1, verifyRestrictedSpawnSessionRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { sessionKeyAgreesWithOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import {
+    doesUsageLimitWaitHoldMessagesV1,
+    SESSION_USAGE_LIMIT_WAITS_PATH_V1,
+    SessionUsageLimitWaitPageV1Schema,
+} from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 
 import { readOwnSignInId } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { isRuntimeIssueMessageMeta } from '@/components/sessions/transcript/events/runtimeIssueMessage';
@@ -82,82 +89,148 @@ async function readOwnSecretsNow(account: LazyActionAccountContext, resourceIds:
 
 type ReportedLentAccount = Readonly<{ machineId: string; ref: QualifiedConnectedAccountRef }>;
 
-async function renew(account: LazyActionAccountContext, session: LentSession, signal?: AbortSignal, reported?: ReportedLentAccount): Promise<ActionExecuteFailure | undefined> {
+async function renew(account: LazyActionAccountContext, session: LentSession, signal?: AbortSignal,
+    reported?: ReportedLentAccount, picked?: ReportedLentAccount): Promise<ActionExecuteFailure | undefined> {
     const { sessionId } = session;
+    const unavailable = picked && { ok: false as const, errorCode: 'profile_action_required',
+        error: t('common.unavailable'), effectAttempted: false };
     // Only a plain Account's Home holds what was lent anyway, so there its own answer names it. An encrypted
     // Account goes by what this person's device sealed, whatever the Home calls the Session.
     const { accountMode, encryption } = await account.resolveAccountEncryption(signal);
-    if (session.encryptionMode !== accountMode) return;
+    if (session.encryptionMode !== accountMode) return unavailable;
+    const needsNewSession = { ok: false as const, errorCode: SESSION_CONNECTED_ACCOUNT_NEW_SESSION_REQUIRED,
+        error: SESSION_CONNECTED_ACCOUNT_NEW_SESSION_REQUIRED, effectAttempted: false };
     const sealed = accountMode === 'e2ee' ? readAccountSealedSessionStart(session) : undefined;
     const sent = sealed?.sentSecrets;
-    if (accountMode === 'e2ee' && !sent?.installationXWingPublicKey) return;
+    if (accountMode === 'e2ee' && !sent?.installationXWingPublicKey) return picked ? needsNewSession : undefined;
     const { serverIdentityId: homeId, accountId, serverId, credentials } = account;
     const path = `/v1/sessions/${encodeURIComponent(sessionId)}/machine-secret-grants`;
-    const answer = await account.request(`${path}/lent`, { method: 'GET', signal });
-    if (!answer.ok || !homeId) return;
-    const { lent } = SessionLentAccountsResponseV1Schema.parse(await answer.json());
-    const target = lent?.subjects[0];
-    if (!lent || !target) return;
+    const answer = await account.request(`${path}/lent${picked ? '?project=1' : ''}`, { method: 'GET', signal });
+    if (!answer.ok || !homeId) return unavailable;
+    const { lent, projectSelection } = SessionLentAccountsResponseV1Schema.parse(await answer.json());
+    const delivery = picked ? projectSelection : lent;
+    const target = picked ? projectSelection : lent?.subjects[0];
+    if (!delivery || !target || delivery.homeId !== homeId) return unavailable;
     const { machineId, installationId } = target;
+    const { custodianAccountId, installation } = delivery;
+    if (picked && (picked.machineId !== machineId || custodianAccountId === accountId)) return unavailable;
     if (reported && reported.machineId !== machineId) return;
     if (sent && (sent.machineId !== machineId || sent.installationId !== installationId
-        || sent.installationXWingPublicKey !== lent.installation.installationXWingPublicKey)) return;
-    const accounts = lent.subjects.flatMap(({ credential }) => credential.kind === 'connectedService'
-        && (!reported || sameQualifiedConnectedAccountRef(reported.ref, credential))
-        && (!sealed || sealed.named.some(own => sameQualifiedConnectedAccountRef(own.credential, credential)))
-        ? [{ service: credential.service, accountId: credential.accountId }] : []);
-    const project = !reported && lent.subjects.some(({ credential }) => credential.kind === 'startProject')
-        ? await readProjectNow(account, session, { machineId, computer: createSavedSecretComputerInContext(account, lent.custodianAccountId, signal) }, signal) : undefined;
-    const changed = reported ? [] : lent.subjects.flatMap(({ credential }) => credential.kind === 'savedSecret'
-        && (!sent || sent.resourceIds.includes(credential.resourceId))
-        ? [credential.resourceId] : []);
-    const secrets = changed.length ? await readOwnSecretsNow(account, changed, signal) : [];
-    // The sign-in this Session began with ended there while the person's access was Restricted. Only its own key seals the new one.
-    const bringsSignIn = !reported && sealed && lent.subjects.some(({ credential }) => credential.kind === 'requesterSignIn');
-    if (accounts.length === 0 && !project && secrets.length === 0 && !bringsSignIn) return;
-    const readEncryptedSessionRecipient = async () => {
-        const recipient = await verifyRestrictedSpawnSessionRecipientV1({ installation: lent.installation, binding: { actionId: 'session.spawn_new',
-            accountEncryptionMode: 'e2ee', accountId, custodianAccountId: lent.custodianAccountId, serverIdentityId: homeId, machineId, installationId } });
-        if (!recipient) return null;
-        if (!encryption) return null;
-        const crypto = await resolveScopedSessionCryptoContext({ sessionId, serverId, serverUrl: account.endpointUrl, token: credentials.token,
-            credentials, encryption, readTransport: account.readTransport, signal, decryptEncryptionKey: async (value, scope) =>
-                readEncryptedDataKeyEnvelopeV1Base64Tag(value) === ENCRYPTED_DATA_KEY_SELF_TAG
-                    ? await encryption.decryptEncryptionKey(value, { ...scope, serverId, accountId, signal }) : null });
-        if (crypto.encryptionMode !== 'e2ee') return null;
-        if (!sessionKeyAgreesWithOwnerMetadataV1(session.start?.ownerMetadata, sessionId, crypto.sessionDataKey, crypto)) {
-            crypto.sessionDataKey.fill(0);
-            return null;
+        || sent.installationXWingPublicKey !== installation.installationXWingPublicKey)) return unavailable;
+    const proofRequest = (grant: Parameters<typeof sessionConnectedAccountPickProofRequestV1>[2]) =>
+        sessionConnectedAccountPickProofRequestV1(homeId, accountId, grant);
+    const needsWorkProof = picked && accountMode === 'e2ee';
+    const workKeys = (needsWorkProof || sealed && lent?.connectedAccountPicks?.length)
+        ? await encryption?.readScopedWorkProofKeys({ homeId, accountId, installationId }, signal) ?? [] : [];
+    try {
+        if (needsWorkProof && workKeys.length === 0) return needsNewSession;
+        const laterLoans: QualifiedConnectedAccountRef[] = [];
+        const subjects = lent?.subjects ?? [];
+        const accounts = picked ? [picked.ref] : subjects.flatMap(subject => {
+            const { credential } = subject;
+            if (credential.kind !== 'connectedService' || reported && !sameQualifiedConnectedAccountRef(reported.ref, credential)) return [];
+            const loan = sealed && lent?.connectedAccountPicks?.find(entry => entry.credential.kind === 'connectedService'
+                && entry.sessionId === sessionId && entry.machineId === machineId && entry.installationId === installationId
+                && sameQualifiedConnectedAccountRef(entry.credential, credential));
+            const proofs = loan?.scopedWorkProofs;
+            if (loan && proofs && workKeys.some(key => verifyScopedWorkProofsV1({ request: proofRequest(loan), proofs, key }))) {
+                laterLoans.push(credential);
+            } else if (sealed && !sealed.named.some(own => sameQualifiedConnectedAccountRef(own.credential, credential))) return [];
+            return [{ service: credential.service, accountId: credential.accountId }];
+        });
+        const project = !picked && !reported && subjects.some(({ credential }) => credential.kind === 'startProject')
+            ? await readProjectNow(account, session, { machineId, computer: createSavedSecretComputerInContext(account, custodianAccountId, signal) }, signal) : undefined;
+        const changed = picked || reported ? [] : subjects.flatMap(({ credential }) => credential.kind === 'savedSecret'
+            && (!sent || sent.resourceIds.includes(credential.resourceId))
+            ? [credential.resourceId] : []);
+        const secrets = changed.length ? await readOwnSecretsNow(account, changed, signal) : [];
+        // The sign-in this Session began with ended there while the person's access was Restricted. Only its own key seals the new one.
+        const bringsSignIn = !picked && !reported && sealed && subjects.some(({ credential }) => credential.kind === 'requesterSignIn');
+        if (accounts.length === 0 && !project && secrets.length === 0 && !bringsSignIn) return;
+        const readEncryptedSessionRecipient = async () => {
+            const recipient = await verifyRestrictedSpawnSessionRecipientV1({ installation, binding: { actionId: 'session.spawn_new',
+                accountEncryptionMode: 'e2ee', accountId, custodianAccountId, serverIdentityId: homeId, machineId, installationId } });
+            if (!recipient) return null;
+            if (!encryption) return null;
+            const crypto = await resolveScopedSessionCryptoContext({ sessionId, serverId, serverUrl: account.endpointUrl, token: credentials.token,
+                credentials, encryption, readTransport: account.readTransport, signal, decryptEncryptionKey: async (value, scope) =>
+                    readEncryptedDataKeyEnvelopeV1Base64Tag(value) === ENCRYPTED_DATA_KEY_SELF_TAG
+                        ? await encryption.decryptEncryptionKey(value, { ...scope, serverId, accountId, signal }) : null });
+            if (crypto.encryptionMode !== 'e2ee') return null;
+            if (!sessionKeyAgreesWithOwnerMetadataV1(session.start?.ownerMetadata, sessionId, crypto.sessionDataKey, crypto)) {
+                crypto.sessionDataKey.fill(0);
+                return null;
+            }
+            return { installationXWingPk: recipient.expected.installationXWingPk, sessionCipher: createSessionDataKeyCipher(crypto.sessionDataKey) };
+        };
+        const encrypted = sent && await readEncryptedSessionRecipient();
+        if (encrypted === null) return unavailable;
+        const installationXWingPublicKey = decodeBase64(encrypted?.installationXWingPk ?? installation.installationXWingPublicKey, 'base64url');
+        const { sealMachineSessionSecretGrantV1 } = await import('@happier-dev/protocol/deployments/machineSessionSecretGrantV1');
+        const seal = (credential: (typeof subjects)[number]['credential'], content: MachineSessionSecretGrantContentV1) =>
+            sealMachineSessionSecretGrantV1({ sessionCipher: encrypted?.sessionCipher ?? null, issuer: { homeId, accountId }, content,
+                subject: { v: 1, kind: 'session', sessionId, machineId, installationId, credential },
+                installationXWingPublicKey, randomBytes: getRandomBytes });
+        const grants = [];
+        if (accounts.length > 0) for (const { account: lentAccount, result } of await lendConnectedAccountsInContext(account, accounts, signal, custodianAccountId === accountId)) {
+            if (!result.ok && result.code === CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED) return { ok: false, errorCode: result.code,
+                error: t('session.startFailure.cause.connected_account_own_machine_required'), effectAttempted: false };
+            if (!result.ok) continue;
+            const grant = await seal({ kind: 'connectedService', ...lentAccount }, result.content);
+            const proofs = needsWorkProof || laterLoans.some(ref => sameQualifiedConnectedAccountRef(ref, lentAccount))
+                ? createScopedWorkProofsV1(proofRequest(grant), workKeys) : undefined;
+            grants.push(proofs ? { ...grant, scopedWorkProofs: proofs } : grant);
         }
-        return { installationXWingPk: recipient.expected.installationXWingPk, sessionCipher: createSessionDataKeyCipher(crypto.sessionDataKey) };
-    };
-    const encrypted = sent && await readEncryptedSessionRecipient();
-    if (encrypted === null) return;
-    const installationXWingPublicKey = decodeBase64(encrypted?.installationXWingPk ?? lent.installation.installationXWingPublicKey, 'base64url');
-    const { sealMachineSessionSecretGrantV1 } = await import('@happier-dev/protocol/deployments/machineSessionSecretGrantV1');
-    const seal = (credential: (typeof lent.subjects)[number]['credential'], content: MachineSessionSecretGrantContentV1) =>
-        sealMachineSessionSecretGrantV1({ sessionCipher: encrypted?.sessionCipher ?? null, issuer: { homeId, accountId }, content,
-            subject: { v: 1, kind: 'session', sessionId, machineId, installationId, credential },
-            installationXWingPublicKey, randomBytes: getRandomBytes });
-    const grants = [];
-    if (accounts.length > 0) for (const { account: lentAccount, result } of await lendConnectedAccountsInContext(account, accounts, signal, lent.custodianAccountId === accountId)) {
-        if (!result.ok && result.code === CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED) return { ok: false, errorCode: result.code,
-            error: t('session.startFailure.cause.connected_account_own_machine_required'), effectAttempted: false };
-        if (result.ok) grants.push(await seal({ kind: 'connectedService', ...lentAccount }, result.content));
+        for (const { value, ...secret } of secrets) grants.push(await seal({ kind: 'savedSecret', ...secret }, { kind: 'savedSecret', value }));
+        if (project) grants.push(await seal({ kind: 'startProject' }, { kind: 'startProject', project }));
+        let requesterSignInId: string | null = null;
+        if (bringsSignIn && encrypted) {
+            const credentials = await prepareRequesterAccountCredentials(account, { machineId, ownMachine: false }, signal);
+            requesterSignInId = readOwnSignInId(credentials.token);
+            if (requesterSignInId) grants.push(await seal({ kind: 'requesterSignIn' }, { kind: 'requesterSignIn', credentials }));
+        }
+        if (grants.length === 0) return unavailable;
+        account.assertCurrent();
+        const response = await account.request(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal,
+            body: JSON.stringify({ operation: 'set', sessionId, machineId, installationId, grants,
+                ...(picked ? { connectedAccountPick: true } : {}),
+                ...(requesterSignInId ? { requesterSignInId } : {}) } satisfies SessionSecretGrantRequestV1) });
+        if (picked) {
+            const result = SessionSecretGrantResultV1Schema.safeParse(await response.json());
+            if (!response.ok || !result.success || !result.data.ok) return unavailable;
+        }
+    } finally { for (const key of workKeys) key.fill(0); }
+}
+
+/**
+ * The Runs through picker checks the Session owner's wait before it publishes a
+ * loan or asks the other person's Machine to switch. The wait still owns the
+ * interrupted message until the binding and wait can be updated together.
+ */
+export async function preparePickedSessionConnectedAccount(input: LentSession & Readonly<{
+    scope: ServerAccountScope; pick?: ReportedLentAccount;
+}>): Promise<ActionExecuteFailure | undefined> {
+    const account = await captureLazyActionAccountContext(input.scope.serverId, undefined, undefined, input.scope);
+    try {
+        const unavailable = { ok: false as const, errorCode: 'profile_action_required',
+            error: t('common.unavailable'), effectAttempted: false };
+        if (account.credentialAuthorityKind !== 'account') return unavailable;
+        return await withActionAccountRequestSignal(account, undefined, async signal => {
+            const path = `${SESSION_USAGE_LIMIT_WAITS_PATH_V1}?sessionId=${encodeURIComponent(input.sessionId)}`;
+            const response = await account.request(path, { method: 'GET', signal });
+            if (!response.ok) return unavailable;
+            const result = SessionUsageLimitWaitPageV1Schema.safeParse(await response.json());
+            if (!result.success) return unavailable;
+            const wait = result.data.waits.find(wait => wait.sessionId === input.sessionId);
+            if (wait && doesUsageLimitWaitHoldMessagesV1({ armed: wait.status === 'armed', dueAtMs: wait.dueAtMs })) {
+                return { ok: false, errorCode: SESSION_CONNECTED_ACCOUNT_NEW_SESSION_REQUIRED,
+                    error: SESSION_CONNECTED_ACCOUNT_NEW_SESSION_REQUIRED, effectAttempted: false };
+            }
+            if (input.pick) return await renew(account, input, signal, undefined, input.pick);
+        });
+    } finally {
+        account.dispose();
     }
-    for (const { value, ...secret } of secrets) grants.push(await seal({ kind: 'savedSecret', ...secret }, { kind: 'savedSecret', value }));
-    if (project) grants.push(await seal({ kind: 'startProject' }, { kind: 'startProject', project }));
-    let requesterSignInId: string | null = null;
-    if (bringsSignIn && encrypted) {
-        const credentials = await prepareRequesterAccountCredentials(account, { machineId, ownMachine: false }, signal);
-        requesterSignInId = readOwnSignInId(credentials.token);
-        if (requesterSignInId) grants.push(await seal({ kind: 'requesterSignIn' }, { kind: 'requesterSignIn', credentials }));
-    }
-    if (grants.length === 0) return;
-    account.assertCurrent();
-    await account.request(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal,
-        body: JSON.stringify({ operation: 'set', sessionId, machineId, installationId, grants,
-            ...(requesterSignInId ? { requesterSignInId } : {}) }) });
 }
 
 /**

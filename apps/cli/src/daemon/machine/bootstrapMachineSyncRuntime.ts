@@ -740,6 +740,7 @@ export type BootstrapMachineSyncRuntimeParams = Readonly<{
   resolveExecutionRunLiveBrokerAuthority?: MachineRpcHandlerDeps['resolveExecutionRunLiveBrokerAuthority'];
   withSessionConfigOptionEnvironment?: MachineRpcHandlerDeps['withSessionConfigOptionEnvironment'];
   readSessionConnectedServiceAuthOptions?: MachineRpcHandlerDeps['readSessionConnectedServiceAuthOptions'];
+    switchScopedSessionConnectedAccount?: MachineRpcHandlerDeps['switchScopedSessionConnectedAccount'];
   externalActionIngressOwner?: ExternalActionIngressOwner;
   prepareRunTeamCredentialProviderBinding?: ExecutionRunTeamCredentialProviderBindingPreparer;
   openAccountConnectionManagedConsumerSource?: import('@/agent/runtime/bridges/executionRun/runtime/managedProvider').ExecutionRunManagedProviderSourceOpener;
@@ -1512,6 +1513,7 @@ export async function bootstrapMachineSyncRuntime(
         } : {}),
         withSessionConfigOptionEnvironment: params.withSessionConfigOptionEnvironment,
         readSessionConnectedServiceAuthOptions: params.readSessionConnectedServiceAuthOptions,
+        switchScopedSessionConnectedAccount: params.switchScopedSessionConnectedAccount,
         ...(params.resolveExecutionRunLiveBrokerAuthority
           ? { resolveExecutionRunLiveBrokerAuthority: params.resolveExecutionRunLiveBrokerAuthority }
           : {}),

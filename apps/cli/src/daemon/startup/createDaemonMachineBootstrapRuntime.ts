@@ -374,6 +374,7 @@ export function createDaemonMachineBootstrapRuntime(
     resolveExecutionRunLiveBrokerAuthority?: BootstrapRuntime['resolveExecutionRunLiveBrokerAuthority'];
     withSessionConfigOptionEnvironment?: BootstrapRuntime['withSessionConfigOptionEnvironment'];
     readSessionConnectedServiceAuthOptions?: BootstrapRuntime['readSessionConnectedServiceAuthOptions'];
+  switchScopedSessionConnectedAccount?: BootstrapRuntime['switchScopedSessionConnectedAccount'];
     externalActionIngressOwner?: ExternalActionIngressOwner;
     createScheduledProjectWorkspaceCopy?: (input: Omit<Parameters<typeof import('../workflows/copyScheduledProjectWorkspace').createScheduledProjectWorkspaceCopy>[0],
       'openTunnel'>) => ReturnType<typeof import('../workflows/copyScheduledProjectWorkspace').createScheduledProjectWorkspaceCopy> | undefined;
@@ -1384,6 +1385,7 @@ export function createDaemonMachineBootstrapRuntime(
       : {}),
     withSessionConfigOptionEnvironment: params.withSessionConfigOptionEnvironment,
     readSessionConnectedServiceAuthOptions: params.readSessionConnectedServiceAuthOptions,
+    switchScopedSessionConnectedAccount: params.switchScopedSessionConnectedAccount,
     ...(params.resolveExecutionRunLiveBrokerAuthority
       ? { resolveExecutionRunLiveBrokerAuthority: params.resolveExecutionRunLiveBrokerAuthority }
       : {}),

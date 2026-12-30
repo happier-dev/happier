@@ -174,7 +174,7 @@ import { RestartAllSessionRunnersRequestV1Schema, RestartSessionRunnerRequestV1S
 import { RestartSessionRunnerRequestV2Schema, RestartSessionRunnerConfirmedBackgroundRequestSchema } from '@happier-dev/protocol/sessions/control/sessionRunnerRestartV2';
 import { SessionRunnerStatusGetRequestV1Schema } from '@happier-dev/protocol/sessions/control/sessionRunnerRuntimeV1';
 import type { ReadSessionConnectedServiceAuthOptions } from '@/daemon/connectedServices/sessionAuthSwitch/readSessionConnectedServiceAuthOptions';
-import { SessionConnectedServiceAuthSwitchOptionsRpcParamsSchema, SessionConnectedServiceAuthSwitchRpcParamsSchema } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
+import { SessionConnectedServiceAuthSwitchOptionsRpcParamsSchema, SessionConnectedServiceAuthSwitchRpcParamsSchema, type SessionConnectedServiceAuthSwitchReceipt } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createCliRegistryHostV1 } from '@/registries/createCliRegistryHost';
 import {
@@ -422,6 +422,8 @@ export type MachineRpcHandlerDeps = Readonly<{
   withSessionConfigOptionEnvironment?: WithSessionConfigOptionEnvironment;
   withSessionAccountContext?: import('@/daemon/sessionEncryption/requesterSessionAccountContextCustody').RequesterSessionAccountContextCustody['withSessionAccountContext'];
   readSessionConnectedServiceAuthOptions?: ReadSessionConnectedServiceAuthOptions;
+  switchScopedSessionConnectedAccount?: (request: SessionConnectedServiceAuthSwitchRpcParams, context?: RpcHandlerContext) =>
+    Promise<SessionConnectedServiceAuthSwitchReceipt | undefined>;
   readMachineMetadataSnapshot?: Parameters<typeof registerExecutionRunHandlers>[1]['readMachineMetadataSnapshot'];
   /** Authenticated Home at this Machine RPC receiver, never a request-body selector. */
   currentServerId?: string;
@@ -995,7 +997,8 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
     if (!parsed) {
       return { ok: false, errorCode: 'unsupported_service' };
     }
-    return await requestDaemonSessionConnectedServiceAuthSwitch(parsed, { signal: context?.signal });
+    const scoped = await params.deps?.switchScopedSessionConnectedAccount?.(parsed, context);
+    return scoped ?? await requestDaemonSessionConnectedServiceAuthSwitch(parsed, { signal: context?.signal });
   });
   rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_SESSION_CONNECTED_SERVICE_AUTH_OPTIONS, async (raw: unknown, context) => {
     const { sessionId, includeManualPinnedLegs } = SessionConnectedServiceAuthSwitchOptionsRpcParamsSchema.parse(raw);

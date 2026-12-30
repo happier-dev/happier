@@ -74,10 +74,12 @@ export const SessionConnectedServiceAuthSwitchOptionsResultSchema = lazyZodSchem
 
 export type SessionConnectedServiceAuthSwitchOptionsResult = z.infer<typeof SessionConnectedServiceAuthSwitchOptionsResultSchema>;
 
+export const SESSION_CONNECTED_ACCOUNT_NEW_SESSION_REQUIRED = 'session_connected_account_new_session_required';
+
 const SwitchErrorCodeSchema = lazyZodSchema(() => z.enum([
   'session_not_found', 'agent_mismatch', 'unsupported_service', 'continuity_unsupported',
   'profile_missing', 'profile_disconnected', 'profile_action_required', 'group_missing',
-  CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED,
+  CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED, SESSION_CONNECTED_ACCOUNT_NEW_SESSION_REQUIRED,
   'not_group_selection', 'connected_service_required',
   'group_generation_conflict', 'provider_state_sharing_required', 'provider_state_sharing_unavailable',
   'provider_state_sharing_settings_unavailable', 'provider_session_state_unavailable_for_resume',

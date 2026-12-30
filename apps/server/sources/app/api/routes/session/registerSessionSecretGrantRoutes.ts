@@ -116,9 +116,10 @@ export function registerSessionSecretGrantRoutes(app: Fastify) {
                 "Failed to publish committed Session metadata");
             return reply;
         }
-        const changesProject = request.body.operation === "set" && request.body.project !== undefined;
+        const changesAttachedSelection = request.body.operation === "set"
+            && (request.body.project !== undefined || request.body.connectedAccountPick !== undefined);
         const presentUserIssuer = isNonMachinePresentUserSignIn(request)
-            && !(changesProject && (request.authOtherComputer || request.externalActionExecutionAuthorized));
+            && !(changesAttachedSelection && (request.authOtherComputer || request.externalActionExecutionAuthorized));
         const actor = { accountId: request.userId, presentUserIssuer,
             ...(presentUserIssuer && request.authSignInId ? { requesterSignInIssuerEpoch: request.authTokenEpoch } : {}),
             ...(request.authSignInId && (request.authMachineId && isVerifiedPresentPersonRequest(request)

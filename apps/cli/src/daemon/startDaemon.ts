@@ -3175,6 +3175,7 @@ export async function startDaemon(
       multiProviderPoolLaunch,
       withSessionConfigOptionEnvironment,
       readSessionConnectedServiceAuthOptions,
+      switchScopedSessionConnectedAccount,
       withSessionAccountContext,
       providerAccountUsageStore,
       resolveProviderAccountUsageStore,
@@ -4650,6 +4651,7 @@ export async function startDaemon(
         multiProviderPoolLaunch,
         withSessionConfigOptionEnvironment,
         readSessionConnectedServiceAuthOptions,
+        switchScopedSessionConnectedAccount,
         withSessionAccountContext,
         onActivationRejected: async event => { await guardSessionRestoration?.onActivationRejected(event); },
         readRequesterSessionCredentialBindings: async () => {

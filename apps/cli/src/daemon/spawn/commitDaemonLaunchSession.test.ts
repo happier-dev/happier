@@ -38,7 +38,7 @@ import { createCliRegistryHostV1 } from '@/registries/createCliRegistryHost';
 import { createDaemonControlApp } from '../controlServer';
 import { bootstrapMachineSyncRuntime, retireMachineSyncRuntimeAttempt, type BootstrapMachineSyncRuntimeParams } from '../machine/bootstrapMachineSyncRuntime';
 import { createDaemonServerWorkBudget, createDaemonServerWorkScheduler } from '../serverWork';
-import { keepScopedSessionStoppedByPerson, removeSessionMarker, writeSessionMarker } from '../sessionRegistry';
+import { keepScopedSessionRespawnChoices, keepScopedSessionStoppedByPerson, removeSessionMarker, writeSessionMarker } from '../sessionRegistry';
 import { createBuiltInQualifiedRefreshHarness } from '../connectedServices/refresh/ConnectedServiceRefreshCoordinator.qualifiedRefresh.testkit';
 import { createSessionGrantConnectedAccounts } from '../connectedServices/sessionGrants/sessionGrantConnectedAccounts';
 import { reportConnectedServiceRuntimeAuthFailureToDaemon } from '../connectedServices/runtimeAuth/reportConnectedServiceRuntimeAuthFailureToDaemon';
@@ -594,6 +594,7 @@ describe('commitDaemonLaunchSession', () => {
         let returnedBeforeDispatchAt: number | undefined;
         // A kept start signs its own calls; before that the fixture's two proofs stand for the runner's.
         let reopening = false;
+        let chooseAutomatic = false;
         const failedStarts: unknown[] = [];
         const signedBy = (config: Parameters<typeof axios.get>[1], signature: string) => {
           const headers = config?.headers;
@@ -702,7 +703,7 @@ describe('commitDaemonLaunchSession', () => {
           if (published && fixture === 'Home grant read returns 409') return { status: 409, data: { error: 'generation_conflict' } };
           if (published && (fixture === 'Home grant read is refused' || refusesProjectRead)) return { status: 403, data: { error: 'credential_scope_denied' } };
           return { status: 200, data: { ok: true, grants: !published || fixture === 'withdrawn selection' ? []
-            : connected ? [grant, connectedGrant] : [grant, ...(startEnvironmentGrant ? [startEnvironmentGrant] : []), ...(startSkillsGrant ? [startSkillsGrant] : []), ...(projectGrant ? [projectGrant] : []), ...(signInGrant ? [signInGrant] : []), ...teamModelGrants] } };
+            : connected ? [grant, connectedGrant] : [grant, ...(startEnvironmentGrant ? [startEnvironmentGrant] : []), ...(startSkillsGrant ? [startSkillsGrant] : []), ...(projectGrant ? [projectGrant] : []), ...(signInGrant ? [signInGrant] : []), ...(chooseAutomatic ? [connectedGrant] : []), ...teamModelGrants] } };
         });
         const detail = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
           const request = new URL(String(url));
@@ -773,6 +774,8 @@ describe('commitDaemonLaunchSession', () => {
             sessionAttachFilePath: (await createSessionAttachFile({ happySessionId: sessionId, payload: attachPayload })).filePath,
           })).metadata;
           const rejectsAutomations = fixture === 'admitted Automation' || fixture === 'Preset Automation draft';
+          const plainDefaultSignIn = mode === 'plain' && fixture === 'exact grant' && machine === 'signed Restricted';
+          const defaultBinding = { source: 'native' } as const;
           const start = () => commitDaemonLaunchSession({
             api: { getOrCreateSession: async () => { throw new Error('Unexpected Account creator'); } },
             credentials: { token, encryption: null }, directory: '/repo',
@@ -799,7 +802,8 @@ describe('commitDaemonLaunchSession', () => {
               ...(fixture === 'Team model whose key never came' ? { modelSelection: { v: 2, updatedAt: 1, ref: { source: 'team_resource', teamId: 'team',
                 resourceId: 'team-model', expectedResourceRevision: 1, deliveryMode: 'direct', agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'team-model' } } } : {}),
               ...(connected ? { connectedServices: { v: 2, bindingsByServiceId: {
-                [serviceId]: { source: 'connected', selection: 'profile', profileId: 'member-work' } } } } : {}),
+                [serviceId]: { source: 'connected', selection: 'profile', profileId: 'member-work' } } } }
+                : plainDefaultSignIn ? { connectedServices: { v: 2, bindingsByServiceId: { [serviceId]: defaultBinding } } } : {}),
             },
           });
           const launch = start();
@@ -940,6 +944,57 @@ describe('commitDaemonLaunchSession', () => {
               : undefined);
             // A picked account materializes under the new Session's own identity, as an ordinary birth's does.
             expect(result.ok && Boolean(result.session.options.connectedServiceMaterializationIdentityV1)).toBe(connected);
+            if (plainDefaultSignIn) {
+              const requester = readScopedSessionRequester({ token, options: {
+                spawnActionContext: { externalActionExecutionAuthorization: authorization },
+                secretReferenceOverlay: { v: 1, bindings: { PROVIDER_KEY: { ref: formatSharedSavedSecretRefV1(resourceId), revision: 7 } } },
+              } });
+              if (!requester) throw new Error('Expected the kept plain start');
+              const trackingKey = legacyPidSessionTrackingKey(12_352);
+              const anotherService = 'happier.agent.codex/openai-codex';
+              const saveDefault = (withAnotherService: boolean) => writeSessionMarker({
+                trackingKey, pid: 12_352, processStartTimeMs: 1, happySessionId: sessionId,
+                respawn: { version: 1, directory: '/repo', connectedServices: {
+                  v: 2, bindingsByServiceId: {
+                    [serviceId]: defaultBinding,
+                    ...(withAnotherService ? { [anotherService]: defaultBinding } : {}),
+                  },
+                } }, scopedSessionRequester: requester,
+              });
+              await saveDefault(false);
+              await removeSessionMarker(trackingKey);
+              reopening = true;
+              waitingMessage = { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'go on' } } };
+              await withDaemonReopening({ token, target: { homeId, accountId, sessionId, machineId, installationId } },
+                async notice => {
+                  const defaultReopen = await notice('waiting-message');
+                  expect(defaultReopen).toMatchObject({ ok: true, session: {
+                    sessionId, restrictedEnvironment: { PROVIDER_KEY: 'selected-launch-value' },
+                  } });
+                  expect(defaultReopen?.ok && defaultReopen.session.restrictedConnectedServices).toBeUndefined();
+
+                  await saveDefault(true);
+                  expect(await keepScopedSessionRespawnChoices(trackingKey, sessionId, {
+                    connectedServices: { v: 2, bindingsByServiceId: { [serviceId]: { source: 'native' } } },
+                  })).toBe(true);
+                  await removeSessionMarker(trackingKey);
+                  chooseAutomatic = true;
+                  const reopened = await notice('waiting-message');
+                  expect(reopened).toMatchObject({ ok: true, session: { sessionId, options: {
+                    connectedServices: { v: 2, bindingsByServiceId: {
+                      [serviceId]: { source: 'connected', selection: 'profile', profileId: 'member-work' },
+                    } },
+                  } } });
+                  expect(reopened?.ok && reopened.session.restrictedConnectedServices?.get(serviceId)).toMatchObject({
+                    account: { service, accountId: 'member-work' }, content: connectedContent,
+                  });
+                  expect(reopened?.ok && reopened.session.restrictedConnectedServices?.has(anotherService)).toBe(false);
+                  chooseAutomatic = false;
+                  expect(await notice('waiting-message')).toMatchObject({ ok: false, result: {
+                    errorDetail: { code: 'connected_account_session_binding_unavailable' },
+                  } });
+                });
+            }
             if (sessionDataKey && !connected && !unsignedFull) {
               const ownKey = sessionDataKey;
               // The Home says a message waits. Only one the person's device sealed for this Session starts its Agent again.
@@ -954,8 +1009,16 @@ describe('commitDaemonLaunchSession', () => {
               expect(requester.limits?.workspaceWrites).toBe('deny');
               expect(JSON.stringify(requester).split('private-role-text')).toHaveLength(2);
               const trackingKey = legacyPidSessionTrackingKey(12_351);
+              chooseAutomatic = fixture === 'exact grant';
+              const automatic = { v: 2, bindingsByServiceId: { [serviceId]: { source: 'native' } } } as const;
               await writeSessionMarker({ trackingKey, pid: 12_351, processStartTimeMs: 1, happySessionId: sessionId,
-                respawn: { version: 1, directory: '/repo', permissionMode: startLimits.permissionMode }, scopedSessionRequester: requester });
+                respawn: { version: 1, directory: '/repo', permissionMode: startLimits.permissionMode,
+                  ...(chooseAutomatic ? { connectedServices: automatic } : {}) },
+                scopedSessionRequester: chooseAutomatic ? { ...requester, guestWorkKey: encodeBase64(randomBytes(32)),
+                  startConnectedAccounts: [{ kind: 'connectedService', service, accountId: 'member-work' }] } : requester });
+              if (chooseAutomatic) expect(await keepScopedSessionRespawnChoices(trackingKey, sessionId, {
+                connectedServices: automatic,
+              })).toBe(true);
               await removeSessionMarker(trackingKey);
               reopening = true;
               const target = { homeId, accountId, sessionId, machineId, installationId };
@@ -987,6 +1050,13 @@ describe('commitDaemonLaunchSession', () => {
                 expect(reopened).toMatchObject({ ok: true, session: { sessionId, created: false,
                   restrictedEnvironment: { PROVIDER_KEY: 'selected-launch-value', ...startSecret }, restrictedStartSkills: broughtSkills } });
                 if (reopened?.ok) expect(await runnerSettings(reopened.session.attachPayload)).toMatchObject(startLimits);
+                if (chooseAutomatic) {
+                  expect(reopened).toMatchObject({ ok: true, session: { options: {
+                    connectedServices: { v: 2, bindingsByServiceId: {
+                      [serviceId]: { source: 'connected', selection: 'profile', profileId: 'member-work' },
+                    } },
+                  } } });
+                }
                 const beforeStop = bornSession!;
                 const clock = vi.spyOn(Date, 'now').mockReturnValue(20);
                 try {

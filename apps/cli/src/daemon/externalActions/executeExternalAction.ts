@@ -491,6 +491,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   let openedCodec: Parameters<typeof admitOwnAccountAction>[0]['openedCodec'];
   let scopedWorkProof: NonNullable<Awaited<ReturnType<typeof openInstalledControllerCodec>>>['guestWorkProof'];
   let guestWorkKey: string | undefined;
+  let sessionGuestWorkKey: string | undefined;
   let controllerInvocation: import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1').ExternalActionRequesterInvocationV1 | undefined;
   let restrictedWorkflowBirth: Parameters<typeof retainPressedWorkflowMaterial>[1]['birth'];
   let restrictedReviewBirth: import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1').RestrictedReviewBirthV1 | undefined;
@@ -535,6 +536,11 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
           && (actionId.data === EXECUTION_RUN_START_ACTION_ID_V1 || actionId.data === REVIEW_START_ACTION_ID_V1)) {
           guestWorkKey = encodeBase64(opened.guestWorkKey);
         }
+        if (opened.restrictedSessionBirth && actionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1
+          && authorization.binding.accountId !== authorization.binding.custodianAccountId
+          && opened.invocation?.authority === 'present_user' && opened.invocation.caller.kind === 'host') {
+          sessionGuestWorkKey = encodeBase64(opened.guestWorkKey);
+        }
         opened.guestWorkKey.fill(0);
       }
     }
@@ -551,7 +557,8 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       reviewRunner = { runSignIns: opened.runSignIns, reviewRoles: opened.reviewRoles };
     }
     restrictedSessionStart = opened?.restrictedSessionBirth && { birth: opened.restrictedSessionBirth,
-      startValues: opened.startValues, invocation: opened.invocation };
+      startValues: opened.startValues, invocation: opened.invocation,
+      ...(sessionGuestWorkKey ? { guestWorkKey: sessionGuestWorkKey } : {}) };
     machineSetupAppBlockIds = opened?.machineSetupAppBlockIds;
     workspaceSyncRows = opened?.workspaceSyncRows;
     telemetryEnvironmentContentKey = opened?.telemetryEnvironmentContentKey;

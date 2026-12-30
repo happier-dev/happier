@@ -40,6 +40,15 @@ export {
     type StartSkillV1,
 } from './machineSessionSecretGrantContentV1.js';
 
+/** The same work proof covers the exact loan and its installation-bound ciphertext. */
+export function sessionConnectedAccountPickProofRequestV1(
+    homeId: string, accountId: string, grant: MachineSessionSecretGrantV1,
+) {
+    const { v, kind, sessionId, machineId, installationId, credential, sealedContent } = grant;
+    return { kind: 'session_connected_account_pick', homeId, accountId,
+        grant: { v, kind, sessionId, machineId, installationId, credential, sealedContent } };
+}
+
 export const RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER = 'x-happier-restricted-spawn-publication-proof';
 
 export const RestrictedSessionBirthPublishedSchema = z.strictObject({
@@ -157,7 +166,7 @@ export async function openMachineSessionSecretGrantV1(input: Readonly<{
     const parsed = MachineSessionSecretGrantV1Schema.safeParse(input.grant);
     if (!parsed.success || parsed.data.machineId !== input.machineId || parsed.data.installationId !== input.installationId
         || parsed.data.sessionId !== input.sessionId) return null;
-    const { sealedContent, ...subject } = parsed.data;
+    const { sealedContent, scopedWorkProofs: _proofs, ...subject } = parsed.data;
     if (subject.credential.kind === 'followSource' && !input.sessionCipher) return null;
     const teamEnvelope = subject.credential.kind === 'teamCredential' ? readTeamConnectedAccountSessionGrantEnvelopeV1(sealedContent) : null;
     const plaintext = await openMachineSecretGrantBoxV1({ sealedContent: teamEnvelope?.ciphertext ?? sealedContent,
@@ -198,7 +207,7 @@ export type SessionSecretGrantMachineBodyV1 = z.infer<typeof SessionSecretGrantM
 export const SessionSecretGrantRequestV1Schema = lazyZodSchema(() => z.discriminatedUnion('operation', [
     z.strictObject({ operation: z.literal('set'), ...sessionTarget, grants: z.array(MachineSessionSecretGrantV1Schema), requesterSignInId: z.optional(id),
         modelChange: z.optional(SessionTeamCredentialBindingMetadataPatchV1Schema),
-        project: z.optional(z.nullable(ProjectAccountWorkspaceRefKeyV1Schema)) }),
+        project: z.optional(z.nullable(ProjectAccountWorkspaceRefKeyV1Schema)), connectedAccountPick: z.optional(z.literal(true)) }),
     /** The member's direct Team picks for a start on another person's Machine, which creates the Session without them.
      *  Sent before `set`, because the member's device can open Team material for a Session only after its pick exists. */
     z.strictObject({ operation: z.literal('pick'), ...sessionTarget,
@@ -257,6 +266,7 @@ export const SessionLentAccountsResponseV1Schema = lazyZodSchema(() => z.strictO
         homeId: z.string().check(z.minLength(1)),
         custodianAccountId: z.string().check(z.minLength(1)),
         subjects: z.array(MachineSessionSecretGrantSubjectV1Schema).check(z.minLength(1)),
+        connectedAccountPicks: z.optional(z.array(MachineSessionSecretGrantV1Schema)),
         installation: sessionGrantInstallationSchema,
     })),
     projectSelection: z.optional(z.nullable(sessionProjectSelectionSchema)),

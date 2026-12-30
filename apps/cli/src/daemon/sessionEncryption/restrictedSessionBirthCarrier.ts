@@ -12,6 +12,7 @@ type WorkflowStepOrigin = Readonly<{ runId: string; workDepth: number }>;
 /** What this Machine opened for one Session start. Later steps read it here instead of opening the packet again. */
 type OpenedRestrictedSessionStart = Readonly<{
   birth: RestrictedSessionBirthV1;
+  guestWorkKey?: string;
   startValues?: RestrictedSessionStartValuesV1 | undefined;
   invocation?: ExternalActionRequesterInvocationV1 | undefined;
   /** This computer started the Session itself, as a step of an encrypted guest's Run it holds the key of. */

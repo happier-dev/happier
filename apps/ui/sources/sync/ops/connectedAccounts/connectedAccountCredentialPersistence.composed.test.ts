@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { QualifiedConnectedAccountCredentialHealthPatchV4Schema, QualifiedConnectedAccountCredentialMutationV4Schema,
     QualifiedConnectedAccountCredentialSnapshotV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import type { SessionUsageLimitWaitV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { configureConnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -792,4 +793,48 @@ it.each(['e2ee', 'plain'] as const)('uses the exact Team credential through the 
         if (plainKey) await removeDeviceLocalStorageString(plainKey);
         wrapping.secretKey.fill(0);
     }
+});
+
+it('refuses a shared Machine account pick while an interrupted message waits at a usage limit', async () => {
+    const { preparePickedSessionConnectedAccount } = await import('./renewLentConnectedAccounts');
+    const { SESSION_USAGE_LIMIT_WAITS_PATH_V1 } = await import('@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery');
+    const accountId = 'usage-limit-session-owner';
+    const credentials = { token: createAccountTokenForTests(accountId) };
+    const serverUrl = 'https://usage-limit-session-owner.test';
+    const sessionId = 'usage-limit-session';
+    const serverId = await homes.addHome({ name: 'Session Home', serverUrl, accountId, credentials, accountEncryptionMode: 'plain' });
+    const waiting = { sessionId, intentRevision: 7, status: 'armed', dueAtMs: 42 } as const;
+    let wait: SessionUsageLimitWaitV1 = { ...waiting };
+    const writes: string[] = [];
+    async function request(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+        const url = new URL(String(input));
+        if (url.pathname.startsWith('/v1/machines')) return Response.json([]);
+        if (url.pathname === SESSION_USAGE_LIMIT_WAITS_PATH_V1 && init?.method === 'GET') {
+            expect(url.searchParams.get('sessionId')).toBe(sessionId);
+            expect(new Headers(init.headers).get('authorization')).toBe('Bearer ' + credentials.token);
+            return Response.json({ waits: [wait], nextCursor: null });
+        }
+        if (init?.method && init.method !== 'GET' && url.pathname.includes('session')) writes.push(url.pathname);
+        if (url.pathname.endsWith('/machine-secret-grants/lent')) return Response.json({ lent: null });
+        return homes.request(input, init);
+    }
+    connection = await restoreServerAccountForTest({ serverUrl, accountId, credentials, request,
+        configureSocket: configureConnectedServerSocketBoundary });
+    const session = { scope: { serverId, accountId }, sessionId, encryptionMode: 'plain' as const };
+    const pick = { machineId: 'other-persons-machine', ref: { service: { pluginId: 'acme.cloud', localId: 'api' }, accountId: 'alternative' } };
+    await expect(preparePickedSessionConnectedAccount({ ...session, pick })).resolves.toMatchObject({
+        ok: false, errorCode: 'session_connected_account_new_session_required', effectAttempted: false,
+    });
+    expect(writes).toEqual([]);
+    expect(wait).toEqual(waiting);
+    await expect(preparePickedSessionConnectedAccount(session)).resolves.toMatchObject({
+        ok: false, errorCode: 'session_connected_account_new_session_required', effectAttempted: false,
+    });
+    expect(writes).toEqual([]);
+    expect(wait).toEqual(waiting);
+
+    wait = { ...waiting, intentRevision: 8, status: 'cleared', dueAtMs: null };
+    await expect(preparePickedSessionConnectedAccount(session)).resolves.toBeUndefined();
+    wait = { ...waiting, intentRevision: 9, dueAtMs: null };
+    await expect(preparePickedSessionConnectedAccount(session)).resolves.toBeUndefined();
 });

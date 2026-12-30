@@ -9,7 +9,7 @@ import { readScopedSessionHomeAuthority } from './scopedSessionHomeCalls';
 /** What a guest's own device sealed last for their Session here, read with the start their Home signed. Null when it isn't there or doesn't open. */
 export async function readScopedSessionGrants(home: Parameters<typeof readScopedSessionHomeAuthority>[0], sessionId: string,
   requester: StoppedScopedSession['scopedSessionRequester'], wanted: Readonly<{ bringsProject: true; projectRead?: 'reopen' } | { bringsSignIn: true }
-    | Pick<Parameters<typeof readRestrictedDaemonSessionEnvironment>[0], 'connectedSelection'>
+    | Pick<Parameters<typeof readRestrictedDaemonSessionEnvironment>[0], 'connectedSelection' | 'automaticConnectedServices'>
     | Pick<Parameters<typeof readRestrictedDaemonSessionEnvironment>[0], 'teamSelection' | 'readRecordedTeamModel'>>,
   signal?: AbortSignal, signedStart?: NonNullable<Awaited<ReturnType<typeof readScopedSessionHomeAuthority>>>) {
   const signed = signedStart ?? await readScopedSessionHomeAuthority(home, requester);
@@ -18,6 +18,9 @@ export async function readScopedSessionGrants(home: Parameters<typeof readScoped
   const session = { sessionId, binding: authorization.binding, authority, token: home.token, signal };
   const read = await readRestrictedDaemonSessionEnvironment({ ...session, selection: [], connectedSelection: [], teamSelection: [],
     suppliedSecretNames: [], chosenSkills: [], bringsProject: false, ...wanted,
+    ...(requester.guestWorkKey ? { keptConnectedAccountAuthority: {
+      key: requester.guestWorkKey, original: requester.startConnectedAccounts ?? [],
+    } } : {}),
     openSession: () => openRestrictedDaemonSession({ ...session, sessionKeyDigest: requester.sessionKeyDigest }) });
   if (read && ('refusal' in read || 'withheld' in read || 'connectedAccountMissing' in read || 'teamCredentialMissing' in read
     || 'projectAuthenticationFailure' in read)) return read;

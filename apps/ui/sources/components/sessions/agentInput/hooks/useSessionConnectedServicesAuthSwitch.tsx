@@ -454,7 +454,7 @@ function PinnedPoolLegChoices({ legs, pin, labelsByKey, groupOptionsByServiceId,
 }
 
 function SessionConnectedServicesSwitchSelection({
-    sessionId, machineId, serverId, applyRouting, presentIdentity, pinnedPool, labelsByKey, ...props
+    sessionId, machineId, serverId, applyRouting, presentIdentity, pinnedPool, labelsByKey, guestRouting, ...props
 }: React.ComponentProps<typeof NewSessionConnectedServicesSelectionContent> & Readonly<{
     sessionId: string;
     machineId?: string | null;
@@ -463,22 +463,24 @@ function SessionConnectedServicesSwitchSelection({
     presentIdentity: ConnectedAccountIdentityPresenter;
     pinnedPool?: PinnedPoolOptions;
     labelsByKey: Readonly<Record<string, string>>;
+    guestRouting?: readonly SwitchRouting[];
 }>) {
     const request = { actionId: SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, field: SWITCH_OPTIONS_FIELD };
-    const ordinary = useInputFieldOptions({ requests: [request], enabled: Boolean(machineId) && !pinnedPool, machineId, sessionId, serverId });
+    const ordinary = useInputFieldOptions({ requests: [request], enabled: Boolean(machineId) && !pinnedPool && !guestRouting, machineId, sessionId, serverId });
     const pinned = usePinnedSessionAuthOptions(pinnedPool?.lifetime, machineId, sessionId);
     const published = pinnedPool ? pinned.published : ordinary.state(SWITCH_OPTIONS_FIELD);
     const retry = pinnedPool ? pinned.retry : ordinary.retry;
     const accountOptionsNotice = !machineId ? (
         <SurfaceStateCard kind="error" size="line" lineDensity="menu" title={t('session.collaboration.readiness.cause.machineMissing')} />
-    ) : published.status === 'loading' ? (
+    ) : !guestRouting && published.status === 'loading' ? (
         <SurfaceStateCard kind="loading" size="line" lineDensity="menu" title={t('common.loading')} />
-    ) : published.status === 'failed' ? (
+    ) : !guestRouting && published.status === 'failed' ? (
         <SurfaceStateCard testID="session-auth-switch-options" kind="error" size="line"
             title={t('workflows.start.choicesFailed')} diagnosticCode={published.errorCode} diagnosticDetail={published.requestId}
             action={{ label: t('common.retry'), onPress: () => retry() }} />
     ) : undefined;
     const { options, profileOptionsByServiceId } = React.useMemo(() => {
+        if (guestRouting) return { options: guestRouting, profileOptionsByServiceId: props.profileOptionsByServiceId };
         const options: SwitchRouting[] = [];
         const profiles: Record<string, ConnectedServicesProfileOption[]> = {};
         const presentation = Object.fromEntries(Object.entries(props.profileOptionsByServiceId).map(([serviceId, rows]) =>
@@ -501,12 +503,13 @@ function SessionConnectedServicesSwitchSelection({
             (profiles[serviceId] ??= []).push({ profileId, label, providerEmail: row?.providerEmail, status: 'connected' });
         }
         return { options, profileOptionsByServiceId: profiles };
-    }, [published.options, props.profileOptionsByServiceId, presentIdentity]);
+    }, [guestRouting, published.options, props.profileOptionsByServiceId, presentIdentity]);
     const canChoose = (service: string, binding: ConnectedServicesServiceBinding) => Boolean(findSwitchRouting(options, service, binding));
     return (
         <NewSessionConnectedServicesSelectionContent
             {...props}
             allowDefaultProfileFallback={false}
+            includeNativeAuthOption={guestRouting ? true : props.includeNativeAuthOption}
             accountOptionsNotice={accountOptionsNotice}
             accountOptionsHeader={pinnedPool && pinned.legs && machineId
                 ? <PinnedPoolLegChoices legs={pinned.legs} pin={pinnedPool.pin} labelsByKey={labelsByKey}
@@ -592,6 +595,7 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
         connectedServicesProviderStateSharingSettingsV1?: unknown;
     };
     switchingDisabledReason: SessionConnectedServicesAuthSwitchDisabledReason | null;
+    guestAccountPicker?: boolean;
     pinnedPool?: Omit<PinnedPoolOptions, 'onChoose'>;
     sessionActive?: boolean;
     intentionalRestartSignals?: ReadonlyArray<SessionIntentionalRestartSignal>;
@@ -670,9 +674,22 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
         })?.bindingsByServiceId ?? {}
     ), [params.agentId, params.sessionMetadata]);
     const unavailableNativeSignInServiceIds = React.useMemo(() => resolveUnavailableNativeSignInServiceIds(
-        params.connectedToNativeSwitchUnsupported, metadataBindingsByServiceId,
-    ), [params.connectedToNativeSwitchUnsupported, metadataBindingsByServiceId]);
+        params.guestAccountPicker ? false : params.connectedToNativeSwitchUnsupported, metadataBindingsByServiceId,
+    ), [params.guestAccountPicker, params.connectedToNativeSwitchUnsupported, metadataBindingsByServiceId]);
     const [optimisticBindingsByServiceId, setOptimisticBindingsByServiceId] = React.useState(metadataBindingsByServiceId);
+    const guestRouting = React.useMemo(() => {
+        if (!params.guestAccountPicker) return undefined;
+        const agentId = params.agentId;
+        if (!agentId) return [];
+        return supportedConnectedServiceIds.flatMap(serviceId => {
+            const route = (binding: ConnectedServicesServiceBinding): SwitchRouting => ({
+                agentId, selectedServiceId: serviceId, bindings: { v: 2, bindingsByServiceId: { [serviceId]: binding } },
+            });
+            return [route({ source: 'native' }), ...(profileOptionsByServiceId[serviceId] ?? [])
+                .filter(row => row.status === 'connected' || row.status === 'refreshing')
+                .map(row => route({ source: 'connected', selection: 'profile', profileId: row.profileId }))];
+        });
+    }, [params.guestAccountPicker, params.agentId, profileOptionsByServiceId, supportedConnectedServiceIds]);
     const lastMetadataBindingsByServiceIdRef = React.useRef(metadataBindingsByServiceId);
     React.useEffect(() => {
         if (areBindingsEqual(lastMetadataBindingsByServiceIdRef.current, metadataBindingsByServiceId)) return;
@@ -750,7 +767,7 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
                     return null;
                 }
             };
-            const routing = options?.routing ?? await readRouting(binding);
+            const routing = options?.routing ?? (guestRouting ? findSwitchRouting(guestRouting, serviceId, binding) : await readRouting(binding));
             if (routing === null) return;
             if (!routing) {
                 Modal.alert(t('common.error'), t('common.unavailable'));
@@ -966,6 +983,7 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
         })();
     }, [
         optimisticBindingsByServiceId,
+        guestRouting,
         params.readRoutingOptions,
         params.applyBinding,
         params.agentId,
@@ -1046,6 +1064,7 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
             serverId={params.serverId}
             presentIdentity={present}
             labelsByKey={labelsByKey}
+            guestRouting={guestRouting}
             pinnedPool={params.pinnedPool && !params.switchingDisabledReason
                 ? { ...params.pinnedPool, onChoose: requestClose } : undefined}
             armedNote={armedNote}
@@ -1100,6 +1119,7 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
         params.serverId,
         params.sessionId,
         params.routeSources,
+        guestRouting,
         params.nativeAgentTargetKey,
         labelsByKey,
         params.pinnedPool,

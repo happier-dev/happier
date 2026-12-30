@@ -3,6 +3,8 @@ import { readSessionRuntimeFailureCause } from '@/agent/runtime/session/errors/r
 import { createDirectCredentialWithdrawalError } from '@/session/services/sessionTeamCredentialLaunchError';
 import { isSignedInOnAnotherAccountsMachine } from '../sessionEncryption/ownMachineAccountKeys';
 import { offersModelReasoningEffort } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
+import { readPersonalConnectedAccountMachineRefusal } from '../connectedServices/connectedAccountMachinePlacement';
+import { SESSION_CONNECTED_ACCOUNT_NEW_SESSION_REQUIRED } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
 import { createScopedConnectedAccountGrantRefusal, readScopedSessionGrants } from '../spawn/readScopedSessionGrants';
 import { continueSessionGrantUsageLimitReset } from '../connectedServices/sessionGrants/continueSessionGrantUsageLimitReset';
 import { createSessionGrantConnectedAccounts } from '../connectedServices/sessionGrants/sessionGrantConnectedAccounts';
@@ -570,6 +572,8 @@ import { resolveTrackedSessionRunnerIdentity } from '../sessions/sessionReportCo
 import {
   clearSessionMarkerConnectedServiceRestartIntent,
   keepScopedSessionRespawnChoices,
+  keepStoppedScopedSessionConnectedAccount,
+  readScopedSessionRequester as readKeptScopedSessionRequester,
   keepScopedSessionStoppedByPerson,
   readSessionMarker,
   removeSessionMarker,
@@ -662,7 +666,8 @@ import {
 import { sendSessionContinuationMessage } from '@/daemon/connectedServices/continuation/sendSessionContinuationMessage';
 import type { executeSpawnSessionRequest } from './executeSpawnSessionRequest';
 import { refreshAccountSettingsForDaemonRequest } from './accountSettingsFreshness';
-import { allowsNativeAccountCredentials, isScopedSessionLaunch, readScopedSessionRequester } from '../spawn/scopedSessionLaunch';
+import { allowsNativeAccountCredentials, canPickScopedSessionConnectedAccount, isScopedSessionLaunch,
+  readScopedConnectedAccountChoices, readScopedSessionRequester } from '../spawn/scopedSessionLaunch';
 import { keepScopedSessionRole } from '../sessions/scopedSessionRole';
 import { resolveOrdinaryNativeHome } from '@/agent/runtime/resolveAgentNativeHomeLaunchEnvironment';
 import { prepareRunnerProviderTransition } from '../spawn/prepareRunnerProviderTransition';
@@ -1617,6 +1622,7 @@ export async function startDaemonSessionControlRuntime(
     multiProviderPoolLaunch: import('@/session/creation/admitMultiProviderPoolLaunchRoute').MultiProviderPoolLaunchPort;
     withSessionConfigOptionEnvironment: NonNullable<MachineRpcHandlerDeps['withSessionConfigOptionEnvironment']>;
     readSessionConnectedServiceAuthOptions: NonNullable<MachineRpcHandlerDeps['readSessionConnectedServiceAuthOptions']>;
+    switchScopedSessionConnectedAccount: NonNullable<MachineRpcHandlerDeps['switchScopedSessionConnectedAccount']>;
     /** Machine core's requester custody, for Machine-level reads of a Session's own workspace. */
     withSessionAccountContext: RequesterSessionAccountContextCustody['withSessionAccountContext'];
     materializeSessionProcessEnvironment: SessionConnectedAccountProcessEnvironmentProducer;
@@ -15013,41 +15019,13 @@ export async function startDaemonSessionControlRuntime(
   });
 
   const pendingGrantEnds = new WeakSet<TrackedSession>();
-  const checkScopedSessionGrant = async (
-    sessionId: string,
-    tracked: TrackedSession | undefined,
-    refusal?: ConnectedServiceRuntimeFailureClassification | null,
-  ): Promise<void> => {
-    if (!startsOnlyByItsPerson(tracked) || !tracked.lentConnectedAccounts?.size
-      || tracked.scopedSessionRequester.attribution.accountId === params.externalActionAccountId
-      || pendingGrantEnds.has(tracked) || tracked.stopRequestedAtMs !== undefined) return;
-    if (refusal !== undefined && (!refusal || refusal.groupId !== null
-      || (refusal.kind !== 'auth_expired' && refusal.kind !== 'refresh_failed'))) return;
-
-    const openedWith = Array.from(tracked.lentConnectedAccounts.entries()).filter(([serviceId, grant]) =>
-      !refusal || (refusal.serviceId === serviceId && refusal.profileId === grant.account.accountId
-        && (refusal.expectedCredentialRevision == null
-          || refusal.expectedCredentialRevision === grant.content.credentialRevision)));
-    if (!openedWith.length) return;
+  const isCurrentScopedRunner = (tracked: TrackedSession) =>
+    !shutdownCancellationDomains.daemonWorkSignal.aborted && !isRuntimePublicationQuiescing()
+    && tracked.stopRequestedAtMs === undefined && isCurrentTrackedSession(params.trackedSessionsByKey, tracked);
+  const endScopedRunnerAfterTurn = (sessionId: string, tracked: TrackedSession) => {
+    if (pendingGrantEnds.has(tracked)) return;
     const signal = shutdownCancellationDomains.daemonWorkSignal;
-    const isCurrent = () => !signal.aborted && !isRuntimePublicationQuiescing()
-      && tracked.stopRequestedAtMs === undefined && isCurrentTrackedSession(params.trackedSessionsByKey, tracked);
-    const warnUnavailable = () => logger.warn('[DAEMON RUN] Scoped Session sign-in renewal could not be checked', { sessionId });
-    if (!isCurrent()) return;
-    const read = await readScopedSessionGrants({
-      token: params.credentials.token, serverId: params.serverId, serverHttpBaseUrl: params.serverBaseUrl,
-    }, sessionId, tracked.scopedSessionRequester, {
-      connectedSelection: openedWith.map(([serviceId, { account }]) => ({
-        serviceId, credential: { kind: 'connectedService', ...account },
-      })),
-    }, signal).catch(() => { if (!signal.aborted) warnUnavailable(); return null; });
-    if (!read || !('grants' in read) || !isCurrent() || pendingGrantEnds.has(tracked)) return;
-    if (!openedWith.some(([serviceId, grant]) => {
-      const current = read.grants.connectedServices.get(serviceId);
-      return current && sameQualifiedConnectedAccountRef(current.account, grant.account)
-        && current.content.credentialRevision !== grant.content.credentialRevision;
-    })) return;
-
+    const isCurrent = () => isCurrentScopedRunner(tracked);
     // End only this process. Its ordinary exit owns the already-queued inputs, including any
     // input that came in while the runner was ending. The rejected answer is never sent again.
     pendingGrantEnds.add(tracked);
@@ -15092,6 +15070,103 @@ export async function startDaemonSessionControlRuntime(
       signal.removeEventListener('abort', wake);
       pendingGrantEnds.delete(tracked);
     });
+  };
+
+  const switchScopedSessionConnectedAccount: NonNullable<MachineRpcHandlerDeps['switchScopedSessionConnectedAccount']>
+    = async (input, context) => {
+    const tracked = findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), input.sessionId);
+    const requester = tracked ? tracked.scopedSessionRequester : await readKeptScopedSessionRequester(input.sessionId);
+    if (!requester) {
+      if (!tracked && context?.machineAdmission && context.machineAdmission.actorAccountId !== params.externalActionAccountId) {
+        return { ok: false, errorCode: 'session_not_found' };
+      }
+      return;
+    }
+    if (requester.attribution.accountId === params.externalActionAccountId) return;
+    if (context?.callerAuthority !== 'present_user' || context.machineAdmission?.actorAccountId !== requester.attribution.accountId
+      || context.authorization?.kind !== 'session.write' || context.authorization.sessionId !== input.sessionId
+      || context.authorization.authority !== 'sessionOwner') return { ok: false, errorCode: 'profile_action_required' };
+    const signal = context.signal;
+    signal.throwIfAborted();
+    if (!requester.start || !canPickScopedSessionConnectedAccount(requester)) {
+      return { ok: false, errorCode: SESSION_CONNECTED_ACCOUNT_NEW_SESSION_REQUIRED };
+    }
+    const automatic = Object.entries(input.bindings.bindingsByServiceId)
+      .flatMap(([serviceId, binding]) => binding.source === 'native' ? [serviceId] : []);
+    const choices = readScopedConnectedAccountChoices(input.bindings, automatic);
+    const size = Object.keys(input.bindings.bindingsByServiceId).length;
+    if (!choices || size !== 1 || choices.connectedSelection.length + choices.automaticConnectedServices.length !== 1) {
+      return { ok: false, errorCode: 'connected_service_required' };
+    }
+    const read = await readScopedSessionGrants({
+      token: params.credentials.token, serverId: params.serverId, serverHttpBaseUrl: params.serverBaseUrl,
+    }, input.sessionId, requester, choices, signal);
+    if (!read || !('grants' in read) || read.grants.connectedServices.size !== size) {
+      return { ok: false, errorCode: 'profile_action_required' };
+    }
+    for (const { account, content } of read.grants.connectedServices.values()) {
+      const refusal = readPersonalConnectedAccountMachineRefusal(account, content.authenticationModeId, false);
+      if (refusal) return { ok: false, errorCode: refusal };
+    }
+    if (!tracked) {
+      try {
+        if (!await keepStoppedScopedSessionConnectedAccount(input.sessionId, requester.start, input.bindings)) {
+          return { ok: false, errorCode: 'session_not_found' };
+        }
+      } catch {
+        logger.warn('[DAEMON RUN] Could not keep the stopped Session account choice', { sessionId: input.sessionId });
+        return { ok: false, errorCode: 'metadata_update_failed' };
+      }
+      return { ok: true, action: 'metadata_updated', normalizedBindings: input.bindings, continuityByServiceId: {}, warnings: [] };
+    }
+    const unchanged = [...read.grants.connectedServices].every(([service, grant]) => {
+      const active = tracked.lentConnectedAccounts?.get(service);
+      return active && sameQualifiedConnectedAccountRef(active.account, grant.account)
+        && active.content.credentialRevision === grant.content.credentialRevision;
+    });
+    if (!isCurrentScopedRunner(tracked) || !await keepScopedSessionRespawnChoices(tracked.trackingKey, input.sessionId, {
+      connectedServices: input.bindings,
+    })) return { ok: false, errorCode: 'session_not_found' };
+
+    if (!unchanged) endScopedRunnerAfterTurn(input.sessionId, tracked);
+    return { ok: true, action: unchanged ? 'unchanged' : 'restart_requested', normalizedBindings: input.bindings,
+      continuityByServiceId: {}, warnings: [] };
+  };
+
+  const checkScopedSessionGrant = async (
+    sessionId: string,
+    tracked: TrackedSession | undefined,
+    refusal?: ConnectedServiceRuntimeFailureClassification | null,
+  ): Promise<void> => {
+    if (!startsOnlyByItsPerson(tracked) || !tracked.lentConnectedAccounts?.size
+      || tracked.scopedSessionRequester.attribution.accountId === params.externalActionAccountId
+      || pendingGrantEnds.has(tracked) || tracked.stopRequestedAtMs !== undefined) return;
+    if (refusal !== undefined && (!refusal || refusal.groupId !== null
+      || (refusal.kind !== 'auth_expired' && refusal.kind !== 'refresh_failed'))) return;
+
+    const openedWith = Array.from(tracked.lentConnectedAccounts.entries()).filter(([serviceId, grant]) =>
+      !refusal || (refusal.serviceId === serviceId && refusal.profileId === grant.account.accountId
+        && (refusal.expectedCredentialRevision == null
+          || refusal.expectedCredentialRevision === grant.content.credentialRevision)));
+    if (!openedWith.length) return;
+    const signal = shutdownCancellationDomains.daemonWorkSignal;
+    const isCurrent = () => !signal.aborted && !isRuntimePublicationQuiescing()
+      && tracked.stopRequestedAtMs === undefined && isCurrentTrackedSession(params.trackedSessionsByKey, tracked);
+    const warnUnavailable = () => logger.warn('[DAEMON RUN] Scoped Session sign-in renewal could not be checked', { sessionId });
+    if (!isCurrent()) return;
+    const read = await readScopedSessionGrants({
+      token: params.credentials.token, serverId: params.serverId, serverHttpBaseUrl: params.serverBaseUrl,
+    }, sessionId, tracked.scopedSessionRequester, {
+      connectedSelection: openedWith.map(([serviceId, { account }]) => ({
+        serviceId, credential: { kind: 'connectedService', ...account },
+      })),
+    }, signal).catch(() => { if (!signal.aborted) warnUnavailable(); return null; });
+    if (!read || !isCurrent()) return;
+    if ('connectedAccountMissing' in read || ('grants' in read && openedWith.some(([serviceId, grant]) => {
+      const current = read.grants.connectedServices.get(serviceId);
+      return current && sameQualifiedConnectedAccountRef(current.account, grant.account)
+        && current.content.credentialRevision !== grant.content.credentialRevision;
+    }))) endScopedRunnerAfterTurn(sessionId, tracked);
   };
 
   const onScopedSessionGrantPublished = (sessionId: string) => checkScopedSessionGrant(
@@ -17921,6 +17996,8 @@ export async function startDaemonSessionControlRuntime(
         },
       },
       handleSessionConnectedServiceAuthSwitch: async (input, signal) => {
+        const scoped = await switchScopedSessionConnectedAccount(input);
+        if (scoped) return scoped;
         return await withSessionAccountContext(input.sessionId, async (accountContext) => {
           const sessionCredentials =
             accountContext?.bootstrap.credentials ?? params.credentials;
@@ -19486,6 +19563,7 @@ export async function startDaemonSessionControlRuntime(
     multiProviderPoolLaunch,
     withSessionConfigOptionEnvironment,
     readSessionConnectedServiceAuthOptions,
+    switchScopedSessionConnectedAccount,
     withSessionAccountContext,
     async materializeSessionProcessEnvironment(input: SessionConnectedAccountProcessEnvironmentInput) {
       const context = await resolveSessionAccountContext(input.sessionId);

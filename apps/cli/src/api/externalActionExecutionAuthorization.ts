@@ -3356,7 +3356,8 @@ async function prepareOriginalAccountAction(
           if (!recipient || authorization.managedFiniteWake) return fail('admission_unavailable', 'dispatch.controller_codec');
           const startsScopedWork = provesDetachedWork && actionId === EXECUTION_RUN_START_ACTION_ID_V1
             || encryptedReview && readRecord(readRecord(input.input).target).kind === 'detached'
-            || restrictedWorkflowBirth !== undefined;
+            || restrictedWorkflowBirth !== undefined
+            || encryptedRestrictedSpawn && signedForeign && invocation?.authority === 'present_user' && invocation.caller.kind === 'host';
           const scopedWorkKeys = startsScopedWork || provesDetachedWork
             ? await readDetachedWorkKeys(input.credentials, root, !startsScopedWork && workProof.includeHistory) : [];
           if (!startsScopedWork) workProof.includedCurrentKey = scopedWorkKeys.length > 0;

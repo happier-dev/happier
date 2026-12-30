@@ -88,6 +88,8 @@ import { listVisibleSessionActionIds } from '@/components/sessions/actions/sessi
 import { SESSION_ACTION_STOP_ID } from '@/components/sessions/actions/sessionActionIds';
 import { stopSessionAndRunAction, type SessionStopRetryPresentation } from '@/components/sessions/sessionStopArchiveFlow';
 import type { CurrentUiContextCommandInvocation } from "@/components/appShell/currentUiContext/CurrentUiContextCommands";
+import { SESSION_CONNECTED_ACCOUNT_NEW_SESSION_REQUIRED } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
+import { preparePickedSessionConnectedAccount } from "@/sync/ops/connectedAccounts/renewLentConnectedAccounts";
 import { type SessionConnectedServiceAuthSwitchResult, readSessionConnectedServiceAuthSwitchActionResult } from "@/sync/ops/connectedServices/sessionAuthSwitch";
 import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_TURN_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec, type PublicActionInputById, type PublicActionResultById } from '@happier-dev/protocol/actions/actionSpecs';
@@ -6269,9 +6271,27 @@ export function useSessionComposerController({
             shownSources: providerModelProjection.data?.groups ?? EMPTY_SESSION_MODEL_PROJECTION_GROUPS,
             hiddenSources: providerModelProjection.data?.hiddenSources ?? EMPTY_SESSION_ROUTE_HIDDEN_SOURCES,
         } : undefined, [embedded?.allowedModels, existingSessionSourceBrowse, providerAgentTargetKey, providerModelProjection.data, providersFeatureEnabled]);
+        const isOwnSessionOnSharedMachine = ownsSession && sessionMachineRecord?.isShared === true && !isEmbedWindowContext();
+        const sessionStart = session[SESSION_OWNER_METADATA_PROJECTION];
+        const sessionEncryptionMode = session.encryptionMode;
         const applySessionConnectedServicesAuthBinding = React.useCallback(async (
             input: PublicActionInputById[typeof SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1],
         ): Promise<SessionConnectedServiceAuthSwitchResult> => {
+            if (isOwnSessionOnSharedMachine) {
+                if (!sessionAccountScope || !sessionAccountLifetime?.isCurrent()) return { ok: false, errorCode: 'session_not_found' };
+                const { selectedServiceId, bindings } = input.routing;
+                const service = selectedServiceId && parseQualifiedPluginContributionKey(selectedServiceId);
+                const selection = selectedServiceId ? bindings.bindingsByServiceId[selectedServiceId] : undefined;
+                if (!service || !selection) return { ok: false, errorCode: 'connected_service_required' };
+                const refusal = await preparePickedSessionConnectedAccount({
+                    scope: sessionAccountScope, sessionId, encryptionMode: sessionEncryptionMode, start: sessionStart,
+                    pick: selection.source === 'connected' && selection.selection === 'profile'
+                        ? { machineId: input.machineId, ref: { service, accountId: selection.profileId } }
+                        : undefined,
+                });
+                if (refusal) return { ok: false, errorCode: refusal.errorCode === 'connected_account_own_machine_required'
+                    || refusal.errorCode === SESSION_CONNECTED_ACCOUNT_NEW_SESSION_REQUIRED ? refusal.errorCode : 'profile_action_required' };
+            }
             const initial = await actionExecutor.execute(SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, input, {
                 surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
                 defaultSessionId: sessionId, serverId: sessionRouteServerId,
@@ -6287,7 +6307,8 @@ export function useSessionComposerController({
                 onApprovalPending: pendingRecoveryApproval.requestApproval,
             });
             return readSessionConnectedServiceAuthSwitchActionResult(settled);
-        }, [actionExecutor, pendingRecoveryApproval.requestApproval, sessionAccountLifetime, sessionAccountScope, sessionId, sessionRouteServerId]);
+        }, [actionExecutor, isOwnSessionOnSharedMachine, pendingRecoveryApproval.requestApproval, sessionAccountLifetime,
+            sessionAccountScope, sessionEncryptionMode, sessionId, sessionRouteServerId, sessionStart]);
         const readSessionConnectedServicesAuthOptions = React.useCallback(async () => {
             const result = await callWorkflowAction({
                 actionId: ACTION_OPTIONS_RESOLVE_ACTION_ID_V1,
@@ -6341,6 +6362,7 @@ export function useSessionComposerController({
         const sessionConnectedServicesAuthSwitch = useSessionConnectedServicesAuthSwitch({
             pinnedPool: activePoolPin && sessionAccountLifetime ? { pin: activePoolPin, lifetime: sessionAccountLifetime } : undefined,
             sessionConfiguration: session,
+            guestAccountPicker: isOwnSessionOnSharedMachine,
             routeSources: sessionRouteSources,
             nativeAgentTargetKey: providerAgentTargetKey,
             readRoutingOptions: readSessionConnectedServicesAuthOptions,

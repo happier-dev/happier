@@ -17,11 +17,12 @@ import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
 import type { SessionInputLiveWork } from '@/agent/runtime/session/input/_types';
 import { configuration } from '@/configuration';
+import { logger } from '@/ui/logger';
 import type { StoredCredentials } from '@/persistence';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { withConfiguredDaemonTestHome } from '../testkit/fakeDaemonLifecycle.testkit';
 import { readProcessIdentityByPid } from '../processIdentity';
-import { readKeptScopedSession, hashProcessCommand, readSessionMarker, writeSessionMarker } from '../sessionRegistry';
+import { readKeptScopedSession, hashProcessCommand, readSessionMarker, removeSessionMarker, writeSessionMarker } from '../sessionRegistry';
 import { createRunnerIsolationIdentity } from '../agentRuntime/runnerIsolationIdentity';
 import { readOrCreateDeviceLocalSecretStorage } from '../deviceLocalSecretStorage';
 import { createLiveWorkProducerGroup, createManagedActivityInventory, type LiveWorkProducerV1 } from '../lifecycle/managedActivity';
@@ -41,7 +42,11 @@ import { reopenEndedScopedSession, reopenWaitingScopedSessions, type ScopedReope
 import { readInstallationXWingPublicKey } from '../identity/readInstallationXWingPublicKey';
 import { updateMachineRegistration } from '../machineIdentity/machineRegistrationStore';
 import { readScopedSessionGrants } from '../spawn/readScopedSessionGrants';
-import { sealMachineSessionSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
+import { ConnectedServicesBindingsIngressSchema } from '../connectedServices/parseConnectedServicesBindings';
+import { readScopedConnectedAccountChoices } from '../spawn/scopedSessionLaunch';
+import { createScopedWorkProofsV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
+import { SESSION_CONNECTED_ACCOUNT_NEW_SESSION_REQUIRED } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
+import { sealMachineSessionSecretGrantV1, sessionConnectedAccountPickProofRequestV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { startDaemonSessionControlRuntime } from './startDaemonSessionControlRuntime';
 import { withProcessOwnerEnvironment } from '@/processes/ownerTag';
 import { registerDaemonProcessesRpcHandlers } from '@/rpc/handlers/daemonProcesses';
@@ -97,6 +102,13 @@ it.each([
   // The same when the guest presses Stop; a Stop nobody pressed, such as for a restart, leaves their Resume waiting.
   { turn: 'running', encryptionMode: 'plain', scoped: true, restartedOn: 'full', guestStop: 'pressed' },
   { turn: 'idle', encryptionMode: 'plain', scoped: true, restartedOn: 'full', guestStop: 'for_a_restart' },
+  { turn: 'running', encryptionMode: 'plain', scoped: true, restartedOn: 'full', renewal: 'pick' },
+  { turn: 'running', encryptionMode: 'e2ee', scoped: true, restartedOn: 'full', renewal: 'pick' },
+  { turn: 'running', encryptionMode: 'e2ee', scoped: true, restartedOn: 'full', renewal: 'pick', missingWorkKey: true },
+  { turn: 'running', encryptionMode: 'plain', scoped: true, restartedOn: 'full', renewal: 'pick', afterEnd: 'stopped' },
+  { turn: 'running', encryptionMode: 'plain', scoped: true, restartedOn: 'full', renewal: 'pick', afterEnd: 'refused_sign_in' },
+  { turn: 'running', encryptionMode: 'e2ee', scoped: true, restartedOn: 'full', renewal: 'pick', afterEnd: 'stopped' },
+  { turn: 'running', encryptionMode: 'e2ee', scoped: true, restartedOn: 'full', renewal: 'pick', afterEnd: 'refused_sign_in' },
   { turn: 'idle', encryptionMode: 'plain', scoped: true, restartedOn: 'full', renewal: 'wake' },
   { turn: 'running', encryptionMode: 'plain', scoped: true, restartedOn: 'full', renewal: 'wake' },
   { turn: 'running', encryptionMode: 'plain', scoped: true, restartedOn: 'full', renewal: 'auth_failure' },
@@ -108,15 +120,18 @@ it.each([
     { turn: 'idle', encryptionMode: 'plain', scoped: true, restartedOn: 'full', renewal: 'wake', stallsOnStop: true },
   ] as const : []),
 ] as const)(
-  'ends a guest Session ($turn, $encryptionMode Machine, scoped $scoped, restarted on $restartedOn, owner presses $ownerPresses, guest Stop $guestStop, renewal $renewal, stalls on Stop $stallsOnStop) without using their Account sign-in',
-  async ({ turn, encryptionMode, scoped = false, restartedOn, ownerPresses, guestStop, renewal, stallsOnStop }: Readonly<{
+  'ends a guest Session ($turn, $encryptionMode Machine, scoped $scoped, restarted on $restartedOn, owner presses $ownerPresses, guest Stop $guestStop, renewal $renewal, missing work key $missingWorkKey, stalls on Stop $stallsOnStop, after end $afterEnd) without using their Account sign-in',
+  async ({ turn, encryptionMode, scoped = false, restartedOn, ownerPresses, guestStop, renewal, stallsOnStop, missingWorkKey, afterEnd }: Readonly<{
+    missingWorkKey?: boolean;
     turn: 'idle' | 'running' | 'stopped'; encryptionMode: 'plain' | 'e2ee'; scoped?: boolean; restartedOn?: 'restricted' | 'full';
-    ownerPresses?: 'stop' | 'kill'; guestStop?: 'pressed' | 'for_a_restart'; renewal?: 'wake' | 'auth_failure';
+    afterEnd?: 'stopped' | 'refused_sign_in';
+    ownerPresses?: 'stop' | 'kill'; guestStop?: 'pressed' | 'for_a_restart'; renewal?: 'wake' | 'auth_failure' | 'pick';
     stallsOnStop?: boolean }>) => {
     await withConfiguredDaemonTestHome(
       { prefix: 'access-loss-session-end-', ...(stallsOnStop ?
         { env: { HAPPIER_DAEMON_STOP_SESSION_WAIT_FOR_EXIT_MS: '300' } } : {}) },
       async ({ homeDir }) => {
+        const diagnostics = vi.spyOn(logger, 'infoFile');
         const sessions = new Map<SessionTrackingKey, TrackedSession>();
         const installation = await readOrCreateInstallationIdentity();
         const credentials = {
@@ -138,12 +153,14 @@ it.each([
         const admittedTarget = { homeId: 'home-identity', accountId: 'guest', sessionId, machineId: 'machine',
           installationId: installation.installationId };
         let resume = { requestId: 'before-the-stop', requestedAt: 5, status: 'waiting', admittedTarget };
-        const selection = [{ serviceId: 'happier.agent.claude/anthropic', credential: {
-          kind: 'connectedService' as const, service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, accountId: 'work',
+        const selection = [{ serviceId: renewal === 'pick' ? 'happier.agent.codex/openai' : 'happier.agent.claude/anthropic', credential: {
+          kind: 'connectedService' as const, service: renewal === 'pick' ? { pluginId: 'happier.agent.codex', localId: 'openai' }
+            : { pluginId: 'happier.agent.claude', localId: 'anthropic' }, accountId: 'work',
         } }];
         const sessionHome = { token: credentials.token, serverId: configuration.activeServerId, machineId: 'machine',
           serverHttpBaseUrl: configuration.apiServerUrl };
         const sessionKey = renewal && encryptionMode === 'e2ee' ? randomBytes(32) : undefined;
+        const workKey = renewal === 'pick' && sessionKey && !missingWorkKey ? randomBytes(32) : undefined;
         const sessionCipher = sessionKey ? createSessionDataKeyCipher(sessionKey) : null;
         const sessionKeyDigest = sessionKey ? digestScopedSessionKey(sessionId, sessionKey) : undefined;
         const machineEnvelope = sessionKey && await sealAdmittedMachineInstallationDataKeyEnvelopeV1({
@@ -152,16 +169,24 @@ it.each([
             installationXWingPk: await readInstallationXWingPublicKey(installation) },
         });
         let granted: Awaited<ReturnType<typeof sealMachineSessionSecretGrantV1>> | undefined;
+        let selectedGrant: typeof granted;
         const publishGrant = async (version: 1 | 2) => {
-          granted = await sealMachineSessionSecretGrantV1({
+          const picked = renewal === 'pick' && version === 2;
+          const sealed = await sealMachineSessionSecretGrantV1({
             issuer: { homeId: 'home-identity', accountId: 'guest' }, sessionCipher,
             subject: { v: 1, kind: 'session', sessionId, machineId: 'machine', installationId: installation.installationId,
-              credential: selection[0]!.credential },
+              credential: { ...selection[0]!.credential, accountId: picked ? 'backup' : 'work' } },
             installationXWingPublicKey: Buffer.from(await readInstallationXWingPublicKey(installation), 'base64url'),
             content: { kind: 'connectedService', authenticationModeId: 'api-key',
               credentialRevision: `csr_${String(version).repeat(22)}`, payload: { v: 1, values: { token: `vendor-${version}` } } },
             randomBytes,
           });
+          if (picked && workKey) {
+            selectedGrant = { ...sealed, scopedWorkProofs: createScopedWorkProofsV1(
+              sessionConnectedAccountPickProofRequestV1('home-identity', 'guest', sealed), [workKey],
+            ) };
+          } else if (picked) selectedGrant = sealed;
+          else granted = sealed;
         };
         let grantReads = 0;
         const nextMessageId = renewal === 'auth_failure' ? 'guest-sends-again' : 'before-the-stop';
@@ -176,7 +201,7 @@ it.each([
             expect(request?.headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]).toBe('home-signed-spawn');
             expect(body).toMatchObject({ operation: 'read', sessionId });
             grantReads++;
-            return { status: 200, data: { ok: true, grants: [granted] } };
+            return { status: 200, data: { ok: true, grants: [granted, selectedGrant].filter(grant => grant !== undefined) } };
           }
           if (pathname !== `/v2/sessions/${sessionId}/pending/activation/fail`) throw new Error(`Unexpected Home write ${pathname}`);
           expect(body).toMatchObject({ requestId: resume.requestId, requestedAt: resume.requestedAt });
@@ -386,6 +411,8 @@ it.each([
             machineId: 'machine',
             installationId: installation.installationId,
           };
+          const teamService = 'happier.agent.claude/claude-subscription';
+          const teamBinding = { source: 'team_resource', resourceId: 'team-connection', deliveryMode: 'brokered' } as const;
           let tracked: TrackedSession = {
             trackingKey: legacyPidSessionTrackingKey(pid),
             pid,
@@ -408,13 +435,18 @@ it.each([
                 ...(sessionKey ? { restrictedSessionSpawnCodec: true, restrictedSpawnBeforeActionSelection: [] } : {}),
             } };
             const scopedSessionRequester = sessionKeyDigest
-              ? { homeServerIdentityId: 'home-identity', attribution: { ...requester, serverId: 'home-identity' }, start, sessionKeyDigest }
+              ? { homeServerIdentityId: 'home-identity', attribution: { ...requester, serverId: 'home-identity' }, start, sessionKeyDigest,
+                ...(workKey ? { guestWorkKey: Buffer.from(workKey).toString('base64'), startConnectedAccounts: selection.map(({ credential }) => credential) } : {}) }
               : readScopedSessionRequester({ token: credentials.token, options: {
                 spawnActionContext: { externalActionExecutionAuthorization: start },
               } });
             await persistAcceptedSpawnMarker({
               trackedSession: { ...tracked, scopedSessionRequester, spawnOptions: { directory: homeDir,
                 ...(renewal ? { resume: 'same-vendor-conversation' } : {}),
+                ...(renewal === 'pick' ? { connectedServices: { v: 2, bindingsByServiceId: {
+                  [selection[0]!.serviceId]: { source: 'connected', selection: 'profile', profileId: 'work' },
+                  [teamService]: teamBinding,
+                } } } : {}),
                 backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' } } },
               deviceLocalSecretStorage: await readOrCreateDeviceLocalSecretStorage({ path: join(homeDir, 'fixture-secret.key') }),
             });
@@ -460,7 +492,12 @@ it.each([
                 const reopen = options.scopedSessionReopen!;
                 expect(reopen.sessionId).toBe(sessionId);
                 expect(reopen.requester.attribution.accountId).toBe('guest');
-                const read = await readScopedSessionGrants(sessionHome, session, reopen.requester, { connectedSelection: selection });
+                const choices = renewal === 'pick'
+                  ? readScopedConnectedAccountChoices(ConnectedServicesBindingsIngressSchema.parse(options.connectedServices), reopen.requester.automaticConnectedServices)
+                  : { connectedSelection: selection };
+                expect(choices?.connectedSelection[0]?.credential.accountId).toBe(renewal === 'pick' ? 'backup' : 'work');
+                if (!choices) throw new Error('The saved account choice is missing');
+                const read = await readScopedSessionGrants(sessionHome, session, reopen.requester, choices);
                 if (!read || !('grants' in read)) throw new Error('The renewed Session grant did not open');
                 tokens.push(read.grants.connectedServices.get(selection[0]!.serviceId)?.content.payload.values.token);
                 started.push(reopen.waitingMessageId);
@@ -468,6 +505,106 @@ it.each([
               },
             }, session, startedFor).then(checkedWaitingInput.resolve, checkedWaitingInput.reject);
             expect(tracked.lentConnectedAccounts!.get(selection[0]!.serviceId)?.content.payload.values.token).toBe('vendor-1');
+            if (renewal === 'pick') {
+              const pick = { sessionId, agentId: 'codex', bindings: { v: 2 as const, bindingsByServiceId: {
+                [selection[0]!.serviceId]: { source: 'connected' as const, selection: 'profile' as const, profileId: 'backup' },
+              } } };
+              const admitted = { signal: new AbortController().signal, callerAuthority: 'present_user' as const,
+                authorization: { kind: 'session.write' as const, sessionId, authority: 'sessionOwner' as const },
+                machineAdmission: { ...admittedTarget, actorAccountId: 'guest', custodianAccountId: 'owner',
+                  role: 'use' as const, encryptionMode },
+              };
+              if (afterEnd) {
+                if (afterEnd === 'stopped') {
+                  expect(await runtime.stopSession(sessionId, { stopIntent: 'explicit_stop' })).toMatchObject({ status: 'stopped' });
+                } else {
+                  hasNextMessage = false;
+                  granted = undefined;
+                  const response = await fetch(`http://127.0.0.1:${runtime.controlPort}/connected-service-runtime-auth/failure`, {
+                    method: 'POST',
+                    headers: { 'content-type': 'application/json', 'x-happier-daemon-token': runtime.controlToken },
+                    body: JSON.stringify({ sessionId, classification: {
+                      kind: 'auth_expired', groupId: null, profileId: 'work', serviceId: selection[0]!.serviceId,
+                      expectedCredentialRevision: 'csr_' + '1'.repeat(22), providerAccessWithdrawn: true,
+                      resetsAtMs: null, planType: null, rateLimits: null, source: 'structured_provider_error',
+                    } }),
+                  });
+                  expect(await response.json()).toMatchObject({ ok: true, result: { status: 'scoped_access_ended' } });
+                  await push(waitingInput);
+                }
+                await exited;
+                await vi.waitFor(() => expect(sessions.has(tracked.trackingKey)).toBe(false));
+                if (afterEnd === 'stopped') await removeSessionMarker(tracked.trackingKey);
+                await publishGrant(2);
+                expect(await runtime.switchScopedSessionConnectedAccount(pick, { ...admitted,
+                  machineAdmission: { ...admitted.machineAdmission, actorAccountId: 'owner' },
+                })).toEqual({ ok: false, errorCode: 'profile_action_required' });
+                expect(await runtime.switchScopedSessionConnectedAccount(pick, admitted)).toMatchObject({ ok: true, action: 'metadata_updated' });
+                const kept = await readKeptScopedSession(sessionId);
+                expect(kept?.respawn.connectedServices).toMatchObject(pick.bindings);
+                expect(kept?.scopedSessionRequester.attribution.accountId).toBe('guest');
+                if (afterEnd === 'stopped') expect(kept?.personStoppedAt).toEqual(expect.any(Number));
+                expect(started).toEqual([]);
+                const missingId = 'guest-session-with-no-kept-start';
+                expect(await runtime.switchScopedSessionConnectedAccount({ ...pick, sessionId: missingId }, {
+                  ...admitted, authorization: { ...admitted.authorization, sessionId: missingId },
+                })).toEqual({ ok: false, errorCode: 'session_not_found' });
+
+                if (afterEnd === 'refused_sign_in') {
+                  hasNextMessage = true;
+                  await recoverWaitingSessionStart(sessionId);
+                  expect({ started, tokens }).toEqual({ started: [nextMessageId], tokens: ['vendor-2'] });
+                }
+                return;
+              }
+              expect(await runtime.switchScopedSessionConnectedAccount(pick)).toEqual({ ok: false, errorCode: 'profile_action_required' });
+              expect(await runtime.switchScopedSessionConnectedAccount(pick, { ...admitted, callerAuthority: 'account_automation' }))
+                .toEqual({ ok: false, errorCode: 'profile_action_required' });
+              if (missingWorkKey) {
+                expect(await runtime.switchScopedSessionConnectedAccount(pick, admitted))
+                  .toEqual({ ok: false, errorCode: SESSION_CONNECTED_ACCOUNT_NEW_SESSION_REQUIRED });
+                return;
+              }
+              await publishGrant(2);
+              const proved = selectedGrant!;
+              const { scopedWorkProofs: _proof, ...unproved } = proved;
+              if (encryptionMode === 'e2ee') {
+                selectedGrant = unproved;
+                expect(await runtime.switchScopedSessionConnectedAccount(pick, admitted))
+                  .toEqual({ ok: false, errorCode: 'profile_action_required' });
+              }
+              selectedGrant = { ...proved, installationId: 'other-installation' };
+              expect(await runtime.switchScopedSessionConnectedAccount(pick, admitted))
+                .toEqual({ ok: false, errorCode: 'profile_action_required' });
+              selectedGrant = { ...proved, sessionId: 'another-session' };
+              expect(await runtime.switchScopedSessionConnectedAccount(pick, admitted))
+                .toEqual({ ok: false, errorCode: 'profile_action_required' });
+              const claude = await sealMachineSessionSecretGrantV1({
+                issuer: { homeId: 'home-identity', accountId: 'guest' }, sessionCipher,
+                subject: { v: 1, kind: 'session', sessionId, machineId: 'machine', installationId: installation.installationId,
+                  credential: { kind: 'connectedService', service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' },
+                    accountId: 'claude-work' } },
+                installationXWingPublicKey: Buffer.from(await readInstallationXWingPublicKey(installation), 'base64url'),
+                content: { kind: 'connectedService', authenticationModeId: 'setup-token',
+                  credentialRevision: `csr_${'3'.repeat(22)}`, payload: { v: 1, values: { setupToken: 'setup-token' } } },
+                randomBytes,
+              });
+              selectedGrant = workKey ? { ...claude, scopedWorkProofs: createScopedWorkProofsV1(
+                sessionConnectedAccountPickProofRequestV1('home-identity', 'guest', claude), [workKey],
+              ) } : claude;
+              expect(await runtime.switchScopedSessionConnectedAccount({ sessionId, agentId: 'claude', bindings: { v: 2,
+                bindingsByServiceId: { 'happier.agent.claude/claude-subscription': {
+                  source: 'connected', selection: 'profile', profileId: 'claude-work',
+                } } } }, admitted)).toEqual({ ok: false, errorCode: 'connected_account_own_machine_required' });
+              selectedGrant = proved;
+              expect(await runtime.switchScopedSessionConnectedAccount(pick, { ...admitted,
+                machineAdmission: { ...admitted.machineAdmission, actorAccountId: 'owner' },
+              })).toEqual({ ok: false, errorCode: 'profile_action_required' });
+              const readsBeforePick = grantReads;
+              expect(await runtime.switchScopedSessionConnectedAccount(pick, admitted)).toMatchObject({ ok: true, action: 'restart_requested' });
+              expect(grantReads - readsBeforePick).toBe(1);
+              expect(tracked.lentConnectedAccounts!.get(selection[0]!.serviceId)?.content.payload.values.token).toBe('vendor-1');
+            }
             if (renewal === 'auth_failure') {
               const response = await fetch(`http://127.0.0.1:${runtime.controlPort}/connected-service-runtime-auth/failure`, {
                 method: 'POST',
@@ -498,8 +635,10 @@ it.each([
               }
             }
             // Home receives the guest's replacement on Send, then queues the distinct new input.
-            await publishGrant(2);
-            await runtime.onScopedSessionGrantPublished(sessionId);
+            if (renewal !== 'pick') {
+              await publishGrant(2);
+              await runtime.onScopedSessionGrantPublished(sessionId);
+            }
             hasNextMessage = true;
             expect(grantReads).toBeGreaterThanOrEqual(2);
             if (turn === 'running') {
@@ -512,6 +651,24 @@ it.each([
             await checkedWaitingInput.promise;
             expect((await readKeptScopedSession(sessionId))?.personStoppedAt).toBeUndefined();
             expect({ started, tokens }).toEqual({ started: [nextMessageId], tokens: ['vendor-2'] });
+            if (renewal === 'pick') {
+              const kept = await readKeptScopedSession(sessionId);
+              expect(kept?.respawn.connectedServices).toMatchObject({ bindingsByServiceId: {
+                [selection[0]!.serviceId]: { source: 'connected', profileId: 'backup' },
+                [teamService]: teamBinding,
+              } });
+              if (!kept?.scopedSessionRequester) throw new Error('The Session start was not kept');
+              // Home stops returning the withdrawn loan at the next acquisition.
+              selectedGrant = undefined;
+              const selected = [{ ...selection[0]!, credential: { ...selection[0]!.credential, accountId: 'backup' } }];
+              expect(await readScopedSessionGrants(sessionHome, sessionId, kept.scopedSessionRequester, { connectedSelection: selected }))
+                .toEqual({ connectedAccountMissing: true });
+              const automatic = await readScopedSessionGrants(sessionHome, sessionId, kept.scopedSessionRequester, {
+                connectedSelection: [], automaticConnectedServices: [selection[0]!.serviceId],
+              });
+              expect(automatic && 'grants' in automatic
+                && automatic.grants.connectedServices.get(selection[0]!.serviceId)?.content.payload.values.token).toBe('vendor-1');
+            }
             return;
           }
           if (guestStop) {

@@ -49,12 +49,13 @@ import type { HostAgentIsolationLaunchContext } from '../agentIsolation/agentIso
 import { guestAgentRunsAsAnotherUser } from '../agentIsolation/sessionPreparation';
 import { SessionMoveRecapUnavailableError } from '../sessions/moveRecap';
 import { commitRestrictedDaemonSessionBirth, readRestrictedSessionHttpAuthority } from './commitRestrictedDaemonSessionBirth';
-import { allowsNativeAccountCredentials, isScopedSessionLaunch, readScopedSessionRequester, readScopedSessionStart } from './scopedSessionLaunch';
+import { allowsNativeAccountCredentials, canPickScopedSessionConnectedAccount, isScopedSessionLaunch,
+  readScopedConnectedAccountChoices, readScopedSessionRequester, readScopedSessionStart } from './scopedSessionLaunch';
 import { describeMissingStartSecrets, readRestrictedDaemonSessionEnvironment, startProjectMissing, type RestrictedDaemonSessionGrants } from './readRestrictedDaemonSessionEnvironment';
 import { CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED_MESSAGE } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { openRestrictedDaemonSession, readCopiedSessionRecap, resolveRestrictedDaemonSessionAttach } from './resolveRestrictedDaemonSessionAttach';
 import { createScopedSessionTeamModelReads } from './scopedSessionHomeCalls';
-import { bindRestrictedSessionSocketSigningPathV1, readRestrictedSpawnConnectedServiceSelectionV1,
+import { bindRestrictedSessionSocketSigningPathV1,
   readRestrictedSpawnSavedSecretSelectionV1, readRestrictedSpawnTeamSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { listStartToolKeysV1 } from '@happier-dev/protocol/sessions/creation/restrictedStartToolServersV1';
 import { ConnectedServicesBindingsIngressSchema } from '../connectedServices/parseConnectedServicesBindings';
@@ -180,9 +181,13 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     const selection = options.secretReferenceOverlay
       ? readRestrictedSpawnSavedSecretSelectionV1(options.secretReferenceOverlay) : [];
     const connectedServices = ConnectedServicesBindingsIngressSchema.safeParse(options.connectedServices);
-    const connectedSelection = connectedServices.success
-      ? readRestrictedSpawnConnectedServiceSelectionV1({ connectedServices: connectedServices.data })
+    const { scopedSessionReopen } = options;
+    const requester = readScopedSessionRequester({ token, options });
+    const mayUsePreviouslyLentAccounts = !!scopedSessionReopen && canPickScopedSessionConnectedAccount(requester);
+    const connectedChoices = connectedServices.success
+      ? readScopedConnectedAccountChoices(connectedServices.data, mayUsePreviouslyLentAccounts ? requester?.automaticConnectedServices : undefined)
       : null;
+    const connectedSelection = connectedChoices?.connectedSelection;
     if (!authority) return refuse('home_authorization');
     if (!selection) return refuse('secret_selection');
     for (const { name, ref } of listRestrictedStartProviderSessionGrantsV1(authorization.binding.startProvider)) {
@@ -199,10 +204,8 @@ export async function commitDaemonLaunchSession(input: Readonly<{
         code: SPAWN_SESSION_ERROR_CODES.AUTOMATIONS_UNSUPPORTED_ON_RESTRICTED_MACHINE,
       }) };
     }
-    const { scopedSessionReopen } = options;
     const readRecordedTeamModel = input.readRecordedTeamModel
       ?? ((id, readSignal) => createScopedSessionTeamModelReads({ authority, token, sessionId: id }).readRecorded(readSignal));
-    const requester = readScopedSessionRequester({ token, options });
     const { movesSession } = authorization.binding;
     const unreadRecap = (error: unknown) => {
       if (error instanceof SessionMoveRecapUnavailableError) return { unread: error };
@@ -300,6 +303,10 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     // The grants and the Session open with one key: the one the person's sealed start brought.
     const grants = await readRestrictedDaemonSessionEnvironment({
       sessionId: birth.sessionId, binding: authorization.binding, authority, token, selection, connectedSelection, teamSelection, signal,
+      automaticConnectedServices: connectedChoices?.automaticConnectedServices,
+      ...(requester?.guestWorkKey ? { keptConnectedAccountAuthority: {
+        key: requester.guestWorkKey, original: requester.startConnectedAccounts ?? [],
+      } } : {}),
       suppliedSecretNames: requester?.startValues?.secretEnvironmentNames ?? [], chosenSkills: requester?.startValues?.skills ?? [],
       admitted: readPlainWorkflowStepGrants(authorization),
       bringsProject: requester?.startValues?.project === true,
@@ -340,6 +347,15 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     const creationOutcome = { disposition: birth.created ? 'created' as const : 'rejoined' as const,
       organizationPlacement: birth.organizationPlacement };
     const { secretReferenceOverlay: _selectedGrants, ...launchOptions } = admittedOptions;
+    if ((requester?.guestWorkKey || mayUsePreviouslyLentAccounts) && connectedServices.data) {
+      // Only a later pick gives Automatic a meaning here. Resolve it to the loan for this launch.
+      const bindingsByServiceId = Object.fromEntries(Object.entries(connectedServices.data.bindingsByServiceId)
+        .filter(([, binding]) => binding.source !== 'native'));
+      for (const [serviceId, grant] of grants.connectedServices) {
+        bindingsByServiceId[serviceId] = { source: 'connected', selection: 'profile', profileId: grant.account.accountId };
+      }
+      launchOptions.connectedServices = { v: 2, bindingsByServiceId };
+    }
     // A rejoined birth carries no identity here; the existing-Session identity owner refuses it visibly.
     const identity = birth.created || !scopedSessionReopen && movesSession ? mintedIdentity : undefined;
     const startSkills = requester?.startValues?.skillsIncomplete

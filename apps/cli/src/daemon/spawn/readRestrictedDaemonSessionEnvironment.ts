@@ -3,6 +3,7 @@ import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev
 import { machineSecretGrantSubjectKey, type MachineSessionSecretGrantSubjectV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import type { MachineSessionSecretGrantContentV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { listSelectedProviderSessionGrantsV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { StartProjectV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import type { ProjectAccountWorkspaceRefKeyV1 } from '@happier-dev/protocol/projects/workspaceRefKeyV1';
 import type { readRestrictedSpawnConnectedServiceSelectionV1, readRestrictedSpawnSavedSecretSelectionV1, readRestrictedSpawnTeamSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
@@ -91,6 +92,8 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
   optionalSecretNames?: readonly string[];
   /** The picked connected account per service, delivered as this Session's own grant. */
   connectedSelection: NonNullable<ReturnType<typeof readRestrictedSpawnConnectedServiceSelectionV1>>;
+  automaticConnectedServices?: readonly string[];
+  keptConnectedAccountAuthority?: Parameters<typeof readInstalledRestrictedSessionGrants>[0]['keptConnectedAccountAuthority'];
   /** The member's Team picks; each direct one is delivered as this Session's own grant. */
   teamSelection: readonly TeamSelection[];
   /** The Team model their Home recorded for this Session, read with the member's own sign-in. */
@@ -157,6 +160,13 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
       connectedServices.set(serviceId, Object.freeze({
         account: Object.freeze({ service: credential.service, accountId: credential.accountId }), content }));
     }
+    for (const content of grants.values()) {
+      if (content.kind !== 'connectedService' || !content.connectedAccount) continue;
+      const { service, accountId } = content.connectedAccount;
+      const serviceId = buildQualifiedPluginContributionKey(service);
+      if (!connectedServices.has(serviceId)) connectedServices.set(serviceId, { account: { service, accountId }, content });
+    }
+    if (input.automaticConnectedServices?.some(serviceId => !connectedServices.has(serviceId))) return null;
     const teamCredentials: RestrictedDaemonSessionTeamGrant[] = [];
     for (const { pick, direct } of purposePicks) {
       const content = open(direct.credential);
@@ -248,6 +258,8 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
       const grants = await readInstalledRestrictedSessionGrants({ sessionId, binding,
         serverUrl: authority.projection.serverHttpBaseUrl, installationPrivateKey: confirmed.installation.privateKey,
         installationXWingSeed: seed, credentials: credentials.filter(credential => !openedAdmitted.has(grantKey(credential))),
+        automaticConnectedServices: input.automaticConnectedServices,
+        keptConnectedAccountAuthority: input.keptConnectedAccountAuthority,
         optional: input.projectRead === 'reopen' ? [...optional, startProject] : optional,
         skipSelectedProject: input.projectRead !== undefined,
         readSessionCipher: async () => {
@@ -268,6 +280,7 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
         ? grants : grants && 'missing' in grants ? readMissing(grants.missing) : null;
       const opened = grants && !('refusal' in grants) && !('projectAuthenticationFailure' in grants) && !('missing' in grants)
         ? readSelectedGrants(new Map([...grants, ...openedAdmitted])) : null;
+      if (grants instanceof Map && !opened && input.automaticConnectedServices?.length) missing = { connectedAccountMissing: true };
       const selected = opened && await readRecordedModel(opened, readSignal);
       if (opened?.teamModel && !selected) missing = { teamCredentialMissing: true };
       if (selected || publicationBeforeRead || !canAwaitPublication) return selected ?? missing;

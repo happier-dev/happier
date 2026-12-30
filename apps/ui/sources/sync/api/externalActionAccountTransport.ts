@@ -2676,7 +2676,9 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             }
             const startsScopedWork = detachedWork && root.actionId === EXECUTION_RUN_START_ACTION_ID_V1
                 || encryptedReviewStart && readRecord(readRecord(params.input).target).kind === 'detached'
-                || restrictedWorkflowBirth !== undefined;
+                || restrictedWorkflowBirth !== undefined
+                || encryptedRestrictedSpawn && signedForeign && account.credentialAuthorityKind === 'account'
+                    && invocation?.authority === 'present_user' && invocation.caller.kind === 'host';
             let scopedWorkKeys: Uint8Array[] = [];
             try {
                 if ((startsScopedWork || detachedWork)
