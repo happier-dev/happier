@@ -123,7 +123,7 @@ export function SuiteAddMenu(props: Readonly<{ target: SuiteSheetTarget; state: 
                 else chooseData(id, target);
             }}
             trigger={({ open: expanded, toggle }) => (
-                <RoundButton testID={`${target.testID}-add`} size="small" display="ghost" title={t('workflowSuites.start.add')} accessibilityState={{ expanded }} onPress={toggle} />
+                <RoundButton testID={`${target.testID}-add`} size="small" display="ghost" title={t('workflowSuites.start.add')} expanded={expanded} onPress={toggle} />
             )} />
     );
 }

@@ -22,6 +22,8 @@ export function SuiteMomentEntries(props: Readonly<{
     target: SuiteSheetTarget;
     state: SuiteStartingState;
     moment: SuiteMoment;
+    /** Only what runs with this one test. */
+    testId?: string;
     editable: boolean;
     /** What a step still needs, by its id. */
     issues?: ReadonlyMap<string, string>;
@@ -30,7 +32,7 @@ export function SuiteMomentEntries(props: Readonly<{
     const { theme } = useUnistyles();
     const { moment, state, target } = props;
     const [openMenu, setOpenMenu] = React.useState<string | null>(null);
-    const steps = state.moments.filter(step => step.moment === moment);
+    const steps = state.moments.filter(step => step.moment === moment && step.test?.id === props.testId);
     const act = (blockId: string, action: string) => {
         const draft = target.draftStore.get();
         if (action === 'open') return props.onOpenStep?.(blockId);
@@ -50,7 +52,7 @@ export function SuiteMomentEntries(props: Readonly<{
                 const items: DropdownMenuItem[] = held ? props.onOpenStep ? [{ id: 'open', title: t('common.open') }] : [] : [
                     ...(index > 0 ? [{ id: 'up', title: t('workflowSuites.start.moveUp'), category: 'order' }] : []),
                     ...(index < steps.length - 1 ? [{ id: 'down', title: t('workflowSuites.start.moveDown'), category: 'order' }] : []),
-                    ...state.availableMoments.filter(known => known !== moment).map(known => ({ id: known, title: t('workflowSuites.start.moveTo', { moment: momentLabel(known) }), category: 'moment' })),
+                    ...(props.testId === undefined ? state.availableMoments : []).filter(known => known !== moment).map(known => ({ id: known, title: t('workflowSuites.start.moveTo', { moment: momentLabel(known) }), category: 'moment' })),
                     { id: 'remove', title: t('common.remove'), destructive: true, category: 'remove' },
                 ];
                 const words = (

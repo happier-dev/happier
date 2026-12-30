@@ -15,7 +15,7 @@ export function isLinkedPreviewDataTarget({ targetLink }: LinkedTarget): boolean
 
 /** Linked data targets consume their plugin's branch contribution, without a second provider catalog. */
 export function previewBranchTargets(declarations: readonly Readonly<{ manifest: PluginPortableReleaseManifestV1 }>[],
-  detail: DeploymentEnvironmentReadDetailV1): readonly PreviewBranchTarget[] {
+  detail: Pick<DeploymentEnvironmentReadDetailV1, 'targetLinks'>): readonly PreviewBranchTarget[] {
   return detail.targetLinks.flatMap((row): PreviewBranchTarget[] => {
     const source = row.targetLink.source;
     if (!isLinkedPreviewDataTarget(row) || source.kind !== 'plugin') return [];

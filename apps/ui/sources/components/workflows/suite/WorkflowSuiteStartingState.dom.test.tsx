@@ -309,6 +309,26 @@ it('shows a person who cannot edit what is set, with nothing to press', async ()
     expect(find('start-step-open-menu')).toBeNull();
 });
 
+it('shows the steps only one of three tests has under that test, and takes them out there', async () => {
+    const code = (id: string, name: string): WorkflowBlock => ({ kind: 'code', id, name, code: 'return null;', input: [] });
+    const own: WorkflowBlock = { kind: 'group', id: 'own', body: [{ ...setup(code('fill', 'Fill the basket'), code('coupon', 'Add a coupon')), id: 'own-setup' }, test], always: [code('tidy', 'Empty the basket')] };
+    const other = (id: string, name: string): WorkflowBlock => ({ ...test, id, name });
+    const store = await open(await reopen(suite(other('sign-in', 'Sign in'), own, other('refund', 'Refund'))));
+    const lines = () => [...document.querySelectorAll('[data-testid^="start-line:"]')].map(line => line.textContent);
+    expect(lines()).toEqual([expect.stringMatching(/^Before Checkout.*Fill the basket.*Add a coupon/), expect.stringMatching(/^After Checkout.*Empty the basket/)]);
+    await press('start-step-fill-menu');
+    await option('down');
+    expect(find('dropdown-option-beforeAll')).toBeNull();
+    await choose('remove');
+    await gone('start-step-fill');
+    await press('start-step-coupon-menu');
+    await choose('remove');
+    await press('start-step-tidy-menu');
+    await choose('remove');
+    await gone('start-line:afterEach:checkout');
+    expect(store.get().blocks.map(({ id }) => id)).toEqual(['sign-in', 'checkout', 'refund']);
+});
+
 it('keeps the setup readable when a saved test runs before all', async () => {
     const { addSuiteMomentStep } = await import('@/sync/domains/workflows/workflowSuiteStartingState');
     const next = addSuiteMomentStep(suite(setup(browser), test), 'beforeAll', { ...test, id: 'sign-in-first', name: 'Sign in' });

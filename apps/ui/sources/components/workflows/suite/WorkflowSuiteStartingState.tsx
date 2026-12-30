@@ -4,10 +4,13 @@ import { View } from 'react-native';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
+import { workflowBlockCardName } from '@/sync/domains/workflows/workflowBlockLabel';
 import { readSuiteStartingState } from '@/sync/domains/workflows/workflowSuiteStartingState';
 import { t } from '@/text';
 
 import { useWorkflowEditorSelector, type WorkflowEditorDraftStore } from '../editor/workflowEditorDraftStore';
+import { useCalledWorkflowNames } from '../presentation/useCalledWorkflowNames';
+import { nameWorkflowTests } from '../run/workflowTestChoice';
 import { SuiteMomentEntries } from './SuiteMomentEntries';
 import { showSuiteServicesSheet } from './SuiteServicesSheet';
 import type { SuiteSheetTarget } from './SuiteSheet';
@@ -17,8 +20,7 @@ import { describeService, describeTestData, momentLabel, branchRefusal } from '.
 import type { SuitePlace, SuiteStartingStateSources } from './suiteStartingStateSources';
 import { useSuiteStartingStateSources } from './useSuiteStartingStateSources';
 
-const readBlocks = (draft: WorkflowEditorDraft) => draft.blocks;
-const readEnd = (draft: WorkflowEditorDraft) => draft.alwaysAtEnd;
+const readWholeDraft = (draft: WorkflowEditorDraft) => draft;
 
 export type WorkflowSuiteStartingStateProps = Readonly<{
     draftStore: WorkflowEditorDraftStore;
@@ -44,9 +46,11 @@ export function WorkflowSuiteStartingState(props: WorkflowSuiteStartingStateProp
 /** The section itself: quiet lines of what is set, and "Add…" for the rest. A line that would say nothing isn't there. */
 export function SuiteStartingStateSection(props: WorkflowSuiteStartingStateProps & Readonly<{ sources: SuiteStartingStateSources | null }>): React.ReactElement {
     const { draftStore, editable, onChange, signIn = true, sources, testIDPrefix } = props;
-    const blocks = useWorkflowEditorSelector(draftStore, readBlocks);
-    const end = useWorkflowEditorSelector(draftStore, readEnd);
-    const state = React.useMemo(() => readSuiteStartingState(draftStore.get()), [blocks, draftStore, end]);
+    const draft = useWorkflowEditorSelector(draftStore, readWholeDraft);
+    const state = React.useMemo(() => readSuiteStartingState(draft), [draft]);
+    const ownTests = React.useMemo(() => new Map(state.moments.flatMap(({ test }) => test ? [[test.id, test] as const] : [])), [state]);
+    const calledNames = useCalledWorkflowNames(ownTests.size === 0 ? null : draft, props.accountLifetime);
+    const testNames = React.useMemo(() => nameWorkflowTests(draft, calledNames), [calledNames, draft]);
     const target = React.useMemo((): SuiteSheetTarget => ({ draftStore, onChange, sources, testID: testIDPrefix }), [draftStore, onChange, sources, testIDPrefix]);
     const anchorRef = React.useRef<View | null>(null);
     const [signInOpen, setSignInOpen] = React.useState(false);
@@ -72,8 +76,14 @@ export function SuiteStartingStateSection(props: WorkflowSuiteStartingStateProps
             <SuiteStartingStateValue testID={`${testIDPrefix}-services`} label={t('workflowSuites.start.services')} value={{ name: state.services.map(describeService).join(' · '), detail: null }}
                 editable={editable} onPress={() => showSuiteServicesSheet({ ...target, testID: `${testIDPrefix}-services-sheet` }, editable)} />
         ) }]),
-        ...state.availableMoments.filter(moment => state.moments.some(step => step.moment === moment)).map(moment => ({ key: moment, label: momentLabel(moment), content: (
-            <SuiteMomentEntries target={target} state={state} moment={moment} editable={editable} issues={props.issues}
+        ...state.availableMoments.flatMap(moment => [
+            // What only one test has stands between what runs before and after all of them, test by test.
+            ...(moment !== 'afterAll' ? [] : [...ownTests.values()].flatMap(test => (['beforeEach', 'afterEach'] as const).map(own => ({
+                key: `${own}:${test.id}`, moment: own, testId: test.id, label: t(`workflowSuites.start.momentOf.${own}`, { test: testNames.get(test.id) ?? workflowBlockCardName(test) }),
+            })))),
+            { key: moment, moment, testId: undefined, label: momentLabel(moment) },
+        ]).filter(line => state.moments.some(step => step.moment === line.moment && step.test?.id === line.testId)).map(({ key, moment, testId, label }) => ({ key, label, content: (
+            <SuiteMomentEntries target={target} state={state} moment={moment} testId={testId} editable={editable} issues={props.issues}
                 {...(props.onOpenStep ? { onOpenStep: (blockId: string) => props.onOpenStep?.(blockId, anchorRef) } : {})} />
         ) })),
     ];

@@ -18,7 +18,7 @@ export function SuiteStartingStateLine(props: Readonly<{ label: string; first: b
     const stacked = useDeviceType() === 'phone';
     return (
         <View testID={props.testID} style={[styles.line, stacked ? styles.lineStacked : null, props.first ? null : styles.ruled]}>
-            <Text variant={stacked ? 'meta' : 'body'} style={stacked ? styles.labelStacked : styles.label}>{props.label}</Text>
+            <View style={stacked ? null : styles.label}><Text variant={stacked ? 'meta' : 'body'} numberOfLines={3} style={styles.labelText}>{props.label}</Text></View>
             <View style={styles.value}>{props.children}</View>
         </View>
     );
@@ -57,9 +57,9 @@ const styles = StyleSheet.create(theme => ({
     line: { flexDirection: 'row', alignItems: 'flex-start', minHeight: 44, paddingVertical: theme.space.s4, marginHorizontal: PAGE_LIST_METRICS.rowPaddingHorizontalPx },
     lineStacked: { flexDirection: 'column', alignItems: 'stretch', paddingTop: theme.space.s8 },
     ruled: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.default },
-    /** One column for every label: a long one wraps rather than pushing the values out of line. */
-    label: { width: 132, paddingVertical: theme.space.s8, paddingEnd: theme.space.s12, color: theme.colors.text.secondary },
-    labelStacked: { color: theme.colors.text.secondary },
+    /** One column for every label: a long one wraps, three lines at most, rather than pushing the values out of line. */
+    label: { width: 132, paddingVertical: theme.space.s8, paddingEnd: theme.space.s12 },
+    labelText: { color: theme.colors.text.secondary },
     value: { flex: 1, minWidth: 0, justifyContent: 'center' },
     /** Its words stand on the column's edge; the room around them is the press. */
     press: { alignSelf: 'flex-start', maxWidth: '100%', flexDirection: 'row', alignItems: 'center', columnGap: theme.space.s8,

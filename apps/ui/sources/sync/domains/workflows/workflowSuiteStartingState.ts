@@ -67,6 +67,8 @@ export type SuiteMomentStep = Readonly<{
     block: WorkflowBlock;
     /** It starts the app on the run's own database, so it stays where it is while that choice stands. */
     held?: true;
+    /** The one test it runs with, when the tests don't all have the same steps. */
+    test?: WorkflowBlock;
 }>;
 
 export type SuiteStartingState = Readonly<{
@@ -133,7 +135,7 @@ function suiteLayout(draft: WorkflowEditorDraft) {
     const eachEnd = row?.rowGroup ? placed(row.rowGroup.always ?? [], { kind: 'groupAlways', groupId: row.rowGroup.id }) : [];
     const end = placed(draft.alwaysAtEnd ?? [], END);
     const testRows = readSuiteTestRows(draft);
-    return { before, early, setup, row, eachSetup, perTest, eachEnd, end, testRows, shared: sharedSuiteTestSteps(testRows.rows) };
+    return { before, early, setup, row, eachSetup, perTest, eachEnd, end, testRows, shared: testRows.plain ? sharedSuiteTestSteps(testRows.rows) : undefined };
 }
 
 function browserSetup(draft: WorkflowEditorDraft, layout: ReturnType<typeof suiteLayout>) {
@@ -214,8 +216,11 @@ export function readSuiteStartingState(draft: WorkflowEditorDraft): SuiteStartin
         browser?.opens.every(({ action }) => valueOf(action.input.profileId) === profile) ? profile : null;
     const signInIds = signedInAs === null ? [] : browser?.opens.map(({ block }) => block.id) ?? [];
     const hidden = new Set([script?.action.id, services.rules.success ? services.setter?.id : undefined, ...signInIds, ...branchOwnedIds(branch)]);
-    const wrappedMoments = (['beforeEach', 'afterEach'] as const).flatMap(moment =>
-        (layout.shared?.[moment] ?? layout.testRows.rows.flatMap(({ steps }) => steps[moment])).map(block => ({ moment, block })));
+    const { shared } = layout;
+    const perTestMoments = ['beforeEach', 'afterEach'] as const;
+    const wrappedMoments: readonly SuiteMomentStep[] = shared
+        ? perTestMoments.flatMap(moment => shared[moment].map(block => ({ moment, block })))
+        : layout.testRows.rows.flatMap(({ leaf, steps }) => perTestMoments.flatMap(moment => steps[moment].map(block => ({ moment, block, test: leaf }))));
     const beforeIds = new Set(layout.before.map(block => block.id));
     const remaining = draft.blocks.filter(block => !beforeIds.has(block.id) && !containsTest(block));
     const represented = [
@@ -242,9 +247,8 @@ export function readSuiteStartingState(draft: WorkflowEditorDraft): SuiteStartin
         if (block) stepIds.add(block.id);
     }
     const availableMoments: SuiteMoment[] = ['beforeAll'];
-    const editableRows = layout.testRows.plain && layout.shared;
-    if (layout.row || editableRows) availableMoments.push('beforeEach');
-    if (layout.row?.rowGroup || editableRows) availableMoments.push('afterEach');
+    if (layout.row || shared) availableMoments.push('beforeEach');
+    if (layout.row?.rowGroup || shared) availableMoments.push('afterEach');
     availableMoments.push('afterAll');
     return {
         data, signedInAs, services: services.rules.success ? services.rules.data.services : [],
@@ -288,7 +292,7 @@ function writeNonBranchData(draft: WorkflowEditorDraft, choice: Exclude<SuiteTes
         workspace,
         selection: literal({ kind: 'named', name: choice.script }),
     };
-    if (layout.testRows.plain && layout.shared && (choice.when === 'each' || script?.when === 'each')) {
+    if (layout.shared && (choice.when === 'each' || script?.when === 'each')) {
         const rowIndex = layout.shared.beforeEach.findIndex(block => block.id === script?.action.id);
         if (choice.when === 'each' && rowIndex >= 0) {
             return updateSuiteTestRows(next, layout.testRows.rows, steps => ({
@@ -396,12 +400,12 @@ export function addSuiteMomentStep(draft: WorkflowEditorDraft, moment: SuiteMome
     return place ? insertWorkflowBlock(place.draft, { list: place.list, index: place.index, block }) : draft;
 }
 
-/** `index` counts the moment's own steps as `readSuiteStartingState` lists them, the moved one included. */
+/** `index` counts the moment's own steps as `readSuiteStartingState` lists them (for a step of one test, that test's), the moved one included. */
 export function moveSuiteMomentStep(draft: WorkflowEditorDraft, blockId: string, moment: SuiteMoment, index?: number): WorkflowEditorDraft {
     const { moments } = readSuiteStartingState(draft);
     const entry = moments.find(({ block }) => block.id === blockId);
     if (!entry || entry.held) return draft;
-    const shown = moments.filter(step => step.moment === moment).map(({ block }) => block.id);
+    const shown = moments.filter(step => step.moment === moment && (!isPerTestMoment(moment) || step.test?.id === entry.test?.id)).map(({ block }) => block.id);
     if (index !== undefined && shown[index] === blockId) return draft;
     // The data step and others with a line of their own share these lists, so a place is found beside a listed step.
     const placeIn = (list: readonly WorkflowBlock[]) => {
@@ -438,14 +442,14 @@ function editWrappedMoment(
     blockId: string,
     destination?: Readonly<{ moment: PerTestMoment; placeIn: (list: readonly WorkflowBlock[]) => number | undefined }>,
 ): WorkflowEditorDraft | undefined {
-    const { rows } = readSuiteTestRows(draft);
+    const { rows, plain } = readSuiteTestRows(draft);
     const owner = rows.find(({ steps }) => [...steps.beforeEach, ...steps.afterEach].some(block => block.id === blockId));
     if (!owner) return undefined;
     const from = owner.steps.beforeEach.some(block => block.id === blockId) ? 'beforeEach' : 'afterEach';
     const index = owner.steps[from].findIndex(block => block.id === blockId);
     // Every test runs the same steps in the same order, so the place found in one holds for all.
     const target = destination?.placeIn(owner.steps[destination.moment].filter(block => block.id !== blockId));
-    return updateSuiteTestRows(draft, sharedSuiteTestSteps(rows) ? rows : [owner], steps => {
+    return updateSuiteTestRows(draft, plain && sharedSuiteTestSteps(rows) ? rows : [owner], steps => {
         const block = steps[from][index]!;
         const next = { ...steps, [from]: steps[from].filter((_, position) => position !== index) };
         if (!destination) return next;

@@ -10,8 +10,10 @@ import { ListPresentationProvider } from '@/components/ui/lists/listPresentation
 import { createWorkflowEditorDraft, type WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 
 type Binding = WorkflowActionLeafV1['input'][string];
-const literal = (value: Extract<Binding, { kind: 'literal' }>['value']): Binding => ({ kind: 'literal', value });
-const result = (blockId: string, ...path: string[]): Binding => ({ kind: 'result', producer: { blockId, scope: { kind: 'current' } }, path });
+type Literal = Extract<Binding, { kind: 'literal' }>;
+type Result = Extract<Binding, { kind: 'result' }>;
+const literal = (value: Literal['value']): Literal => ({ kind: 'literal', value });
+const result = (blockId: string, ...path: string[]): Result => ({ kind: 'result', producer: { blockId, scope: { kind: 'current' } }, path });
 const action = (id: string, actionId: string, input: WorkflowActionLeafV1['input'], name?: string): WorkflowBlock => ({ kind: 'action', id, actionId, input, ...(name ? { name } : {}) });
 const workspace = literal({ serverId: 'home', workspaceId: 'shop', machineId: 'mac', rootPath: '/Users/sam/shop' });
 
@@ -46,6 +48,9 @@ const SCENES = {
         end: [script('stop', 'services:stop'), action('note', 'notifications.send', {}, 'Tell the team')] },
     branch: { blocks: [setup(action('create-db', 'happier.deploy.neon/actions/branches-create', DATABASE), script('seed', 'db:seed', result('create-db', 'environmentBindings')), app(result('create-db', 'environmentBindings'))), ...tests],
         end: [action('remove-db', 'happier.deploy.neon/actions/branches-delete', { ...DATABASE, correlation: result('setup', 'create-db', 'correlation'), branchId: result('setup', 'create-db', 'branchId') })] },
+    oneTest: { blocks: [setup(app()), tests[0]!,
+        { kind: 'group', id: 'own', body: [{ ...setup(script('fill', 'basket:fill'), script('coupon', 'coupons:add')), id: 'own-setup' }, test('own-test', 'Checkout with a saved card, a coupon and a second delivery address')], always: [script('empty', 'basket:clear')] },
+        { kind: 'group', id: 'refund', body: [test('refund-test', 'Refund')], always: [script('undo', 'refunds:clear')] }, ...tests.slice(1)], end: [script('stop', 'services:stop')] },
 } satisfies Readonly<Record<string, Scene>>;
 type SceneId = keyof typeof SCENES;
 export const isWorkflowSuiteStartingStateScene = (scene: string | undefined): scene is SceneId => scene !== undefined && scene in SCENES;

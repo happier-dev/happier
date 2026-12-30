@@ -305,6 +305,41 @@ describe('suite Starting state after saving and reopening', () => {
         expect(flat.blocks).toEqual([second, test]);
     });
 
+    describe('steps only one of three tests has', () => {
+        const cart = { ...test, id: 'check-cart', workflowRef: '00000000-0000-4000-8000-000000000002' };
+        const checkout = { ...test, id: 'check-out', workflowRef: '00000000-0000-4000-8000-000000000003' };
+        const step = (id: string) => ({ ...unknown, id });
+        const frame = (leaf: WorkflowBlock, id: string, before: readonly WorkflowBlock[], after: readonly WorkflowBlock[]): WorkflowBlock => ({
+            kind: 'group', id, body: [{ ...setup(before), id: `${id}-setup` }, leaf], always: after,
+        });
+        const listed = (draft: WorkflowEditorDraft) => readSuiteStartingState(draft).moments.map(({ moment, block, test: own }) => [moment, block.id, own?.id]);
+
+        it('names the test they belong to, and takes out only that step', async () => {
+            const saved = await roundTrip(makeDraft('one-of-three', [test, frame(cart, 'cart', [step('a'), step('b')], [step('c')]), checkout]));
+            expect(listed(saved)).toEqual([['beforeEach', 'a', cart.id], ['beforeEach', 'b', cart.id], ['afterEach', 'c', cart.id]]);
+            expect(readSuiteStartingState(saved).availableMoments).toEqual(['beforeAll', 'afterAll']);
+            const down = await roundTrip(moveSuiteMomentStep(saved, 'a', 'beforeEach', 2));
+            expect(listed(down).map(([, id]) => id)).toEqual(['b', 'a', 'c']);
+            const flat = await roundTrip(['a', 'b', 'c'].reduce(removeSuiteMomentStep, down));
+            expect(flat.blocks).toEqual([test, cart, checkout]);
+        });
+
+        it('moves and takes out a step in its own test when several have different ones', async () => {
+            const saved = await roundTrip(makeDraft('differ', [frame(test, 'shop', [step('x')], []), frame(cart, 'cart', [step('a'), step('b')], [step('c')]), checkout]));
+            expect(listed(saved).map(([, id, own]) => [id, own])).toEqual([['x', test.id], ['a', cart.id], ['b', cart.id], ['c', cart.id]]);
+            const up = await roundTrip(moveSuiteMomentStep(saved, 'b', 'beforeEach', 0));
+            expect(listed(up).map(([, id]) => id)).toEqual(['x', 'b', 'a', 'c']);
+            expect(listed(await roundTrip(removeSuiteMomentStep(up, 'b'))).map(([, id]) => id)).toEqual(['x', 'a', 'c']);
+        });
+
+        it('leaves another test alone when both have the same step beside a repeated one', async () => {
+            const repeated: WorkflowBlock = { kind: 'loop', id: 'loop', repetition: { kind: 'items', items: literal(['desktop']), execution: 'sequential', failurePolicy: 'collect_outcomes' }, body: [checkout] };
+            const saved = await roundTrip(makeDraft('beside-loop', [frame(test, 'shop', [step('a')], []), frame(cart, 'cart', [step('b')], []), repeated]));
+            expect(listed(saved)).toEqual([['beforeEach', 'a', test.id], ['beforeEach', 'b', cart.id]]);
+            expect(listed(await roundTrip(removeSuiteMomentStep(saved, 'a')))).toEqual([['beforeEach', 'b', cart.id]]);
+        });
+    });
+
     it('assigns the wrapped Setup, authored moments and their descendants to Starting state, leaving only test rows', async () => {
         const second = { ...test, id: 'check-cart', workflowRef: '00000000-0000-4000-8000-000000000002' };
         const before = makeDraft('split', [setup([unknown]), test, second, {

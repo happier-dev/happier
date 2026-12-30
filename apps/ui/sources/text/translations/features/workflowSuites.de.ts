@@ -115,6 +115,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         signedInAs: 'Angemeldet als',
         services: 'Externe Dienste',
         moment: { beforeAll: 'Vor allen', beforeEach: 'Vor jedem Test', afterEach: 'Nach jedem Test', afterAll: 'Nach allen' },
+        momentOf: { beforeEach: ({ test }) => `Vor „${test}“`, afterEach: ({ test }) => `Nach „${test}“` },
         each: 'vor jedem Test',
         once: 'einmal, vor allen Tests',
         appData: 'Die eigenen Daten der App',
