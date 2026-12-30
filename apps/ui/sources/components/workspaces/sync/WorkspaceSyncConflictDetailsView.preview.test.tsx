@@ -148,8 +148,8 @@ describe('workspace sync selected previews', () => {
             expect(screen.findAll(node => node.props.role === 'radio' || node.props.accessibilityRole === 'radio')
                 .some(node => node.props.title === shown[side])).toBe(true);
             const action = screen.find(node => node.props.title === t('workspaceSync.review.useNamedVersion', { name: shown[side]! }));
-            expect(action.props.accessibilityLabel).toContain(label ?? paths[side]);
-            expect(radios()[side]!.props['aria-label'] ?? radios()[side]!.props.accessibilityLabel).toContain(label ?? paths[side]);
+            expect(action.props.accessibilityLabel).toContain(paths[side]);
+            expect(radios()[side]!.props['aria-label'] ?? radios()[side]!.props.accessibilityLabel).toContain(paths[side]);
         }
         // A folder's own row under the link hands out its whole path.
         const decided = `${shown[0]} ↔ ${shown[1]} · ${t('workspaceSync.review.selectionIncluded')}`;

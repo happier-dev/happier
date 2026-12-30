@@ -135,7 +135,7 @@ export function nameWorkspaceSyncFoldersApart(
     });
     const endings = shortenPathsToDistinctEndings(folders.flatMap(({ path }) => path ? [path] : []));
     return new Map(folders.map(({ workspaceRefId, path, label, ownLabel, name }) => {
-        const fallback = style === 'short' ? name : label;
+        const fallback = style === 'short' ? name : ownLabel || label;
         const shared = path && folders.some(folder => folder.path !== path && folder.name === name);
         const distinct = path && (shared || (style === 'path' && !ownLabel)) ? endings.get(path) : undefined;
         return [workspaceRefId, distinct ?? fallback];
