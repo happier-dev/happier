@@ -45,7 +45,7 @@ const STOPPED_PREPARE_LIFECYCLES: ReadonlySet<string> = new Set(['failed', 'need
 export function projectReviewNewRoundWorkflowResult(invocations: readonly WorkflowInvocationDetailV1[]): RoundStartResult | null {
     // A Review that fixes and reviews again prepares each round inside its own loop; its first one says how the start went.
     const prepare = invocations.find(({ progress }) => progress.invocationPath.blockId === 'prepare'
-        && progress.invocationPath.scope.every(({ source }) => source.kind === 'iteration' && source.index === '0'));
+        && progress.invocationPath.scope.every(segment => segment.kind === 'iteration' && segment.index === 0));
     const failed = prepare && STOPPED_PREPARE_LIFECYCLES.has(prepare.index.lifecycle) ? prepare
         : invocations.find(({ index }) => index.parentRecordId === null && index.lifecycle === 'failed');
     if (failed && prepare?.index.lifecycle !== 'completed') {

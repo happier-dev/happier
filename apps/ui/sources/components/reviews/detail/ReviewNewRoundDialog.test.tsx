@@ -118,6 +118,21 @@ it('returns the typed prepare refusal after Workflow admission', () => {
   expect(projectReviewNewRoundWorkflowResult([])).toBeNull();
 });
 
+it('uses the first Improve iteration to explain why its round could not start', () => {
+  const prepare = (iteration: number, reason: string) => {
+    const index = createWorkflowInvocationIndexFixture({ id: `prepare-${iteration}`, parentRecordId: 'improve', lifecycle: 'failed' });
+    return WorkflowInvocationDetailV1Schema.parse({ index, parentRevision: 1, progress: {
+      kind: 'happier.workflow-progress.v1', blockKind: 'step', logicalInvocationRecordId: index.id, attempt: index.attempt,
+      invocationPath: { blockId: 'prepare', scope: [{ kind: 'iteration', blockId: 'improve', index: iteration }] },
+      reason: { code: reason },
+    } });
+  };
+  const laterIteration = prepare(1, 'workspace_unavailable');
+  expect(projectReviewNewRoundWorkflowResult([laterIteration])).toBeNull();
+  expect(projectReviewNewRoundWorkflowResult([laterIteration, prepare(0, 'baseline_not_ancestor')]))
+    .toEqual({ refusal: 'baseline_not_ancestor' });
+});
+
 it('explains why a new round could not open the saved Review', () => {
   const action = ActionExecuteFailureSchema.parse({
     ok: false, errorCode: 'review_record_unavailable', error: 'review_record_unavailable',
