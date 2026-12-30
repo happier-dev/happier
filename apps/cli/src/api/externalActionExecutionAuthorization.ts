@@ -2751,7 +2751,8 @@ async function prepareOriginalAccountAction(
         ...(!encryptedRestrictedSpawn && crewBirthMemory?.promptStack !== undefined ? { promptStack: crewBirthMemory.promptStack } : {}),
         ...(!encryptedRestrictedSpawn && requesterMemoryDefault !== undefined ? { memoryEnabled: requesterMemoryDefault } : {}),
         ...(restrictedStart.secretReferenceOverlay ? { secretReferenceOverlay: restrictedStart.secretReferenceOverlay } : {}),
-        ...(restrictedStart.connectedServices ? { connectedServices: restrictedStart.connectedServices } : {}) })
+        ...(restrictedStart.connectedServices ? { connectedServices: restrictedStart.connectedServices } : {}),
+        ...(restrictedStart.modelSelection ? { modelSelection: restrictedStart.modelSelection } : {}) })
       : requestedInput;
     const sessionSpawnFirstInputCreationTag = actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
       && !workflow && !pendingSessionResume && !sessionPresetAcquisition && !automationCeiling
@@ -3340,7 +3341,8 @@ async function prepareOriginalAccountAction(
           sentSecrets: projectSessionSentSecretsV1({ machineId: root.machineId, installationId: installationRecipient.installationId,
             installationXWingPublicKey: installationRecipient.installationXWingPublicKey },
             restrictedStart?.secretReferenceOverlay, listRestrictedStartProviderSessionGrantsV1(restrictedStart?.startValues?.provider)),
-          metadata: { ...buildScopedSessionBirthMetadata(root.machineId, { ...sessionInput.data, ...crewBirthMemory, directory: sessionSpawnAdmission.directory,
+          metadata: { ...buildScopedSessionBirthMetadata(root.machineId, { ...sessionInput.data, ...crewBirthMemory,
+            ...(restrictedStart?.modelSelection ? { modelSelection: restrictedStart.modelSelection } : {}), directory: sessionSpawnAdmission.directory,
             initialSessionRolesV1: input.invocation?.admittedSessionRolesV1,
             ...(requesterMemoryDefault === undefined ? {} : { memoryEnabled: requesterMemoryDefault }) }),
             // The person's own devices read here which accounts to lend again.
@@ -3405,7 +3407,7 @@ async function prepareOriginalAccountAction(
         lentConnectedServices.push({ credential, open: async () => content });
       }
       const pickedTeam = readRestrictedSpawnTeamSelectionV1({ connectedServices: startConnectedServices,
-        teamCredentialBindings: sessionInput.data.teamCredentialBindings, modelSelection: sessionInput.data.modelSelection });
+        teamCredentialBindings: sessionInput.data.teamCredentialBindings, modelSelection: restrictedStart?.modelSelection ?? sessionInput.data.modelSelection });
       if (!pickedTeam) return fail('invalid_parameters');
       teamPicks.push(...pickedTeam);
       if (!await isCurrent()) return fail('admission_unavailable', 'dispatch.lent_connected_accounts');

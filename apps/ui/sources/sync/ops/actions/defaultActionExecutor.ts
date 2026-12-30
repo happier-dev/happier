@@ -7944,6 +7944,8 @@ export type UiActionExecutorContext = import('@/components/plugins/surfaces/plug
   managedAcquireResponseRecovery?: import('@/sync/api/machines/managedMachineAccountHome').ManagedAcquireResponseRecovery;
   /** The kept Start's sealed Acquire, so its Retry is the request the Home admitted. Never serialized. */
   managedAcquireSentRequest?: import('@/sync/api/externalActionAccountTransport').UiActionSentRequest;
+  /** A Run press may resend its admitted envelope using the same Action request ID. Never serialized. */
+  executionRunSentRequest?: import('@/sync/api/externalActionAccountTransport').UiActionSentRequest;
   /** Destination-owner navigation leaf, consumed only in this invocation. */
   openRoute?: (route: string) => void | Promise<void>;
 }>;

@@ -119,7 +119,7 @@ import { sealWorkflowStartEnvironmentsV1 } from '@happier-dev/protocol/workflows
 import { createWorkflowRunBirthKeysV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import { ReviewNewRoundInputV1Schema } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
 import { readReviewRunRequestV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
-import { deriveExecutionRunIdFromActionRequestId, isAttachedExecutionRunStartV1 } from '@happier-dev/protocol/execution/runs/runPrimitives';
+import { deriveExecutionRunIdFromActionRequestId, isAttachedExecutionRunStartV1, readBackgroundRunAgentTargetV1, readRunConnectedServiceSelectionV1 } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { openRunStartChoicesReceiptV1, readReviewRoundStartSelectionV1, sealReviewRunnerChoiceV1, sealRunStartChoicesReceiptV1,
     type RunStartChoiceV1 } from '@happier-dev/protocol/execution/runs/runStartChoicesReceiptV1';
 import { projectArmedWorkflowLaunchFactsV1, projectWorkflowMaterializationLaunchFacts } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
@@ -176,7 +176,7 @@ import { holdsReplacedAccountKeys } from '@/auth/encryption/createEncryptionFrom
 import { readAccountE2eeCustody } from '@/auth/storage/tokenStorage';
 import { getCachedServerFeaturesSnapshot, getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
-import { getQualifiedConnectedAccountGroupV4 } from '@/sync/api/account/apiQualifiedConnectedAccountsV4';
+import { createStartPoolReads } from '@/sync/ops/connectedAccounts/prepareForeignStartPools';
 import { createSavedSecretComputerInContext, readSavedSecretReferenceInContext, readSavedSecretValuesInContext, readSelectedSavedSecretRevisionsInContext } from '@/sync/api/account/apiSavedSecretCatalog';
 import { projectConnectedServiceBindingsToQualifiedPurposeBindingSnapshot } from '@happier-dev/cli-common/connectedAccounts/sessionPurposeBindingProjection';
 import { createUiTeamDirectMaterialClient } from '@/sync/ops/connectedAccounts/teamDirectMaterial';
@@ -267,7 +267,11 @@ export type UiActionResponseRecovery = {
  */
 export type UiActionSentRequest = {
     sent?: Readonly<{
-        binding: ExternalActionEncryptionBindingV2; input: unknown; envelope: ExternalActionRequestEnvelopeV2;
+        binding: ExternalActionEncryptionBindingV2;
+        input: ReturnType<typeof projectNativeJsonValueForTransport>;
+        envelope: ExternalActionRequestEnvelopeV2 | ReturnType<typeof ExternalActionRequestEnvelopeV1Schema.parse>;
+        /** Pool reads made while preparing this foreign Run, for the same start's account lending. */
+        runStartPools?: ReturnType<typeof createStartPoolReads>['groups'];
         /** The one-request key it was sealed with for another Account's Machine; never this Account's own key. */
         requestKey?: ExternalActionInvocationMaterialV2;
     }>;
@@ -1696,6 +1700,10 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     const retainedResource = params.resourceContinuation !== undefined || params.machineServiceLogsGeneration !== undefined
         || params.managedContinuation !== undefined;
     const foreignGuest = custody !== undefined && custody.custodian.accountId !== account.accountId;
+    const kept = params.sentRequest?.sent;
+    const matchingRequest = kept && sameStrictJsonValue(kept.binding, binding) ? kept : undefined;
+    const retainedRunStart = foreignGuest && matchingRequest?.runStartPools ? matchingRequest : undefined;
+    const requestedInput = retainedRunStart ? retainedRunStart.input : params.input;
     const retainedTranscriptSessionId = foreignGuest && binding.target.kind === 'session'
         && !projectExternalSessionCloudActionScopeV1(binding.actionId, params.input)
         && isRetainedSessionTranscriptActionIdV1(binding.actionId) ? binding.target.sessionId : undefined;
@@ -1736,7 +1744,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     // Home inventory selects framing. Its execution authorization and verified installation control handover.
     const scopedDetachedCandidate = custody?.sessionStart === 'scoped'
         && (!foreignGuest || custody.accessClass !== 'full' || params.startsWithoutSignIn === true)
-        && isExactDetachedRunOrReview(binding.actionId, params.input, binding.target, receivingMachineId);
+        && isExactDetachedRunOrReview(binding.actionId, requestedInput, binding.target, receivingMachineId);
     const scopedDetachedRunCandidate = scopedDetachedCandidate && isScopedDetachedRunActionIdV1(binding.actionId);
     const scopedReviewCandidate = scopedDetachedCandidate && binding.actionId === REVIEW_START_ACTION_ID_V1;
     const plainScopedReview = scopedReviewCandidate && custody.accountMode === 'plain';
@@ -1776,8 +1784,38 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     // App producers carry native optional object members. Project them once
     // before either strict envelope codec; non-JSON values still fail closed.
     let input: ReturnType<typeof projectNativeJsonValueForTransport>;
-    try { input = projectNativeJsonValueForTransport(params.input); }
+    try { input = retainedRunStart ? retainedRunStart.input : projectNativeJsonValueForTransport(requestedInput); }
     catch { return failure('invalid_parameters'); }
+    const foreignRunStart = foreignGuest && receivingMachineId && binding.actionId === EXECUTION_RUN_START_ACTION_ID_V1
+        && !isAttachedExecutionRunStartV1(binding.actionId, input);
+    const startPools = createStartPoolReads(account, params.signal, { authority: params.authority,
+        surface: params.invocation?.surface, actionCaller: params.invocation?.caller }, retainedRunStart?.runStartPools);
+    if (foreignRunStart && !retainedRunStart) {
+        const start = readRecord(input);
+        const chosen = readRunConnectedServiceSelectionV1(start);
+        const agent = readBackgroundRunAgentTargetV1(start);
+        if (chosen.ok && chosen.bindings && agent) {
+            try {
+                const { modelId, modelSelection, teamCredentialModel, ...rest } = start;
+                const selectedModel = readRecord(modelSelection);
+                const picked = await startPools.selectBorrowedModel({ connectedServices: chosen.bindings,
+                    agentTargetKey: agent.key, machineId: receivingMachineId,
+                    modelId: typeof selectedModel.modelId === 'string' ? selectedModel.modelId
+                        : typeof modelId === 'string' ? modelId : undefined,
+                    otherModelSource: Boolean(selectedModel.providerConnectionId || selectedModel.source === 'team_resource' || teamCredentialModel) });
+                if (picked) {
+                    const defaultServiceIds = chosen.defaultServiceIds.filter(id => id !== picked.serviceId);
+                    const connectedServices = defaultServiceIds.length || Object.keys(picked.connectedServices.bindingsByServiceId).length
+                        ? picked.connectedServices : null;
+                    input = projectNativeJsonValueForTransport({ ...rest, connectedServices,
+                        connectedServicesDefaultServiceIds: defaultServiceIds, teamCredentialModel: picked.model });
+                }
+            } catch (error) {
+                if (params.signal?.aborted || isActionAccountScopeChangedError(error)) throw error;
+                return parseActionExecuteFailure(error) ?? failure('requester_account_material_unavailable');
+            }
+        }
+    }
     const restrictedWorkflowRequest = restrictedWorkflowCandidate ? WorkflowRunStartRequestV1Schema.safeParse(input) : undefined;
     if (restrictedWorkflowRequest && !restrictedWorkflowRequest.success) return failure('invalid_parameters');
     const restrictedWorkflowSources = restrictedWorkflowRequest?.success
@@ -1852,8 +1890,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     if (runTeamSelection && (!custody?.installationPublicKey || params.authority !== 'present_user' || params.pluginInvocation
         || params.invocation?.caller.kind !== 'host' || params.invocation.surface !== 'ui'
         || params.invocation.authority !== 'present_user' || account.credentialAuthorityKind !== 'account')) return failure('admission_unavailable');
-    const kept = params.sentRequest?.sent;
-    const resent = kept && sameStrictJsonValue(kept.binding, binding) && sameStrictJsonValue(kept.input, input) ? kept : undefined;
+    const resent = retainedRunStart ?? (matchingRequest && !matchingRequest.runStartPools
+        && sameStrictJsonValue(matchingRequest.input, input) ? matchingRequest : undefined);
     if (params.sentRequest && !resent) params.sentRequest.sent = undefined;
     // This invocation key is independent of every Account key and credential.
     const codecMaterial = prepareManagedControllerCodec
@@ -1954,8 +1992,18 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             ...createUiStartPromptPorts(account, params.signal),
             readGitIdentity: async () => (await account.readSettings()).scmGitIdentity,
             readStartProject: directory => readStartProjectOnDevice(account, { machineId: spawnMachineId, computer }, directory, params.signal),
-            readPoolAccount: async group => (await getQualifiedConnectedAccountGroupV4(account.credentials, { group,
-                request: account.request, signal: params.signal, retry: 'none' })).group.activeConnectedAccountId ?? null,
+            readPoolMember: startPools.readPoolMember,
+            resolvePoolTeamModel: async (teamCredential, target, modelId) => {
+                const { kind: _kind, ...ref } = await startPools.selectBorrowedPoolModel(teamCredential, {
+                    agentTargetKey: buildBackendTargetKeyV2(target), machineId: spawnMachineId, modelId, allowDirect: true,
+                });
+                return { v: 2, updatedAt: 0, ref: { source: 'team_resource', ...ref } };
+            },
+        }).catch(error => {
+            if (params.signal?.aborted || isActionAccountScopeChangedError(error)) throw error;
+            const refused = parseActionExecuteFailure(error);
+            if (refused) return refused;
+            throw error;
         });
         account.assertCurrent();
         params.signal?.throwIfAborted();
@@ -1982,7 +2030,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             ...(!encryptedRestrictedSpawn && crewBirthMemory?.promptStack !== undefined ? { promptStack: crewBirthMemory.promptStack } : {}),
             ...(plainMemoryDefault === undefined ? {} : { memoryEnabled: plainMemoryDefault }),
             ...(prepared.secretReferenceOverlay ? { secretReferenceOverlay: prepared.secretReferenceOverlay } : {}),
-            ...(prepared.connectedServices ? { connectedServices: prepared.connectedServices } : {}) };
+            ...(prepared.connectedServices ? { connectedServices: prepared.connectedServices } : {}),
+            ...(prepared.modelSelection ? { modelSelection: prepared.modelSelection } : {}) };
         spawnInput = { ...spawnInput, ...published };
         input = projectNativeJsonValueForTransport({ ...readRecord(input), ...published });
     }
@@ -2195,7 +2244,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             const settings = settingsParse(raw);
             const home = createHomeDomainActionExecutorForScope(account.accountLifetime.scope, undefined, undefined, account);
             runManagedDefaults = await loadScopedRunManagedDefaultsV1({
-                projectContext: readRecord(params.input).projectContext, memberDefaults: projectAccountManagedSessionDefaults(settings, raw),
+                projectContext: readRecord(requestedInput).projectContext, memberDefaults: projectAccountManagedSessionDefaults(settings, raw),
                 creationMachineApprovalProfileId: receivingMachineId ? settings.actionsSettingsV1?.machineApprovalProfiles?.[receivingMachineId] : undefined,
             }, createUiManagedSessionDefaultsContextLoader(account, home, { signal: params.signal }));
             account.assertCurrent();
@@ -2214,7 +2263,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     }
     let databaseFindingAlertsInactive = false;
     if (retainedRoot && !retainedSessionKey) sealed = retainedRoot.envelope;
-    else if (resent && material && !retainedSessionKey) sealed = resent.envelope;
+    else if (resent && !retainedSessionKey && (resent.envelope.v === 2 ? material : retainedRunStart && !material)) sealed = resent.envelope;
+    else if (retainedRunStart) return failure('admission_unavailable');
     else if (material) {
         try {
             let serviceDatabaseFinding;
@@ -2263,8 +2313,6 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 ...publicOperands, ...(sessionSpawnFirstInputCreationTag ? { sessionSpawnFirstInputCreationTag } : {}),
                 ...(invocationContent ? { invocationContent } : {}),
                 ...(serviceDatabaseFinding ? { serviceDatabaseFinding } : {}) });
-            const requestKey = codecMaterial ?? transportMaterial;
-            if (params.sentRequest) params.sentRequest.sent = { binding, input, envelope: sealed, ...(requestKey ? { requestKey } : {}) };
         } catch (error) {
             if (error instanceof AccountScopedContentRootRequiredError) return failure(error.code);
             throw error;
@@ -2276,6 +2324,11 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         ...(plainDetachedProviderSignIns ? { workflowRunProviderSignIns: plainGuestBackgroundStart
             ? { providers: plainDetachedProviderSignIns.providers } : plainDetachedProviderSignIns } : {}),
         ...(restrictedWorkflowSources?.length ? { workflowRunSources: restrictedWorkflowSources } : {}) });
+    if (params.sentRequest && !retainedRoot && !resent && (sealed.v === 2 || foreignRunStart)) {
+        const requestKey = codecMaterial ?? transportMaterial;
+        params.sentRequest.sent = { binding, input, envelope: sealed, ...(requestKey ? { requestKey } : {}),
+            ...(foreignRunStart ? { runStartPools: startPools.groups } : {}) };
+    }
     const rootHandoff = params.movesSession?.handoff?.authorization.binding.handoffAdmission;
     const handoffAdmission = rootHandoff?.recap
         ? { recap: true as const, sessionId: rootHandoff.sessionId, sourceMachineId: rootHandoff.sourceMachineId,
@@ -2396,7 +2449,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             const credentialRefusal = backupHistoryCarrier && readRestrictedRequesterAccountRefusalV1(root, 'account_credentials');
             return credentialRefusal || failure('admission_unavailable');
         }
-        const runInput = readRecord(params.input);
+        const runInput = readRecord(requestedInput);
         const resumeRunId = binding.actionId === EXECUTION_RUN_SEND_ACTION_ID_V1 && runInput.resume === true
             && typeof runInput.runId === 'string' ? runInput.runId : undefined;
         const resumeReceipt = resumeRunId ? params.runResumeReceipt : undefined;
@@ -2538,8 +2591,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                             && runInput.resume === true && runInput.sessionId === null
                             ? params.runResumeModelSelection : undefined;
                         runSignIns = await readBackgroundRunSignInsInContext(account,
-                            resumeModelSelection ? { modelSelection: resumeModelSelection } : params.input,
-                            { machineId: root.machineId, custodianAccountId: root.custodianAccountId }, params.signal);
+                            resumeModelSelection ? { modelSelection: resumeModelSelection } : foreignRunStart ? input : params.input,
+                            { machineId: root.machineId, custodianAccountId: root.custodianAccountId }, params.signal, startPools.readPoolMember);
                     }
                     if (binding.actionId === EXECUTION_RUN_START_ACTION_ID_V1 && runInput.sessionId == null && !root.workflowActionOrigin) {
                         const { content, omissions } = await prepareRestrictedRunStartContentV1(runInput, root.machineId,
@@ -2959,7 +3012,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         const installedControllerSession = readSessionTargetForInstalledControllerCodecV1(root) !== undefined;
         const managedControllerCodec = usesManagedControllerExternalActionCodecV1(root);
         const detachedWork = signedForeign && root.accountEncryptionMode === 'e2ee' && root.target.kind === 'machine'
-            && isExactDetachedRunOrReview(root.actionId, params.input, root.target, root.machineId);
+            && isExactDetachedRunOrReview(root.actionId, requestedInput, root.target, root.machineId);
         if (managedControllerCodec !== Boolean(controllerCodecMaterial)) return failure('admission_unavailable');
         if (custody?.accountMode === 'plain' && isPlainRestrictedBackgroundStartBindingV1(root)) {
             if (wake) return failure('admission_unavailable');
@@ -3605,6 +3658,7 @@ function isReviewCountInvocation(actionId: string, input: unknown): boolean {
 
 type OriginalAccountMachineActionParams = DeploymentReviewTransport & ScopedSessionStartRecovery & Readonly<{
     foregroundCreationSetup?: ForegroundManagedCreationSetup;
+    sentRequest?: UiActionSentRequest;
     acquiredWorkflowComputer?: true;
     account: LazyActionAccountContext;
     actionId: ExternalActionEncryptionBindingV2['actionId'];
@@ -3995,6 +4049,7 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
         ...(workflowPlacement ? { workflowPlacement } : {}),
         ...(params.deploymentReview ? { deploymentReview: params.deploymentReview } : {}),
         ...(params.responseRecovery ? { responseRecovery: params.responseRecovery } : {}),
+        ...(params.sentRequest ? { sentRequest: params.sentRequest } : {}),
         ...(params.recoverScopedSessionStart ? { recoverScopedSessionStart: params.recoverScopedSessionStart } : {}),
         ...(params.onDeploymentCandidateAuthorized ? { onDeploymentCandidateAuthorized: params.onDeploymentCandidateAuthorized } : {}),
         ...(params.onTransportIssued ? { onTransportIssued: params.onTransportIssued } : {}),

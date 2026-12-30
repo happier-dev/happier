@@ -239,6 +239,7 @@ export function useMountedActionExecution(scopeOrHome: ServerAccountScope | stri
             ...(operation?.presentUserConfirmation ? { presentUserConfirmation: operation.presentUserConfirmation } : {}),
             ...(operation?.executionRunTargetMachineId ? { executionRunTargetMachineId: operation.executionRunTargetMachineId } : {}),
             ...(operation?.executionRunLaunchOrigin ? { executionRunLaunchOrigin: operation.executionRunLaunchOrigin } : {}),
+            ...(operation?.executionRunSentRequest ? { executionRunSentRequest: operation.executionRunSentRequest } : {}),
             ...(operation?.externalActionTarget ? { externalActionTarget: operation.externalActionTarget } : {}),
             ...(operation?.registryListRead ? { registryListRead: operation.registryListRead } : {}),
             ...(operation?.newSessionDraftDeletion ? { newSessionDraftDeletion: operation.newSessionDraftDeletion } : {}),

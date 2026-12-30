@@ -7,14 +7,20 @@ import { join } from 'node:path';
 
 import { expect, it, onTestFinished, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
-import { ProviderBrokerRequestAdmissionResponseV1Schema, type ProviderBrokerOpenRequestV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import { Agent, fetch as fetchWithDispatcher } from 'undici';
+import { PROVIDER_BROKER_APPLICATION_ERROR_CODE_HEADER, ProviderBrokerRequestAdmissionResponseV1Schema, type ProviderBrokerOpenRequestV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { DaemonExecutionRunBrokerAuthorityRequestV1Schema } from '@happier-dev/protocol/daemon/executionRuns';
 import { type ActionExecutorDeps, AccountSettingsSchema, QualifiedConnectedAccountCredentialPayloadV1Schema, QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol';
 import { ANTHROPIC_API_KEY_ENV, ANTHROPIC_CONNECTED_ACCOUNT_SERVICE, OPENAI_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugin-sdk/connected-accounts';
 import { projectAgentProviderBrokerApplications } from '@happier-dev/protocol/providers/catalog/brokerApplicationProjectionV1';
 import { DaemonProviderModelProjectionRequestV1Schema, DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
+import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
+import {
+  QualifiedConnectedAccountGroupRefSchema, QualifiedConnectedAccountGroupResponseV4Schema, readActiveConnectedAccountPoolMemberV4,
+} from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { encodeQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -24,7 +30,9 @@ import {
   TEAM_CREDENTIAL_MANUAL_CONNECTED_ACCOUNT_DIRECT_CONTRACT_V1, TeamCredentialDirectMaterialMineResponseV1Schema,
   TeamCredentialDirectMaterialPreparationResponseV1Schema,
 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
-import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceDiscoveryPageV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
+import { selectActivePoolTeamModelV1 } from '@happier-dev/protocol/teams/credentials/teamCredentialModelCatalogV1';
+import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceDiscoveryPageV1Schema, TeamCredentialResourceMutationResultV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 
 import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { createSavedSecretMaterializerV1 } from '@/settings/secrets/savedSecretCatalog';
@@ -48,7 +56,9 @@ import { createProviderConnectionHttpTransport } from './providerConnectionHttpT
 import { createTeamCredentialBrokerSourceOwner } from './teamCredentialBrokerSourceOwner';
 import { startDaemonProviderBrokerRuntime } from './daemonProviderBrokerRuntime';
 import { admitProviderBrokerTestStream } from './providerBroker.testkit';
-import { openSessionTeamCredentialProviderBinding, openExactSessionTeamCredentialProviderBinding } from './sessionTeamCredentialProviderBinding';
+import { MachineCarrierError } from '@/daemon/peer/iroh/machineCarrier';
+import { createProviderBrokerMachineCarrierTunnelOpen } from '@/daemon/peer/iroh/providerBrokerMachineCarrierTunnelOpen';
+import { openSessionTeamCredentialProviderBinding } from './sessionTeamCredentialProviderBinding';
 import { createConnectedAccountTeamCredentialSourceSnapshot } from './teamCredentialSourceSnapshot';
 import { createTeamCredentialExternalModelCatalog } from './teamCredentialModelCatalog';
 import { createProviderRedactionLease } from '@/providers/spawn/redaction';
@@ -68,6 +78,7 @@ const { db }: typeof import('../../../../server/sources/storage/db') = await imp
 const { createAuthenticatedTestApp }: typeof import('../../../../server/sources/app/api/testkit/sqliteFastify') = await import(server + 'app/api/testkit/sqliteFastify');
 const { homeDomainActionPathForMethod }: typeof import('../../../../server/sources/app/api/routes/actions/homeDomainActionRoute') = await import(server + 'app/api/routes/actions/homeDomainActionRoute');
 const { registerTeamCredentialResourceRoutes }: typeof import('../../../../server/sources/app/teams/credentials/registerTeamCredentialResourceRoutes') = await import(server + 'app/teams/credentials/registerTeamCredentialResourceRoutes');
+const { registerQualifiedConnectedAccountCredentialRoutesV4 }: typeof import('../../../../server/sources/app/api/routes/connect/qualifiedConnectedAccounts/registerQualifiedConnectedAccountCredentialRoutesV4') = await import(server + 'app/api/routes/connect/qualifiedConnectedAccounts/registerQualifiedConnectedAccountCredentialRoutesV4');
 const { createEnrolledE2eeFixtureAccount }: typeof import('../../../../server/sources/testkit/accountEncryption') = await import(server + 'testkit/accountEncryption');
 const { plainPrivateLabel, prepareCurrentE2eePrivateLabelForAccount }: typeof import('../../../../server/sources/testkit/privateLabelFixture') = await import(server + 'testkit/privateLabelFixture');
 const { mutateQualifiedConnectedServiceCredential, readQualifiedConnectedServiceCredential }: typeof import('../../../../server/sources/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository') = await import(server + 'app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository');
@@ -81,6 +92,9 @@ const { applySessionTurnMutation }: typeof import('../../../../server/sources/ap
 
 const { createExecutionRunBrokerCurrentnessResolver }: typeof import('../../../../server/sources/app/teams/credentials/executionRunBrokerAuthorityResolver') = await import(server + 'app/teams/credentials/executionRunBrokerAuthorityResolver');
 
+const { setMachineAccessGrantInTx }: typeof import('../../../../server/sources/app/machines/machineAccess') = await import(server + 'app/machines/machineAccess');
+const { verifyProviderBrokerRouteGrantSignatureV1 }: typeof import('../../../../server/sources/app/machines/peer/mediation/signProviderBrokerRouteGrantV1') = await import(server + 'app/machines/peer/mediation/signProviderBrokerRouteGrantV1');
+
 const contributionContractVersion = 'fixture-api-key';
 const unexpected = async (): Promise<never> => { throw new Error('Unexpected credential operation'); };
 
@@ -93,7 +107,7 @@ it.each([
     service: OPENAI_CONNECTED_ACCOUNT_SERVICE, protocol: 'openai-responses', manifest: OPENAI_PROVIDER_MANIFEST,
     origin: 'https://api.openai.com', catalogPath: '/v1/models', modelId: 'gpt-5.4',
     adapter: CODEX_PROVIDER_BINDING_ADAPTER_V1 },
-] as const)('uses an ordinary $name account share for brokered models in Sessions and Runs', async ({
+] as const)('uses the active shared $name Pool member in a Session and detached Run on a foreign Machine and refuses another Run request after withdrawal', async ({
   name, agentId, agentPluginId, service, protocol, manifest, origin, catalogPath, modelId, adapter,
 }) => {
   const agentTargetKey = `agent:${agentPluginId}/${agentId}`;
@@ -103,6 +117,7 @@ it.each([
   const harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-anthropic-share-', initAuth: true, initEncrypt: true, env: {
     HAPPIER_FEATURE_TEAMS__ENABLED: '1', HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED: '1',
     HAPPIER_FEATURE_PROVIDERS__ENABLED: '1', HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+    HAPPIER_FEATURE_CONNECTED_SERVICES_ACCOUNT_GROUPS__ENABLED: '1',
     HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: '1',
   } });
   onTestFinished(harness.close);
@@ -113,6 +128,8 @@ it.each([
   const recipient = isAnthropic
     ? await db.account.create({ data: { encryptionMode: 'plain' } })
     : await createEnrolledE2eeFixtureAccount();
+  const workerOwner = await db.account.create({ data: { encryptionMode: 'plain' } });
+  const workerToken = 'sk-' + 'fixture-machine-owner-account';
   const credentials = {
     token: `fixture.${Buffer.from(JSON.stringify({ sub: lender.id })).toString('base64url')}.fixture`,
     encryption: encryptedLender?.cliEncryption ?? null,
@@ -143,16 +160,30 @@ it.each([
   };
   const team = await db.team.create({ data: { name: 'Team' } });
   await db.teamMembership.create({ data: { teamId: team.id, accountId: lender.id, role: 'owner' } });
+  await db.teamMembership.create({ data: { teamId: team.id, accountId: workerOwner.id, role: 'member' } });
   const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: recipient.id, role: 'member' } });
   const broker = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: lender.id,
     metadata: '{}', kind: 'persistent', active: true, operationProtocolCapabilitiesRevision: 1,
     operationProtocolCapabilities: { providerBrokerIngress: { protocolVersions: [1] },
       irohMachineEndpoint: { protocolVersions: [1], endpointId: 'b'.repeat(64) } },
   } });
-  const worker = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: recipient.id,
-    metadata: '{}', kind: 'persistent', active: true, operationProtocolCapabilitiesRevision: 1,
-    operationProtocolCapabilities: { irohMachineEndpoint: { protocolVersions: [1], endpointId: 'a'.repeat(64) } },
+  const workerEndpointId = 'a'.repeat(64);
+  const worker = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: workerOwner.id, installationId: crypto.randomUUID(),
+    metadata: encodePlainMachineStoredContent({ host: 'worker', platform: 'linux', happyCliVersion: 'test',
+      homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
+    dataEncryptionKey: new Uint8Array(Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
+    kind: 'persistent', active: true, operationProtocolCapabilitiesRevision: 1,
+    operationProtocolCapabilities: { irohMachineEndpoint: { protocolVersions: [1], endpointId: workerEndpointId } },
   } });
+  await expect(inTx(tx => setMachineAccessGrantInTx(tx, {
+    actorAccountId: workerOwner.id, machineId: worker.id,
+    principal: { kind: 'account', accountId: recipient.id }, level: 'view',
+  }))).resolves.toMatchObject({ kind: 'saved', readiness: 'ready' });
+  await expect(mutateQualifiedConnectedServiceCredential({
+    accountId: workerOwner.id, ref: account, authenticationModeId: 'api-key', expectedCredentialRevision: null,
+    content: { t: 'plain', v: { v: 1, values: { token: workerToken } } },
+    metadata: { kind: 'token', scopes: [] }, contributionContractVersion,
+  })).resolves.toMatchObject({ status: 'written' });
   expect(await mutateQualifiedConnectedServiceCredential({
     accountId: lender.id, ref: account, authenticationModeId: 'api-key', expectedCredentialRevision: null,
     content: accountCrypto ? sealQualifiedConnectedAccountContentEnvelope({
@@ -337,16 +368,18 @@ it.each([
       previewProfileMigration: unexpected, confirmProfileMigration: unexpected, confirmProfileMigrationConflict: unexpected,
     },
   });
+  let runSelection: Pick<TeamCredentialProviderModelSelectionV1, 'resourceId' | 'deliveryMode'> | undefined;
   app.forwardRpcForUser = async ({ userId, method, params }) => {
     if (method === `${worker.id}:${RPC_METHODS.DAEMON_EXECUTION_RUN_BROKER_AUTHORITY_RESOLVE}`) {
       const currentness = DaemonExecutionRunBrokerAuthorityRequestV1Schema.parse(params);
-      expect(userId).toBe(recipient.id);
+      expect(userId).toBe(workerOwner.id);
+      if (!runSelection) throw new Error('Missing accepted Run model selection');
       expect(currentness).toMatchObject({ serverIdentityId, requestingAccountId: recipient.id,
         workerMachineId: worker.id, executionRunId });
       return { ok: true, result: { status: 'current', requestNonce: currentness.requestNonce,
         serverIdentityId, requestingAccountId: recipient.id, workerMachineId: worker.id, executionRunId,
-        occurrenceId, parentSessionId: sessionId, intent: 'agent', runtimeState: 'active_turn',
-        activeTurnId: 'run-turn', teamCredentialProviderModel: null } };
+        occurrenceId, parentSessionId: null, intent: 'agent', runtimeState: 'active_turn',
+        activeTurnId: 'run-turn', teamCredentialProviderModel: runSelection } };
     }
     expect(userId).toBe(lender.id);
     if (method === `${broker.id}:${RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION}`) {
@@ -361,6 +394,7 @@ it.each([
     }) };
   };
   registerTeamCredentialResourceRoutes(app);
+  registerQualifiedConnectedAccountCredentialRoutesV4(app);
   const post = (url: string, userId: string, payload: object) =>
     app.inject({ method: 'POST', url, headers: { 'x-test-user-id': userId }, payload });
   const homeDomainAction: NonNullable<ActionExecutorDeps['homeDomainAction']> = async ({ actionId, input }) => {
@@ -432,8 +466,24 @@ it.each([
       expect(picker.body).not.toContain(token);
     }
   }
+  const teamCredential = { teamId: team.id, resourceId };
+  const createdPool = await post('/v4/connect/qualified/groups', recipient.id, { service, group: { groupId: 'borrowed-model' } });
+  expect(createdPool.statusCode, createdPool.body).toBe(200);
+  const { group } = QualifiedConnectedAccountGroupResponseV4Schema.parse(createdPool.json());
+  const addedToPool = await post('/v4/connect/qualified/group/members', recipient.id, {
+    group: group.ref, expectedGeneration: group.generation, expectedIncarnation: group.incarnation, teamCredential,
+  });
+  expect(addedToPool.statusCode, addedToPool.body).toBe(200);
+  const params = new URLSearchParams({ group: encodeQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountGroupRefSchema, group.ref) });
+  const reopenedPool = await app.inject({ method: 'GET', url: `/v4/connect/qualified/group?${params}`,
+    headers: { 'x-test-user-id': recipient.id } });
+  expect(reopenedPool.statusCode, reopenedPool.body).toBe(200);
+  const member = readActiveConnectedAccountPoolMemberV4(QualifiedConnectedAccountGroupResponseV4Schema.parse(reopenedPool.json()).group);
+  expect(member).toEqual({ kind: 'shared', teamCredential });
+  if (member?.kind !== 'shared') throw new Error('Missing active shared Pool member');
   const catalog = await post(TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, recipient.id, {
-    teamIds: [team.id], resourceIds: [resourceId], applications: [application],
+    teamIds: [member.teamCredential.teamId], resourceIds: [member.teamCredential.resourceId],
+    applications: [application], executionMachineId: worker.id,
   });
   expect(catalog.statusCode, catalog.body).toBe(200);
   const discovered = TeamCredentialResourceDiscoveryPageV1Schema.parse(catalog.json());
@@ -442,30 +492,40 @@ it.each([
   }] }]);
   expect(catalog.body).not.toContain(token);
   expect(upstreamRequests).toContainEqual({ path: catalogPath, key: upstreamKey });
-  const row = discovered.applicationPages?.[0]?.resources[0]?.providerModels?.[0];
-  if (!row || !('implementationIdentity' in row.application)) throw new Error('Missing broker model');
+  const resource = discovered.applicationPages?.[0]?.resources[0];
+  const row = resource?.providerModels[0];
+  if (!resource || !row || !('implementationIdentity' in row.application)) throw new Error('Missing broker model');
+  const { selection } = selectActivePoolTeamModelV1({ resource, agentTargetKey, modelId, allowDirect: false });
+  expect(selection).toMatchObject({ ...teamCredential, modelId, agentTargetKey, deliveryMode: 'brokered' });
+  if (!selection || selection.deliveryMode !== 'brokered' || !selection.teamId) throw new Error('Missing active Pool broker model');
+  runSelection = { resourceId: selection.resourceId, deliveryMode: selection.deliveryMode };
+  const intent = { v: 1, slot: { kind: 'provider_model' }, resourceId: selection.resourceId, teamId: selection.teamId,
+    expectedResourceRevision: selection.expectedResourceRevision, deliveryMode: selection.deliveryMode } as const;
   const session = await db.session.create({ data: { id: sessionId, tag: crypto.randomUUID(),
     accountId: recipient.id, metadata: '{}', active: true } });
   await db.accessKey.create({ data: { accountId: recipient.id, machineId: worker.id, sessionId: session.id, data: '{}' } });
   expect(await inTx(tx => writeSessionTeamCredentialBindingsInTx(tx, {
     accountId: recipient.id, sessionId: session.id, authentication: TEST_AUTHENTICATION,
-    intents: [{ v: 1, slot: { kind: 'provider_model' }, resourceId: row.selection.resourceId, teamId: team.id,
-      expectedResourceRevision: row.selection.expectedResourceRevision, deliveryMode: 'brokered' }],
+    intents: [intent],
   }))).toEqual({ ok: true });
   expect(await applySessionTurnMutation({
     actorUserId: recipient.id, authentication: TEST_AUTHENTICATION,
     mutation: { v: 1, sessionId: session.id, mutationId: 'begin', turnId: 'turn', action: 'begin', observedAt: 1 },
   })).toMatchObject({ ok: true, didApply: true });
   const signingKey = tweetnacl.sign.keyPair();
-  const trustRoots = [{ keyId: 'home', publicKey: Buffer.from(signingKey.publicKey).toString('base64url') }];
+  const trustRoot = { keyId: 'home', publicKey: Buffer.from(signingKey.publicKey).toString('base64url') };
+  const trustRoots = [trustRoot];
   const resolveExecutionRunCurrentness = createExecutionRunBrokerCurrentnessResolver({
     app, resolveServerIdentityId: async () => serverIdentityId, createNonce: () => crypto.randomUUID(),
   });
-  const grantedSignatures = new Set<string>();
+  const verifyAuthority = (authority: Parameters<typeof authorizeTeamCredentialProviderModelCatalog>[0]['authority']) =>
+    verifyProviderBrokerRouteGrantSignatureV1({
+      authority, nowMs: 150, signingCapability: { ...trustRoot, expiresAt: null },
+    });
   const openBroker = async (request: ProviderBrokerOpenRequestV1) => {
     const opened = await openTeamCredentialProviderBroker({
       actorAccountId: recipient.id, authentication: { ...TEST_AUTHENTICATION, tokenEpoch: 0 },
-      request, resolveExecutionRunCurrentness,
+      request, resolveExecutionRunCurrentness, verifyRefreshAuthority: verifyAuthority,
       readCurrentPresence: async () => ({ initiatorPresence: { state: 'partial', machineIds: new Set([worker.id]) },
         brokerPresence: { state: 'partial', machineIds: new Set([broker.id]) } }),
       nowMs: 100, grantId: crypto.randomUUID(), signingKey: { keyId: 'home', secretKey: signingKey.secretKey },
@@ -474,15 +534,13 @@ it.each([
         sourceCatalog: true, application: sourceRequest.application, ...projectTeamCredentialSourceCatalogQuery(sourceRequest.source),
       }),
     });
-    if (!opened.ok) throw new Error(opened.reasonCode);
-    expect(opened.authority.payload.initiator.accountId).toBe(recipient.id);
-    expect(opened.authority.payload.target.custodianAccountId).toBe(lender.id);
-    expect(JSON.stringify(opened)).not.toContain(token);
-    grantedSignatures.add(opened.authority.signature.valueBase64Url);
+    if (opened.ok) {
+      expect(opened.authority.payload.initiator).toMatchObject({ accountId: recipient.id, machineId: worker.id });
+      expect(opened.authority.payload.target.custodianAccountId).toBe(lender.id);
+      expect(JSON.stringify(opened)).not.toContain(token);
+    }
     return opened;
   };
-  const verifyAuthority = (authority: Parameters<typeof authorizeTeamCredentialProviderModelCatalog>[0]['authority']) =>
-    grantedSignatures.has(authority.signature.valueBase64Url);
 
   const observed = await models.readSourceModelCatalogs({ machineId: broker.id,
     source, application: row.application });
@@ -534,52 +592,69 @@ it.each([
   onTestFinished(runtime.close);
   for (const consumer of [{ kind: 'session', sessionId }, { kind: 'execution_run', executionRunId }] as const) {
     const binding = await openSessionTeamCredentialProviderBinding({
-      consumer, machineId: worker.id, agentId, agentTargetKey, modelId, lease: admitted.lease, materializationBaseDir: happyHomeDir,
-      signal: new AbortController().signal,
-      binding: { v: 1, slot: { kind: 'provider_model' }, resourceId, teamId: team.id,
-        expectedResourceRevision: row.selection.expectedResourceRevision, deliveryMode: 'brokered' },
+      consumer, machineId: worker.id, agentId, agentTargetKey: selection.agentTargetKey, modelId: selection.modelId,
+      lease: admitted.lease, materializationBaseDir: happyHomeDir, signal: new AbortController().signal,
+      binding: intent,
       readCatalog: (signal, application) => readSessionTeamCredentialProviderModels({
         homeDomainAction, lease: admitted.lease, agentId, agentTargetKey, resourceId, teamId: team.id, deliveryMode: 'brokered',
         executionMachineId: worker.id, signal, application, ...(consumer.kind === 'session' ? { brokerModelId: modelId } : {}),
       }),
       openBroker,
-      openTunnel: async ({ brokerOpen }) => {
-        // Replace only the carrier socket. The real peer admission opens each
-        // authenticated stream and the daemon keeps its first-byte capability.
-        const sockets = new Set<Socket>();
-        const carrier = createTcpServer(client => {
-          sockets.add(client);
-          client.once('close', () => sockets.delete(client));
-          void admitProviderBrokerTestStream(runtime,
-            { v: 1, kind: 'provider_broker', authority: brokerOpen.authority }, trustRoots, 150).then(target => {
-            if (client.destroyed) return;
-            const remote = connect({ host: '127.0.0.1', port: target.port }, () => {
-              remote.write(target.localCapability, 'ascii');
-              client.pipe(remote).pipe(client);
+      openTunnel: createProviderBrokerMachineCarrierTunnelOpen({
+        accountId: recipient.id, localMachineId: worker.id, resolveTrustRoots: () => trustRoots, nowMs: () => 150,
+        runtime: {
+          endpoint: { endpointId: workerEndpointId },
+          async openHttpTunnel(transport) {
+            if (transport.flow !== 'provider_broker' || !transport.handshakeProvider) throw new Error('Missing broker handshake');
+            const handshakeProvider = transport.handshakeProvider;
+            // Substitute the native carrier socket. The real initiator chooses the
+            // fresh authority and real peer admission opens the authenticated stream.
+            const sockets = new Set<Socket>();
+            const carrier = createTcpServer(client => {
+              sockets.add(client);
+              client.once('close', () => sockets.delete(client));
+              void handshakeProvider().then(handshake => admitProviderBrokerTestStream(runtime, handshake, trustRoots, 150)).then(target => {
+                if (client.destroyed) return;
+                const remote = connect({ host: '127.0.0.1', port: target.port }, () => {
+                  remote.write(target.localCapability, 'ascii');
+                  client.pipe(remote).pipe(client);
+                });
+                client.once('error', () => remote.destroy());
+                client.once('close', () => remote.destroy());
+                remote.once('error', () => client.destroy());
+              }).catch(error => {
+                if (!(error instanceof MachineCarrierError) || !error.httpRefusal) {
+                  client.destroy();
+                  return;
+                }
+                const { responseBody, responseHeaders } = error.httpRefusal;
+                const headers = Object.entries(responseHeaders ?? {}).map(([name, value]) => `${name}: ${value}`);
+                const httpResponse = ['HTTP/1.1 403 Forbidden', 'Content-Type: application/json', 'Connection: close',
+                  `Content-Length: ${Buffer.byteLength(responseBody)}`, ...headers, '', responseBody];
+                client.once('data', () => client.end(httpResponse.join('\r\n')));
+              });
             });
-            client.once('error', () => remote.destroy());
-            client.once('close', () => remote.destroy());
-            remote.once('error', () => client.destroy());
-          }).catch(() => client.destroy());
-        });
-        carrier.listen(0, '127.0.0.1');
-        await once(carrier, 'listening');
-        const bound = carrier.address();
-        if (!bound || typeof bound === 'string') throw new Error('Missing local carrier');
-        return { localPort: bound.port, localCapability: 'c'.repeat(64), observedPath: 'direct',
-          retire: async () => {},
-          close: async () => {
-            for (const socket of sockets) socket.destroy();
-            await new Promise<void>(resolve => carrier.close(() => resolve()));
+            carrier.listen(0, '127.0.0.1');
+            await once(carrier, 'listening');
+            const bound = carrier.address();
+            if (!bound || typeof bound === 'string') throw new Error('Missing local carrier');
+            return { localPort: bound.port, localCapability: 'c'.repeat(64), remoteEndpointId: transport.remoteEndpointId,
+              observedPath: 'direct',
+              close: async () => {
+                for (const socket of sockets) socket.destroy();
+                await new Promise<void>(resolve => carrier.close(() => resolve()));
+              },
+            };
           },
-        };
-      },
+        },
+      }),
     });
     if (!binding) throw new Error('Missing broker binding');
     try {
       expect(JSON.stringify(binding)).not.toContain(token);
+      expect(JSON.stringify(binding)).not.toContain(workerToken);
       const env = new Map(binding.environmentOverlay.map(entry => [entry.name, entry.value]));
-      const headers = new Headers({ 'content-type': 'application/json' });
+      const headers = new Headers({ 'content-type': 'application/json', connection: 'close' });
       const boundModel = binding.providerBinding.model.id;
       let url: string;
       let body: object;
@@ -612,6 +687,30 @@ it.each([
       expect(answer.status, response).toBe(200);
       expect(response).toContain(reply);
       expect(response).not.toContain(token);
+      if (consumer.kind === 'execution_run') {
+        const requestsBeforeWithdrawal = upstreamRequests.length;
+        const withdrawal = await post(homeDomainActionPathForMethod('teams.credentials.audience.set', 'POST'), lender.id, {
+          resourceId, expectedRevision: row.selection.expectedResourceRevision, allMembersAllowedRoutes: null,
+          groupGrants: [], memberGrants: [],
+        });
+        expect(withdrawal.statusCode, withdrawal.body).toBe(200);
+        expect(TeamCredentialResourceMutationResultV1Schema.parse(withdrawal.json())).toEqual({
+          resourceId, revision: row.selection.expectedResourceRevision + 1,
+        });
+        // A separate local stream exercises the next admission after withdrawal.
+        const newStream = new Agent();
+        try {
+          const refused = await fetchWithDispatcher(url, {
+            method: 'POST', headers: Object.fromEntries(headers), body: JSON.stringify(body), dispatcher: newStream,
+          });
+          const refusal = await refused.json();
+          expect(upstreamRequests).toHaveLength(requestsBeforeWithdrawal);
+          expect(refused.headers.get(PROVIDER_BROKER_APPLICATION_ERROR_CODE_HEADER)).toBe('access_removed');
+          expect(refusal).toMatchObject({ error: { code: 'access_removed' } });
+        } finally {
+          await newStream.close();
+        }
+      }
     } finally {
       await binding.cleanup();
     }

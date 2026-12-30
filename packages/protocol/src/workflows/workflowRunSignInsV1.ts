@@ -1,3 +1,4 @@
+import type { ActiveConnectedAccountPoolMemberV4 } from '../connect/qualifiedConnectedAccountsV4.js';
 import { StartSkillV1Schema, type StartSkillV1 } from '../deployments/machineSessionSecretGrantContentV1.js';
 import { projectAgentConnectedAccountPurposeDefaultsToSessionBindings } from '../account/settings/connectedServicesSettings.js';
 import { EXECUTION_RUN_START_ACTION_ID_V1 } from '../actions/actionIds.js';
@@ -271,7 +272,7 @@ type WorkflowRunPoolAccounts = NonNullable<WorkflowRunSignInsV1['pools']>;
 
 /** The account each Pool in these choices uses now, read once. A Pool without one isn't listed; the step that picks it stops. */
 export async function readWorkflowRunPoolAccountsV1(choices: Iterable<ConnectedServiceBindingsV2>,
-  readPoolAccount: (pool: Omit<WorkflowRunPoolAccounts[number], 'accountId'>) => Promise<string | null>): Promise<WorkflowRunPoolAccounts> {
+  readPoolMember: (pool: Omit<WorkflowRunPoolAccounts[number], 'accountId'>) => Promise<ActiveConnectedAccountPoolMemberV4 | null>): Promise<WorkflowRunPoolAccounts> {
   const named = new Map([...choices].flatMap(({ bindingsByServiceId }) => Object.entries(bindingsByServiceId).flatMap(([serviceId, binding]) => {
     const service = parseQualifiedPluginContributionKey(serviceId);
     return service && binding.source === 'connected' && binding.selection === 'group' ? [[`${serviceId} ${binding.groupId}`,
@@ -279,8 +280,8 @@ export async function readWorkflowRunPoolAccountsV1(choices: Iterable<ConnectedS
   })));
   const pools: WorkflowRunPoolAccounts = [];
   for (const pool of named.values()) {
-    const accountId = await readPoolAccount(pool);
-    if (accountId) pools.push({ ...pool, accountId });
+    const member = await readPoolMember(pool);
+    if (member?.kind === 'personal') pools.push({ ...pool, accountId: member.accountId });
   }
   return pools;
 }

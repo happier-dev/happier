@@ -21,7 +21,6 @@ import { readDetachedStartProviderConnectionIdsV1, readInitialReviewEngineRunSel
 import type { ReviewEngineReviewerSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 
 import { readConnectedAccountCatalogForMutationInContext } from '@/sync/api/account/apiConnectedAccountCatalog';
-import { getQualifiedConnectedAccountGroupV4 } from '@/sync/api/account/apiQualifiedConnectedAccountsV4';
 import { readAccountProviderDeclarations } from '@/providers/catalog/accountProviderDeclarations';
 import { readProviderCatalogInContext } from '@/sync/api/account/apiProviderCatalog';
 import { readAcpCatalogInContext } from '@/sync/api/account/apiAcpCatalog';
@@ -31,9 +30,9 @@ import { selectAgentConnectedAccountPurposesForSessionSource } from '@happier-de
 import { resolveAgentConnectedServicesDefaultBindings } from '@/sync/domains/connectedServices/resolveAgentConnectedServicesDefaultBindings';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
-import { HappyError } from '@/utils/errors/errors';
 
 import { createUiConnectedAccountCredentialPersistence } from './connectedAccountCredentialPersistence';
+import { createStartPoolReads } from './prepareForeignStartPools';
 
 type LentAccount = Readonly<{ account: QualifiedConnectedAccountRef; credentialRevision: string | null;
     result: ReturnType<typeof projectConnectedServiceSessionGrantContentV1> }>;
@@ -75,18 +74,6 @@ export async function lendConnectedAccountsInContext(account: LazyActionAccountC
             : { ok: false, code: 'connected_account_not_lendable' } });
     }
     return lent;
-}
-
-/** The account a Pool of this person uses now, or null when it has none or no longer exists. */
-async function readPoolAccountInContext(account: LazyActionAccountContext,
-    group: Parameters<typeof getQualifiedConnectedAccountGroupV4>[1]['group'], signal?: AbortSignal): Promise<string | null> {
-    try {
-        return (await getQualifiedConnectedAccountGroupV4(account.credentials, { group, request: account.request, signal, retry: 'none' }))
-            .group.activeConnectedAccountId ?? null;
-    } catch (error) {
-        if (error instanceof HappyError && error.status === 404) return null;
-        throw error;
-    }
 }
 
 /** The lead and helpers of one start share the same saved purpose choices. */
@@ -134,12 +121,13 @@ type SignInChoiceNeeds = Pick<WorkflowSignInNeeds, 'agentTargets' | 'connectedSe
 
 /** Which accounts a Run uses, by name: those it names, and this person's default for each Agent it names. */
 export async function readSignInChoicesInContext(account: LazyActionAccountContext,
-    { agentTargets, connectedServices, defaultServiceIdsByAgentTargetKey }: Pick<SignInChoiceNeeds, 'agentTargets' | 'connectedServices' | 'defaultServiceIdsByAgentTargetKey'>, machineId: string, signal?: AbortSignal) {
+    { agentTargets, connectedServices, defaultServiceIdsByAgentTargetKey }: Pick<SignInChoiceNeeds, 'agentTargets' | 'connectedServices' | 'defaultServiceIdsByAgentTargetKey'>, machineId: string, signal?: AbortSignal,
+    readPoolMember = createStartPoolReads(account, signal).readPoolMember) {
     if (agentTargets.size === 0 && connectedServices.length === 0) return undefined;
     const defaultsByAgentTargetKey = agentTargets.size > 0
         ? await readAgentSignInDefaultsInContext(account, agentTargets.values(), machineId, signal, 'local', defaultServiceIdsByAgentTargetKey) : {};
     const choices = [...connectedServices, ...Object.values(defaultsByAgentTargetKey)];
-    const pools = await readWorkflowRunPoolAccountsV1(choices, pool => readPoolAccountInContext(account, pool, signal));
+    const pools = await readWorkflowRunPoolAccountsV1(choices, readPoolMember);
     return { signIns: { defaultsByAgentTargetKey, ...(pools.length > 0 ? { pools } : {}) }, accounts: listWorkflowRunLentAccountsV1(choices, pools) };
 }
 
@@ -148,9 +136,9 @@ type OtherComputer = Readonly<{ machineId: string; custodianAccountId: string }>
 
 /** What one Run on another person's Machine needs: those accounts and the Provider connections its steps name, read now. */
 async function readSignInsInContext(account: LazyActionAccountContext,
-    needs: SignInChoiceNeeds, computer: OtherComputer, signal?: AbortSignal):
-    ReturnType<ReadKeptWorkflowSignInsV1> {
-    const chosen = await readSignInChoicesInContext(account, needs, computer.machineId, signal);
+    needs: SignInChoiceNeeds, computer: OtherComputer, signal?: AbortSignal,
+    readPoolMember?: ReturnType<typeof createStartPoolReads>['readPoolMember']): ReturnType<ReadKeptWorkflowSignInsV1> {
+    const chosen = await readSignInChoicesInContext(account, needs, computer.machineId, signal, readPoolMember);
     const lentProviders = await lendProvidersInContext(account, needs.providerConnectionIds, computer, signal);
     if (!chosen) return { accounts: [], ...(lentProviders.providers ? { signIns: { defaultsByAgentTargetKey: {}, accounts: [], ...lentProviders } } : {}) };
     const lent = await lendConnectedAccountsInContext(account, chosen.accounts, signal, computer.custodianAccountId === account.accountId);
@@ -256,8 +244,9 @@ export async function readWorkflowRunSignInsInContext(account: LazyActionAccount
 
 /** The same for one background Run. An account that can't be lent stops the start here, by its reason. */
 export async function readBackgroundRunSignInsInContext(account: LazyActionAccountContext,
-    input: unknown, computer: OtherComputer, signal?: AbortSignal): Promise<WorkflowRunSignInsV1 | undefined> {
-    const { signIns } = await readSignInsInContext(account, readBackgroundRunSignInNeedsV1(input), computer, signal);
+    input: unknown, computer: OtherComputer, signal?: AbortSignal,
+    readPoolMember?: ReturnType<typeof createStartPoolReads>['readPoolMember']): Promise<WorkflowRunSignInsV1 | undefined> {
+    const { signIns } = await readSignInsInContext(account, readBackgroundRunSignInNeedsV1(input), computer, signal, readPoolMember);
     const refusal = readBackgroundRunSignInRefusalV1(input, signIns);
     if (refusal) throw createActionExecuteFailureError({ ok: false, errorCode: refusal,
         error: refusal === CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED ? t('session.startFailure.cause.connected_account_own_machine_required') : refusal, effectAttempted: false });

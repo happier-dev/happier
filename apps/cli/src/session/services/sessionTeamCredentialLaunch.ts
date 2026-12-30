@@ -14,6 +14,7 @@ import { projectAgentProviderBrokerApplications, resolveManagedProviderBrokerPur
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import {
   matchesTeamCredentialProviderApplicationV1,
+  readDefaultBrokeredPoolModelIdV1,
   type TeamCredentialProviderApplicationQueryV1,
 } from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
 import { SessionTeamCredentialLaunchUnavailableError, projectTeamCredentialLaunchFailure } from './sessionTeamCredentialLaunchError';
@@ -261,12 +262,8 @@ export async function normalizeSessionTeamCredentialLaunch(input: Readonly<{
     && candidate.selection.agentTargetKey === input.agentTargetKey
     && modelApplications.some(application => matchesTeamCredentialProviderApplicationV1(application, candidate.application))
   ));
-  // The entitled catalog has no default ordering. A sole usable model is unambiguous,
-  // even when several applications serve it.
-  const offeredDefaults = !model && explicitModelBinding?.resourceId && explicitModelBinding.deliveryMode === 'brokered'
-    ? new Set(applicableRows.filter(row => row.availability === 'available' && row.selection.deliveryMode === 'brokered')
-      .map(row => row.selection.modelId)) : undefined;
-  const modelId = model?.modelId ?? (offeredDefaults?.size === 1 ? offeredDefaults.values().next().value : undefined);
+  const modelId = model?.modelId ?? (explicitModelBinding?.resourceId && explicitModelBinding.deliveryMode === 'brokered'
+    ? readDefaultBrokeredPoolModelIdV1(applicableRows) : undefined);
   const automatic = modelId === undefined ? null : selectSessionTeamCredentialProviderModel({
     resource, agentTargetKey: input.agentTargetKey, modelId, applications: modelApplications,
   });

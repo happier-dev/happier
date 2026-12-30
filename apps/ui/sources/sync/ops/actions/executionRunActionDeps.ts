@@ -1,4 +1,4 @@
-import { EXECUTION_RUN_ACTION_ACTION_ID_V1, EXECUTION_RUN_CANCEL_TURN_ACTION_ID_V1, EXECUTION_RUN_ENSURE_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, isKeptRunContinuationActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { EXECUTION_RUN_ACTION_ACTION_ID_V1, EXECUTION_RUN_CANCEL_TURN_ACTION_ID_V1, EXECUTION_RUN_ENSURE_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, isKeptRunContinuationActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { SESSION_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { isSessionAccessRecipient } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { isExecutionRunDraftLaunchOriginV1 } from '@happier-dev/protocol/execution/runs/startRequest';
@@ -37,7 +37,8 @@ import {
 } from '@/sync/ops/sessionExecutionRuns';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { executeOriginalAccountMachineAction } from '@/sync/api/externalActionAccountTransport';
+import { executeOriginalAccountMachineAction, type UiActionSentRequest } from '@/sync/api/externalActionAccountTransport';
+import type { UiActionExecutorContext } from './defaultActionExecutor';
 import { withActionAccountRequestSignal, type LazyActionAccountContext } from './actionAccountContext';
 import { createUiAccountActionTransport } from './accountActionTransport';
 import { confirmOwnUiRefusal, reissueConfirmedActionRequest } from './executeMachineActionAtDaemon';
@@ -195,6 +196,7 @@ export function createUiExecutionRunActionDeps(
         runResumeReceipt?: ExecutionRunGetResponse['startEnvironmentReceipt'],
         reviewNewRoundChoicesReceipt?: string,
         runResumeModelSelection?: NonNullable<ExecutionRunGetResponse['run']['resolvedSelection']>['modelSelection'],
+        sentRequest?: UiActionSentRequest,
     ) =>
         account ? createUiAccountActionTransport({ account, resolveFallbackMachineId: () => null,
         transport: async request => await executeOriginalAccountMachineAction({ account, actionId: request.actionId,
@@ -203,6 +205,7 @@ export function createUiExecutionRunActionDeps(
             ...(request.reviewDiscussionId ? { reviewDiscussionId: request.reviewDiscussionId } : {}),
             ...(runResumeReceipt ? { runResumeReceipt } : {}),
             ...(runResumeModelSelection ? { runResumeModelSelection } : {}),
+            ...(sentRequest ? { sentRequest } : {}),
             ...(reviewNewRoundChoicesReceipt ? { reviewNewRoundChoicesReceipt } : {}),
             ...(request.onTransportIssued ? { onTransportIssued: request.onTransportIssued } : {}),
             ...(request.signal ? { signal: request.signal } : {}) }),
@@ -261,8 +264,9 @@ export function createUiExecutionRunActionDeps(
                 if (model && readSessionModelRefProviderConnectionId(model)) resumeModelSelection = model;
             }
         }
+        const runtimeContext: (typeof opts.runtimeAccountContext & Pick<UiActionExecutorContext, 'executionRunSentRequest'>) | undefined = opts.runtimeAccountContext;
         const requesterAction = createRequesterAction(runResumeReceipt, opts.runtimeAccountContext?.reviewNewRoundChoicesReceipt,
-            resumeModelSelection);
+            resumeModelSelection, actionId === EXECUTION_RUN_START_ACTION_ID_V1 ? runtimeContext?.executionRunSentRequest : undefined);
         if (!requesterAction) return refuse('admission_unavailable');
         let issued = false;
         const context: ActionExecutorContext = {

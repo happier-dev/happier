@@ -836,8 +836,11 @@ async function preauthorizeTeamCredentialProviderBrokerOpen(
             accountId: input.actorAccountId,
         }));
         if (!entitlement.ok) {
-            return closedFailure(entitlement.reason === 'team_seat_required' ? entitlement.reason : 'resource_forbidden',
-                'execution_run_resource_entitlement_unavailable');
+            // The refresh reached this preflight with a verified grant for this exact Run and resource.
+            const reason = entitlement.reason === 'team_seat_required'
+                || (request.refreshAuthority !== undefined && entitlement.reason === 'access_removed')
+                ? entitlement.reason : 'resource_forbidden';
+            return closedFailure(reason, 'execution_run_resource_entitlement_unavailable');
         }
         if (!entitlement.mayBroker) {
             return closedFailure('resource_forbidden', 'execution_run_broker_entitlement_missing');

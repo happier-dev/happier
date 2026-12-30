@@ -74,7 +74,7 @@ function prepare(input: Readonly<{
     readSavedSecretValues: vi.fn(async (refs: readonly string[]) => new Map(input.revision === null ? []
       : refs.map(ref => [ref, { value: `value-of-${ref}`, sendable: ref !== input.sharedWithMe }]))),
     readAgentSignInDefault: vi.fn(async (): Promise<ConnectedServiceBindingsV2 | null> => input.signInDefault ?? null),
-    readPoolAccount: vi.fn(async () => input.poolAccount ?? null),
+    readPoolMember: vi.fn(async () => input.poolAccount ? { kind: 'personal' as const, accountId: input.poolAccount } : null),
     readSkillRules: vi.fn(async () => input.skillRules === undefined ? noSkills : input.skillRules),
     readGitIdentity: vi.fn(async () => {
       if (input.gitIdentity === null) throw new Error('offline');
@@ -364,7 +364,7 @@ describe('start values for another person\'s Machine', () => {
     const prepared = await prepareRestrictedSessionStartV1({ spawnInput: { profileId: 'lead-profile' },
       admittedPreset: { presetId: 'profile-1', requirements: [], bindings: {} },
       readAgentDefinition: async () => null, readLaunchProfile, readSavedSecretRevisions: async () => new Map(), readStartProject: async () => noProject,
-      readSavedSecretValues: async () => new Map(), readAgentSignInDefault: async () => null, readGitIdentity: async () => null, readPoolAccount: async () => null, readSkillArtifact: async () => null, readSkillRules: async () => null, readAccountPrompts: async () => [], readProjectPrompts: async () => ({ entries: [], designPrompt: null }), renderPrompts: async () => ({ blocks: [], admittedEntries: [] }) });
+      readSavedSecretValues: async () => new Map(), readAgentSignInDefault: async () => null, readGitIdentity: async () => null, readPoolMember: async () => null, readSkillArtifact: async () => null, readSkillRules: async () => null, readAccountPrompts: async () => [], readProjectPrompts: async () => ({ entries: [], designPrompt: null }), renderPrompts: async () => ({ blocks: [], admittedEntries: [] }) });
     expect(readLaunchProfile).toHaveBeenCalledExactlyOnceWith('profile-1');
     expect(prepared).toMatchObject({ ok: true, startValues: { launchProfile: { id: 'profile-1' } } });
   });
@@ -381,7 +381,7 @@ describe('start values for another person\'s Machine', () => {
         AGENT_TOKEN: { t: 'savedSecret', secretId: agentOnly },
       }),
       readSavedSecretRevisions, readStartProject: async () => noProject,
-      readSavedSecretValues: async () => new Map(), readAgentSignInDefault: async () => null, readGitIdentity: async () => null, readPoolAccount: async () => null, readSkillArtifact: async () => null, readSkillRules: async () => null, readAccountPrompts: async () => [], readProjectPrompts: async () => ({ entries: [], designPrompt: null }), renderPrompts: async () => ({ blocks: [], admittedEntries: [] }),
+      readSavedSecretValues: async () => new Map(), readAgentSignInDefault: async () => null, readGitIdentity: async () => null, readPoolMember: async () => null, readSkillArtifact: async () => null, readSkillRules: async () => null, readAccountPrompts: async () => [], readProjectPrompts: async () => ({ entries: [], designPrompt: null }), renderPrompts: async () => ({ blocks: [], admittedEntries: [] }),
     });
     expect(prepared).toMatchObject({ ok: false, errorCode: 'saved_secret_unavailable',
       effectAttempted: false, details: { name: 'AGENT_TOKEN', reason: 'unavailable' } });
@@ -449,9 +449,44 @@ describe('start values for another person\'s Machine', () => {
     const { reads, result } = prepare({ poolAccount: 'account-2', spawnInput: { connectedServices } });
     await expect(result).resolves.toEqual({ ok: true, connectedServices: { v: 2,
       bindingsByServiceId: { [serviceId]: { source: 'connected', selection: 'profile', profileId: 'account-2' } } } });
-    expect(reads.readPoolAccount).toHaveBeenCalledExactlyOnceWith({ service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, groupId: 'work-pool' });
+    expect(reads.readPoolMember).toHaveBeenCalledExactlyOnceWith({ service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, groupId: 'work-pool' });
     await expect(prepare({ spawnInput: { connectedServices } }).result).resolves.toMatchObject({ ok: false,
       errorCode: 'connected_account_not_lendable', effectAttempted: false });
+  });
+
+  it.each([
+    { road: 'picked', active: 'personal' }, { road: 'default', active: 'personal' },
+    { road: 'picked', active: 'shared' }, { road: 'default', active: 'shared' },
+    { road: 'picked', active: 'empty' }, { road: 'default', active: 'empty' },
+  ] as const)('uses the active $active account behind a $road Session Pool', async ({ road, active }) => {
+    const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+    const serviceId = 'happier.agent.codex/openai-codex';
+    const target = { kind: 'agent' as const, identity: { pluginId: service.pluginId, localId: 'codex' } };
+    const connectedServices = { v: 2 as const, bindingsByServiceId: {
+      [serviceId]: { source: 'connected' as const, selection: 'group' as const, groupId: 'pool' } } };
+    const teamCredential = { teamId: 'team-sharing-with-requester', resourceId: 'colleague-account' };
+    const ref = { source: 'team_resource' as const, ...teamCredential, expectedResourceRevision: 7,
+      deliveryMode: 'brokered' as const, agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'colleague-model' };
+    const spawnInput = { agentTarget: target, ...(road === 'picked' ? { connectedServices } : {}) };
+    const { reads } = prepare({ spawnInput, signInDefault: connectedServices });
+    const readPoolMember = async () => active === 'personal' ? { kind: 'personal' as const, accountId: 'own-account' }
+      : active === 'shared' ? { kind: 'shared' as const, teamCredential } : null;
+    const resolvePoolTeamModel = async (choice: typeof teamCredential) => {
+      expect(choice).toEqual(teamCredential);
+      return { v: 2 as const, updatedAt: 0, ref };
+    };
+    const poolReads = { readPoolMember, resolvePoolTeamModel };
+    const result = await prepareRestrictedSessionStartV1({ ...reads, ...poolReads, spawnInput });
+    if (active === 'shared') {
+      expect(result).toMatchObject({ ok: true, modelSelection: { v: 2, ref },
+        connectedServices: { v: 2, bindingsByServiceId: {} } });
+      expect(result.ok && result.connectedServices?.bindingsByServiceId).toEqual({});
+    } else if (active === 'personal') {
+      expect(result).toMatchObject({ ok: true, connectedServices: { v: 2, bindingsByServiceId: {
+        [serviceId]: { source: 'connected', selection: 'profile', profileId: 'own-account' } } } });
+    } else {
+      expect(result).toMatchObject({ ok: false, errorCode: 'connected_account_not_lendable' });
+    }
   });
 
   it('sends a value the person marked as not secret', async () => {
@@ -546,7 +581,7 @@ describe('start values for another person\'s Machine', () => {
       connectedServices: { v: 2 as const, bindingsByServiceId: { [service]: { source: 'connected' as const, ...binding } } } }) as
       Parameters<typeof prepareRestrictedSessionStartV1>[0]['spawnInput'];
     const ports = { readAgentDefinition: async () => null, readLaunchProfile: async () => null, readSavedSecretRevisions: async () => new Map<string, number>(),
-      readSavedSecretValues: async () => new Map(), readPoolAccount: async () => null,
+      readSavedSecretValues: async () => new Map(), readPoolMember: async () => null,
       readAgentSignInDefault: async () => null, readGitIdentity: async () => null, readStartProject: async () => noProject,
       readSkillArtifact: async () => null, readSkillRules: async () => noSkills, readAccountPrompts: async () => [], readProjectPrompts: async () => ({ entries: [], designPrompt: null }), renderPrompts: async () => ({ blocks: [], admittedEntries: [] }) };
 
@@ -572,7 +607,7 @@ describe('start values for another person\'s Machine', () => {
 
     it('sends a pool as the one account it uses now', async () => {
       await expect(prepareRestrictedSessionStartV1({ ...ports, ...reads('second'), spawnInput: start({ selection: 'group', groupId: 'team-pool' }),
-        readPoolAccount: async pool => pool.groupId === 'team-pool' ? 'second' : null }))
+        readPoolMember: async pool => pool.groupId === 'team-pool' ? { kind: 'personal', accountId: 'second' } : null }))
         .resolves.toEqual({ ok: true, startValues: { connectedAccountModel: row },
           connectedServices: { v: 2, bindingsByServiceId: { [service]: { source: 'connected', selection: 'profile', profileId: 'second' } } } });
     });

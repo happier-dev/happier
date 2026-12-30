@@ -316,7 +316,7 @@ it('lends for a Pool the account it uses when the Run starts, once, and keeps to
   const service = { pluginId: 'happier.agent.claude', localId: 'anthropic' };
   const choices = [work.pool, work.pool, { ...work.pool, groupId: 'empty' }, work.connected].map(binding => ConnectedServiceBindingsV2Schema.parse(bindings(binding)));
   const [pool, , empty] = choices;
-  const readPoolAccount = vi.fn(async ({ groupId }: { groupId: string }) => groupId === 'pool' ? 'spare' : null);
+  const readPoolAccount = vi.fn(async ({ groupId }: { groupId: string }) => groupId === 'pool' ? { kind: 'personal' as const, accountId: 'spare' } : null);
   const pools = await readWorkflowRunPoolAccountsV1(choices, readPoolAccount);
   expect(readPoolAccount.mock.calls).toEqual([[{ service, groupId: 'pool' }], [{ service, groupId: 'empty' }]]);
   expect(pools).toEqual([{ service, groupId: 'pool', accountId: 'spare' }]);

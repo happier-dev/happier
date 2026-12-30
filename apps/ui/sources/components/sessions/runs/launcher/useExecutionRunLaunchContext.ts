@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { sessionExecutionRunStart, type SharedSessionRunDraftStart } from '@/sync/ops/sessionExecutionRuns';
 import { readReviewLauncherReviewers, readReviewLauncherEngineIds } from './reviewLauncherSelection';
-import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { randomUUID } from '@/platform/randomUUID';
+import { EXECUTION_RUN_START_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { MANAGED_POWER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { wakeUiManagedMachineForRunLaunch } from '@/sync/ops/actions/managedMachineWakePreparation';
 import { parseActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -233,8 +234,10 @@ export function useExecutionRunLaunchContext(sessionId: string | null, serverId:
             teamCredentialModel: input.teamCredentialModel !== undefined || reviewers.some(reviewer => reviewer.kind === 'engine' && reviewer.teamCredentialModel !== undefined),
             roleBinding: input.roleId !== undefined || reviewers.some(reviewer => reviewer.kind === 'engine' && reviewer.roleId !== undefined) }, readinessOperationId, runBackendTargets, actionId === 'execution.run.start' && input.intent === 'delegate', { actionId, input, signal }, account ?? undefined);
         signal.throwIfAborted();
+        const runRequest = actionId === EXECUTION_RUN_START_ACTION_ID_V1 && sessionId === null
+            ? { actionRequestId: randomUUID(), executionRunSentRequest: {} } : undefined;
         return await prepare((preparedInput, launchOrigin) => execute(actionId, prepareStartInput(actionId, preparedInput),
-            { ...(sessionId ? { defaultSessionId: sessionId } : {}),
+            { ...runRequest, ...(sessionId ? { defaultSessionId: sessionId } : {}),
                 ...(machineId ? { executionRunTargetMachineId: machineId } : {}),
                 ...(launchOrigin ? { executionRunLaunchOrigin: launchOrigin } : {}),
                 ...(!sessionId && workspace ? { externalActionTarget: { kind: 'machine' as const, machineId: workspace.machineId } } : {}) }), signal);

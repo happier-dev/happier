@@ -1,5 +1,6 @@
 import { ConnectedServiceBindingsV2Schema, type ConnectedServiceBindingsV2 } from '../../connect/connectedServiceBindings.js';
 import { ProviderDefaultModelSelectionsByAgentTargetKeyV1Schema } from '../../providers/selection/v1.js';
+import type { ActiveConnectedAccountPoolMemberV4, QualifiedConnectedAccountGroupRef } from '../../connect/qualifiedConnectedAccountsV4.js';
 import { packWorkflowStartContentV1, type WorkflowRunSignInsV1 } from '../../workflows/workflowRunSignInsV1.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
@@ -9,7 +10,7 @@ import type { SessionSentSecretsV1 } from '../metadata/sessionMetadataSchemasV1.
 import { parseSavedSecretRefV1 } from '../../account/settings/savedSecretReferenceV1.js';
 import type { AcpCatalogDefinitionV1 } from '../../acp/catalog/catalogSchemasV1.js';
 import { listSelectedProviderSessionGrantsV1, SelectedProviderConnectionWithoutCredentialsV1Schema, type selectProviderConnectionForActionV1 } from '../../providers/connections/selectedConnectionV1.js';
-import { areConnectedAccountSessionModelRefsEqual, type ConnectedAccountSessionModelRefV2, type SessionModelSelection } from '../../providers/selection/v2.js';
+import { areConnectedAccountSessionModelRefsEqual, type ConnectedAccountSessionModelRefV2, type SessionModelSelectionV2, type SessionModelSelection } from '../../providers/selection/v2.js';
 import type { DaemonProviderModelProjectionGroupV1, DaemonProviderModelProjectionResponseV1 } from '../../rpc/providers.js';
 import type { ConnectedServiceCredentialKind } from '../../connect/connectedServiceCredentialKind.js';
 import { ProviderModelDescriptorV1Schema } from '../../models/descriptor.js';
@@ -337,6 +338,7 @@ export type PreparedRestrictedSessionStartV1 = Readonly<{
   /** The start's account choices with each Pool replaced by the account it uses now. Present only when it named a Pool, or no
    *  account and the person has a default for this Agent. */
   connectedServices?: ConnectedServiceBindingsV2;
+  modelSelection?: SessionModelSelectionV2;
 }>;
 
 function refuse(errorCode: string, error: string, details: Readonly<Record<string, unknown>>): ActionExecuteFailure {
@@ -801,7 +803,9 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
   /** This person's default accounts for the Agent, which that Machine can't read. */
   readAgentSignInDefault(agentTarget: AgentExecutionTargetV1, sessionSource: 'local' | 'cloud'): Promise<ConnectedServiceBindingsV2 | null>;
   /** The account a Pool of this person uses now. */
-  readPoolAccount(pool: Readonly<{ service: QualifiedConnectedAccountRef['service']; groupId: string }>): Promise<string | null>;
+  readPoolMember(pool: QualifiedConnectedAccountGroupRef): Promise<ActiveConnectedAccountPoolMemberV4 | null>;
+  resolvePoolTeamModel?(teamCredential: Extract<ActiveConnectedAccountPoolMemberV4, { kind: 'shared' }>['teamCredential'],
+    target: AgentExecutionTargetV1, modelId?: string): Promise<SessionModelSelectionV2 | ActionExecuteFailure>;
   /** One Skill of this person's own library as it is stored. */
   readSkillArtifact(skillId: string): Promise<StoredSkillV1 | null>;
   readSkillRules(): Promise<RestrictedStartSkillRulesV1 | null>;
@@ -923,22 +927,38 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
 
   // A picked Provider or Team model is the Agent's sign-in. A Team's default needs this person's own pick, so it stays behind.
   const defaultAccounts = spawnInput.agentTarget && spawnInput.connectedServices === undefined && !connectionId
+    && !(model && 'source' in model && model.source === 'team_resource')
     && !spawnInput.teamCredentialBindings?.some(({ slot }) => slot.kind === 'provider_model')
     ? Object.entries((await input.readAgentSignInDefault(spawnInput.agentTarget, readSessionStartSourceV1(spawnInput)))?.bindingsByServiceId ?? {}).filter(([, binding]) => binding.source === 'connected')
     : [];
   let connectedServices: ConnectedServiceBindingsV2 | undefined = defaultAccounts.length > 0
     ? { v: 2, bindingsByServiceId: Object.fromEntries(defaultAccounts) } : undefined;
+  let modelSelection: SessionModelSelectionV2 | undefined;
   for (const [serviceId, binding] of Object.entries((connectedServices ?? spawnInput.connectedServices)?.bindingsByServiceId ?? {})) {
     if (binding.source !== 'connected' || binding.selection !== 'group') continue;
     const service = parseQualifiedPluginContributionKey(serviceId);
-    const profileId = service && await input.readPoolAccount({ service: { pluginId: service.pluginId, localId: service.localId }, groupId: binding.groupId });
-    if (!profileId) return refuse('connected_account_not_lendable', 'The selected Pool has no account to use now.', { serviceId });
-    connectedServices = { v: 2, bindingsByServiceId: { ...(connectedServices ?? spawnInput.connectedServices!).bindingsByServiceId,
-      [serviceId]: { source: 'connected', selection: 'profile', profileId } } };
+    const member = service && await input.readPoolMember({ service: { pluginId: service.pluginId, localId: service.localId }, groupId: binding.groupId });
+    if (!member) return refuse('connected_account_not_lendable', 'The selected Pool has no account to use now.', { serviceId });
+    const bindingsByServiceId = { ...(connectedServices ?? spawnInput.connectedServices!).bindingsByServiceId };
+    if (member.kind === 'personal') {
+      bindingsByServiceId[serviceId] = { source: 'connected', selection: 'profile', profileId: member.accountId };
+    } else {
+      if (!input.resolvePoolTeamModel || !spawnInput.agentTarget || modelSelection || connectionId
+        || model && 'source' in model && model.source === 'team_resource'
+        || spawnInput.teamCredentialBindings?.some(({ slot }) => slot.kind === 'provider_model')) {
+        return refuse('connected_account_not_lendable', 'The selected Pool has no account to use now.', { serviceId });
+      }
+      const selected = await input.resolvePoolTeamModel(member.teamCredential, spawnInput.agentTarget,
+        model?.modelId === 'default' ? undefined : model?.modelId);
+      if ('ok' in selected) return selected;
+      modelSelection = selected;
+      delete bindingsByServiceId[serviceId];
+    }
+    connectedServices = { v: 2, bindingsByServiceId };
   }
 
   let connectedAccountModel: RestrictedSessionStartValuesV1['connectedAccountModel'];
-  if (model && 'source' in model && model.source === 'connected_account') {
+  if (!modelSelection && model && 'source' in model && model.source === 'connected_account') {
     const listed = await input.readConnectedAccountModels?.(model, connectedServices ?? spawnInput.connectedServices ?? undefined);
     if (listed?.status === 'error') return refuse(listed.error.code, listed.error.code, listed.error);
     for (const { connectedAccountTarget: source, rows } of listed?.groups ?? []) {
@@ -993,6 +1013,7 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
     ...(startSkills.length > 0 ? { startSkills } : {}),
     ...(startProject ? { startProject } : {}),
     ...(connectedServices ? { connectedServices } : {}),
+    ...(modelSelection ? { modelSelection } : {}),
     ...(secretEnvironmentNames.length > 0 ? { secretEnvironment } : {}),
     ...(agent || launchProfile || approvalProfile || provider || connectedAccountModel || secretEnvironmentNames.length > 0 || skills.length > 0 || skillsIncomplete || prompts || gitIdentity || startProject || tools ? { startValues: RestrictedSessionStartValuesV1Schema.parse({
       ...(agent ? { agent } : {}), ...(launchProfile ? { launchProfile } : {}), ...(provider ? { provider } : {}),

@@ -1,3 +1,4 @@
+import { readActiveSharedPoolMemberV4 as readActiveTeamCredentialGroupMember } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import type {
     ConnectedServiceAuthGroupMemberStateV1,
     ConnectedServiceAuthGroupV1,
@@ -5,8 +6,7 @@ import type {
     QualifiedConnectedAccountProfileV4,
     QualifiedConnectedAccountServiceRef,
 } from '@happier-dev/protocol';
-import { isOwnedQualifiedConnectedAccountGroupMemberV4,
-    projectQualifiedConnectedAccountGroupSelectorMembersV4 } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
+import { projectQualifiedConnectedAccountGroupSelectorMembersV4 } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { parseConnectedServiceAuthGroupPolicy } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { CONNECTED_SERVICE_MANUAL_OVERRIDABLE_RUNTIME_BLOCKER_KEYS } from '@happier-dev/protocol/connect/connectedServiceAuthGroupMemberRuntimeStatePolicy';
 
@@ -108,11 +108,7 @@ export function applyConnectedServiceAuthGroupUserSelectedActiveMember<
     };
 }
 
-export function readActiveTeamCredentialGroupMember(group: QualifiedConnectedAccountGroupV4) {
-    type TeamMember = Extract<typeof group.members[number], { memberKey: string }>;
-    return group.members.find((member): member is TeamMember => !isOwnedQualifiedConnectedAccountGroupMemberV4(member)
-        && member.memberKey === group.activeTeamCredentialMemberKey && member.enabled);
-}
+export { readActiveTeamCredentialGroupMember };
 
 export function buildQualifiedConnectedAccountAuthGroupSwitchState(input: Readonly<{
     group: QualifiedConnectedAccountGroupV4;

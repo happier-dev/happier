@@ -30,7 +30,7 @@ export type FrontDoorRuntimeActionExecutor = FrontDoorRuntimeActionExecute & Rea
 }>;
 export type UiActionOperation = Pick<UiActionExecutorContext,
   'signal' | 'presentUserConfirmation' | 'defaultSessionId' | 'actionRequestId' | 'onTransportIssued' | 'isPluginSettingsIntentCurrent' | 'sessionMessageDisplayText'
-  | 'executionRunTargetMachineId' | 'executionRunLaunchOrigin' | 'externalActionTarget' | 'openRoute' | 'voiceSpeechSource' | 'reviewPublicProfilePreparedAction' | 'capturePublicProfilePreview' | 'publicProfilePreviewAdmission'
+  | 'executionRunTargetMachineId' | 'executionRunLaunchOrigin' | 'executionRunSentRequest' | 'externalActionTarget' | 'openRoute' | 'voiceSpeechSource' | 'reviewPublicProfilePreparedAction' | 'capturePublicProfilePreview' | 'publicProfilePreviewAdmission'
   | 'reviewNativeSignInLaunch' | 'rollbackResponseRecovery' | 'deliverDeploymentInventoryArtifacts' | 'hostedDeploymentBrokerEntry' | 'registryListRead'
   | 'deliverArtifactRevisionHead' | 'newSessionDraftDeletion' | 'reviewApplyRetrySelection'> & Readonly<{
     confirmed?: true;
@@ -154,6 +154,7 @@ export function createFrontDoorUiActionExecutor(
       ...(options?.isPluginSettingsIntentCurrent ? { isPluginSettingsIntentCurrent: options.isPluginSettingsIntentCurrent } : {}),
       ...(options?.executionRunTargetMachineId ? { executionRunTargetMachineId: options.executionRunTargetMachineId } : {}),
       ...(options?.executionRunLaunchOrigin ? { executionRunLaunchOrigin: options.executionRunLaunchOrigin } : {}),
+      ...(options?.executionRunSentRequest ? { executionRunSentRequest: options.executionRunSentRequest } : {}),
       ...(options?.externalActionTarget ? { externalActionTarget: options.externalActionTarget } : {}),
       ...(options?.openRoute ? { openRoute: options.openRoute } : {}),
       ...(options?.voiceSpeechSource ? { voiceSpeechSource: options.voiceSpeechSource } : {}),

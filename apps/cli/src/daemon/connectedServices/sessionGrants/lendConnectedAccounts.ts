@@ -1,3 +1,4 @@
+import { readActiveConnectedAccountPoolMemberV4, type QualifiedConnectedAccountGroupRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { readKeptWorkflowStartContentProbesV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
 import { prepareCliKeptWorkflowStartContent } from '@/session/creation/restrictedSessionStart';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -115,8 +116,7 @@ async function readSignIns(lender: RunLender,
   }
   const accounts: WorkflowRunSignInsV1['accounts'] = [];
   const choices = [...connectedServices, ...Object.values(defaultsByAgentTargetKey)];
-  const pools = await readWorkflowRunPoolAccountsV1(choices, async group => (await runWithServerHttpBaseUrl(lender.serverHttpBaseUrl, () =>
-    readQualifiedConnectedAccountGroupV4({ token: lender.credentials.token, group, ...(lender.signal ? { signal: lender.signal } : {}) })))?.activeConnectedAccountId ?? null);
+  const pools = await readWorkflowRunPoolAccountsV1(choices, group => readRequesterPoolMember(lender, group));
   const ownMachine = computer?.kind === 'new-own' || lender.custodianAccountId === readAccountIdFromToken(lender.credentials.token);
   for (const account of listWorkflowRunLentAccountsV1(choices, pools)) {
     const lent = await lendConnectedAccount(lender, account, ownMachine);
@@ -127,13 +127,20 @@ async function readSignIns(lender: RunLender,
   return { accounts: versions, signIns: { defaultsByAgentTargetKey, ...(pools.length > 0 ? { pools } : {}), accounts, ...lentProviders } };
 }
 
+export async function readRequesterPoolMember(
+  { credentials, serverHttpBaseUrl, signal }: Pick<RunLender, 'credentials' | 'serverHttpBaseUrl' | 'signal'>,
+  group: QualifiedConnectedAccountGroupRef,
+) {
+  return readActiveConnectedAccountPoolMemberV4(await runWithServerHttpBaseUrl(serverHttpBaseUrl, () =>
+    readQualifiedConnectedAccountGroupV4({ token: credentials.token, group, signal })));
+}
+
 export async function readRestrictedWorkflowRunSignIns(lender: RunLender,
   needs: Parameters<typeof readSignIns>[1], machineId: string): Promise<WorkflowRunSignInsV1 | undefined> {
   const defaults = await Promise.all([...needs.agentTargets].map(([key, target]) =>
     readAgentSignInDefault(lender, target, 'local', needs.defaultServiceIdsByAgentTargetKey?.get(key))));
   const choices = [...needs.connectedServices, ...defaults.flatMap(value => value ? [value] : [])];
-  const pools = await readWorkflowRunPoolAccountsV1(choices, async group => (await runWithServerHttpBaseUrl(lender.serverHttpBaseUrl, () =>
-    readQualifiedConnectedAccountGroupV4({ token: lender.credentials.token, group, signal: lender.signal })))?.activeConnectedAccountId ?? null);
+  const pools = await readWorkflowRunPoolAccountsV1(choices, group => readRequesterPoolMember(lender, group));
   const [personal] = listWorkflowRunLentAccountsV1(choices, pools);
   if (personal) throw createActionExecuteFailureError({ ok: false, errorCode: 'hosted_worker_use_not_allowed',
     error: 'Choose your own computer with Full access to use this sign-in.', details: { service: personal.service }, effectAttempted: false });
