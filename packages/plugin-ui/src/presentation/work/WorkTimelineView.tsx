@@ -62,6 +62,8 @@ const MANY_COLUMNS_WIDTH = 21;
 const MARK_MIN_COLUMN = 17;
 /** From here lines share fractions of a pixel, so many at once stay as wide as the picture may be. */
 const DENSE_COLUMN = 9;
+/** How many lines run beside each other before they share fractions of a pixel. */
+export const readHappierWorkTimelineRoom = (width: number): number => Math.floor(width * 0.5 / DENSE_COLUMN);
 /** Beside the lines, where a message goes to or comes from somebody who isn't drawn. */
 const OFFSTAGE_WIDTH = 31;
 const OFFSTAGE_X = 19;

@@ -63,6 +63,20 @@ describe('Work Timeline layout', () => {
         });
         expect(result.lines.map((line) => [line.members.length, line.column])).toEqual([[8, 1], [1, 2], [1, 1]]);
     });
+
+    it('folds those of one lead only from where their lines no longer fit, and keeps whoever needs somebody on a line of their own', () => {
+        const branch = (key: string, starterKey: string, startedAtMs: number) => ({ key, title: null, agentId: 'codex', starterKey, startedAtMs, end: openEnd });
+        const input = {
+            lead,
+            branches: [branch('screens', lead.key, 5), ...Array.from({ length: 12 }, (_, index) => branch(`screen-${index}`, 'screens', 30 - index))],
+            events: [],
+        };
+        const drawn = (columns: number) => presentation.buildHappierWorkTimeline({ ...input, fold: { columns, apart: new Set(['screen-3']) } })
+            .lines.map(({ key, members, startRow }) => [key, members.length, startRow]);
+        expect(drawn(14)).toHaveLength(13);
+        // It begins with the first of them, whatever order they are reported in.
+        expect(drawn(13)).toEqual([['screens', 1, 1], ['screen-11', 11, 2], ['screen-3', 1, 3]]);
+    });
 });
 
 function workFixture(): WorkProjectionInput {

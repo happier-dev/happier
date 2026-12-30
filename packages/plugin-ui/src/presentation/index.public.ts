@@ -1597,6 +1597,7 @@ export {
 export {
   HappierWorkTimelineLegendGlyph,
   HappierWorkTimelineView,
+  readHappierWorkTimelineRoom,
   type HappierWorkTimelineItem,
   type HappierWorkTimelineLegendMark,
   type HappierWorkTimelineSize,

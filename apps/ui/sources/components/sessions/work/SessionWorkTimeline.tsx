@@ -4,6 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useShallow } from 'zustand/react/shallow';
 import {
     buildHappierWorkTimeline,
+    readHappierWorkTimelineRoom,
     focusHappierWorkTimeline,
     HappierWorkStatusWord,
     HappierWorkTimelineView,
@@ -25,7 +26,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { ScrollEdgeFades } from '@/components/ui/scroll/ScrollEdgeFades';
 import { Text } from '@/components/ui/text/Text';
-import { isWorkStatusFailure } from '@/components/work/status/resolveWorkStatusTone';
+import { isWorkStatusFailure, isWorkStatusNeedsYou } from '@/components/work/status/resolveWorkStatusTone';
 import { WorkStatusRowMark } from '@/components/work/status/WorkStatusRowMark';
 import { describeWorkStatusBucket } from '@/components/work/status/workStatusBuckets';
 import { useWorkTheme, WORK_HOST } from '@/components/work/workTheme';
@@ -101,6 +102,9 @@ function WorkTimelineEnd({ item, theme }: Readonly<{ item: WorkItem; theme: Retu
     );
 }
 
+/** Who failed, waits for a person or stands at a limit is seen, however many others there are. */
+const needsOwnLine = ({ status }: WorkItem) => isWorkStatusFailure(status) || isWorkStatusNeedsYou(status) || status.hasCurrentRequest === true || status.state === 'usage_limited';
+
 type TimelineInput = HappierWorkTimelineInput<SessionWorkTimelineLocatorV1>;
 
 /** On a phone the lead and one branch have room: whoever was last heard of, or is still at work. */
@@ -175,7 +179,12 @@ export const SessionWorkTimelineContent = React.memo(function SessionWorkTimelin
     const itemByKey = React.useMemo(() => new Map([
         ...projection.sessions, ...projection.archivedSessions, ...projection.workflows, ...projection.backgroundRuns, ...projection.agents,
     ].map((item) => [item.key, item] as const)), [projection]);
-    const input = React.useMemo(() => projectSessionWorkTimeline({ active: true, lead, projection, history }), [history, lead, projection]);
+    const told = React.useMemo(() => projectSessionWorkTimeline({ active: true, lead, projection, history }), [history, lead, projection]);
+    const input = React.useMemo(() => {
+        if (told === null || width === 0 || props.size === 'phone') return told;
+        const apart = new Set(told.branches.flatMap(({ key }) => { const item = itemByKey.get(key); return item && needsOwnLine(item) ? [key] : []; }));
+        return { ...told, fold: { columns: readHappierWorkTimelineRoom(width), apart } };
+    }, [itemByKey, props.size, told, width]);
     const whole = React.useMemo(() => input ? buildHappierWorkTimeline(input) : null, [input]);
     const branchByKey = React.useMemo(() => new Map(input?.branches.map(branch => [branch.key, branch] as const)), [input]);
     // Whose line a phone opens with stays, also when others are heard of later.
@@ -186,12 +195,12 @@ export const SessionWorkTimelineContent = React.memo(function SessionWorkTimelin
     const shownFollowed = followed !== null && branchByKey.has(followed) ? followed : oneBranch ? news.current : null;
     const timeline = React.useMemo(() => {
         if (!input || !whole) return null;
-        const told = showsMessages ? input : { ...input, events: input.events.filter(({ kind }) => kind !== 'exchange') };
-        if (group) return buildHappierWorkTimeline({ ...focusHappierWorkTimeline(told, new Set([lead.key, ...group.members.map(({ key }) => key)])), separate: true });
-        if (!oneBranch || shownFollowed === null) return showsMessages ? whole : buildHappierWorkTimeline(told);
+        const shown = showsMessages ? input : { ...input, events: input.events.filter(({ kind }) => kind !== 'exchange') };
+        if (group) return buildHappierWorkTimeline({ ...focusHappierWorkTimeline(shown, new Set([lead.key, ...group.members.map(({ key }) => key)])), separate: true });
+        if (!oneBranch || shownFollowed === null) return showsMessages ? whole : buildHappierWorkTimeline(shown);
         const line = whole.lines.find(({ members }) => members.some(({ key }) => key === shownFollowed));
         const branch = new Set(line?.members.map(({ key }) => key) ?? [shownFollowed]);
-        return buildHappierWorkTimeline(focusHappierWorkTimeline(told,
+        return buildHappierWorkTimeline(focusHappierWorkTimeline(shown,
             new Set([lead.key, ...branch, ...input.branches.flatMap(({ key, starterKey }) => starterKey !== null && branch.has(starterKey) ? [key] : [])])));
     }, [group, input, lead.key, oneBranch, showsMessages, shownFollowed, whole]);
     const nameOf = React.useCallback((key: string) => key === '' ? ''
@@ -206,11 +215,14 @@ export const SessionWorkTimelineContent = React.memo(function SessionWorkTimelin
     // The day is said where it changes; the lines under it need only the clock.
     const formatTime = React.useCallback((atMs: number, previousAtMs: number | null) => formatMoment(atMs,
         previousAtMs !== null && new Date(previousAtMs).toDateString() === new Date(atMs).toDateString() ? atMs : Date.now()), []);
+    // A line of many is named by its first and how many more.
+    const nameMembers = React.useCallback((members: readonly { key: string }[]) => members.length < 2 ? members.map(({ key }) => marked(nameOf(key)))
+        : [marked(nameOf(members[0]!.key)), t('sessionWork.board.more', { count: String(members.length - 1) })], [nameOf]);
     const describe = React.useCallback((item: TimelineItem): HappierWorkTimelineWords => {
         switch (item.kind) {
             case 'lead_started': return { title: readNames(t('sessionWork.timeline.began', { names: marked(nameOf(lead.key)) })), strong: true };
             case 'started': {
-                const names = joinList(item.lines.flatMap(({ members }) => members.map(({ key }) => marked(nameOf(key)))));
+                const names = joinList(item.lines.flatMap(({ members }) => nameMembers(members)));
                 return { title: readNames(item.starterKey === null || nameOf(item.starterKey) === ''
                     ? t('sessionWork.timeline.began', { names })
                     : t('sessionWork.timeline.beganWith', { starter: marked(nameOf(item.starterKey)), names })) };
@@ -218,8 +230,7 @@ export const SessionWorkTimelineContent = React.memo(function SessionWorkTimelin
             case 'finished': {
                 const { members, returnToKey } = item.line;
                 const failed = members.map(({ key }) => itemByKey.get(key)).filter((work) => work !== undefined && isWorkStatusFailure(work.status));
-                const ended = failed.length > 0 ? failed.map((work) => work!.title) : members.map(({ key }) => nameOf(key));
-                const name = joinList(ended.map(marked));
+                const name = joinList(failed.length > 0 ? failed.map((work) => marked(work!.title)) : nameMembers(members));
                 if (failed.length > 0) return { title: readNames(t('sessionWork.timeline.noResult', { name })), detail: joinHappierFacts(...failed[0]!.facts) || null };
                 return { title: readNames(returnToKey === null ? t('sessionWork.timeline.finished', { name })
                     : t('sessionWork.timeline.cameBack', { name, recipient: marked(nameOf(returnToKey)) })) };
@@ -228,7 +239,7 @@ export const SessionWorkTimelineContent = React.memo(function SessionWorkTimelin
                 const members = item.line?.members ?? [];
                 const work = members.length === 1 ? itemByKey.get(members[0]!.key) : undefined;
                 return {
-                    title: item.line === null ? [{ name: nameOf(lead.key) }] : readNames(joinList(members.map(({ key }) => marked(nameOf(key))))),
+                    title: item.line === null ? [{ name: nameOf(lead.key) }] : readNames(joinList(nameMembers(members))),
                     detail: work ? joinHappierFacts(...work.facts) || null : null,
                     trailing: work ? <WorkTimelineEnd item={work} theme={theme} /> : null,
                 };
@@ -252,7 +263,7 @@ export const SessionWorkTimelineContent = React.memo(function SessionWorkTimelin
                 };
             }
         }
-    }, [formatTime, itemByKey, lead, nameOf, onlyMine, opened, theme]);
+    }, [formatTime, itemByKey, lead, nameMembers, nameOf, onlyMine, opened, theme]);
     const readPress = React.useCallback((item: TimelineItem) => {
         if (item.kind === 'event' && item.event.kind === 'exchange') {
             const locator = item.event.open;

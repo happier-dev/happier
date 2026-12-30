@@ -167,6 +167,12 @@ const told = { serverId: null, onRetry: noop, history: { kind: 'ready', pages: [
     exchanges: [message('work-1', 'work-2', 19), message('work-4', 'lead', 9, true), { kind: 'withheld' as const, sessionId: 'work-0' }],
     personInputs: [{ locator: { sessionId: 'work-0', messageId: 'person-1', seq: 4 }, at: at(15) }],
 }] } satisfies SessionWorkTimelineHistory };
+/** Everybody on the 64 screens, begun one after the other. */
+const crowd = { serverId: null, onRetry: noop, history: { kind: 'ready', pages: [{
+    nextCursor: null, exchanges: [], personInputs: [],
+    members: [member('lead', 50, 'claude'), ...screens.sessions.map(({ open }, index) => member(open.kind === 'session' ? open.sessionId : '', 48 - index * 0.3, index % 3 ? 'claude' : 'codex',
+        BEGUN[index]?.state === 'started' ? null : at(8 - index * 0.05)))],
+}] } satisfies SessionWorkTimelineHistory };
 const older = { serverId: null, onRetry: noop, history: { kind: 'older_home' } as const };
 
 /** The same job of Tasks as a Board, a List and a Map, for one choice of Show. */
@@ -217,6 +223,7 @@ export function WorkViewsSpecimen(props: Readonly<{ timeline?: boolean; pieces?:
         <ScrollView style={styles.root} contentContainerStyle={[styles.content, phone ? styles.phone : null]}>
             <View style={styles.pane}><SessionWorkTimelineContent {...told} lead={lead} live projection={few} size={phone ? 'phone' : 'pane'} onOpenItem={noop} /></View>
             <View style={styles.pane}><SessionWorkTimelineContent {...older} lead={lead} live projection={many} size={phone ? 'phone' : 'pane'} onOpenItem={noop} /></View>
+            <View style={styles.pane}><SessionWorkTimelineContent {...crowd} lead={lead} live projection={screens} size={phone ? 'phone' : 'pane'} onOpenItem={noop} /></View>
             {phone ? null : <View style={[styles.page, styles.pageInset]}><SessionWorkTimelineContent {...told} lead={lead} live={false} projection={few} size="page" onOpenItem={noop} /></View>}
         </ScrollView>
     );

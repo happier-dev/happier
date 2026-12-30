@@ -36,6 +36,11 @@ export type HappierWorkTimelineInput<TOpen> = Readonly<{
     events: readonly HappierWorkTimelineEvent<TOpen>[];
     /** Each has a line of its own, also those that began together. */
     separate?: boolean;
+    /**
+     * Where more lines than this run beside each other, those with the same starter become one, whenever they began.
+     * `apart` keeps its own line: who failed, waits for a person or stands at a limit is never hidden in one.
+     */
+    fold?: Readonly<{ columns: number; apart: ReadonlySet<string> }>;
 }>;
 
 export type HappierWorkTimelineLine = Readonly<{
@@ -64,12 +69,15 @@ export type HappierWorkTimeline<TOpen> = Readonly<{
 
 const minimumGroupSize = 8;
 
-function groupSimultaneousStarts(branches: readonly HappierWorkTimelineBranch[]): HappierWorkTimelineBranch[][] {
+/** Those that began together, from one starter. With `apart` also those that began at different times, but for these. */
+function groupStarts(branches: readonly HappierWorkTimelineBranch[], apart?: ReadonlySet<string>): HappierWorkTimelineBranch[][] {
+    // Whoever began others keeps a line, so theirs have one to leave from.
+    const starters = apart && new Set(branches.map(({ starterKey }) => starterKey));
     const groups: HappierWorkTimelineBranch[][] = [];
     const byStarter = new Map<string, Map<number, HappierWorkTimelineBranch[]>>();
     for (const branch of branches) {
         const { starterKey, startedAtMs } = branch;
-        if (starterKey === null || startedAtMs === null) {
+        if (starterKey === null || startedAtMs === null || apart?.has(branch.key) || starters?.has(branch.key)) {
             groups.push([branch]);
             continue;
         }
@@ -78,15 +86,17 @@ function groupSimultaneousStarts(branches: readonly HappierWorkTimelineBranch[])
             byTime = new Map();
             byStarter.set(starterKey, byTime);
         }
-        const group = byTime.get(startedAtMs);
+        const time = apart ? 0 : startedAtMs;
+        const group = byTime.get(time);
         if (group) group.push(branch);
         else {
             const members = [branch];
-            byTime.set(startedAtMs, members);
+            byTime.set(time, members);
             groups.push(members);
         }
     }
-    return groups.flatMap((group) => group.length >= minimumGroupSize ? [group] : group.map((member) => [member]));
+    return groups.flatMap((group) => group.length >= minimumGroupSize
+        ? [apart ? group.sort((left, right) => left.startedAtMs! - right.startedAtMs!) : group] : group.map((member) => [member]));
 }
 
 function readLineEnd(members: readonly HappierWorkTimelineBranch[]): HappierWorkTimelineEnd {
@@ -167,6 +177,12 @@ export function focusHappierWorkTimeline<TOpen>(input: HappierWorkTimelineInput<
 }
 
 export function buildHappierWorkTimeline<TOpen>(input: HappierWorkTimelineInput<TOpen>): HappierWorkTimeline<TOpen> {
+    const timeline = layOutTimeline(input, input.separate ? input.branches.map(branch => [branch]) : groupStarts(input.branches));
+    return !input.fold || input.separate || timeline.columnCount <= input.fold.columns ? timeline
+        : layOutTimeline(input, groupStarts(input.branches, input.fold.apart));
+}
+
+function layOutTimeline<TOpen>(input: HappierWorkTimelineInput<TOpen>, groups: readonly (readonly HappierWorkTimelineBranch[])[]): HappierWorkTimeline<TOpen> {
     type StagedLine = Omit<HappierWorkTimelineLine, 'column'>;
     type Row = { atMs: number | null; events: HappierWorkTimelineEvent<TOpen>[]; starts: StagedLine[] };
     const createRow = (atMs: number | null): Row => ({ atMs, events: [], starts: [] });
@@ -185,7 +201,7 @@ export function buildHappierWorkTimeline<TOpen>(input: HappierWorkTimelineInput<
 
     const leadStart = rowAt(input.lead.startedAtMs, unknownStart);
     const depths = readBranchDepths(input.lead.key, input.branches);
-    const staged = (input.separate ? input.branches.map(branch => [branch]) : groupSimultaneousStarts(input.branches)).map((members) => {
+    const staged = groups.map((members) => {
         const first = members[0]!;
         const end = readLineEnd(members);
         return {
