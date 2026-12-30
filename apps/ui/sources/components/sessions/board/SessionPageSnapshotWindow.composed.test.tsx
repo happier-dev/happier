@@ -2,6 +2,7 @@ import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { artifactHtmlBundleFromBodyV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { DISCUSSION_AUDIENCE_ACCEPT_V1, DISCUSSION_REVIEWED_AUDIENCE_HEADER_V1 } from '@happier-dev/protocol/discussions/participants';
+import { deriveDiscussionIdV1 } from '@happier-dev/protocol/discussions/sealedIdentityV1';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { SessionSurfaceItemV1Schema } from '@happier-dev/protocol/sessions/board';
@@ -56,6 +57,10 @@ it('shows both forms of the page as it was when the window opened, then keeps ex
         await flushHookEffects({ cycles: 4 });
         expect((await sandbox.open(screen.root, 'page-snapshot.frame')).received.html).toContain('2 bags left');
 
+        // This Home has no Discussions, so there is nobody to send it to.
+        expect(screen.findByTestId('page-snapshot.where')).toBeNull();
+        expect(home.requests.some(request => request.path.startsWith('/v1/user/search'))).toBe(false);
+
         // The page goes on while the person looks: the copy must not move under them.
         left = 1;
         await screen.update(panel('r2'));
@@ -102,6 +107,7 @@ it('posts into a Discussion only with the people the window showed, as one copy 
                 await home.boundary.handle(path, init);
                 throw new TypeError('Network request failed');
             }
+            if (url.pathname === '/v1/user/search') return peopleAnswer(['Sam'], url);
             if (url.pathname === '/v1/discussions') return Response.json({ discussions: [discussion], nextCursor: null });
             if (url.pathname === '/v1/discussions/shop-crew') return Response.json({ discussion });
             if (url.pathname === '/v1/discussions/shop-crew/participants') {
@@ -137,7 +143,7 @@ it('posts into a Discussion only with the people the window showed, as one copy 
         await screen.pressByTestIdAsync('page-snapshot.where.trigger');
         const menu = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'page-snapshot.where.menu')!;
         await vi.waitFor(() => expect(menu().props.open).toBe(true));
-        expect(menu().props.items.map((row: { title: string }) => row.title)).toEqual(['Only you', 'Shop crew']);
+        expect(menu().props.items.map((row: { title: string }) => row.title)).toEqual(['Only you', 'Shop crew', 'A message to Sam']);
         await act(async () => menu().props.onSelect('shop-crew'));
         // A Home that can't say who reads it: the window says so and offers another try instead of a silent button.
         await vi.waitFor(() => expect(screen.findByTestId('page-snapshot.readers-unavailable')).not.toBeNull());
@@ -231,6 +237,82 @@ it('posts into a Discussion only with the people the window showed, as one copy 
                 : { severity: 'info', message: 'Your snapshot is in Shop crew' }));
             expect(messages).toHaveLength(posted + (refused ? 0 : 1));
         }
+        retirePresentationNotice();
+    } finally { await home.dispose(); }
+});
+
+function peopleAnswer(names: readonly string[], url: URL) {
+    const query = (url.searchParams.get('query') ?? '').toLowerCase();
+    return Response.json({ nextCursor: null, users: names.filter(name => name.toLowerCase().startsWith(query)).map(name => ({ id: name.toLowerCase(), firstName: name, lastName: null,
+        username: name.toLowerCase(), avatar: null, bio: null, status: 'friend', publicKey: null })) });
+}
+
+it('sends a snapshot as a message to one person, who alone sees it, also when there is no Discussion yet', async () => {
+    const sandbox = installHostedHtmlSandbox();
+    const features = createRootLayoutFeaturesResponse();
+    if (!tryWriteServerEnabledBitInPlace(features, 'sessions.conversations', true)) throw new Error('No Conversations feature');
+    let peopleFail = true;
+    let forbidden = true;
+    const sent: Readonly<{ participants: unknown; content: unknown }>[] = [];
+    const home = await createPlainArtifactHomeFixture('https://page-snapshot-person.test', { accountId: 'keeper', currentAccount: true, serverFeatures: features,
+        handleRequest: async (path, init) => {
+            const url = new URL(path, 'https://home.test');
+            if (url.pathname === '/v1/user/search') return peopleFail ? Response.json({ error: 'internal' }, { status: 500 })
+                : peopleAnswer(['Sam', 'Tom', 'Ana', 'Ben', 'Cleo', 'Dora', 'Emil', 'Finn'], url);
+            if (url.pathname !== '/v1/discussions') return null;
+            if (init?.method !== 'POST') return Response.json({ discussions: [], nextCursor: null });
+            if (forbidden) return Response.json({ error: 'discussion_access_forbidden' }, { status: 403 });
+            const { creationLocalId, titleContent, participants, firstMessage: { localId, content } } = JSON.parse(String(init.body));
+            sent.push({ participants, content });
+            const id = deriveDiscussionIdV1({ createdByAccountId: 'keeper', creationLocalId })!;
+            const latestMessage = { id: 'first', localId, seq: 1, authorAccountId: 'keeper', accountActor: { v: 1, accountId: 'keeper', profile: null }, producerV1: null, content, createdAt: 1 };
+            return Response.json({ firstMessage: { ...latestMessage, discussionId: id, mentionedAccountIds: [] },
+                discussion: { id, ownerAccountId: 'keeper', encryptionMode: 'plain', anchor: null, access: 'owner', keyReadiness: true, dataEncryptionKey: null, creationLocalId, titleContent,
+                    latestMessage, messageSeq: 1, lastReadSeq: 1, unreadCount: 0, unreadMentionCount: 0, recentAuthorAccountIds: ['keeper'], archivedAt: null,
+                    capabilities: { postMessages: true, rename: true, archive: true, restore: false, askAgent: false, sendToSession: false, manageAccess: true, leave: false } } });
+        } });
+    try {
+        getStorage().setState({ sessions: { lead: createSessionFixture({ id: 'lead', serverId: home.home.id }) } });
+        const onClose = vi.fn();
+        const screen = await renderScreen(<SnapshotWindow account={{ serverId: home.home.id, accountId: 'keeper' }}
+            sessionId="lead" itemId="stock" revision="r1" item={item} onClose={onClose}
+            readPage={async () => ({ ok: true, unavailablePlaces: 0, html: '<h1>Stock</h1>' })} />, sandbox.renderOptions);
+        const menu = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'page-snapshot.where.menu')!;
+        const rows = () => menu().props.items.map((row: { title: string }) => row.title);
+        // People that couldn't be read are said to be missing, and one press reads them again.
+        await vi.waitFor(() => expect(screen.findByTestId('page-snapshot.where')).not.toBeNull());
+        expect(rows()).toEqual(['Only you', 'Couldn’t load people']);
+        peopleFail = false;
+        await act(async () => menu().props.onSelect(menu().props.items[1].id));
+        await vi.waitFor(() => expect(rows()).toHaveLength(9));
+        // The Home looks for somebody who isn't on the first page.
+        expect(menu().props.search).toBe(true);
+        await act(async () => menu().props.searchControl.onValueChange('sam'));
+        await vi.waitFor(() => expect(rows()).toEqual(['Only you', 'A message to Sam']));
+        expect(home.requests.some(request => request.path.includes('query=sam'))).toBe(true);
+        await act(async () => menu().props.onSelect('person:sam'));
+        // He stays chosen whatever the list shows next.
+        await act(async () => menu().props.searchControl.onValueChange('tom'));
+        await vi.waitFor(() => expect(rows()).toEqual(['Only you', 'A message to Tom']));
+        expect(menu().props.selectedId).toBe('person:sam');
+        const text = screen.getTextContent();
+        for (const words of ['A message to Sam', 'Sam sees', 'Without the live page', 'Visible to Sam', 'Only Sam sees it']) expect(text).toContain(words);
+
+        // Sam has the copy, but no Discussion could be started: the window says that he can open it.
+        await screen.pressByTestIdAsync('page-snapshot.post');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Sam can open the copy already.'));
+        expect(onClose).not.toHaveBeenCalled();
+        forbidden = false;
+        await screen.pressByTestIdAsync('page-snapshot.post');
+        await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+        expect(readPresentationNotice()).toMatchObject({ severity: 'info', message: 'Your snapshot went to Sam' });
+        const documents = home.boundary.list().map(row => ({ id: row.id, returned: 'returned' in decodePlainArtifactStoredContent(row.header), readers: home.boundary.readGrants(row.id).map(grant => grant.principal) }));
+        expect(documents).toHaveLength(2);
+        const copy = documents.find(document => !document.returned)!;
+        expect(copy.readers).toEqual([{ kind: 'account', accountId: 'sam' }]);
+        expect(documents.find(document => document.returned)!.readers).toEqual([]);
+        expect(sent).toEqual([{ participants: [{ kind: 'account', accountId: 'sam' }], content: expect.anything() }]);
+        expect(JSON.stringify(sent)).toContain(copy.id);
         retirePresentationNotice();
     } finally { await home.dispose(); }
 });

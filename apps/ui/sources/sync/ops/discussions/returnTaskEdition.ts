@@ -7,7 +7,7 @@ import {
 import { INTERNAL_TASK_READ_ACTION_ID_V1, INTERNAL_TASK_TRANSITION_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
 import { InternalTaskReadOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { ArtifactCreateIdV1Schema } from '@happier-dev/protocol/artifacts/artifactIdV1';
-import { DiscussionPostActionInputV1Schema, DiscussionPostResultV1Schema, DiscussionReadResultV1Schema, type DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussions/actions';
+import { DiscussionCreateResultV1Schema, DiscussionPostActionInputV1Schema, DiscussionPostResultV1Schema, DiscussionReadResultV1Schema, type DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussions/actions';
 import { buildReturnedTaskEditionPart, readDiscussionReturnedEditions } from '@happier-dev/protocol/discussions/content';
 import type { DiscussionParticipantsListResponseV1 } from '@happier-dev/protocol/discussions/participants';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
@@ -81,30 +81,58 @@ function readerName(roster: DiscussionParticipantsListResponseV1, principal: Pri
  * so do a Team's members: their copy opens once their key is there. Asked once before the copies are made: somebody whose
  * key goes or comes in between sees the message with a closed document that says why, and another press asks again.
  */
-async function requireReaderKeys(scope: ServerAccountScope, recipients: readonly PrincipalRefV1[], roster: DiscussionParticipantsListResponseV1) {
+async function requireReaderKeys(scope: ServerAccountScope, recipients: readonly PrincipalRefV1[], nameOf: (reader: PrincipalRefV1) => string | null) {
     const accountIds = recipients.flatMap(principal => principal.kind === 'account' ? [principal.accountId] : []);
     const answers = accountIds.length === 0 ? null : await readShareRecipientReadiness(scope, accountIds, new AbortController().signal);
     const names = (answers ?? []).flatMap((answer, index) => {
         if (answer.status === 'rejected') throw answer.reason;
         return answer.value?.status === 'unavailable'
-            ? [readerName(roster, recipients.find(principal => principal.kind === 'account' && principal.accountId === accountIds[index])!)] : [];
+            ? [nameOf({ kind: 'account', accountId: accountIds[index]! })] : [];
     });
     if (names.length > 0) throw new EditionReadersWithoutKeyError(names);
 }
 
+type EditionCopies = Readonly<{
+    editions: readonly TaskReturnEdition[];
+    omitted: ReadonlySet<string>;
+    /** Makes what the copies are taken of, once the reviewed people are known to be the same. */
+    prepare?: () => Promise<void>;
+    /** Somebody can open a copy now, or perhaps can, whatever comes after. */
+    onOpened?: (opened: Exclude<EditionOpened, false>) => void;
+}>;
+
+/** Gives these people a copy of each version, once each of them can open it. The next call goes on with the same copies. */
+function createEditionCopies(scope: ServerAccountScope) {
+    const shares = new Map<string, ReturnType<typeof createArtifactEditionShare>>();
+    return async (input: EditionCopies & Readonly<{ recipients: readonly PrincipalRefV1[]; nameOf: (reader: PrincipalRefV1) => string | null }>) => {
+        const { recipients, nameOf } = input;
+        if (input.editions.some(edition => !input.omitted.has(edition.copyId))) await requireReaderKeys(scope, recipients, nameOf);
+        await input.prepare?.();
+        for (const { artifactId, bodyVersion, copyId, title, kind, mime } of input.editions) {
+            if (input.omitted.has(copyId)) continue;
+            const share = shares.get(copyId) ?? createArtifactEditionShare({
+                artifactId, bodyVersion, copyId, scope, shown: { title, rawHeader: { kind, mime } },
+            });
+            shares.set(copyId, share);
+            const result = await share.share({ recipients, signedInLink: false });
+            const opened = result.kind === 'shared' ? recipients.length > 0 : result.opened;
+            if (opened) input.onOpened?.(opened);
+            if (result.kind === 'refused') {
+                throw new TaskReturnEditionShareError(title, result.failure, opened === true, result.stoppedAt
+                    ? { name: nameOf(result.stoppedAt), person: result.stoppedAt.kind === 'account' } : null);
+            }
+            if (result.kind === 'unknown') throw result.failure;
+        }
+    };
+}
+
 /** Prepares the selected copies for the current explicit grantees covered by the review. */
 export function createTaskReturnEditionApproval(scope: ServerAccountScope) {
-    const shares = new Map<string, ReturnType<typeof createArtifactEditionShare>>();
-    return async (input: Readonly<{
+    const copies = createEditionCopies(scope);
+    return async (input: EditionCopies & Readonly<{
         shown: DiscussionParticipantsListResponseV1;
         reviewedAudience: string;
         readCurrent: () => Promise<DiscussionClientOutcome<DiscussionParticipantsListResponseV1>>;
-        editions: readonly TaskReturnEdition[];
-        omitted: ReadonlySet<string>;
-        /** Makes what the copies are taken of, once the reviewed people are known to be the same. */
-        prepare?: () => Promise<void>;
-        /** Somebody can open a copy now, or perhaps can, whatever comes after. */
-        onOpened?: (opened: Exclude<EditionOpened, false>) => void;
     }>) => {
         const refuse = (errorCode: string): ActionExecuteFailure => ({ ok: false, errorCode, error: errorCode, effectAttempted: false });
         const current = await input.readCurrent();
@@ -116,24 +144,8 @@ export function createTaskReturnEditionApproval(scope: ServerAccountScope) {
             || [...currentRecipients.keys()].some(key => !recipients.has(key))) {
             throw refuse('discussion_audience_changed');
         }
-        const shareRecipients = [...currentRecipients.values()];
-        if (input.editions.some(edition => !input.omitted.has(edition.copyId))) await requireReaderKeys(scope, shareRecipients, current.value);
-        await input.prepare?.();
-        for (const { artifactId, bodyVersion, copyId, title, kind, mime } of input.editions) {
-            if (input.omitted.has(copyId)) continue;
-            const share = shares.get(copyId) ?? createArtifactEditionShare({
-                artifactId, bodyVersion, copyId, scope, shown: { title, rawHeader: { kind, mime } },
-            });
-            shares.set(copyId, share);
-            const result = await share.share({ recipients: shareRecipients, signedInLink: false });
-            const opened = result.kind === 'shared' ? shareRecipients.length > 0 : result.opened;
-            if (opened) input.onOpened?.(opened);
-            if (result.kind === 'refused') {
-                throw new TaskReturnEditionShareError(title, result.failure, opened === true, result.stoppedAt
-                    ? { name: readerName(current.value, result.stoppedAt), person: result.stoppedAt.kind === 'account' } : null);
-            }
-            if (result.kind === 'unknown') throw result.failure;
-        }
+        await copies({ editions: input.editions, omitted: input.omitted, prepare: input.prepare, onOpened: input.onOpened,
+            recipients: [...currentRecipients.values()], nameOf: reader => readerName(current.value, reader) });
         return { narrowedInput: { reviewedAudience: input.reviewedAudience,
             ...(input.omitted.size ? { omittedEditionIds: [...input.omitted] } : {}) } };
     };
@@ -141,72 +153,76 @@ export function createTaskReturnEditionApproval(scope: ServerAccountScope) {
 
 const refusal = (errorCode: string): ActionExecuteFailure => ({ ok: false, errorCode, error: errorCode });
 
+const editionContext = (scope: ServerAccountScope, signal?: AbortSignal) =>
+    ({ surface: 'ui', authority: 'present_user', serverId: scope.serverId, expectedAccountId: scope.accountId, signal } as const);
+
+type SentEdition =
+    | Readonly<{ kind: 'sent'; message: DiscussionOpenedMessageV1 }>
+    | Readonly<{ kind: 'failed'; failure: ActionExecuteFailure; postMayHaveReachedHome: boolean }>;
+type EditionMessage = Readonly<{ scope: ServerAccountScope; localId: string; copyId: string }>;
+const notSent = (failure: ActionExecuteFailure, postMayHaveReachedHome = false): SentEdition => ({ kind: 'failed', failure, postMayHaveReachedHome });
+
+/** The message is there only when it is the person's own and names this copy. */
+const acknowledgeEdition = ({ scope, localId, copyId }: EditionMessage, message: DiscussionOpenedMessageV1): SentEdition =>
+    message.localId !== localId || message.authorAccountId !== scope.accountId || readReturnedTaskEdition(message.content)?.artifactId !== copyId
+        ? notSent(refusal('outcome_unknown'), true) : { kind: 'sent', message };
+
+/** What a send answered with. */
+function readSentEdition(sent: Awaited<ReturnType<ReturnType<typeof createFrontDoorActionExecute>>>, edition: EditionMessage,
+    readMessage: (result: unknown) => DiscussionOpenedMessageV1 | undefined): SentEdition {
+    if (!sent.ok) return notSent(sent, sent.effectAttempted === true && isActionOutcomeUnknownErrorCodeV1(sent.errorCode));
+    if (ActionApprovalRequestCreatedResultSchema.safeParse(sent.result).success) return notSent(refusal('approval_required'));
+    const message = readMessage(sent.result);
+    return message ? acknowledgeEdition(edition, message) : notSent(refusal('outcome_unknown'), true);
+}
+
 /** A message that names one copy. An uncertain post is looked for under its local ID before it is sent again. */
-async function sendEditionMessage(input: Readonly<{
-    scope: ServerAccountScope;
+async function sendEditionMessage(input: EditionMessage & Readonly<{
     post: DiscussionPostActionInput;
-    localId: string;
-    copyId: string;
     retry: boolean;
     /** What has to stand before the message can name it; not run for a message that is there already. */
     prepare: () => Promise<ActionExecuteFailure | undefined>;
-}>, signal?: AbortSignal): Promise<
-    | Readonly<{ kind: 'sent'; message: DiscussionOpenedMessageV1 }>
-    | Readonly<{ kind: 'failed'; failure: ActionExecuteFailure; postMayHaveReachedHome: boolean }>
-> {
-    const { scope, post, localId, copyId } = input;
-    const context = { surface: 'ui', authority: 'present_user', serverId: scope.serverId, expectedAccountId: scope.accountId, signal } as const;
-    const failed = (failure: ActionExecuteFailure, postMayHaveReachedHome = false) => ({ kind: 'failed', failure, postMayHaveReachedHome } as const);
-    const refused = (code: string, uncertain?: boolean) => failed(refusal(code), uncertain);
-    const acknowledge = (message: DiscussionOpenedMessageV1) => message.localId !== localId || message.authorAccountId !== scope.accountId
-        || readReturnedTaskEdition(message.content)?.artifactId !== copyId ? refused('outcome_unknown', true) : { kind: 'sent', message } as const;
+}>, signal?: AbortSignal): Promise<SentEdition> {
+    const { post, localId } = input;
+    const context = editionContext(input.scope, signal);
     const execute = createFrontDoorActionExecute();
     if (input.retry) {
         const read = await execute('discussion.read', {
             ...('discussionId' in post ? { discussionId: post.discussionId } : { anchorTask: post.anchorTask }), localId }, context);
         if (read.ok) {
             const value = DiscussionReadResultV1Schema.safeParse(read.result);
-            if (!value.success) return refused('outcome_unknown', true);
+            if (!value.success) return notSent(refusal('outcome_unknown'), true);
             const [saved] = value.data.messages;
-            if (saved) return acknowledge(saved);
-        } else if (read.errorCode !== 'discussion_not_found') return failed(read, true);
+            if (saved) return acknowledgeEdition(input, saved);
+        } else if (read.errorCode !== 'discussion_not_found') return notSent(read, true);
     }
     const unprepared = await input.prepare();
-    if (unprepared) return failed(unprepared);
-    const posted = await execute('discussion.post', post, context);
-    if (!posted.ok) {
-        return failed(posted, posted.effectAttempted === true && isActionOutcomeUnknownErrorCodeV1(posted.errorCode));
-    }
-    if (ActionApprovalRequestCreatedResultSchema.safeParse(posted.result).success) return refused('approval_required');
-    const value = DiscussionPostResultV1Schema.safeParse(posted.result);
-    return value.success ? acknowledge(value.data.message) : refused('outcome_unknown', true);
+    if (unprepared) return notSent(unprepared);
+    return readSentEdition(await execute('discussion.post', post, context), input, result => DiscussionPostResultV1Schema.safeParse(result).data?.message);
 }
 
+type EditionPostResult = Readonly<{ kind: 'posted'; discussionId: string }>
+    | Readonly<{ kind: 'failed'; failure: ActionExecuteFailure; /** Some or all of the people can open the copy already. */ shared: EditionOpened;
+        /** Who holds no key to it, where that is why nothing was made. */ withoutKey?: readonly (string | null)[];
+        /** Whom the Home doesn't give it to. */ reader?: RefusedReader | null }>;
+type EditionPrepare = Pick<EditionCopies, 'prepare'>;
+
 /**
- * Posts one version of a document into a Discussion: the people who can read it there get a copy, then the message that
- * names it. The window keeps this instance, so a second press goes on with the same copy and the same message.
+ * Sends a message that names one copy, after the people it is for have it. The window keeps this instance, so a second
+ * press goes on with the same copy and the same message.
  */
-export function createDiscussionEditionPost(input: Readonly<{ scope: ServerAccountScope; discussionId: string; edition: Omit<TaskReturnEdition, 'copyId'> }>) {
-    const { scope, discussionId } = input;
-    const edition = { ...input.edition, copyId: randomUUID() };
+function createEditionPost<Review extends EditionPrepare>(edition: Omit<TaskReturnEdition, 'copyId'>, send: (review: Review, copies: Pick<EditionCopies, 'editions' | 'omitted' | 'onOpened'>, ids: Readonly<{
+    copyId: string; localId: string; retry: boolean }>) => ReturnType<typeof sendEditionMessage>) {
+    const copyId = randomUUID();
     const localId = randomUUID();
-    const share = createTaskReturnEditionApproval(scope);
+    const editions = [{ ...edition, copyId }];
     let shared: EditionOpened = false;
     let uncertain = false;
-    return async (review: Omit<Parameters<typeof share>[0], 'editions' | 'omitted' | 'onOpened'>): Promise<
-        Readonly<{ kind: 'posted' }> | Readonly<{ kind: 'failed'; failure: ActionExecuteFailure; /** Some or all of the people can open the copy already. */ shared: EditionOpened;
-            /** Who holds no key to it, where that is why nothing was made. */ withoutKey?: readonly (string | null)[];
-            /** Whom the Home doesn't give it to. */ reader?: RefusedReader | null }>
-    > => {
+    return async (review: Review): Promise<EditionPostResult> => {
         try {
-            const sent = await sendEditionMessage({ scope, localId, copyId: edition.copyId, retry: uncertain,
-                post: { discussionId, localId, reviewedAudience: review.reviewedAudience,
-                    content: { v: 1, parts: [buildReturnedTaskEditionPart(edition.copyId, edition.title)] } },
-                prepare: async () => {
-                    await share({ ...review, editions: [edition], omitted: new Set(), onOpened: opened => { if (shared !== true) shared = opened; } });
-                    return undefined;
-                } });
-            if (sent.kind === 'sent') return { kind: 'posted' };
+            const sent = await send(review, { editions, omitted: new Set(), onOpened: opened => { if (shared !== true) shared = opened; } },
+                { copyId, localId, retry: uncertain });
+            if (sent.kind === 'sent') return { kind: 'posted', discussionId: sent.message.discussionId };
             uncertain = sent.postMayHaveReachedHome;
             return { kind: 'failed', failure: sent.failure, shared };
         } catch (error) {
@@ -218,9 +234,36 @@ export function createDiscussionEditionPost(input: Readonly<{ scope: ServerAccou
     };
 }
 
+/** Posts one version of a document into a Discussion, to the people who can read it there. */
+export function createDiscussionEditionPost({ scope, discussionId, edition }: Readonly<{ scope: ServerAccountScope; discussionId: string; edition: Omit<TaskReturnEdition, 'copyId'> }>) {
+    const share = createTaskReturnEditionApproval(scope);
+    return createEditionPost(edition, (review: Omit<Parameters<typeof share>[0], 'editions' | 'omitted' | 'onOpened'>, copies, { copyId, localId, retry }) =>
+        sendEditionMessage({ scope, localId, copyId, retry,
+            post: { discussionId, localId, reviewedAudience: review.reviewedAudience,
+                content: { v: 1, parts: [buildReturnedTaskEditionPart(copyId, edition.title)] } },
+            prepare: async () => {
+                await share({ ...review, ...copies });
+                return undefined;
+            } }));
+}
+
+/** Sends one version of a document to one person, as the first message of a new Discussion with only them. */
+export function createPersonEditionPost({ scope, person, edition }: Readonly<{ scope: ServerAccountScope; person: Readonly<{ accountId: string; name: string }>; edition: Omit<TaskReturnEdition, 'copyId'> }>) {
+    const participant = { kind: 'account', accountId: person.accountId } as const;
+    const share = createEditionCopies(scope);
+    const creationLocalId = randomUUID();
+    return createEditionPost(edition, async (review: EditionPrepare, copies, { copyId, localId }) => {
+        await share({ ...copies, prepare: review.prepare, recipients: [participant], nameOf: () => person.name });
+        // The same creation again gives the Discussion that stands already, and its key to somebody who still waits for it.
+        const created = await createFrontDoorActionExecute()('discussion.create', { title: edition.title.normalize('NFC'), creationLocalId, participants: [participant],
+            firstMessage: { localId, content: { v: 1, parts: [buildReturnedTaskEditionPart(copyId, edition.title)] } } }, editionContext(scope));
+        return readSentEdition(created, { scope, localId, copyId }, result => DiscussionCreateResultV1Schema.safeParse(result).data?.firstMessage);
+    });
+}
+
 export async function returnTaskEdition(input: ReturnInput, signal?: AbortSignal): Promise<ReturnResult> {
     const { scope, task, edition, copyId, localId } = input;
-    const context = { surface: 'ui', authority: 'present_user', serverId: scope.serverId, expectedAccountId: scope.accountId, signal } as const;
+    const context = editionContext(scope, signal);
     const anchorTask = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(task.taskId, task.ownerAccountId) };
     const post = DiscussionPostActionInputV1Schema.safeParse({
         anchorTask, localId, content: { v: 1, parts: [

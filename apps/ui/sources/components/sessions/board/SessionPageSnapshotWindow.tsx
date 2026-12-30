@@ -95,7 +95,8 @@ export function SessionPageSnapshotWindow(props: SessionPageSnapshotInput & Cust
     const { post } = snapshot;
     const { serverId } = props.account;
     const place = useSnapshotPlace(props.account);
-    const { discussion, post: postToDiscussion } = place;
+    const { place: to, post: postTo } = place;
+    const person = to?.kind === 'person' ? to.name : null;
     const [sending, setSending] = React.useState(false);
     // Cancel can't take back what is on its way, so it waits. The window can always be closed, also when a lost connection
     // keeps an answer away; what came of it is then said outside.
@@ -111,7 +112,7 @@ export function SessionPageSnapshotWindow(props: SessionPageSnapshotInput & Cust
                 action: { label: t('common.open'), run: () => onOpen(href) } });
             onClose();
         };
-        if (!discussion) {
+        if (!to) {
             const result = await post();
             if (!result || !('approvalId' in result) && !result.ok) failed(t('keptPages.failed'));
             else if (!('approvalId' in result)) done(t('keptPages.snapshotKept'), artifactViewRoute(result.value.artifactId, { serverId }));
@@ -119,28 +120,28 @@ export function SessionPageSnapshotWindow(props: SessionPageSnapshotInput & Cust
         }
         setSending(true);
         // The person's own snapshot is what the copy is made of, and the only one that says where it came from.
-        const sent = await postToDiscussion({ artifactId: preview.artifactId, bodyVersion: 1, title: `${title}, ${printedDay(preview.asOf)}`,
+        const sent = await postTo({ artifactId: preview.artifactId, bodyVersion: 1, title: `${title}, ${printedDay(preview.asOf)}`,
             kind: 'html', mime: ARTIFACT_HTML_BUNDLE_MIME_V1 }, async () => {
             const result = await post();
             if (!result || 'approvalId' in result || !result.ok) throw new Error('page_snapshot_not_kept');
         }).finally(() => setSending(false));
-        if (sent.kind === 'posted') done(t('keptPages.snapshotInDiscussion', { title: discussion.title }), buildDiscussionRouteHref({
-            target: { kind: 'discussion', address: { serverId }, discussionId: discussion.discussionId } }));
+        if (sent.kind === 'posted') done(to.kind === 'person' ? t('keptPages.snapshotSent', { name: to.name }) : t('keptPages.snapshotInDiscussion', { title: to.title }),
+            buildDiscussionRouteHref({ target: { kind: 'discussion', address: { serverId }, discussionId: sent.discussionId } }));
         else failed(sent.message);
-    }, [discussion, onClose, onOpen, post, postToDiscussion, preview, serverId, title]);
+    }, [onClose, onOpen, post, postTo, preview, serverId, title, to]);
     const ready = preview !== null;
-    const everybodyIn = discussion?.title ?? null;
+    const reach = to === null ? t('memoryContext.memory.accessPrivate') : to.kind === 'person' ? t('keptPages.snapshotOnlySees', { name: to.name })
+        : place.everybody ? t('keptPages.snapshotEverybody', { title: to.title }) : t('keptPages.snapshotGoesTo', { title: to.title });
     const posting = ready && (snapshot.pending || sending);
     const problem = posting || !ready ? null : snapshot.failure ? t('keptPages.failed') : place.problem;
     const status = [problem, place.openAlready].filter(Boolean).join(' ') || null;
-    const { everybody } = place;
     // Who can read it and what went wrong belong to the place, so both leave the whole of it in view above the footer.
     const scroll = usePopoverScrollSourceRef();
     React.useEffect(() => {
-        if (everybodyIn === null && status === null) return undefined;
+        if (to === null && status === null) return undefined;
         const frame = requestAnimationFrame(() => scroll?.current?.scrollToEnd?.({ animated: true }));
         return () => cancelAnimationFrame(frame);
-    }, [everybodyIn, place.settled, scroll, status]);
+    }, [place.settled, scroll, status, to]);
     const missing = ready && preview.unavailablePlaces > 0;
     const footer = React.useMemo(() => awaitsApproval ? (
         <ModalCardFooterActions note={t('widgetAdd.areaApprovalPending')}>
@@ -148,10 +149,10 @@ export function SessionPageSnapshotWindow(props: SessionPageSnapshotInput & Cust
         </ModalCardFooterActions>
     ) : (
         <ModalCardFooterActions cancel={{ onPress: onClose, disabled: posting }} phoneCancel status={status} statusTone={problem ? 'danger' : undefined}
-            lead={status ? undefined : <ReachNote title={everybodyIn} everybody={everybody} />}>
+            lead={status ? undefined : <ReachNote icon={to === null ? 'lock' : 'users'} words={reach} />}>
             <RoundButton testID="page-snapshot.post" title={t('keptPages.snapshotPost')} disabled={!ready || posting || !place.ready} loading={posting} onPress={() => { void keep(); }} />
         </ModalCardFooterActions>
-    ), [awaitsApproval, everybody, everybodyIn, keep, onClose, place.ready, posting, problem, ready, status]);
+    ), [awaitsApproval, keep, onClose, place.ready, posting, problem, reach, ready, status, to]);
     useModalCardChrome(setChrome, React.useMemo(() => ({ kind: 'card' as const, footer }), [footer]));
 
     return (
@@ -160,7 +161,8 @@ export function SessionPageSnapshotWindow(props: SessionPageSnapshotInput & Cust
                 <SegmentedTabBar<Form>
                     role="radiogroup"
                     segmentSizing="content"
-                    tabs={[{ id: 'page', label: t('keptPages.snapshotPage') }, { id: 'words', label: t('keptPages.snapshotWords') }]}
+                    tabs={person === null ? [{ id: 'page', label: t('keptPages.snapshotPage') }, { id: 'words', label: t('keptPages.snapshotWords') }]
+                        : [{ id: 'page', label: t('keptPages.snapshotPersonSees', { name: person }) }, { id: 'words', label: t('keptPages.snapshotWithoutPage') }]}
                     activeTabId={form}
                     onSelectTab={setForm}
                     testIDPrefix="page-snapshot.form"
@@ -182,12 +184,11 @@ export function SessionPageSnapshotWindow(props: SessionPageSnapshotInput & Cust
 }
 
 /** Who sees what is posted. */
-function ReachNote({ title, everybody }: Readonly<{ title: string | null; everybody: boolean }>) {
+function ReachNote({ icon, words }: Readonly<{ icon: 'lock' | 'users'; words: string }>) {
     const { theme } = useUnistyles();
     return <View style={styles.reach}>
-        <Icon name={title === null ? 'lock' : 'users'} size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
-        <Text testID="page-snapshot.reach" variant="body" style={styles.reachWords}>{title === null
-            ? t('memoryContext.memory.accessPrivate') : everybody ? t('keptPages.snapshotEverybody', { title }) : t('keptPages.snapshotGoesTo', { title })}</Text>
+        <Icon name={icon} size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
+        <Text testID="page-snapshot.reach" variant="body" style={styles.reachWords}>{words}</Text>
     </View>;
 }
 

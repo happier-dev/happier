@@ -8,6 +8,8 @@ import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/enc
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { DiscussionCreateRequestV1Schema, DiscussionCreateResponseV1Schema, type DiscussionCreateResponseV1 } from '@happier-dev/protocol/discussions/api';
 import { DiscussionReadResultV1Schema } from '@happier-dev/protocol/discussions/actions';
+import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
+import { deriveDiscussionIdV1 } from '@happier-dev/protocol/discussions/sealedIdentityV1';
 import { MENTION_BOUNDS } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import { TaskResourceV1Schema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { sealSessionStoredContent } from '@happier-dev/sync-client';
@@ -59,6 +61,8 @@ it.each([
     { mode: 'e2ee', binary: false, scenario: 'approval' },
     { mode: 'plain', binary: false, scenario: 'post' },
     { mode: 'e2ee', binary: false, scenario: 'post' },
+    { mode: 'plain', binary: false, scenario: 'message to one person' },
+    { mode: 'e2ee', binary: false, scenario: 'message to one person' },
     { mode: 'e2ee', binary: false, scenario: 'return and archived refusal' },
     { mode: 'e2ee', binary: false, scenario: 'return after a grant failure' },
     { mode: 'e2ee', binary: false, scenario: 'return with a long title' },
@@ -88,6 +92,8 @@ it.each([
     vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockImplementation(async () => activeCredentials);
     storage.setState({ settingsScope: { serverId: home.id, accountId: owner }, artifacts: {} });
 
+    const features = createRootLayoutFeaturesResponse();
+    if (scenario === 'message to one person' && !tryWriteServerEnabledBitInPlace(features, 'sessions.conversations', true)) throw new Error('No Conversations feature');
     let requestAccount = owner;
     const boundary = createArtifactStoreBoundary({ ownerAccountId: () => requestAccount, encryptionMode: mode });
     const dataKey = new Uint8Array(32).fill(7);
@@ -142,7 +148,9 @@ it.each([
             provenanceDataEncryptionKey: envelope.encryptedProvenanceDataKey ?? null,
             provenance: envelope.encryptedProvenanceDataKey ? artifact.provenance : null };
     }
-    const returning = scenario !== 'share' && scenario !== 'approval' && scenario !== 'post';
+    const returning = scenario !== 'share' && scenario !== 'approval' && scenario !== 'post' && scenario !== 'message to one person';
+    // The Discussion a message to one person starts, and who was given its key.
+    const starting = { response: 'refused' as 'refused' | 'lost' | 'kept', stored: null as DiscussionCreateResponseV1 | null, bodies: [] as string[], keyed: [] as string[] };
     const posting = { discussionId: 'shop-crew', response: 'archived' as 'archived' | 'lost',
         messages: [] as Readonly<{ localId: string; content: unknown }>[] };
     let openedId: string = copyId;
@@ -173,7 +181,7 @@ it.each([
         const path = target.pathname;
         const method = init?.method ?? 'GET';
         if (path === '/health' || path === '/v1/auth/ping') return Response.json({});
-        if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
+        if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(features);
         const bearer = new Headers(init?.headers).get('Authorization');
         expect([`Bearer ${ownerCredentials.token}`, `Bearer ${readerCredentials.token}`]).toContain(bearer);
         requestAccount = bearer === `Bearer ${ownerCredentials.token}` ? owner : reader;
@@ -217,6 +225,41 @@ it.each([
                 keyReadiness: true, dataEncryptionKey: crew.dataEncryptionKey, creationLocalId: 'crew', titleContent: crew.titleContent, latestMessage, messageSeq: 1, lastReadSeq: 1,
                 unreadCount: 0, unreadMentionCount: 0, recentAuthorAccountIds: [owner], archivedAt: null,
                 capabilities: { postMessages: true, rename: false, archive: false, restore: false, askAgent: false, sendToSession: false, manageAccess: false, leave: false } } });
+        }
+        if (scenario === 'message to one person' && path.startsWith('/v1/discussions')) {
+            if (path === '/v1/discussions' && method === 'GET') return Response.json({ discussions: starting.stored ? [starting.stored.discussion] : [], nextCursor: null });
+            if (path === '/v1/discussions') {
+                // Whoever gets the message has to be able to open what it names.
+                const copy = boundary.list().map(row => row.id).find(id => id !== sourceId)!;
+                expect(boundary.readGrants(copy).map(grant => grant.principal)).toEqual([{ kind: 'account', accountId: reader }]);
+                openedId = copy;
+                if (starting.response === 'refused') return Response.json({ error: 'discussion_access_forbidden' }, { status: 403 });
+                const body = DiscussionCreateRequestV1Schema.parse(JSON.parse(String(init?.body)));
+                expect(body.participants).toEqual([{ kind: 'account', accountId: reader }]);
+                starting.bodies.push(String(init?.body));
+                if (!starting.stored) {
+                    const id = deriveDiscussionIdV1({ createdByAccountId: owner, creationLocalId: body.creationLocalId })!;
+                    const latestMessage = { id: 'first', localId: body.firstMessage.localId, seq: 1, authorAccountId: owner, accountActor: { v: 1, accountId: owner, profile: null },
+                        producerV1: null, content: body.firstMessage.content, createdAt: 10 };
+                    starting.stored = DiscussionCreateResponseV1Schema.parse({ discussion: { id, ownerAccountId: owner, encryptionMode: mode, anchor: null, access: 'owner', keyReadiness: true,
+                        dataEncryptionKey: body.dataEncryptionKey ?? null, creationLocalId: body.creationLocalId, titleContent: body.titleContent, latestMessage, messageSeq: 1, lastReadSeq: 1,
+                        unreadCount: 0, unreadMentionCount: 0, recentAuthorAccountIds: [owner], archivedAt: null,
+                        capabilities: { postMessages: true, rename: true, archive: true, restore: false, askAgent: false, sendToSession: false, manageAccess: true, leave: false } },
+                    firstMessage: { ...latestMessage, discussionId: id, mentionedAccountIds: [] } });
+                }
+                if (starting.response === 'lost') throw new TypeError('response lost after commit');
+                return Response.json(starting.stored);
+            }
+            if (recipient && starting.stored && path.endsWith('/data-key/recipients')) return Response.json({ discussionId: starting.stored.discussion.id, ownerAccountId: owner,
+                access: 'owner', encryptionMode: mode, dataEncryptionKey: starting.stored.discussion.dataEncryptionKey, callerDataEncryptionKey: starting.stored.discussion.dataEncryptionKey,
+                recipients: [{ recipientAccountId: reader, ...recipient.projection, contentKey: { status: 'available', accountSigningPublicKey: classicalRecipient.publicKey,
+                    contentPublicKey: encodeBase64(classicalRecipient.contentPublicKey), contentPublicKeySignature: encodeBase64(classicalRecipient.contentPublicKeySig) },
+                contentPublicKeyFingerprint: recipient.verified.bindingFingerprint, encryptedDataKey: null, recipientContentPublicKeyFingerprint: null }] });
+            if (method === 'PUT') {
+                const input = JSON.parse(String(init?.body)) as ArtifactRecipientKeyEnvelopeCommitInputV1;
+                starting.keyed = input.recipientKeyEnvelopes.map(envelope => envelope.recipientAccountId);
+                return Response.json({ appliedRecipientAccountIds: starting.keyed, skippedRecipientAccountIds: [] });
+            }
         }
         if (returning && path === `/v1/tasks/${reader}/${task.taskId}`) {
             if (method === 'PUT') {
@@ -396,7 +439,7 @@ it.each([
         expect(documents()).toHaveLength(1);
         posting.response = 'lost';
         expect(await press()).toMatchObject({ kind: 'failed', shared: true });
-        expect(await press()).toEqual({ kind: 'posted' });
+        expect(await press()).toEqual({ kind: 'posted', discussionId: posting.discussionId });
         // Four presses, one copy, one message.
         expect(documents()).toEqual([openedId]);
         expect(posting.messages).toHaveLength(1);
@@ -404,6 +447,35 @@ it.each([
         // Only an Account that encrypts asks about keys.
         expect(new Set(keyQuestions)).toEqual(new Set(mode === 'e2ee' ? [reader] : []));
         if (mode === 'e2ee') expect(JSON.stringify(posting.messages)).not.toContain(title);
+    } else if (scenario === 'message to one person') {
+        const { createPersonEditionPost } = await import('@/sync/ops/discussions/returnTaskEdition');
+        const prepare = vi.fn(async () => {});
+        const send = createPersonEditionPost({ scope, person: { accountId: reader, name: 'Sam' }, edition: { artifactId: sourceId, bodyVersion: 2, title, mime: header.mime } });
+        const press = () => send({ prepare });
+        const documents = () => boundary.list().map(row => row.id).filter(id => id !== sourceId);
+        if (mode === 'e2ee') {
+            // Sam holds no key, so he couldn't open it: refused by name before anything is made.
+            readerKey = 'none';
+            expect(await press()).toMatchObject({ kind: 'failed', shared: false, withoutKey: ['Sam'], failure: { errorCode: 'recipient_key_unavailable' } });
+            expect(prepare).not.toHaveBeenCalled();
+            expect(documents()).toEqual([]);
+            readerKey = 'held';
+        }
+        // The Discussion isn't started, but Sam has the copy: the window can say so.
+        expect(await press()).toMatchObject({ kind: 'failed', shared: true, failure: { errorCode: 'discussion_access_forbidden' } });
+        expect(starting.stored).toBeNull();
+        starting.response = 'lost';
+        expect(await press()).toMatchObject({ kind: 'failed', shared: true, failure: { errorCode: 'outcome_unknown' } });
+        starting.response = 'kept';
+        const sent = await press();
+        expect(sent, JSON.stringify({ sent, requests })).toEqual({ kind: 'posted', discussionId: starting.stored!.discussion.id });
+        // Every press: one copy, one Discussion, one message, and Sam holds the key to it.
+        expect(documents()).toEqual([openedId]);
+        expect(new Set(starting.bodies.map(body => { const { creationLocalId, firstMessage } = JSON.parse(body); return JSON.stringify([creationLocalId, firstMessage.localId]); })).size).toBe(1);
+        expect(starting.keyed).toEqual(mode === 'e2ee' ? [reader] : []);
+        if (mode === 'e2ee') expect(starting.bodies.join()).not.toContain(title);
+        else expect(starting.bodies.join()).toContain(openedId);
+        expect(starting.bodies.join()).not.toContain(sourceId);
     } else if (returning) {
         const { returnTaskEdition } = await import('@/sync/ops/discussions/returnTaskEdition');
         const submission = { scope, task, edition, text: 'Ready to review.', recipients, localId: 'return-selected-edition', copyId };
